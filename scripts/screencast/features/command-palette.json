@@ -1,0 +1,48 @@
+{
+  "id": "command-palette",
+  "feature": "Command palette",
+  "windows": ["moonframe"],
+  "setup": [
+    ["click", 1400, 680, "quiet"],
+    ["type", "cd ~/code/forecast && clear && git status --short -- forecast.py"],
+    ["key", "return"],
+    ["wait", 1]
+  ],
+  "segments": [
+    {"actions": [
+      ["wait", 0.6]
+    ]},
+    {"shortcut": "ctrl-shift-p", "actions": [
+      ["click", 1400, 680, "quiet"],
+      ["key", "cmd+shift+p"],
+      ["wait", 1],
+      ["key", "down"],
+      ["wait", 0.5],
+      ["key", "down"]
+    ]},
+    {"actions": [
+      ["slowtype", "review", 0.07],
+      ["wait", 0.8],
+      ["key", "return"],
+      ["wait", 1.8],
+      ["click", 826, 33],
+      ["wait", 0.7]
+    ]},
+    {"actions": [
+      ["click", 1350, 680, "quiet"],
+      ["key", "cmd+shift+p"],
+      ["wait", 0.8],
+      ["click", 876, 318],
+      ["wait", 0.6],
+      ["key", "down"],
+      ["wait", 0.5],
+      ["key", "down"]
+    ]},
+    {"actions": [
+      ["wait", 0.8],
+      ["key", "escape"],
+      ["wait", 0.6]
+    ]}
+  ],
+  "click_offset": -0.29
+}

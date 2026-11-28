@@ -1,0 +1,49 @@
+{
+  "id": "agent-chat",
+  "feature": "ACP chats",
+  "windows": ["moonframe"],
+  "setup": [
+    ["exec", "cd ~/code/forecast && git show HEAD:forecast.py > forecast.py"],
+    ["click", 1400, 680, "quiet"],
+    ["type", "cd ~/code/forecast && export PATH=\"$HOME/Apps/Sheprd.app/Contents/MacOS:$PATH\" && PS1='%1~ % ' && clear"],
+    ["key", "return"],
+    ["wait", 1]
+  ],
+  "segments": [
+    {"actions": [
+      ["click", 1300, 700, "quiet"],
+      ["type", "ls"],
+      ["key", "return"],
+      ["wait", 0.8],
+      ["hover", 920, 140]
+    ]},
+    {"actions": [
+      ["click", 655, 33],
+      ["wait", 2.5]
+    ]},
+    {"actions": [
+      ["click", 1025, 1314],
+      ["wait", 2],
+      ["click", 910, 1150],
+      ["wait", 2]
+    ]},
+    {"actions": [
+      ["click", 1230, 1250, "quiet"],
+      ["type", "Add a --json flag to the forecast command"],
+      ["wait", 0.5],
+      ["key", "return"]
+    ]},
+    {"actions": [
+      ["click", 655, 635],
+      ["wait", 1]
+    ]},
+    {"actions": [
+      ["hover", 1235, 944]
+    ]}
+  ],
+  "teardown": [
+    ["click", 760, 33],
+    ["wait", 1]
+  ],
+  "click_offset": -0.24
+}
