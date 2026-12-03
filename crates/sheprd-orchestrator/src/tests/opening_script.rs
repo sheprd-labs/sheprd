@@ -7,11 +7,11 @@ use crate::test_executable;
 use sheprd_client::{ConnectTarget, ScriptLimits, run_script_command};
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
-/// Agent programs no machine has: the probe also searches the usual install
-/// folders, such as `/opt/homebrew/bin`, which `bin` cannot hide, and a CI
-/// image may ship the real agents there.
-const INSTALLED: &str = "sheprd-test-agent";
-const PROGRAMS: [&str; 2] = [INSTALLED, "sheprd-test-missing-agent"];
+const PROGRAMS: [&str; 2] = ["claude", "codex"];
+
+/// A login shell whose `PATH` is the test's own, so the agents a host's
+/// `/etc/paths` or profile adds (as on CI's macOS VMs) are never found.
+const LOGIN_SHELL: &str = "login-shell";
 
 /// Runs the opening script for `checkout` with `bin` first on `PATH`.
 fn open(dir: &Path, checkout: &Path, bin: &Path) -> Result<(repo::RepoInfo, Extras)> {
@@ -33,6 +33,7 @@ fn open_within(
         ])
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("SHELL", bin.join(LOGIN_SHELL))
         .env("HOME", dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.join("gitconfig"));
@@ -65,6 +66,7 @@ fn printed(dir: &Path, checkout: &Path, bin: &Path) -> Vec<u8> {
         ])
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("SHELL", bin.join(LOGIN_SHELL))
         .env("HOME", dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.join("gitconfig"));
@@ -122,7 +124,13 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     std::fs::create_dir_all(&checkout).unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    test_executable::write(bin.join(INSTALLED), "#!/bin/sh\n", 0o755).unwrap();
+    test_executable::write(bin.join("claude"), "#!/bin/sh\n", 0o755).unwrap();
+    test_executable::write(
+        bin.join(LOGIN_SHELL),
+        "#!/bin/sh\nprintf %s \"$PATH\"\n",
+        0o755,
+    )
+    .unwrap();
     (dir, checkout, bin)
 }
 
@@ -148,7 +156,7 @@ fn one_script_reads_the_repository_agents_and_branches() {
     assert_eq!(
         extras,
         Extras {
-            programs: Some(vec![INSTALLED.into()]),
+            programs: Some(vec!["claude".into()]),
             branches: Some(vec!["agent/377-icons-0123abcd".into()]),
         }
     );
@@ -176,7 +184,7 @@ fn a_beads_folder_outside_git_still_reads_its_agents() {
     std::fs::write(checkout.join(".beads/metadata.json"), "{}").unwrap();
     let (info, extras) = open(dir.path(), &checkout, &bin).unwrap();
     assert!(info.beads);
-    assert_eq!(extras.programs, Some(vec![INSTALLED.into()]));
+    assert_eq!(extras.programs, Some(vec!["claude".into()]));
     assert_eq!(extras.branches, None, "no Git, so no branches were read");
 }
 
@@ -193,7 +201,7 @@ fn a_branch_read_that_fails_leaves_the_detection_and_reads_them_alone() {
     .unwrap();
     let (info, extras) = open(dir.path(), &checkout, &bin).unwrap();
     assert!(info.remote.is_none());
-    assert_eq!(extras.programs, Some(vec![INSTALLED.into()]));
+    assert_eq!(extras.programs, Some(vec!["claude".into()]));
     assert_eq!(extras.branches, None);
 }
 

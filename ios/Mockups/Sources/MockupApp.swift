@@ -149,6 +149,15 @@ struct Mockup: View {
         case ("trees", "B"): WorktreesActivity()
         case ("trees", "C"): WorktreesTree()
         case ("trees", "D"): WorktreesSheet()
+        case ("prwhere", "A"): PRWhereSection(state: state)
+        case ("prwhere", "B"): PRWhereSheet(state: state)
+        case ("prwhere", "C"): PRWhereChips(state: state)
+        case ("prwhere", "D"): PRWhereBar(state: state)
+        case ("queue", "Now"): QueueNow(state: state)
+        case ("queue", "A"): QueueActionBar(state: state)
+        case ("queue", "B"): QueueTray(state: state)
+        case ("queue", "C"): QueueBubble(state: state)
+        case ("queue", "D"): QueueHeader(state: state)
         default: Text("No mockup \(screen) \(variant)")
         }
     }
