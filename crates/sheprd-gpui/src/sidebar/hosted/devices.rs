@@ -129,7 +129,7 @@ impl SheprdWindow {
                 let rows = if folded {
                     Vec::new()
                 } else {
-                    self.hosted_rows(index, endpoint, &sessions, cx)
+                    self.hosted_rows(index, endpoint, &sessions, false, cx)
                 };
                 let mark = host_mark(endpoint, selected);
                 #[cfg(feature = "moonframe")]
@@ -156,6 +156,7 @@ impl SheprdWindow {
                     "project_groups": groups,
                     "selected": selected,
                     "workspaces": rows,
+                    "all_workspaces": self.hosted_rows(index, endpoint, &sessions, true, cx),
                 })
             })
             .collect()
@@ -222,9 +223,13 @@ impl SheprdWindow {
         index: usize,
         endpoint: &Endpoint,
         sessions: &Sessions,
+        include_folded: bool,
         cx: &App,
     ) -> Vec<Value> {
-        let collapsed = if index == 0 {
+        let none = HashSet::new();
+        let collapsed = if include_folded {
+            &none
+        } else if index == 0 {
             &self.collapsed_repos
         } else {
             &endpoint.collapsed_repos
@@ -278,6 +283,28 @@ impl SheprdWindow {
 
     /// One row: what the window's row shows, its device, and its fold.
     fn hosted_row(&self, workspace: &Workspace, child: bool, place: &Place<'_>, cx: &App) -> Value {
+        let live = if place.index == self.selected_endpoint {
+            &self.live
+        } else {
+            &place.endpoint.live
+        };
+        let since_midnight = std::time::Duration::from_secs(u64::from(
+            chrono::Timelike::num_seconds_from_midnight(&chrono::Local::now()),
+        ));
+        let worked_today = matches!(
+            workspace.status,
+            sheprd_client::protocol::AgentStatus::Working
+                | sheprd_client::protocol::AgentStatus::Blocked
+        ) || live.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.agents.iter().any(|agent| {
+                agent.workspace_id == workspace.id
+                    && (matches!(
+                        agent.agent_status,
+                        sheprd_client::protocol::AgentStatus::Working
+                            | sheprd_client::protocol::AgentStatus::Blocked
+                    ) || live.agent_recency.recent(&agent.pane_id, since_midnight))
+            })
+        });
         let origin = self
             .workspace_origin(place.index, workspace, cx)
             .map(|origin| {
@@ -343,6 +370,8 @@ impl SheprdWindow {
         let project_key: Option<&str> = None;
         json!({
             "project_key": project_key,
+            "folder": &workspace.cwd,
+            "worked_today": worked_today,
             "local_folder": (place.endpoint.id == crate::endpoint::LOCAL && !place.endpoint.connection.target.is_remote() && (workspace.keeper == Keeper::App || self.local_git_endpoint(place.index)) && !retained).then_some(&workspace.cwd),
             "project_group": membership, "group_session": session,
             "added": counts.map(|counts| counts.additions.clone()),
