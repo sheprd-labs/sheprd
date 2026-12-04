@@ -334,7 +334,11 @@ class CiPolicy(unittest.TestCase):
                 if "actions/checkout@" in job:
                     self.assertIn("persist-credentials: false", job)
                 if "Swatinem/rust-cache@" in job:
-                    self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job)
+                    # Only main saves a cache; other jobs restore one.
+                    saves = re.findall(r"^          save-if: (.+)$", job, re.M)
+                    self.assertTrue(saves)
+                    for save in saves:
+                        self.assertTrue(save == "false" or save.startswith("${{ github.ref == 'refs/heads/main'"), save)
         # Keep runners a fixed hosted set; never accept a PR-controlled label.
         # Members' macOS jobs may move to our own Macs through
         # CI_MACOS_RUNNER, a repository variable only admins set; which runs
