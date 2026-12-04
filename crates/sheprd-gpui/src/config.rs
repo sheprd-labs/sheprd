@@ -47,6 +47,7 @@ mod opensandbox;
 mod option_as_alt;
 mod padding;
 pub(crate) mod preferences;
+mod project_size;
 pub(crate) use sheprd_remote_control::app::config as remote;
 mod settings;
 pub(crate) mod sidebar;
@@ -113,6 +114,7 @@ use notifications::{ClipboardToastSettings, NotificationSettings};
 pub use option_as_alt::{OptionAsAlt, OptionKeys};
 pub use padding::Padding;
 pub(crate) use padding::{Axis, MAX_PADDING, Side, Sides};
+pub(crate) use project_size::{Band, MAX_MB, ProjectSizeScale};
 pub use remote::RemoteConfig;
 use serde::Deserialize;
 pub use sheprd_backend::TerminalBackend;
@@ -272,6 +274,7 @@ pub struct Config {
     /// The `[pane_keys]` table `keybindings` was built from, for the same
     /// reason.
     pub(crate) pane_keys: PaneKeys,
+    pub project_size: ProjectSizeScale,
     pub(crate) px0: crate::px0::Config,
     /// Remote control from a phone, through the `herdr-remote-control` daemon.
     pub remote: RemoteConfig,
@@ -502,6 +505,7 @@ impl Default for Config {
             option_as_alt: OptionAsAlt::default(),
             palette: crate::palette::PaletteConfig::default(),
             pane_keys: PaneKeys::new(),
+            project_size: ProjectSizeScale::default(),
             px0: crate::px0::Config::default(),
             remote: RemoteConfig::default(),
             remove_merged_worktrees: false,
@@ -849,6 +853,7 @@ impl Config {
         config.confirm_close_tab = settings.confirm_close_tab.unwrap_or(true);
         config.confirm_close_workspace = settings.confirm_close_workspace.unwrap_or(true);
         config.focus_follows_mouse = settings.focus_follows_mouse.unwrap_or(true);
+        config.project_size = settings.project_size.normalized();
         config.remove_merged_worktrees = settings.remove_merged_worktrees.unwrap_or(false);
         config.show_agents = settings.show_agents.unwrap_or(true);
         config.show_agents_header = settings.show_agents_header.unwrap_or(true);
