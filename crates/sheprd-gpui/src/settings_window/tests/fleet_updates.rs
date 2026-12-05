@@ -252,6 +252,7 @@ fn fleet_host_statuses_match_local_and_remote_fleet_hosts(cx: &mut TestAppContex
                 added_by: "b".into(),
                 grants: vec!["a".into()],
                 relays: Vec::new(),
+                ssh_host_keys: Vec::new(),
                 target: None,
                 ssh_host_keys: Vec::new(),
                 rev: 1,
