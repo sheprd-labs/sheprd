@@ -429,6 +429,7 @@ impl SheprdWindow {
                 | Command::Quit
                 | Command::Logs
                 | Command::About
+                | Command::TakeTour
                 | Command::InstallBrowserSkill
                 | Command::ToggleFullScreen
                 | Command::CycleWindows
