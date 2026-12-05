@@ -14,6 +14,8 @@ mod render;
 mod requests;
 mod retained;
 mod reuse;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod reveal;
 #[cfg(feature = "cloud")]
 mod sandbox_images;
 mod scripts;
@@ -48,6 +50,8 @@ impl WorkspaceTarget {
             boot_id: snapshot.boot_id.clone(),
             id: workspace.workspace_id.clone(),
             label: workspace.label.clone(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            cwd: workspace.new_workspace_cwd.clone(),
             worktree: known_worktree(workspace),
             close_members: close_members(snapshot, workspace),
             fold_key: None,
@@ -586,6 +590,10 @@ impl SheprdWindow {
         };
         if target.retained {
             let mut items: Vec<_> = self.workspace_fold_item(target).into_iter().collect();
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(item) = self.reveal_item() {
+                items.insert(0, item);
+            }
             items.push((WorkspaceMenuAction::RemoveProject, Label::REMOVE_PROJECT));
             return items;
         }
@@ -604,6 +612,10 @@ impl SheprdWindow {
                 self.checkpoint_checkout().is_some(),
                 self.fan_out_item(),
             );
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(item) = self.reveal_item() {
+                items.insert(1, item);
+            }
             items.extend(self.workspace_fold_item(target));
             items.extend(self.teleport_items());
             return items;
@@ -613,6 +625,10 @@ impl SheprdWindow {
         } else {
             (WorkspaceMenuAction::Mute, Label::MUTE)
         }];
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(item) = self.reveal_item() {
+            items.insert(1, item);
+        }
         if target.can_create() || self.linked_new_worktree_target().is_some() {
             items.push((Dialog(WorkspaceAction::NewWorktree), Label::NEW_WORKTREE));
         }
@@ -938,6 +954,8 @@ impl SheprdWindow {
             WorkspaceMenuAction::GoToTeleported => self.go_to_teleported(window, cx),
             WorkspaceMenuAction::TeleportBack => self.teleport_back(window, cx),
             WorkspaceMenuAction::ClearTeleported => self.clear_teleport_mark(window, cx),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            WorkspaceMenuAction::RevealInFileManager => self.reveal_workspace_target(cx),
             WorkspaceMenuAction::Checkpoints => self.open_checkpoints(window, cx),
             WorkspaceMenuAction::FanOut => self.open_fan_out(window, cx),
             WorkspaceMenuAction::Script(kind) => self.run_workspace_script(kind, window, cx),
