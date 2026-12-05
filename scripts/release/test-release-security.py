@@ -136,7 +136,9 @@ class ReleaseTargets(unittest.TestCase):
         for name in ("checks", "windows"):
             self.assertIn("        features: [default, all]\n", jobs[name])
             self.assertIn("${{ matrix.features }})\n", re.search(r"^    name: .+\n", jobs[name], re.M)[0])
-            self.assertIn("${{ matrix.features }}\n          save-if:", jobs[name])
+            # One cache per platform, saved by the all-features leg only.
+            self.assertIn(f"          shared-key: {name}\n          save-if: ${{{{ github.ref == 'refs/heads/main' "
+                          "&& matrix.features == 'all' }}\n", jobs[name])
             for command, leg in legs.items():
                 if name == "windows" or "{}" not in command:
                     line = f"        if: matrix.features == '{leg}'\n        run: {command.format('--workspace')}\n"

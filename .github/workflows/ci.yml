@@ -28,6 +28,10 @@ concurrency:
 # checks' caches between main runs, so they compiled from scratch. Without
 # debug info dependencies cache about 40% smaller and build faster; panics
 # still report file and line. Release profiles keep their own settings.
+# Each platform's legs also share one cache, saved by its all-features leg,
+# rather than one per leg (about 2 GB each): with one per leg the Windows
+# entries alone filled the budget and evicted the Android job's Gradle
+# cache, so its every run downloaded from Maven Central and was rate-limited.
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
 
@@ -267,8 +271,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.environment != 'self-hosted'
         with:
-          key: checks-${{ matrix.features }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: checks
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.features == 'all' }}
       # Hosted ARM64 Linux runners have 16 GB RAM; building and linking the
       # all-features workspace tests with GNU ld at full parallelism OOM-kills
       # the VM. Use lld and bound Cargo to 2 jobs instead.
@@ -366,8 +370,8 @@ jobs:
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ${{ matrix.runner }}-${{ matrix.features }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: windows
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.features == 'all' }}
       - name: Check formatting
         if: matrix.features == 'default'
         run: cargo fmt --all -- --check
@@ -424,8 +428,9 @@ jobs:
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: native-${{ matrix.runner }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The Windows check's cache for this runner, restored only.
+          shared-key: windows
+          save-if: false
       - name: Install the pinned Herdr daemon
         run: echo "HERDR_TEST_BINARY=$(python scripts/install-herdr-windows.py "$RUNNER_TEMP/herdr")" >> "$GITHUB_ENV"
       # Runners start at 1024x768; the sidebar fixture skips, and counts, any
