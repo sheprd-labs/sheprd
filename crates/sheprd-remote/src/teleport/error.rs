@@ -74,6 +74,13 @@ pub enum Error {
         #[source]
         source: sheprd_client::Error,
     },
+    /// The host's tmux server refused or failed a command of the step.
+    #[error("{} failed in tmux: {source}", step.label())]
+    Tmux {
+        step: Step,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("{} failed: unexpected output", step.label())]
     Decode {
         step: Step,
@@ -106,6 +113,12 @@ pub enum Error {
     // keep-sorted start
     #[error(transparent)]
     Arrival(#[from] super::arrival::Error),
+    /// tmux on a host without `/proc` gives a program's arguments joined
+    /// by spaces, so they cannot run it again as they were.
+    #[error(
+        "{program}'s arguments in a tmux tab cannot be read exactly on {host}; end it or start it again after the move"
+    )]
+    ArgumentsJoined { program: String, host: String },
     /// The destination opens new workspaces in Herdr 2, whose core did not
     /// answer there.
     #[error("Herdr 2 is not running on {host}, where the work would open")]
@@ -149,6 +162,10 @@ pub enum Error {
     /// A tab lands in Herdr 2, whose tabs hold at most `most` panes.
     #[error("A tab of {panes} panes cannot open in Herdr 2, which holds {most} in a tab")]
     TabTooLarge { panes: usize, most: usize },
+    /// The destination opens the work in tmux, which is not installed there
+    /// or not part of this build.
+    #[error("tmux is not available on {host}, where the work would open")]
+    TmuxMissing { host: String },
     // keep-sorted end
     #[error("The worker running this move stopped before it finished")]
     WorkerStopped,
