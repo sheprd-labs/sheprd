@@ -222,7 +222,7 @@ pub async fn run(options: Options) -> Result<()> {
         authority,
         changes: Default::default(),
         creations: Default::default(),
-        computer: options::computer_name(),
+        computer: options.name.clone().unwrap_or_else(options::computer_name),
         connected: Mutex::new(HashMap::new()),
         drivers: Default::default(),
         labels: web::labels::Labels::load(&options.state_dir),
@@ -270,6 +270,10 @@ pub async fn run(options: Options) -> Result<()> {
     );
     let (stop, stopped) = watch::channel(false);
     let control_alive = control::serve(&options.state_dir, state.clone(), stop.clone())?;
+    #[cfg(unix)]
+    if options.exit_with_parent {
+        tokio::spawn(exit_with_parent(stop.clone()));
+    }
     // Only once this daemon owns the port and the control socket: a second
     // copy started on the same state must not delete the first one's
     // pictures.
@@ -523,3 +527,19 @@ fn colon_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+/// Stops the daemon once the process that started it is gone, as its
+/// parent changes then: a daemon an app runs as its own child (Sheprd's
+/// demo) never outlives a crash or a kill of that app.
+#[cfg(unix)]
+async fn exit_with_parent(stop: watch::Sender<bool>) {
+    let parent = rustix::process::getppid();
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if rustix::process::getppid() != parent {
+            tracing::info!("The process that started the daemon is gone; stopping");
+            stop.send_replace(true);
+            return;
+        }
+    }
+}

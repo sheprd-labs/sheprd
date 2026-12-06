@@ -36,6 +36,8 @@ pub struct Options {
     /// keeps it until revoked.
     pub device_idle: Option<Duration>,
     /// Explicit permission to read this machine's GitHub CLI credential.
+    /// Stop once the process that started the daemon is gone (Unix).
+    pub exit_with_parent: bool,
     pub github_cli: bool,
     /// GitHub Enterprise Server hosts besides those `gh` is signed in to,
     /// whose remotes a phone is told are on GitHub.
@@ -45,6 +47,9 @@ pub struct Options {
     /// environment may lack the shell's `XDG_CONFIG_HOME`.
     pub herdr_socket: Option<PathBuf>,
     pub live_activities: ActivityDetail,
+    /// The name paired phones show for this computer; its host name when
+    /// none is given.
+    pub name: Option<String>,
     pub port: u16,
     pub privacy: Privacy,
     /// Whether APNs pushes go through the Sheprd push relay, the only way
@@ -273,6 +278,10 @@ starts it when Remote control is on.
 Options:
   --state-dir DIR          Where keys, devices, and certificates live (required)
   --port N                 HTTPS port (default 7443)
+  --name NAME              The name paired phones show for this computer
+                           (default: its host name)
+  --exit-with-parent       Stop once the process that started the daemon is
+                           gone (Unix), as an app's own child should
   --bind all|ADDRESS       Listen on every interface (default) or one address
   --cert FILE --key FILE   Use this certificate chain and key instead of the
                            daemon's own certificate authority
@@ -470,6 +479,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
     let mut github_hosts = Vec::new();
     let mut push_relay = true;
     let mut relays = Vec::new();
+    let mut computer = None;
+    let mut exit_with_parent = false;
     while let Some(arg) = args.next() {
         let name = arg.to_str().unwrap_or_default().to_owned();
         let mut value = |option: &'static str| args.next().ok_or(ParseError::Missing(option));
@@ -480,6 +491,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
         };
         match name.as_str() {
             "--state-dir" => state_dir = Some(PathBuf::from(value("--state-dir")?)),
+            "--name" => computer = Some(text(value("--name")?, "--name")?),
+            "--exit-with-parent" => exit_with_parent = true,
             "--port" => {
                 port = text(value("--port")?, "--port")?
                     .parse()
@@ -614,10 +627,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
         chat_dir,
         core_endpoint,
         device_idle: (idle_days != 0).then(|| Duration::from_secs(idle_days * 24 * 60 * 60)),
+        exit_with_parent,
         github_cli,
         github_hosts,
         herdr_socket,
         live_activities,
+        name: computer,
         port,
         privacy,
         push_relay,
