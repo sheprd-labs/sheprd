@@ -359,6 +359,40 @@ class AgentProtocolTests(unittest.TestCase):
         self.assertFalse(reply["ok"])
         self.assertEqual(reply["error"], "failed")
 
+    def test_virtio_serial_stream_serves_sequential_requests(self) -> None:
+        server = agent.AgentServer(StubWaylandBackend())
+        payload = json.dumps({"op": "hello"}).encode("utf-8")
+        stream_in = bytearray(struct.pack(">I", len(payload)) + payload)
+        stream_in.extend(struct.pack(">I", len(payload)) + payload)
+        replies: list[dict[str, object]] = []
+
+        def read_fn(n: int) -> bytes | None:
+            if len(stream_in) < n:
+                return None
+            chunk = bytes(stream_in[:n])
+            del stream_in[:n]
+            return chunk
+
+        self.assertTrue(agent.serve_stream(read_fn, replies.append, server))
+        self.assertTrue(agent.serve_stream(read_fn, replies.append, server))
+        self.assertFalse(agent.serve_stream(read_fn, replies.append, server))
+        self.assertEqual(len(replies), 2)
+        self.assertTrue(all(reply["ok"] for reply in replies))
+
+    def test_auth_token_rejects_missing_or_wrong_secret_and_accepts_match(self) -> None:
+        token = "a" * 32
+        server = agent.AgentServer(StubWaylandBackend(), auth_token=token)
+        missing = exchange(server, {"op": "hello"})
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["error"], "invalid")
+
+        wrong = exchange(server, {"op": "hello", "auth": "b" * 32})
+        self.assertFalse(wrong["ok"])
+        self.assertEqual(wrong["error"], "invalid")
+
+        ok = exchange(server, {"op": "hello", "auth": token})
+        self.assertTrue(ok["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
