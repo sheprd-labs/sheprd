@@ -28,7 +28,13 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
 #[test]
 fn captured_pane_payloads_ignore_focus_and_reject_stale_membership() {
     let original = snapshot();
-    let target = Target::capture(&original, "inactive").unwrap();
+    let mut target = Target::capture(&original, "inactive").unwrap();
+    target.neighbors = Neighbors {
+        left: Some("left".into()),
+        right: Some("right".into()),
+        up: Some("up".into()),
+        down: Some("down".into()),
+    };
     let mut snapshot = original.clone();
     snapshot.focused_pane_id = None;
     snapshot.focused_tab_id = None;
@@ -56,6 +62,34 @@ fn captured_pane_payloads_ignore_focus_and_reject_stale_membership() {
         (Method::PaneZoom, json!({"pane_id":"inactive", "mode":"on"}))
     );
     assert_eq!(Action::Zoom.label(&target), "Zoom");
+    assert_eq!(Action::MoveRight.label(&target), "Move to Right");
+    assert_eq!(Action::MoveLeft.label(&target), "Move to Left");
+    assert_eq!(Action::MoveUp.label(&target), "Move Up");
+    assert_eq!(Action::MoveDown.label(&target), "Move Down");
+    let directional_moves = [
+        (
+            Action::MoveRight,
+            "inactive",
+            "right",
+            SplitDirection::Right,
+        ),
+        (Action::MoveLeft, "left", "inactive", SplitDirection::Right),
+        (Action::MoveUp, "up", "inactive", SplitDirection::Down),
+        (Action::MoveDown, "inactive", "down", SplitDirection::Down),
+    ];
+    for (action, source, target_pane_id, direction) in directional_moves {
+        assert_eq!(
+            action.split_destination(&target),
+            Some((
+                source.to_owned(),
+                Destination::Split {
+                    tab_id: "w1:t1".into(),
+                    target_pane_id: target_pane_id.to_owned(),
+                    direction,
+                },
+            ))
+        );
+    }
     let mut zoomed = original.clone();
     zoomed.tabs[0].zoomed = true;
     let target_zoomed = Target::capture(&zoomed, "inactive").unwrap();
@@ -305,6 +339,47 @@ fn live_pane(
             px(v.cell_width * 2.),
             px(v.config.terminal.line_height() * 2.),
         )
+}
+
+#[gpui::test]
+fn open_menu_refreshes_neighbors_when_a_new_surface_arrives(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            live_pane(view, false, window, cx);
+            view.open_pane_menu("inactive", Point::default(), window, cx);
+            let surface = Arc::make_mut(view.live.surface.as_mut().unwrap());
+            surface.panes[0].rect.width = 10;
+            let mut right = surface.panes[0].clone();
+            right.pane_id = "right".into();
+            right.rect.x = 10;
+            surface.panes.push(right);
+            view.refresh_pane_menu_neighbors(cx);
+            assert_eq!(
+                view.menu
+                    .pane
+                    .as_ref()
+                    .unwrap()
+                    .target
+                    .neighbors
+                    .right
+                    .as_deref(),
+                Some("right")
+            );
+            view.live.surface = None;
+            view.refresh_pane_menu_neighbors(cx);
+            assert!(
+                view.menu
+                    .pane
+                    .as_ref()
+                    .unwrap()
+                    .target
+                    .neighbors
+                    .right
+                    .is_none()
+            );
+        });
+    });
 }
 
 #[gpui::test]
