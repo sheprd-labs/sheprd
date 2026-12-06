@@ -287,6 +287,9 @@ pub struct Config {
     /// Whether a linked worktree whose pull request is merged is removed, and
     /// its workspace closed, without asking. The focused workspace still asks.
     pub remove_merged_worktrees: bool,
+    /// The checked `[sequences]`, kept so a device's server keymap binds
+    /// them too.
+    pub(crate) sequences: Vec<crate::keymap::Sequence>,
     pub show_agents: bool,
     /// The "Agents" title row above the agents list, which also holds the sort
     /// toggle. The sort then follows Herdr's `ui.agent_panel_sort` unless it
@@ -516,6 +519,7 @@ impl Default for Config {
             record_capacity: true,
             remote: RemoteConfig::default(),
             remove_merged_worktrees: false,
+            sequences: Vec::new(),
             show_agents: true,
             show_agents_header: true,
             show_changes_panel: false,
@@ -835,8 +839,14 @@ impl Config {
         config.language = settings.language.unwrap_or_default();
         config.sidebar_style = settings.sidebar.style()?;
         config.automations = settings.automations;
-        config.keybindings =
-            Keymap::with_overrides(&settings.keybindings, &settings.pane_keys, &base.keys)?;
+        let sequences = crate::keymap::resolve_sequences(&settings.sequences)?;
+        config.keybindings = Keymap::with_sequences(
+            &settings.keybindings,
+            &settings.pane_keys,
+            &sequences,
+            &base.keys,
+        )?;
+        config.sequences = sequences;
         config.keybinding_overrides = settings.keybindings;
         config.pane_keys = settings.pane_keys;
         if settings.devices.len() > MAX_DEVICES {

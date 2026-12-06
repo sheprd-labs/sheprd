@@ -507,6 +507,11 @@ impl CoreTerminalView {
         cx.notify();
     }
 
+    /// Types `text` as the keyboard would commit it, for a `[sequences]` step.
+    pub(crate) fn type_text(&self, text: String) {
+        self.send(ClientPaneInputEvent::TextCommit(text));
+    }
+
     fn send(&self, input: ClientPaneInputEvent) {
         if self.stale {
             // The pointer moving is not typing; only what was typed is told.

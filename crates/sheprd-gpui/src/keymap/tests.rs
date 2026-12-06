@@ -8,6 +8,7 @@ mod literal_plus;
 mod pane_keys;
 mod platform_defaults;
 mod prefix_chords;
+mod sequences;
 mod shift_enter;
 
 fn overrides(entries: &[(&str, Binding)]) -> BTreeMap<String, Binding> {
