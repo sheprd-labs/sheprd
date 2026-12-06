@@ -424,18 +424,11 @@ impl SheprdWindow {
         }
     }
 
-    /// What `tab`'s strip shows: the name the user gave the tab, else that
-    /// of its pane in use, else the title its program set, if any.
+    /// What `tab`'s strip shows: the name the user gave the tab, else what
+    /// its pane in use is called, as [`Self::core_pane_title`] says. So an
+    /// agent's session title shows even before its view has drawn.
     pub(super) fn core_tab_title(&self, tab: TabId, shown: &TabPanes, cx: &App) -> Option<String> {
-        (shown.name.clone())
-            .or_else(|| shown.names.get(&shown.active).cloned())
-            .or_else(|| {
-                let view = self
-                    .core_terminals
-                    .views
-                    .get(&(tab, shown.active.clone()))?;
-                view.read(cx).title().map(str::to_owned)
-            })
+        (shown.name.clone()).or_else(|| self.core_pane_title(tab, &shown.active, cx))
     }
 
     /// Puts a started terminal of `host`'s core beside `at` in `tab`, and
