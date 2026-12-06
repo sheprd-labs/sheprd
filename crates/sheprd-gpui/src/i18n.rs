@@ -102,11 +102,13 @@ pub(crate) fn command_english(info: &crate::controls::CommandInfo) -> String {
 }
 
 fn command_args(command: crate::Command) -> Vec<(&'static str, FluentValue<'static>)> {
-    command
+    let number = command
         .number()
-        .map(|number| ("number", FluentValue::from(number)))
-        .into_iter()
-        .collect()
+        .map(|number| ("number", FluentValue::from(number)));
+    let agent = command
+        .agent()
+        .map(|agent| ("agent", FluentValue::from(agent.display_name())));
+    number.into_iter().chain(agent).collect()
 }
 
 /// The languages with messages; pseudo-locales are not among them.

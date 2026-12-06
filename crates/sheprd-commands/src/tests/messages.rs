@@ -1,7 +1,7 @@
 use super::*;
 
 /// Only the numbered forms of one command share a message, which tells
-/// them apart by `$number`.
+/// them apart by `$number`, and the new-chat forms, by `$agent`.
 #[test]
 fn each_command_has_its_own_message_but_numbered_ones_share_theirs() {
     let mut seen: std::collections::HashMap<&str, Command> = std::collections::HashMap::new();
@@ -10,9 +10,10 @@ fn each_command_has_its_own_message_but_numbered_ones_share_theirs() {
         let Some(earlier) = seen.insert(info.message, info.command) else {
             continue;
         };
+        let told_apart = |command: Command| command.number().is_some() || command.agent().is_some();
         assert!(
-            earlier.number().is_some()
-                && info.command.number().is_some()
+            told_apart(earlier)
+                && told_apart(info.command)
                 && std::mem::discriminant(&earlier) == std::mem::discriminant(&info.command),
             "{} names {earlier:?} and {:?}",
             info.message,

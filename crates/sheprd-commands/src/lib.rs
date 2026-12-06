@@ -6,6 +6,7 @@
 mod request;
 mod shortcuts;
 pub use request::request;
+pub use sheprd_chat_protocol::Agent;
 pub use shortcuts::CTRL_SHORTCUTS;
 #[cfg(any(test, feature = "test-support"))]
 pub use shortcuts::platform_default;
@@ -82,6 +83,10 @@ pub enum Command {
     /// Lists the focused chat's earlier sessions of its project, as a typed
     /// `/resume` does, to continue one as a chat.
     ResumeChat,
+    /// Opens a tab running a chat with this agent, as the tab strip's
+    /// launcher does.
+    #[serde(skip)]
+    NewChat(Agent),
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -174,7 +179,8 @@ pub struct CommandInfo {
     pub name: &'static str,
     /// The Fluent message naming the command for people, in the app's
     /// `locales/*/commands.ftl`. A numbered command passes its
-    /// [`Command::number`] as `$number`.
+    /// [`Command::number`] as `$number`, and a new-chat command its
+    /// [`Command::agent`]'s display name as `$agent`.
     pub message: &'static str,
 }
 
@@ -185,6 +191,14 @@ impl Command {
             Self::TabNumber(number) | Self::WorkspaceNumber(number) | Self::AgentNumber(number) => {
                 Some(number)
             }
+            _ => None,
+        }
+    }
+
+    /// The agent a new-chat command starts.
+    pub fn agent(self) -> Option<Agent> {
+        match self {
+            Self::NewChat(agent) => Some(agent),
             _ => None,
         }
     }
@@ -696,6 +710,51 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::ResumeChat,
         name: "resume_chat",
         message: "commands-resume-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Antigravity),
+        name: "new_antigravity_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Claude),
+        name: "new_claude_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Codex),
+        name: "new_codex_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Copilot),
+        name: "new_copilot_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Gemini),
+        name: "new_gemini_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Kimi),
+        name: "new_kimi_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Muse),
+        name: "new_muse_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Opencode),
+        name: "new_opencode_chat",
+        message: "commands-new-chat",
+    },
+    CommandInfo {
+        command: Command::NewChat(Agent::Pi),
+        name: "new_pi_chat",
+        message: "commands-new-chat",
     },
     CommandInfo {
         command: Command::IncreaseFontSize,

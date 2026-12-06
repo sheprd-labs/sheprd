@@ -115,6 +115,15 @@ fn catalog_has_all_native_commands_and_gpui_shortcuts() {
         (MirrorCorePane, &[]),
         (ConvertToChat, &[]),
         (ResumeChat, &[]),
+        (NewChat(Agent::Antigravity), &[]),
+        (NewChat(Agent::Claude), &[]),
+        (NewChat(Agent::Codex), &[]),
+        (NewChat(Agent::Copilot), &[]),
+        (NewChat(Agent::Gemini), &[]),
+        (NewChat(Agent::Kimi), &[]),
+        (NewChat(Agent::Muse), &[]),
+        (NewChat(Agent::Opencode), &[]),
+        (NewChat(Agent::Pi), &[]),
         (IncreaseFontSize, &["cmd-=", "cmd-+"]),
         (DecreaseFontSize, &["cmd--"]),
         (ResetFontSize, &["cmd-0"]),
@@ -171,10 +180,28 @@ fn catalog_has_all_native_commands_and_gpui_shortcuts() {
             TabNumber(number) => json!({"TabNumber": number}),
             WorkspaceNumber(number) => json!({"WorkspaceNumber": number}),
             AgentNumber(number) => json!({"AgentNumber": number}),
+            // Bound by name only; `Agent` has no serialized form here.
+            NewChat(_) => continue,
             _ => json!(format!("{command:?}")),
         };
         assert_eq!(serde_json::from_value::<Command>(value).unwrap(), command);
     }
+}
+
+#[test]
+fn every_agent_has_one_new_chat_command_named_after_it() {
+    for &agent in Agent::ALL {
+        let infos: Vec<_> = COMMANDS
+            .iter()
+            .filter(|info| info.command == Command::NewChat(agent))
+            .collect();
+        assert_eq!(infos.len(), 1, "{agent:?}");
+        assert_eq!(infos[0].name, format!("new_{}_chat", agent.name()));
+        assert_eq!(infos[0].message, "commands-new-chat");
+        assert_eq!(infos[0].command.agent(), Some(agent));
+        assert!(request(infos[0].command, &snapshot()).is_none());
+    }
+    assert_eq!(Command::ResumeChat.agent(), None);
 }
 
 /// `cmd--` is the one shortcut whose key is itself the separator, so it

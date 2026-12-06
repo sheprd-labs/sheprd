@@ -705,6 +705,7 @@ impl SheprdWindow {
                 return;
             }
             Command::ResumeChat => return self.resume_chat_or_flash(window, cx),
+            Command::NewChat(agent) => return self.start_chat_or_flash(agent, cx),
             // A focused page zooms instead of the terminal font, and keeps
             // the keyboard if it held it.
             Command::IncreaseFontSize | Command::DecreaseFontSize | Command::ResetFontSize

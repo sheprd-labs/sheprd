@@ -7,6 +7,8 @@ fn every_catalog_command_names_an_english_message_with_its_arguments() {
     for info in COMMANDS {
         let wanted: &[&str] = if info.command.number().is_some() {
             &["number"]
+        } else if info.command.agent().is_some() {
+            &["agent"]
         } else {
             &[]
         };
@@ -25,6 +27,15 @@ fn numbered_commands_say_their_number_in_english_without_isolation() {
     assert_eq!(command_english(info), "Focus Tab 3");
     // The window's text isolates the number, as every placeable.
     assert_eq!(command(info), "Focus Tab \u{2068}3\u{2069}");
+}
+
+#[test]
+fn new_chat_commands_say_their_agent_in_english() {
+    let info = COMMANDS
+        .iter()
+        .find(|info| info.name == "new_claude_chat")
+        .unwrap();
+    assert_eq!(command_english(info), "New Claude Chat");
 }
 
 /// The build script embeds the English catalog; the table `fl!` searches

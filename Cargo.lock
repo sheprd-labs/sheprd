@@ -11574,6 +11574,7 @@ dependencies = [
  "gpui-pre",
  "serde",
  "serde_json",
+ "sheprd-chat-protocol",
  "sheprd-client",
 ]
 

@@ -48,6 +48,8 @@ commands-move-pane = Move Pane…
 commands-move-tab-next = Move Tab Right
 commands-move-tab-previous = Move Tab Left
 commands-new-browser-tab = New Browser Tab
+# $agent is the agent's name, such as Claude or Codex.
+commands-new-chat = New { $agent } Chat
 commands-new-core-terminal = New Herdr 2 Terminal
 commands-new-machine = New Virtual Mac
 commands-mirror-core-pane = Mirror Herdr 2 Pane

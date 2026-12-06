@@ -375,6 +375,10 @@ project_roots = []
 # close_window = "cmd-alt-shift-w"
 # Unbound by default: themes, reconnect, logs, about, worktree_notes,
 # edit_worktree_note, review_changes, git_menu, toggle_annotate.
+# Also unbound: one new chat per agent, as the tab strip's launcher opens:
+# new_claude_chat, new_codex_chat, new_gemini_chat, new_copilot_chat,
+# new_opencode_chat, new_pi_chat, new_kimi_chat, new_muse_chat, and
+# new_antigravity_chat.
 
 # What the focused pane receives instead of a keystroke, as Ghostty's text:
 # binds do. The value is a key a terminal can receive (ctrl-a, home, alt-b,

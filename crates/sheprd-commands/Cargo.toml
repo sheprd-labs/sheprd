@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 sheprd-client.workspace = true
+# The agents a new-chat command starts.
+sheprd-chat-protocol.workspace = true
 serde.workspace        = true
 serde_json.workspace   = true
 

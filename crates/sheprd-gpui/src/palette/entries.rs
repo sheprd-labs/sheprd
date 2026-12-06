@@ -86,6 +86,8 @@ impl SheprdWindow {
             entry.parent = entry.parent.map(|parent| parent + base);
             entry
         }));
+        // Only the agents the tab strip's launcher would offer.
+        let chat_agents = self.chat_agents();
         entries.extend(
             COMMANDS
                 .iter()
@@ -99,6 +101,7 @@ impl SheprdWindow {
                     }
                     Command::ToggleMenuBar => crate::menus::IN_WINDOW,
                     Command::OpenMachine | Command::NewMachine => cfg!(target_os = "macos"),
+                    Command::NewChat(agent) => chat_agents.contains(&agent),
                     _ => true,
                 })
                 .map(|info| {

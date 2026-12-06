@@ -403,3 +403,22 @@ fn a_fixed_choice_starts_the_agent_alone() {
         );
     }
 }
+
+/// A `[keybindings]` entry such as `new_codex_chat` opens the same tab as
+/// the launcher's button for that agent.
+#[gpui::test]
+fn a_new_chat_command_opens_a_tab_with_its_agent(cx: &mut gpui::TestAppContext) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            view.command(crate::Command::NewChat(Agent::Codex), window, cx);
+            assert!(view.chat_starting());
+            assert!(view.flash.is_none(), "{:?}", view.flash);
+        })
+    });
+    let tab = peer.request();
+    assert_eq!(tab["method"], "tab.create");
+    assert_eq!(tab["params"]["label"], "Codex");
+}

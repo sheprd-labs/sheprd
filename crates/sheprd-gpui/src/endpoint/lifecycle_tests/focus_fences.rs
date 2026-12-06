@@ -201,7 +201,13 @@ fn every_focus_changing_command_fences_immediate_input_until_ack_and_surface(
                             + usize::from(!view.live.supports_edit_scrollback)
                             + usize::from(!crate::menus::IN_WINDOW)
                             // Open and New Virtual Mac show only on macOS.
-                            + 2 * usize::from(!cfg!(target_os = "macos"));
+                            + 2 * usize::from(!cfg!(target_os = "macos"))
+                            // New chats with agents this window cannot start.
+                            + crate::controls::COMMANDS
+                                .iter()
+                                .filter_map(|info| info.command.agent())
+                                .filter(|agent| !view.chat_agents().contains(agent))
+                                .count();
                         for _ in 0..crate::controls::COMMANDS.len() - 2 - hidden {
                             view.palette_key(&key("down"), window, cx);
                         }

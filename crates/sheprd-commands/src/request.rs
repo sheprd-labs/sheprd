@@ -166,6 +166,7 @@ pub fn request(command: Command, snapshot: &ClientShellSnapshot) -> Option<(Meth
         | Command::MirrorCorePane
         | Command::ConvertToChat
         | Command::ResumeChat
+        | Command::NewChat(_)
         | Command::IncreaseFontSize
         | Command::DecreaseFontSize
         | Command::ResetFontSize
