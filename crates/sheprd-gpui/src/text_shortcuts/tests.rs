@@ -8,6 +8,16 @@ fn shortcut(id: &str, title: &str, text: &str) -> TextShortcut {
         id: id.into(),
         title: title.into(),
         text: text.into(),
+        uses: 0,
+    }
+}
+
+fn used(id: &str, title: &str, text: &str, uses: u64) -> TextShortcut {
+    TextShortcut {
+        id: id.into(),
+        title: title.into(),
+        text: text.into(),
+        uses,
     }
 }
 
@@ -79,27 +89,85 @@ fn the_host_script_runs_the_subcommand_without_installing() {
 }
 
 #[test]
-fn the_editor_saves_deletes_and_reorders_in_place() {
+fn the_editor_saves_in_place_preserving_uses_and_deletes() {
     let list = vec![
-        shortcut("a", "", "one"),
-        shortcut("b", "", "two"),
-        shortcut("c", "", "three"),
+        used("a", "", "one", 3),
+        used("b", "", "two", 2),
+        used("c", "", "three", 0),
     ];
     let ids = |list: &[TextShortcut]| list.iter().map(|own| own.id.clone()).collect::<Vec<_>>();
     let saved = with_saved(&list, shortcut("b", "Two", "two!"));
     assert_eq!(ids(&saved), ["a", "b", "c"]);
     assert_eq!(saved[1].title, "Two");
+    assert_eq!(saved[1].uses, 2, "editing keeps the shortcut's use count");
     assert_eq!(
         ids(&with_saved(&list, shortcut("d", "", "four"))),
         ["a", "b", "c", "d"]
     );
     assert_eq!(ids(&without(&list, "b")), ["a", "c"]);
     assert_eq!(ids(&without(&list, "z")), ["a", "b", "c"]);
-    assert_eq!(ids(&moved(&list, "b", true)), ["b", "a", "c"]);
-    assert_eq!(ids(&moved(&list, "b", false)), ["a", "c", "b"]);
-    assert_eq!(ids(&moved(&list, "a", true)), ["a", "b", "c"]);
-    assert_eq!(ids(&moved(&list, "c", false)), ["a", "b", "c"]);
-    assert_eq!(ids(&moved(&list, "z", true)), ["a", "b", "c"]);
+}
+
+#[test]
+fn an_older_daemon_stripping_uses_keeps_local_counts_only_after_proven() {
+    let offered = TextShortcuts::new([used("b", "", "two", 4), used("a", "", "one", 1)], 100);
+    let stripped_same =
+        TextShortcuts::new([shortcut("b", "", "two"), shortcut("a", "", "one")], 100);
+    // Before proving the daemon drops uses, an in-flight all-zero reply from
+    // an older exchange must re-offer a newer local count rather than
+    // acknowledging it.
+    let newer_local = TextShortcuts::new([used("b", "", "two", 5), used("a", "", "one", 1)], 200);
+    assert!(!update_drops_uses(false, None, &stripped_same));
+    assert_eq!(
+        settle(&newer_local, 100, stripped_same.clone(), None, false, NOW),
+        Settled::Again
+    );
+    assert!(!acknowledges(
+        &stripped_same.shortcuts,
+        &newer_local.shortcuts,
+        false,
+        false
+    ));
+
+    // A refusal with a strictly newer timestamp does not prove `drops_uses`.
+    let stripped_newer =
+        TextShortcuts::new([shortcut("b", "", "two"), shortcut("a", "", "one")], 200);
+    assert!(!update_drops_uses(false, Some(&offered), &stripped_newer));
+
+    // Accepting an offer with non-zero uses and answering with stripped zeros
+    // proves the daemon drops uses.
+    let drops = update_drops_uses(false, Some(&offered), &stripped_same);
+    assert!(drops);
+    assert_eq!(
+        settle(&offered, 100, stripped_same.clone(), None, drops, NOW),
+        Settled::Keep
+    );
+    assert!(acknowledges(
+        &stripped_same.shortcuts,
+        &offered.shortcuts,
+        true,
+        drops
+    ));
+    assert_eq!(
+        settle(&offered, 100, stripped_newer, None, drops, NOW),
+        Settled::Raise(TextShortcuts::new(offered.shortcuts.clone(), 200))
+    );
+
+    // Even once proven, an older reply from `offered_ms = 100` cannot settle
+    // or acknowledge a newer local edit at `updated_ms = 200`.
+    assert_eq!(
+        settle(&newer_local, 100, stripped_same.clone(), None, drops, NOW),
+        Settled::Again
+    );
+    assert!(!acknowledges(
+        &stripped_same.shortcuts,
+        &newer_local.shortcuts,
+        false,
+        drops
+    ));
+
+    // Seeing non-zero uses clears `drops_uses` (e.g. after daemon upgrade).
+    assert!(!update_drops_uses(true, Some(&offered), &offered));
 }
 
 #[test]
@@ -113,7 +181,7 @@ fn a_newer_copy_on_a_computer_is_taken() {
     let current = list(&["carry on"], 10);
     let stood = list(&["carry on", "explain"], 20);
     assert_eq!(
-        settle(&current, 10, stood.clone(), None, NOW),
+        settle(&current, 10, stood.clone(), None, false, NOW),
         Settled::Take(stood)
     );
 }
@@ -122,13 +190,13 @@ fn a_newer_copy_on_a_computer_is_taken() {
 fn a_computer_holding_these_shortcuts_changes_nothing() {
     let current = list(&["carry on"], 10);
     assert_eq!(
-        settle(&current, 10, current.clone(), None, NOW),
+        settle(&current, 10, current.clone(), None, false, NOW),
         Settled::Keep
     );
     // A daemon whose clock runs behind stamps them by its own: the stamp
     // here is never lowered to match.
     assert_eq!(
-        settle(&current, 10, list(&["carry on"], 8), None, NOW),
+        settle(&current, 10, list(&["carry on"], 8), None, false, NOW),
         Settled::Keep
     );
 }
@@ -137,13 +205,13 @@ fn a_computer_holding_these_shortcuts_changes_nothing() {
 fn an_edit_made_during_an_exchange_is_offered_again() {
     let current = list(&["explain"], 30);
     assert_eq!(
-        settle(&current, 10, list(&["carry on"], 10), None, NOW),
+        settle(&current, 10, list(&["carry on"], 10), None, false, NOW),
         Settled::Again
     );
     // Unless the computer's copy is newer still, which wins whole.
     let later = list(&["review"], 40);
     assert_eq!(
-        settle(&current, 10, later.clone(), None, NOW),
+        settle(&current, 10, later.clone(), None, false, NOW),
         Settled::Take(later)
     );
 }
@@ -154,14 +222,17 @@ fn a_delayed_answer_cannot_undo_a_save_made_since() {
     // slower clock. The stamp here stays 5000, so a save comes after it.
     let x = list(&["carry on"], 5_000);
     assert_eq!(
-        settle(&x, 5_000, list(&["carry on"], 4_000), None, NOW),
+        settle(&x, 5_000, list(&["carry on"], 4_000), None, false, NOW),
         Settled::Keep
     );
     let y = edited(&x, vec![shortcut("y", "", "review")], 4_500);
     assert_eq!(y.updated_ms, 5_001);
     // The second computer's answer, X at 5000, arrives late: Y stands.
     let known = list(&["old"], 1);
-    assert_eq!(settle(&y, 5_000, x, Some(&known), NOW), Settled::Again);
+    assert_eq!(
+        settle(&y, 5_000, x, Some(&known), false, NOW),
+        Settled::Again
+    );
 }
 
 #[test]
@@ -176,7 +247,7 @@ fn an_edit_on_a_computer_with_a_slower_clock_is_taken() {
     // A phone edits there, stamped by the host's slower clock.
     let phone = list(&["review the diff"], 4_500);
     assert_eq!(
-        settle(&current, 5_000, phone, Some(&held), NOW),
+        settle(&current, 5_000, phone, Some(&held), false, NOW),
         Settled::Take(list(&["review the diff"], 5_001)),
         "taken after the copy it replaces, so it goes on to the others"
     );
@@ -184,7 +255,7 @@ fn an_edit_on_a_computer_with_a_slower_clock_is_taken() {
     // does not hold the copy after all, so it is offered again.
     let again = list(&["old"], 4_000);
     assert_eq!(
-        settle(&current, 5_000, again.clone(), Some(&again), NOW),
+        settle(&current, 5_000, again.clone(), Some(&again), false, NOW),
         Settled::Again
     );
 }
@@ -193,14 +264,14 @@ fn an_edit_on_a_computer_with_a_slower_clock_is_taken() {
 fn an_answer_edited_far_in_the_future_is_not_taken() {
     let current = list(&["carry on"], 10);
     let ahead = list(&["from a fast clock"], NOW + FUTURE_TOLERANCE_MS + 1);
-    assert_eq!(settle(&current, 10, ahead, None, NOW), Settled::Keep);
+    assert_eq!(settle(&current, 10, ahead, None, false, NOW), Settled::Keep);
     let slightly = list(&["a minute ahead"], NOW + 60_000);
     assert_eq!(
-        settle(&current, 10, slightly.clone(), None, NOW),
+        settle(&current, 10, slightly.clone(), None, false, NOW),
         Settled::Take(slightly)
     );
     assert_eq!(
-        settle(&current, 10, list(&["max"], u64::MAX), None, NOW),
+        settle(&current, 10, list(&["max"], u64::MAX), None, false, NOW),
         Settled::Keep
     );
 }
@@ -226,7 +297,14 @@ fn computers_converge_on_the_latest_edit() {
                 *computer = computer.clone().merged(copy.clone(), 100);
             }
             let before = known.replace(computer.clone());
-            match settle(&copy, offered_ms, computer.clone(), before.as_ref(), NOW) {
+            match settle(
+                &copy,
+                offered_ms,
+                computer.clone(),
+                before.as_ref(),
+                false,
+                NOW,
+            ) {
                 Settled::Take(taken) | Settled::Raise(taken) => copy = taken,
                 Settled::Again => *held = None,
                 Settled::Keep => {}
@@ -250,7 +328,7 @@ fn a_later_time_for_the_same_shortcuts_is_kept() {
     let current = list(&["carry on"], 100);
     let back = list(&["carry on"], 300);
     assert_eq!(
-        settle(&current, 100, back.clone(), None, NOW),
+        settle(&current, 100, back.clone(), None, false, NOW),
         Settled::Raise(back.clone())
     );
     // So a save here, by a clock reading 250, still comes after it.
@@ -274,7 +352,7 @@ fn an_edit_and_its_undo_made_here_still_reach_a_computer_that_was_away() {
     let stood = host.clone().merged(current.clone(), 260);
     assert_eq!(stood.shortcuts, current.shortcuts);
     assert_eq!(
-        settle(&current, 300, stood, Some(&host), NOW),
+        settle(&current, 300, stood, Some(&host), false, NOW),
         Settled::Keep
     );
 }

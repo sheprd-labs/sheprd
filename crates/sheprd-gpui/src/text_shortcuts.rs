@@ -17,7 +17,9 @@ pub use error::Error;
 
 use crate::device_tags::Daemon;
 use gpui::{App, BorrowAppContext, Global};
-use sheprd_remote_control::control::shortcuts::{TextShortcut, TextShortcuts};
+use sheprd_remote_control::control::shortcuts::{
+    TextShortcut, TextShortcuts, record_use, same_or_stripped_uses,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, atomic::AtomicBool},
@@ -54,6 +56,8 @@ pub(crate) enum Settled {
 /// What `stood`, the computer's answer to an exchange made when the copy
 /// was edited at `offered_ms`, does to `current`, the copy now, at
 /// `now_ms`. `known` is what that computer answered before, whole.
+/// `drops_uses` is true only after the computer was proven to strip `uses`
+/// when accepting an offer with non-zero use counts.
 ///
 /// Edit times come from different clocks, so they only order edits made
 /// on one. An answer that changed since `known` without being newer than
@@ -66,6 +70,7 @@ pub(crate) fn settle(
     offered_ms: u64,
     stood: TextShortcuts,
     known: Option<&TextShortcuts>,
+    drops_uses: bool,
     now_ms: u64,
 ) -> Settled {
     if stood.updated_ms > now_ms.saturating_add(FUTURE_TOLERANCE_MS) {
@@ -73,6 +78,20 @@ pub(crate) fn settle(
     } else if stood.shortcuts == current.shortcuts {
         if stood.updated_ms > current.updated_ms {
             Settled::Raise(stood)
+        } else {
+            Settled::Keep
+        }
+    } else if drops_uses
+        && current.updated_ms == offered_ms
+        && same_or_stripped_uses(&stood.shortcuts, &current.shortcuts)
+    {
+        if stood.updated_ms > current.updated_ms {
+            // An older daemon stripped `uses`; raise the stamp without
+            // losing the use counts kept here.
+            Settled::Raise(TextShortcuts::new(
+                current.shortcuts.clone(),
+                stood.updated_ms,
+            ))
         } else {
             Settled::Keep
         }
@@ -86,6 +105,38 @@ pub(crate) fn settle(
         let updated_ms = stood.updated_ms.max(current.updated_ms.saturating_add(1));
         Settled::Take(TextShortcuts::new(stood.shortcuts, updated_ms))
     }
+}
+
+/// Whether `stood` proves that a computer accepted `offered` (which had
+/// non-zero `uses`) and stripped its `uses` counts, or preserves `uses`.
+pub(crate) fn update_drops_uses(
+    drops_uses: bool,
+    offered: Option<&TextShortcuts>,
+    stood: &TextShortcuts,
+) -> bool {
+    if stood.shortcuts.iter().any(|shortcut| shortcut.uses > 0) {
+        false
+    } else if let Some(offered) = offered
+        && stood.updated_ms <= offered.updated_ms
+        && offered.shortcuts.iter().any(|shortcut| shortcut.uses > 0)
+        && same_or_stripped_uses(&stood.shortcuts, &offered.shortcuts)
+    {
+        true
+    } else {
+        drops_uses
+    }
+}
+
+/// Whether `held` (what a computer answered an exchange made at `offered_ms`
+/// with) acknowledges the copy now in `current`. An older reply from before a
+/// newer local edit never acknowledges the newer edit via stripped counts.
+pub(crate) fn acknowledges(
+    held: &[TextShortcut],
+    current: &[TextShortcut],
+    unchanged_since_offer: bool,
+    drops_uses: bool,
+) -> bool {
+    held == current || (drops_uses && unchanged_since_offer && same_or_stripped_uses(held, current))
 }
 
 /// Whether an exchange offers the copy edited at `current_ms` to a
@@ -129,12 +180,15 @@ pub(crate) fn drafted(draft: &str, text: &str) -> String {
     }
 }
 
-/// `list` with `shortcut` saved: in its place when one has its id, else
-/// last.
-pub(crate) fn with_saved(list: &[TextShortcut], shortcut: TextShortcut) -> Vec<TextShortcut> {
+/// `list` with `shortcut` saved: in its place when one has its id (keeping its
+/// use count), else last.
+pub(crate) fn with_saved(list: &[TextShortcut], mut shortcut: TextShortcut) -> Vec<TextShortcut> {
     let mut list = list.to_vec();
     match list.iter_mut().find(|own| own.id == shortcut.id) {
-        Some(own) => *own = shortcut,
+        Some(own) => {
+            shortcut.uses = own.uses.max(shortcut.uses);
+            *own = shortcut;
+        }
         None => list.push(shortcut),
     }
     list
@@ -143,24 +197,6 @@ pub(crate) fn with_saved(list: &[TextShortcut], shortcut: TextShortcut) -> Vec<T
 /// `list` without the shortcut whose id is `id`.
 pub(crate) fn without(list: &[TextShortcut], id: &str) -> Vec<TextShortcut> {
     list.iter().filter(|own| own.id != id).cloned().collect()
-}
-
-/// `list` with the shortcut whose id is `id` one place earlier (`up`) or
-/// later; unchanged at either end.
-pub(crate) fn moved(list: &[TextShortcut], id: &str, up: bool) -> Vec<TextShortcut> {
-    let mut list = list.to_vec();
-    let Some(index) = list.iter().position(|own| own.id == id) else {
-        return list;
-    };
-    let other = if up {
-        index.checked_sub(1)
-    } else {
-        Some(index + 1).filter(|other| *other < list.len())
-    };
-    if let Some(other) = other {
-        list.swap(index, other);
-    }
-    list
 }
 
 /// A new shortcut's id, as the phone makes them.
@@ -180,6 +216,9 @@ struct Link {
     /// The edit of this app's copy, by its time here, that the computer
     /// holds: an exchange offers only a later one.
     held_ms: Option<u64>,
+    /// True once this computer accepted an offer with non-zero `uses` and
+    /// answered with the same entries stripped to zero.
+    drops_uses: bool,
 }
 
 /// The newest copy of the shortcuts and each computer's link to its daemon.
@@ -228,10 +267,11 @@ impl Store {
             return;
         }
         let changed = cx.update_global::<Self, _>(|this, _| {
-            if this.list.shortcuts == shortcuts {
+            let next = edited(&this.list, shortcuts, now_ms());
+            if this.list.shortcuts == next.shortcuts {
                 return false;
             }
-            this.list = Arc::new(edited(&this.list, shortcuts, now_ms()));
+            this.list = Arc::new(next);
             for id in this.daemons.keys() {
                 this.links.entry(id.clone()).or_default().due = true;
             }
@@ -241,6 +281,16 @@ impl Store {
             cx.refresh_windows();
             Self::tick(cx);
         }
+    }
+
+    /// Records that the shortcut whose id is `id` was used, raising its count
+    /// and moving it ahead of shortcuts used no more often.
+    pub(crate) fn record_use(cx: &mut App, id: &str) {
+        let current = Self::current(cx);
+        let Some(next) = record_use(&current.shortcuts, id) else {
+            return;
+        };
+        Self::set(cx, next);
     }
 
     /// Tells which computers a window can reach. Windows report every poll,
@@ -283,13 +333,14 @@ impl Store {
             link.due = false;
             link.last = Some(Instant::now());
             let offer = offers(current.updated_ms, link.held_ms).then(|| (*current).clone());
+            let offered = offer.clone();
             let offered_ms = current.updated_ms;
             let task = cx
                 .background_executor()
                 .spawn(async move { sync::exchange(&daemon, offer, &AtomicBool::new(false)) });
             cx.spawn(async move |cx| {
                 let answer = task.await;
-                cx.update(|cx| Self::answered(cx, &id, offered_ms, answer));
+                cx.update(|cx| Self::answered(cx, &id, offered_ms, offered, answer));
             })
             .detach();
         }
@@ -299,6 +350,7 @@ impl Store {
         cx: &mut App,
         id: &str,
         offered_ms: u64,
+        offered: Option<TextShortcuts>,
         answer: Result<Option<TextShortcuts>, Error>,
     ) {
         let stood = match answer {
@@ -314,9 +366,19 @@ impl Store {
             let Some(stood) = stood else {
                 return false;
             };
+            link.drops_uses = update_drops_uses(link.drops_uses, offered.as_ref(), &stood);
+            let drops_uses = link.drops_uses;
             let known = link.known.replace(stood.clone());
             let held = stood.shortcuts.clone();
-            let changed = match settle(&this.list, offered_ms, stood, known.as_ref(), now_ms()) {
+            let unchanged_since_offer = this.list.updated_ms == offered_ms;
+            let changed = match settle(
+                &this.list,
+                offered_ms,
+                stood,
+                known.as_ref(),
+                drops_uses,
+                now_ms(),
+            ) {
                 Settled::Take(taken) => {
                     this.list = Arc::new(taken);
                     // Every other computer still holds the older copy.
@@ -338,7 +400,12 @@ impl Store {
                 Settled::Keep => false,
             };
             // The computer holds the copy as it stands here now.
-            if held == this.list.shortcuts {
+            if acknowledges(
+                &held,
+                &this.list.shortcuts,
+                unchanged_since_offer,
+                drops_uses,
+            ) {
                 let updated_ms = this.list.updated_ms;
                 this.links.entry(id.to_owned()).or_default().held_ms = Some(updated_ms);
             }
