@@ -83,6 +83,8 @@ mod local_counts_chip;
 #[cfg(test)]
 mod mark_sizes;
 #[cfg(test)]
+mod merged_hosts;
+#[cfg(test)]
 mod minimal_pull_requests;
 #[cfg(test)]
 mod mod_places;
@@ -772,10 +774,11 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
                 mode: crate::config::LayoutMode::from(crate::config::Density::Comfortable),
                 ..Default::default()
             },
-            // The plain sidebar, at the window's edge; the activity bar's
-            // tests turn the bar on.
+            // The plain sidebar, at the window's edge; the activity bar's and
+            // merged-host tests turn those flags on explicitly.
             sidebar_style: crate::config::SidebarStyle {
                 activity_bar: false,
+                merge_hosts: false,
                 ..Default::default()
             },
             // Disable window controls so the menu bar's movable handler doesn't
@@ -948,6 +951,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         input_probe: crate::smoke::InputProbe::default(),
         sidebar_scroll: Default::default(),
         sidebar_revealed: Default::default(),
+        sidebar_link: Default::default(),
         sidebar_pin_reveal: Default::default(),
         sidebar_nested_reveal: Default::default(),
         sidebar_nested_tab_reorder: Default::default(),
