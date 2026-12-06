@@ -333,6 +333,7 @@ impl SheprdWindow {
             selection_epoch: 0,
             selection_follow: Default::default(),
             sent_focus: None,
+            sequence: None,
             server_keys: None,
             sessions: sessions::Sessions::default(),
             sessions_anchor: Default::default(),

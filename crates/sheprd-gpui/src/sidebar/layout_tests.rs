@@ -871,6 +871,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         active: false,
         activity: Default::default(),
         sent_focus: None,
+        sequence: None,
         bounds: Bounds::default(),
         title: crate::WINDOW_TITLE.to_owned(),
         titlebar_width: 0.,

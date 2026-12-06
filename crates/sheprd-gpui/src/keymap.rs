@@ -11,6 +11,7 @@ mod custom;
 pub(crate) mod daemon;
 mod error;
 mod host;
+mod sequences;
 
 pub(crate) use custom::Reach;
 pub(crate) use daemon::DaemonKeys;
@@ -18,6 +19,7 @@ pub(crate) use error::Error;
 #[cfg(test)]
 pub(crate) use host::secondary_key;
 pub(crate) use host::{HOST_OS, parse_keystroke, secondary};
+pub(crate) use sequences::{Sequence, SequenceTable, Step, resolve as resolve_sequences};
 
 use crate::{
     Result,
@@ -146,6 +148,8 @@ pub struct Keymap {
     /// Keystrokes the focused pane receives as another keystroke or as text.
     /// No command is bound to them, so GPUI's keymap never claims them first.
     pane_keys: Vec<(Keystroke, PaneKey)>,
+    /// The `[sequences]`, each bound directly by its keys.
+    sequences: Vec<Sequence>,
 }
 
 impl Default for Keymap {
@@ -177,6 +181,17 @@ impl Keymap {
     pub(crate) fn with_overrides(
         overrides: &BTreeMap<String, Binding>,
         pane_keys: &PaneKeys,
+        keys: &DaemonKeys,
+    ) -> Result<Self> {
+        Self::with_sequences(overrides, pane_keys, &[], keys)
+    }
+
+    /// [`Self::with_overrides`], with `sequences` claiming their keys after
+    /// the `[keybindings]` and pane keys do.
+    pub(crate) fn with_sequences(
+        overrides: &BTreeMap<String, Binding>,
+        pane_keys: &PaneKeys,
+        sequences: &[Sequence],
         keys: &DaemonKeys,
     ) -> Result<Self> {
         let mut configured = vec![None; COMMANDS.len()];
@@ -231,7 +246,11 @@ impl Keymap {
                 .into());
             }
         }
-        Ok(Self::layer(entries, &claimed, keys, pane_keys))
+        sequences::claim(sequences, &mut claimed)?;
+        Ok(Self {
+            sequences: sequences.to_vec(),
+            ..Self::layer(entries, &claimed, keys, pane_keys)
+        })
     }
 
     /// Herdr owns and validates its own file, so a daemon binding this client
@@ -333,6 +352,7 @@ impl Keymap {
             navigate_up: keys.navigate_up.clone(),
             navigate_down: keys.navigate_down.clone(),
             pane_keys,
+            sequences: Vec::new(),
         }
     }
 
@@ -388,6 +408,21 @@ impl Keymap {
                     .filter(|shortcut| shortcut.chord.is_none())
                     .map(move |shortcut| (info.command, shortcut.label.as_str()))
             })
+    }
+
+    /// Each keystroke GPUI binds to a sequence, with the sequence's index.
+    pub(crate) fn sequence_bindings(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.sequences
+            .iter()
+            .enumerate()
+            .flat_map(|(index, sequence)| {
+                sequence.keys.iter().map(move |key| (index, key.as_str()))
+            })
+    }
+
+    /// The sequence a [`crate::actions::RunSequence`] names.
+    pub(crate) fn sequence(&self, index: usize) -> Option<&Sequence> {
+        self.sequences.get(index)
     }
 
     /// The first prefix as shown to the user, while chords can use one.
@@ -473,6 +508,15 @@ fn typed_matches(typed: &Keystroke, bound: &Keystroke) -> bool {
 fn has_modifier(keystroke: &Keystroke) -> bool {
     let modifiers = keystroke.modifiers;
     modifiers.platform || modifiers.control || modifiers.alt || modifiers.function
+}
+
+/// F1 to F24, which type nothing, so they may be bound without a modifier.
+fn is_function_key(keystroke: &Keystroke) -> bool {
+    keystroke
+        .key
+        .strip_prefix('f')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=24).contains(&number))
 }
 
 /// The built-in pane keys. The line-editing chords are macOS only: Ghostty
@@ -575,12 +619,7 @@ fn parse(command: &'static str, keystroke: &str) -> Result<Keystroke> {
         keystroke: keystroke.to_owned(),
         source,
     })?;
-    let function_key = parsed
-        .key
-        .strip_prefix('f')
-        .and_then(|number| number.parse::<u8>().ok())
-        .is_some_and(|number| (1..=24).contains(&number));
-    if !has_modifier(&parsed) && !function_key {
+    if !has_modifier(&parsed) && !is_function_key(&parsed) {
         return Err(Error::KeystrokeWithoutModifier {
             command,
             keystroke: keystroke.to_owned(),

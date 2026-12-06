@@ -59,6 +59,7 @@ pub(crate) use notices::NoticeCard;
 mod report_issue;
 mod select_hint;
 mod selection;
+mod sequence;
 mod server_keys;
 mod skill_offer;
 mod sound;
@@ -421,6 +422,8 @@ pub(crate) struct SheprdWindow {
     pub(crate) selection_epoch: u64,
     pub(crate) selection_follow: selection::Follow,
     pub(crate) sent_focus: Option<bool>,
+    /// The `[sequences]` entry still running, if any.
+    pub(crate) sequence: Option<sequence::Run>,
     /// The selected device's server keymap, when it opted into one.
     pub(crate) server_keys: Option<server_keys::ServerKeymap>,
     /// Local sessions on this machine, scanned on a worker while the popup is open.
@@ -693,6 +696,7 @@ impl SheprdWindow {
         };
         let old_tab = focused_tab(&self.live);
         self.poll_endpoints(cx);
+        self.advance_sequence(window, cx);
         let own = window.window_handle().window_id();
         self.follow_focus(own, std::time::Instant::now(), cx);
         if self

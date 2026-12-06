@@ -48,6 +48,10 @@ commands-move-pane = Move Pane…
 commands-move-tab-next = Move Tab Right
 commands-move-tab-previous = Move Tab Left
 commands-new-browser-tab = New Browser Tab
+# A key from the config's [sequences] was pressed while another sequence ran.
+commands-sequence-busy = Sequence { $name } is still running
+# $step counts from 1.
+commands-sequence-stopped = Sequence { $name } stopped before step { $step }: the window was not ready for it
 commands-new-core-terminal = New Herdr 2 Terminal
 commands-new-machine = New Virtual Mac
 commands-mirror-core-pane = Mirror Herdr 2 Pane

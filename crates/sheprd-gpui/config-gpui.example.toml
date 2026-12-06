@@ -376,6 +376,15 @@ project_roots = []
 # Unbound by default: themes, reconnect, logs, about, worktree_notes,
 # edit_worktree_note, review_changes, git_menu, toggle_annotate.
 
+# One keystroke that runs several steps in order. A step is a keybindings
+# name above, or "text:" and text typed into the focused pane ("\r" is
+# Enter). Each step waits until the one before it has finished, such as a
+# new tab opening, for at most 10 seconds. A sequence's key takes over a
+# default shortcut; naming it in [keybindings] too is an error.
+# [sequences.claude]
+# keys = "cmd-alt-c"
+# run = ["new_tab", "text:claude\r"]
+
 # What the focused pane receives instead of a keystroke, as Ghostty's text:
 # binds do. The value is a key a terminal can receive (ctrl-a, home, alt-b,
 # shift-enter), or "text:" and the text to type, at most 1024 bytes; an empty

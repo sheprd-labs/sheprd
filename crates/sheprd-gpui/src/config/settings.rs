@@ -58,6 +58,7 @@ pub(super) struct Settings {
     pub(super) record_capacity: Option<bool>,
     pub(super) remote: RemoteConfig,
     pub(super) remove_merged_worktrees: Option<bool>,
+    pub(super) sequences: crate::keymap::SequenceTable,
     pub(super) show_agents: Option<bool>,
     pub(super) show_agents_header: Option<bool>,
     pub(super) show_changes_panel: Option<bool>,

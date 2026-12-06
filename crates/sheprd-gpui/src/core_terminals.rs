@@ -606,6 +606,12 @@ impl CoreTerminals {
             .any(|shown| shown.host == Host::Local && shown.panes.contains(terminal))
     }
 
+    /// Whether a terminal is still being started or brought to the front,
+    /// so input now would reach the one it replaces.
+    pub(crate) fn settling(&self) -> bool {
+        !self.wanted.is_empty() || self.focus_wanted.is_some()
+    }
+
     /// The tab and pane whose view holds the keyboard.
     pub(crate) fn focused_pane(&self, window: &Window, cx: &App) -> Option<(TabId, TerminalId)> {
         self.views
