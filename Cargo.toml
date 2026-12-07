@@ -99,7 +99,7 @@ gpui_platform        = { package = "gpui-pre-platform", version = "=0.3.12" }
 gpui-component       = { default-features = false, version = "=0.9.1" }
 # Reads local repositories for the orchestrator without starting `git`:
 # discovery, config with its includes and URL rewrites, refs, and rev-parse.
-gix                  = { default-features = false, features = ["sha1"], version = "0.90" }
+gix                  = { default-features = false, features = ["sha1"], version = "0.91" }
 # The web views behind browser tabs; `browser::page` lays them out in the window.
 wry                  = { package = "lb-wry", version = "=0.53.3" }
 # Linux X11 embedded WebKitGTK lifecycle and snapshots (forced to X11 backend and
