@@ -135,3 +135,42 @@ fn a_codex_without_skills_keeps_the_menu_as_it_was() {
         "an empty list still clears it"
     );
 }
+
+#[test]
+fn a_skill_after_sheprds_context_note_is_still_invoked() {
+    let mut bridge = opened();
+    listed(&mut bridge, json!([skill("ship-stack", true)]));
+    let outs = bridge.on_session(request(
+        2,
+        "session/prompt",
+        json!({"sessionId": THREAD, "prompt": [
+            {"type": "text", "text": "<sheprd device=\"desktop\">A note.</sheprd>"},
+            {"type": "text", "text": "/ship-stack the plan"},
+        ]}),
+    ));
+    let input = harness(&outs[0])["params"]["input"].clone();
+    assert_eq!(
+        input[0]["text"],
+        "<sheprd device=\"desktop\">A note.</sheprd>"
+    );
+    assert_eq!(input[1]["text"], "$ship-stack the plan");
+    assert_eq!(input[2]["type"], "skill");
+    assert_eq!(input[2]["name"], "ship-stack");
+}
+
+#[test]
+fn a_steered_prompt_naming_a_skill_invokes_it() {
+    let mut bridge = opened();
+    listed(&mut bridge, json!([skill("ship-stack", true)]));
+    prompt(&mut bridge, 2);
+    let outs = bridge.on_session(request(
+        3,
+        steer::METHOD,
+        json!({"sessionId": THREAD, "id": "6f0c1a52-6a43-4e0e-9d55-2a3b8f1c0d11",
+            "prompt": [{"type": "text", "text": "/ship-stack now"}]}),
+    ));
+    let call = harness(&outs[0]);
+    assert_eq!(call["method"], "turn/steer");
+    assert_eq!(call["params"]["input"][0]["text"], "$ship-stack now");
+    assert_eq!(call["params"]["input"][1]["type"], "skill");
+}

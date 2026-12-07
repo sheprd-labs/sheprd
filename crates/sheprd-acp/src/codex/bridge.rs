@@ -246,7 +246,8 @@ impl Bridge {
         ) else {
             return vec![out::reply(id, Err(out::failure("No turn is running.")))];
         };
-        let input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        let mut input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        self.invoke_skill(&mut input);
         let params = json!({
             "threadId": thread,
             "expectedTurnId": turn,

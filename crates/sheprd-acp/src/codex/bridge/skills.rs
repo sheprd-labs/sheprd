@@ -86,24 +86,24 @@ impl Bridge {
         )]
     }
 
-    /// Rewrites a prompt that starts with `/name` of a listed skill as
-    /// Codex invokes one: `$name` in the text, and the skill as an item.
+    /// Rewrites a prompt whose words start with `/name` of a listed skill
+    /// as Codex invokes one: `$name` in the text, and the skill as an item.
+    /// Sheprd's context note and a handoff can come before the person's
+    /// words, so the first text item that names a skill is the command.
     pub(super) fn invoke_skill(&self, input: &mut Vec<Value>) {
-        let Some(first) = input.first_mut() else {
+        let found = input.iter().enumerate().find_map(|(index, item)| {
+            if item.get("type").and_then(Value::as_str) != Some("text") {
+                return None;
+            }
+            let text = item.get("text").and_then(Value::as_str)?;
+            let (skill, rest) = self.skill_named(text)?;
+            Some((index, format!("${}{rest}", skill.name), skill))
+        });
+        let Some((index, text, skill)) = found else {
             return;
         };
-        if first.get("type").and_then(Value::as_str) != Some("text") {
-            return;
-        }
-        let Some(text) = first.get("text").and_then(Value::as_str) else {
-            return;
-        };
-        let Some((skill, rest)) = self.skill_named(text) else {
-            return;
-        };
-        let text = format!("${}{rest}", skill.name);
-        first["text"] = json!(text);
         let item = json!({"type": "skill", "name": skill.name, "path": skill.path});
+        input[index]["text"] = json!(text);
         input.push(item);
     }
 
