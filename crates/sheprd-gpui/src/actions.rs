@@ -211,6 +211,25 @@ pub(crate) fn edit_modifiers(modifiers: Modifiers) -> bool {
             || (CTRL_SHORTCUTS && modifiers.control && !modifiers.platform))
 }
 
+/// Whether a field's keystroke is undo (`Some(false)`) or redo
+/// (`Some(true)`): Cmd-Z and Cmd-Shift-Z on macOS; Ctrl-Z, Ctrl-Shift-Z, and
+/// Ctrl-Y on the other desktops.
+pub(crate) fn undo_key(key: &str, modifiers: Modifiers) -> Option<bool> {
+    if modifiers.alt || modifiers.function {
+        return None;
+    }
+    let held = if cfg!(target_os = "macos") {
+        modifiers.platform && !modifiers.control
+    } else {
+        modifiers.control && !modifiers.platform
+    };
+    match key {
+        "z" if held => Some(modifiers.shift),
+        "y" if held && !modifiers.shift && !cfg!(target_os = "macos") => Some(true),
+        _ => None,
+    }
+}
+
 /// Whether a field moves or deletes by word on an arrow, Backspace, or
 /// Delete: Option on macOS, Ctrl on the other desktops. Shift extends.
 pub(crate) fn word_modifiers(modifiers: Modifiers) -> bool {

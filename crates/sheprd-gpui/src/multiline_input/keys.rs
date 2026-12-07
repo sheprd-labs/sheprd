@@ -181,6 +181,19 @@ impl MultilineInput {
         if matches!(key, "enter" | "escape") {
             return;
         }
+        if let Some(redo) = actions::undo_key(key, modifiers) {
+            let changed = if redo {
+                self.edit.redo()
+            } else {
+                self.edit.undo()
+            };
+            if changed {
+                self.did_edit(true, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.control_key(key, modifiers, window, cx) {
             self.reveal_caret |= self.edit.cursor != previous_cursor;
             cx.stop_propagation();

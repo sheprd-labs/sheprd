@@ -6,6 +6,9 @@
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod history;
+use history::{Edit, History, Snapshot};
+
 /// Whether replaced text keeps its newlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Newlines {
@@ -48,6 +51,8 @@ pub(crate) struct Editing {
     pub(crate) anchor: usize,
     pub(crate) cursor: usize,
     pub(crate) marked: Option<Range<usize>>,
+    /// Undo and redo. Setting a field's text from code starts a new one.
+    pub(crate) history: History,
 }
 
 pub(crate) fn from_utf16(text: &str, offset: usize) -> usize {
@@ -125,6 +130,9 @@ impl Editing {
             .unwrap_or_else(|| self.selection());
         let inserted = normalize(text, newlines);
         let changed = self.text[range.clone()] != inserted;
+        if changed {
+            self.note_edit(&range, &inserted, composing);
+        }
         self.text.replace_range(range.clone(), &inserted);
         self.marked = (composing && !inserted.is_empty())
             .then_some(range.start..range.start + inserted.len());
@@ -141,5 +149,76 @@ impl Editing {
             self.cursor = range.start + upto(selection.end);
         }
         changed
+    }
+
+    /// Records the edit of `range` to `inserted` in the undo history. An
+    /// input method's composition is one step, taken when it begins.
+    fn note_edit(&mut self, range: &Range<usize>, inserted: &str, composing: bool) {
+        if self.marked.is_some() {
+            // Composing on, or committing what was composed.
+            return;
+        }
+        let one = |text: &str| text.graphemes(true).nth(1).is_none() && !text.is_empty();
+        let edit = if composing {
+            Edit::Other
+        } else if range.is_empty() && one(inserted) {
+            Edit::Type {
+                at: range.start,
+                end: range.start + inserted.len(),
+                space: inserted.chars().all(char::is_whitespace),
+            }
+        } else if inserted.is_empty() && one(&self.text[range.clone()]) {
+            Edit::Delete {
+                range: range.clone(),
+            }
+        } else {
+            Edit::Other
+        };
+        self.history.record(edit, || Snapshot {
+            text: self.text.clone(),
+            anchor: self.anchor,
+            cursor: self.cursor,
+        });
+    }
+
+    /// Puts back the text and selection before the last step. False when
+    /// there is none, or while an input method is composing.
+    pub(crate) fn undo(&mut self) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let now = self.snapshot();
+        self.history
+            .undo(now)
+            .map(|before| self.restore(before))
+            .is_some()
+    }
+
+    /// Puts back what the last undo took away.
+    pub(crate) fn redo(&mut self) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let now = self.snapshot();
+        self.history
+            .redo(now)
+            .map(|after| self.restore(after))
+            .is_some()
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            anchor: self.anchor,
+            cursor: self.cursor,
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        let clamp = |offset: usize| offset.min(snapshot.text.len());
+        self.anchor = clamp(snapshot.anchor);
+        self.cursor = clamp(snapshot.cursor);
+        self.text = snapshot.text;
+        self.marked = None;
     }
 }
