@@ -337,8 +337,7 @@ impl SheprdWindow {
     }
 
     /// What a pane is called and how its program is doing, as its chrome
-    /// and the sidebar show it: the program's title, else herdr-core's, its
-    /// name, or its folder for a shell that sets no title.
+    /// and the sidebar show it: [`Self::core_pane_title`], else its ID.
     pub(crate) fn core_pane_label(
         &self,
         tab: TabId,
@@ -351,13 +350,36 @@ impl SheprdWindow {
             .views
             .get(&(tab, terminal.clone()))
             .map(|view| view.read(cx));
-        let named = self
+        let title = self
+            .core_pane_title(tab, terminal, cx)
+            .unwrap_or_else(|| terminal.to_string());
+        let status = match view.is_some_and(|view| view.ended()) {
+            true => AgentStatus::Done,
+            false => info.map_or(AgentStatus::Unknown, |info| info.agent),
+        };
+        (title, status)
+    }
+
+    /// The name the user gave a pane, else the title its program set, else
+    /// herdr-core's title or name for it, or its folder for a shell that
+    /// sets no title. A tab's strip and a pane's chrome both show it.
+    pub(crate) fn core_pane_title(
+        &self,
+        tab: TabId,
+        terminal: &TerminalId,
+        cx: &App,
+    ) -> Option<String> {
+        let info = self.core_terminals.info(tab, terminal);
+        let view = self
             .core_terminals
+            .views
+            .get(&(tab, terminal.clone()))
+            .map(|view| view.read(cx));
+        self.core_terminals
             .tabs
             .get(&tab)
             .and_then(|shown| shown.names.get(terminal))
-            .cloned();
-        let title = named
+            .cloned()
             .or_else(|| view.and_then(|view| view.title()).map(str::to_owned))
             .or_else(|| info.and_then(|info| info.title.clone()))
             .or_else(|| info.and_then(|info| info.name.clone()))
@@ -366,12 +388,6 @@ impl SheprdWindow {
                     .and_then(|cwd| cwd.file_name())
                     .map(|name| name.to_string_lossy().into_owned())
             })
-            .unwrap_or_else(|| terminal.to_string());
-        let status = match view.is_some_and(|view| view.ended()) {
-            true => AgentStatus::Done,
-            false => info.map_or(AgentStatus::Unknown, |info| info.agent),
-        };
-        (title, status)
     }
 
     /// The status dots as the window's tabs and sidebar draw them.
