@@ -1,6 +1,6 @@
 //! Undo and redo through the editing model the fields share.
 
-use super::MAX_STEPS;
+use super::{MAX_BYTES, MAX_STEPS};
 use crate::text_editing::{Editing, Newlines};
 
 fn type_text(edit: &mut Editing, text: &str) {
@@ -10,9 +10,8 @@ fn type_text(edit: &mut Editing, text: &str) {
 }
 
 fn backspace(edit: &mut Editing) {
-    let at = edit.cursor;
-    edit.select_to(edit.previous(), false);
-    edit.anchor = at;
+    let offset = edit.previous();
+    edit.select_for_delete(offset);
     edit.replace(None, "", false, None, Newlines::Keep);
 }
 
@@ -104,4 +103,66 @@ fn history_keeps_only_the_latest_steps() {
         undone += 1;
     }
     assert_eq!(undone, MAX_STEPS);
+}
+
+#[test]
+fn a_one_character_paste_does_not_join_the_word_before_it() {
+    let mut edit = Editing::default();
+    type_text(&mut edit, "abc");
+    edit.own_step();
+    paste(&mut edit, "x");
+    assert!(edit.undo());
+    assert_eq!(edit.text, "abc");
+}
+
+#[test]
+fn undoing_backspace_puts_back_the_caret_not_a_selection() {
+    let mut edit = Editing::default();
+    paste(&mut edit, "abc");
+    let offset = edit.previous();
+    edit.select_for_delete(offset);
+    paste(&mut edit, "");
+    assert!(edit.undo());
+    assert_eq!((edit.text.as_str(), edit.selection()), ("abc", 3..3));
+}
+
+#[test]
+fn a_canceled_composition_leaves_history_as_it_was() {
+    let mut edit = Editing::default();
+    paste(&mut edit, "one");
+    paste(&mut edit, " two");
+    assert!(edit.undo());
+    edit.replace(None, "n", true, None, Newlines::Keep);
+    edit.replace(None, "", true, None, Newlines::Keep);
+    assert_eq!(edit.text, "one");
+    assert!(edit.redo(), "a canceled composition keeps redo");
+    assert!(edit.undo());
+    assert!(edit.undo());
+    assert_eq!(edit.text, "");
+}
+
+#[test]
+fn a_composition_kept_by_unmark_is_one_step() {
+    let mut edit = Editing::default();
+    edit.replace(None, "ni", true, None, Newlines::Keep);
+    edit.unmark();
+    assert!(edit.undo());
+    assert_eq!(edit.text, "");
+}
+
+#[test]
+fn large_text_never_stays_in_either_stack_past_the_bound() {
+    let big = "x".repeat(MAX_BYTES + 1);
+    let mut edit = Editing::default();
+    paste(&mut edit, "small");
+    edit.select_to(0, false);
+    edit.anchor = edit.text.len();
+    paste(&mut edit, &big);
+    // The step before the paste is small and stays.
+    assert!(edit.undo());
+    assert_eq!(edit.text, "small");
+    // The large text would go to redo, so it is not kept.
+    assert!(!edit.redo());
+    let bytes = |stack: &Vec<super::Snapshot>| stack.iter().map(|s| s.text.len()).sum::<usize>();
+    assert!(bytes(&edit.history.undo) + bytes(&edit.history.redo) <= MAX_BYTES);
 }

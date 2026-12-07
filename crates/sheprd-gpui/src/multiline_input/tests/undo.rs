@@ -15,11 +15,20 @@ fn undo_and_redo_keys_step_through_typed_words(cx: &mut TestAppContext) {
     let (input, cx) = field(cx);
     cx.simulate_input("fix the bug");
     cx.simulate_keystrokes(keys("cmd-z", "ctrl-z"));
-    assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "fix the ");
+    assert_eq!(
+        input.read_with(cx, |input, _| input.text().to_owned()),
+        "fix the "
+    );
     cx.simulate_keystrokes(keys("cmd-z cmd-z", "ctrl-z ctrl-z"));
     assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "");
     cx.simulate_keystrokes(keys("cmd-shift-z", "ctrl-shift-z"));
-    assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "fix ");
+    assert_eq!(
+        input.read_with(cx, |input, _| input.text().to_owned()),
+        "fix "
+    );
     cx.simulate_keystrokes(keys("cmd-shift-z cmd-shift-z", "ctrl-y ctrl-y"));
-    assert_eq!(input.read_with(cx, |input, _| input.text().to_owned()), "fix the bug");
+    assert_eq!(
+        input.read_with(cx, |input, _| input.text().to_owned()),
+        "fix the bug"
+    );
 }

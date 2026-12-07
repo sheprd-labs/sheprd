@@ -130,8 +130,14 @@ impl Editing {
             .unwrap_or_else(|| self.selection());
         let inserted = normalize(text, newlines);
         let changed = self.text[range.clone()] != inserted;
-        if changed {
-            self.note_edit(&range, &inserted, composing);
+        let own_step = std::mem::take(&mut self.history.own_step);
+        let delete_from = self.history.delete_from.take();
+        if changed && self.marked.is_none() {
+            if composing {
+                self.history.composing = Some(self.snapshot());
+            } else {
+                self.note_edit(&range, &inserted, own_step, delete_from);
+            }
         }
         self.text.replace_range(range.clone(), &inserted);
         self.marked = (composing && !inserted.is_empty())
@@ -148,18 +154,50 @@ impl Editing {
             self.anchor = range.start + upto(selection.start);
             self.cursor = range.start + upto(selection.end);
         }
+        if self.marked.is_none() {
+            self.end_composition();
+        }
         changed
     }
 
-    /// Records the edit of `range` to `inserted` in the undo history. An
-    /// input method's composition is one step, taken when it begins.
-    fn note_edit(&mut self, range: &Range<usize>, inserted: &str, composing: bool) {
-        if self.marked.is_some() {
-            // Composing on, or committing what was composed.
-            return;
+    /// Keeps the composed text as it stands, as the input method asks.
+    pub(crate) fn unmark(&mut self) {
+        self.marked = None;
+        self.end_composition();
+    }
+
+    /// Makes a closed composition one undo step, or nothing when it was
+    /// canceled and the text is as before.
+    fn end_composition(&mut self) {
+        if let Some(before) = self.history.composing.take()
+            && before.text != self.text
+        {
+            self.history.record(Edit::Other, || before);
         }
+    }
+
+    /// Makes the next edit an undo step of its own, as for a paste or a cut.
+    pub(crate) fn own_step(&mut self) {
+        self.history.own_step = true;
+    }
+
+    /// Selects from the caret to `offset` for a key that deletes what it
+    /// selects. Undo then puts back the caret, not this selection.
+    pub(crate) fn select_for_delete(&mut self, offset: usize) {
+        self.history.delete_from = Some(self.cursor);
+        self.select_to(offset, true);
+    }
+
+    /// Records the edit of `range` to `inserted` in the undo history.
+    fn note_edit(
+        &mut self,
+        range: &Range<usize>,
+        inserted: &str,
+        own_step: bool,
+        delete_from: Option<usize>,
+    ) {
         let one = |text: &str| text.graphemes(true).nth(1).is_none() && !text.is_empty();
-        let edit = if composing {
+        let edit = if own_step {
             Edit::Other
         } else if range.is_empty() && one(inserted) {
             Edit::Type {
@@ -167,17 +205,19 @@ impl Editing {
                 end: range.start + inserted.len(),
                 space: inserted.chars().all(char::is_whitespace),
             }
-        } else if inserted.is_empty() && one(&self.text[range.clone()]) {
+        } else if delete_from.is_some() && inserted.is_empty() && one(&self.text[range.clone()]) {
             Edit::Delete {
                 range: range.clone(),
             }
         } else {
             Edit::Other
         };
+        let (anchor, cursor) =
+            delete_from.map_or((self.anchor, self.cursor), |caret| (caret, caret));
         self.history.record(edit, || Snapshot {
             text: self.text.clone(),
-            anchor: self.anchor,
-            cursor: self.cursor,
+            anchor,
+            cursor,
         });
     }
 

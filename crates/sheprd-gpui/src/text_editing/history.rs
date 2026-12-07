@@ -2,14 +2,15 @@
 //! selection as they were before an edit. A run of typed characters is one
 //! step up to and including the space after a word, and a run of Backspace
 //! or Delete presses is one step, as in a native text field. A paste, a cut,
-//! or typing over a selection is a step of its own.
+//! typing over a selection, or an input method's composition is a step of
+//! its own.
 
 use std::ops::Range;
 
 /// Steps kept; the oldest goes first.
 const MAX_STEPS: usize = 100;
-/// Bytes of text kept across all steps, so a long draft edited many times
-/// stays bounded.
+/// Bytes of text kept across all undo and redo steps, so a long draft
+/// edited many times stays bounded. A step larger than this is not kept.
 const MAX_BYTES: usize = 1 << 20;
 
 /// A field's text and selection at one moment.
@@ -47,6 +48,14 @@ pub(crate) struct History {
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     run: Run,
+    /// The next edit is a step of its own: a paste or a cut.
+    pub(super) own_step: bool,
+    /// The caret before a delete key selected what it deletes, so undo
+    /// puts back the caret and not that selection.
+    pub(super) delete_from: Option<usize>,
+    /// The state before an open composition. It becomes a step only when
+    /// the composition commits a change.
+    pub(super) composing: Option<Snapshot>,
 }
 
 impl History {
@@ -79,6 +88,7 @@ impl History {
         let before = self.undo.pop()?;
         self.redo.push(now);
         self.run = Run::None;
+        self.trim();
         Some(before)
     }
 
@@ -87,14 +97,37 @@ impl History {
         let after = self.redo.pop()?;
         self.undo.push(now);
         self.run = Run::None;
+        self.trim();
         Some(after)
     }
 
     fn push(&mut self, snapshot: Snapshot) {
         self.undo.push(snapshot);
-        let mut bytes: usize = self.undo.iter().map(|step| step.text.len()).sum();
-        while self.undo.len() > MAX_STEPS || (bytes > MAX_BYTES && self.undo.len() > 1) {
-            bytes -= self.undo.remove(0).text.len();
+        self.trim();
+    }
+
+    /// Drops any step larger than the byte bound, then the steps farthest
+    /// from now until both stacks fit: the oldest undo steps first, then
+    /// the last redo steps.
+    fn trim(&mut self) {
+        self.undo.retain(|step| step.text.len() <= MAX_BYTES);
+        self.redo.retain(|step| step.text.len() <= MAX_BYTES);
+        if self.undo.len() > MAX_STEPS {
+            self.undo.drain(..self.undo.len() - MAX_STEPS);
+        }
+        let mut bytes: usize = self
+            .undo
+            .iter()
+            .chain(&self.redo)
+            .map(|step| step.text.len())
+            .sum();
+        while bytes > MAX_BYTES {
+            let step = if self.undo.is_empty() {
+                self.redo.remove(0)
+            } else {
+                self.undo.remove(0)
+            };
+            bytes -= step.text.len();
         }
     }
 }
