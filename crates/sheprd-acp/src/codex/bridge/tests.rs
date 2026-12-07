@@ -9,6 +9,7 @@ mod attachments;
 mod background;
 mod command_output;
 mod launch_policy;
+mod skills;
 mod steering;
 
 const THREAD: &str = "01a160d5-4de7-7262-b413-0ce5180918ce";
@@ -96,6 +97,13 @@ fn opened() -> Bridge {
     let outs = bridge.on_harness(&answer(&list, models()));
     let opened = response(&outs[0], 1).as_ref().unwrap();
     assert_eq!(opened["sessionId"], THREAD);
+    // Then the slash menu's skills, of the thread's folder.
+    let skills = harness(&outs[1]);
+    assert_eq!(skills["method"], "skills/list");
+    assert_eq!(
+        skills["params"],
+        json!({"cwds": ["/work"], "forceReload": false})
+    );
     bridge
 }
 
