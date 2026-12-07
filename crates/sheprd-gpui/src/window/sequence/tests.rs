@@ -47,7 +47,8 @@ fn steps_run_in_order_one_per_settled_frame(cx: &mut gpui::TestAppContext) {
         view.update(cx, |view, cx| {
             connect(view, &peer, cx);
             bind(view, &["text:first", "text:second\r"]);
-            assert!(view.sequence_settled());
+            let step = Step::Text("x".into());
+            assert!(view.step_target(&step, window, cx).is_some());
             // The first step runs at the press, for feedback at once.
             view.start_sequence(0, window, cx);
             assert_eq!(view.sequence.as_ref().map(|run| run.next), Some(1));
@@ -105,6 +106,22 @@ fn a_second_press_while_one_runs_is_refused(cx: &mut gpui::TestAppContext) {
             view.sequence = None;
             view.start_sequence(7, window, cx);
             assert!(view.sequence.is_none());
+        })
+    });
+}
+
+#[gpui::test]
+fn a_command_step_runs_without_herdr_1(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            // Not connected: a command does not wait on Herdr 1, but text
+            // has no terminal to go to.
+            let command = Step::Command(crate::controls::Command::ToggleZenMode);
+            let target = view.step_target(&command, window, cx);
+            assert!(matches!(target, Some(Target::Window)));
+            let text = Step::Text("x".into());
+            assert!(view.step_target(&text, window, cx).is_none());
         })
     });
 }

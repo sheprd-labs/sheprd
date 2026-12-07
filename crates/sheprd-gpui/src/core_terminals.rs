@@ -609,7 +609,7 @@ impl CoreTerminals {
     /// Whether a terminal is still being started or brought to the front,
     /// so input now would reach the one it replaces.
     pub(crate) fn settling(&self) -> bool {
-        !self.wanted.is_empty() || self.focus_wanted.is_some()
+        !self.wanted.is_empty() || self.starting.is_some() || self.focus_wanted.is_some()
     }
 
     /// The tab and pane whose view holds the keyboard.

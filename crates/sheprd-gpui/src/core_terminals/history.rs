@@ -40,6 +40,11 @@ impl super::CoreTerminals {
             .find(|view| view.read(cx).focus_handle().contains_focused(window, cx))
             .cloned()
     }
+
+    /// The view of `terminal` in `tab`, when one is open.
+    pub(crate) fn view_of(&self, tab: Pane) -> Option<Entity<CoreTerminalView>> {
+        self.views.get(&tab).cloned()
+    }
 }
 
 impl SheprdWindow {

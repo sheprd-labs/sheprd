@@ -245,9 +245,12 @@ const SYSTEM_KEYS: [&str; 3] = ["cmd-h", "cmd-alt-h", "cmd-m"];
 /// runs instead.
 #[cfg(any(target_os = "macos", test))]
 fn free_system_keys(keymap: &crate::keymap::Keymap) -> impl Iterator<Item = &'static str> {
+    let sequences = keymap.sequence_bindings().map(|(_, label)| label);
     let bound: Vec<Keystroke> = keymap
         .bindings()
-        .filter_map(|(_, label)| crate::keymap::parse_keystroke(label).ok())
+        .map(|(_, label)| label)
+        .chain(sequences)
+        .filter_map(|label| crate::keymap::parse_keystroke(label).ok())
         .collect();
     SYSTEM_KEYS.into_iter().filter(move |system| {
         crate::keymap::parse_keystroke(system).is_ok_and(|system| {
