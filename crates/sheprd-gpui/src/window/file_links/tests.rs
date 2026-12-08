@@ -10,6 +10,7 @@ use sheprd_client::{
 };
 use std::sync::Arc;
 
+mod core_chat;
 mod wrapped;
 
 #[test]

@@ -259,10 +259,20 @@ impl SheprdWindow {
         else {
             return None;
         };
-        let cwd = self.live.snapshot.as_ref().and_then(|snapshot| {
-            let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
-            pane.foreground_cwd.clone().or_else(|| pane.cwd.clone())
-        });
+        let (pane_id, cwd) = if let Some(terminal) = crate::chat::core_pane::terminal_of(&pane_id) {
+            let cwd = self
+                .core_terminals
+                .tab_of(&terminal)
+                .and_then(|tab| self.core_folder(tab, &terminal))
+                .and_then(|path| path.into_os_string().into_string().ok());
+            (terminal.to_string(), cwd)
+        } else {
+            let cwd = self.live.snapshot.as_ref().and_then(|snapshot| {
+                let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
+                pane.foreground_cwd.clone().or_else(|| pane.cwd.clone())
+            });
+            (pane_id, cwd)
+        };
         Some(FileLink {
             path,
             line,
