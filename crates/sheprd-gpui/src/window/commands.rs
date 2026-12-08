@@ -647,6 +647,7 @@ impl SheprdWindow {
                 return;
             }
             Command::ToggleSidebar => self.toggle_sidebar(),
+            Command::ToggleChatSidebar => return self.toggle_active_chat_rail(window, cx),
             Command::FocusNextRegion => return self.cycle_region(true, window, cx),
             Command::FocusPreviousRegion => return self.cycle_region(false, window, cx),
             // Window chrome only, so it runs while the daemon is still away.

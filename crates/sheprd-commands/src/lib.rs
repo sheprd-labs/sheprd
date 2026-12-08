@@ -51,6 +51,7 @@ pub enum Command {
     ReopenClosedTab,
     TabNumber(u8),
     ToggleSidebar,
+    ToggleChatSidebar,
     ToggleStatusBar,
     ToggleMenuBar,
     /// Shows or hides the panel of mod sections on the window's right.
@@ -627,6 +628,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::ToggleSidebar,
         name: "toggle_sidebar",
         message: "commands-toggle-sidebar",
+    },
+    CommandInfo {
+        command: Command::ToggleChatSidebar,
+        name: "toggle_chat_sidebar",
+        message: "commands-toggle-chat-sidebar",
     },
     CommandInfo {
         command: Command::ToggleStatusBar,

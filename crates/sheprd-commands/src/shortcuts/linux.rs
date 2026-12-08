@@ -47,6 +47,7 @@ pub(super) fn defaults(command: Command) -> &'static [&'static str] {
         TabNumber(8) => &["ctrl-shift-8"],
         TabNumber(9) => &["ctrl-shift-9"],
         ToggleSidebar => &["ctrl-shift-b"],
+        ToggleChatSidebar => &["ctrl-alt-r"],
         ToggleStatusBar => &["ctrl-alt-b"],
         ToggleMenuBar => &["ctrl-alt-m"],
         // Windows' own key for moving between a window's regions.

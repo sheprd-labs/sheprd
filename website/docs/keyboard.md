@@ -47,6 +47,7 @@ The in-app reference lists every command, its default on your platform, and your
 | Split editor | `cmd-\` | `ctrl-shift-\` |
 | New browser tab | Cmd-Shift-B | Ctrl+Alt+Shift+B |
 | Toggle sidebar / status bar | Cmd-B / Cmd-Alt-B | Ctrl+Shift+B / Ctrl+Alt+B |
+| Toggle chat right sidebar | Cmd-Alt-R | Ctrl+Alt+R |
 | Toggle zen mode | Ctrl-Cmd-Z | Ctrl+Alt+Z |
 | Larger / smaller text | Cmd-= / Cmd-- | Ctrl+Shift+= / Ctrl+Shift+- |
 | Reset text size | Cmd-0 | Ctrl+Shift+0 (Linux), Ctrl+0 (Windows) |

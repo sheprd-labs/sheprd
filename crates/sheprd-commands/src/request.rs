@@ -151,6 +151,7 @@ pub fn request(command: Command, snapshot: &ClientShellSnapshot) -> Option<(Meth
         | Command::CopyMode
         | Command::AnnotateSelection
         | Command::ToggleSidebar
+        | Command::ToggleChatSidebar
         | Command::ToggleStatusBar
         | Command::ToggleMenuBar
         | Command::ToggleModPanel

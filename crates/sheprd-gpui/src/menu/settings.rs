@@ -391,6 +391,7 @@ impl SheprdWindow {
                 | Command::AgentNumber(_) => 1,
                 Command::NewWindow
                 | Command::ToggleSidebar
+                | Command::ToggleChatSidebar
                 | Command::OpenCode
                 | Command::OpenPx0
                 | Command::OpenMachine

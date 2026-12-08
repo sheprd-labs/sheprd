@@ -104,6 +104,7 @@ commands-toggle-pause-remote-hosts = Pause or Resume All Remote Hosts
 commands-toggle-annotate = Toggle Annotate
 commands-toggle-full-screen = Toggle Full Screen
 commands-toggle-sidebar = Toggle Sidebar
+commands-toggle-chat-sidebar = Toggle Chat Right Sidebar
 commands-toggle-status-bar = Toggle Status Bar
 commands-toggle-menu-bar = Toggle Menu Bar
 commands-toggle-mod-panel = Toggle Mod Panel

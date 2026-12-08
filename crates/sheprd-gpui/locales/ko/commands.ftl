@@ -101,6 +101,7 @@ commands-toggle-all-hosts = 모든 호스트 접기 또는 펼치기
 commands-toggle-annotate = 주석 모드 전환
 commands-toggle-full-screen = 전체 화면 전환
 commands-toggle-sidebar = 사이드바 보이기/숨기기
+commands-toggle-chat-sidebar = 채팅 오른쪽 사이드바 보이기/숨기기
 commands-toggle-status-bar = 상태 표시줄 보이기/숨기기
 commands-toggle-menu-bar = 메뉴 막대 보이기/숨기기
 commands-toggle-mod-panel = Mod 패널 보이기/숨기기

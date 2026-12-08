@@ -104,10 +104,23 @@ impl SheprdWindow {
 
     /// Whether the rail is drawn in a pane of `bounds`.
     pub(super) fn chat_rail_shows(&self, chat: &ChatPane, bounds: Bounds<Pixels>) -> bool {
-        if !fits(bounds) || !chat.rail {
-            return false;
+        fits(bounds) && self.chat_rail_is_open(chat)
+    }
+
+    fn chat_rail_is_open(&self, chat: &ChatPane) -> bool {
+        chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat))
+    }
+
+    pub(in crate::chat) fn toggle_chat_rail(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.pane(pane_id) else {
+            return;
+        };
+        let open = !self.chat_rail_is_open(chat);
+        if let Some(chat) = self.chats.pane_mut(pane_id) {
+            chat.rail = open;
+            chat.rail_state.pinned_open = open;
+            cx.notify();
         }
-        chat.rail_state.pinned_open || self.chat_rail_has_view(chat)
     }
 
     fn chat_rail_has_view(&self, chat: &ChatPane) -> bool {
@@ -233,8 +246,7 @@ impl SheprdWindow {
         let theme = &self.theme;
         let hues = Hues::of(theme);
         let plan = &chat.session.transcript().plan;
-        let shown =
-            fits && chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat));
+        let shown = fits && self.chat_rail_is_open(chat);
         let mut controls = Vec::new();
         if !shown && !plan.is_empty() {
             let done = plan
@@ -295,16 +307,7 @@ impl SheprdWindow {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        if let Some(pane) = this.chats.pane_mut(&pane_id) {
-                            if shown {
-                                pane.rail = false;
-                                pane.rail_state.pinned_open = false;
-                            } else {
-                                pane.rail = true;
-                                pane.rail_state.pinned_open = true;
-                            }
-                        }
-                        cx.notify();
+                        this.toggle_chat_rail(&pane_id, cx);
                     }))
                     .into_any_element(),
             );

@@ -399,6 +399,36 @@ impl SheprdWindow {
         })
     }
 
+    pub(crate) fn toggle_active_chat_rail(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let pane_id = self
+            .chats
+            .panes()
+            .find(|pane| pane.focused_handle(window, cx).is_some())
+            .map(|pane| pane.target.pane_id.clone())
+            .or_else(|| {
+                // The command palette can return focus to the window.
+                if !self.focus.is_focused(window) {
+                    return None;
+                }
+                if let Some((tab, terminal)) = self.shown_core_pane(cx) {
+                    return self
+                        .core_terminals
+                        .drives(tab)
+                        .then(|| self.core_chat_key(tab, &terminal));
+                }
+                if self.active_group().is_some_and(|group| {
+                    self.group_shown(group, cx) != crate::browser::Shown::Terminal
+                }) {
+                    return None;
+                }
+                self.focused_chat_handle(window, cx)?;
+                self.live.snapshot.as_ref()?.focused_pane_id.clone()
+            });
+        if let Some(pane_id) = pane_id.filter(|id| self.chats.shown(id)) {
+            self.toggle_chat_rail(&pane_id, cx);
+        }
+    }
+
     /// Whether a chat owns the keyboard, so its hidden terminal cannot act
     /// on a keystroke bubbling out of the overlay or one of its fields.
     pub(crate) fn chat_focused(&self, window: &Window, cx: &App) -> bool {

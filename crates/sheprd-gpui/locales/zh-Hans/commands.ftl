@@ -95,6 +95,7 @@ commands-toggle-all-hosts = 折叠或展开所有主机
 commands-toggle-annotate = 切换批注模式
 commands-toggle-full-screen = 切换全屏
 commands-toggle-sidebar = 切换侧边栏
+commands-toggle-chat-sidebar = 切换聊天右侧边栏
 commands-toggle-status-bar = 切换状态栏
 commands-toggle-menu-bar = 切换菜单栏
 commands-toggle-mod-panel = 切换扩展面板

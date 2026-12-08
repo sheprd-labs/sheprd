@@ -617,6 +617,9 @@ Every rail section folds to one line. While anything runs, **Plan**,
 the current step and the change totals; once nothing runs they open again. Clicking a section's header
 overrides that for as long as the chat is open.
 
+Press **Cmd-Option-R** on macOS or **Ctrl-Alt-R** on Linux and Windows to
+collapse or expand the right sidebar in the active chat.
+
 Drag the rail's left edge to resize it, up to half the chat's width; a
 double-click on the edge goes back to the default. Every chat in the window
 shares the width, and it is kept with the window's other panel widths.
