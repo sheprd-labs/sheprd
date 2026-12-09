@@ -29,7 +29,11 @@ fn neighbour(tabs: &[Pick], pick: &Pick, near: impl Fn(&Pick) -> bool) -> Option
 /// The tab Next Tab, Previous Tab, or a tab by number lands on among `tabs`
 /// from `current`. Next and Previous wrap around, and a number counts from
 /// one, as Herdr's `switch_tab` does.
-fn stepped<'a>(tabs: &'a [Pick], current: Option<&Pick>, command: Command) -> Option<&'a Pick> {
+pub(super) fn stepped<'a>(
+    tabs: &'a [Pick],
+    current: Option<&Pick>,
+    command: Command,
+) -> Option<&'a Pick> {
     let index = match command {
         Command::TabNumber(number) => usize::from(number).checked_sub(1)?,
         Command::NextTab | Command::PreviousTab => {
@@ -463,7 +467,7 @@ impl SheprdWindow {
     }
 
     /// Shows `pick` in `group`, which owns it.
-    fn show_group_tab(
+    pub(super) fn show_group_tab(
         &mut self,
         group: GroupId,
         pick: Pick,

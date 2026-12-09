@@ -599,3 +599,44 @@ fn empty_groups_and_dividers(cx: &mut gpui::TestAppContext) {
     assert_eq!(shown(&view, cx), [Shown::Terminal]);
     assert!(cx.debug_bounds("group-divider-0").is_none());
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[gpui::test]
+fn cycling_tabs_keeps_the_other_split_in_place(cx: &mut gpui::TestAppContext) {
+    use crate::browser::TabId;
+
+    let (view, cx) = window(cx);
+    draw(cx);
+    run(&view, cx, Command::SplitEditor);
+    let [left, right] = groups(&view, cx)[..] else {
+        panic!("two groups");
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.open_browser_tab_in(right, window, cx);
+            view.open_browser_tab_in(right, window, cx);
+        });
+    });
+    draw(cx);
+    assert_eq!(
+        shown(&view, cx),
+        [Shown::Terminal, Shown::Page(TabId::test(1))]
+    );
+    run(&view, cx, Command::NextTabInGroup);
+    assert_eq!(
+        shown(&view, cx),
+        [Shown::Terminal, Shown::Page(TabId::test(0))]
+    );
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_group()),
+        Some(right)
+    );
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.activate_group(left, window, cx)));
+    run(&view, cx, Command::NextTabInGroup);
+    assert_eq!(shown(&view, cx)[1], Shown::Page(TabId::test(0)));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.active_group()),
+        Some(left)
+    );
+}

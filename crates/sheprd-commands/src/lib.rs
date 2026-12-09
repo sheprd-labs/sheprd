@@ -137,6 +137,8 @@ pub enum Command {
     /// most recent first, while the shortcut's modifier stays held.
     RecentPane,
     RecentPaneReverse,
+    NextTabInGroup,
+    PreviousTabInGroup,
     /// Back through the panes this endpoint has focused.
     Back,
     Forward,
@@ -397,6 +399,16 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::RecentPaneReverse,
         name: "recent_pane_reverse",
         message: "commands-recent-pane-reverse",
+    },
+    CommandInfo {
+        command: Command::NextTabInGroup,
+        name: "next_tab_in_group",
+        message: "commands-next-tab-in-group",
+    },
+    CommandInfo {
+        command: Command::PreviousTabInGroup,
+        name: "previous_tab_in_group",
+        message: "commands-previous-tab-in-group",
     },
     CommandInfo {
         command: Command::Back,

@@ -114,3 +114,17 @@ fn tab_commands_wait_for_a_focus_change_in_flight(cx: &mut gpui::TestAppContext)
     run(&view, cx, Command::TabNumber(3));
     assert_eq!(showing(&view, cx), page());
 }
+
+#[gpui::test]
+fn cycling_a_browser_group_skips_the_terminal_tabs(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = window(cx);
+    draw(cx);
+    open_page(&view, cx);
+    open_page(&view, cx);
+    let second = TabId::test(1);
+    assert_eq!(showing(&view, cx).1, Shown::Page(second));
+    run(&view, cx, Command::NextTabInGroup);
+    assert_eq!(showing(&view, cx), page());
+    run(&view, cx, Command::PreviousTabInGroup);
+    assert_eq!(showing(&view, cx).1, Shown::Page(second));
+}

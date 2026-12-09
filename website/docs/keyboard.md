@@ -19,6 +19,10 @@ Each platform has its own default profile:
 
 The in-app reference lists every command, its default on your platform, and your overrides. Open it with **Sheprd > Keyboard Shortcuts**, or **Keyboard Shortcuts** in the command palette.
 
+To cycle within the focused group, set `next_tab_in_group = "ctrl-tab"` and
+`previous_tab_in_group = "ctrl-shift-tab"` under \`[keybindings]\`. A browser tab
+cycles through browser tabs in its group.
+
 ## Common shortcuts
 
 | Action | macOS | Linux and Windows |

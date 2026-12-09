@@ -22,6 +22,7 @@ mod code_view;
 mod editor;
 mod favicon;
 mod feedback;
+mod group_cycle;
 mod group_motion;
 mod groups;
 mod groups_view;

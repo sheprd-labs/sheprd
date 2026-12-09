@@ -381,6 +381,8 @@ impl SheprdWindow {
                 | Command::LastPane
                 | Command::RecentPane
                 | Command::RecentPaneReverse
+                | Command::NextTabInGroup
+                | Command::PreviousTabInGroup
                 | Command::Back
                 | Command::Forward
                 | Command::PreviousWorkspace

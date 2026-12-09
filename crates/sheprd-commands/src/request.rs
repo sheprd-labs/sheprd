@@ -207,6 +207,8 @@ pub fn request(command: Command, snapshot: &ClientShellSnapshot) -> Option<(Meth
         | Command::LastPane
         | Command::RecentPane
         | Command::RecentPaneReverse
+        | Command::NextTabInGroup
+        | Command::PreviousTabInGroup
         | Command::Back
         | Command::Forward
         | Command::ResizeMode

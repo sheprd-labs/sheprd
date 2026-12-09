@@ -53,6 +53,8 @@ fn catalog_has_all_native_commands_and_gpui_shortcuts() {
         (LastPane, &[]),
         (RecentPane, &["ctrl-tab"]),
         (RecentPaneReverse, &["ctrl-shift-tab"]),
+        (NextTabInGroup, &[]),
+        (PreviousTabInGroup, &[]),
         (Back, &["cmd-["]),
         (Forward, &["cmd-]"]),
         (SwapLeft, &[]),
