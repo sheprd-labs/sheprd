@@ -10,6 +10,8 @@ use crate::{SheprdWindow, window::MockPeer};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use sheprd_client::ConnectTarget;
 
+mod next_prompt;
+
 fn behind(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> f32 {
     view.read_with(cx, |view, _| {
         let list = &view.chats.pane("w1:p1").unwrap().list;

@@ -748,7 +748,7 @@ size actions. Adjustments last for the window until reset or configuration reloa
 The conversation follows new output while it is at its end. Scrolled above it,
 it stays where you left it and a round button appears at the bottom of the
 conversation, which says **New output below** once more arrives. Click it to go
-back to the end and follow again.
+back to the end and follow again. Sending a new prompt also resumes following.
 
 Drag across conversation text to select across paragraphs, code, table cells and
 messages. **Shift-click** extends the selection; double-click selects a word and

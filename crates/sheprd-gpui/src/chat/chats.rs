@@ -471,6 +471,13 @@ impl ChatPane {
         changed || caught_up
     }
 
+    /// Shows the latest output and follows the rest of the conversation.
+    pub(super) fn follow_latest(&mut self) {
+        self.selection.clear();
+        self.text_drag = Default::default();
+        self.glide.reset(&self.list);
+    }
+
     /// Brings the list and the prepared bodies up to the transcript.
     fn sync_view(&mut self) {
         let started = Instant::now();

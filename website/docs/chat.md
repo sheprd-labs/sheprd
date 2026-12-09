@@ -189,7 +189,7 @@ Messages render Markdown and TeX: headings, lists, links, tables, Mermaid and Gr
 - **Permissions and questions.** Chats answer permission requests and single-choice questions. Multi-question, multi-select, and free-text prompts are not supported by every agent.
 - **Cards.** A `herdr-ui` code block can render cards, choices, toggles, sliders, tables, and charts. Editing one only changes local state; nothing runs and no prompt is sent until you use an explicit action.
 
-When you scroll up, the conversation stays put and a round button appears, saying **New output below** once more arrives.
+When you scroll up, the conversation stays put. Click **New output below** or send a new prompt to resume following.
 
 ## What the agent is told
 

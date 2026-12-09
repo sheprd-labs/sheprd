@@ -929,6 +929,7 @@ impl SheprdWindow {
             Ok(_) => {
                 pane.error = None;
                 pane.attachments.clear();
+                pane.follow_latest();
                 if pane.menu == Some(chats::Menu::Shortcuts) {
                     pane.menu = None;
                     pane.menu_search = None;
