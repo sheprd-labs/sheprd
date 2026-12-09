@@ -58,6 +58,7 @@ fn leaves_page(command: Command) -> bool {
     matches!(
         command,
         Command::NextTab
+            | Command::NewContextTab
             | Command::PreviousTab
             | Command::TabNumber(_)
             | Command::MoveTabPrevious

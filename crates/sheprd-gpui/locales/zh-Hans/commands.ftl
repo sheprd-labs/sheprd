@@ -43,6 +43,7 @@ commands-move-pane = 移动窗格…
 commands-move-tab-next = 向右移动标签页
 commands-move-tab-previous = 向左移动标签页
 commands-new-browser-tab = 新建浏览器标签页
+commands-new-context-tab = 新建聊天或浏览器标签页
 commands-new-core-terminal = 新建 Herdr 2 终端
 commands-mirror-core-pane = 镜像 Herdr 2 窗格
 commands-new-tab = 新建标签页

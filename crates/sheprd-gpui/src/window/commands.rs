@@ -428,6 +428,7 @@ impl SheprdWindow {
                 }
                 return;
             }
+            Command::NewContextTab => return self.open_context_tab(window, cx),
             Command::NewBrowserTab => {
                 self.open_browser_tab(None, window, cx);
                 return;

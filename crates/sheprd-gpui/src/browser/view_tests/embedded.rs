@@ -75,3 +75,17 @@ fn a_browser_tab_covers_the_terminal_until_it_closes(cx: &mut gpui::TestAppConte
     view.read_with(cx, |view, _| assert!(view.menu.page.is_none()));
     assert_eq!(tab_count(cx), 0);
 }
+
+#[gpui::test]
+fn context_new_tab_opens_another_browser_tab_from_the_browser(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = window(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.command(Command::NewBrowserTab, window, cx);
+            view.command(Command::NewContextTab, window, cx);
+        });
+    });
+    draw(cx);
+    assert_eq!(tab_count(cx), 2);
+    assert!(cx.debug_bounds("browser-address").is_some());
+}

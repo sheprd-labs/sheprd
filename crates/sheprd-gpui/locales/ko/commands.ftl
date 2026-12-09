@@ -46,6 +46,7 @@ commands-move-pane = 패인 옮기기…
 commands-move-tab-next = 탭을 오른쪽으로 옮기기
 commands-move-tab-previous = 탭을 왼쪽으로 옮기기
 commands-new-browser-tab = 새 브라우저 탭
+commands-new-context-tab = 새 채팅 또는 브라우저 탭
 commands-new-core-terminal = 새 Herdr 2 터미널
 commands-new-machine = 새 가상 머신
 commands-mirror-core-pane = Herdr 2 패인 미러링

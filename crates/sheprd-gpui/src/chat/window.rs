@@ -934,7 +934,7 @@ impl SheprdWindow {
                     pane.menu_search = None;
                     pane.shortcuts.set(false, crate::motion::now(), false);
                 }
-                let used = std::mem::take(&mut pane.pending_shortcut_uses);
+                let used = pane.record_prompt_model(cx);
                 input.update(cx, |input, cx| input.clear(cx));
                 if !used.is_empty() {
                     crate::text_shortcuts::Store::record_uses(cx, &used);

@@ -228,6 +228,17 @@ impl SheprdWindow {
         group: Option<crate::browser::GroupId>,
         cx: &gpui::App,
     ) -> Result<(), super::StartError> {
+        self.start_core_chat_in_tab_with_settings(agent, tab, group, None, cx)
+    }
+
+    pub(super) fn start_core_chat_in_tab_with_settings(
+        &mut self,
+        agent: Agent,
+        tab: TabId,
+        group: Option<crate::browser::GroupId>,
+        carry: Option<&Settings>,
+        cx: &gpui::App,
+    ) -> Result<(), super::StartError> {
         let store = cx
             .try_global::<crate::browser::Store>()
             .ok_or(super::StartError::NoWorkspace)?;
@@ -248,7 +259,7 @@ impl SheprdWindow {
                 group,
             },
             cwd,
-            None,
+            carry,
             cx,
         )
     }

@@ -107,6 +107,7 @@ pub enum Command {
     About,
     OpenNotificationTarget,
     NewBrowserTab,
+    NewContextTab,
     /// The focused workspace's repository's issues, pull requests, and runs.
     OpenOrchestrator,
     /// A review of the focused checkout's changes.
@@ -793,6 +794,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::About,
         name: "about",
         message: "commands-about",
+    },
+    CommandInfo {
+        command: Command::NewContextTab,
+        name: "new_context_tab",
+        message: "commands-new-context-tab",
     },
     CommandInfo {
         command: Command::NewBrowserTab,

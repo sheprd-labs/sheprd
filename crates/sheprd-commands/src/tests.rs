@@ -133,6 +133,7 @@ fn catalog_has_all_native_commands_and_gpui_shortcuts() {
         (Reconnect, &[]),
         (Quit, &["cmd-q"]),
         (About, &[]),
+        (NewContextTab, &[]),
         (NewBrowserTab, &["cmd-shift-b"]),
         (OpenOrchestrator, &[]),
         (ReviewChanges, &[]),
