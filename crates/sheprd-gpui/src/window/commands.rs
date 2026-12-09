@@ -367,6 +367,10 @@ impl SheprdWindow {
             self.input_probe.actions += 1;
         }
         self.observe_recent_focus(window, cx);
+        #[cfg(target_os = "macos")]
+        if self.browser_find_command(command, window, cx) {
+            return;
+        }
         if self.core_pane_command(command, window, cx)
             || self.core_history_command(command, window, cx)
         {

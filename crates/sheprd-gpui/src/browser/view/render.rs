@@ -395,6 +395,11 @@ impl SheprdWindow {
                 )
                 .into_any_element(),
         };
+        #[cfg(target_os = "macos")]
+        let find = self.render_browser_find(id, cx);
+        #[cfg(not(target_os = "macos"))]
+        let find = Option::<Div>::None;
+
         let browser = div()
             .id(SharedString::from(slot.selector("browser")))
             .debug_selector(move || slot.selector("browser"))
@@ -410,6 +415,7 @@ impl SheprdWindow {
             // VS Code fills its tab: it is an editor, not a page to browse,
             // so it has no address, navigation, or notes of a browser's.
             .when(!code, |browser| browser.child(toolbar))
+            .children(find)
             .child(
                 div()
                     .flex()

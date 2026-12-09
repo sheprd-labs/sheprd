@@ -10,7 +10,7 @@ const SHIFT_COMMAND: Held = Held {
 };
 
 fn leaves_page_for(held: Held, plain: &str, shifted: &str) -> bool {
-    leaves(&typed(held, plain, shifted))
+    leaves(&typed(held, plain, shifted), || false)
 }
 
 #[test]

@@ -34,13 +34,17 @@ use gpui::{KeybindingKeystroke, Keystroke, Modifiers};
 use objc2::{
     ClassType, MainThreadMarker, rc::Retained, runtime::AnyObject, runtime::NSObjectProtocol, sel,
 };
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSUserInterfaceItemIdentification,
+};
+use objc2_foundation::NSString;
 use objc2_virtualization::VZVirtualMachineView;
 use objc2_web_kit::WKWebView;
 use std::{
     cell::{OnceCell, RefCell},
     ptr::{NonNull, null_mut},
 };
+use wry::WebViewExtMacOS as _;
 
 thread_local! {
     /// The monitor, installed with the first page and kept for the life of
@@ -48,7 +52,20 @@ thread_local! {
     static MONITOR: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
     /// The keystrokes of the commands that leave a page, from the keymap
     /// bound last.
-    static LEAVING: RefCell<Vec<KeybindingKeystroke>> = const { RefCell::new(Vec::new()) };
+    static LEAVING: RefCell<Vec<(KeybindingKeystroke, bool)>> = const { RefCell::new(Vec::new()) };
+    static FINDABLE: Retained<NSString> = NSString::from_str("sheprd.browser.find");
+}
+
+/// Marks a regular browser tab. Editor and machine views keep their own find keys.
+pub(super) fn enable_find(web: &wry::WebView) {
+    FINDABLE.with(|marker| web.webview().setIdentifier(Some(marker)));
+}
+
+fn is_find(command: Command) -> bool {
+    matches!(
+        command,
+        Command::Find | Command::FindNext | Command::FindPrevious
+    )
 }
 
 /// The commands a focused page leaves to the app: moving to another tab,
@@ -80,20 +97,22 @@ fn leaves_page(command: Command) -> bool {
 pub(crate) fn bind(keymap: &Keymap) {
     let keys = keymap
         .bindings()
-        .filter(|(command, _)| leaves_page(*command))
-        .filter_map(|(_, label)| crate::keymap::parse_keystroke(label).ok())
-        .map(KeybindingKeystroke::from_keystroke)
+        .filter(|(command, _)| leaves_page(*command) || is_find(*command))
+        .filter_map(|(command, label)| {
+            let key = crate::keymap::parse_keystroke(label).ok()?;
+            Some((KeybindingKeystroke::from_keystroke(key), is_find(command)))
+        })
         .collect();
     LEAVING.with(|leaving| *leaving.borrow_mut() = keys);
 }
 
 /// Whether `typed` is bound to a command that leaves a page.
-fn leaves(typed: &Keystroke) -> bool {
+fn leaves(typed: &Keystroke, findable: impl Fn() -> bool) -> bool {
     LEAVING.with(|leaving| {
         leaving
             .borrow()
             .iter()
-            .any(|bound| typed.should_match(bound))
+            .any(|(bound, find)| typed.should_match(bound) && (!find || findable()))
     })
 }
 
@@ -261,7 +280,11 @@ fn deliver(event: &NSEvent) -> bool {
                 .charactersByApplyingModifiers(layout)
                 .map(|key| key.to_string())
                 .unwrap_or_default();
-            if leaves(&typed(held, &plain, &shifted)) {
+            if leaves(&typed(held, &plain, &shifted), || {
+                page.downcast_ref::<WKWebView>()
+                    .and_then(NSUserInterfaceItemIdentification::identifier)
+                    .is_some_and(|id| FINDABLE.with(|marker| *id == **marker))
+            }) {
                 return false;
             }
             // A machine is a whole Mac: quit, hide, and the edit keys are

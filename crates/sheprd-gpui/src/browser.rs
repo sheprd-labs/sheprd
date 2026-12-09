@@ -22,6 +22,8 @@ mod code_view;
 mod editor;
 mod favicon;
 mod feedback;
+#[cfg(target_os = "macos")]
+mod find;
 mod group_motion;
 mod groups;
 mod groups_view;

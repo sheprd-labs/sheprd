@@ -28,6 +28,7 @@ A new tab starts blank with its address field focused, and lists the workspace's
 - The toolbar has back, forward, reload, the address field, and a button that opens the page in your system browser. Bare hosts work: `localhost:3000` becomes `http://localhost:3000/`.
 - The tab shows the page's favicon, or a globe until it has one.
 - While a browser tab is focused, Increase and Decrease Font Size (Cmd-= and Cmd-- on macOS) zoom the page a step, from 50% to 300%, and Reset Font Size (Cmd-0) returns it to 100%. Each tab keeps its own zoom. Click the zoom shown in the toolbar to return to 100%.
+- On macOS, press Cmd-F to search the current page. Press Cmd-G for the next match or Cmd-Shift-G for the previous match. Press Escape in the search field to close it.
 - Close Tab and Close Pane close the browser tab being shown, without asking.
 - Next Tab, Previous Tab and the tab numbers count browser tabs too, after the workspace's Herdr tabs.
 

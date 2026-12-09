@@ -18,7 +18,7 @@ const ARROW_COMMAND: Held = Held {
 const RIGHT: &str = "\u{f703}";
 
 fn leaves_page_for(held: Held, plain: &str, shifted: &str) -> bool {
-    leaves(&typed(held, plain, shifted))
+    leaves(&typed(held, plain, shifted), || false)
 }
 
 #[test]
@@ -45,6 +45,20 @@ fn the_default_tab_keys_leave_a_page() {
             !leaves_page_for(held, plain, shifted),
             "{held:?} {plain:?} {shifted:?}"
         );
+    }
+}
+
+#[test]
+fn find_keys_leave_regular_web_pages_but_stay_in_other_views() {
+    bind(&Keymap::default());
+    for (held, key, shifted) in [
+        (COMMAND, "f", "f"),
+        (COMMAND, "g", "g"),
+        (SHIFT_COMMAND, "g", "G"),
+    ] {
+        let key = typed(held, key, shifted);
+        assert!(leaves(&key, || true));
+        assert!(!leaves(&key, || false));
     }
 }
 

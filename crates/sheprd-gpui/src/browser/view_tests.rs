@@ -37,6 +37,9 @@ mod annotate_command;
 #[cfg(any(target_os = "macos", windows))]
 mod embedded;
 
+#[cfg(target_os = "macos")]
+mod find;
+
 /// A page's own icon on its tab; only builds that show pages get one.
 #[cfg(any(target_os = "macos", windows))]
 mod favicon;

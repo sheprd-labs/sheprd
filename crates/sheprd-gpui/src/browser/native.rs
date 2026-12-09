@@ -558,6 +558,9 @@ impl Pages {
             // Window has an inherent `window_handle` of its own.
             let handle = HasWindowHandle::window_handle(window)?;
             let view = builder.build_as_child(&handle)?;
+            if !id.is_panel() && !tab.place.is_editor() {
+                super::page_keys::enable_find(&view);
+            }
             super::page_keys::install();
             self.add(id, view, window)
         }
@@ -700,7 +703,9 @@ impl Pages {
         #[cfg(target_os = "macos")]
         let (view, delegate, place) = {
             let mtm = objc2::MainThreadMarker::new().ok_or(crate::Error::PageStack)?;
-            popup.into_parts(mtm)
+            let (view, delegate, place) = popup.into_parts(mtm);
+            super::page_keys::enable_find(&view);
+            (view, delegate, place)
         };
         #[cfg(target_os = "linux")]
         let (view, close_guard) = popup.into_parts()?;

@@ -39,6 +39,8 @@ pub(crate) struct Browser {
     /// The group drawn before the window has a workspace to split.
     pub(super) fallback_group: GroupId,
     pub(super) pages: super::Pages,
+    #[cfg(target_os = "macos")]
+    pub(super) find: Option<super::find::PageFind>,
     /// Each page's icon, as this window's page last reported it.
     pub(super) favicons: HashMap<TabId, Arc<RenderImage>>,
     /// Groups whose shown tab closed where their strips were not at hand:
@@ -128,6 +130,8 @@ impl Browser {
             fallback_group: group_ids.next(),
             group_ids,
             pages: Default::default(),
+            #[cfg(target_os = "macos")]
+            find: None,
             favicons: HashMap::new(),
             emptied: Vec::new(),
             hidden: Default::default(),
@@ -270,6 +274,15 @@ impl SheprdWindow {
             }
         }
         self.browser.pages.retain(|id| !gone(id));
+        #[cfg(target_os = "macos")]
+        if self
+            .browser
+            .find
+            .as_ref()
+            .is_some_and(|find| gone(find.tab))
+        {
+            self.browser.find = None;
+        }
         self.browser.failed.retain(|id, _| !gone(*id));
         let annotated: Vec<TabId> = self
             .browser
@@ -403,6 +416,8 @@ impl SheprdWindow {
         self.poll_deliveries(cx);
         self.poll_reveal(window, cx);
         self.poll_reviews(cx);
+        #[cfg(target_os = "macos")]
+        self.poll_browser_find(cx);
         self.poll_code_views(cx);
         self.poll_orchestrators(window, cx);
         self.sync_addresses(false, window, cx);
@@ -418,6 +433,8 @@ impl SheprdWindow {
                 // The field follows on the next sync, unless someone is
                 // typing in it.
                 Event::Loaded(id, url) => {
+                    #[cfg(target_os = "macos")]
+                    self.refresh_browser_find(id, cx);
                     #[cfg(target_os = "linux")]
                     self.browser.pages.mark_eval_ready(id);
                     let visited = store(cx)
