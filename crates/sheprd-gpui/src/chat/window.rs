@@ -934,11 +934,8 @@ impl SheprdWindow {
                     pane.menu_search = None;
                     pane.shortcuts.set(false, crate::motion::now(), false);
                 }
-                let used = pane.record_prompt_model(cx);
+                pane.record_prompt_sent(cx);
                 input.update(cx, |input, cx| input.clear(cx));
-                if !used.is_empty() {
-                    crate::text_shortcuts::Store::record_uses(cx, &used);
-                }
             }
             Err(error) => pane.error = Some(error.localize()),
         }

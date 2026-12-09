@@ -21,7 +21,7 @@ fn model_only(agent: Agent, transcript: &sheprd_chat_protocol::Transcript) -> La
 }
 
 impl ChatPane {
-    pub(super) fn record_prompt_model(&mut self, cx: &mut App) -> Vec<String> {
+    pub(super) fn record_prompt_sent(&mut self, cx: &mut App) {
         let transcript = self.session.transcript();
         let agent = transcript
             .harnesses
@@ -36,7 +36,10 @@ impl ChatPane {
         if let Some(agent) = agent {
             cx.set_global(model_only(agent, transcript));
         }
-        std::mem::take(&mut self.pending_shortcut_uses)
+        let used = std::mem::take(&mut self.pending_shortcut_uses);
+        if !used.is_empty() {
+            crate::text_shortcuts::Store::record_uses(cx, &used);
+        }
     }
 }
 
@@ -64,9 +67,7 @@ impl SheprdWindow {
                 let (agent, _) = self.like_chat(&pane.target.pane_id)?;
                 Some(model_only(agent, pane.session.transcript()))
             });
-        let remembered = current
-            .as_ref()
-            .or_else(|| cx.try_global::<LastPromptModel>());
+        let remembered = cx.try_global::<LastPromptModel>().or(current.as_ref());
         let agents = self.probed_chat_agents();
         let allowed = |agent: Agent| agents.as_ref().is_none_or(|agents| agents.contains(&agent));
         let remembered = remembered.filter(|model| allowed(model.0));

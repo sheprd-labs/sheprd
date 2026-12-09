@@ -20,8 +20,8 @@ Each platform has its own default profile:
 The in-app reference lists every command, its default on your platform, and your overrides. Open it with **Sheprd > Keyboard Shortcuts**, or **Keyboard Shortcuts** in the command palette.
 
 To use Cmd-T for a new chat or browser tab on macOS, set
-`new_context_tab = "cmd-t"` under \`[keybindings]\`. The command opens a new
-browser tab if the browser has focus. In a chat, it uses the current model.
+`new_context_tab = "cmd-t"` under `[keybindings]`. The command opens a new
+browser tab if the browser has focus. A new chat uses the model from the last prompt.
 
 ## Common shortcuts
 
