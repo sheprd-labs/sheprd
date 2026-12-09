@@ -163,9 +163,11 @@ impl SheprdWindow {
                 .child(bar::render(
                     bar::Bar {
                         input: &find.input,
-                        label: (find.found == Some(false))
-                            .then(|| fl!("window-find-no-results"))
-                            .unwrap_or_default(),
+                        label: if find.found == Some(false) {
+                            fl!("window-find-no-results")
+                        } else {
+                            String::new()
+                        },
                         failed: false,
                         has_matches: find.found == Some(true),
                         theme: &self.theme,
