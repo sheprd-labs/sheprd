@@ -681,6 +681,10 @@ message_effects = true
 # GH_HOST = "mycompany.ghe.com"
 # ANTHROPIC_BASE_URL = "https://llm.example.com"
 
+[chat.link_bindings]
+# Commands run in order with the clicked URL. Use [] to remove a binding.
+"alt-click" = ["split_if_needed", "new_browser_tab"]
+
 # Remote control from a phone or any browser: over HTTPS on the local network
 # and, when Tailscale runs, from anywhere. Turning it on installs the
 # herdr-remote-control daemon as a user service (a LaunchAgent on macOS, a systemd user

@@ -63,6 +63,7 @@
 mod agents;
 mod html;
 mod launcher;
+mod link_bindings;
 mod rail;
 
 use std::collections::BTreeMap;
@@ -73,6 +74,7 @@ pub use agents::ChatAgents;
 pub(crate) use agents::{host_key, route_host_key};
 pub use html::HtmlRender;
 pub use launcher::ChatLauncher;
+pub(crate) use link_bindings::{LinkBindings, LinkCommand};
 pub use rail::ChatRailMode;
 pub use sheprd_chat_protocol::PiProgram;
 
@@ -123,6 +125,7 @@ pub struct ChatConfig {
     /// Play message effects and offer replay controls in desktop chats.
     pub message_effects: bool,
     pub launcher: ChatLauncher,
+    pub(crate) link_bindings: LinkBindings,
     pub layout: ChatLayoutMode,
     /// Maximum reading-column width in logical pixels; zero uses all available space.
     #[serde(deserialize_with = "deserialize_max_width")]
@@ -193,6 +196,7 @@ impl Default for ChatConfig {
             global_modals: true,
             message_effects: true,
             launcher: ChatLauncher::default(),
+            link_bindings: LinkBindings::default(),
             layout: ChatLayoutMode::default(),
             max_width: DEFAULT_MAX_WIDTH,
             mirrors: Vec::new(),

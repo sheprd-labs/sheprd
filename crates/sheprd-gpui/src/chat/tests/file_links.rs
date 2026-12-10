@@ -171,3 +171,6 @@ mod attachments;
 mod markdown;
 
 mod thumbnails;
+
+#[cfg(any(target_os = "macos", windows))]
+mod split_browser;

@@ -64,6 +64,7 @@ impl SheprdWindow {
                     if expanded {
                         card.child(self.render_chat_lines(
                             "chat-summary",
+                            pane_id,
                             self.chat_text_scope(pane_id, entry.id, Region::Body(0)),
                             &summary.lines,
                             cx,

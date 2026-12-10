@@ -66,6 +66,7 @@ impl SheprdWindow {
                     Part::Text(lines) => self
                         .render_chat_lines(
                             "chat-agent",
+                            pane_id,
                             self.chat_text_scope(pane_id, entry, Region::Body(index)),
                             lines,
                             cx,

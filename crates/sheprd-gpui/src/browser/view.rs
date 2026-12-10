@@ -15,6 +15,7 @@ use std::{
 };
 
 mod agent_tab;
+mod beside_chat;
 mod closed_project_prune;
 mod closed_workspaces;
 pub(in crate::browser) mod present;
@@ -296,15 +297,22 @@ impl SheprdWindow {
             }
             return;
         }
+        if let Some(id) = self.add_browser_tab(url, cx) {
+            self.show_browser_tab(id, window, cx);
+        }
+    }
+
+    fn add_browser_tab(&mut self, url: Option<WebUrl>, cx: &mut Context<Self>) -> Option<TabId> {
         let Some((scope, workspace)) = self.browser_key() else {
             self.show_flash(Flash::warning(fl!("browser-open-workspace-first")), cx);
-            return;
+            return None;
         };
         let location = url.map(|url| Location::Web { url });
-        match Store::update(cx, |store| store.open(scope, &workspace, location, None)) {
-            Some(id) => self.show_browser_tab(id, window, cx),
-            None => self.show_flash(Flash::warning(fl!("browser-too-many-tabs")), cx),
+        let id = Store::update(cx, |store| store.open(scope, &workspace, location, None));
+        if id.is_none() {
+            self.show_flash(Flash::warning(fl!("browser-too-many-tabs")), cx);
         }
+        id
     }
 
     /// Opens `url` in a tab of one endpoint's workspace and shows it there,

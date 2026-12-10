@@ -1,6 +1,9 @@
 //! Selection for prepared fallback lines and the plain text of activity cards.
 
-use super::selection::Scope;
+use super::{
+    rich::links::Links,
+    selection::{Fragment, Scope, selectable, styled_text},
+};
 use crate::chat::selection::{Cell, Region};
 use crate::{SheprdWindow, release_notes};
 use gpui::{prelude::*, *};
@@ -52,20 +55,22 @@ impl SheprdWindow {
     pub(super) fn render_chat_lines(
         &self,
         id: &'static str,
+        pane_id: &str,
         scope: Option<Scope<'_>>,
         lines: &[release_notes::Line],
         cx: &mut Context<Self>,
     ) -> Div {
+        let chat_links = Links::new(self, pane_id, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(2.))
             .min_w_0()
             .children(lines.iter().enumerate().map(|(index, line)| {
-                let Some(fragment) = scope
+                let fragment = scope
                     .as_ref()
-                    .and_then(|scope| scope.fragment(Cell::row(index)))
-                else {
+                    .and_then(|scope| scope.fragment(Cell::row(index)));
+                if fragment.is_none() && line.links.is_empty() {
                     return release_notes::line(
                         id,
                         index,
@@ -73,8 +78,9 @@ impl SheprdWindow {
                         &self.theme,
                         &self.config.terminal,
                     );
-                };
-                let styled = fragment.styled(
+                }
+                let styled = styled_text(
+                    fragment.as_ref(),
                     line.text.clone(),
                     release_notes::line_highlights(
                         line,
@@ -89,12 +95,14 @@ impl SheprdWindow {
                 } else {
                     let links = line.links.clone();
                     let guard = fragment.clone();
+                    let chat_links = chat_links.clone();
                     InteractiveText::new(("chat-line-link", index), styled)
                         .on_click(
                             links.iter().map(|link| link.range.clone()).collect(),
-                            move |clicked, _, cx| {
-                                if guard.allows_link()
+                            move |clicked, window, cx| {
+                                if guard.as_ref().is_none_or(Fragment::allows_link)
                                     && let Some(link) = links.get(clicked)
+                                    && !chat_links.run_web_link_binding(&link.url, window, cx)
                                 {
                                     cx.open_url(&link.url);
                                 }
@@ -102,9 +110,13 @@ impl SheprdWindow {
                         )
                         .into_any_element()
                 };
-                let selected = fragment
-                    .wrap(div().min_w_0().child(content), layout, cx)
-                    .into_any_element();
+                let selected = selectable(
+                    fragment.as_ref(),
+                    div().min_w_0().child(content),
+                    layout,
+                    cx,
+                )
+                .into_any_element();
                 release_notes::line_with(
                     id,
                     index,

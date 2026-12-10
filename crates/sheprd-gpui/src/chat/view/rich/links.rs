@@ -90,7 +90,38 @@ impl Links {
             self.open_screen(&target, window, cx);
             return;
         }
-        self.open_with(destination, matches!(self.mode, Mode::Attachment), cx);
+        if !self.run_web_link_binding(destination, window, cx) {
+            self.open_with(destination, matches!(self.mode, Mode::Attachment), cx);
+        }
+    }
+
+    pub(in crate::chat::view) fn run_web_link_binding(
+        &self,
+        destination: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let (Some(target), Ok(url)) = (&self.target, crate::browser::WebUrl::try_from(destination))
+        else {
+            return false;
+        };
+        self.view
+            .update(cx, |view, cx| {
+                let Some(commands) = view.config.chat.link_bindings.commands(window.modifiers())
+                else {
+                    return false;
+                };
+                if view.selection_epoch == self.selection_epoch
+                    && view
+                        .chats
+                        .pane(&target.pane_id)
+                        .is_some_and(|pane| pane.is_current(target, self.cursor))
+                {
+                    view.run_chat_link_commands(&target.pane_id, url, &commands, window, cx);
+                }
+                true
+            })
+            .unwrap_or(false)
     }
 
     fn open_with(&self, destination: &str, system: bool, cx: &mut App) {

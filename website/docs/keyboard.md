@@ -107,6 +107,24 @@ From a pane, `sheprd commands` lists every command name, `sheprd run COMMAND` ru
 
 Herdr's own `[keys]` table in its `config.toml` applies in Sheprd too, Herdr's defaults included, so a habit from the Herdr TUI such as `prefix+v` works in both. The prefix (`ctrl+b` unless Herdr's `prefix` setting says otherwise) arms the window, shown by a keycap in the status bar; the next key runs its chord. Typing the prefix twice sends it to the terminal, and Escape cancels. Configure these in Herdr's `[keys]` and `[[keys.command]]` tables, not in `[keybindings]`.
 
+## Chat link clicks
+
+Hold Option on macOS, or Alt on Windows or Linux with X11, and click a web link in chat.
+Sheprd opens a new browser tab in a split beside the chat.
+It reuses an existing split when one is available.
+
+Set the click and its commands in `config-gpui.local.toml`.
+On macOS, use this example to open a link on the same side with Command-click.
+
+```toml
+[chat.link_bindings]
+"alt-click" = []
+"cmd-click" = ["new_browser_tab"]
+```
+
+Add `"split_if_needed"` before `"new_browser_tab"` to open the tab beside the chat.
+An empty list removes the binding.
+
 ## Keys sent to the pane
 
 `[pane_keys]` maps a keystroke to the key the focused pane receives instead. By default:
