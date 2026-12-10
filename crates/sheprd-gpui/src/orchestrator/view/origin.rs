@@ -276,6 +276,23 @@ impl OrchestratorView {
         cx.notify();
     }
 
+    /// Gives the first repository's pull requests the statuses GitHub read,
+    /// by repository and number.
+    pub(crate) fn seed_test_statuses(
+        &mut self,
+        statuses: std::collections::HashMap<(String, u64), crate::orchestrator::PrStatus>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(repo) = self.repos.first_mut() {
+            repo.snapshot.pr_status = std::sync::Arc::new(statuses);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_detail_tab(&self) -> Option<crate::orchestrator::DetailTab> {
+        self.detail.as_ref().map(|detail| detail.tab)
+    }
+
     pub(crate) fn open_detail_key(&self) -> Option<&str> {
         self.detail.as_ref().map(|detail| detail.key.as_str())
     }

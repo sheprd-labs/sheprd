@@ -18,7 +18,8 @@ use crate::{
     i18n::fl,
     notifications::safe_text,
     orchestrator::{
-        Item, ItemKey, List, OrchestratorView, PaneQuery, Provider, WorkspaceQuery, actions,
+        DetailTab, Item, ItemKey, List, OrchestratorView, PaneQuery, Provider, WorkspaceQuery,
+        actions,
     },
     repo_items::{Kind, SavedContext},
     sidebar::ActivityPanel,
@@ -309,8 +310,20 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_origin_target(&origin.target, None, window, cx);
+    }
+
+    /// [`Self::open_space_origin`] for a bare `target`, with a pull request's
+    /// `page` in front instead of its conversation when it opens in Sheprd.
+    pub(crate) fn open_origin_target(
+        &mut self,
+        target: &OriginTarget,
+        page: Option<DetailTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_menu(window, cx);
-        let (key, fallback_url) = match &origin.target {
+        let (key, fallback_url) = match target {
             OriginTarget::OrchestratorItem { key, url } => (Some(key.clone()), url.clone()),
             OriginTarget::ExternalItem { url } => {
                 let key = self.section_view().and_then(|view| {
@@ -338,7 +351,9 @@ impl SheprdWindow {
                 // Switch the section first so `sync_activity_section` does not
                 // clear the detail pane opened right after.
                 self.show_activity_panel(panel, window, cx);
-                let opened = view.update(cx, |view, cx| view.open_item_in(&key, resolved_tab, cx));
+                let opened = view.update(cx, |view, cx| {
+                    view.open_item_page(&key, resolved_tab, page, cx)
+                });
                 if opened {
                     return;
                 }

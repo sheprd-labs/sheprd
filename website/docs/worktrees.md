@@ -21,6 +21,17 @@ By default a row's change counts are the pull request's. Set `change_counts = "l
 
 With several hosts listed, workspaces are grouped under a row per host, and that row stays pinned at the top while you scroll its workspaces.
 
+### The pull requests section
+
+When the chats of the workspace in front work on pull requests, a **pull requests** section appears between the spaces and the agents. It lists every pull request those chats list in their right rail, plus the one for the checkout's branch, once each, sorted by repository and then number. Select another workspace and the list changes. With no pull request, the section is hidden.
+
+- Each row shows a status icon (approved, changes requested, review pending, merged, draft, or closed), the number, the title, and a check mark for the checks (passing, failing, or running). A pull request Sheprd has no status for shows its number and repository only.
+- A second line names each reviewer or team with an icon for approved, changes requested, or still asked. A team shows its short name in italics.
+- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks.
+- The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count. The fold lasts until you quit, as a host's fold does.
+
+Statuses come from the GitHub sign-in, so a repository it cannot read shows no icons.
+
 ## Selecting several spaces
 
 Command-click a row (Ctrl-click on Linux and Windows) to add it to a selection or take it out; the first one keeps the focused space with it. Shift-click selects every listed row from the last one picked, or from the focused space, to the row clicked. Picking never moves focus, and selected rows carry a bar in the accent color. Right-click a selected row to run an automation declared with `for_each = "space"`, such as the **Review selected spaces** sample, once for each selected Herdr workspace; spaces kept for Herdr 2 and closed folders are left out and counted. Plain-click a row, run an automation, or choose **Clear selection** to end the selection. See [Automations](automations.md) for writing one.

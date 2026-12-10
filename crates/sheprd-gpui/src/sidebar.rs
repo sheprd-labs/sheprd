@@ -23,6 +23,7 @@ mod note_line;
 mod order;
 mod origin_line;
 pub(crate) mod progress;
+mod pull_requests;
 mod rail;
 mod render;
 mod reorder;

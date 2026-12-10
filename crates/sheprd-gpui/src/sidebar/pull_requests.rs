@@ -1,0 +1,253 @@
+//! The sidebar's pull requests section: the pull requests the chats of the
+//! selected workspace work on, lowest number first, each with where it
+//! stands. This file reads what the window already holds and prepares rows;
+//! `render` draws them, in the look every layout shares.
+
+mod render;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    SheprdWindow, browser,
+    notifications::safe_text,
+    orchestrator::{CheckState, Item, PrStatus, Review, ReviewerState, ReviewerStatus},
+    pull_request::Tone,
+};
+use gpui::App;
+use sheprd_chat_protocol::PullRequest;
+use std::collections::HashSet;
+
+/// Rows drawn; the count in the heading still says how many there are.
+pub(super) const MAX_ROWS: usize = 50;
+/// Reviewers named on a row's second line; the rest count as `+N`.
+pub(super) const MAX_REVIEWERS: usize = 6;
+/// Characters kept of a title or a reviewer's name: display text.
+const MAX_TITLE: usize = 200;
+const MAX_NAME: usize = 64;
+
+/// Where a pull request stands, as its one status icon shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Standing {
+    Approved,
+    ChangesRequested,
+    /// A review is still to come.
+    Pending,
+    Merged,
+    Draft,
+    Closed,
+    /// Sheprd has no status for it; the tone is what a lookup of its
+    /// branch gave, as the chat rail colors it.
+    Plain(Option<Tone>),
+}
+
+/// What the checks of a pull request add up to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Checks {
+    pub(super) state: CheckState,
+    pub(super) failed: usize,
+    pub(super) total: usize,
+}
+
+/// One reviewer or team on a row's second line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Reviewer {
+    /// A login, or a team's short name.
+    pub(super) name: String,
+    pub(super) team: bool,
+    pub(super) state: ReviewerState,
+}
+
+/// One row of the section, ready to draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Row {
+    pub(super) number: u64,
+    pub(super) repo: String,
+    pub(super) url: String,
+    /// What a lookup knows as its title; the row shows the repository
+    /// without one.
+    pub(super) title: Option<String>,
+    pub(super) standing: Standing,
+    pub(super) checks: Option<Checks>,
+    pub(super) reviewers: Vec<Reviewer>,
+    /// How many more reviewers there are than the row names.
+    pub(super) reviewers_more: usize,
+    /// The Pull requests page's key for it, when that page lists it.
+    pub(super) item: Option<String>,
+}
+
+/// The pull requests of every chat, once each, by repository then number.
+pub(super) fn ordered(pulls: impl IntoIterator<Item = PullRequest>) -> Vec<PullRequest> {
+    let mut seen = HashSet::new();
+    let mut all: Vec<PullRequest> = pulls
+        .into_iter()
+        .filter(|pull| seen.insert(pull.url.to_ascii_lowercase()))
+        .collect();
+    all.sort_by(|left, right| {
+        left.repo
+            .to_ascii_lowercase()
+            .cmp(&right.repo.to_ascii_lowercase())
+            .then(left.number.cmp(&right.number))
+    });
+    all
+}
+
+/// Where the pull request stands: its lifecycle when it is over or a draft,
+/// else the forge's verdict on its reviews. With no verdict, any request for
+/// changes counts, then approval nobody still waits on, else a review is due.
+fn standing(state: &str, status: Option<&PrStatus>) -> Standing {
+    match state {
+        "merged" => return Standing::Merged,
+        "closed" => return Standing::Closed,
+        "draft" => return Standing::Draft,
+        _ => {}
+    }
+    let Some(status) = status else {
+        return Standing::Plain(None);
+    };
+    match status.review {
+        Some(Review::Approved | Review::ApprovedWithSuggestions) => Standing::Approved,
+        Some(Review::ChangesRequested | Review::Rejected | Review::WaitingForAuthor) => {
+            Standing::ChangesRequested
+        }
+        Some(Review::Required) => Standing::Pending,
+        None => {
+            let reviewers = status.reviewers();
+            let any = |wanted| reviewers.iter().any(|who| who.state == wanted);
+            if any(ReviewerState::ChangesRequested) {
+                Standing::ChangesRequested
+            } else if any(ReviewerState::Approved) && !any(ReviewerState::Pending) {
+                Standing::Approved
+            } else {
+                Standing::Pending
+            }
+        }
+    }
+}
+
+fn reviewer(who: &ReviewerStatus) -> Reviewer {
+    let (name, team) = match who.name.strip_prefix("team/") {
+        Some(slug) => (slug, true),
+        None => (who.name.as_str(), false),
+    };
+    Reviewer {
+        name: safe_text(name, MAX_NAME),
+        team,
+        state: who.state,
+    }
+}
+
+fn checks(status: &PrStatus) -> Option<Checks> {
+    let state = status.checks_state()?;
+    Some(Checks {
+        state,
+        failed: status
+            .checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .count(),
+        total: status.checks.len(),
+    })
+}
+
+/// The row for `pull`: what the Pull requests page lists of it, else what a
+/// lookup of its branch knew (a title and a tone), else only its number and
+/// repository.
+pub(super) fn row(
+    pull: &PullRequest,
+    listed: Option<(&Item, Option<&PrStatus>)>,
+    looked_up: Option<(String, Tone)>,
+) -> Row {
+    let base = Row {
+        number: pull.number,
+        repo: safe_text(&pull.repo, MAX_TITLE),
+        url: pull.url.clone(),
+        title: None,
+        standing: Standing::Plain(None),
+        checks: None,
+        reviewers: Vec::new(),
+        reviewers_more: 0,
+        item: None,
+    };
+    if let Some((item, status)) = listed {
+        let reviewers: Vec<ReviewerStatus> = status.map(PrStatus::reviewers).unwrap_or_default();
+        return Row {
+            title: Some(safe_text(&item.title, MAX_TITLE)).filter(|title| !title.is_empty()),
+            standing: standing(&item.state, status),
+            checks: status.and_then(checks),
+            reviewers_more: reviewers.len().saturating_sub(MAX_REVIEWERS),
+            reviewers: reviewers.iter().take(MAX_REVIEWERS).map(reviewer).collect(),
+            item: Some(item.key.canonical()),
+            ..base
+        };
+    }
+    match looked_up {
+        Some((title, tone)) => Row {
+            title: Some(safe_text(&title, MAX_TITLE)).filter(|title| !title.is_empty()),
+            standing: Standing::Plain(Some(tone)),
+            ..base
+        },
+        None => base,
+    }
+}
+
+impl SheprdWindow {
+    /// The pull requests the chats of the workspace in front work on: each
+    /// chat's own list, which the rail shows, joined with the pull request of
+    /// its checkout's branch.
+    fn selected_workspace_pull_requests(&self) -> Vec<PullRequest> {
+        let Some((scope, workspace)) = self.browser_key() else {
+            return Vec::new();
+        };
+        let mut pulls = Vec::new();
+        for chat in self.chats.panes() {
+            let Some((index, id)) = self.chat_workspace(chat) else {
+                continue;
+            };
+            let here = self
+                .endpoints
+                .get(index)
+                .is_some_and(|endpoint| browser::scope(endpoint) == scope);
+            if !here || id != workspace {
+                continue;
+            }
+            pulls.extend(self.chat_own_pull_request(chat));
+            pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
+        }
+        pulls
+    }
+
+    /// The section's rows, drawn at most [`MAX_ROWS`], and how many pull
+    /// requests there are. Reads only what the window holds.
+    pub(in crate::sidebar) fn pull_request_rows(&self, cx: &App) -> (Vec<Row>, usize) {
+        let pulls = ordered(self.selected_workspace_pull_requests());
+        let total = pulls.len();
+        if total == 0 {
+            return (Vec::new(), 0);
+        }
+        let wanted: HashSet<String> = pulls
+            .iter()
+            .take(MAX_ROWS)
+            .map(|pull| pull.url.to_ascii_lowercase())
+            .collect();
+        let view = self.section_view();
+        let view = view.as_ref().map(|view| view.read(cx));
+        let listed = view.map(|view| view.pull_requests_in(&wanted));
+        let rows = pulls
+            .iter()
+            .take(MAX_ROWS)
+            .map(|pull| {
+                let found = listed
+                    .as_ref()
+                    .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))
+                    .copied();
+                let looked_up = self
+                    .menu
+                    .pr_cache
+                    .by_url(&pull.url)
+                    .map(|cached| (cached.title.clone(), cached.tone()));
+                row(pull, found, looked_up)
+            })
+            .collect();
+        (rows, total)
+    }
+}

@@ -114,17 +114,16 @@ pub(super) fn github_stats(pr: &CachedPr) -> Vec<RailStat> {
 }
 
 impl SheprdWindow {
-    /// The pull request of the branch the chat's workspace has out, as its
-    /// sidebar row knows it, whether or not the agent touched it.
-    pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
-        let (index, id) = match &chat.target.surface {
+    /// The endpoint index and workspace id the chat's pane belongs to.
+    pub(crate) fn chat_workspace(&self, chat: &ChatPane) -> Option<(usize, String)> {
+        match &chat.target.surface {
             Surface::Herdr => {
                 let snapshot = self.live.snapshot.as_deref()?;
                 let pane = snapshot
                     .panes
                     .iter()
                     .find(|pane| pane.pane_id == chat.target.pane_id)?;
-                (self.selected_endpoint, pane.workspace_id.clone())
+                Some((self.selected_endpoint, pane.workspace_id.clone()))
             }
             Surface::Core(_) | Surface::RemoteCore { .. } => {
                 let tab = match &chat.target.surface {
@@ -139,9 +138,15 @@ impl SheprdWindow {
                     .endpoints
                     .iter()
                     .position(|endpoint| crate::browser::scope(endpoint) == *scope)?;
-                (index, id.clone())
+                Some((index, id.clone()))
             }
-        };
+        }
+    }
+
+    /// The pull request of the branch the chat's workspace has out, as its
+    /// sidebar row knows it, whether or not the agent touched it.
+    pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
+        let (index, id) = self.chat_workspace(chat)?;
         let view = self.endpoint_pr_view(index)?;
         let sessions = self.sessions(index);
         let workspace = sessions.each().find_map(|session| session.workspace(&id))?;

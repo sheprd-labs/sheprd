@@ -469,6 +469,9 @@ pub(crate) struct SheprdWindow {
     /// under the pinned host header if it landed there.
     pub(crate) sidebar_pin_reveal: std::cell::Cell<Option<usize>>,
     pub(crate) sidebar_preferences: Option<preferences::Preferences>,
+    /// Whether the pull requests section is folded to its heading, for this
+    /// run like a host's fold.
+    pub(crate) sidebar_pull_requests_folded: bool,
     /// The row each list has scrolled into view, so a new selection is revealed
     /// while the user's own scrolling of an unchanged one is left alone.
     pub(crate) sidebar_revealed: [std::cell::Cell<Option<usize>>; 2],

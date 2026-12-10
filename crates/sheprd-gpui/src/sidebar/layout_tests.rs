@@ -117,6 +117,8 @@ mod probe_scale;
 #[cfg(test)]
 mod probes;
 #[cfg(test)]
+mod pull_requests_section;
+#[cfg(test)]
 mod repository_icons;
 #[cfg(test)]
 mod resize_grip;

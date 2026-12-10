@@ -1,9 +1,13 @@
 //! Finding and revealing an Orchestrator item from elsewhere in the window,
 //! such as a workspace/tab origin indicator.
 
-use super::{OrchestratorView, rows::Tab};
-use crate::orchestrator::{Item, Provider};
+use super::{
+    OrchestratorView,
+    rows::{self, Tab},
+};
+use crate::orchestrator::{Item, PrStatus, Provider};
 use gpui::{Context, ScrollStrategy};
+use std::collections::HashMap;
 
 impl OrchestratorView {
     /// The listed GitHub pull request at `url`, from any repository.
@@ -16,6 +20,30 @@ impl OrchestratorView {
                     .as_deref()
                     .is_some_and(|known| known.eq_ignore_ascii_case(url))
             })
+    }
+
+    /// Each listed GitHub pull request whose lowercased URL is in `urls`,
+    /// with the status GitHub last gave it, in one pass over the listed
+    /// items. Keyed by that lowercased URL.
+    pub(crate) fn pull_requests_in(
+        &self,
+        urls: &std::collections::HashSet<String>,
+    ) -> HashMap<String, (&Item, Option<&PrStatus>)> {
+        let mut found = HashMap::new();
+        for repo in &self.repos {
+            let statuses = &repo.snapshot.pr_status;
+            for item in repo.snapshot.items.iter() {
+                let Some(url) = item.url.as_deref().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                if item.github_pull_request().is_some() && urls.contains(&url) {
+                    found
+                        .entry(url)
+                        .or_insert((item, rows::status_of(item, statuses)));
+                }
+            }
+        }
+        found
     }
 
     /// Any listed item (issue, pull request, or task) at `url`, from any
@@ -43,9 +71,16 @@ impl OrchestratorView {
     }
 
     /// Opens the item named by `key` on `tab` with its row revealed, selected,
-    /// and scrolled to, whatever the search and filters would hide; returns
-    /// false when the section has no such item.
-    pub(crate) fn open_item_in(&mut self, key: &str, tab: Tab, cx: &mut Context<Self>) -> bool {
+    /// and scrolled to, whatever the search and filters would hide, and a
+    /// pull request's page `page` in front instead of its conversation, such
+    /// as its checks; returns false when the section has no such item.
+    pub(crate) fn open_item_page(
+        &mut self,
+        key: &str,
+        tab: Tab,
+        page: Option<super::DetailTab>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = self.item(key) else {
             return false;
         };
@@ -67,6 +102,13 @@ impl OrchestratorView {
         });
         self.refresh_rows();
         self.open_detail(key.clone(), cx);
+        if pull_request
+            && let Some(page) = page
+            && let Some(detail) = self.detail.as_mut()
+        {
+            detail.tab = page;
+            self.follow_pull_request();
+        }
         self.scroll
             .scroll_to_item(self.line_of(&key), ScrollStrategy::Center);
         cx.notify();
@@ -79,6 +121,6 @@ impl OrchestratorView {
     #[cfg(test)]
     pub(crate) fn open_item(&mut self, key: &str, cx: &mut Context<Self>) -> Option<Tab> {
         let tab = self.tab_for_item(key)?;
-        self.open_item_in(key, tab, cx).then_some(tab)
+        self.open_item_page(key, tab, None, cx).then_some(tab)
     }
 }

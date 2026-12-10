@@ -262,6 +262,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         sidebar_split: None,
         sidebar_split_modified: false,
         sidebar_preferences: None,
+        sidebar_pull_requests_folded: false,
         sidebar_modified: false,
         agent_favorites: Default::default(),
         agent_read: Default::default(),

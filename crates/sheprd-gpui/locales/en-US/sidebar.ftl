@@ -7,11 +7,14 @@
 sidebar-header-spaces = spaces
 sidebar-header-devices = devices
 sidebar-header-agents = agents
+# The heading over the pull requests the selected space's chats work on.
+sidebar-header-pull-requests = pull requests
 # What a screen reader calls each list.
 sidebar-label = Sidebar
 sidebar-workspaces-label = Workspaces
 sidebar-devices-label = Devices
 sidebar-agents-label = Agents
+sidebar-pull-requests-label = Pull requests
 # After a paused device's name: it is listed, but not connected.
 sidebar-host-paused = paused
 # The heading's button that folds every host, or unfolds them all when
@@ -150,3 +153,21 @@ sidebar-monitors-running = { $count ->
     [one] A monitor is running
    *[other] { $count } monitors are running
 }
+
+# The pull requests section. Its heading folds the list to the heading and a
+# count, and unfolds it again; these name that button for screen readers and
+# its tooltip.
+sidebar-pull-requests-fold = Fold pull requests
+sidebar-pull-requests-unfold = Show pull requests
+# The line after the rows when the section keeps more than it shows.
+sidebar-pull-requests-more = { $count } more
+# A pull request that waits for a review: its icon's tooltip and spoken state.
+sidebar-pull-request-pending = review pending
+# What a screen reader says for a row. $number is the pull request's number,
+# $title its title or its repository, $state one of the words above or the
+# orchestrator's, such as approved.
+sidebar-pull-request-spoken = Pull request { $number }, { $title }, { $state }
+# The same for a pull request Sheprd has no status for.
+sidebar-pull-request-spoken-plain = Pull request { $number }, { $title }
+# The row's check mark, which opens the pull request's checks.
+sidebar-pull-request-checks = Open the checks of pull request { $number }

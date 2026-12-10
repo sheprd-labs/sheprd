@@ -361,4 +361,57 @@ impl Chats {
             _stream: stream,
         }
     }
+
+    /// Attaches a stand-in live chat pane for each target at once, each
+    /// already listing the pull requests it is given, and returns the guards
+    /// keeping their stand-in programs alive.
+    pub(crate) fn attach_listing_for_test(
+        &mut self,
+        panes: Vec<(Target, Vec<sheprd_chat_protocol::PullRequest>)>,
+    ) -> Vec<AttachedGuard> {
+        let programs: Vec<Program> = panes.iter().map(|_| Program::new()).collect();
+        let targets: Vec<Target> = panes.iter().map(|(target, _)| target.clone()).collect();
+        let now = Instant::now();
+        self.reconcile(targets.clone(), now, &mut |target, since, resend| {
+            let index = targets
+                .iter()
+                .position(|known| known == target)
+                .unwrap_or(0);
+            super::link::Link::start(programs[index].path.clone(), since, resend)
+        });
+        let mut guards = Vec::new();
+        for ((target, pulls), program) in panes.into_iter().zip(programs) {
+            let (mut stream, _) = program.accept();
+            send(
+                &mut stream,
+                &ServerMessage::Welcome {
+                    agent: "Claude".into(),
+                    pane: Some(target.pane_id.clone()),
+                    version: VERSION,
+                },
+            );
+            let mut transcript = Transcript::new("Claude");
+            transcript.status = Status::Idle;
+            transcript.pull_requests = pulls;
+            send(
+                &mut stream,
+                &ServerMessage::Snapshot {
+                    cursor: cursor(1, 0),
+                    transcript: Box::new(transcript),
+                },
+            );
+            guards.push(AttachedGuard {
+                _program: program,
+                _stream: stream,
+            });
+        }
+        wait_until(|| {
+            self.poll(now, |_| true);
+            targets.iter().all(|target| {
+                self.pane(&target.pane_id)
+                    .is_some_and(super::chats::ChatPane::attached)
+            })
+        });
+        guards
+    }
 }
