@@ -168,10 +168,33 @@ fn reading_stops_at_the_last_page_or_the_page_limit() {
     ));
 }
 
+/// A page whose second pull request has `nodes` as its reviews, each given
+/// as one object with an optional `onBehalfOf`, split into the query's two
+/// aliases and joined by an id made from the position.
 fn reviews(nodes: Value) -> Value {
+    let (mut own, mut teams) = (Vec::new(), Vec::new());
+    for (index, node) in nodes.as_array().unwrap().iter().enumerate() {
+        let id = format!("r{index}");
+        let Some(node) = node.as_object() else {
+            own.push(Value::Null);
+            continue;
+        };
+        let mut review = node.clone();
+        let on_behalf_of = review.remove("onBehalfOf");
+        review.insert("id".into(), json!(id));
+        own.push(Value::Object(review));
+        if let Some(on_behalf_of) = on_behalf_of {
+            teams.push(json!({ "id": id, "onBehalfOf": on_behalf_of }));
+        }
+    }
+    with_aliases(json!({ "nodes": own }), json!({ "nodes": teams }))
+}
+
+fn with_aliases(own: Value, teams: Value) -> Value {
     let mut value = response(None);
-    value["data"]["repository"]["pullRequests"]["nodes"][1]["latestOpinionatedReviews"] =
-        json!({ "nodes": nodes });
+    let node = &mut value["data"]["repository"]["pullRequests"]["nodes"][1];
+    node["reviews"] = own;
+    node["reviewTeams"] = teams;
     value
 }
 
@@ -281,4 +304,93 @@ fn changes_requested_wins_for_a_team_whatever_the_order() {
             [status("team/ui", ReviewerState::ChangesRequested)]
         );
     }
+}
+
+#[test]
+fn a_refused_team_alias_leaves_the_rest_of_the_status_and_shows_the_person() {
+    let mut value = with_aliases(
+        json!({ "nodes": [
+            { "id": "a", "state": "APPROVED", "author": { "login": "ann" } }
+        ] }),
+        Value::Null,
+    );
+    let node = &mut value["data"]["repository"]["pullRequests"]["nodes"][0];
+    node["reviews"] = json!({ "nodes": [] });
+    node["reviewTeams"] = Value::Null;
+    let page = parse(value).unwrap();
+    let first = &page.statuses[&601];
+    assert_eq!(first.merge, MergeState::Dirty);
+    assert_eq!(first.checks.len(), 5);
+    assert_eq!(first.requested, ["penso", "team/core"]);
+    assert_eq!(
+        page.statuses[&602].reviewers(),
+        [status("ann", ReviewerState::Approved)]
+    );
+}
+
+#[test]
+fn a_null_team_node_or_a_different_order_joins_by_id() {
+    let value = with_aliases(
+        json!({ "nodes": [
+            { "id": "a", "state": "APPROVED", "author": { "login": "ann" } },
+            { "id": "b", "state": "APPROVED", "author": { "login": "bob" } },
+            { "id": "c", "state": "CHANGES_REQUESTED", "author": { "login": "cat" } }
+        ] }),
+        json!({ "nodes": [
+            { "id": "c", "onBehalfOf": { "nodes": [ { "slug": "ui" } ] } },
+            null,
+            { "id": "a", "onBehalfOf": null }
+        ] }),
+    );
+    assert_eq!(
+        parse(value).unwrap().statuses[&602].reviewed,
+        [
+            status("ann", ReviewerState::Approved),
+            status("bob", ReviewerState::Approved),
+            status("team/ui", ReviewerState::ChangesRequested),
+        ]
+    );
+}
+
+#[test]
+fn a_review_without_an_author_keeps_its_team_and_one_without_both_is_skipped() {
+    let page = parse(reviews(json!([
+        { "state": "APPROVED", "author": null,
+          "onBehalfOf": { "nodes": [ { "slug": "ui" } ] } },
+        { "state": "APPROVED", "author": null, "onBehalfOf": { "nodes": [] } }
+    ])))
+    .unwrap();
+    assert_eq!(
+        page.statuses[&602].reviewed,
+        [status("team/ui", ReviewerState::Approved)]
+    );
+}
+
+#[test]
+fn reviews_past_the_team_list_show_under_the_person() {
+    let own: Vec<Value> = (0..12)
+        .map(|n| {
+            json!({ "id": format!("r{n}"), "state": "APPROVED",
+                          "author": { "login": format!("user{n}") } })
+        })
+        .collect();
+    let teams: Vec<Value> = (0..10)
+        .map(|n| {
+            json!({ "id": format!("r{n}"),
+                          "onBehalfOf": { "nodes": [ { "slug": format!("t{n}") } ] } })
+        })
+        .collect();
+    let page = parse(with_aliases(
+        json!({ "nodes": own }),
+        json!({ "nodes": teams }),
+    ))
+    .unwrap();
+    let names: Vec<_> = page.statuses[&602]
+        .reviewed
+        .iter()
+        .map(|reviewer| reviewer.name.clone())
+        .collect();
+    let mut want: Vec<String> = (0..10).map(|n| format!("team/t{n}")).collect();
+    want.extend(["user10".to_owned(), "user11".to_owned()]);
+    assert_eq!(names, want);
 }
