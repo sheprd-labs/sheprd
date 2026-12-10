@@ -137,7 +137,7 @@ fn counts_keep_their_newest_item_time() {
     let mut pull = item("pr/4", "Pull request");
     pull.pull_request = Some(pull_request(4));
     let mut counts = Counts::default();
-    counts.add(&mut HashSet::new(), &[updated, created, closed, pull]);
+    counts.add(&mut HashSet::new(), &[updated, created, closed, pull], &[]);
     // A closed item is not counted, so its change does not light the bubble.
     assert_eq!(counts.latest(ActivityPanel::Issues), Some(at(5)));
     // An item without times counts but cannot be told new.
@@ -155,8 +155,8 @@ fn a_newer_copy_in_a_later_view_still_lights_the_count() {
     fresh.updated_at = Some(at(4));
     let mut seen = HashSet::new();
     let mut counts = Counts::default();
-    counts.add(&mut seen, &[stale]);
-    counts.add(&mut seen, &[fresh]);
+    counts.add(&mut seen, &[stale], &[]);
+    counts.add(&mut seen, &[fresh], &[]);
     assert_eq!(counts.of(ActivityPanel::Issues), Some(1));
     assert_eq!(counts.latest(ActivityPanel::Issues), Some(at(4)));
 }

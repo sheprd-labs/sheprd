@@ -3,9 +3,10 @@
 //! pull requests, open issues, and open beads, the open critical and high Dependabot
 //! alerts, the automation scripts waiting for approval or after a failed
 //! run, and the servers this computer's user runs (`[sidebar]
-//! ports_count`). An item two views list, such as one repository open in two
-//! workspaces, counts once. Each count keeps when its newest item last
-//! changed, which the bar compares with when the section was last open.
+//! ports_count`). Repositories in `[sidebar] uncounted_repositories` add no
+//! pull requests or issues. An item two views list, such as one repository
+//! open in two workspaces, counts once. Each count keeps when its newest item
+//! last changed, which the bar compares with when the section was last open.
 
 use super::ActivityPanel;
 use crate::{
@@ -35,12 +36,18 @@ struct Count {
 }
 
 impl Counts {
-    /// One view's items added to the counts, skipping what `seen` holds.
+    /// One view's items added to the counts, skipping what `seen` holds and
+    /// the repositories `uncounted` names as `owner/name`, in any case.
     /// A copy already counted still offers its time, since views sync on
     /// their own and a later one may hold the newer copy.
-    pub(super) fn add(&mut self, seen: &mut HashSet<String>, items: &[Item]) {
+    pub(super) fn add(&mut self, seen: &mut HashSet<String>, items: &[Item], uncounted: &[String]) {
         for item in items {
-            if !open(item) {
+            let repository = &item.key.source.repository;
+            if !open(item)
+                || uncounted
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(repository))
+            {
                 continue;
             }
             let count = if item.pull_request.is_some() {
@@ -124,7 +131,11 @@ impl SheprdWindow {
         let mut seen = HashSet::new();
         for (_, view) in self.orchestrator_views() {
             for (_, items, _) in view.read(cx).listed() {
-                counts.add(&mut seen, items);
+                counts.add(
+                    &mut seen,
+                    items,
+                    &self.config.sidebar_style.uncounted_repositories,
+                );
             }
         }
         counts

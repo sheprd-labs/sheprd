@@ -182,6 +182,9 @@ pub struct SidebarStyle {
     /// On unless turned off.
     pub ports_count: bool,
     pub select: SelectMode,
+    /// `uncounted_repositories`: repositories, as `owner/name`, left out of
+    /// the bar's pull request and issue counts. Their lists still show them.
+    pub uncounted_repositories: Vec<String>,
 }
 
 impl Default for SidebarStyle {
@@ -199,6 +202,7 @@ impl Default for SidebarStyle {
             workspace_groups: WorkspaceGroups::default(),
             overrides: SidebarOverrides::default(),
             select: SelectMode::default(),
+            uncounted_repositories: Vec::new(),
         }
     }
 }
@@ -236,6 +240,7 @@ pub(super) struct SidebarSettings {
     pub(super) activity_bar: Option<bool>,
     pub(super) automations: Option<bool>,
     pub(super) ports_count: Option<bool>,
+    pub(super) uncounted_repositories: Vec<String>,
 }
 
 impl SidebarSettings {
@@ -280,6 +285,12 @@ impl SidebarSettings {
             },
             overrides: self.overrides,
             select: self.select,
+            uncounted_repositories: self
+                .uncounted_repositories
+                .iter()
+                .map(|repository| repository.trim().to_owned())
+                .filter(|repository| !repository.is_empty())
+                .collect(),
         })
     }
 }
@@ -324,6 +335,9 @@ impl<'de> Deserialize<'de> for SidebarSettings {
                         "activity_bar" => settings.activity_bar = Some(map.next_value()?),
                         "automations" => settings.automations = Some(map.next_value()?),
                         "ports_count" => settings.ports_count = Some(map.next_value()?),
+                        "uncounted_repositories" => {
+                            settings.uncounted_repositories = map.next_value()?;
+                        }
                         "hosts" => settings.hosts = map.next_value()?,
                         "merge_hosts" => settings.merge_hosts = Some(map.next_value()?),
                         "workspace_groups" => settings.workspace_groups = map.next_value()?,

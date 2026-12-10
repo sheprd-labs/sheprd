@@ -505,6 +505,11 @@ show_agent_tab_names = false
 # starts any host's automation daemon; daemons already running keep running.
 # automations = true
 
+# Repositories, as "owner/name", whose open pull requests and issues are left
+# out of the counts on the bar's Pull requests and Issues icons, so a busy one
+# does not drown out the rest. Both lists still show them.
+# uncounted_repositories = ["big-org/busy-repo"]
+
 # A colour per host, keyed by the host's name in the sidebar, as #rgb or
 # #rrggbb. It washes the host's header, its workspace rows, and its agents'
 # rows faintly, so a long list reads by colour. Names with spaces go in quotes.

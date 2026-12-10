@@ -12,8 +12,8 @@ fn beads_count_as_tasks_as_well_as_issues_once() {
     let items = [bead, done, item("1", "An issue")];
     let mut counts = Counts::default();
     let mut seen = HashSet::new();
-    counts.add(&mut seen, &items);
-    counts.add(&mut seen, &items);
+    counts.add(&mut seen, &items, &[]);
+    counts.add(&mut seen, &items, &[]);
     assert_eq!(counts.of(ActivityPanel::Tasks), Some(1));
     assert_eq!(counts.of(ActivityPanel::Issues), Some(2));
 }
@@ -36,9 +36,9 @@ fn counts_open_pull_requests_and_open_issues_once() {
     ];
     let mut counts = Counts::default();
     let mut seen = HashSet::new();
-    counts.add(&mut seen, &items);
+    counts.add(&mut seen, &items, &[]);
     // The same repository in a second workspace's view counts once.
-    counts.add(&mut seen, &items);
+    counts.add(&mut seen, &items, &[]);
     assert_eq!(counts.of(ActivityPanel::PullRequests), Some(1));
     assert_eq!(counts.of(ActivityPanel::Issues), Some(2));
     assert_eq!(counts.of(ActivityPanel::Workspaces), None);
