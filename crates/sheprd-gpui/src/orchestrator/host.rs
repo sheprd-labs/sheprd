@@ -16,6 +16,18 @@ mod repositories;
 
 pub(crate) use live::LiveCache;
 
+/// Whether view `id` is on screen, so its worker syncs at the visible
+/// period: it is the shown section's, or it is the sections' view while the
+/// sidebar's pull requests section shows rows from it.
+pub(crate) fn on_screen(
+    id: ViewId,
+    shown_view: Option<ViewId>,
+    section_view: Option<ViewId>,
+    sidebar_shows: bool,
+) -> bool {
+    shown_view == Some(id) || (sidebar_shows && section_view == Some(id))
+}
+
 /// Events waiting for the tick; a view cannot emit more than a few per frame.
 const MAX_EVENTS: usize = 16;
 
@@ -321,6 +333,7 @@ impl SheprdWindow {
         let chats = self.orchestrator_chats();
         // Only the shown Pull requests or Issues section is on screen; the
         // bar's counts alone do not need a sync a minute.
+        let sidebar_shows = self.sidebar_shows_pull_requests();
         let shown_view = self
             .activity_section()
             .and_then(super::section::list_of)
@@ -338,7 +351,12 @@ impl SheprdWindow {
                 .collect();
             view.update(cx, |view, cx| {
                 view.set_repos(specs.clone(), cx);
-                view.set_visible(shown_view == Some(id));
+                view.set_visible(on_screen(
+                    id,
+                    shown_view,
+                    self.activity.section_view,
+                    sidebar_shows,
+                ));
                 view.poll(cx);
                 view.set_look(look.clone(), cx);
                 view.set_live(live.clone(), branches.clone(), cx);

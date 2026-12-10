@@ -201,3 +201,25 @@ fn titles_and_names_are_cut_and_cleaned() {
     assert!(title.chars().count() <= MAX_TITLE + 1);
     assert!(!title.contains('\u{1b}'));
 }
+
+#[test]
+fn the_check_mark_is_named_by_its_result() {
+    let theme = crate::config::Theme::default();
+    let checks = |state, failed| Checks {
+        state,
+        failed,
+        total: 4,
+    };
+    let failing = render::checks_label(102, checks(CheckState::Failed, 1), &theme);
+    assert!(
+        failing.contains("102") && failing.contains("failing"),
+        "{failing}"
+    );
+    let passed = render::checks_label(102, checks(CheckState::Passed, 0), &theme);
+    assert!(
+        passed.contains("102") && passed.contains("passed"),
+        "{passed}"
+    );
+    let running = render::checks_label(102, checks(CheckState::Pending, 0), &theme);
+    assert!(running.to_lowercase().contains("running"), "{running}");
+}

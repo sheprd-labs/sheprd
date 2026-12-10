@@ -8,6 +8,8 @@ mod host;
 mod section;
 mod view;
 
+#[cfg(test)]
+pub(crate) use host::on_screen;
 pub(crate) use host::{LiveCache, Orchestrator, ViewId};
 pub(crate) use sheprd_orchestrator::*;
 pub(crate) use view::{

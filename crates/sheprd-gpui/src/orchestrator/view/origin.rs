@@ -286,6 +286,7 @@ impl OrchestratorView {
         if let Some(repo) = self.repos.first_mut() {
             repo.snapshot.pr_status = std::sync::Arc::new(statuses);
         }
+        self.refresh_rows();
         cx.notify();
     }
 

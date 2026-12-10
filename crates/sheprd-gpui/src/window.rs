@@ -472,6 +472,9 @@ pub(crate) struct SheprdWindow {
     /// Whether the pull requests section is folded to its heading, for this
     /// run like a host's fold.
     pub(crate) sidebar_pull_requests_folded: bool,
+    /// The height the pull requests section took last frame, which the
+    /// split between spaces and agents leaves out; zero while it is hidden.
+    pub(crate) sidebar_pull_requests_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// The row each list has scrolled into view, so a new selection is revealed
     /// while the user's own scrolling of an unchanged one is left alone.
     pub(crate) sidebar_revealed: [std::cell::Cell<Option<usize>>; 2],

@@ -12,7 +12,7 @@ use gpui::{prelude::*, *};
 impl SheprdWindow {
     /// Follows the pointer at `position` with the edge `drag` holds; `bounds`
     /// are the sidebar's, which the split divides.
-    pub(super) fn follow_sidebar_edge(
+    pub(in crate::sidebar) fn follow_sidebar_edge(
         &mut self,
         drag: SidebarDrag,
         position: Point<Pixels>,
@@ -33,9 +33,14 @@ impl SheprdWindow {
                 } else {
                     0.
                 };
-                let height = (f32::from(bounds.size.height) - 6. - footer).max(1.);
-                self.sidebar_split =
-                    Some(((f32::from(position.y - bounds.origin.y) - 3.) / height).clamp(0.1, 0.9));
+                // The pull requests section sits between the two and takes
+                // room from neither's share, so the split divides what is left.
+                let section = self.sidebar_pull_requests_height.get();
+                let height = (f32::from(bounds.size.height) - 6. - footer - section).max(1.);
+                self.sidebar_split = Some(
+                    ((f32::from(position.y - bounds.origin.y) - 3. - section) / height)
+                        .clamp(0.1, 0.9),
+                );
             }
         }
     }

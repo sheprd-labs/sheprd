@@ -14,8 +14,12 @@ use crate::{
     pull_request::Tone,
 };
 use gpui::App;
+use gpui::Context;
 use sheprd_chat_protocol::PullRequest;
-use std::collections::HashSet;
+use std::{
+    collections::{HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
 
 /// Rows drawn; the count in the heading still says how many there are.
 pub(super) const MAX_ROWS: usize = 50;
@@ -193,13 +197,26 @@ pub(super) fn row(
 impl SheprdWindow {
     /// The pull requests the chats of the workspace in front work on: each
     /// chat's own list, which the rail shows, joined with the pull request of
-    /// its checkout's branch.
+    /// the workspace's branch.
     fn selected_workspace_pull_requests(&self) -> Vec<PullRequest> {
+        // The Devices layout lists devices and their agents, with no spaces
+        // list to sit under and no selected workspace.
+        if !self.config.layout.mode.lists_workspaces() {
+            return Vec::new();
+        }
         let Some((scope, workspace)) = self.browser_key() else {
             return Vec::new();
         };
-        let mut pulls = Vec::new();
-        for chat in self.chats.panes() {
+        // The branch's pull request, whether or not a chat works on it.
+        let mut pulls: Vec<PullRequest> = self
+            .endpoints
+            .iter()
+            .position(|endpoint| browser::scope(endpoint) == scope)
+            .and_then(|index| self.workspace_own_pull_request(index, &workspace))
+            .into_iter()
+            .collect();
+        // Chats set aside for room keep their transcripts, so they count.
+        for chat in self.chats.panes_and_resting() {
             let Some((index, id)) = self.chat_workspace(chat) else {
                 continue;
             };
@@ -207,13 +224,61 @@ impl SheprdWindow {
                 .endpoints
                 .get(index)
                 .is_some_and(|endpoint| browser::scope(endpoint) == scope);
-            if !here || id != workspace {
-                continue;
+            if here && id == workspace {
+                pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
             }
-            pulls.extend(self.chat_own_pull_request(chat));
-            pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
         }
         pulls
+    }
+
+    /// Whether the section has pull requests to show for the workspace in
+    /// front, even while the activity bar is off.
+    pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
+        !self.selected_workspace_pull_requests().is_empty()
+    }
+
+    /// Whether the section is on screen with rows showing: the expanded
+    /// sidebar, not replaced by another page, and the section not folded.
+    /// What keeps the statuses it reads on the fast refresh.
+    pub(crate) fn sidebar_shows_pull_requests(&self) -> bool {
+        matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
+            && self.activity_section().is_none()
+            && self.mod_app().is_none()
+            && !self.sidebar_pull_requests_folded
+            && self.sidebar_wants_pull_requests()
+    }
+
+    /// Whether the section would draw other rows than it last did, as one
+    /// number: the pull requests of the workspace in front and every
+    /// Orchestrator view's revision, which moves when statuses are read.
+    /// Cheap enough for each tick, unlike the rows themselves.
+    fn pull_requests_signature(&self, cx: &App) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.browser_key().hash(&mut hasher);
+        for pull in ordered(self.selected_workspace_pull_requests())
+            .iter()
+            .take(MAX_ROWS)
+        {
+            pull.url.hash(&mut hasher);
+            // What a lookup of its branch knows gives a title and a tone.
+            if let Some(cached) = self.menu.pr_cache.by_url(&pull.url) {
+                cached.title.hash(&mut hasher);
+                std::mem::discriminant(&cached.tone()).hash(&mut hasher);
+            }
+        }
+        for (id, view) in self.orchestrator_views() {
+            (id, view.read(cx).revision()).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Redraws the cached sidebar when its pull requests section changed.
+    /// A chat's update redraws only the terminal, so without this a new
+    /// pull request shows only once something else redraws the sidebar.
+    pub(crate) fn follow_pull_requests(&self, cx: &mut Context<Self>) {
+        let signature = self.pull_requests_signature(cx);
+        self.sidebar_view
+            .update(cx, |view, cx| view.follow_pull_requests(signature, cx));
     }
 
     /// The section's rows, drawn at most [`MAX_ROWS`], and how many pull

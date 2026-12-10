@@ -147,9 +147,15 @@ impl SheprdWindow {
     /// sidebar row knows it, whether or not the agent touched it.
     pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
         let (index, id) = self.chat_workspace(chat)?;
+        self.workspace_own_pull_request(index, &id)
+    }
+
+    /// The pull request of the branch workspace `id` of endpoint `index` has
+    /// out, as its sidebar row knows it.
+    pub(crate) fn workspace_own_pull_request(&self, index: usize, id: &str) -> Option<PullRequest> {
         let view = self.endpoint_pr_view(index)?;
         let sessions = self.sessions(index);
-        let workspace = sessions.each().find_map(|session| session.workspace(&id))?;
+        let workspace = sessions.each().find_map(|session| session.workspace(id))?;
         PullRequest::parse(&self.cached_workspace_pr(&view, workspace)?.url)
     }
 

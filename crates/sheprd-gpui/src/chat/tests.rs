@@ -315,6 +315,33 @@ fn hello(since: Option<Cursor>) -> ClientMessage {
 pub(crate) struct AttachedGuard {
     _program: Program,
     _stream: Peer,
+    seq: u64,
+}
+
+impl AttachedGuard {
+    /// The stand-in program tells the chat the agent worked on `pull`.
+    pub(crate) fn add_pull_request(&mut self, pull: sheprd_chat_protocol::PullRequest) {
+        self.seq += 1;
+        let at = cursor(1, self.seq);
+        send(
+            &mut self._stream,
+            &change(Change::PullRequest { pull_request: pull }, at),
+        );
+    }
+}
+
+/// Keeps only `keep` attached, of the chats `known` to still run: the rest
+/// rest or go, as when the bound lets chats go for room.
+pub(crate) fn reconcile_for_test(chats: &mut Chats, keep: Vec<Target>, known: Vec<Target>) {
+    chats.reconcile_within(keep, &known, Instant::now(), &mut |_, since, resend| {
+        super::link::Link::start(PathBuf::from("/nonexistent"), since, resend)
+    });
+}
+
+/// Applies what the stand-in programs sent to the attached chats, as the
+/// window's poll does before it redraws.
+pub(crate) fn apply_for_test(chats: &mut Chats) {
+    chats.poll(Instant::now(), |_| true);
 }
 
 impl Chats {
@@ -359,6 +386,7 @@ impl Chats {
         AttachedGuard {
             _program: program,
             _stream: stream,
+            seq: 0,
         }
     }
 
@@ -403,6 +431,7 @@ impl Chats {
             guards.push(AttachedGuard {
                 _program: program,
                 _stream: stream,
+                seq: 0,
             });
         }
         wait_until(|| {

@@ -345,6 +345,8 @@ impl SheprdWindow {
         if self.running_monitor_counts() != monitors {
             self.sidebar_view.update(cx, |_, cx| cx.notify());
         }
+        // The sidebar's pull requests section lists what the chats work on.
+        self.follow_pull_requests(cx);
         // The views are drawn with the terminal, so a surface redraw shows
         // them without rebuilding the cached sidebar.
         if changed {

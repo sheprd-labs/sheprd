@@ -92,6 +92,17 @@ fn checks_mark(checks: Checks, theme: &Theme) -> (&'static str, u32, String) {
     }
 }
 
+/// What a screen reader says for the check mark, and its tooltip's first
+/// words: the checks' result.
+pub(super) fn checks_label(number: u64, checks: Checks, theme: &Theme) -> String {
+    let (_, _, words) = checks_mark(checks, theme);
+    fl!(
+        "sidebar-pull-request-checks",
+        number = number,
+        state = words
+    )
+}
+
 fn reviewer_mark(state: ReviewerState, theme: &Theme) -> (&'static str, u32) {
     match state {
         ReviewerState::Approved => (
@@ -129,8 +140,11 @@ impl SheprdWindow {
     ) -> Option<Div> {
         let (rows, total) = self.pull_request_rows(cx);
         if total == 0 {
+            self.sidebar_pull_requests_height.set(0.);
             return None;
         }
+        // Measured as laid out, for the split's drag; see `follow_sidebar_edge`.
+        let height = self.sidebar_pull_requests_height.clone();
         let font = &self.config.sidebar;
         let theme = &self.theme;
         let look = layout::for_config(&self.config, self.fill());
@@ -199,6 +213,7 @@ impl SheprdWindow {
         Some(
             div()
                 .debug_selector(|| "pull-requests-section".into())
+                .relative()
                 .flex()
                 .flex_col()
                 // It shrinks first when room is short, and never takes more
@@ -208,7 +223,15 @@ impl SheprdWindow {
                 .max_h(relative(SHARE))
                 .overflow_hidden()
                 .child(heading)
-                .when(!folded, |section| section.child(list)),
+                .when(!folded, |section| section.child(list))
+                .child(
+                    canvas(
+                        move |bounds, _, _| height.set(f32::from(bounds.size.height)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                ),
         )
     }
 
@@ -241,7 +264,9 @@ impl SheprdWindow {
         let line = line_height(font);
         let mark_size = px(font.size * 0.9);
         let check = row.checks.map(|checks| {
-            let (path, color, _words) = checks_mark(checks, theme);
+            let (path, color, words) = checks_mark(checks, theme);
+            let label = checks_label(row.number, checks, theme);
+            let (foreground, surface) = (theme.foreground, theme.surface);
             // Its own click: the checks, not the pull request's page.
             let target = match &row.item {
                 Some(item) => OriginTarget::OrchestratorItem {
@@ -256,7 +281,15 @@ impl SheprdWindow {
                 .id(("pull-request-checks", index))
                 .debug_selector(move || format!("pull-request-checks-{index}"))
                 .role(Role::Button)
-                .aria_label(fl!("sidebar-pull-request-checks", number = row.number))
+                .aria_label(label)
+                .tooltip(move |_, cx| {
+                    cx.new(|_| crate::usage::Hint {
+                        text: words.clone().into(),
+                        foreground,
+                        surface,
+                    })
+                    .into()
+                })
                 .flex_none()
                 .p(px(2.))
                 .rounded(px(3.))

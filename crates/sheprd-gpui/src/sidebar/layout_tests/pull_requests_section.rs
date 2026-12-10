@@ -4,7 +4,10 @@
 
 use super::*;
 use crate::{
-    chat::{Route, Surface, Target},
+    chat::{
+        Route, Surface, Target,
+        tests::{AttachedGuard, apply_for_test, reconcile_for_test},
+    },
     config::{Density, LayoutMode, Style},
     orchestrator::{
         DetailTab, Item, ItemKey, PrStatus, Provider, PullRequest as ListedPull, SourceKey,
@@ -99,14 +102,29 @@ fn open(
 ) -> (
     Entity<SheprdWindow>,
     &mut VisualTestContext,
-    Vec<Box<dyn std::any::Any>>,
+    Vec<AttachedGuard>,
+) {
+    open_with(cx, mode, size_px, (first, second), true)
+}
+
+/// [`open`], with the activity bar on or off from the start.
+fn open_with(
+    cx: &mut TestAppContext,
+    mode: LayoutMode,
+    size_px: (f32, f32),
+    (first, second): (Vec<u64>, Vec<u64>),
+    activity_bar: bool,
+) -> (
+    Entity<SheprdWindow>,
+    &mut VisualTestContext,
+    Vec<AttachedGuard>,
 ) {
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let mut view = fixture_window(window, cx);
         view.config.layout.mode = mode;
-        view.config.sidebar_style.activity_bar = true;
+        view.config.sidebar_style.activity_bar = activity_bar;
         view.endpoints[0].connection.target = ConnectTarget::Local;
-        let mut snap = snapshot(3);
+        let mut snap = snapshot(4);
         snap.focused_workspace_id = Some("w0".into());
         snap.panes = vec![
             shell_pane("p10", "w0"),
@@ -121,15 +139,11 @@ fn open(
     });
     let guards = cx.update(|_, cx| {
         view.update(cx, |view, _| {
-            let guards = view.chats.attach_listing_for_test(vec![
+            view.chats.attach_listing_for_test(vec![
                 (target("p10"), first.into_iter().map(pull).collect()),
                 (target("p11"), second.into_iter().map(pull).collect()),
                 (target("p20"), vec![pull(999)]),
-            ]);
-            guards
-                .into_iter()
-                .map(|guard| Box::new(guard) as Box<dyn std::any::Any>)
-                .collect::<Vec<_>>()
+            ])
         })
     });
     cx.simulate_resize(size(px(size_px.0), px(size_px.1)));
@@ -257,15 +271,29 @@ fn a_long_list_scrolls_inside_the_section_and_leaves_the_agents_in_view(cx: &mut
     assert!(section.size.height <= sidebar.size.height * 0.31);
     assert!(agents.size.height > px(20.), "the agents list kept room");
     assert!(agents.bottom() <= sidebar.bottom());
-    // It holds more rows than show, so the list inside it scrolls.
+    // More rows than fit: a late row lies below the list's edge until the
+    // wheel scrolls the list, and the first row leaves it.
     let list = cx.debug_bounds("pull-requests-scroll").unwrap();
-    let last = cx.debug_bounds("pull-request-29");
-    assert!(last.is_none_or(|last| last.bottom() > list.bottom() || last.top() >= list.top()));
+    let before = cx.debug_bounds("pull-request-29").unwrap();
+    assert!(before.top() >= list.bottom(), "the late row starts hidden");
+    let first = cx.debug_bounds("pull-request-0").unwrap();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+        ..Default::default()
+    });
+    draw(cx);
+    let after = cx.debug_bounds("pull-request-29").unwrap();
     assert!(
-        cx.debug_bounds("pull-request-0").unwrap().bottom() <= list.bottom(),
-        "the first row shows"
+        after.bottom() <= list.bottom() + px(1.),
+        "the late row scrolled in"
     );
-    drop(view);
+    assert!(cx.debug_bounds("pull-request-0").unwrap().top() < first.top());
+    // The measured height is what the split's drag leaves out.
+    view.read_with(cx, |view, _| {
+        let measured = view.sidebar_pull_requests_height.get();
+        assert!((measured - f32::from(section.size.height)).abs() < 1.);
+    });
 }
 
 #[gpui::test]
@@ -418,4 +446,244 @@ fn a_click_on_the_check_mark_outside_the_app_opens_its_checks_address(cx: &mut T
         cx.opened_url().as_deref(),
         Some(format!("{}/checks", url(102)).as_str())
     );
+}
+
+#[gpui::test]
+fn the_split_drag_leaves_out_the_sections_height(cx: &mut TestAppContext) {
+    use crate::sidebar::SidebarDrag;
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        Vec::new(),
+    );
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(300.), px(800.)));
+    let at = point(px(10.), px(400.));
+    let split = |view: &mut SheprdWindow, section: f32, window: &Window| {
+        view.sidebar_pull_requests_height.set(section);
+        view.follow_sidebar_edge(SidebarDrag::Split, at, bounds, window);
+        view.sidebar_split.unwrap()
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, _| {
+            let footer = if view.device_footer_shown() {
+                crate::sidebar::DEVICE_FOOTER_HEIGHT
+            } else {
+                0.
+            };
+            // The edge at 400 px, with a 100 px section above the agents,
+            // divides what is left, not the height the section is part of.
+            let with = split(view, 100., window);
+            assert!((with - (400. - 3. - 100.) / (800. - 6. - footer - 100.)).abs() < 1e-4);
+            let without = split(view, 0., window);
+            assert!((without - (400. - 3.) / (800. - 6. - footer)).abs() < 1e-4);
+            assert!(with < without);
+        })
+    });
+}
+
+#[gpui::test]
+fn the_devices_layout_has_no_pull_requests_section(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        vec![102],
+    );
+    assert!(cx.debug_bounds("pull-requests-section").is_some());
+    view.read_with(cx, |view, _| {
+        assert!(view.sidebar_pull_requests_height.get() > 0.);
+    });
+    // Switching to Devices leaves no section and no stale height for the
+    // split's drag.
+    view.update(cx, |view, cx| {
+        view.config.layout.mode = LayoutMode::Devices;
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pull-requests-section").is_none());
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.sidebar_pull_requests_height.get(), 0.);
+        assert!(!view.sidebar_wants_pull_requests());
+        assert!(!view.sidebar_shows_pull_requests());
+    });
+}
+
+#[gpui::test]
+fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
+    let (view, cx, mut guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        Vec::new(),
+    );
+    assert_eq!(rows(cx), 1);
+    let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
+    let before = cx.update(|_, cx| sidebar.read(cx).renders);
+    guards[0].add_pull_request(pull(102));
+    // The chat's update, the window's hook for it, then the frame that
+    // follows: a plain draw, which reuses the cached sidebar unless it was
+    // told its section changed. (The fixture cannot run chat discovery, so
+    // the poll's own call of the hook is not exercised here.)
+    for _ in 0..400 {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                apply_for_test(&mut view.chats);
+                view.follow_pull_requests(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        if cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1) == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1), 2);
+    let after = cx.update(|_, cx| sidebar.read(cx).renders);
+    assert!(after > before, "the cached sidebar was not redrawn");
+    draw(cx);
+    assert_eq!(rows(cx), 2);
+}
+
+#[gpui::test]
+fn a_changed_status_redraws_the_cached_sidebar(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (1000., 900.),
+        vec![102],
+        Vec::new(),
+    );
+    seed_listed(
+        &view,
+        vec![listed_item(102, "Paging", "open")],
+        HashMap::new(),
+        cx,
+    );
+    assert!(cx.debug_bounds("pull-request-checks-0").is_none());
+    cx.update(|window, cx| {
+        let orchestrator = view.read(cx).section_view().unwrap();
+        orchestrator.update(cx, |orchestrator, cx| {
+            orchestrator
+                .seed_test_statuses(HashMap::from([((REPO.to_owned(), 102), status())]), cx);
+        });
+        view.update(cx, |view, cx| view.follow_pull_requests(cx));
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.debug_bounds("pull-request-checks-0").is_some());
+}
+
+fn tick(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| view.update(cx, |view, cx| view.poll_orchestrators(window, cx)));
+}
+
+#[gpui::test]
+fn the_view_starts_with_the_activity_bar_off_when_the_section_has_rows(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (view, cx, _guards) = open_with(cx, style, (800., 900.), (vec![101], Vec::new()), false);
+    tick(&view, cx);
+    cx.update(|_, cx| {
+        let window = view.read(cx);
+        assert!(window.activity.section_view.is_some(), "the view started");
+        assert_eq!(window.orchestrators.len(), 1);
+        assert!(!window.activity_bar_shown(), "the bar stays hidden");
+    });
+}
+
+#[gpui::test]
+fn the_view_does_not_start_with_the_bar_off_and_no_rows(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (view, cx, _guards) = open_with(cx, style, (800., 900.), (Vec::new(), Vec::new()), false);
+    tick(&view, cx);
+    cx.update(|_, cx| assert!(view.read(cx).orchestrators.is_empty()));
+}
+
+#[gpui::test]
+fn the_sidebar_section_keeps_the_fast_refresh_only_while_it_shows_rows(cx: &mut TestAppContext) {
+    use crate::orchestrator::{ViewId, on_screen};
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (view, cx, _guards) = open(cx, style, (800., 900.), vec![101], Vec::new());
+    let id = ViewId::test(1);
+    // Unfolded with a row: on screen, though no full page shows.
+    let shows = view.read_with(cx, |view, _| view.sidebar_shows_pull_requests());
+    assert!(shows);
+    assert!(on_screen(id, None, Some(id), shows));
+    // Folded: the slow period.
+    view.update(cx, |view, _| view.sidebar_pull_requests_folded = true);
+    let folded = view.read_with(cx, |view, _| view.sidebar_shows_pull_requests());
+    assert!(!folded);
+    assert!(!on_screen(id, None, Some(id), folded));
+    // Folded, but the full page shows it: still fast.
+    assert!(on_screen(id, Some(id), Some(id), folded));
+    // Empty: the workspace in front has none.
+    view.update(cx, |view, _| view.sidebar_pull_requests_folded = false);
+    focus(&view, "w2", cx);
+    let empty = view.read_with(cx, |view, _| view.sidebar_shows_pull_requests());
+    assert!(!empty);
+    assert!(!on_screen(id, None, Some(id), empty));
+}
+
+fn all_targets() -> Vec<Target> {
+    vec![target("p10"), target("p11"), target("p20")]
+}
+
+#[gpui::test]
+fn a_chat_set_aside_for_room_keeps_its_rows(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        vec![102],
+    );
+    assert_eq!(rows(cx), 2);
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            reconcile_for_test(
+                &mut view.chats,
+                vec![target("p11"), target("p20")],
+                all_targets(),
+            );
+            assert!(view.chats.has_resting("p10"), "p10 was set aside");
+            assert!(view.chats.pane("p10").is_none());
+        })
+    });
+    draw(cx);
+    assert_eq!(rows(cx), 2, "its rows and the count stay");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.pull_request_rows(cx).1, 2);
+    });
+}
+
+#[gpui::test]
+fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        vec![102],
+    );
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            // No chat runs in w3, which holds the repository's main checkout.
+            reconcile_for_test(&mut view.chats, vec![target("p20")], all_targets());
+            let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
+            snap.focused_workspace_id = Some("w3".into());
+            snap.panes.push(shell_pane("p30", "w3"));
+            view.live.snapshot = Some(Arc::new(snap));
+            let mut pr = crate::pull_request::fixture().unwrap();
+            pr.number = 8;
+            view.seed_chat_own_pull_request("p30", pr);
+            cx.notify();
+        })
+    });
+    draw(cx);
+    assert_eq!(rows(cx), 1, "the branch's pull request alone");
+    // Without a branch pull request the same workspace shows nothing.
+    focus(&view, "w2", cx);
+    assert_eq!(rows(cx), 0);
 }
