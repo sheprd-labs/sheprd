@@ -419,6 +419,34 @@ impl OrchestratorView {
         self.repos[self.active].snapshot.clone()
     }
 
+    /// Installs each listed repository's items, in the view's order, and
+    /// rebuilds the rows. A window test uses this where a worker snapshot
+    /// would land, then reads the bar's counts and the rendered list.
+    #[cfg(test)]
+    pub(crate) fn set_repository_items_for_test(&mut self, per_repo: Vec<Vec<super::Item>>) {
+        assert_eq!(
+            per_repo.len(),
+            self.repos.len(),
+            "one item list per repository the view lists"
+        );
+        for (repo, items) in self.repos.iter_mut().zip(per_repo) {
+            repo.snapshot.items = Arc::new(items);
+        }
+        self.refresh_rows();
+    }
+
+    /// The shown list's item keys, in order, for tests.
+    #[cfg(test)]
+    pub(crate) fn shown_item_keys_for_test(&self) -> Vec<String> {
+        self.keys()
+    }
+
+    /// How many repositories the view lists, for tests.
+    #[cfg(test)]
+    pub(crate) fn repository_count_for_test(&self) -> usize {
+        self.repos.len()
+    }
+
     #[cfg(test)]
     pub(crate) fn repo_mut(&mut self) -> &mut Repo {
         &mut self.repos[self.active]

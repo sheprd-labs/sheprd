@@ -706,7 +706,7 @@ impl Config {
     /// The GUI file on its own, with nothing layered under it: the shape the
     /// tests below read, since loading also consults the daemon's config.
     #[cfg(test)]
-    fn parse(text: &str) -> Result<Self> {
+    pub(crate) fn parse(text: &str) -> Result<Self> {
         Self::parse_over(text, &Daemon::default())
     }
 

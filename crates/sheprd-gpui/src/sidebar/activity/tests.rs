@@ -17,6 +17,7 @@ mod startup_counts;
 mod tasks_section;
 mod toggle;
 mod uncounted_repositories;
+mod uncounted_window;
 
 fn item(native_id: &str, title: &str) -> Item {
     Item {
