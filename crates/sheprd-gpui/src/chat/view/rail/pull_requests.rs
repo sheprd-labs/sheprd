@@ -116,14 +116,33 @@ pub(super) fn github_stats(pr: &CachedPr) -> Vec<RailStat> {
 impl SheprdWindow {
     /// The endpoint index and workspace id the chat's pane belongs to.
     pub(crate) fn chat_workspace(&self, chat: &ChatPane) -> Option<(usize, String)> {
+        let route = matches!(chat.target.surface, Surface::Herdr)
+            .then(|| self.selected_chat_route())
+            .flatten();
+        let (index, id) = self.chat_workspace_via(chat, route.as_ref())?;
+        Some((index, id.to_owned()))
+    }
+
+    /// How the selected host's chats are reached, as a Herdr pane's chat
+    /// must be to be one of that host's panes.
+    pub(crate) fn selected_chat_route(&self) -> Option<crate::chat::Route> {
+        let endpoint = self.endpoints.get(self.selected_endpoint)?;
+        crate::chat::discovery::route(&endpoint.connection.target, &self.live)
+    }
+
+    /// [`Self::chat_workspace`], given the selected host's route so a walk
+    /// over many chats works it out once, and borrowing the workspace id.
+    pub(crate) fn chat_workspace_via(
+        &self,
+        chat: &ChatPane,
+        selected_route: Option<&crate::chat::Route>,
+    ) -> Option<(usize, &str)> {
         match &chat.target.surface {
             Surface::Herdr => {
                 // A Herdr pane id is only unique on its own host. The
                 // snapshot is the selected host's, so a chat reached by
                 // another route is not one of its panes.
-                let endpoint = self.endpoints.get(self.selected_endpoint)?;
-                let route = crate::chat::discovery::route(&endpoint.connection.target, &self.live)?;
-                if route != chat.target.route {
+                if selected_route != Some(&chat.target.route) {
                     return None;
                 }
                 let snapshot = self.live.snapshot.as_deref()?;
@@ -131,7 +150,7 @@ impl SheprdWindow {
                     .panes
                     .iter()
                     .find(|pane| pane.pane_id == chat.target.pane_id)?;
-                Some((self.selected_endpoint, pane.workspace_id.clone()))
+                Some((self.selected_endpoint, pane.workspace_id.as_str()))
             }
             Surface::Core(_) | Surface::RemoteCore { .. } => {
                 let tab = match &chat.target.surface {
@@ -146,7 +165,7 @@ impl SheprdWindow {
                     .endpoints
                     .iter()
                     .position(|endpoint| crate::browser::scope(endpoint) == *scope)?;
-                Some((index, id.clone()))
+                Some((index, id.as_str()))
             }
         }
     }

@@ -330,6 +330,24 @@ impl AttachedGuard {
     }
 }
 
+impl AttachedGuard {
+    /// The stand-in program sends the chat a fresh snapshot of its
+    /// transcript, listing `pulls`, as after a resync.
+    pub(crate) fn resend_listing(&mut self, pulls: Vec<sheprd_chat_protocol::PullRequest>) {
+        self.seq += 1;
+        let mut transcript = Transcript::new("Claude");
+        transcript.status = Status::Idle;
+        transcript.pull_requests = pulls;
+        send(
+            &mut self._stream,
+            &ServerMessage::Snapshot {
+                cursor: cursor(1, self.seq),
+                transcript: Box::new(transcript),
+            },
+        );
+    }
+}
+
 /// Keeps only `keep` attached, of the chats `known` to still run: the rest
 /// rest or go, as when the bound lets chats go for room.
 pub(crate) fn reconcile_for_test(chats: &mut Chats, keep: Vec<Target>, known: Vec<Target>) {

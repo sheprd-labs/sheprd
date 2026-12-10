@@ -7,7 +7,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
-use crate::chat::chats::ChatPane;
+use crate::chat::{Route, chats::ChatPane};
 use crate::{
     SheprdWindow, browser,
     notifications::safe_text,
@@ -202,98 +202,128 @@ pub(super) fn row(
 pub(crate) struct List {
     key: Option<u64>,
     pulls: Rc<Vec<PullRequest>>,
-    /// How many times the list was rebuilt.
+    /// How many times the list was rebuilt, and how many times its key was
+    /// worked out.
     #[cfg(test)]
     pub(crate) rebuilds: usize,
+    #[cfg(test)]
+    pub(crate) keys: usize,
+}
+
+/// Hashes every field of a pull request that a row reads.
+fn hash_pull(pull: &PullRequest, hasher: &mut DefaultHasher) {
+    pull.number.hash(hasher);
+    pull.repo.hash(hasher);
+    pull.url.hash(hasher);
 }
 
 impl SheprdWindow {
-    /// The chats of the workspace in front, resting ones included: chats
-    /// set aside for room keep their transcripts, so they count.
-    fn selected_workspace_chats(&self) -> Vec<&ChatPane> {
-        // The Devices layout lists devices and their agents, with no spaces
-        // list to sit under and no selected workspace.
-        if !self.config.layout.mode.lists_workspaces() {
-            return Vec::new();
-        }
-        let Some((scope, workspace)) = self.browser_key() else {
-            return Vec::new();
-        };
-        self.chats
-            .panes_and_resting()
-            .filter(|chat| {
-                self.chat_workspace(chat).is_some_and(|(index, id)| {
+    /// The chats of the workspace `workspace` of `scope`, resting ones
+    /// included: chats set aside for room keep their transcripts, so they
+    /// count. `route` is the selected host's, worked out once by the caller.
+    fn workspace_chats<'a>(
+        &'a self,
+        route: Option<&'a Route>,
+        scope: &'a browser::Scope,
+        workspace: &'a str,
+    ) -> impl Iterator<Item = &'a ChatPane> + 'a {
+        self.chats.panes_and_resting().filter(move |chat| {
+            self.chat_workspace_via(chat, route)
+                .is_some_and(|(index, id)| {
                     id == workspace
                         && self
                             .endpoints
                             .get(index)
-                            .is_some_and(|endpoint| browser::scope(endpoint) == scope)
+                            .is_some_and(|endpoint| browser::scope(endpoint) == *scope)
                 })
-            })
-            .collect()
+        })
     }
 
-    /// The pull request of the branch of the workspace in front, whether
-    /// or not a chat works on it.
-    fn selected_branch_pull_request(&self) -> Option<PullRequest> {
-        if !self.config.layout.mode.lists_workspaces() {
-            return None;
-        }
-        let (scope, workspace) = self.browser_key()?;
+    /// The pull request of the branch of workspace `workspace` of `scope`,
+    /// whether or not a chat works on it.
+    fn branch_pull_request(&self, scope: &browser::Scope, workspace: &str) -> Option<PullRequest> {
         let index = self
             .endpoints
             .iter()
-            .position(|endpoint| browser::scope(endpoint) == scope)?;
-        self.workspace_own_pull_request(index, &workspace)
+            .position(|endpoint| browser::scope(endpoint) == *scope)?;
+        self.workspace_own_pull_request(index, workspace)
     }
 
-    /// One number for what the list is made of: the workspace in front, its
-    /// branch's pull request, and each of its chats' lists. Hashes in place,
-    /// with no copy and no sort.
-    fn pull_requests_source_key(&self) -> u64 {
+    /// Brings the cached list up to date with what the window holds, and
+    /// rebuilds it only when what it comes from changed. This is the one
+    /// place the list's key is worked out, once for each call.
+    ///
+    /// The key hashes in place, with no copy and no sort: the workspace in
+    /// front, its branch's pull request, and for each of its chats the pane,
+    /// the length of its list, and every field of its pull requests that a
+    /// row reads.
+    fn refresh_pull_request_list(&self) {
+        // The Devices layout lists devices and their agents, with no spaces
+        // list to sit under and no selected workspace.
+        let selected = self
+            .config
+            .layout
+            .mode
+            .lists_workspaces()
+            .then(|| self.browser_key())
+            .flatten();
+        let route = self.selected_chat_route();
+        let branch = selected
+            .as_ref()
+            .and_then(|(scope, workspace)| self.branch_pull_request(scope, workspace));
+        let chats = || {
+            selected.iter().flat_map(|(scope, workspace)| {
+                self.workspace_chats(route.as_ref(), scope, workspace)
+            })
+        };
         let mut hasher = DefaultHasher::new();
-        self.browser_key().hash(&mut hasher);
-        self.selected_branch_pull_request()
-            .map(|pull| pull.url)
-            .hash(&mut hasher);
-        for chat in self.selected_workspace_chats() {
+        selected.hash(&mut hasher);
+        branch.is_some().hash(&mut hasher);
+        if let Some(pull) = &branch {
+            hash_pull(pull, &mut hasher);
+        }
+        for chat in chats() {
             chat.target.pane_id.hash(&mut hasher);
             let pulls = &chat.session.transcript().pull_requests;
             pulls.len().hash(&mut hasher);
             for pull in pulls {
-                pull.url.hash(&mut hasher);
+                hash_pull(pull, &mut hasher);
             }
         }
-        hasher.finish()
+        let key = hasher.finish();
+        let mut list = self.sidebar_pull_requests_list.borrow_mut();
+        #[cfg(test)]
+        {
+            list.keys += 1;
+        }
+        if list.key == Some(key) {
+            return;
+        }
+        // The pull request of the branch, then each chat's own list, which
+        // the rail shows.
+        let mut pulls: Vec<PullRequest> = branch.into_iter().collect();
+        for chat in chats() {
+            pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
+        }
+        list.pulls = Rc::new(ordered(pulls));
+        list.key = Some(key);
+        #[cfg(test)]
+        {
+            list.rebuilds += 1;
+        }
     }
 
-    /// The pull requests the chats of the workspace in front work on, once
-    /// each, in order: each chat's own list, which the rail shows, joined
-    /// with the pull request of the workspace's branch. Rebuilt only when
-    /// its sources change.
+    /// The cached list: the pull requests the chats of the workspace in
+    /// front work on, once each, in order, as of the last
+    /// [`Self::follow_pull_requests`]. Reads the cache as it is.
     fn pull_request_list(&self) -> Rc<Vec<PullRequest>> {
-        let key = self.pull_requests_source_key();
-        let mut list = self.sidebar_pull_requests_list.borrow_mut();
-        if list.key != Some(key) {
-            let mut pulls: Vec<PullRequest> =
-                self.selected_branch_pull_request().into_iter().collect();
-            for chat in self.selected_workspace_chats() {
-                pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
-            }
-            list.pulls = Rc::new(ordered(pulls));
-            list.key = Some(key);
-            #[cfg(test)]
-            {
-                list.rebuilds += 1;
-            }
-        }
-        Rc::clone(&list.pulls)
+        Rc::clone(&self.sidebar_pull_requests_list.borrow().pulls)
     }
 
     /// Whether the section has pull requests to show for the workspace in
     /// front, even while the activity bar is off.
     pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
-        !self.pull_request_list().is_empty()
+        !self.sidebar_pull_requests_list.borrow().pulls.is_empty()
     }
 
     /// Whether the section is on screen with rows showing: the native
@@ -331,10 +361,17 @@ impl SheprdWindow {
         hasher.finish()
     }
 
-    /// Redraws the cached sidebar when its pull requests section changed.
-    /// A chat's update redraws only the terminal, so without this a new
-    /// pull request shows only once something else redraws the sidebar.
+    /// Refreshes the cached list, then redraws the cached sidebar when its
+    /// pull requests section changed. A chat's update redraws only the
+    /// terminal, so without this a new pull request shows only once
+    /// something else redraws the sidebar.
+    ///
+    /// Called once in each window tick, after the chats are polled. Every
+    /// reader takes the list as this left it, so one tick works out the key
+    /// once. A reader that runs earlier in the tick, such as the
+    /// Orchestrator poll, sees the list of the tick before.
     pub(crate) fn follow_pull_requests(&self, cx: &mut Context<Self>) {
+        self.refresh_pull_request_list();
         let signature = self.pull_requests_signature(cx);
         self.sidebar_view
             .update(cx, |view, cx| view.follow_pull_requests(signature, cx));

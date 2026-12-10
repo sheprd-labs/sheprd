@@ -200,6 +200,7 @@ impl SheprdWindow {
             if total > rows.len() {
                 list = list.child(
                     div()
+                        .debug_selector(|| "pull-requests-more".into())
                         .px(px(look.content_x()))
                         .text_color(rgb(theme.muted))
                         .truncate()
