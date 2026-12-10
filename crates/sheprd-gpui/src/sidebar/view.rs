@@ -25,7 +25,7 @@ pub(crate) struct SidebarView {
     indicators: Indicators,
     /// What the pull requests section was last drawn from; see
     /// `SheprdWindow::follow_pull_requests`.
-    pull_requests: u64,
+    pub(super) pull_requests: u64,
     #[cfg(test)]
     pub(crate) renders: usize,
 }

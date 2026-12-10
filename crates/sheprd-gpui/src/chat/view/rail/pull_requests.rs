@@ -118,6 +118,14 @@ impl SheprdWindow {
     pub(crate) fn chat_workspace(&self, chat: &ChatPane) -> Option<(usize, String)> {
         match &chat.target.surface {
             Surface::Herdr => {
+                // A Herdr pane id is only unique on its own host. The
+                // snapshot is the selected host's, so a chat reached by
+                // another route is not one of its panes.
+                let endpoint = self.endpoints.get(self.selected_endpoint)?;
+                let route = crate::chat::discovery::route(&endpoint.connection.target, &self.live)?;
+                if route != chat.target.route {
+                    return None;
+                }
                 let snapshot = self.live.snapshot.as_deref()?;
                 let pane = snapshot
                     .panes

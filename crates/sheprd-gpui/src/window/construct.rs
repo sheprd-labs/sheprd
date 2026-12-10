@@ -359,6 +359,7 @@ impl SheprdWindow {
             sidebar_preferences: None,
             sidebar_pull_requests_folded: false,
             sidebar_pull_requests_height: Default::default(),
+            sidebar_pull_requests_list: Default::default(),
             sidebar_revealed: Default::default(),
             sidebar_scroll: Default::default(),
             sidebar_search,

@@ -7,6 +7,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+use crate::chat::chats::ChatPane;
 use crate::{
     SheprdWindow, browser,
     notifications::safe_text,
@@ -19,6 +20,7 @@ use sheprd_chat_protocol::PullRequest;
 use std::{
     collections::{HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    rc::Rc,
 };
 
 /// Rows drawn; the count in the heading still says how many there are.
@@ -194,11 +196,21 @@ pub(super) fn row(
     }
 }
 
+/// The section's pull requests in order, kept until what they come from
+/// changes, so a tick does not copy, dedupe and sort them again.
+#[derive(Default)]
+pub(crate) struct List {
+    key: Option<u64>,
+    pulls: Rc<Vec<PullRequest>>,
+    /// How many times the list was rebuilt.
+    #[cfg(test)]
+    pub(crate) rebuilds: usize,
+}
+
 impl SheprdWindow {
-    /// The pull requests the chats of the workspace in front work on: each
-    /// chat's own list, which the rail shows, joined with the pull request of
-    /// the workspace's branch.
-    fn selected_workspace_pull_requests(&self) -> Vec<PullRequest> {
+    /// The chats of the workspace in front, resting ones included: chats
+    /// set aside for room keep their transcripts, so they count.
+    fn selected_workspace_chats(&self) -> Vec<&ChatPane> {
         // The Devices layout lists devices and their agents, with no spaces
         // list to sit under and no selected workspace.
         if !self.config.layout.mode.lists_workspaces() {
@@ -207,41 +219,90 @@ impl SheprdWindow {
         let Some((scope, workspace)) = self.browser_key() else {
             return Vec::new();
         };
-        // The branch's pull request, whether or not a chat works on it.
-        let mut pulls: Vec<PullRequest> = self
+        self.chats
+            .panes_and_resting()
+            .filter(|chat| {
+                self.chat_workspace(chat).is_some_and(|(index, id)| {
+                    id == workspace
+                        && self
+                            .endpoints
+                            .get(index)
+                            .is_some_and(|endpoint| browser::scope(endpoint) == scope)
+                })
+            })
+            .collect()
+    }
+
+    /// The pull request of the branch of the workspace in front, whether
+    /// or not a chat works on it.
+    fn selected_branch_pull_request(&self) -> Option<PullRequest> {
+        if !self.config.layout.mode.lists_workspaces() {
+            return None;
+        }
+        let (scope, workspace) = self.browser_key()?;
+        let index = self
             .endpoints
             .iter()
-            .position(|endpoint| browser::scope(endpoint) == scope)
-            .and_then(|index| self.workspace_own_pull_request(index, &workspace))
-            .into_iter()
-            .collect();
-        // Chats set aside for room keep their transcripts, so they count.
-        for chat in self.chats.panes_and_resting() {
-            let Some((index, id)) = self.chat_workspace(chat) else {
-                continue;
-            };
-            let here = self
-                .endpoints
-                .get(index)
-                .is_some_and(|endpoint| browser::scope(endpoint) == scope);
-            if here && id == workspace {
-                pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
+            .position(|endpoint| browser::scope(endpoint) == scope)?;
+        self.workspace_own_pull_request(index, &workspace)
+    }
+
+    /// One number for what the list is made of: the workspace in front, its
+    /// branch's pull request, and each of its chats' lists. Hashes in place,
+    /// with no copy and no sort.
+    fn pull_requests_source_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.browser_key().hash(&mut hasher);
+        self.selected_branch_pull_request()
+            .map(|pull| pull.url)
+            .hash(&mut hasher);
+        for chat in self.selected_workspace_chats() {
+            chat.target.pane_id.hash(&mut hasher);
+            let pulls = &chat.session.transcript().pull_requests;
+            pulls.len().hash(&mut hasher);
+            for pull in pulls {
+                pull.url.hash(&mut hasher);
             }
         }
-        pulls
+        hasher.finish()
+    }
+
+    /// The pull requests the chats of the workspace in front work on, once
+    /// each, in order: each chat's own list, which the rail shows, joined
+    /// with the pull request of the workspace's branch. Rebuilt only when
+    /// its sources change.
+    fn pull_request_list(&self) -> Rc<Vec<PullRequest>> {
+        let key = self.pull_requests_source_key();
+        let mut list = self.sidebar_pull_requests_list.borrow_mut();
+        if list.key != Some(key) {
+            let mut pulls: Vec<PullRequest> =
+                self.selected_branch_pull_request().into_iter().collect();
+            for chat in self.selected_workspace_chats() {
+                pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
+            }
+            list.pulls = Rc::new(ordered(pulls));
+            list.key = Some(key);
+            #[cfg(test)]
+            {
+                list.rebuilds += 1;
+            }
+        }
+        Rc::clone(&list.pulls)
     }
 
     /// Whether the section has pull requests to show for the workspace in
     /// front, even while the activity bar is off.
     pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
-        !self.selected_workspace_pull_requests().is_empty()
+        !self.pull_request_list().is_empty()
     }
 
-    /// Whether the section is on screen with rows showing: the expanded
-    /// sidebar, not replaced by another page, and the section not folded.
-    /// What keeps the statuses it reads on the fast refresh.
+    /// Whether the section is on screen with rows showing: the native
+    /// expanded sidebar, not replaced by another page, and the section not
+    /// folded. What keeps the statuses it reads on the fast refresh.
     pub(crate) fn sidebar_shows_pull_requests(&self) -> bool {
-        matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
+        // A Moonframe window draws its own sidebar, not this one.
+        !self.hosted
+            && matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
             && self.activity_section().is_none()
             && self.mod_app().is_none()
             && !self.sidebar_pull_requests_folded
@@ -249,16 +310,14 @@ impl SheprdWindow {
     }
 
     /// Whether the section would draw other rows than it last did, as one
-    /// number: the pull requests of the workspace in front and every
-    /// Orchestrator view's revision, which moves when statuses are read.
-    /// Cheap enough for each tick, unlike the rows themselves.
-    fn pull_requests_signature(&self, cx: &App) -> u64 {
+    /// number: how many pull requests there are, the first ones drawn with
+    /// what a lookup knows of them, and every Orchestrator view's revision,
+    /// which moves when statuses are read. Cheap enough for each tick.
+    pub(in crate::sidebar) fn pull_requests_signature(&self, cx: &App) -> u64 {
+        let pulls = self.pull_request_list();
         let mut hasher = DefaultHasher::new();
-        self.browser_key().hash(&mut hasher);
-        for pull in ordered(self.selected_workspace_pull_requests())
-            .iter()
-            .take(MAX_ROWS)
-        {
+        pulls.len().hash(&mut hasher);
+        for pull in pulls.iter().take(MAX_ROWS) {
             pull.url.hash(&mut hasher);
             // What a lookup of its branch knows gives a title and a tone.
             if let Some(cached) = self.menu.pr_cache.by_url(&pull.url) {
@@ -284,7 +343,7 @@ impl SheprdWindow {
     /// The section's rows, drawn at most [`MAX_ROWS`], and how many pull
     /// requests there are. Reads only what the window holds.
     pub(in crate::sidebar) fn pull_request_rows(&self, cx: &App) -> (Vec<Row>, usize) {
-        let pulls = ordered(self.selected_workspace_pull_requests());
+        let pulls = self.pull_request_list();
         let total = pulls.len();
         if total == 0 {
             return (Vec::new(), 0);

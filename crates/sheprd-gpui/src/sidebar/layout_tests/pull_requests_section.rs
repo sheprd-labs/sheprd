@@ -119,6 +119,26 @@ fn open_with(
     &mut VisualTestContext,
     Vec<AttachedGuard>,
 ) {
+    let listing = vec![
+        (target("p10"), first.into_iter().map(pull).collect()),
+        (target("p11"), second.into_iter().map(pull).collect()),
+        (target("p20"), vec![pull(999)]),
+    ];
+    open_listing(cx, mode, size_px, listing, activity_bar)
+}
+
+/// [`open_with`], with the chats to attach given as they are.
+fn open_listing(
+    cx: &mut TestAppContext,
+    mode: LayoutMode,
+    size_px: (f32, f32),
+    listing: Vec<(Target, Vec<PullRequest>)>,
+    activity_bar: bool,
+) -> (
+    Entity<SheprdWindow>,
+    &mut VisualTestContext,
+    Vec<AttachedGuard>,
+) {
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let mut view = fixture_window(window, cx);
         view.config.layout.mode = mode;
@@ -133,19 +153,13 @@ fn open_with(
         ];
         view.live.snapshot = Some(Arc::new(snap));
         view.live.status = crate::state::ConnectionStatus::Connected;
+        view.live.local_daemon_peer = true;
         view.live.supports_surface = true;
         view.endpoints[0].live = view.live.clone();
         view
     });
-    let guards = cx.update(|_, cx| {
-        view.update(cx, |view, _| {
-            view.chats.attach_listing_for_test(vec![
-                (target("p10"), first.into_iter().map(pull).collect()),
-                (target("p11"), second.into_iter().map(pull).collect()),
-                (target("p20"), vec![pull(999)]),
-            ])
-        })
-    });
+    let guards =
+        cx.update(|_, cx| view.update(cx, |view, _| view.chats.attach_listing_for_test(listing)));
     cx.simulate_resize(size(px(size_px.0), px(size_px.1)));
     draw(cx);
     (view, cx, guards)
@@ -527,7 +541,7 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
     // The chat's update, the window's hook for it, then the frame that
     // follows: a plain draw, which reuses the cached sidebar unless it was
     // told its section changed. (The fixture cannot run chat discovery, so
-    // the poll's own call of the hook is not exercised here.)
+    // this test calls the hook itself; the next test goes through the tick.)
     for _ in 0..400 {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
@@ -686,4 +700,208 @@ fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext)
     // Without a branch pull request the same workspace shows nothing.
     focus(&view, "w2", cx);
     assert_eq!(rows(cx), 0);
+}
+
+fn other_host(pane: &str) -> Target {
+    Target {
+        route: Route::Ssh("host-a".into()),
+        ..target(pane)
+    }
+}
+
+#[gpui::test]
+fn a_resting_chat_of_another_host_gives_no_row_under_this_host(cx: &mut TestAppContext) {
+    // Host A's chat has the pane id `p10`, as a pane of this host does.
+    // This host's own chat in the same workspace is the control.
+    let listing = vec![
+        (other_host("p10"), vec![pull(101)]),
+        (target("p11"), vec![pull(102)]),
+        (target("p20"), vec![pull(999)]),
+    ];
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (view, cx, _guards) = open_listing(cx, style, (800., 900.), listing, true);
+    draw(cx);
+    assert_eq!(rows(cx), 1, "only this host's chat counts");
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            reconcile_for_test(
+                &mut view.chats,
+                vec![target("p11"), target("p20")],
+                vec![other_host("p10"), target("p11"), target("p20")],
+            );
+            assert!(view.chats.has_resting("p10"), "host A's chat rests");
+        })
+    });
+    draw(cx);
+    assert_eq!(rows(cx), 1, "a resting chat of host A adds no row");
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.pull_request_rows(cx).1, 1);
+    });
+}
+
+#[gpui::test]
+fn a_51st_pull_request_that_sorts_last_updates_the_count_without_a_forced_redraw(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx, mut guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        (1..=50).collect(),
+        Vec::new(),
+    );
+    assert_eq!(cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1), 50);
+    let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
+    let before = cx.update(|_, cx| sidebar.read(cx).renders);
+    guards[0].add_pull_request(pull(51));
+    for _ in 0..400 {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                apply_for_test(&mut view.chats);
+                view.follow_pull_requests(cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        if cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1) == 51 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (drawn, total) = cx.update(|_, cx| view.read(cx).pull_request_rows(cx));
+    assert_eq!((drawn.len(), total), (50, 51));
+    let after = cx.update(|_, cx| sidebar.read(cx).renders);
+    assert!(after > before, "the count was not redrawn");
+}
+
+/// Puts the repository's branch pull request #8 on workspace `w3`, where no
+/// chat runs, and brings `w3` to the front.
+fn show_branch_pull_request(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
+            snap.focused_workspace_id = Some("w3".into());
+            snap.panes.push(shell_pane("p30", "w3"));
+            view.live.snapshot = Some(Arc::new(snap));
+            // The tick reads the host's state back from its endpoint, and
+            // takes the connection's inbox if it holds news.
+            view.endpoints[0].live = view.live.clone();
+            {
+                let mut inbox = view.endpoints[0].connection.inbox.lock().unwrap();
+                *inbox = view.live.clone();
+                inbox.dirty = false;
+            }
+            view.endpoints[0].never_connect();
+            let pr = crate::pull_request::fixture().unwrap();
+            view.seed_chat_own_pull_request("p30", pr);
+            cx.notify();
+        })
+    });
+}
+
+#[gpui::test]
+fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        Vec::new(),
+        Vec::new(),
+    );
+    // With chats off, the tick lets every fixture chat go once and then
+    // leaves the window as it is.
+    view.update(cx, |view, _| view.config.features.acp_chats = false);
+    show_branch_pull_request(&view, cx);
+    let rebuilds = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).sidebar_pull_requests_list.borrow().rebuilds)
+    };
+    let run = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.tick(window, cx)));
+    };
+    for _ in 0..2 {
+        run(cx);
+    }
+    draw(cx);
+    assert_eq!(rows(cx), 1, "the branch's pull request");
+    let settled = rebuilds(cx);
+    assert!(settled > 0);
+    for _ in 0..3 {
+        run(cx);
+    }
+    draw(cx);
+    assert_eq!(rebuilds(cx), settled, "unchanged ticks rebuilt the list");
+    // A new selection changes its sources.
+    focus(&view, "w2", cx);
+    view.read_with(cx, |view, cx| view.pull_request_rows(cx));
+    assert!(rebuilds(cx) > settled);
+}
+
+#[gpui::test]
+fn a_moonframe_window_does_not_show_the_native_section(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        Vec::new(),
+    );
+    view.read_with(cx, |view, _| assert!(view.sidebar_shows_pull_requests()));
+    view.update(cx, |view, _| view.hosted = true);
+    view.read_with(cx, |view, _| {
+        assert!(view.sidebar_wants_pull_requests(), "it still has rows");
+        assert!(!view.sidebar_shows_pull_requests(), "but no native sidebar");
+    });
+}
+
+#[gpui::test]
+fn the_window_tick_redraws_the_cached_sidebar_when_a_lookup_changes_a_row(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (1000., 900.),
+        Vec::new(),
+        Vec::new(),
+    );
+    // The branch's pull request lives in w3, where no chat runs, so the
+    // tick's chat poll leaves it alone.
+    show_branch_pull_request(&view, cx);
+    draw(cx);
+    assert_eq!(rows(cx), 1);
+    let title = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).pull_request_rows(cx).0[0].title.clone())
+    };
+    let first = title(cx);
+    let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
+    // The sidebar was last drawn from what the window reads now.
+    let drawn_from = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            (
+                sidebar.read(cx).pull_requests,
+                view.read(cx).pull_requests_signature(cx),
+            )
+        })
+    };
+    let tick = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.tick(window, cx));
+            window.draw(cx).clear(cx);
+        });
+    };
+    tick(cx);
+    let (seen, now) = drawn_from(cx);
+    assert_eq!(seen, now);
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            // A new lookup of the branch finds another title.
+            let mut pr = crate::pull_request::fixture().unwrap();
+            pr.title = "A second title".into();
+            view.seed_chat_own_pull_request("p30", pr);
+        });
+    });
+    let (seen, now) = drawn_from(cx);
+    assert_ne!(seen, now, "the lookup changed what the section reads");
+    // Only the window's tick follows the section here.
+    tick(cx);
+    assert_ne!(title(cx), first, "the row has a new title");
+    let (seen, now) = drawn_from(cx);
+    assert_eq!(seen, now, "the tick did not follow the section");
 }
