@@ -41,7 +41,7 @@ pub use repository::{Repo, github_repo};
 pub use {
     auth::Auth,
     device::{Profile, Source, VERIFY_URL},
-    http::{graphql, graphql_aliases, hidden_hint, mutation, rest, rest_put},
+    http::{graphql, graphql_aliases, graphql_optional, hidden_hint, mutation, rest, rest_put},
     installation::{Access, Installation},
     routing::{ServerToken, Tokens},
     server::Server,

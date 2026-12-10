@@ -21,8 +21,11 @@ const QUERY: &str = r#"query($owner: String!, $repo: String!, $after: String) {
         reviewRequests(first: 20) {
           nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
         }
-        latestOpinionatedReviews(first: 20) {
-          nodes { state author { login } onBehalfOf(first: 10) { nodes { slug } } }
+        reviews: latestOpinionatedReviews(first: 20) {
+          nodes { id state author { login } }
+        }
+        reviewTeams: latestOpinionatedReviews(first: 10) {
+          nodes { id onBehalfOf(first: 10) { nodes { slug } } }
         }
         commits(last: 1) {
           nodes { commit { statusCheckRollup { contexts(first: 50) {
@@ -37,6 +40,14 @@ const QUERY: &str = r#"query($owner: String!, $repo: String!, $after: String) {
     }
   }
 }"#;
+
+/// Aliases of [`QUERY`] whose errors do not fail the read. The teams of a
+/// review sit in their own alias because GitHub may refuse them (an App
+/// token without the organization's Members permission), and a refused
+/// field nulls its whole review node.
+/// Each requested team slot costs rate-limit points for every pull request on
+/// the page, so the team list is shorter (10) than the review list (20).
+pub(crate) const OPTIONAL: &[&str] = &["reviewTeams"];
 
 /// Pages of fifty read per sync: the most recently updated two hundred open
 /// pull requests carry a status, older ones show none.
@@ -274,7 +285,8 @@ struct Node {
     #[serde(default)]
     merge_state_status: MergeState,
     review_requests: Option<Nodes<Request>>,
-    latest_opinionated_reviews: Option<Nodes<Opinion>>,
+    reviews: Option<Nodes<Opinion>>,
+    review_teams: Option<Nodes<Opinion>>,
     commits: Option<Nodes<CommitNode>>,
 }
 
@@ -290,10 +302,11 @@ struct Request {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Opinion {
-    state: String,
+    id: Option<String>,
+    state: Option<String>,
     author: Option<Author>,
-    #[serde(rename = "onBehalfOf")]
     on_behalf_of: Option<Nodes<TeamSlug>>,
 }
 
@@ -373,7 +386,7 @@ impl Node {
             })
             .take(MAX_REVIEWERS)
             .collect();
-        let reviewed = reviewed(self.latest_opinionated_reviews);
+        let reviewed = reviewed(self.reviews, self.review_teams);
         let checks = self
             .commits
             .map(|commits| commits.nodes)
@@ -411,9 +424,17 @@ impl Node {
 }
 
 /// The latest approvals and change requests, one entry per reviewer or
-/// team: a review given for teams counts for them, not for the person.
-/// For one name, changes requested wins over approved.
-fn reviewed(reviews: Option<Nodes<Opinion>>) -> Vec<ReviewerStatus> {
+/// team, from the reviews and their teams (joined by id, and missing when
+/// GitHub refused them). A review given for teams counts for them, not for
+/// the person, even when its author is gone. For one name, changes
+/// requested wins over approved.
+fn reviewed(reviews: Option<Nodes<Opinion>>, teams: Option<Nodes<Opinion>>) -> Vec<ReviewerStatus> {
+    let teams: Vec<Opinion> = teams
+        .map(|teams| teams.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect();
     let mut all: Vec<ReviewerStatus> = Vec::new();
     for opinion in reviews
         .map(|reviews| reviews.nodes)
@@ -421,26 +442,24 @@ fn reviewed(reviews: Option<Nodes<Opinion>>) -> Vec<ReviewerStatus> {
         .into_iter()
         .flatten()
     {
-        let state = match opinion.state.as_str() {
-            "APPROVED" => ReviewerState::Approved,
-            "CHANGES_REQUESTED" => ReviewerState::ChangesRequested,
+        let state = match opinion.state.as_deref() {
+            Some("APPROVED") => ReviewerState::Approved,
+            Some("CHANGES_REQUESTED") => ReviewerState::ChangesRequested,
             _ => continue,
         };
-        let Some(author) = opinion.author else {
-            continue;
-        };
-        let teams: Vec<String> = opinion
-            .on_behalf_of
-            .map(|teams| teams.nodes)
-            .unwrap_or_default()
-            .into_iter()
-            .flatten()
+        let slugs: Vec<String> = teams
+            .iter()
+            .filter(|team| opinion.id.is_some() && team.id == opinion.id)
+            .filter_map(|team| team.on_behalf_of.as_ref())
+            .flat_map(|teams| teams.nodes.iter().flatten())
             .map(|team| format!("team/{}", name(&team.slug)))
             .collect();
-        let names = if teams.is_empty() {
+        let names = if !slugs.is_empty() {
+            slugs
+        } else if let Some(author) = opinion.author {
             vec![name(&author.login)]
         } else {
-            teams
+            continue;
         };
         for name in names {
             match all
