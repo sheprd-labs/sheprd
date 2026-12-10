@@ -167,3 +167,118 @@ fn reading_stops_at_the_last_page_or_the_page_limit() {
         Err(Error::RemoteUrl(_))
     ));
 }
+
+fn reviews(nodes: Value) -> Value {
+    let mut value = response(None);
+    value["data"]["repository"]["pullRequests"]["nodes"][1]["latestOpinionatedReviews"] =
+        json!({ "nodes": nodes });
+    value
+}
+
+fn status(name: &str, state: ReviewerState) -> ReviewerStatus {
+    ReviewerStatus {
+        name: name.into(),
+        state,
+    }
+}
+
+#[test]
+fn a_person_approves_and_a_team_review_shows_under_the_team() {
+    let page = parse(reviews(json!([
+        { "state": "APPROVED", "author": { "login": "ann" }, "onBehalfOf": { "nodes": [] } },
+        { "state": "CHANGES_REQUESTED", "author": { "login": "sam" },
+          "onBehalfOf": { "nodes": [ { "slug": "iam" }, { "slug": "ui" } ] } },
+        { "state": "DISMISSED", "author": { "login": "bob" }, "onBehalfOf": { "nodes": [] } },
+        { "state": "APPROVED", "author": null, "onBehalfOf": { "nodes": [] } },
+        null
+    ])))
+    .unwrap();
+    assert_eq!(
+        page.statuses[&602].reviewers(),
+        [
+            status("ann", ReviewerState::Approved),
+            status("team/iam", ReviewerState::ChangesRequested),
+            status("team/ui", ReviewerState::ChangesRequested),
+        ]
+    );
+    // A page without the field reads as no reviews.
+    assert!(
+        parse(response(None)).unwrap().statuses[&602]
+            .reviewed
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_re_requested_reviewer_shows_pending_only_and_after_the_reviewed_ones() {
+    let mut value = reviews(json!([
+        { "state": "APPROVED", "author": { "login": "Penso" }, "onBehalfOf": { "nodes": [] } },
+        { "state": "APPROVED", "author": { "login": "ann" }, "onBehalfOf": { "nodes": [] } }
+    ]));
+    value["data"]["repository"]["pullRequests"]["nodes"][1]["reviewRequests"] = json!({ "nodes": [
+        { "requestedReviewer": { "__typename": "User", "login": "penso" } },
+        { "requestedReviewer": { "__typename": "Team", "slug": "core" } }
+    ] });
+    let page = parse(value).unwrap();
+    assert_eq!(
+        page.statuses[&602].reviewers(),
+        [
+            status("ann", ReviewerState::Approved),
+            status("penso", ReviewerState::Pending),
+            status("team/core", ReviewerState::Pending),
+        ]
+    );
+}
+
+#[test]
+fn reviewers_are_bounded_and_their_names_are_cleaned() {
+    let many: Vec<Value> = (0..MAX_REVIEWERS + 5)
+        .map(|n| json!({ "state": "APPROVED", "author": { "login": format!("user{n}") } }))
+        .collect();
+    let page = parse(reviews(json!(many))).unwrap();
+    assert_eq!(page.statuses[&602].reviewed.len(), MAX_REVIEWERS);
+    let long = "a".repeat(MAX_NAME * 3);
+    let page = parse(reviews(json!([
+        { "state": "APPROVED", "author": { "login": long } }
+    ])))
+    .unwrap();
+    assert!(page.statuses[&602].reviewed[0].name.chars().count() <= MAX_NAME);
+}
+
+#[test]
+fn a_status_kept_before_reviewers_were_read_decodes_with_none() {
+    let old = r#"{"review":null,"requested":["penso"],"checks":[]}"#;
+    let old: PrStatus = serde_json::from_str(old).unwrap();
+    assert!(old.reviewed.is_empty());
+    assert_eq!(old.reviewers(), [status("penso", ReviewerState::Pending)]);
+    let kept = PrStatus {
+        reviewed: vec![status("ann", ReviewerState::Approved)],
+        ..PrStatus::default()
+    };
+    let json = serde_json::to_string(&kept).unwrap();
+    assert_eq!(serde_json::from_str::<PrStatus>(&json).unwrap(), kept);
+}
+
+#[test]
+fn changes_requested_wins_for_a_team_whatever_the_order() {
+    let review = |state, login| {
+        json!({ "state": state, "author": { "login": login },
+                "onBehalfOf": { "nodes": [ { "slug": "ui" } ] } })
+    };
+    for nodes in [
+        json!([
+            review("APPROVED", "alice"),
+            review("CHANGES_REQUESTED", "bob")
+        ]),
+        json!([
+            review("CHANGES_REQUESTED", "bob"),
+            review("APPROVED", "alice")
+        ]),
+    ] {
+        let page = parse(reviews(nodes)).unwrap();
+        assert_eq!(
+            page.statuses[&602].reviewed,
+            [status("team/ui", ReviewerState::ChangesRequested)]
+        );
+    }
+}

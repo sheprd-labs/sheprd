@@ -21,6 +21,9 @@ const QUERY: &str = r#"query($owner: String!, $repo: String!, $after: String) {
         reviewRequests(first: 20) {
           nodes { requestedReviewer { __typename ... on User { login } ... on Team { slug } } }
         }
+        latestOpinionatedReviews(first: 20) {
+          nodes { state author { login } onBehalfOf(first: 10) { nodes { slug } } }
+        }
         commits(last: 1) {
           nodes { commit { statusCheckRollup { contexts(first: 50) {
             nodes {
@@ -44,6 +47,22 @@ const MAX_REVIEWERS: usize = 20;
 /// Characters kept of a check's or reviewer's name: display text.
 const MAX_NAME: usize = 100;
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where one reviewer or team stands on a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewerState {
+    Approved,
+    ChangesRequested,
+    /// A review is asked for and not given yet.
+    Pending,
+}
+
+/// One reviewer or team, as a login or `team/slug`, and where it stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewerStatus {
+    pub name: String,
+    pub state: ReviewerState,
+}
 
 /// A forge's verdict on a pull request's reviews. GitHub gives the first
 /// three; Azure DevOps's reviewer votes also give the others, which are
@@ -91,6 +110,13 @@ pub struct PrStatus {
     pub review: Option<Review>,
     /// Logins of the users asked to review, and `team/slug` for teams.
     pub requested: Vec<String>,
+    /// Who gave the latest approving or changes-requesting review, in the
+    /// order GitHub gave them, where changes requested wins over approved
+    /// for one name: a team name as `team/slug` when the review
+    /// came on its behalf, else the login. Never pending. Statuses kept
+    /// before this was read have none; Azure DevOps leaves it empty.
+    #[serde(default)]
+    pub reviewed: Vec<ReviewerStatus>,
     pub checks: Vec<Check>,
     /// Whether GitHub would merge it. Statuses kept before this was read
     /// have none, and read as unknown until the first sync.
@@ -127,6 +153,28 @@ impl PrStatus {
         [CheckState::Failed, CheckState::Pending, CheckState::Passed]
             .into_iter()
             .find(|wanted| self.checks.iter().any(|check| check.state == *wanted))
+    }
+
+    /// Every reviewer and team once: those who reviewed first, in GitHub's
+    /// order, then those still asked. One asked again shows as pending only.
+    pub fn reviewers(&self) -> Vec<ReviewerStatus> {
+        let same = |left: &str, right: &str| left.eq_ignore_ascii_case(right);
+        let mut all: Vec<ReviewerStatus> = Vec::new();
+        for reviewer in &self.reviewed {
+            let asked = self.requested.iter().any(|name| same(name, &reviewer.name));
+            if !asked && !all.iter().any(|seen| same(&seen.name, &reviewer.name)) {
+                all.push(reviewer.clone());
+            }
+        }
+        for name in &self.requested {
+            if !all.iter().any(|seen| same(&seen.name, name)) {
+                all.push(ReviewerStatus {
+                    name: name.clone(),
+                    state: ReviewerState::Pending,
+                });
+            }
+        }
+        all
     }
 
     /// Whether `login` is asked to review it.
@@ -226,6 +274,7 @@ struct Node {
     #[serde(default)]
     merge_state_status: MergeState,
     review_requests: Option<Nodes<Request>>,
+    latest_opinionated_reviews: Option<Nodes<Opinion>>,
     commits: Option<Nodes<CommitNode>>,
 }
 
@@ -238,6 +287,24 @@ struct Nodes<T> {
 #[serde(rename_all = "camelCase")]
 struct Request {
     requested_reviewer: Option<Reviewer>,
+}
+
+#[derive(Deserialize)]
+struct Opinion {
+    state: String,
+    author: Option<Author>,
+    #[serde(rename = "onBehalfOf")]
+    on_behalf_of: Option<Nodes<TeamSlug>>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct TeamSlug {
+    slug: String,
 }
 
 #[derive(Deserialize)]
@@ -306,6 +373,7 @@ impl Node {
             })
             .take(MAX_REVIEWERS)
             .collect();
+        let reviewed = reviewed(self.latest_opinionated_reviews);
         let checks = self
             .commits
             .map(|commits| commits.nodes)
@@ -335,10 +403,61 @@ impl Node {
         PrStatus {
             review,
             requested,
+            reviewed,
             checks,
             merge: self.merge_state_status,
         }
     }
+}
+
+/// The latest approvals and change requests, one entry per reviewer or
+/// team: a review given for teams counts for them, not for the person.
+/// For one name, changes requested wins over approved.
+fn reviewed(reviews: Option<Nodes<Opinion>>) -> Vec<ReviewerStatus> {
+    let mut all: Vec<ReviewerStatus> = Vec::new();
+    for opinion in reviews
+        .map(|reviews| reviews.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+    {
+        let state = match opinion.state.as_str() {
+            "APPROVED" => ReviewerState::Approved,
+            "CHANGES_REQUESTED" => ReviewerState::ChangesRequested,
+            _ => continue,
+        };
+        let Some(author) = opinion.author else {
+            continue;
+        };
+        let teams: Vec<String> = opinion
+            .on_behalf_of
+            .map(|teams| teams.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|team| format!("team/{}", name(&team.slug)))
+            .collect();
+        let names = if teams.is_empty() {
+            vec![name(&author.login)]
+        } else {
+            teams
+        };
+        for name in names {
+            match all
+                .iter_mut()
+                .find(|seen| seen.name.eq_ignore_ascii_case(&name))
+            {
+                Some(seen) => {
+                    if state == ReviewerState::ChangesRequested {
+                        seen.state = state;
+                    }
+                }
+                None => all.push(ReviewerStatus { name, state }),
+            }
+        }
+    }
+    all.truncate(MAX_REVIEWERS);
+    all
 }
 
 fn check_run(status: Option<&str>, conclusion: Option<&str>) -> CheckState {
