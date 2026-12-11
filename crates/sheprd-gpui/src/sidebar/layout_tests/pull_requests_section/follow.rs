@@ -2,6 +2,8 @@
 //! what the cached sidebar is told.
 
 use super::*;
+use crate::window::host_regions::Region;
+use gpui::{IntoElement, ParentElement, Styled, div};
 
 fn other_host(pane: &str) -> Target {
     Target {
@@ -192,20 +194,53 @@ fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
     assert!(rebuilds(cx) > settled);
 }
 
+/// What a Moonframe host draws for `Region::Sidebar`, beside the window.
+struct SidebarRegionShell {
+    view: Entity<SheprdWindow>,
+}
+
+impl Render for SidebarRegionShell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let region = self.view.update(cx, |view, cx| {
+            view.render_region(Region::Sidebar, window, cx)
+        });
+        div().size_full().child(region)
+    }
+}
+
 #[gpui::test]
-fn a_moonframe_window_does_not_show_the_native_section(cx: &mut TestAppContext) {
-    let (view, cx, _guards) = open(
-        cx,
-        LayoutMode::new(Density::Normal, Style::Flat),
-        (800., 900.),
-        vec![101],
-        Vec::new(),
+fn a_moonframe_window_has_no_section_even_in_its_sidebar_region(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (shell, cx) = cx.add_window_view(|window, cx| SidebarRegionShell {
+        view: cx.new(|cx| {
+            let mut view = window_of(window, cx, style, true);
+            view.hosted = true;
+            view
+        }),
+    });
+    let view = shell.read_with(cx, |shell, _| shell.view.clone());
+    // A chat of the workspace in front lists a pull request.
+    let _guards = cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.chats
+                .attach_listing_for_test(vec![(target("p10"), vec![pull(101)])])
+        })
+    });
+    cx.simulate_resize(size(px(300.), px(900.)));
+    // The tick's follow step, then the host draws `Region::Sidebar`.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.follow_pull_requests(cx));
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        cx.debug_bounds("sidebar").is_some(),
+        "the region drew the sidebar"
     );
-    view.read_with(cx, |view, _| assert!(view.sidebar_shows_pull_requests()));
-    view.update(cx, |view, _| view.hosted = true);
+    assert!(cx.debug_bounds("pull-requests-section").is_none());
     view.read_with(cx, |view, _| {
-        assert!(view.sidebar_wants_pull_requests(), "it still has rows");
-        assert!(!view.sidebar_shows_pull_requests(), "but no native sidebar");
+        assert_eq!(view.sidebar_pull_requests_height.get(), 0.);
+        assert!(!view.sidebar_wants_pull_requests());
+        assert!(!view.sidebar_shows_pull_requests());
     });
 }
 

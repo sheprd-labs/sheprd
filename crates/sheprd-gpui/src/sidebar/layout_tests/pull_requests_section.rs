@@ -127,6 +127,33 @@ fn open_with(
     open_listing(cx, mode, size_px, listing, activity_bar)
 }
 
+/// The fixture window, a local host with workspaces `w0` and `w1` and three
+/// panes, in `mode`.
+fn window_of(
+    window: &mut Window,
+    cx: &mut Context<SheprdWindow>,
+    mode: LayoutMode,
+    activity_bar: bool,
+) -> SheprdWindow {
+    let mut view = fixture_window(window, cx);
+    view.config.layout.mode = mode;
+    view.config.sidebar_style.activity_bar = activity_bar;
+    view.endpoints[0].connection.target = ConnectTarget::Local;
+    let mut snap = snapshot(4);
+    snap.focused_workspace_id = Some("w0".into());
+    snap.panes = vec![
+        shell_pane("p10", "w0"),
+        shell_pane("p11", "w0"),
+        shell_pane("p20", "w1"),
+    ];
+    view.live.snapshot = Some(Arc::new(snap));
+    view.live.status = crate::state::ConnectionStatus::Connected;
+    view.live.local_daemon_peer = true;
+    view.live.supports_surface = true;
+    view.endpoints[0].live = view.live.clone();
+    view
+}
+
 /// [`open_with`], with the chats to attach given as they are.
 fn open_listing(
     cx: &mut TestAppContext,
@@ -139,25 +166,8 @@ fn open_listing(
     &mut VisualTestContext,
     Vec<AttachedGuard>,
 ) {
-    let (view, cx) = cx.add_window_view(move |window, cx| {
-        let mut view = fixture_window(window, cx);
-        view.config.layout.mode = mode;
-        view.config.sidebar_style.activity_bar = activity_bar;
-        view.endpoints[0].connection.target = ConnectTarget::Local;
-        let mut snap = snapshot(4);
-        snap.focused_workspace_id = Some("w0".into());
-        snap.panes = vec![
-            shell_pane("p10", "w0"),
-            shell_pane("p11", "w0"),
-            shell_pane("p20", "w1"),
-        ];
-        view.live.snapshot = Some(Arc::new(snap));
-        view.live.status = crate::state::ConnectionStatus::Connected;
-        view.live.local_daemon_peer = true;
-        view.live.supports_surface = true;
-        view.endpoints[0].live = view.live.clone();
-        view
-    });
+    let (view, cx) =
+        cx.add_window_view(move |window, cx| window_of(window, cx, mode, activity_bar));
     let guards =
         cx.update(|_, cx| view.update(cx, |view, _| view.chats.attach_listing_for_test(listing)));
     cx.simulate_resize(size(px(size_px.0), px(size_px.1)));

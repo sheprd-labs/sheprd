@@ -258,13 +258,14 @@ impl SheprdWindow {
     /// the length of its list, and every field of its pull requests that a
     /// row reads.
     fn refresh_pull_request_list(&self) {
-        // The Devices layout lists devices and their agents, with no spaces
-        // list to sit under and no selected workspace.
-        let selected = self
-            .config
-            .layout
-            .mode
-            .lists_workspaces()
+        // No selected workspace, so no pull requests, where the section has
+        // no place:
+        // - The Devices layout lists devices and their agents, with no
+        //   spaces list to sit under.
+        // - A Moonframe window draws its own sidebar. Its host can still ask
+        //   for `Region::Sidebar`, which reaches `render_sidebar`, so the
+        //   section must not draw there either.
+        let selected = (self.config.layout.mode.lists_workspaces() && !self.hosted)
             .then(|| self.browser_key())
             .flatten();
         let route = self.selected_chat_route();
@@ -330,7 +331,8 @@ impl SheprdWindow {
     /// expanded sidebar, not replaced by another page, and the section not
     /// folded. What keeps the statuses it reads on the fast refresh.
     pub(crate) fn sidebar_shows_pull_requests(&self) -> bool {
-        // A Moonframe window draws its own sidebar, not this one.
+        // `!self.hosted` repeats the list's own gate: a hosted window has no
+        // rows, so `sidebar_wants_pull_requests` is already false for it.
         !self.hosted
             && matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
             && self.activity_section().is_none()
