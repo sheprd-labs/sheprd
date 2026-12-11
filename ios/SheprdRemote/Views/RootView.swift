@@ -2,25 +2,29 @@ import SheprdRemoteCore
 import SheprdNearby
 import SwiftUI
 
-enum RootTab: Hashable { case home, workspaces, pullRequests, settings }
+/// `search` is a phone's Search tab; the split view searches in its sidebar.
+enum RootTab: Hashable { case home, workspaces, pullRequests, settings, search }
 
-/// Home B: attention first, with Workspaces and its search, and GitHub, as
-/// tabs, each with the person's avatar opening the account sheet and
-/// Settings, and New Workspace under the thumb; or iPad B's split view
-/// when the window is wide: an iPad, or a foldable iPhone opened flat.
+/// Home B: attention first, with Workspaces and GitHub, as tabs, each with
+/// the person's avatar opening the account sheet and Settings, a Search
+/// tab apart at the bottom right, and New Workspace in the bar above the
+/// tabs; or iPad B's split view when the window is wide: an iPad, or a
+/// foldable iPhone opened flat.
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @State private var tab = RootTab.home
     @State private var homePath: [Route] = []
     @State private var workspacesPath: [Route] = []
     @State private var gitHubPath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    /// The routes on `searchPath`, which cannot be read back from it.
+    @State private var searchRoutes = PathRoutes()
     @State private var workspacesQuery = ""
     @State private var selection: Route?
     @State private var windowWidth: CGFloat = 0
     @State private var window = WindowState()
     @State private var account = AccountState()
 
-    /// Where the window stands, for `countsMoves`.
     /// What the avatar follows: the links, and the GitHub accounts the
     /// computers offer, which change apart from them.
     private struct AccountKey: Equatable {
@@ -28,15 +32,27 @@ struct RootView: View {
         var gitHub: [[Home.GitHubAccount]]
     }
 
-    /// The tabs whose first screen is on screen, with nothing pushed over
-    /// it however it was opened, for the floating New Workspace.
-    @State private var rootsShown: Set<RootTab> = []
+    /// When to read what waits for a signature: a computer came online, its
+    /// list changed, or this device got a key.
+    private struct SigningRead: Equatable {
+        var online: [String]
+        var waiting: [String: [String]]
+        var key: Data?
 
+        @MainActor init(_ model: AppModel) {
+            online = model.fleet.signals.connections.filter(\.isOnline).map(\.id)
+            waiting = model.fleet.signals.signatures
+            key = model.signing.key?.rawRepresentation
+        }
+    }
+
+    /// Where the window stands, for `countsMoves`.
     private struct Place: Equatable {
         var tab: RootTab
         var home: [Route]
         var workspaces: [Route]
         var gitHub: NavigationPath
+        var search: NavigationPath
         var selection: Route?
         var account: Bool
     }
@@ -109,6 +125,7 @@ struct RootView: View {
                 case .home: homePath = []
                 case .workspaces: workspacesPath = []
                 case .pullRequests: gitHubPath = NavigationPath()
+                case .search: searchPath = NavigationPath()
                 case .settings: break
                 }
                 model.pendingTabRoot = false
@@ -128,6 +145,11 @@ struct RootView: View {
                 // of this tab's stack; the route takes its place there.
                 workspacesPath.removeLast()
                 workspacesPath.append(route)
+            } else if let replaced, tab == .search,
+                      searchRoutes.top(of: searchPath.count)?.showsTerminal(replaced) == true {
+                // Likewise on top of the Search tab's stack.
+                searchPath.removeLast()
+                searchRoutes.push(route, onto: &searchPath)
             } else {
                 tab = .home
                 Route.navigate(route, in: &homePath, replacing: replaced)
@@ -171,6 +193,13 @@ struct RootView: View {
         .task(id: AccountKey(connections: model.fleet.signals.connections, gitHub: model.fleet.signals.gitHubAccounts)) {
             await account.update(from: model.fleet)
         }
+        #if DEBUG
+        .task { model.signing.showDemo() }
+        #endif
+        .task(id: SigningRead(model)) {
+            let read = SigningRead(model)
+            await model.signing.follow(model.fleet, computers: read.online, waiting: read.waiting)
+        }
         // Along the top edge on every screen; sheets carry their own.
         .overlay(alignment: .top) { SyncBar().ignoresSafeArea(edges: .top) }
         // The split view reports its own.
@@ -179,15 +208,17 @@ struct RootView: View {
         }
         // Any move counts, even within a tab's stack, so a workspace made
         // in the background opens by itself only if the person stayed put.
-        .countsMoves(Place(tab: tab, home: homePath, workspaces: workspacesPath, gitHub: gitHubPath, selection: selection, account: window.account))
+        .countsMoves(Place(tab: tab, home: homePath, workspaces: workspacesPath, gitHub: gitHubPath, search: searchPath, selection: selection, account: window.account))
         .asksForReview(open: wide ? [selection].compactMap(\.self) : homePath + workspacesPath, calm: restsOnHome)
         // Folding or unfolding keeps the open chat or terminal open.
         .onChange(of: wide) { _, nowWide in
             if nowWide {
                 // The split view keeps Settings in its sidebar.
                 window.account = false
-                if let route = homePath.last { selection = route }
+                let searched = tab == .search ? searchRoutes.top(of: searchPath.count) : nil
+                if let route = searched ?? homePath.last { selection = route }
                 homePath = []
+                if searched != nil { searchPath = NavigationPath() }
             } else if let route = selection {
                 tab = .home
                 homePath = [route]
@@ -225,6 +256,7 @@ struct RootView: View {
             .sheet(item: Binding(get: { accountCovers ? nil : model.pendingPullRequest }, set: { model.pendingPullRequest = $0 })) { route in
                 PullRequestSheet(route: route).environment(model)
             }
+            .signingSheet(model, when: !window.panelOpen && !accountCovers)
             // A panel's sheet draws it instead, as here it would be behind it.
             .nearbyCard(window, when: !window.panelOpen)
     }
@@ -279,45 +311,72 @@ struct RootView: View {
         model.hasComputers || model.serverDeploy.hasWorkspaceEntry
     }
 
+    /// The selected tab shows its first screen, with the tab bar under it.
+    private var tabAtRoot: Bool {
+        switch tab {
+        case .home: homePath.isEmpty
+        case .workspaces: workspacesPath.isEmpty
+        case .pullRequests: gitHubPath.isEmpty
+        case .search: searchPath.isEmpty
+        case .settings: model.agents.settingsPath.isEmpty
+        }
+    }
+
     /// The account sheet is up, and presents what the window would.
     private var accountCovers: Bool { window.account && !wide }
 
     private var tabs: some View {
-        // New Workspace floats above the tab bar on each tab's first screen.
-        let floats = showsTabs
-        return TabView(selection: $tab) {
+        TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: RootTab.home) {
                 NavigationStack(path: $homePath) {
-                    HomeTab(pairing: $window.pairing).tracksRoot(.home, in: $rootsShown).makesRoomForConnectionToast().withRoutes()
+                    HomeTab(pairing: $window.pairing).makesRoomForConnectionToast().withRoutes()
                 }
                 .environment(\.workspaceDestination, .pending)
                 .pushesRoutes(onto: $homePath)
                 // No tabs until there is something to show in them.
                 .slidesTabBar(hidden: !homePath.isEmpty || !showsTabs)
-                .connectionToast(pairing: $window.pairing, newWorkspace: floats && rootsShown.contains(.home))
+                .connectionToast(pairing: $window.pairing)
             }
             .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: RootTab.workspaces) {
                 NavigationStack(path: $workspacesPath) {
-                    WorkspacesTab(query: $workspacesQuery).tracksRoot(.workspaces, in: $rootsShown).makesRoomForConnectionToast().withRoutes()
+                    WorkspacesTab(query: $workspacesQuery).makesRoomForConnectionToast().withRoutes()
                 }
                 .pushesRoutes(onto: $workspacesPath)
                 .slidesTabBar(hidden: !workspacesPath.isEmpty)
-                .connectionToast(pairing: $window.pairing, newWorkspace: floats && rootsShown.contains(.workspaces))
+                .connectionToast(pairing: $window.pairing)
             }
             Tab("GitHub", image: "GitHubMark", value: RootTab.pullRequests) {
                 // A workspace opened from a pull request's menu goes on the
                 // path, with the tabs it opens in turn.
-                NavigationStack(path: $gitHubPath) {
-                    PullRequestsTab().tracksRoot(.pullRequests, in: $rootsShown).makesRoomForConnectionToast().withRoutes()
+                NavigationStack(path: $gitHubPath) { PullRequestsTab().makesRoomForConnectionToast().withRoutes() }
+                    .pushesRoutes(onto: $gitHubPath)
+                    .connectionToast(pairing: $window.pairing)
+            }
+            if showsTabs {
+                Tab(value: RootTab.search, role: .search) {
+                    NavigationStack(path: $searchPath) { SearchTab(path: $searchPath).makesRoomForConnectionToast().withRoutes() }
+                        .pushesRoutes(onto: $searchPath, tracking: $searchRoutes)
+                        .slidesTabBar(hidden: !searchPath.isEmpty)
+                        .connectionToast(pairing: $window.pairing)
                 }
-                .pushesRoutes(onto: $gitHubPath)
-                .connectionToast(pairing: $window.pairing, newWorkspace: floats && rootsShown.contains(.pullRequests))
             }
         }
-        // The Workspaces tab's own New Workspace gives way to this one,
-        // and each tab's bar ends with the avatar.
+        // New Workspace in the bar above the tabs, under the thumb; not
+        // while searching, nor before there is anything to make it on, nor
+        // on a screen pushed over a tab, whose hidden tab bar would leave
+        // it floating under a chat's composer. A chat or terminal opened
+        // off the tab's path (`navigationDestination(item:)`) counts too.
+        .tabViewBottomAccessory(isEnabled: showsTabs && tab != .search && tabAtRoot && window.typing == 0) {
+            NewWorkspaceAccessory()
+        }
+        // Scrolling down shrinks the tabs and folds New Workspace into a
+        // + beside them; scrolling up or back to the top brings both back.
+        .tabBarMinimizeBehavior(.onScrollDown)
+        // The tabs' own search and New Workspace give way to these, and
+        // each tab's bar ends with the avatar.
         .environment(\.newWorkspaceInBar, false)
+        .environment(\.searchInTab, false)
         .environment(\.accountInBar, true)
     }
 }
@@ -328,8 +387,8 @@ extension RootView {
     /// `-pairLink URL` pairs without the camera (the desktop still
     /// approves), `-openLink URL` opens a Live Activity's link as a tap on
     /// the activity would, `-openTerm PANE` opens the terminal pane of
-    /// whichever computer lists it, `-tab workspaces|pullRequests` picks
-    /// that tab and `-tab settings` opens the account sheet (`-accountDetent
+    /// whichever computer lists it, `-tab workspaces|pullRequests|search` picks
+    /// that tab (`-search TEXT` types into Search) and `-tab settings` opens the account sheet (`-accountDetent
     /// large` raises it, `-accountFace nobody|unnamed|broken|LOGIN` picks
     /// its avatar), `-openWorkspace ID` opens that workspace in the Workspaces
     /// tab, `-newWorkspace YES` opens the new workspace form,
@@ -369,6 +428,10 @@ extension RootView {
            let item = model.fleet.chatItems.first(where: { $0.key.pane == pane && DemoFleet.owns($0.key.device) }) {
             model.pendingRoute = .chat(item.key, title: item.chat.title)
         }
+        // `-openLibrary all|media|mockup|file|link` opens the Library there.
+        if let kind = defaults.string(forKey: "openLibrary"), !kind.isEmpty {
+            model.pendingRoute = .library(LibraryQuery(kind: LibraryKind(rawValue: kind)))
+        }
         if let link = defaults.string(forKey: "pairLink"),
            !model.computers.contains(where: { (try? PairingLink(link))?.fingerprint == $0.fingerprint }) {
             let pairing = PairingModel()
@@ -385,6 +448,7 @@ extension RootView {
         switch defaults.string(forKey: "tab") {
         case "workspaces": tab = .workspaces
         case "pullRequests": tab = .pullRequests
+        case "search": tab = .search
         // A phone's Settings is the account sheet.
         case "settings": window.account = true
         default: break
@@ -434,6 +498,8 @@ extension RootView {
             model.pendingRoute = .chat(.activitySample, title: "Rail on iOS")
         } else if defaults.string(forKey: "sampleChat") == "effects" {
             model.pendingRoute = .chat(.effectsSample, title: "Release checks")
+        } else if defaults.string(forKey: "sampleChat") == "components" {
+            model.pendingRoute = .chat(.componentsSample, title: "Today's release")
         } else if defaults.string(forKey: "sampleChat") == "bench" {
             model.pendingRoute = .chat(.benchSample, title: "Scroll performance")
         } else if defaults.bool(forKey: "sampleChat") {
@@ -470,14 +536,6 @@ extension View {
         navigationDestination(for: Route.self) { $0.screen.makesRoomForConnectionToast() }
     }
 
-    /// Notes in `shown` while this tab's first screen is on screen: a page
-    /// pushed over it, by path or by `navigationDestination(item:)`, makes
-    /// it disappear.
-    func tracksRoot(_ tab: RootTab, in shown: Binding<Set<RootTab>>) -> some View {
-        onAppear { shown.wrappedValue.insert(tab) }
-            .onDisappear { shown.wrappedValue.remove(tab) }
-    }
-
     /// Slides a tab's bar in and out with its stack. The screens pushed on
     /// the stack hide the bar themselves; on their own, it snaps back when
     /// they go.
@@ -496,6 +554,7 @@ extension Route {
         case let .worktrees(key): WorktreesScreen(key: key)
         case let .changes(key): ChangesScreen(key: key)
         case let .browser(key, title): ServedBrowserScreen(key: key, title: title)
+        case let .library(query): LibraryScreen(query: query)
         }
     }
 }

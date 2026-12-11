@@ -15,13 +15,17 @@ The native app for Sheprd's remote control (`docs/ios-app-plan.md`).
   paired computer, merged into one list, with what needs you first. Agent and worktree labels appear together on each row. Agents manage them with `sheprd labels` on the host.
 - **What you can do:** answer questions in place, open a chat or a terminal,
   and send prompts.
-- **Tabs and Settings on iPhone:** Home, Workspaces, and GitHub. The avatar at
+- **Tabs and Settings on iPhone:** Home, Workspaces, and GitHub, and Search
+  apart at the bottom right: one search across your computers' workspaces,
+  chats, messages, and terminals, then pull requests and issues. The avatar at
   the top right of each opens the account sheet: at half height it shows your
-  computers, Mark All Read, Reconnect, Speak Results, Appearance, and the plan
-  limits closest to running out; scrolling up raises it into every setting.
+  computers, Mark All Read, Reconnect, Speak Results, Appearance, and each
+  account's plan limit, tightest first; scrolling up raises it into every setting.
   The avatar is your GitHub picture, and its dot is green when every computer
   is connected, gray while one connects, and orange when one needs a look. New
-  Workspace sits at the bottom right. iPad keeps Settings as a sidebar tab.
+  Workspace sits in the bar above the tabs and folds into a + beside them as
+  you scroll down. iPad keeps Settings as a sidebar tab and searches in its
+  sidebar.
 - In **Settings → Relays**, choose **Browse public relays** and tap **Add** beside a relay your paired computer listens on. **Add by address** accepts a custom relay.
 - **New project:** In Workspaces, open the computer’s ⋯ menu and choose **New Project**. Create an empty Git repository or clone one, select a parent folder on that computer, and open the first workspace there.
 - **Chat outside a project:** In Workspaces, open the computer’s ⋯ menu and choose **New Chat**. Pick an agent and an optional first prompt; the chat opens in a workspace of its own in that computer’s home folder, named for its title or the prompt’s first line. A computer must run a Sheprd that offers its home folder.
@@ -139,9 +143,12 @@ and nothing goes through your phone.
      opens a chat, as tapping a Live Activity does.
    - `-openTerm PANE` opens a terminal; `-type TEXT` then types into it
      (a newline presses Enter).
-   - `-homeSearch TEXT` types into Home's search, and `-pullRequestSearch TEXT`
+   - `-tab search -search TEXT` types into the Search tab, and `-pullRequestSearch TEXT`
      into the Pull Requests tab's. With `-gitHubDemo signedIn`,
      `-gitHubDemoLoading N` holds the Pull Requests tab loading N seconds.
+   - `-openLibrary all|media|mockup|file|link` opens the Library on that
+     kind; with `-demo YES` it lists the demo's. `-tab search` shows the
+     Library's kinds before anything is typed.
    - `-homeJump N` scrolls Home to the bottom, then jumps to section N as
      its edge index does; `-homeJumpRow YES` jumps to that section's first
      row, as its first dot does, and `-homeJumpSweep YES` first crosses every
@@ -167,6 +174,9 @@ and nothing goes through your phone.
      worktree, Delete Worktree. Both act on the paired computer's real
      workspaces, so try them on one made for the purpose.
    - `-newWorkspace YES` opens the new workspace form.
+   - `-signingDemo checked|files|doubtful|merge|tag` shows a commit waiting for a
+     signature, which cannot be signed there. `-tab settings -openSigning YES`
+     opens Settings > Commit Signing, and `-signingDemo key` gives it a key.
    - `-computerTags work,lab` tags the first computer, `-computerTagFilter work`
      filters Workspaces by a tag, and `-openComputer YES` opens the first
      computer's page from that tab.
@@ -213,9 +223,21 @@ Everything Luau is behind `PullRequestsTab`, `SheprdRemote/Luau/`, and
   `--reset` goes back to the bundle. In the simulator loop,
   `tools/remote_control.py STATE phone '{"command":"snapshot"}'` asks the
   sandbox daemon directly.
-- **Store builds:** the app links MoonKit and MoonUI, never MoonLive, so only
-  the bundled Luau runs. `tools/luau_store_audit.sh` (in CI) builds Release
-  and fails on any trace of live editing.
+- **Store builds:** the app links MoonKit and MoonUI, never MoonLive, so the
+  app's own screens are only the bundled Luau. `tools/luau_store_audit.sh`
+  (in CI) builds Release and fails on any trace of live editing. Agents'
+  components, below, do run in store builds.
+- **Agents' components:** a `sheprd-luau` fence in a chat runs as a view
+  (`docs/rich-chat.md`): `ChatComponent.swift` runs it in a sandboxed MoonKit
+  `Workspace`, on MoonKit's background thread, through a dialect of two bundled chunks,
+  `design/components/kit.luau`, shared with Android and tested against the
+  desktop, and `Luau/chat/moonui.luau`, which draws its tree with MoonUI. It
+  can draw in its message, keep one timer, open an `https` page from a tap,
+  and put a result in the message box from a tap, and nothing else. Timers
+  wait while the chat is off screen and stop once they ran it for 5 seconds
+  since the last tap; a component goes when its message does.
+  `-sampleChat components` opens one, and the Design Catalog's Agent Views
+  page shows each look.
 - **Measuring:** `tools/prs_bench.sh SIMULATOR_UDID [RUNS]` builds optimized,
   then launches with `-gitHubDemo bench` (50 pull requests in each section)
   and `-prsBench YES`, once per engine and run. Each run opens the tab, times

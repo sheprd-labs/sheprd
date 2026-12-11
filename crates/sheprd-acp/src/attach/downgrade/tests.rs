@@ -126,6 +126,8 @@ fn a_client_before_pull_requests_gets_the_count_in_their_place() {
 }
 
 mod briefs;
+mod delta;
+mod live_buttons;
 
 fn handoff_entry() -> Entry {
     Entry {
@@ -377,6 +379,24 @@ fn auth_reaches_only_clients_that_opt_in_or_meet_revision() {
     assert!(transcript.auth.is_some());
     let message = change(auth_change, 1, epoch);
     assert_eq!(current.message(message.clone()), Some(message));
+}
+
+#[test]
+fn an_outline_goes_only_to_a_client_that_reads_it() {
+    let outline = || ServerMessage::Outline {
+        id: sheprd_chat_protocol::CommandId::random(),
+        turns: Vec::new(),
+        gap: None,
+    };
+    assert_eq!(
+        Downgrade::new(12, true, true, true).message(outline()),
+        None
+    );
+    assert!(
+        Downgrade::new(13, false, false, false)
+            .message(outline())
+            .is_some()
+    );
 }
 
 #[test]
