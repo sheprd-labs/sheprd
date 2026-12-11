@@ -207,3 +207,41 @@ fn an_azure_source_waiting_for_a_token_offers_to_connect_azure_devops(cx: &mut T
     assert_eq!(organizations, ["contoso"]);
     assert!(waiting);
 }
+
+#[gpui::test]
+fn the_tick_tells_every_repository_once_no_github_account_is_signed_in(cx: &mut TestAppContext) {
+    let repositories = tempfile::tempdir().unwrap();
+    for folder in ["worktrees", "other"] {
+        gix::init(repositories.path().join(folder)).unwrap();
+    }
+    let (window, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
+    cx.update(|_, cx| {
+        window.update(cx, |window, cx| {
+            window.config.sidebar_style.activity_bar = true;
+            window.live.status = crate::state::ConnectionStatus::Connected;
+            window.endpoints[0].connection.target = sheprd_client::ConnectTarget::Local;
+            window.prepare_orchestrator_projects_for_tests(repositories.path(), cx);
+        });
+    });
+    let mut told = |account: crate::github::Auth| -> Vec<bool> {
+        cx.update(|win, cx| {
+            window.update(cx, |window, cx| {
+                window.menu.github = account;
+                window.poll_orchestrators(win, cx);
+                let id = window.activity.section_view.unwrap();
+                let repos = &window.orchestrators[&id].view.read(cx).repos;
+                repos.iter().map(|repo| repo.github_signed_out).collect()
+            })
+        })
+    };
+    // At launch the saved sign-in is not looked for yet.
+    assert_eq!(told(crate::github::Auth::default()), [false, false]);
+    assert_eq!(
+        told(crate::github::Auth::no_account_fixture()),
+        [true, true]
+    );
+    assert_eq!(
+        told(crate::github::Auth::connected_fixture()),
+        [false, false]
+    );
+}
