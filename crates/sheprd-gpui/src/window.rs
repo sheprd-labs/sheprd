@@ -483,6 +483,15 @@ pub(crate) struct SheprdWindow {
     /// under the pinned host header if it landed there.
     pub(crate) sidebar_pin_reveal: std::cell::Cell<Option<usize>>,
     pub(crate) sidebar_preferences: Option<preferences::Preferences>,
+    /// Whether the pull requests section is folded to its heading, for this
+    /// run like a host's fold.
+    pub(crate) sidebar_pull_requests_folded: bool,
+    /// The height the pull requests section took last frame, which the
+    /// split between spaces and agents leaves out; zero while it is hidden.
+    pub(crate) sidebar_pull_requests_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The pull requests section's ordered list, rebuilt only when what it
+    /// comes from changes.
+    pub(crate) sidebar_pull_requests_list: std::cell::RefCell<sidebar::PullRequestList>,
     /// The row each list has scrolled into view, so a new selection is revealed
     /// while the user's own scrolling of an unchanged one is left alone.
     pub(crate) sidebar_revealed: [std::cell::Cell<Option<usize>>; 2],
@@ -704,7 +713,7 @@ impl SheprdWindow {
         }
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.updater.set_channel(self.config.updates.channel);
         self.updater
             .set_auto_update(self.config.updates.auto_update);
@@ -803,6 +812,10 @@ impl SheprdWindow {
         self.poll_remote_browser(window, cx);
         self.poll_remote_work(window, cx);
         self.poll_chats(window, cx);
+        // The sidebar's pull requests section lists what the chats work on.
+        // A chat's update redraws only the terminal, so the section must
+        // be followed on its own.
+        self.follow_pull_requests(cx);
         self.poll_auto_rename_spaces(cx);
         // The welcome tour comes before the other one-time offers, which
         // wait while it shows.

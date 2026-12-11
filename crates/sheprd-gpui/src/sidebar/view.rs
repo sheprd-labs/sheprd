@@ -23,6 +23,9 @@ use gpui::{
 pub(crate) struct SidebarView {
     window: WeakEntity<SheprdWindow>,
     indicators: Indicators,
+    /// What the pull requests section was last drawn from; see
+    /// `SheprdWindow::follow_pull_requests`.
+    pub(super) pull_requests: u64,
     #[cfg(test)]
     pub(crate) renders: usize,
 }
@@ -32,6 +35,7 @@ impl SidebarView {
         Self {
             window,
             indicators,
+            pull_requests: 0,
             #[cfg(test)]
             renders: 0,
         }
@@ -39,6 +43,15 @@ impl SidebarView {
 
     pub(crate) fn indicators(&self) -> Indicators {
         self.indicators
+    }
+
+    /// Redraws the cached sidebar when what its pull requests section reads
+    /// is not what it was drawn from.
+    pub(super) fn follow_pull_requests(&mut self, signature: u64, cx: &mut Context<Self>) {
+        if self.pull_requests != signature {
+            self.pull_requests = signature;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_indicators(&mut self, indicators: Indicators, cx: &mut Context<Self>) {

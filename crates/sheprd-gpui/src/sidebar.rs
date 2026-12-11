@@ -23,6 +23,8 @@ mod note_line;
 mod order;
 mod origin_line;
 pub(crate) mod progress;
+mod pull_requests;
+pub(crate) use pull_requests::List as PullRequestList;
 mod rail;
 mod render;
 mod reorder;

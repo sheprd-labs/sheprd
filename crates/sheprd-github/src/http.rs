@@ -100,6 +100,33 @@ pub fn graphql(
     cancelled: impl Fn() -> bool,
     cooldown: &mut Option<Duration>,
 ) -> Result<Value> {
+    graphql_optional(
+        context,
+        token,
+        query,
+        variables,
+        timeout,
+        cancelled,
+        cooldown,
+        &[],
+    )
+}
+
+/// [`graphql`] for a query with `optional` aliased fields: an error whose
+/// path names one of them is logged but does not fail the request or start a
+/// cooldown, so the rest of the answer stays usable. An exhausted quota is
+/// never optional, and any other error fails the request as in [`graphql`].
+#[allow(clippy::too_many_arguments)]
+pub fn graphql_optional(
+    context: &'static str,
+    token: &ServerToken,
+    query: &str,
+    variables: Value,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    cooldown: &mut Option<Duration>,
+    optional: &[&str],
+) -> Result<Value> {
     let deadline = Instant::now() + timeout;
     if cancelled() {
         return Err(crate::pull_request::Error::Cancelled.into());
@@ -112,19 +139,58 @@ pub fn graphql(
     if let Some(errors) = result.get("errors") {
         let kind = log::token_kind(&token.token);
         log::graphql(context, kind, &exchange, errors);
-        if errors.as_array().is_some_and(|errors| {
-            errors.iter().any(|error| {
-                matches!(
-                    error["type"].as_str(),
-                    Some("RATE_LIMIT" | "RATE_LIMITED" | "FORBIDDEN" | "UNAUTHORIZED")
-                )
-            })
-        }) {
-            *cooldown = Some(pause_until(exchange.reset, Utc::now()));
-        }
-        return Err(query_error(errors, repository, kind, exchange.reset));
+        settle_errors(
+            errors,
+            optional,
+            repository,
+            kind,
+            exchange.reset,
+            Utc::now(),
+            cooldown,
+        )?;
     }
     Ok(result)
+}
+
+/// Whether the request survives `errors`: Ok when every error is optional,
+/// else the error of the ones that are not, with the cooldown they call for.
+/// Pure, so the split is testable without GitHub.
+pub(super) fn settle_errors(
+    errors: &Value,
+    optional: &[&str],
+    repository: Option<String>,
+    token_kind: &str,
+    reset: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    cooldown: &mut Option<Duration>,
+) -> Result<()> {
+    let listed = errors.as_array().map(Vec::as_slice).unwrap_or_default();
+    let is_optional = |error: &Value| {
+        !matches!(error["type"].as_str(), Some("RATE_LIMIT" | "RATE_LIMITED"))
+            && error["path"].as_array().is_some_and(|path| {
+                path.iter()
+                    .any(|step| step.as_str().is_some_and(|name| optional.contains(&name)))
+            })
+    };
+    let skipped = listed.iter().any(is_optional);
+    if skipped && listed.iter().all(is_optional) {
+        return Ok(());
+    }
+    let required = if skipped {
+        Value::Array(listed.iter().filter(|e| !is_optional(e)).cloned().collect())
+    } else {
+        errors.clone()
+    };
+    let kinds = required.as_array().map(Vec::as_slice).unwrap_or_default();
+    if kinds.iter().any(|error| {
+        matches!(
+            error["type"].as_str(),
+            Some("RATE_LIMIT" | "RATE_LIMITED" | "FORBIDDEN" | "UNAUTHORIZED")
+        )
+    }) {
+        *cooldown = Some(pause_until(reset, now));
+    }
+    Err(query_error(&required, repository, token_kind, reset))
 }
 
 /// A query of aliased fields, each answered as its own `repository`: an error

@@ -9,13 +9,30 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-fn check_hue(look: &Look, state: CheckState) -> u32 {
+/// The palette slot a check's state takes; none for a skipped one, which is
+/// muted. The sidebar's check mark takes its color from here too.
+pub(crate) fn check_slot(state: CheckState) -> Option<usize> {
     match state {
-        CheckState::Failed => look.hue(RED),
-        CheckState::Pending => look.hue(YELLOW),
-        CheckState::Passed => look.hue(GREEN),
-        CheckState::Skipped => look.theme.muted,
+        CheckState::Failed => Some(RED),
+        CheckState::Pending => Some(YELLOW),
+        CheckState::Passed => Some(GREEN),
+        CheckState::Skipped => None,
     }
+}
+
+/// The palette slot a review's verdict takes, shared by this page's dot and
+/// the sidebar's pull request rows.
+pub(crate) fn review_slot(review: Review) -> usize {
+    match review {
+        Review::Approved | Review::ApprovedWithSuggestions => GREEN,
+        Review::ChangesRequested | Review::Rejected => RED,
+        Review::WaitingForAuthor => YELLOW,
+        Review::Required => BLUE,
+    }
+}
+
+fn check_hue(look: &Look, state: CheckState) -> u32 {
+    check_slot(state).map_or(look.theme.muted, |slot| look.hue(slot))
 }
 
 /// The review cell's words and hue: a review asked of the reader, else the
@@ -39,12 +56,7 @@ pub(super) fn review_text(
 }
 
 pub(super) fn review_dot(look: &Look, status: Option<&PrStatus>) -> Option<Div> {
-    let hue = match status?.review? {
-        Review::Approved | Review::ApprovedWithSuggestions => GREEN,
-        Review::ChangesRequested | Review::Rejected => RED,
-        Review::WaitingForAuthor => YELLOW,
-        Review::Required => BLUE,
-    };
+    let hue = review_slot(status?.review?);
     Some(look.dot(look.hue(hue), 7.))
 }
 

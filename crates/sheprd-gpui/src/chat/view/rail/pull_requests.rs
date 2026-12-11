@@ -35,17 +35,43 @@ pub(super) fn state_tone(state: &str) -> Option<Tone> {
 }
 
 impl SheprdWindow {
-    /// The pull request of the branch the chat's workspace has out, as its
-    /// sidebar row knows it, whether or not the agent touched it.
-    pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
-        let (index, id) = match &chat.target.surface {
+    /// The endpoint index and workspace id the chat's pane belongs to.
+    pub(crate) fn chat_workspace(&self, chat: &ChatPane) -> Option<(usize, String)> {
+        let route = matches!(chat.target.surface, Surface::Herdr)
+            .then(|| self.selected_chat_route())
+            .flatten();
+        let (index, id) = self.chat_workspace_via(chat, route.as_ref())?;
+        Some((index, id.to_owned()))
+    }
+
+    /// How the selected host's chats are reached, as a Herdr pane's chat
+    /// must be to be one of that host's panes.
+    pub(crate) fn selected_chat_route(&self) -> Option<crate::chat::Route> {
+        let endpoint = self.endpoints.get(self.selected_endpoint)?;
+        crate::chat::discovery::route(&endpoint.connection.target, &self.live)
+    }
+
+    /// [`Self::chat_workspace`], given the selected host's route so a walk
+    /// over many chats works it out once, and borrowing the workspace id.
+    pub(crate) fn chat_workspace_via(
+        &self,
+        chat: &ChatPane,
+        selected_route: Option<&crate::chat::Route>,
+    ) -> Option<(usize, &str)> {
+        match &chat.target.surface {
             Surface::Herdr => {
+                // A Herdr pane id is only unique on its own host. The
+                // snapshot is the selected host's, so a chat reached by
+                // another route is not one of its panes.
+                if selected_route != Some(&chat.target.route) {
+                    return None;
+                }
                 let snapshot = self.live.snapshot.as_deref()?;
                 let pane = snapshot
                     .panes
                     .iter()
                     .find(|pane| pane.pane_id == chat.target.pane_id)?;
-                (self.selected_endpoint, pane.workspace_id.clone())
+                Some((self.selected_endpoint, pane.workspace_id.as_str()))
             }
             Surface::Core(_) | Surface::RemoteCore { .. } => {
                 let tab = match &chat.target.surface {
@@ -60,12 +86,24 @@ impl SheprdWindow {
                     .endpoints
                     .iter()
                     .position(|endpoint| crate::browser::scope(endpoint) == *scope)?;
-                (index, id.clone())
+                Some((index, id.as_str()))
             }
-        };
+        }
+    }
+
+    /// The pull request of the branch the chat's workspace has out, as its
+    /// sidebar row knows it, whether or not the agent touched it.
+    pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
+        let (index, id) = self.chat_workspace(chat)?;
+        self.workspace_own_pull_request(index, &id)
+    }
+
+    /// The pull request of the branch workspace `id` of endpoint `index` has
+    /// out, as its sidebar row knows it.
+    pub(crate) fn workspace_own_pull_request(&self, index: usize, id: &str) -> Option<PullRequest> {
         let view = self.endpoint_pr_view(index)?;
         let sessions = self.sessions(index);
-        let workspace = sessions.each().find_map(|session| session.workspace(&id))?;
+        let workspace = sessions.each().find_map(|session| session.workspace(id))?;
         PullRequest::parse(&self.cached_workspace_pr(&view, workspace)?.url)
     }
 

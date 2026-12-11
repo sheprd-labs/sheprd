@@ -8,11 +8,13 @@ mod host;
 mod section;
 mod view;
 
+#[cfg(test)]
+pub(crate) use host::on_screen;
 pub(crate) use host::{LiveCache, Orchestrator, ViewId};
 pub(crate) use sheprd_orchestrator::*;
 pub(crate) use view::{
-    Event, GitLabRead, List, LiveAgent, Look, OrchestratorView, PaneQuery, RepoSpec,
-    WorkspaceQuery, key_label, pane, without_html,
+    DetailTab, Event, GitLabRead, List, LiveAgent, Look, OrchestratorView, PaneQuery, RepoSpec,
+    WorkspaceQuery, check_slot, key_label, pane, review_slot, without_html,
 };
 
 #[cfg(test)]

@@ -334,6 +334,51 @@ fn hello(since: Option<Cursor>) -> ClientMessage {
 pub(crate) struct AttachedGuard {
     _program: Program,
     _stream: Peer,
+    seq: u64,
+}
+
+impl AttachedGuard {
+    /// The stand-in program tells the chat the agent worked on `pull`.
+    pub(crate) fn add_pull_request(&mut self, pull: sheprd_chat_protocol::PullRequest) {
+        self.seq += 1;
+        let at = cursor(1, self.seq);
+        send(
+            &mut self._stream,
+            &change(Change::PullRequest { pull_request: pull }, at),
+        );
+    }
+}
+
+impl AttachedGuard {
+    /// The stand-in program sends the chat a fresh snapshot of its
+    /// transcript, listing `pulls`, as after a resync.
+    pub(crate) fn resend_listing(&mut self, pulls: Vec<sheprd_chat_protocol::PullRequest>) {
+        self.seq += 1;
+        let mut transcript = Transcript::new("Claude");
+        transcript.status = Status::Idle;
+        transcript.pull_requests = pulls;
+        send(
+            &mut self._stream,
+            &ServerMessage::Snapshot {
+                cursor: cursor(1, self.seq),
+                transcript: Box::new(transcript),
+            },
+        );
+    }
+}
+
+/// Keeps only `keep` attached, of the chats `known` to still run: the rest
+/// rest or go, as when the bound lets chats go for room.
+pub(crate) fn reconcile_for_test(chats: &mut Chats, keep: Vec<Target>, known: Vec<Target>) {
+    chats.reconcile_within(keep, &known, Instant::now(), &mut |_, since, resend| {
+        super::link::Link::start(PathBuf::from("/nonexistent"), since, resend)
+    });
+}
+
+/// Applies what the stand-in programs sent to the attached chats, as the
+/// window's poll does before it redraws.
+pub(crate) fn apply_for_test(chats: &mut Chats) {
+    chats.poll(Instant::now(), |_| true);
 }
 
 impl Chats {
@@ -378,6 +423,61 @@ impl Chats {
         AttachedGuard {
             _program: program,
             _stream: stream,
+            seq: 0,
         }
+    }
+
+    /// Attaches a stand-in live chat pane for each target at once, each
+    /// already listing the pull requests it is given, and returns the guards
+    /// keeping their stand-in programs alive.
+    pub(crate) fn attach_listing_for_test(
+        &mut self,
+        panes: Vec<(Target, Vec<sheprd_chat_protocol::PullRequest>)>,
+    ) -> Vec<AttachedGuard> {
+        let programs: Vec<Program> = panes.iter().map(|_| Program::new()).collect();
+        let targets: Vec<Target> = panes.iter().map(|(target, _)| target.clone()).collect();
+        let now = Instant::now();
+        self.reconcile(targets.clone(), now, &mut |target, since, resend| {
+            let index = targets
+                .iter()
+                .position(|known| known == target)
+                .unwrap_or(0);
+            super::link::Link::start(programs[index].path.clone(), since, resend)
+        });
+        let mut guards = Vec::new();
+        for ((target, pulls), program) in panes.into_iter().zip(programs) {
+            let (mut stream, _) = program.accept();
+            send(
+                &mut stream,
+                &ServerMessage::Welcome {
+                    agent: "Claude".into(),
+                    pane: Some(target.pane_id.clone()),
+                    version: VERSION,
+                },
+            );
+            let mut transcript = Transcript::new("Claude");
+            transcript.status = Status::Idle;
+            transcript.pull_requests = pulls;
+            send(
+                &mut stream,
+                &ServerMessage::Snapshot {
+                    cursor: cursor(1, 0),
+                    transcript: Box::new(transcript),
+                },
+            );
+            guards.push(AttachedGuard {
+                _program: program,
+                _stream: stream,
+                seq: 0,
+            });
+        }
+        wait_until(|| {
+            self.poll(now, |_| true);
+            targets.iter().all(|target| {
+                self.pane(&target.pane_id)
+                    .is_some_and(super::chats::ChatPane::attached)
+            })
+        });
+        guards
     }
 }

@@ -51,7 +51,15 @@ impl SheprdWindow {
             .activity
             .section_view
             .is_some_and(|id| self.orchestrators.contains_key(&id));
-        if made || !self.activity_bar_shown() || self.repo_specs().is_empty() {
+        // The sidebar's pull requests section reads this view's reviews and
+        // checks, so it starts also with the activity bar off, which stays
+        // hidden.
+        // Cheap tests first: the walk over the chats runs only until the view
+        // exists.
+        if made || self.repo_specs().is_empty() {
+            return;
+        }
+        if !self.activity_bar_shown() && !self.sidebar_wants_pull_requests() {
             return;
         }
         // The tick hands it the repositories and accounts right after.

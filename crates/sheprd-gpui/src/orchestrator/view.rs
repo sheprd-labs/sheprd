@@ -46,6 +46,7 @@ pub(crate) use look::Look;
 pub(crate) use markdown::without_html;
 pub(crate) use origin::{PaneQuery, WorkspaceQuery};
 use pane::{PANE_DEFAULT, PaneDrag, Resize};
+pub(crate) use pr_cells::{check_slot, review_slot};
 pub(crate) use repo::RepoSpec;
 pub(crate) use rows::{LiveAgent, Tab as List, key_label};
 
