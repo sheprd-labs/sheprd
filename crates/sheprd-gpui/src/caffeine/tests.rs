@@ -9,6 +9,7 @@ use std::{
 
 mod changes;
 mod hidden_cup;
+mod lid;
 mod offline_host;
 mod right_click;
 mod scope;

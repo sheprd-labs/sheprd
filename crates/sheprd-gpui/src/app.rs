@@ -335,6 +335,10 @@ pub(crate) fn run_helpers(args: &mut Vec<std::ffi::OsString>) -> Option<std::pro
     if let Some(exit) = crate::window::run_clipboard_helper(args) {
         return Some(exit);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(exit) = crate::caffeine::run_lid_helper(args) {
+        return Some(exit);
+    }
     if let Some(exit) = updater::run_helper(args) {
         return Some(exit);
     }

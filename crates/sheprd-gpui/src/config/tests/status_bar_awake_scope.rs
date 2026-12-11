@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{
     preferences::Preference,
-    status_bar::{AwakeScope, Edit},
+    status_bar::{AwakeScope, Edit, LidClosed},
 };
 
 #[test]
@@ -25,5 +25,23 @@ fn keep_awake_scope_edit_round_trips_through_the_overrides_file() -> anyhow::Res
         let config = Config::parse(&fs::read_to_string(&path)?)?;
         assert_eq!(config.status_bar.keep_awake_scope, scope);
     }
+    Ok(())
+}
+
+#[test]
+fn keep_awake_lid_closed_defaults_to_sleep_and_parses() -> anyhow::Result<()> {
+    assert_eq!(
+        Config::parse("")?.status_bar.keep_awake_lid_closed,
+        LidClosed::Sleep
+    );
+    for (text, policy) in [
+        ("sleep", LidClosed::Sleep),
+        ("online", LidClosed::Online),
+        ("awake", LidClosed::Awake),
+    ] {
+        let config = Config::parse(&format!("[status_bar]\nkeep_awake_lid_closed = '{text}'\n"))?;
+        assert_eq!(config.status_bar.keep_awake_lid_closed, policy);
+    }
+    assert!(Config::parse("[status_bar]\nkeep_awake_lid_closed = 'always'\n").is_err());
     Ok(())
 }
