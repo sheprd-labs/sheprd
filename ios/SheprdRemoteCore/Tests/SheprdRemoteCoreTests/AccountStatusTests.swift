@@ -11,16 +11,34 @@ struct AccountStatusTests {
         #expect(AccountLink([]) == nil)
         #expect(AccountLink([.init(status: online)]) == .connected)
         #expect(AccountLink([.init(status: online), .init(status: .connecting)]) == .connecting)
-        for trouble: LinkStatus in [.offline(reason: "timed out"), .revoked, .outdated] {
+        for trouble: LinkStatus in [.revoked, .outdated] {
             #expect(AccountLink([.init(status: .connecting), .init(status: trouble)]) == .attention)
         }
         #expect(AccountLink([.init(status: online, needsUpdate: true)]) == .attention)
+    }
+
+    @Test func aComputerMerelyOfflineNeedsNoLook() {
+        let offline = AccountLink.Entry(status: .offline(reason: "timed out"))
+        #expect(AccountLink([.init(status: online), offline, offline]) == .connected)
+        #expect(AccountLink([.init(status: .connecting), offline]) == .connecting)
+        #expect(AccountLink([offline, offline]) == .offline)
+        #expect(AccountLink([offline, .init(status: .revoked)]) == .attention)
     }
 
     @Test func theDotIsSpokenNotOnlyColored() {
         #expect(AccountLink.attention.label == "A computer needs a look")
         #expect(AccountLink.connecting.label == "Connecting to a computer")
         #expect(AccountLink.connected.label == "All computers connected")
+        #expect(AccountLink.offline.label == "Every computer offline")
+    }
+
+    @Test func theSheetSaysWhatTheExclamationMarkIsAbout() {
+        #expect(AccountSummary.troubleLine([.init(status: online), .init(status: .connecting)]) == nil)
+        let offline = AccountLink.Entry(status: .offline(reason: "timed out"))
+        #expect(AccountSummary.troubleLine([offline, offline, .init(status: online)]) == nil)
+        #expect(AccountSummary.troubleLine([offline, .init(status: online, needsUpdate: true)]) == "1 needs an update")
+        #expect(AccountSummary.troubleLine([.init(status: .outdated), .init(status: online, needsUpdate: true)]) == "2 need an update")
+        #expect(AccountSummary.troubleLine([.init(status: .revoked), offline, .init(status: .outdated)]) == "1 unpaired · 1 needs an update")
     }
 
     @Test func anUnreachableComputerSaysWhyInsteadOfCountingAgents() {
@@ -36,7 +54,7 @@ struct AccountStatusTests {
         #expect(AccountSummary.computerLine(status: online, needsUpdate: false, home: nil) == "Idle")
     }
 
-    @Test func usageListsTheAccountsNearestTheirLimitOneOnTwoComputersOnce() {
+    @Test func usageListsEveryAccountWithALimitTightestFirstOneOnTwoComputersOnce() {
         func reading(_ id: String, _ used: Double) -> ProviderReading {
             ProviderReading(id: id, name: id, email: "\(id)@example.org",
                             windows: [UsageWindow(kind: .weekly, label: "Weekly", usedPercent: used)])
@@ -44,7 +62,7 @@ struct AccountStatusTests {
         let first = ProviderUsage(providers: [reading("codex", 20), reading("claude", 80), ProviderReading(id: "openrouter", name: "OpenRouter")])
         let second = ProviderUsage(providers: [reading("claude", 80), reading("gemini", 50)])
         let now = Date(timeIntervalSince1970: 0)
-        #expect(AccountSummary.tightest([first, second], at: now).map(\.reading.id) == ["claude", "gemini"])
+        #expect(AccountSummary.tightest([first, second], at: now).map(\.reading.id) == ["claude", "gemini", "codex"])
     }
 
     @Test func twoAccountsOfOneProviderKeepTheirOwnRows() {
