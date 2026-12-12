@@ -46,3 +46,4 @@ browser-loopback-result-kept = Результат сохранён для аге
 browser-loopback-result-copied = Результат скопирован
 # Shown when more than one page result is waiting for confirmation.
 browser-loopback-result-queued = 1 из { $count }
+

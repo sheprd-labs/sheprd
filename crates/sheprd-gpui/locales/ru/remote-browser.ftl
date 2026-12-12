@@ -2,11 +2,11 @@
 # sheprd command there. These are brief notices over the terminal.
 
 # $device is the device's name.
-remote-browser-bad-address = An agent on { $device } asked for an address that cannot open
+remote-browser-bad-address = Агент на { $device } запросил адрес, который нельзя открыть
 # $address is the page's address on the device's own loopback.
-remote-browser-needs-ssh = An agent on { $device } asked for { $address }, which only a saved SSH host can forward
-remote-browser-too-many-forwards = Too many pages are waiting for a forward
-remote-browser-forward-timeout = Port { $port } took too long to forward
-remote-browser-too-many-tabs = Too many browser tabs are open
+remote-browser-needs-ssh = Агент на { $device } запросил { $address }, который может перенаправить только сохранённый SSH-хост
+remote-browser-too-many-forwards = Слишком много страниц ждут перенаправления
+remote-browser-forward-timeout = Порт { $port } слишком долго перенаправлялся
+remote-browser-too-many-tabs = Открыто слишком много вкладок браузера
 # $device is the device's name; $path is the file's path on it.
-remote-browser-file-unsupported = An agent on { $device } asked to show { $path }, which this computer cannot fetch from there
+remote-browser-file-unsupported = Агент на { $device } запросил показать { $path }, который этот компьютер не может оттуда получить
