@@ -87,6 +87,7 @@ fn layers_take_their_review_checks_and_draft_state_from_the_list() {
         PrStatus {
             review: Some(Review::Required),
             requested: Vec::new(),
+            reviewed: Vec::new(),
             checks: vec![
                 Check {
                     name: "test".into(),
