@@ -268,6 +268,8 @@ fn a_remote_shell_is_sampled_with_the_host_command() {
 mod bedside;
 #[cfg(feature = "bedside")]
 mod bedside_history;
+#[cfg(feature = "bedside")]
+mod bedside_link;
 mod disk_uptime;
 mod en_xa;
 mod gpu;

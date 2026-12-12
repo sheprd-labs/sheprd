@@ -14,15 +14,21 @@
 //! remembered here so that it is not asked again on every reconnect; it is
 //! asked again after [`MISSING_SSH`] (this machine after [`MISSING_LOCAL`],
 //! as looking costs only a socket connect).
+//!
+//! The connection is the host's only one: other features send their
+//! requests on the same subscription, finding it by host (`link`).
 
 mod backfill;
+mod link;
 mod read;
 
 pub(super) use backfill::Backfill;
+pub(super) use link::register;
+pub(crate) use link::{Link, await_link, link};
 
 use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
-use bedside_client::{Addr, Client, ConnError, Failure, Subscription, proto};
+use bedside_client::{Addr, Client, ConnError, Failure, proto};
 use read::Described;
 use std::{
     collections::HashMap,
@@ -78,6 +84,7 @@ pub(super) fn record_missing(host: &Host, error: &crate::Error, now: Instant) {
         "no bedside on this host; sampling it directly"
     );
     missing().insert(host, now);
+    link::notify_missing();
 }
 
 /// Whether `error` says only that the host could not be reached (SSH
@@ -132,8 +139,9 @@ fn failed(error: ConnError) -> crate::Error {
 }
 
 pub(super) struct Bedside {
-    /// Live samples; over SSH it owns `ssh`, killed and reaped on drop.
-    live: Subscription,
+    /// Live samples, shared with the host's other features; over SSH it
+    /// owns `ssh`, killed and reaped once the last holder drops it.
+    link: std::sync::Arc<Link>,
     host: Described,
     /// How often the daemon samples.
     interval: Duration,
@@ -142,9 +150,6 @@ pub(super) struct Bedside {
     time: i64,
     /// The stored history read on connecting, until the worker takes it.
     backfill: Option<Backfill>,
-    /// The SSH host's shared channel. Declared after `live` so that it is
-    /// freed after `ssh` is reaped.
-    _channel: Option<sheprd_client::SshChannel>,
 }
 
 impl Bedside {
@@ -152,8 +157,15 @@ impl Bedside {
     /// history (`gpu`: each card's too) and subscribes to its samples;
     /// fails when the host has none, it is not running, or it speaks
     /// another protocol. May wait up to [`STEP_TIMEOUT`] for each answer:
-    /// call it off the UI thread.
+    /// call it off the UI thread. Once open, `host`'s other features find
+    /// the connection ([`link`]).
     pub(super) fn open(host: &Host, gpu: bool) -> Result<Self> {
+        let source = Self::connect(host, gpu)?;
+        register(host, &source.link);
+        Ok(source)
+    }
+
+    fn connect(host: &Host, gpu: bool) -> Result<Self> {
         let now = SystemTime::now();
         match host {
             Host::Local => {
@@ -195,16 +207,14 @@ impl Bedside {
         }
         let host = Described::new(&info, home);
         let backfill = Backfill::query(&mut client, host.usage_series(), gpu, now);
+        let interval = info.interval_duration().unwrap_or(cadence::BEDSIDE_DEFAULT);
         let live = client.subscribe().map_err(failed)?;
         Ok(Self {
-            live,
+            link: std::sync::Arc::new(Link::new(info, live, channel)),
             host,
-            interval: info
-                .interval_duration()
-                .unwrap_or(cadence::BEDSIDE_DEFAULT),
+            interval,
             time: 0,
             backfill,
-            _channel: channel,
         })
     }
 
@@ -214,7 +224,8 @@ impl Bedside {
     /// cards too.
     pub(super) fn sample(&mut self, gpu: bool) -> Result<Sample> {
         let wait = STEP_TIMEOUT.max(self.interval.saturating_mul(2));
-        let live = self.live.latest_or_wait(Some(wait)).map_err(failed)?;
+        let mut subscription = self.link.live();
+        let live = subscription.latest_or_wait(Some(wait)).map_err(failed)?;
         self.time = live.time();
         Ok(self.host.sample(&live, gpu))
     }
@@ -233,5 +244,11 @@ impl Bedside {
     /// The history read on connecting, once.
     pub(super) fn take_backfill(&mut self) -> Option<Backfill> {
         self.backfill.take()
+    }
+
+    /// The connection, as other features find it.
+    #[cfg(test)]
+    pub(super) fn link(&self) -> &std::sync::Arc<Link> {
+        &self.link
     }
 }

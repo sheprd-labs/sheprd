@@ -82,9 +82,9 @@ impl Described {
                 .load()
                 .map(|load| [load.one as f32, load.five as f32, load.fifteen as f32]),
             disk,
-            uptime: self.boot.and_then(|boot| {
-                Some(live.system_time().duration_since(boot).ok()?.as_secs())
-            }),
+            uptime: self
+                .boot
+                .and_then(|boot| Some(live.system_time().duration_since(boot).ok()?.as_secs())),
             gpu: if gpu {
                 Gpu::combine(self.cards.iter().map(|card| {
                     let reading = live.gpu(card);

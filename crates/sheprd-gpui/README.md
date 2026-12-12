@@ -1430,6 +1430,10 @@ share system memory, show only how busy they are. The load tooltip says **From b
 and `sheprd system --json` adds `"bedside": true`. Windows SSH hosts keep
 their PowerShell reading.
 
+A host's bedside connection is its only one: listening ports and the
+capacity history send their requests on it, between its samples, rather
+than opening connections or SSH channels of their own.
+
 A host read through bedside is read as often as its daemon samples (its
 `interval`, a second by default) rather than every two seconds, and its
 graphs start full: on connecting, and again after a reconnect, Sheprd reads

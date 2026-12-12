@@ -9,8 +9,9 @@
 //! host never blocks rendering or delays another host.
 // i18n: migrated
 
+// Each host's bedside connection, which other features share (`link`).
 #[cfg(feature = "bedside")]
-mod bedside;
+pub(crate) mod bedside;
 mod cadence;
 mod error;
 mod gpu;
