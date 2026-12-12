@@ -1417,6 +1417,26 @@ state (`powercfg /requests`), and Linux asks the session's
 `org.freedesktop.ScreenSaver` and logind (`systemd-inhibit --list`). Quitting
 or a crash lets go too. Closing a laptop lid still sleeps the machine.
 
+A MacBook can stay awake with its lid closed while the cup is full, so agents
+keep working in a closed Mac. `[status_bar] keep_awake_lid_closed` chooses
+when (`sheprd config set status_bar.keep_awake_lid_closed online`):
+
+| Value | A closed lid while the cup is full |
+| --- | --- |
+| `"sleep"` (default) | The Mac sleeps. |
+| `"online"` | The Mac stays awake while the internet answers. |
+| `"awake"` | The Mac stays awake. |
+
+Neither `"online"` nor `"awake"` holds once the battery is below 20% and not
+charging. For `"online"`, a TCP connect to `1.1.1.1:443` every five minutes
+says whether the internet answers; after two failed connects a minute apart
+the Mac sleeps, as it does on a Wi-Fi network that still waits for its
+sign-in page. So a Mac carried away from its network sleeps within about six
+minutes instead of running in a bag. A sleeping Mac checks nothing: it stays
+asleep until its lid opens. A change to the setting applies to a full cup at
+once. A helper process holds lid sleep off and gives it back when the cup is
+emptied or the app quits or crashes. Other systems keep their own lid setting.
+
 Workspaces that run a server show the TCP ports it listens on, as `:3000`
 chips on a line under the workspace's sidebar row and, for the focused
 workspace, in the status bar. Clicking one opens the page in a browser tab of

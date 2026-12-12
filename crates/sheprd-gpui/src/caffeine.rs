@@ -9,11 +9,17 @@
 //! without cleanup here. The state is app-wide, so every window's status bar
 //! shows the same cup.
 //!
+//! On a MacBook `keep_awake_lid_closed` adds a second hold, against the sleep a
+//! closing lid starts; `lid` has it.
+//!
 //! One dedicated thread owns the guard. Windows ties the execution state to
 //! the thread that set it and restores it on drop from that same thread, and
 //! Linux makes blocking D-Bus calls that must stay off the UI thread.
 
-use crate::{Result, config::status_bar::AwakeScope};
+use crate::{
+    Result,
+    config::status_bar::{AwakeScope, LidClosed},
+};
 use gpui::{App, Global, WindowId};
 use std::{
     collections::HashSet,
@@ -21,9 +27,12 @@ use std::{
 };
 
 mod error;
+mod lid;
 mod work;
 
 pub(crate) use error::Error;
+#[cfg(target_os = "macos")]
+pub(crate) use lid::helper::run_helper as run_lid_helper;
 pub(crate) use work::Work;
 
 /// How long a hold lasts.
@@ -82,6 +91,10 @@ struct Caffeine {
     held: AwakeScope,
     /// What the next hold keeps awake, as the config last said.
     scope: AwakeScope,
+    /// What a closed lid does while the cup is on, as the config last said.
+    lid: LidClosed,
+    /// What the lid thread was last told: `lid` while the cup is on.
+    lid_followed: LidClosed,
     /// Counts settled holds and releases, so a timer set after one can tell
     /// whether anyone changed the state since.
     changes: u64,
@@ -106,6 +119,28 @@ pub(crate) fn set_scope(scope: AwakeScope, cx: &mut App) {
     cx.default_global::<Caffeine>().scope = scope;
 }
 
+/// Chooses what a closed lid does while the cup is on. A cup already on
+/// follows the change at once.
+pub(crate) fn set_lid(policy: LidClosed, cx: &mut App) {
+    cx.default_global::<Caffeine>().lid = policy;
+    follow_lid(cx);
+}
+
+/// Tells the lid thread what the cup and the config now ask for. A hold or
+/// release in flight keeps what it had until it settles.
+fn follow_lid(cx: &mut App) {
+    let caffeine = cx.default_global::<Caffeine>();
+    let policy = match caffeine.cup {
+        Cup::Pending => return,
+        Cup::Off => LidClosed::Sleep,
+        Cup::On(_) => caffeine.lid,
+    };
+    if policy != caffeine.lid_followed {
+        caffeine.lid_followed = policy;
+        lid::follow(policy);
+    }
+}
+
 /// What the cup keeps awake now: the active hold's scope, or what the next
 /// click would hold while the cup is off.
 pub(crate) fn scope(cx: &App) -> AwakeScope {
@@ -125,8 +160,9 @@ pub(crate) fn changes(cx: &App) -> u64 {
 /// Forgets closed windows, so their last working agents keep nothing awake.
 pub(crate) fn install(cx: &mut App) {
     if let Some(appearance) = cx.try_global::<crate::app::InitialAppearance>() {
-        let scope = appearance.config.status_bar.keep_awake_scope;
-        set_scope(scope, cx);
+        let status_bar = appearance.config.status_bar;
+        set_scope(status_bar.keep_awake_scope, cx);
+        set_lid(status_bar.keep_awake_lid_closed, cx);
     }
     cx.on_window_closed(|cx, _| {
         let open = cx.windows();
@@ -254,6 +290,7 @@ fn release(cx: &mut App, report: impl FnOnce(crate::Error, &mut App) + 'static) 
         // No worker holds nothing.
         caffeine.cup = Cup::Off;
         cx.refresh_windows();
+        follow_lid(cx);
         return;
     };
     send(cx, Change::Release, Ok(worker), report);
@@ -333,6 +370,7 @@ fn finish(
         caffeine.worker = None;
     }
     cx.refresh_windows();
+    follow_lid(cx);
     match result {
         Err(error) => report(error, cx),
         // The agents may have finished while the hold was being made.

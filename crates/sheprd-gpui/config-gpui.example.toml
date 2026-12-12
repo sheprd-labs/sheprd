@@ -932,6 +932,11 @@ message_effects = true
 # lets the display sleep and lock. A cup already on keeps its scope until it is
 # turned off and on again.
 # keep_awake_scope = "display"
+# What a closed MacBook lid does while the cup is on: "sleep" lets the Mac
+# sleep; "online" keeps it awake while the internet answers; "awake" keeps it
+# awake. Neither holds once the battery is below 20%. A closed Mac that stays
+# awake gets warm in a bag.
+# keep_awake_lid_closed = "sleep"
 # Start an indefinite keep-awake hold automatically when Sheprd launches.
 # keep_awake_on_launch = false
 # Buttons: "label" for icon and name, "icon" for the icon alone, or "hidden".

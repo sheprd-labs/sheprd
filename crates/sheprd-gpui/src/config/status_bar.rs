@@ -35,6 +35,20 @@ impl AwakeScope {
     }
 }
 
+/// What a closed laptop lid does while the cup is on. Only macOS follows it;
+/// other systems keep their own lid setting.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LidClosed {
+    /// The machine sleeps, as it does without the cup.
+    #[default]
+    Sleep,
+    /// Stays awake while the internet answers and the battery is not low.
+    Online,
+    /// Stays awake while the battery is not low.
+    Awake,
+}
+
 /// How a status bar button appears.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -111,6 +125,7 @@ pub struct StatusBar {
     pub device_tags: bool,
     pub keep_awake: bool,
     pub keep_awake_scope: AwakeScope,
+    pub keep_awake_lid_closed: LidClosed,
     /// Start an indefinite keep-awake hold when the personal app launches.
     pub keep_awake_on_launch: bool,
     /// Hidden by default to keep the bar short; Settings > Status bar shows it.
@@ -134,6 +149,7 @@ impl Default for StatusBar {
             device_tags: true,
             keep_awake: true,
             keep_awake_scope: AwakeScope::default(),
+            keep_awake_lid_closed: LidClosed::default(),
             keep_awake_on_launch: false,
             theme: Button::Hidden,
             shortcuts: Button::Hidden,
