@@ -1,7 +1,8 @@
 # Failures sending an image from the clipboard to a pane through the daemon.
 
-error-client-clipboard-busy = a clipboard image upload is already reserved or in progress
-error-client-clipboard-cancelled = clipboard image upload cancelled
-error-client-clipboard-input-target = semantic input fallback requires a pane or popup target
-error-client-clipboard-preparation-timeout = clipboard image preparation timed out; reservation skipped
-error-client-clipboard-write-timeout = clipboard image write timed out; reconnect required
+error-client-clipboard-busy = загрузка изображения из буфера уже зарезервирована или выполняется
+error-client-clipboard-cancelled = загрузка изображения из буфера отменена
+error-client-clipboard-input-target = запасной семантический ввод требует панели или всплывающего окна
+error-client-clipboard-preparation-timeout = подготовка изображения из буфера превысила время ожидания; резервирование пропущено
+error-client-clipboard-write-timeout = запись изображения из буфера превысила время ожидания; требуется переподключение
+

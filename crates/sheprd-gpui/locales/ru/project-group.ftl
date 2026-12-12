@@ -1,5 +1,6 @@
-project-group-name-invalid = Enter a group name of 1 to { $limit } bytes without control characters.
-project-group-limit = You can create up to { $limit } project groups.
-project-group-invalid-state = The saved project groups could not be read.
-project-group-invalid-directory = The group workspace directory is invalid.
-project-group-file-type = Unexpected file type at { $path }.
+project-group-name-invalid = Введите имя группы от 1 до { $limit } байт без управляющих символов.
+project-group-limit = Можно создать до { $limit } групп проектов.
+project-group-invalid-state = Не удалось прочитать сохранённые группы проектов.
+project-group-invalid-directory = Каталог рабочего пространства группы недопустим.
+project-group-file-type = Неожиданный тип файла по пути { $path }.
+
