@@ -1,18 +1,18 @@
 # Message effects an agent asks for in the native chat: their names, as the
 # link that plays one again shows them.
-chat-effects-balloons = Balloons
-chat-effects-celebration = Celebration
-chat-effects-confetti = Confetti
-chat-effects-echo = Echo
-chat-effects-fireworks = Fireworks
-chat-effects-gentle = Gentle
-chat-effects-ink = Invisible ink
-chat-effects-lasers = Lasers
-chat-effects-loud = Loud
-chat-effects-love = Love
-chat-effects-slam = Slam
-chat-effects-spotlight = Spotlight
-chat-effects-wizz = Wizz
-chat-effects-zap = Zap
+chat-effects-balloons = Шары
+chat-effects-celebration = Праздник
+chat-effects-confetti = Конфетти
+chat-effects-echo = Эхо
+chat-effects-fireworks = Фейерверк
+chat-effects-gentle = Нежный
+chat-effects-ink = Невидимые чернила
+chat-effects-lasers = Лазеры
+chat-effects-loud = Громкий
+chat-effects-love = Любовь
+chat-effects-slam = Удар
+chat-effects-spotlight = Прожектор
+chat-effects-wizz = Вжух
+chat-effects-zap = Разряд
 # The link under a message that plays its effect again.
-chat-effects-replay = Replay { $effect }
+chat-effects-replay = Повторить { $effect }
