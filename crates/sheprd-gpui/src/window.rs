@@ -534,6 +534,8 @@ pub(crate) struct SheprdWindow {
     /// the window while the cached sidebar keeps its layout.
     pub(crate) surface_signal: Entity<SurfaceSignal>,
     pub(crate) system_load: crate::system_load::SystemLoad,
+    /// Each open System monitor tab's page.
+    pub(crate) system_monitor: crate::system_monitor::Monitors,
     /// A press on a tab that may lift it for reordering.
     pub(crate) tab_drag: Option<tab_drag::TabDrag>,
     /// A teleport being set up or under way; a move outlives its dialog.
@@ -928,6 +930,7 @@ impl SheprdWindow {
             self.poll_usage_you(cx);
         }
         self.poll_devices_overview(cx);
+        self.poll_system_monitor(cx);
         self.poll_demo_journal(cx);
         self.poll_core_terminals(window, cx);
         self.poll_overview(cx);

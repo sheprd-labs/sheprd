@@ -96,6 +96,8 @@ pub enum Action {
     /// Resizes the sidebar as its edge is dragged: `dx` pixels from where the
     /// press was. A double press puts back the default width.
     SidebarWidth { phase: Drag, dx: f32 },
+    /// Opens a device's System monitor, as a click on its load does.
+    SystemMonitor(String),
     /// Switches the agents list between grouped and by priority.
     ToggleAgentSort,
     /// Toggles `[sidebar] merge_hosts` across Classic and Moonframe layouts.
@@ -218,6 +220,7 @@ impl SheprdWindow {
             Action::DevicePickerDismiss => self.hosted_picker_dismiss(window, cx),
             Action::DevicePickerKey(key) => self.hosted_picker_key(&key, window, cx),
             Action::DevicesOverview => self.open_devices_overview(window, cx),
+            Action::SystemMonitor(endpoint) => self.open_system_monitor(&endpoint, window, cx),
             Action::NewWorktree(edit) => self.hosted_new_worktree_edit(edit, window, cx),
             #[cfg(feature = "moonframe")]
             Action::CreateProjectGroup(name) => self.create_project_group(&name, cx),

@@ -255,9 +255,12 @@ fn tab_icon(tab: &Tab) -> &'static str {
         Some(Location::Review { .. }) => "icons/diff-unified.svg",
         Some(Location::Orchestrator { .. }) => "icons/issue.svg",
         Some(Location::Code { .. }) => "icons/code.svg",
-        Some(Location::Devices | Location::Machine { .. } | Location::RemoteMachine { .. }) => {
-            "icons/computer.svg"
-        }
+        Some(
+            Location::Devices
+            | Location::SystemMonitor { .. }
+            | Location::Machine { .. }
+            | Location::RemoteMachine { .. },
+        ) => "icons/computer.svg",
         Some(Location::DemoJournal) => "icons/sparkles.svg",
         Some(Location::CoreTerminal { .. }) => "icons/terminal.svg",
     }

@@ -84,6 +84,12 @@ pub(crate) enum Location {
     Devices,
     /// The live Demo Journal inside the demo app, drawn by the app, never a page.
     DemoJournal,
+    /// One device's system monitor, drawn by the app, never a page: the
+    /// endpoint it reads, by id, and its name when opened.
+    SystemMonitor {
+        endpoint: String,
+        host: String,
+    },
     /// herdr-core (Herdr 2) terminals, emulated and drawn by the app, split
     /// into panes. Tabs saved before splits named one `terminal`.
     CoreTerminal {
@@ -266,6 +272,7 @@ impl Location {
             | Self::Orchestrator { .. }
             | Self::Devices
             | Self::DemoJournal
+            | Self::SystemMonitor { .. }
             | Self::CoreTerminal { .. }
             | Self::Machine { .. }
             | Self::RemoteMachine { .. } => "about:blank".to_owned(),
@@ -281,6 +288,7 @@ impl Location {
                 | Self::Orchestrator { .. }
                 | Self::Devices
                 | Self::DemoJournal
+                | Self::SystemMonitor { .. }
                 | Self::CoreTerminal { .. }
                 | Self::Machine { .. }
                 | Self::RemoteMachine { .. }
@@ -300,6 +308,7 @@ impl Location {
             Self::Orchestrator { repo } => format!("Orchestrator of {}", repo.name()),
             Self::Devices => "Devices overview".to_owned(), // i18n: data
             Self::DemoJournal => "Demo journal".to_owned(), // i18n: data
+            Self::SystemMonitor { host, .. } => format!("System monitor of {host}"), // i18n: data
             Self::CoreTerminal { panes, .. } => {
                 let terminals: Vec<String> =
                     panes.terminals().iter().map(ToString::to_string).collect();
@@ -327,6 +336,8 @@ impl Location {
             Self::Orchestrator { repo } => format!("Orchestrator \u{00b7} {}", repo.name()),
             Self::Devices => "Devices".to_owned(), // i18n: data
             Self::DemoJournal => "Demo Journal".to_owned(), // i18n: data
+            // i18n: data
+            Self::SystemMonitor { host, .. } => format!("System monitor \u{00b7} {host}"),
             Self::CoreTerminal { .. } => "Terminal".to_owned(), // i18n: data
             Self::Machine { name } | Self::RemoteMachine { name, .. } => name.to_string(),
         }
@@ -344,6 +355,9 @@ impl Location {
             }
             Self::Devices => Some(fl!("browser-tab-devices")),
             Self::DemoJournal => Some(fl!("browser-tab-demo-journal")),
+            Self::SystemMonitor { host, .. } => {
+                Some(fl!("browser-tab-system-monitor", host = host.as_str()))
+            }
             Self::CoreTerminal { .. } => Some(fl!("browser-tab-terminal")),
             Self::Machine { name } | Self::RemoteMachine { name, .. } => {
                 Some(fl!("browser-tab-machine", name = name.as_str()))

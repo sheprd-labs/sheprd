@@ -33,7 +33,7 @@ const CRITICAL: f32 = 90.;
 impl SheprdWindow {
     /// The selected host's load; nothing while hidden or before the host's
     /// first answer.
-    pub(crate) fn render_system_load(&self) -> Option<impl IntoElement> {
+    pub(crate) fn render_system_load(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.config.show_system_load {
             return None;
         }
@@ -51,6 +51,7 @@ impl SheprdWindow {
             .items_center()
             .px(px(6.))
             .h_full()
+            .map(|item| opens_monitor(item, cx))
             .tooltip(tooltip(reading, &host, theme));
         if reading.latest().is_none() {
             // A host that never answered says so; one still starting shows nothing.
@@ -73,7 +74,7 @@ impl SheprdWindow {
 
     /// The selected host's GPU, when `show_gpu_load` is on and the host has
     /// a card that reports its usage.
-    pub(crate) fn render_gpu_load(&self) -> Option<impl IntoElement> {
+    pub(crate) fn render_gpu_load(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.config.show_gpu_load {
             return None;
         }
@@ -92,6 +93,7 @@ impl SheprdWindow {
                 .items_center()
                 .px(px(6.))
                 .h_full()
+                .map(|item| opens_monitor(item, cx))
                 .tooltip(tooltip(reading, &host, theme))
                 .child(line),
         )
@@ -99,7 +101,7 @@ impl SheprdWindow {
 
     /// The selected host's home disk space, when `show_disk_space` is on and
     /// the host reports its volume.
-    pub(crate) fn render_disk_space(&self) -> Option<impl IntoElement> {
+    pub(crate) fn render_disk_space(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if !self.config.show_disk_space {
             return None;
         }
@@ -118,27 +120,74 @@ impl SheprdWindow {
                 .items_center()
                 .px(px(6.))
                 .h_full()
+                .map(|item| opens_monitor(item, cx))
                 .tooltip(tooltip(reading, &host, theme))
                 .child(line),
         )
     }
 }
 
-/// A tooltip naming the host, its cores, load, memory in gigabytes, and GPU.
-pub(crate) fn tooltip(
-    reading: &Reading,
-    host: &Host,
-    theme: &Theme,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+/// A status bar item a click on opens the selected device's System
+/// monitor.
+fn opens_monitor(item: Stateful<Div>, cx: &mut Context<SheprdWindow>) -> Stateful<Div> {
+    item.cursor_pointer()
+        .hover(|style| style.opacity(0.85))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_selected_system_monitor(window, cx);
+        }))
+}
+
+/// What builds a load item's tooltip when it shows.
+pub(crate) type Tooltip = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
+
+/// A tooltip naming the host, its cores, load, memory in gigabytes, and GPU;
+/// for a bedside host, everything its daemon reports at a glance.
+pub(crate) fn tooltip(reading: &Reading, host: &Host, theme: &Theme) -> Tooltip {
+    #[cfg(feature = "bedside")]
+    if let Some(glance) = reading.glance() {
+        return Box::new(crate::system_monitor::Tip::tooltip(
+            host_name(host),
+            glance.clone(),
+            theme,
+            reading.error().map(str::to_owned),
+        ));
+    }
     let text = SharedString::from(details(reading, host));
     let (foreground, surface) = (theme.foreground, theme.surface);
-    move |_, cx| {
+    Box::new(move |_, cx| {
         cx.new(|_| crate::usage::Hint {
             text: text.clone(),
             foreground,
             surface,
         })
         .into()
+    })
+}
+
+/// A host's load as tooltip text, for a layout whose tooltips are text:
+/// everything at a glance for a bedside host, else [`details`].
+pub(crate) fn tooltip_text(reading: &Reading, host: &Host) -> String {
+    #[cfg(feature = "bedside")]
+    if let Some(glance) = reading.glance() {
+        return crate::system_monitor::summary_text(&host_name(host), glance);
+    }
+    details(reading, host)
+}
+
+/// What the tooltip calls a host.
+fn host_name(host: &Host) -> String {
+    match host {
+        Host::Local => fl!("system-load-this-machine"),
+        Host::Demo => fl!("system-load-demo"),
+        Host::Ssh(target) => target.clone(),
+        Host::Wsl(distro) => fl!("system-load-wsl", distro = distro.as_str()),
+        #[cfg(feature = "azure")]
+        Host::Azure { id, .. } => match crate::azure::machine::Machine::parse(id) {
+            crate::azure::machine::Machine::Vm(name) => {
+                fl!("system-load-azure-vm", name = name.to_string())
+            }
+            crate::azure::machine::Machine::Sandbox(_) => fl!("system-load-azure-sandbox"),
+        },
     }
 }
 
@@ -457,19 +506,7 @@ fn gauge(value: f32, warn: f32, height: f32, theme: &Theme) -> Div {
 }
 
 pub(super) fn details(reading: &Reading, host: &Host) -> String {
-    let mut lines = vec![match host {
-        Host::Local => fl!("system-load-this-machine"),
-        Host::Demo => fl!("system-load-demo"),
-        Host::Ssh(target) => target.clone(),
-        Host::Wsl(distro) => fl!("system-load-wsl", distro = distro.as_str()),
-        #[cfg(feature = "azure")]
-        Host::Azure { id, .. } => match crate::azure::machine::Machine::parse(id) {
-            crate::azure::machine::Machine::Vm(name) => {
-                fl!("system-load-azure-vm", name = name.to_string())
-            }
-            crate::azure::machine::Machine::Sandbox(_) => fl!("system-load-azure-sandbox"),
-        },
-    }];
+    let mut lines = vec![host_name(host)];
     if let Some(sample) = reading.latest() {
         let percent = |value: f32| format!("{value:.0}");
         let cores = sample.cores.unwrap_or_default();

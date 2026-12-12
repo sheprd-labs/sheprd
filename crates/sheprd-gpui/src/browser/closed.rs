@@ -309,6 +309,10 @@ impl Store {
                 .in_workspace(&tab.scope, &tab.workspace_id)
                 .find(|open| matches!(open.location, Some(Location::Devices)))
                 .map(|open| open.id),
+            Some(Location::SystemMonitor { endpoint, .. }) => self
+                .in_workspace(&tab.scope, &tab.workspace_id)
+                .find(|open| matches!(&open.location, Some(Location::SystemMonitor { endpoint: existing, .. }) if existing == endpoint))
+                .map(|open| open.id),
             Some(Location::DemoJournal) => self
                 .in_workspace(&tab.scope, &tab.workspace_id)
                 .find(|open| matches!(open.location, Some(Location::DemoJournal)))

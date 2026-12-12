@@ -19,6 +19,7 @@ impl SheprdWindow {
             Some(Location::Code { .. }) => self.render_code_tab(slot, tab, cx),
             Some(Location::Devices) => self.render_devices_tab(slot, tab, cx),
             Some(Location::DemoJournal) => self.render_demo_journal_tab(slot, tab, cx),
+            Some(Location::SystemMonitor { .. }) => self.render_system_monitor_tab(slot, tab, cx),
             Some(Location::CoreTerminal { .. }) => self.render_core_terminal_tab(slot, tab, cx),
             Some(Location::Machine { .. }) => self.render_machine_tab(tab, cx),
             Some(Location::RemoteMachine { .. }) => self.render_remote_machine_tab(tab, cx),

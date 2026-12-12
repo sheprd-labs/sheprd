@@ -43,6 +43,20 @@ fn origin_mark(
 }
 
 impl SheprdWindow {
+    /// A click on a host's load: opens its System monitor, and does not
+    /// select the host as a click elsewhere on its row does.
+    pub(crate) fn open_monitor_on_click(
+        &self,
+        endpoint: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let endpoint = endpoint.to_owned();
+        cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_system_monitor(&endpoint, window, cx);
+        })
+    }
+
     /// A host's header row. `pinned` draws the copy that sits over the list
     /// instead of the one inside it: the same row under `sticky-` ids, so the
     /// two never share element state, with an opaque background for the rows
@@ -353,7 +367,8 @@ impl SheprdWindow {
                                     )))
                                     .flex_none()
                                     .child(gauges)
-                                    .tooltip(crate::system_load::tooltip(reading, &host, theme)),
+                                    .tooltip(crate::system_load::tooltip(reading, &host, theme))
+                                    .on_click(self.open_monitor_on_click(&endpoint_id, cx)),
                             )
                         },
                     )
@@ -395,7 +410,8 @@ impl SheprdWindow {
                             Some(super::metrics::glyph_width(font)),
                             crate::config::status_bar::Detail::Detailed,
                         ))
-                        .tooltip(crate::system_load::tooltip(reading, &host, theme)),
+                        .tooltip(crate::system_load::tooltip(reading, &host, theme))
+                        .on_click(self.open_monitor_on_click(&endpoint_id, cx)),
                 )
             })
             .when_some(gpu_line, |row, (line, reading, host)| {
@@ -411,7 +427,8 @@ impl SheprdWindow {
                         .ps(px(arrow_width + host_gap + icon_room))
                         .overflow_hidden()
                         .child(line)
-                        .tooltip(crate::system_load::tooltip(reading, &host, theme)),
+                        .tooltip(crate::system_load::tooltip(reading, &host, theme))
+                        .on_click(self.open_monitor_on_click(&endpoint_id, cx)),
                 )
             })
             .when_some(disk_line, |row, (line, reading, host)| {
@@ -427,7 +444,8 @@ impl SheprdWindow {
                         .ps(px(arrow_width + host_gap + icon_room))
                         .overflow_hidden()
                         .child(line)
-                        .tooltip(crate::system_load::tooltip(reading, &host, theme)),
+                        .tooltip(crate::system_load::tooltip(reading, &host, theme))
+                        .on_click(self.open_monitor_on_click(&endpoint_id, cx)),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {

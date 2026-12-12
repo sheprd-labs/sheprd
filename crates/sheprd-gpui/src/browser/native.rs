@@ -527,6 +527,7 @@ impl Pages {
             | Location::Orchestrator { .. }
             | Location::Devices
             | Location::DemoJournal
+            | Location::SystemMonitor { .. }
             | Location::CoreTerminal { .. }
             | Location::Machine { .. }
             | Location::RemoteMachine { .. } => None,

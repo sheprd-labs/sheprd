@@ -15,6 +15,7 @@ browser-tab-new = 새 탭
 browser-tab-review = 검토 · { $branch }
 browser-tab-orchestrator = 오케스트레이터 · { $repo }
 browser-tab-devices = 기기
+browser-tab-system-monitor = 시스템 모니터 · { $host }
 browser-tab-demo-journal = 데모 기록
 browser-tab-terminal = 터미널
 browser-tab-machine = { $name }

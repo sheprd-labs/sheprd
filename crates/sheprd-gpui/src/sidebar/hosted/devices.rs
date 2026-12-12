@@ -128,10 +128,19 @@ impl SheprdWindow {
             self.config.show_sidebar_gpu_load.then_some(detail),
             self.config.show_sidebar_disk_space.then_some(detail),
         );
-        crate::usage::Host::load_of(&endpoint.connection.target)
-            .filter(|_| load.is_some() || gpu.is_some() || disk.is_some())
-            .and_then(|host| self.system_load.get(&host))
-            .map(|reading| crate::system_load::host_load(reading, &self.theme, load, gpu, disk))
+        let host = crate::usage::Host::load_of(&endpoint.connection.target)
+            .filter(|_| load.is_some() || gpu.is_some() || disk.is_some())?;
+        let reading = self.system_load.get(&host)?;
+        let mut value = crate::system_load::host_load(reading, &self.theme, load, gpu, disk);
+        // What hovering it shows, as the classic row's tooltip; a click
+        // sends `{ system_monitor = id }`.
+        if let Value::Object(fields) = &mut value {
+            fields.insert(
+                "tooltip".into(),
+                crate::system_load::tooltip_text(reading, &host).into(),
+            );
+        }
+        Some(value)
     }
 
     /// Each device the sidebar lists, in its order, with its rows.

@@ -30,9 +30,13 @@ impl SheprdWindow {
             Item::Ports => self
                 .render_listening_ports(cx)
                 .map(IntoElement::into_any_element),
-            Item::SystemLoad => self.render_system_load().map(IntoElement::into_any_element),
-            Item::Gpu => self.render_gpu_load().map(IntoElement::into_any_element),
-            Item::Disk => self.render_disk_space().map(IntoElement::into_any_element),
+            Item::SystemLoad => self
+                .render_system_load(cx)
+                .map(IntoElement::into_any_element),
+            Item::Gpu => self.render_gpu_load(cx).map(IntoElement::into_any_element),
+            Item::Disk => self
+                .render_disk_space(cx)
+                .map(IntoElement::into_any_element),
             Item::Network => self
                 .render_network_quality(cx)
                 .map(IntoElement::into_any_element),

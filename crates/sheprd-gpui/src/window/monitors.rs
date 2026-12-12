@@ -62,6 +62,7 @@ impl SheprdWindow {
             && !self.config.gpu_sampled()
             && !self.config.disk_shown()
             && !self.devices_overview_open()
+            && !self.system_monitor_open()
             && !self.overview_shown()
             && !self.dispatch_sampling()
             && !self.orchestrator_sampling

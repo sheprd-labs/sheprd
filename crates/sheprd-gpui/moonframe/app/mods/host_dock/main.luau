@@ -204,6 +204,10 @@ return mod {
 					if cpu_txt or mem_txt then ui.row {
 						gap = "small",
 						style = { padding = { top = 3 } },
+						-- The host at a glance; a click opens its System monitor.
+						tooltip = load.tooltip,
+						msg = { system_monitor = h.id },
+						to = SHEPRD,
 						if cpu_txt then ui.text { cpu_txt, size = "small", tone = "muted", style = { color = load.cpu_color } } else false,
 						if mem_txt then ui.text { mem_txt, size = "small", tone = "muted", style = { color = load.memory_color } } else false,
 					} else false,

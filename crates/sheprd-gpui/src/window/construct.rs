@@ -391,6 +391,7 @@ impl SheprdWindow {
             suggestions: Default::default(),
             surface_signal,
             system_load: Default::default(),
+            system_monitor: Default::default(),
             tab_drag: None,
             teleport: None,
             teleport_follow: None,

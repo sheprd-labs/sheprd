@@ -14,7 +14,10 @@
 
 use super::super::Error;
 use crate::usage::Host;
-use bedside_client::{ConnError, Drained, Event, EventKind, Info, Listening, Subscription};
+use bedside_client::{
+    AgentsRequest, ConnError, Drained, Event, EventKind, Info, JobsRequest, Listening, Processes,
+    SortKey, Subscription, Timed, proto,
+};
 use std::{
     collections::HashMap,
     ops::{Deref, DerefMut},
@@ -290,6 +293,53 @@ impl Link {
         self.request_with(timeout, |sub, left| {
             sub.with_timeout(Some(left)).listening_report()
         })
+    }
+
+    /// The host's top `count` processes by `key`, as [`Self::listening`]
+    /// waits; from a daemon that serves them (`Info::serves_procs`).
+    pub(crate) fn processes(
+        &self,
+        key: SortKey,
+        count: u16,
+        timeout: Duration,
+    ) -> crate::Result<Processes> {
+        self.ask(timeout, |live| live.processes_report(key, count))
+    }
+
+    /// The coding agents' answer (`G`), as JSON text: with each session's
+    /// details when `details`, else only their states and numbers. From a
+    /// daemon that tracks them (`Info::serves_agents`).
+    pub(crate) fn agents(&self, details: bool, timeout: Duration) -> crate::Result<Vec<u8>> {
+        let request = if details {
+            AgentsRequest::new()
+        } else {
+            AgentsRequest::new().without_details()
+        };
+        self.ask(timeout, |live| live.agents(&request))
+            .map(String::into_bytes)
+    }
+
+    /// The running jobs' answer (`J`), as JSON text; from a daemon that
+    /// tracks jobs (`Info::tracks_jobs`).
+    pub(crate) fn jobs(&self, timeout: Duration) -> crate::Result<Vec<u8>> {
+        self.ask(timeout, |live| live.jobs(&JobsRequest::new()))
+            .map(String::into_bytes)
+    }
+
+    /// The active and recently cleared alerts; from a daemon with alert
+    /// rules (`Info::serves_alerts`).
+    pub(crate) fn alerts(&self, timeout: Duration) -> crate::Result<proto::alerts::Alerts> {
+        self.ask(timeout, Timed::alerts)
+    }
+
+    /// `request` on the subscription, waiting up to `timeout` for its
+    /// answer once the sampler lets go of it.
+    fn ask<T>(
+        &self,
+        timeout: Duration,
+        request: impl FnOnce(&mut Timed<'_>) -> Result<T, ConnError>,
+    ) -> crate::Result<T> {
+        request(&mut self.live().with_timeout(Some(timeout))).map_err(failed)
     }
 
     /// The stored history of `names` over `start..end` (Unix seconds) in

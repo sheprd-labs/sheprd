@@ -137,6 +137,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         pr_actions: Default::default(),
         usage: Default::default(),
         system_load: Default::default(),
+        system_monitor: Default::default(),
         network_quality_seen: 0,
         devices_overview: Default::default(),
         machines: Default::default(),

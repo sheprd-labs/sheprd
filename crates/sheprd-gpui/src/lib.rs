@@ -198,6 +198,7 @@ mod state_file;
 mod storage_warning;
 mod suggestions;
 mod system_load;
+mod system_monitor;
 mod tab_layout;
 mod tab_menu;
 mod tailscale;

@@ -258,6 +258,10 @@ return mod {
 					align = "center",
 					gap = "small",
 					shrink = false,
+					-- The host at a glance; a click opens its System monitor.
+					tooltip = if load then load.tooltip else nil,
+					msg = if load then { system_monitor = h.id } else nil,
+					to = if load then SHEPRD else nil,
 					if cpu_txt then ui.text { cpu_txt, size = "small", tone = "muted", style = { color = load.cpu_color } } else false,
 					if mem_txt then ui.text { mem_txt, size = "small", tone = "muted", style = { color = load.memory_color } } else false,
 					ui.spacer(),

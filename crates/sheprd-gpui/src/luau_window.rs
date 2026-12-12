@@ -260,6 +260,7 @@ fn action(message: &Data) -> Option<Action> {
         .or_else(|| flag("device_picker_dismiss").map(|_| Action::DevicePickerDismiss))
         .or_else(|| text("device_key").map(Action::DevicePickerKey))
         .or_else(|| flag("devices_overview").map(|_| Action::DevicesOverview))
+        .or_else(|| text("system_monitor").map(Action::SystemMonitor))
         .or_else(|| text("toggle_device").map(Action::ToggleDevice))
         .or_else(|| text("select_device").map(Action::SelectDevice))
         .or_else(|| project_group_action(message))

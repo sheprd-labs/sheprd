@@ -46,6 +46,7 @@ fn sample(cpu: f32) -> crate::Result<Taken> {
         bedside: false,
         trend: super::super::history::Trend::default(),
         interval: Some(cadence::DEFAULT),
+        glance: None,
     })
 }
 
