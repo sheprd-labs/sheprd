@@ -3,14 +3,15 @@
 # count transcript entries.
 
 # It never saw the conversation and was handed it.
-chat-handoff-fresh = Continued in { $agent }: { $kept ->
-    [one] 1 entry handed over
-   *[other] { $kept } entries handed over
+chat-handoff-fresh = Продолжено в { $agent }: { $kept ->
+    [one] передана 1 запись
+   *[other] передано { $kept } записей
 }
 # It went back to its own earlier session and was handed what it missed.
-chat-handoff-resumed = Back to { $agent }: { $kept ->
-    [one] 1 new entry handed over
-   *[other] { $kept } new entries handed over
+chat-handoff-resumed = Возврат к { $agent }: { $kept ->
+    [one] передана 1 новая запись
+   *[other] передано { $kept } новых записей
 }
 # Added after either line when entries did not fit.
-chat-handoff-omitted = { $line }, { $omitted } left out for length
+chat-handoff-omitted = { $line }, { $omitted } пропущено из-за длины
+

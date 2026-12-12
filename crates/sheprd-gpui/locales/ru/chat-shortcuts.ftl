@@ -1,10 +1,11 @@
-chat-shortcuts-heading = Shortcuts
-chat-shortcuts-commands-heading = Commands
-chat-shortcuts-button = Text shortcuts
-chat-shortcuts-search = Search shortcuts
-chat-shortcuts-empty = No shortcuts yet. Add text you send often, such as asking the agent to carry on.
-chat-shortcuts-no-match = No shortcuts match
-chat-shortcuts-edit = Edit Shortcuts…
-chat-shortcuts-pinned = Pinned
-chat-shortcuts-stage-macos = ⌘-click to add to draft
-chat-shortcuts-stage = Ctrl-click to add to draft
+chat-shortcuts-heading = Сокращения
+chat-shortcuts-commands-heading = Команды
+chat-shortcuts-button = Текстовые сокращения
+chat-shortcuts-search = Поиск сокращений
+chat-shortcuts-empty = Сокращений пока нет. Добавьте текст, который часто отправляете, например просьбу продолжить.
+chat-shortcuts-no-match = Нет подходящих сокращений
+chat-shortcuts-edit = Редактировать сокращения…
+chat-shortcuts-pinned = Закреплено
+chat-shortcuts-stage-macos = ⌘-клик, чтобы добавить в черновик
+chat-shortcuts-stage = Ctrl-клик, чтобы добавить в черновик
+
