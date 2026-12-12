@@ -212,6 +212,10 @@ fun ChatScreen(
 
     var promptsOnly by remember { mutableStateOf(false) }
     var hideSessionRibbon by remember { mutableStateOf(false) }
+    var continuation by rememberContinuation(key)
+    fun fork(request: org.sheprd.model.ContinueRequest) {
+        workspace?.let { continuation = ContinuationDestination(WorkspaceKey(key.device, it.id), key.pane, request) }
+    }
     var showSessionSheet by remember { mutableStateOf(false) }
     // The agent picked while this chat's agent answered, switched to once that turn ends.
     val nextAgents by fleet.agentPicks.next.collectAsState()
@@ -293,6 +297,11 @@ fun ChatScreen(
 
     // Sends the composer's text and pictures, or types the text into a read-only chat's terminal.
     fun submit(text: String, uris: List<Uri>, onSent: () -> Unit) {
+        if (text.trim() == "/resume" && uris.isEmpty() && transcript?.readOnly == false && workspace != null) {
+            continuation = ContinuationDestination(WorkspaceKey(key.device, workspace.id), key.pane)
+            onSent()
+            return
+        }
         sending = true
         sendError = null
         scope.launch {
@@ -370,6 +379,16 @@ fun ChatScreen(
     var jumpedInitially by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(flatItems.size) {
+        val jump = fleet.responseJump?.takeIf { it.first == key }
+        if (jump != null && flatItems.isNotEmpty()) {
+            val index = flatItems.indexOfFirst { it is ChatListItem.TurnFooter && it.point?.through == jump.second }
+            if (index >= 0) {
+                jumpedInitially = true
+                listState.scrollToItem((index - 1).coerceAtLeast(0))
+                fleet.responseJump = null
+                return@LaunchedEffect
+            }
+        }
         if (flatItems.isNotEmpty()) {
             val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(flatItems.lastIndex)
             if (!jumpedInitially) {
@@ -630,7 +649,9 @@ fun ChatScreen(
 
                                     is ChatListItem.Tools -> ToolStepsCard(row.tools)
 
-                                    is ChatListItem.MarkdownRow -> MarkdownBlockItem(row.block, openChatLink, ComponentKey(key, row.id), settling = transcript.answering)
+                                    is ChatListItem.MarkdownRow -> ResponseActions(
+                                        row.point, key, transcript, false, ::fork,
+                                    ) { MarkdownBlockItem(row.block, openChatLink, ComponentKey(key, row.id), settling = transcript.answering) }
 
                                     is ChatListItem.BubbleRow -> BubbleEffectView(row.effect, row.blocks, openChatLink)
 
@@ -666,7 +687,9 @@ fun ChatScreen(
                                         }
                                     }
 
-                                    is ChatListItem.TurnFooter -> {
+                                    is ChatListItem.TurnFooter -> ResponseActions(
+                                        row.point, key, transcript, true, ::fork,
+                                    ) {
                                         Text(
                                             text = row.text,
                                             style = MaterialTheme.typography.labelSmall,
@@ -905,6 +928,13 @@ fun ChatScreen(
         ScreenEffectOverlay(effect = activeScreenEffect, onFinished = { activeScreenEffect = null })
     }
 
+    continuation?.let { destination ->
+        ChatContinuations(
+            fleet, destination,
+            onPending = { continuation = destination.copy(pending = it) },
+            onDismiss = { continuation = null },
+        ) { target, title -> if (target != key) onOpenRoute(AgentRoute.Chat(target, title)) }
+    }
     if (showSessionSheet && transcript != null) {
         SessionSettingsSheet(
             transcript = transcript,
@@ -914,6 +944,12 @@ fun ChatScreen(
             isFavorite = isFavorite,
             onToggleFavorite = { toggleFavorite() },
             onDismiss = { showSessionSheet = false },
+            onHistory = workspace?.let { ws ->
+                {
+                    showSessionSheet = false
+                    continuation = ContinuationDestination(WorkspaceKey(key.device, ws.id), key.pane)
+                }
+            },
             onCommand = { cmd -> scope.launch { fleet.sendChatCommand(key, cmd) } },
             nextAgent = nextAgents[key]?.waiting(transcript),
             onPickAgent = { agent -> fleet.agentPicks.pick(key, agent, transcript) },

@@ -14,6 +14,8 @@ struct ChatScreen: View {
     @State private var store: ChatStore?
     @State private var observer: ChatScreenObserver
     @State private var showingSession = false
+    @State private var continuation: ConversationDestination?
+    @State private var historyAfterSession = false
     @State private var showingPanel = false
     @State private var showingMachine = false
     @State private var expandedMachine = false
@@ -79,6 +81,7 @@ struct ChatScreen: View {
                     composerTranscript: composerTranscript,
                     canOpenSession: observer.terminal == nil,
                     openSession: { showingSession = true },
+                    continueChat: { continuation = ConversationDestination(point: $0, session: store.transcript?.session?.id) },
                     filter: $filter,
                     nearby: nearby,
                     activeMachine: activeMachine,
@@ -137,9 +140,15 @@ struct ChatScreen: View {
             ToolbarItem(placement: .topBarTrailing) { barButtons }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
-        .sheet(isPresented: $showingSession) {
+        .modifier(ConversationSheets(key: key, workspace: observer.workspacePill?.id, selection: $continuation))
+        .sheet(isPresented: $showingSession, onDismiss: {
+            if historyAfterSession { historyAfterSession = false; continuation = ConversationDestination() }
+        }) {
             if let store {
-                SessionSheet(key: key, store: store, name: observer.name, backend: observer.backendName, credit: observer.credit) {
+                SessionSheet(key: key, store: store, name: observer.name, backend: observer.backendName, credit: observer.credit, history: {
+                    historyAfterSession = true
+                    showingSession = false
+                }) {
                     showingSession = false
                     dismiss()
                 }
@@ -421,6 +430,7 @@ struct ChatDocument: View {
     let composerTranscript: Transcript
     let canOpenSession: Bool
     let openSession: () -> Void
+    let continueChat: (ResponsePoint?) -> Void
     @Binding var filter: TurnFilterState
     let nearby: OpenNearbyModel
     let activeMachine: Home.Machine?
@@ -454,6 +464,12 @@ struct ChatDocument: View {
             actions: tableActions
         )
         .equatable()
+        .task(id: model.responseJump?.1) {
+            guard let (target, id) = model.responseJump, target == key else { return }
+            filter.clear()
+            await chrome.reveal(id) { shownTurns = max(shownTurns, store.transcript?.entries.count ?? 0) }
+            if !Task.isCancelled && model.responseJump?.0 == key { model.responseJump = nil }
+        }
         .onChange(of: filter.promptsOnly) { _, now in
             chrome.showTopBars()
             if now {
@@ -527,7 +543,7 @@ struct ChatDocument: View {
                     transcript: composerTranscript,
                     destination: terminal == nil ? .chat : .terminal,
                     credit: observer.credit,
-                    problem: $problem
+                    problem: $problem, history: { continueChat(nil) }
                 )
                 .frame(maxWidth: Self.readableWidth + 40)
                 .frame(maxWidth: .infinity)
@@ -552,6 +568,7 @@ struct ChatDocument: View {
         let terminal = observer.terminal
         let openURL = openURL
         return ChatTableController.Actions(
+            fork: { continueChat($0) },
             openURL: { openURL($0) },
             togglePeek: { turnId in
                 withAnimation(.snappy(duration: 0.34)) {
