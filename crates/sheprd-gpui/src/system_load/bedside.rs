@@ -22,7 +22,7 @@ pub(super) use backfill::Backfill;
 
 use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
-use bedside_client::{Addr, Client, ConnError, Subscription, proto};
+use bedside_client::{Addr, Client, ConnError, Failure, Subscription, proto};
 use read::Described;
 use std::{
     collections::HashMap,
@@ -36,14 +36,10 @@ use std::{
 
 /// Finds `bedside` where per-user installs put it: a noninteractive SSH
 /// shell does not read the profile that adds these to `PATH`. A host
-/// without it exits 127 here ([`ConnError::Exited`]).
+/// without it exits 127 here ([`Failure::NotInstalled`]).
 // i18n: data
 const SCRIPT: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" \
      exec bedside connect --stdio 2>/dev/null";
-
-/// The status `ssh` exits with when it fails itself, rather than passing
-/// on the remote command's.
-const SSH_FAILED: i32 = 255;
 
 /// An SSH host found without a usable bedside is asked again after this.
 const MISSING_SSH: Duration = Duration::from_secs(10 * 60);
@@ -85,14 +81,14 @@ pub(super) fn record_missing(host: &Host, error: &crate::Error, now: Instant) {
 }
 
 /// Whether `error` says only that the host could not be reached (SSH
-/// itself failed, exiting 255, or nothing answered in time), and nothing
-/// about its bedside: such a host is asked again on the next try.
+/// itself or the network failed, or nothing answered in time), and nothing
+/// about its bedside: such a host is asked again on the next try. Not
+/// installed, no daemon, or another protocol are about its bedside.
 pub(super) fn unreachable(error: &crate::Error) -> bool {
     match error {
-        crate::Error::SystemLoad(Error::Bedside(ConnError::Exited(status))) => {
-            status.code() == Some(SSH_FAILED)
+        crate::Error::SystemLoad(Error::Bedside(error)) => {
+            matches!(error.failure(), Failure::Transport | Failure::Timeout)
         }
-        crate::Error::SystemLoad(Error::Bedside(ConnError::Timeout)) => true,
         _ => false,
     }
 }
@@ -161,7 +157,7 @@ impl Bedside {
         let now = SystemTime::now();
         match host {
             Host::Local => {
-                let client = Client::connect(&Addr::Local(local_socket())).map_err(failed)?;
+                let client = Client::connect(&Addr::default_local()).map_err(failed)?;
                 let home = crate::config::home().ok();
                 Self::start(client, None, home.as_deref(), gpu, now)
             }
@@ -198,12 +194,14 @@ impl Bedside {
             return Err(Error::BedsideProtocol(info.proto()).into());
         }
         let host = Described::new(&info, home);
-        let backfill = Backfill::query(&mut client, host.cards(), gpu, now);
+        let backfill = Backfill::query(&mut client, host.usage_series(), gpu, now);
         let live = client.subscribe().map_err(failed)?;
         Ok(Self {
             live,
             host,
-            interval: cadence::from_info(info.interval()),
+            interval: info
+                .interval_duration()
+                .unwrap_or(cadence::BEDSIDE_DEFAULT),
             time: 0,
             backfill,
             _channel: channel,
@@ -236,15 +234,4 @@ impl Bedside {
     pub(super) fn take_backfill(&mut self) -> Option<Backfill> {
         self.backfill.take()
     }
-}
-
-/// Where a daemon started with default settings listens on this machine.
-#[cfg(unix)]
-fn local_socket() -> std::path::PathBuf {
-    bedside_client::transport::default_path()
-}
-
-#[cfg(windows)]
-fn local_socket() -> std::path::PathBuf {
-    bedside_client::transport::default_name().into()
 }

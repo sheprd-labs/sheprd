@@ -37,15 +37,6 @@ pub(crate) fn interval(setting: Interval, bedside: Option<Duration>) -> Duration
     }
 }
 
-/// A daemon's `interval` info key, in seconds, as a wait.
-#[cfg(feature = "bedside")]
-pub(super) fn from_info(seconds: Option<f64>) -> Duration {
-    seconds
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.)
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-        .unwrap_or(BEDSIDE_DEFAULT)
-}
-
 /// How often the windows redraw for newer samples of hosts already shown:
 /// as often as the most often sampled of `intervals`, never more than
 /// once per [`MIN_INTERVAL`]; every [`DEFAULT`] with none.

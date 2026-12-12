@@ -1,7 +1,7 @@
-//! Hosts sampled through bedside (`bedside` feature): a fake daemon on a
-//! loopback TCP pair, which every platform has, the memory of hosts without
-//! one, and, when asked for (`--ignored`), the real local daemon and the SSH
-//! hosts named in `SHEPRD_BEDSIDE_HOSTS`.
+//! Hosts sampled through bedside (`bedside` feature): bedside-client's
+//! fake daemon, the memory of hosts without one, and, when asked for
+//! (`--ignored`), the real local daemon and the SSH hosts named in
+//! `SHEPRD_BEDSIDE_HOSTS`.
 use super::super::{
     Error, Reading, Taken,
     bedside::{Bedside, Missing, unreachable},
@@ -9,76 +9,26 @@ use super::super::{
 };
 use super::Sample;
 use crate::{i18n::errors::Localize, usage::Host};
-use bedside_client::{
-    Client, Conn, ConnError,
-    proto::{self, codec::Put, resp},
-    transport::Stream,
-};
+use bedside_client::{Client, ConnError, proto, testing::FakeDaemon};
 use std::{
-    io::Write,
-    net::{TcpListener, TcpStream},
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
 
 const MIB: u64 = 1 << 20;
 
-/// The daemon's end and a client on the other, over loopback TCP.
-fn pair() -> (TcpStream, Client) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (daemon, _) = listener.accept().unwrap();
-    (daemon, Client::from_conn(Conn::new(Stream::Tcp(client))))
-}
-
-fn info(out: &mut Vec<u8>, text: &str) {
-    let at = proto::begin(out, resp::INFO);
-    out.extend_from_slice(text.as_bytes());
-    proto::end(out, at);
-}
-
-fn directory(out: &mut Vec<u8>, series: &[(&str, u32)]) {
-    let at = proto::begin(out, resp::DIRECTORY);
-    out.u32le(1);
-    out.u16le(u16::try_from(series.len()).unwrap());
-    for (name, scale) in series {
-        proto::str16(out, name);
-        out.u32le(*scale);
-    }
-    proto::end(out, at);
-}
-
-pub(super) fn live(out: &mut Vec<u8>, time: i64, values: &[i32]) {
-    let at = proto::begin(out, resp::LIVE);
-    out.i64le(time);
-    out.u16le(u16::try_from(values.len()).unwrap());
-    for value in values {
-        out.i32le(*value);
-    }
-    proto::end(out, at);
-}
-
-/// An `E` frame: the daemon refusing a request by `name`.
-fn refused(out: &mut Vec<u8>, name: &str) {
-    let at = proto::begin(out, resp::ERR);
-    out.extend_from_slice(name.as_bytes());
-    proto::end(out, at);
-}
-
 /// A source on a daemon that answers `info`, refuses the history query as
-/// a daemon without one would, then sends `series` and `samples`, then
-/// hangs up once the test drops the returned stream.
+/// a daemon without one would, then sends `series` and `samples`; it hangs
+/// up once the test drops the returned daemon.
 fn daemon(
     text: &str,
     series: &[(&str, u32)],
     samples: &[(i64, &[i32])],
     home: Option<&Path>,
-) -> (TcpStream, crate::Result<Bedside>) {
-    let mut history = Vec::new();
-    refused(&mut history, "UnknownRequest");
+) -> (FakeDaemon, crate::Result<Bedside>) {
     answering(
         text,
-        &history,
+        &refused(),
         series,
         samples,
         home,
@@ -87,7 +37,16 @@ fn daemon(
     )
 }
 
-/// As [`daemon`], answering the history query with the frame `history`;
+/// The daemon refusing a request, as one without it does.
+pub(super) fn refused() -> Vec<u8> {
+    let mut out = Vec::new();
+    let at = proto::begin(&mut out, proto::resp::ERR);
+    out.extend_from_slice(proto::err::UNKNOWN_REQUEST.as_bytes());
+    proto::end(&mut out, at);
+    out
+}
+
+/// As [`daemon`], answering the history query with the frames `history`;
 /// `gpu` asks for the cards' history too, and `now` ends the window.
 pub(super) fn answering(
     text: &str,
@@ -97,16 +56,14 @@ pub(super) fn answering(
     home: Option<&Path>,
     gpu: bool,
     now: SystemTime,
-) -> (TcpStream, crate::Result<Bedside>) {
-    let (mut daemon, client) = pair();
-    let mut out = Vec::new();
-    info(&mut out, text);
-    out.extend_from_slice(history);
-    directory(&mut out, series);
+) -> (FakeDaemon, crate::Result<Bedside>) {
+    let (client, mut daemon) = FakeDaemon::pair().unwrap();
+    daemon.info(text).unwrap();
+    daemon.raw(history).unwrap();
+    daemon.directory(series).unwrap();
     for (time, values) in samples {
-        live(&mut out, *time, values);
+        daemon.live(*time, values).unwrap();
     }
-    daemon.write_all(&out).unwrap();
     (daemon, Bedside::start(client, None, home, gpu, now))
 }
 
@@ -151,7 +108,7 @@ fn a_bedside_host_reads_its_newest_sample() {
         proto::NONE,
         512,
     ];
-    let (daemon, source) = daemon(
+    let (mut daemon, source) = daemon(
         "host=box\nproto=3\nos=linux\ncores=12\nboot=1000\nfs.root=/\nfs.root.dev=nvme0n1\n\
 fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n",
         series,
@@ -175,7 +132,7 @@ fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n",
     assert_eq!((vram.used, vram.total), (2048 * MIB, 24576 * MIB));
     // The daemon hangs up: an end of stream, not a reset for requests it
     // never read.
-    daemon.shutdown(std::net::Shutdown::Write).unwrap();
+    daemon.close().unwrap();
     let error = source.sample(false).unwrap_err();
     assert!(
         matches!(
@@ -186,21 +143,20 @@ fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n",
     );
 }
 
-/// Apple and Raspberry Pi GPUs share system memory; without `gpu` no card
-/// is read at all.
+/// Apple and Raspberry Pi GPUs share system memory: what an Apple GPU has
+/// in use of it is not shown as video memory. Without `gpu` no card is
+/// read at all.
 #[test]
 fn cards_without_their_own_memory_report_only_how_busy_they_are() {
     let (mut daemon, source) = daemon(
         "proto=3\nos=macos\ngpu.m0=Apple M1 Pro GPU\ngpu.v0=V3D\n",
-        &[("m0.u", 1), ("v0.u", 1)],
-        &[(10, &[30, 50])],
+        &[("m0.u", 1), ("m0.mem", 1), ("m0.memt", 1), ("v0.u", 1)],
+        &[(10, &[30, 2048, 32768, 50])],
         None,
     );
     let mut source = source.unwrap();
     assert_eq!(source.sample(false).unwrap().gpu, None);
-    let mut out = Vec::new();
-    live(&mut out, 11, &[30, 50]);
-    daemon.write_all(&out).unwrap();
+    daemon.live(11, &[30, 2048, 32768, 50]).unwrap();
     let gpu = source.sample(true).unwrap().gpu.unwrap();
     assert_eq!((gpu.count, gpu.busy, gpu.memory), (2, Some(40.), None));
 }
@@ -230,6 +186,52 @@ fn the_disk_is_the_filesystem_holding_home_directories() {
     assert_eq!(disk(linux, Some(Path::new("/homework"))), 100);
     let macos = "proto=3\nos=macos\nfs.root=/\nfs.data=/Volumes/Data\n";
     assert_eq!(disk(macos, None), 100);
+}
+
+/// A daemon that says which filesystem holds its user's home (`home_fs`,
+/// bedside after 0.3.0) is believed over the mount points, on any host.
+#[test]
+fn the_daemons_home_filesystem_is_the_disk() {
+    let series: &[(&str, u32)] = &[
+        ("fs.root.used", 1),
+        ("fs.root.size", 1),
+        ("fs.home.used", 1),
+        ("fs.home.size", 1),
+        ("fs.home.avail", 1),
+    ];
+    let (_daemon, source) = daemon(
+        "proto=3\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=root\n",
+        series,
+        &[(1, &[10, 100, 20, 200, 150])],
+        Some(Path::new("/home/me")),
+    );
+    let disk = source.unwrap().sample(false).unwrap().disk.unwrap();
+    assert_eq!((disk.available, disk.total), (90 * MIB, 100 * MIB));
+    // `.avail` is what is free to users when the daemon sends it.
+    let (_daemon, source) = daemon(
+        "proto=3\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=home\n",
+        series,
+        &[(1, &[10, 100, 20, 200, 150])],
+        None,
+    );
+    let disk = source.unwrap().sample(false).unwrap().disk.unwrap();
+    assert_eq!((disk.available, disk.total), (150 * MIB, 200 * MIB));
+}
+
+/// A card is read by the series its daemon names for it
+/// (`gpu_series.<prefix>`), whatever its vendor or prefix letter.
+#[test]
+fn a_card_is_read_by_the_series_its_daemon_names() {
+    let (_daemon, source) = daemon(
+        "proto=3\nos=linux\ngpu.x0=Arc A770\ngpu_series.x0=intel,x0.busy,x0.vr,x0.vrt,,\n",
+        &[("x0.busy", 1), ("x0.vr", 1), ("x0.vrt", 1)],
+        &[(1, &[64, 1024, 16384])],
+        None,
+    );
+    let gpu = source.unwrap().sample(true).unwrap().gpu.unwrap();
+    assert_eq!((gpu.count, gpu.busy), (1, Some(64.)));
+    let vram = gpu.memory.unwrap();
+    assert_eq!((vram.used, vram.total), (1024 * MIB, 16384 * MIB));
 }
 
 #[test]
@@ -265,7 +267,7 @@ fn another_protocol_is_refused() {
 /// bedside does, fails with the connection's error as the cause.
 #[test]
 fn a_connection_that_ends_at_once_fails_with_its_cause() {
-    let (daemon, client) = pair();
+    let (client, daemon) = FakeDaemon::pair().unwrap();
     drop(daemon);
     let error = Bedside::start(client, None, None, false, SystemTime::now())
         .err()
@@ -288,17 +290,24 @@ fn exited(code: i32) -> std::process::ExitStatus {
     status
 }
 
-/// SSH failing (255) or a host too slow to answer says nothing about its
-/// bedside; a missing command (127), a daemon that is not running, or
-/// another protocol does.
+/// SSH failing (255), a connection that drops, or a host too slow to
+/// answer says nothing about its bedside; a missing command (127), a
+/// daemon that is not running (69, or 1 from bedside 0.3.0), or another
+/// protocol does: bedside-client's `failure()` sorts them.
 #[test]
 fn only_an_unreachable_host_keeps_its_bedside_unknown() {
     let bedside = |error| crate::Error::from(Error::Bedside(error));
     assert!(unreachable(&bedside(ConnError::Exited(exited(255)))));
     assert!(unreachable(&bedside(ConnError::Timeout)));
+    assert!(unreachable(&bedside(ConnError::Closed)));
     assert!(!unreachable(&bedside(ConnError::Exited(exited(127)))));
+    assert!(!unreachable(&bedside(ConnError::Exited(exited(
+        proto::NO_DAEMON_EXIT
+    )))));
     assert!(!unreachable(&bedside(ConnError::Exited(exited(1)))));
-    assert!(!unreachable(&bedside(ConnError::Closed)));
+    assert!(!unreachable(&bedside(ConnError::Server(
+        bedside_client::ServerError::UnknownRequest
+    ))));
     assert!(!unreachable(&Error::BedsideProtocol(Some(2)).into()));
 }
 

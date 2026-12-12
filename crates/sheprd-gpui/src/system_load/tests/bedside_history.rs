@@ -6,14 +6,13 @@ use super::super::{
     history::{HISTORY, Trend},
 };
 use super::Sample;
-use super::bedside::{answering, live};
+use super::bedside::{answering, refused};
 use crate::config::system_load::Interval;
-use bedside_client::proto::{self, Agg, QueryResult};
-use std::{
-    io::{Read, Write},
-    net::TcpStream,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+use bedside_client::{
+    proto::{self, Agg, QueryResult, req},
+    testing::FakeDaemon,
 };
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 2026-12-12 09:00:00 UTC, a whole number of bars after the epoch.
 const NOW: i64 = 1_796_979_600;
@@ -43,42 +42,27 @@ fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> Vec<u
     out
 }
 
-/// The daemon refusing the history query, as one without it does.
-fn refused() -> Vec<u8> {
-    let mut out = Vec::new();
-    let at = proto::begin(&mut out, proto::resp::ERR);
-    out.extend_from_slice(b"UnknownRequest");
-    proto::end(&mut out, at);
-    out
-}
-
 /// The history query the client sent: start, end, step and names.
-fn query(daemon: &mut TcpStream) -> (i64, i64, u32, Vec<String>) {
-    daemon
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let mut frame = || {
-        let mut length = [0; 4];
-        daemon.read_exact(&mut length).unwrap();
-        let mut body = vec![0; u32::from_le_bytes(length) as usize];
-        daemon.read_exact(&mut body).unwrap();
-        body
-    };
-    assert_eq!(frame(), b"i", "info first");
-    let body = frame();
-    assert_eq!(body[0], b'c', "then the history query");
+fn query(daemon: &mut FakeDaemon) -> (i64, i64, u32, Vec<String>) {
+    assert_eq!(daemon.request().unwrap().0, req::INFO, "info first");
+    let (kind, body) = daemon.request().unwrap();
+    assert_eq!(kind, req::QUERY, "then the history query");
     let int = |at: usize| i64::from_le_bytes(body[at..at + 8].try_into().unwrap());
-    let step = u32::from_le_bytes(body[17..21].try_into().unwrap());
-    let count = u16::from_le_bytes(body[21..23].try_into().unwrap());
+    let step = u32::from_le_bytes(body[16..20].try_into().unwrap());
+    let count = u16::from_le_bytes(body[20..22].try_into().unwrap());
     let mut names = Vec::new();
-    let mut at = 23;
+    let mut at = 22;
     for _ in 0..count {
         let length = u16::from_le_bytes(body[at..at + 2].try_into().unwrap()) as usize;
         names.push(String::from_utf8(body[at + 2..at + 2 + length].to_vec()).unwrap());
         at += 2 + length;
     }
-    assert_eq!(frame(), b"s", "then the subscription");
-    (int(1), int(9), step, names)
+    assert_eq!(
+        daemon.request().unwrap().0,
+        req::SUBSCRIBE,
+        "then the subscription"
+    );
+    (int(0), int(8), step, names)
 }
 
 const CARDS: &str = "proto=3\nos=linux\ninterval=1\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n";
@@ -235,9 +219,7 @@ fn live_samples_carry_the_daemons_clock() {
     );
     let mut source = source.unwrap();
     assert_eq!(source.time(), None, "nothing read yet");
-    let mut out = Vec::new();
-    live(&mut out, NOW + 7, &[10]);
-    daemon.write_all(&out).unwrap();
+    daemon.live(NOW + 7, &[10]).unwrap();
     source.sample(false).unwrap();
     assert_eq!(source.time(), Some((NOW + 7) * 1_000));
 }

@@ -118,6 +118,8 @@ fluent-syntax.workspace = true
 winresource.workspace = true
 
 [dev-dependencies]
+# The fake daemon (`testing::FakeDaemon`) the bedside tests talk to.
+bedside-client = { features = ["testing"], workspace = true }
 gpui = { features = ["test-support"], workspace = true }
 sheprd-client = { features = ["test-support"], workspace = true }
 sheprd-commands = { features = ["test-support"], workspace = true }

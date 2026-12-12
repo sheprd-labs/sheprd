@@ -25,11 +25,11 @@ pub(in super::super) struct Backfill {
 
 impl Backfill {
     /// Asks `client` for the window ending at `now`: CPU, and with `gpu`
-    /// the busy share of each of `cards` (their `<prefix>.u` series). None
-    /// when the daemon could not answer in time; why is logged.
+    /// each card's busy share (`busy`, their usage series). None when the
+    /// daemon could not answer in time; why is logged.
     pub(super) fn query<'a>(
         client: &mut Client,
-        cards: impl IntoIterator<Item = &'a str>,
+        busy: impl IntoIterator<Item = &'a str>,
         gpu: bool,
         now: SystemTime,
     ) -> Option<Self> {
@@ -38,19 +38,12 @@ impl Backfill {
         let oldest = newest.saturating_sub(HISTORY as i64 - 1);
         let mut names = vec![CPU.to_owned()];
         if gpu {
-            names.extend(
-                cards
-                    .into_iter()
-                    .take(MAX_CARDS)
-                    .map(|card| format!("{card}.u")),
-            );
+            names.extend(busy.into_iter().take(MAX_CARDS).map(str::to_owned));
         }
         // One slot past the newest, for a daemon whose clock runs ahead.
         let (start, end) = (slot_start(oldest), slot_start(newest.saturating_add(2)));
-        let previous = client.timeout();
-        client.set_timeout(Some(TIMEOUT));
-        let answer = client.history(start, end, BAR.as_secs() as u32, &names);
-        client.set_timeout(previous);
+        let answer =
+            client.history_with_timeout(start, end, BAR.as_secs() as u32, &names, Some(TIMEOUT));
         match answer {
             Ok(frame) => Some(Self::read(&frame, &names[1..])),
             Err(error) => {

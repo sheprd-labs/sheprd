@@ -51,6 +51,8 @@ regex                = "1.13"
 base64               = "0.23.1"
 # A host's bedside daemon as its load source (`sheprd-gpui`'s `bedside`):
 # local socket and child-process transports only, no TCP or tokens.
+# "0.3" while the [patch.crates-io] below points at bedside's main (still
+# numbered 0.3.0); "0.4" once that is published.
 bedside-client       = { default-features = false, version = "0.3" }
 async-channel        = "2"
 bincode              = { default-features = false, features = ["serde", "std"], version = "2" }
@@ -338,3 +340,9 @@ accesskit_macos = { git = "https://github.com/sheprd-labs/accesskit", rev = "d79
 # which would clash with Herdr's (crates/sheprd-gpui/windows.manifest); this
 # no-op stands in for it. See crates/embed-resource.
 embed-resource = { path = "crates/embed-resource" }
+# TEMPORARY: bedside-client's typed readings, requests while subscribed and
+# listening sockets are on bedside's main branch, still numbered 0.3.0, and
+# not on crates.io yet. Drop these two lines (and bump the requirement above
+# to "0.4") once bedside 0.4.0 is published.
+bedside-client = { path = "/Users/mac/src/bedside/crates/bedside-client" }
+bedside-proto = { path = "/Users/mac/src/bedside/crates/bedside-proto" }

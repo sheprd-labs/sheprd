@@ -1419,9 +1419,14 @@ command (protocol 3) in a directory a noninteractive shell finds (`PATH`, `~/.lo
 `~/.cargo/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`) and no TCP
 listener or token. A host without bedside, whose daemon is not running, or
 that speaks another protocol is read as above and asked again after ten
-minutes (this machine after one). A remote host's disk is the filesystem
-holding `/home` (`/Users` on macOS), as bedside does not say where its user's
-home is. The load tooltip says **From bedside** while a host is read this way,
+minutes (this machine after one); one that could not be reached at all (SSH
+or the network failing, no answer in time) is asked again at its next try.
+The disk is the filesystem the daemon says holds its user's home; a daemon of
+bedside 0.3.0 or older does not say, and the filesystem holding `/home`
+(`/Users` on macOS, this machine's own home here) is shown instead. Each GPU
+is read by the series its daemon names for it, so a kind of card bedside adds
+later is shown without a change here; Apple and Raspberry Pi GPUs, which
+share system memory, show only how busy they are. The load tooltip says **From bedside** while a host is read this way,
 and `sheprd system --json` adds `"bedside": true`. Windows SSH hosts keep
 their PowerShell reading.
 
