@@ -12,6 +12,7 @@ sidebar-activity-ports = 포트
 sidebar-activity-usage = 사용량
 sidebar-activity-traces = 트레이스
 sidebar-activity-memory = 메모리
+sidebar-activity-library = 라이브러리
 sidebar-activity-settings = 설정
 sidebar-activity-spoken = { $label }, { $count }
 sidebar-activity-spoken-new = { $label }, { $count }, 새 활동

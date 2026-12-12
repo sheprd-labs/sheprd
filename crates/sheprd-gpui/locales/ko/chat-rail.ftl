@@ -1,5 +1,6 @@
 chat-rail-context = 맥락
 chat-rail-sections = 섹션
+chat-rail-mentioned = 언급됨
 chat-rail-worktree-panels = 워크트리 패널
 chat-rail-automations = 자동화
 chat-rail-automations-attached-heading = 이 탭에서
@@ -33,3 +34,37 @@ chat-rail-merge-clean = ✓ 충돌 없음
 chat-rail-merge-conflicts = ✕ 충돌
 chat-rail-merge-blocked = 막힘
 chat-rail-merge-behind = 뒤처짐
+chat-rail-checks-passed = 검사 { $total }개 중 { $passed }개 통과
+chat-rail-checks-all-passed = ✓ 검사 { $total }개 통과
+chat-rail-checks-more = { $count }개 더
+chat-rail-check-failed = 실패
+chat-rail-check-timed-out = 시간 초과
+chat-rail-check-cancelled = 취소됨
+chat-rail-check-running = 실행 중
+chat-rail-check-steps-loading = 단계를 불러오는 중…
+chat-rail-check-steps-unavailable = 단계를 가져올 수 없음
+chat-rail-check-log = 로그
+chat-rail-check-fix = 채팅에서 수정
+chat-rail-sent = 에이전트에게 보냈습니다
+chat-rail-send-failed = 보내지 못했습니다: { $error }
+chat-rail-send-confirm = 이것을 내 메시지로 에이전트에게 보낼까요?
+chat-rail-send-go = 보내기
+chat-rail-send-cancel = 취소
+chat-rail-merge-confirm = #{ $number } 병합 확인
+chat-rail-merge-running = 병합하는 중…
+chat-rail-merge-not-ready = 아직 병합할 수 없습니다. 검사를 통과하고 충돌이 없어야 합니다
+chat-rail-merge-started = { $url } 병합 중
+chat-rail-merge-checking = 병합하기 전에 { $url }을(를) 확인하는 중
+chat-rail-merge-failed = 병합하지 못했습니다: { $error }
+chat-rail-main-ci = { $branch }의 CI
+chat-rail-main-ci-none = 검사 없음
+chat-rail-main-ci-failed = { $count }개 실패
+chat-rail-main-ci-running = { $count }개 실행 중
+chat-rail-main-ci-passed = { $passed }/{ $total } 통과
+chat-rail-main-ci-section = 기본 브랜치의 CI
+chat-rail-main-ci-partial = { $verdict ->
+    [failed] 실패
+    [running] 실행 중
+   *[passed] 통과
+}
+chat-rail-shared = 여기서 공유함
