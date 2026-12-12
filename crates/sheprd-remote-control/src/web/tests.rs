@@ -16,6 +16,7 @@ use tower::ServiceExt;
 mod apns_delivery;
 mod apps;
 mod attention;
+mod bot_access;
 mod browser_pages;
 mod changes;
 mod changes_write;
@@ -147,6 +148,7 @@ pub(crate) fn state_lending(
         launches: Default::default(),
         pushes: Default::default(),
         relay: None,
+        bot_challenges: Mutex::default(),
         reports: Mutex::new(report_limit()),
         seen: Mutex::new(seen),
         sharing: None,

@@ -13,6 +13,7 @@ pub(crate) mod agents;
 mod api;
 mod assets;
 pub(crate) mod attention;
+mod bots;
 mod chat_credit;
 mod favorites;
 mod fleet;
@@ -104,6 +105,7 @@ pub(crate) struct State {
     /// `Auth::apps`: origins of apps installed from other computers.
     pub(crate) apps: Arc<RwLock<Vec<String>>>,
     pub(crate) auth: Mutex<Auth>,
+    pub(crate) bot_challenges: Mutex<bots::Challenges>,
     /// Present when the daemon issues its own certificates.
     pub(crate) authority: Option<Authority>,
     /// Phones' questions about workspaces, waiting for Sheprd.
@@ -262,6 +264,7 @@ pub(crate) type Shared = Arc<State>;
 /// Every route, with security headers, CORS, and a body limit.
 pub(crate) fn router(state: Shared) -> Router {
     Router::new()
+        .merge(bots::routes())
         .route("/", get(assets::shell))
         .route("/board", get(assets::shell))
         .route("/chat/{pane}", get(assets::shell))
