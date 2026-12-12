@@ -1,8 +1,7 @@
-# Failures sending an image from the clipboard to a pane through the daemon.
+# Сбои отправки картинки из буфера обмена в панель через демон.
 
-error-client-clipboard-busy = загрузка изображения из буфера уже зарезервирована или выполняется
-error-client-clipboard-cancelled = загрузка изображения из буфера отменена
-error-client-clipboard-input-target = запасной семантический ввод требует панели или всплывающего окна
-error-client-clipboard-preparation-timeout = подготовка изображения из буфера превысила время ожидания; резервирование пропущено
-error-client-clipboard-write-timeout = запись изображения из буфера превысила время ожидания; требуется переподключение
-
+error-client-clipboard-busy = загрузка картинки из буфера обмена уже зарезервирована или выполняется
+error-client-clipboard-cancelled = загрузка картинки из буфера обмена отменена
+error-client-clipboard-input-target = запасной вариант семантического ввода требует панель или цель всплывающего окна
+error-client-clipboard-preparation-timeout = подготовка картинки из буфера обмена истекла по времени; резервирование пропущено
+error-client-clipboard-write-timeout = запись картинки из буфера обмена истекла по времени; требуется переподключение

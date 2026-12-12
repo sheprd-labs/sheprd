@@ -1,13 +1,12 @@
-# The window's background picture. backdrop.opacity and backdrop.image are
-# config keys. $path is the picture's file; $error is the system's or the
-# image decoder's text.
+# Фоновая картинка окна. backdrop.opacity и backdrop.image — ключи конфига.
+# $path — файл картинки; $error — текст системы или декодера изображений.
 
-error-backdrop-decode = Could not decode the backdrop image { $path }: { $error }
-error-backdrop-empty-image = backdrop.image must not be empty
-error-backdrop-image-path-encoding = backdrop.image must be a UTF-8 path
-error-backdrop-not-a-file = The backdrop image { $path } is not a regular file
-error-backdrop-opacity = backdrop.opacity must be finite and between 0 and 1
-error-backdrop-read = Could not read the backdrop image { $path }: { $error }
-error-backdrop-relative-image = backdrop.image must be an absolute path or start with ~/
-# $limit is a size in bytes.
-error-backdrop-too-large = The backdrop image { $path } exceeds the { $limit }-byte limit
+error-backdrop-decode = Не удалось декодировать фоновую картинку { $path }: { $error }
+error-backdrop-empty-image = backdrop.image не должен быть пустым
+error-backdrop-image-path-encoding = backdrop.image должен быть путём UTF-8
+error-backdrop-not-a-file = Фоновая картинка { $path } не является обычным файлом
+error-backdrop-opacity = backdrop.opacity должен быть конечным числом от 0 до 1
+error-backdrop-read = Не удалось прочитать фоновую картинку { $path }: { $error }
+error-backdrop-relative-image = backdrop.image должен быть абсолютным путём или начинаться с ~/
+# $limit — размер в байтах.
+error-backdrop-too-large = Фоновая картинка { $path } превышает предел в { $limit } байт

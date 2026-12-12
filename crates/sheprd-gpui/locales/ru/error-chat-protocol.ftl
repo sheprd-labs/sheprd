@@ -1,31 +1,31 @@
-# The chat attach protocol's failures, shown when a chat or a phone's
-# remote control connection receives a frame it cannot use. Entry and
-# permission IDs are kept as the protocol writes them, such as EntryId(3).
+# Сбои протокола чата, показываемые, когда чат или удалённое управление
+# телефона получает кадр, который не может использовать. Идентификаторы
+# записей и разрешений сохраняются так, как их пишет протокол, например EntryId(3).
 
-# $count is how many activities a chat may run at once.
-error-chat-protocol-activity-limit = { $count } activities already run
-# $bytes is the most bytes an activity's text may take.
-error-chat-protocol-activity-text = an activity's text exceeds { $bytes } bytes
-# $count is how many briefs, prompts another agent wrote, a chat keeps.
-error-chat-protocol-brief-limit = { $count } briefs are already kept
-error-chat-protocol-brief-not-prompt = entry { $id } is not a prompt
-error-chat-protocol-duplicate-permission = permission request { $id } is already pending
-error-chat-protocol-empty-frame = chat frame is empty
-error-chat-protocol-entry-order = pushed entry { $id } does not follow the last entry { $last }
-# $bytes is the frame's size in bytes.
-error-chat-protocol-frame-limit = chat frame of { $bytes } bytes exceeds the limit
-error-chat-protocol-invalid-endpoint = not a chat endpoint id
-error-chat-protocol-io = chat I/O failed
-error-chat-protocol-json = chat message is not valid JSON for this protocol
-error-chat-protocol-no-modes = the session has no modes
-error-chat-protocol-not-text = entry { $id } has no text to append to
-error-chat-protocol-pull-request = not a GitHub pull request, or an action is listed twice
-error-chat-protocol-pull-request-limit = { $count } pull requests are already kept
-error-chat-protocol-rail = the right-sidebar panel is invalid
-error-chat-protocol-rail-panel-limit = { $count } right-sidebar panels are already kept
-error-chat-protocol-question-answers-limit = question answers in entry { $id } exceed their count or text limit
-error-chat-protocol-restore = a chat's restore record could not be used
-error-chat-protocol-settings-limit = chat settings of { $bytes } bytes exceed the limit
-error-chat-protocol-thread = a chat thread could not be used
-error-chat-protocol-unknown-entry = no entry { $id }
-error-chat-protocol-unknown-permission = no pending permission request { $id }
+# $count — сколько занятий может выполняться одновременно.
+error-chat-protocol-activity-limit = уже выполняется { $count } занятий
+# $bytes — больше всего байт, которые может занять текст занятия.
+error-chat-protocol-activity-text = текст занятия превышает { $bytes } байт
+# $count — сколько кратких описаний (подсказок от другого агента) чат хранит.
+error-chat-protocol-brief-limit = уже сохранено { $count } кратких описаний
+error-chat-protocol-brief-not-prompt = запись { $id } не является подсказкой
+error-chat-protocol-duplicate-permission = запрос разрешения { $id } уже ожидает ответа
+error-chat-protocol-empty-frame = кадр чата пуст
+error-chat-protocol-entry-order = добавленная запись { $id } не следует за последней записью { $last }
+# $bytes — размер кадра в байтах.
+error-chat-protocol-frame-limit = кадр чата размером { $bytes } байт превышает предел
+error-chat-protocol-invalid-endpoint = не идентификатор конечной точки чата
+error-chat-protocol-io = сбой ввода-вывода чата
+error-chat-protocol-json = сообщение чата не является корректным JSON для этого протокола
+error-chat-protocol-no-modes = у сессии нет режимов
+error-chat-protocol-not-text = у записи { $id } нет текста для добавления
+error-chat-protocol-pull-request = не запрос на вытягивание GitHub, либо действие указано дважды
+error-chat-protocol-pull-request-limit = уже сохранено { $count } запросов на вытягивание
+error-chat-protocol-rail = неверная панель правой боковой панели
+error-chat-protocol-rail-panel-limit = уже сохранено { $count } панелей правой боковой панели
+error-chat-protocol-question-answers-limit = ответы на вопрос в записи { $id } превышают их количество или предел текста
+error-chat-protocol-restore = запись восстановления чата не могла быть использована
+error-chat-protocol-settings-limit = настройки чата размером { $bytes } байт превышают предел
+error-chat-protocol-thread = поток чата не мог быть использован
+error-chat-protocol-unknown-entry = нет записи { $id }
+error-chat-protocol-unknown-permission = нет ожидающего запроса разрешения { $id }

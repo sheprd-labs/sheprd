@@ -1,31 +1,31 @@
-# A window's devices: connecting to them, switching between them, and saving
-# which one it shows. Errors appear in the main window's status line.
+# Устройства окна: подключение, переключение и сохранение выбранного.
+# Ошибки показываются в строке статуса главного окна.
 
-# The reason shown while reconnecting when the connection gave none.
-endpoint-connection-lost = connection lost
-# A device's state in the device picker. "Herdr update needed" means the
-# device's Herdr is too old for this app; "app update needed" means this app
-# is too old for it.
+# Причина, показываемая при переподключении, если соединение ничего не сообщило.
+endpoint-connection-lost = соединение потеряно
+# Состояние устройства в выборе устройств. «Требуется обновление Herdr» —
+# Herdr устройства слишком стар для этого приложения; «требуется обновление
+# приложения» — приложение слишком старо для него.
 endpoint-status =
     { $state ->
-        [disabled] disabled
-        [stopped] stopped
-        [detached] detached
-        [daemon-outdated] Herdr update needed
-        [client-outdated] app update needed
-        [reconnecting] reconnecting
-        [online] online
-       *[connecting] connecting
+        [disabled] отключено
+        [stopped] остановлено
+        [detached] отсоединено
+        [daemon-outdated] Требуется обновление Herdr
+        [client-outdated] требуется обновление приложения
+        [reconnecting] переподключение
+        [online] онлайн
+       *[connecting] подключение
     }
-# A daemon copied text to the clipboard (OSC 52).
-endpoint-copied = copied to clipboard
-# $error says why.
-endpoint-save-selection-failed = Save host selection: { $error }
-endpoint-catalog-failed = Host catalog: { $error }
-endpoint-reload-config-failed = Reload config: { $error }
-endpoint-activate-failed = Activate: { $error }
-# $device is the device's name.
-endpoint-activation-failed = { $device }: surface activation failed or timed out
-# $reason is what the connection reported.
-endpoint-activation-failed-because = { $device }: surface activation failed or timed out: { $reason }
-endpoint-surface-switching-unsupported = Current endpoint does not support surface switching
+# Демон скопировал текст в буфер обмена (OSC 52).
+endpoint-copied = скопировано в буфер обмена
+# $error — причина.
+endpoint-save-selection-failed = Сохранить выбор хоста: { $error }
+endpoint-catalog-failed = Каталог хостов: { $error }
+endpoint-reload-config-failed = Перезагрузить конфиг: { $error }
+endpoint-activate-failed = Активировать: { $error }
+# $device — имя устройства.
+endpoint-activation-failed = { $device }: активация поверхности не удалась или истекло время ожидания
+# $reason — что сообщило соединение.
+endpoint-activation-failed-because = { $device }: активация поверхности не удалась или истекло время ожидания: { $reason }
+endpoint-surface-switching-unsupported = Текущая конечная точка не поддерживает переключение поверхностей

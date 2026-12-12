@@ -1,8 +1,7 @@
-# Keeping the machine awake while agents work.
+# Не давать машине засыпать, пока работают агенты.
 
-# $error is the system's text.
-error-caffeine-hold = Не удалось не дать машине уснуть: { $error }
-error-caffeine-no-working-agents = Ни один агент не работает, поэтому не нужно удерживать машину включённой
-error-caffeine-thread = Не удалось запустить поток удержания бодрствования
-error-caffeine-worker-stopped = Поток удержания бодрствования остановился; экран может уснуть
-
+# $error — текст системы.
+error-caffeine-hold = Не удалось не дать машине заснуть: { $error }
+error-caffeine-no-working-agents = Ни один агент не работает, так что нечего держать бодрствующим
+error-caffeine-thread = Не удалось запустить поток предотвращения сна
+error-caffeine-worker-stopped = Поток предотвращения сна остановился; дисплей может заснуть

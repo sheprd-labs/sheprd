@@ -1,139 +1,138 @@
-# Agent chats: the connection to sheprd-acp, the chat program in a pane, and
-# starting a new chat. [chat.env] and [chat.mirrors] are config tables.
+# Чаты агентов: соединение с sheprd-acp, программа чата в панели и
+# запуск нового чата. [chat.env] и [chat.mirrors] — таблицы конфига.
 
-error-chat-apply = a chat change does not fit the transcript
-error-chat-busy = too many chat commands are waiting for an answer
-# $reason is the chat program's reason for leaving, as its protocol names it.
-error-chat-bye = the chat program left: { $reason }
-error-chat-closed = the chat program closed the connection
-error-chat-connect = could not reach the chat program
-# $name is the variable's name as the config writes it.
-error-chat-environment-name = `{ $name }` cannot be a chat environment variable
-# $count is the most variables, and $bytes the most bytes, they may hold.
-error-chat-environment-size = [chat.env] holds more than { $count } variables or { $bytes } bytes
-error-chat-handshake = the chat program did not greet first
-error-chat-mirror-config = [chat.mirrors] needs at most 16 valid pane and endpoint identifiers
-error-chat-no-endpoint-dir = no private directory holds chat sockets
-error-chat-no-shared-login = waiting for a shared connection to the host
-error-chat-not-attached = the chat view is not attached
-error-chat-overflow = the chat view fell behind the program
-error-chat-read = could not read from the chat program
-error-chat-read-only = This is a read-only transcript; use the agent's terminal to reply
-error-chat-remote = could not reach the chat program on its host
-error-chat-spawn = could not start the chat worker
-# $got and $after are positions in the chat program's stream of changes.
-error-chat-stream = chat change { $got } does not follow { $after }
-# $version is a protocol version number.
-error-chat-version = the chat program speaks protocol version { $version }
+error-chat-apply = изменение чата не помещается в стенограмму
+error-chat-busy = слишком много команд чата ждут ответа
+# $reason — причина выхода программы чата, как её называет протокол.
+error-chat-bye = программа чата завершилась: { $reason }
+error-chat-closed = программа чата закрыла соединение
+error-chat-connect = не удалось связаться с программой чата
+# $name — имя переменной, как его пишет конфиг.
+error-chat-environment-name = `{ $name }` не может быть переменной окружения чата
+# $count — больше всего переменных, $bytes — больше всего байт.
+error-chat-environment-size = [chat.env] содержит больше { $count } переменных или { $bytes } байт
+error-chat-handshake = программа чата не поздоровалась первой
+error-chat-mirror-config = [chat.mirrors] принимает не более 16 корректных идентификаторов панели и конечной точки
+error-chat-no-endpoint-dir = нет приватной папки для сокетов чатов
+error-chat-no-shared-login = ожидание общего соединения с хостом
+error-chat-not-attached = представление чата не подключено
+error-chat-overflow = представление чата отстало от программы
+error-chat-read = не удалось прочитать из программы чата
+error-chat-read-only = Это стенограмма только для чтения; отвечайте в терминале агента
+error-chat-remote = не удалось связаться с программой чата на её хосте
+error-chat-spawn = не удалось запустить рабочий процесс чата
+# $got и $after — позиции в потоке изменений программы чата.
+error-chat-stream = изменение чата { $got } не следует за { $after }
+# $version — номер версии протокола.
+error-chat-version = программа чата говорит протоколом версии { $version }
 
-# $agent is an agent's name, such as Claude Code.
-error-chat-start-agent-missing = { $agent } is not installed on this host
-error-chat-start-brief-host = the brief is not on the chat's host
-error-chat-start-find-unsupported = this computer's sheprd-acp cannot look for a search; update Sheprd
-error-chat-start-brief-unsupported = this computer's sheprd-acp predates briefs; update Sheprd to start a chat with one
-error-chat-start-resume-remote = a session can only be resumed on this machine
-error-chat-start-resume-starting = a chat for this session is still starting
-error-chat-start-disabled = ACP chats are off in Settings
-error-chat-start-line = the chat's command cannot be typed into a shell
-error-chat-start-no-workspace = no workspace is focused
-error-chat-start-not-connected = Sheprd is not connected
-error-chat-start-not-local = this pane has no supported chat route
-error-chat-start-program-missing = sheprd-acp was not found beside Sheprd or on PATH
-error-chat-start-program-unknown = Sheprd is still looking for sheprd-acp
-error-chat-start-response = Herdr's answer did not name the chat's tab
-error-chat-start-slot-busy = Another tab operation is in progress. This chat has not started; wait for it to finish, then try again.
-error-chat-start-timeout = Herdr did not open the chat's tab in time
+# $agent — имя агента, например Claude Code.
+error-chat-start-agent-missing = { $agent } не установлен на этом хосте
+error-chat-start-brief-host = краткое описание не на хосте чата
+error-chat-start-find-unsupported = sheprd-acp на этом компьютере не умеет искать; обновите Sheprd
+error-chat-start-brief-unsupported = sheprd-acp на этом компьютере старее кратких описаний; обновите Sheprd, чтобы запустить чат с ним
+error-chat-start-resume-remote = сессию можно возобновить только на этом компьютере
+error-chat-start-resume-starting = чат для этой сессии ещё запускается
+error-chat-start-disabled = Чаты ACP отключены в настройках
+error-chat-start-line = команда чата не может быть введена в оболочку
+error-chat-start-no-workspace = ни одно рабочее пространство не сфокусировано
+error-chat-start-not-connected = Sheprd не подключён
+error-chat-start-not-local = у этой панели нет поддерживаемого маршрута чата
+error-chat-start-program-missing = sheprd-acp не найден рядом с Sheprd или в PATH
+error-chat-start-program-unknown = Sheprd всё ещё ищет sheprd-acp
+error-chat-start-response = Ответ Herdr не назвал вкладку чата
+error-chat-start-slot-busy = Выполняется другая операция со вкладкой. Этот чат не запустился; дождитесь её завершения и повторите.
+error-chat-start-timeout = Herdr не открыл вкладку чата вовремя
 
-# Moving a terminal agent into a chat. $agent is an agent's name, such as
-# Claude Code; $name is what Herdr calls the pane's agent; $folder is a
-# folder's path.
-error-chat-convert-already-chat = the pane already runs a chat
-error-chat-convert-already-converting = another agent is still moving into a chat
-error-chat-convert-answer = could not read the pane's processes
-error-chat-convert-claimed = another window is moving this agent into a chat
-error-chat-convert-busy = { $agent } is busy; wait until it is idle
-error-chat-convert-folder-gone = the session's folder { $folder } is gone, as when its worktree was removed
-error-chat-convert-host-program = sheprd-acp was not found on this host
-error-chat-convert-line = the session's folder or flags cannot be typed safely
-error-chat-convert-moved = the pane changed before its agent could stop
-error-chat-convert-no-agent = the pane runs no agent
-error-chat-convert-no-core-session = No verified session is available for { $agent }; install its Sheprd session integration and restart the agent
-error-chat-convert-no-home = no home folder to find the agent's session in
+# Перемещение терминального агента в чат. $agent — имя агента, например
+# Claude Code; $name — как Herdr называет агента панели; $folder — путь папки.
+error-chat-convert-already-chat = панель уже выполняет чат
+error-chat-convert-already-converting = другой агент ещё перемещается в чат
+error-chat-convert-answer = не удалось прочитать процессы панели
+error-chat-convert-claimed = другое окно перемещает этого агента в чат
+error-chat-convert-busy = { $agent } занят; дождитесь простоя
+error-chat-convert-folder-gone = папка сессии { $folder } исчезла, например из-за удаления рабочего дерева
+error-chat-convert-host-program = sheprd-acp не найден на этом хосте
+error-chat-convert-line = папку или флаги сессии нельзя безопасно ввести
+error-chat-convert-moved = панель изменилась до остановки агента
+error-chat-convert-no-agent = панель не выполняет агента
+error-chat-convert-no-core-session = Нет проверенной сессии для { $agent }; установите интеграцию сессии Sheprd и перезапустите агента
+error-chat-convert-no-home = нет домашней папки для поиска сессии агента
 error-chat-convert-core = herdr-core: { $error }
 error-chat-convert-tmux = tmux: { $error }
-# $command is the agent's name as the `herdr` command takes it, such as claude.
-error-chat-convert-no-session = Herdr reports no session for { $agent } in this pane; run `herdr integration install { $command }`, then restart the agent
-error-chat-convert-no-shell = { $agent } is the terminal's own program, with no shell to start its chat in
-error-chat-convert-not-reachable = this pane has no supported chat conversion route
-error-chat-convert-not-running = { $agent } is not the program running in this pane
-error-chat-convert-stale = the window moved to another connection before the chat could start
-error-chat-convert-still-running = { $agent } did not stop in time; it is still in its terminal
-error-chat-convert-stopped = the worker stopped before the agent moved
-error-chat-convert-unknown = { $name } is not an agent Sheprd can chat with
-error-chat-convert-unsupported = { $agent } cannot move into a chat yet
-error-chat-convert-worker = could not start the worker
+# $command — имя агента, как его принимает команда `herdr`, например claude.
+error-chat-convert-no-session = Herdr не сообщает сессии для { $agent } в этой панели; выполните `herdr integration install { $command }`, затем перезапустите агента
+error-chat-convert-no-shell = { $agent } — собственная программа терминала, без оболочки для запуска чата
+error-chat-convert-not-reachable = у этой панели нет поддерживаемого маршрута преобразования в чат
+error-chat-convert-not-running = { $agent } не является программой, запущенной в этой панели
+error-chat-convert-stale = окно перешло к другому соединению до запуска чата
+error-chat-convert-still-running = { $agent } не остановился вовремя; он всё ещё в терминале
+error-chat-convert-stopped = рабочий процесс остановился до перемещения агента
+error-chat-convert-unknown = { $name } не агент, с которым Sheprd умеет общаться
+error-chat-convert-unsupported = { $agent } пока не может перейти в чат
+error-chat-convert-worker = не удалось запустить рабочий процесс
 
-# A picture or long text pasted into a chat's composer, saved to a file to attach.
-error-chat-pasted-folder = no private folder holds pasted files
-error-chat-pasted-write = could not save the pasted file
+# Картинка или длинный текст, вставленные в композер чата и сохранённые в файл.
+error-chat-pasted-folder = нет приватной папки для вставленных файлов
+error-chat-pasted-write = не удалось сохранить вставленный файл
 
-# A web page an agent wrote, copied to a private file to show in its chat.
-error-chat-page-folder = no folder for pages
-error-chat-page-not-file = not a file path
-error-chat-page-too-large = the page is too large
+# Веб-страница, написанная агентом, скопированная в приватный файл для показа в чате.
+error-chat-page-folder = нет папки для страниц
+error-chat-page-not-file = не путь к файлу
+error-chat-page-too-large = страница слишком велика
 
-# A picture, diagram, or formula in a chat message that could not be drawn.
-error-chat-visual-base64 = the image is not valid base64
-error-chat-visual-decode = the image could not be decoded
-error-chat-visual-fetch = the picture could not be fetched
-# $reason is the formula renderer's own reason, in English.
-error-chat-visual-math = the formula could not be drawn: { $reason }
-error-chat-visual-math-limit = the formula exceeds the rendering limits
-error-chat-visual-math-parse = the formula could not be parsed
-error-chat-visual-media-mismatch = the picture did not match its expected digest
-error-chat-visual-media-unavailable = the picture is no longer available
-error-chat-visual-not-an-image = the address does not answer with a picture
-error-chat-visual-panicked = the formula renderer failed
+# Картинка, диаграмма или формула в сообщении чата, которые не удалось нарисовать.
+error-chat-visual-base64 = изображение не является корректным base64
+error-chat-visual-decode = изображение не удалось декодировать
+error-chat-visual-fetch = картинку не удалось получить
+# $reason — собственная причина средства отрисовки формулы, по-английски.
+error-chat-visual-math = формулу не удалось нарисовать: { $reason }
+error-chat-visual-math-limit = формула превышает пределы отрисовки
+error-chat-visual-math-parse = формулу не удалось разобрать
+error-chat-visual-media-mismatch = картинка не совпала с ожидаемым дайджестом
+error-chat-visual-media-unavailable = картинка больше недоступна
+error-chat-visual-not-an-image = адрес не отвечает картинкой
+error-chat-visual-panicked = средство отрисовки формулы завершилось сбоем
 
-# Why the chat program did nothing with a command the window sent it.
-error-chat-rejection-empty-prompt = the prompt is empty
-error-chat-rejection-prompt-too-long = the prompt is longer than the program accepts
-error-chat-rejection-not-ready = the agent cannot take prompts
-error-chat-rejection-not-working = no turn is running
-error-chat-rejection-unknown-permission = that permission request was already answered
-error-chat-rejection-unknown-activity = that work has already ended or cannot be stopped
-error-chat-rejection-unknown-option = that is not one of the request's options
-error-chat-rejection-invalid-answer = the answer is empty, too long, or has more choices than the question takes
-error-chat-rejection-unknown-mode = the agent has no such mode
-error-chat-rejection-unknown-setting = the agent has no such setting, or it does not take that value
-error-chat-rejection-unknown-queued = that prompt is no longer queued
-error-chat-rejection-agent-unavailable = the program could not deliver the command to the agent
-error-chat-rejection-agent-fixed = the chat's agent cannot change while it is working
-error-chat-rejection-agent-missing = that agent is not installed where the chat runs
-error-chat-rejection-invalid-pull-request = that is not a GitHub pull request address, such as https://github.com/OWNER/REPO/pull/7
-error-chat-rejection-too-many-pull-requests = the chat already lists { $count } pull requests
-error-chat-rejection-invalid-rail-panel = the right-sidebar panel is invalid or exceeds size and component limits
-error-chat-rejection-too-many-rail-panels = the chat already keeps { $count } right-sidebar panels
-# $count is the most files one prompt takes.
-error-chat-rejection-too-many-attachments = a prompt takes at most { $count } files
-error-chat-rejection-queue-full = too many prompts are waiting; wait for the turn to end
-error-chat-rejection-unknown-file = an attached file does not exist or cannot be read
-error-chat-rejection-unsupported = this chat program is older than Sheprd; start a new chat to use that
-error-chat-rejection-denied = the person declined the guest's prompt
-error-chat-rejection-guest-only = a connection that relays guest prompts can send only guest prompts
-error-chat-rejection-invalid-guest = the guest's name or tool is empty, too long, or holds control characters or quotes
-error-chat-rejection-hidden-text = the guest's prompt holds control, invisible, or direction-changing characters
-error-chat-rejection-other = the program refused the command
+# Почему программа чата ничего не сделала с отправленной окном командой.
+error-chat-rejection-empty-prompt = подсказка пуста
+error-chat-rejection-prompt-too-long = подсказка длиннее, чем принимает программа
+error-chat-rejection-not-ready = агент не может принимать подсказки
+error-chat-rejection-not-working = ни один ход не выполняется
+error-chat-rejection-unknown-permission = этот запрос разрешения уже был отвечен
+error-chat-rejection-unknown-activity = эта работа уже завершилась или не может быть остановлена
+error-chat-rejection-unknown-option = это не один из вариантов запроса
+error-chat-rejection-invalid-answer = ответ пуст, слишком длинный или содержит больше вариантов, чем принимает вопрос
+error-chat-rejection-unknown-mode = у агента нет такого режима
+error-chat-rejection-unknown-setting = у агента нет такой настройки или она не принимает это значение
+error-chat-rejection-unknown-queued = эта подсказка больше не в очереди
+error-chat-rejection-agent-unavailable = программа не смогла доставить команду агенту
+error-chat-rejection-agent-fixed = агент чата не может измениться во время работы
+error-chat-rejection-agent-missing = этот агент не установлен там, где выполняется чат
+error-chat-rejection-invalid-pull-request = это не адрес запроса на вытягивание GitHub, например https://github.com/OWNER/REPO/pull/7
+error-chat-rejection-too-many-pull-requests = в чате уже указано { $count } запросов на вытягивание
+error-chat-rejection-invalid-rail-panel = панель правой боковой панели неверна или превышает пределы размера и компонентов
+error-chat-rejection-too-many-rail-panels = в чате уже сохранено { $count } панелей правой боковой панели
+# $count — больше всего файлов, которые принимает одна подсказка.
+error-chat-rejection-too-many-attachments = одна подсказка принимает не более { $count } файлов
+error-chat-rejection-queue-full = слишком много подсказок ждут; дождитесь конца хода
+error-chat-rejection-unknown-file = прикреплённый файл не существует или не может быть прочитан
+error-chat-rejection-unsupported = эта программа чата старее Sheprd; запустите новый чат, чтобы использовать это
+error-chat-rejection-denied = человек отклонил подсказку гостя
+error-chat-rejection-guest-only = соединение, передающее подсказки гостя, может отправлять только подсказки гостя
+error-chat-rejection-invalid-guest = имя или инструмент гостя пусты, слишком длинны или содержат управляющие символы или кавычки
+error-chat-rejection-hidden-text = подсказка гостя содержит управляющие, невидимые или меняющие направление символы
+error-chat-rejection-other = программа отклонила команду
 
-# An interactive card an agent's answer holds, whose JSON the window checks.
-error-chat-card-action-gone = invalid interactive card: action is no longer present
-error-chat-card-component = invalid interactive card: component fields or bounds
-error-chat-card-component-count = invalid interactive card: component count
-error-chat-card-field-id = invalid interactive card: field ids must be unique ASCII names
-error-chat-card-form-value = invalid interactive card: form value
-error-chat-card-json = invalid interactive card JSON
-error-chat-card-title = invalid interactive card: title
-error-chat-card-too-large = the interactive card exceeds its size limit
-error-chat-card-too-many-fields = invalid interactive card: too many editable fields
+# Интерактивная карточка в ответе агента, чей JSON проверяет окно.
+error-chat-card-action-gone = неверная интерактивная карточка: действие больше не присутствует
+error-chat-card-component = неверная интерактивная карточка: поля или границы компонента
+error-chat-card-component-count = неверная интерактивная карточка: количество компонентов
+error-chat-card-field-id = неверная интерактивная карточка: идентификаторы полей должны быть уникальными ASCII-именами
+error-chat-card-form-value = неверная интерактивная карточка: значение формы
+error-chat-card-json = неверный JSON интерактивной карточки
+error-chat-card-title = неверная интерактивная карточка: заголовок
+error-chat-card-too-large = интерактивная карточка превышает предел размера
+error-chat-card-too-many-fields = неверная интерактивная карточка: слишком много редактируемых полей
 
-error-chat-visual-thumbnail = The file preview is unavailable.
+error-chat-visual-thumbnail = Предпросмотр файла недоступен.
