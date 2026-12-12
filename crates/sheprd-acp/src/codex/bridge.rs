@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod commands;
+mod skills;
 
 /// What a request to Codex is waiting for.
 #[derive(Debug)]
@@ -27,6 +28,8 @@ enum Pending {
     Thread(wire::RequestId),
     /// `turn/start`, answering nothing itself: the turn ends the prompt.
     Turn,
+    /// `skills/list` for the thread's folder, offered as slash commands.
+    Skills,
     /// `turn/steer`, answering the session's steered prompt `prompt`.
     Steer {
         acp: wire::RequestId,
@@ -50,6 +53,8 @@ pub(super) struct Bridge {
     asks: HashMap<i64, approval::Ask>,
     background: Background,
     commands: commands::Commands,
+    /// The thread's folder, whose skills the slash menu lists.
+    cwd: String,
     /// Codex's `model/list`, kept until the thread opens.
     models: Option<Value>,
     next_id: i64,
@@ -62,6 +67,8 @@ pub(super) struct Bridge {
     prompt: Option<wire::RequestId>,
     ready: bool,
     settings: Settings,
+    /// The enabled skills the slash menu offers, from `skills/list`.
+    skills: Vec<skills::Skill>,
     /// Items whose text came in pieces, so their whole text is not shown
     /// again.
     streamed: HashSet<String>,
@@ -185,6 +192,7 @@ impl Bridge {
         let Some(opening) = self.opening.take() else {
             return Vec::new();
         };
+        self.cwd.clone_from(&opening.cwd);
         let mut outs = Vec::new();
         if self.models.is_none() {
             outs.push(self.call("model/list", json!({}), Pending::Models));
@@ -216,7 +224,8 @@ impl Bridge {
         self.prompt = Some(id);
         self.interrupting = false;
         self.tokens = None;
-        let input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        let mut input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        self.invoke_skill(&mut input);
         let mut turn = self.settings.turn();
         turn.insert("threadId".to_owned(), json!(thread));
         turn.insert("input".to_owned(), Value::Array(input));
@@ -237,7 +246,8 @@ impl Bridge {
         ) else {
             return vec![out::reply(id, Err(out::failure("No turn is running.")))];
         };
-        let input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        let mut input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
+        self.invoke_skill(&mut input);
         let params = json!({
             "threadId": thread,
             "expectedTurnId": turn,
@@ -320,18 +330,17 @@ impl Bridge {
             Pending::Models => {
                 // Without a list the session still opens, with no model setting.
                 self.models = Some(result.unwrap_or(Value::Null));
-                self.opened
-                    .take()
-                    .map(|(acp, thread)| self.thread_opened(acp, &thread))
-                    .into_iter()
-                    .collect()
+                match self.opened.take() {
+                    Some((acp, thread)) => self.thread_opened(acp, &thread),
+                    None => Vec::new(),
+                }
             }
             Pending::Thread(acp) => match result {
                 Ok(thread) if self.models.is_none() => {
                     self.opened = Some((acp, thread));
                     Vec::new()
                 }
-                Ok(thread) => vec![self.thread_opened(acp, &thread)],
+                Ok(thread) => self.thread_opened(acp, &thread),
                 Err(message) => vec![out::reply(acp, Err(out::failure(message)))],
             },
             Pending::Turn => match result {
@@ -354,6 +363,7 @@ impl Bridge {
                 ],
                 Err(message) => vec![out::reply(acp, Err(out::failure(message)))],
             },
+            Pending::Skills => self.skills_listed(result),
             Pending::Interrupt => Vec::new(),
             Pending::StopActivity => result
                 .err()
@@ -369,7 +379,8 @@ impl Bridge {
         }
     }
 
-    fn thread_opened(&mut self, acp: wire::RequestId, thread: &Value) -> Out {
+    /// Answers the session's open, then asks for the slash menu's skills.
+    fn thread_opened(&mut self, acp: wire::RequestId, thread: &Value) -> Vec<Out> {
         let id = thread
             .pointer("/thread/id")
             .and_then(Value::as_str)
@@ -377,10 +388,11 @@ impl Bridge {
         self.thread = Some(id.to_owned());
         self.commands.clear();
         self.settings = Settings::new(self.models.as_ref().unwrap_or(&Value::Null), thread);
-        out::reply(
+        let opened = out::reply(
             acp,
             out::opened(id, Some(self.settings.modes()), &self.settings.options()),
-        )
+        );
+        vec![opened, self.list_skills(false)]
     }
 
     fn turn_started(&mut self, turn: Option<&Value>) -> Vec<Out> {
@@ -445,6 +457,8 @@ impl Bridge {
                 wire::SessionUpdate::Plan(items::plan(params)),
             )],
             "thread/tokenUsage/updated" => self.usage(params.get("tokenUsage")),
+            // Codex saw a skill file change: the menu lists them again.
+            "skills/changed" if self.thread.is_some() => vec![self.list_skills(true)],
             "thread/compacted" => vec![out::notice(
                 &session,
                 wire::NoticeSeverity::Info,
