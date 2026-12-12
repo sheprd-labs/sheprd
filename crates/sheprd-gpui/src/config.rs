@@ -49,6 +49,7 @@ mod option_as_alt;
 mod padding;
 mod power;
 pub(crate) mod preferences;
+mod project_size;
 #[cfg(feature = "reviews")]
 mod reviews;
 pub(crate) use sheprd_remote_control::app::config as remote;
@@ -122,6 +123,7 @@ pub use option_as_alt::{OptionAsAlt, OptionKeys};
 pub use padding::Padding;
 pub(crate) use padding::{Axis, MAX_PADDING, Side, Sides};
 pub use power::{Power, StillMotion};
+pub(crate) use project_size::{Band, MAX_MB, ProjectSizeScale};
 pub use remote::RemoteConfig;
 use serde::Deserialize;
 pub use sheprd_backend::TerminalBackend;
@@ -289,6 +291,7 @@ pub struct Config {
     /// reason.
     pub(crate) pane_keys: PaneKeys,
     pub power: Power,
+    pub project_size: ProjectSizeScale,
     pub(crate) px0: crate::px0::Config,
     /// Record each connected host's CPU and memory for the 90 days of history
     /// the Usage section's Machines page shows, keeping hosts sampled even
@@ -533,6 +536,7 @@ impl Default for Config {
             palette: crate::palette::PaletteConfig::default(),
             pane_keys: PaneKeys::new(),
             power: Power::default(),
+            project_size: ProjectSizeScale::default(),
             px0: crate::px0::Config::default(),
             record_capacity: true,
             remote: RemoteConfig::default(),
@@ -897,6 +901,7 @@ impl Config {
         config.confirm_close_tab = settings.confirm_close_tab.unwrap_or(true);
         config.confirm_close_workspace = settings.confirm_close_workspace.unwrap_or(true);
         config.focus_follows_mouse = settings.focus_follows_mouse.unwrap_or(true);
+        config.project_size = settings.project_size.normalized();
         config.record_capacity = settings
             .record_capacity
             .or(settings.show_system_load)
