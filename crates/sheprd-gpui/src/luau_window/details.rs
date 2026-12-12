@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod icon;
+
 pub(super) type Scope = Arc<Mutex<Option<String>>>;
 
 /// How often an unchanged folder is read again. The provider ticks more often
@@ -582,8 +584,10 @@ fn snapshot(scope: &str, wanted: &str, directory: &str, budget: Duration) -> Val
         files_repo.map(PathBuf::as_path),
         files_data,
     );
+    let icon = icon::image_cache()
+        .and_then(|cache| icon::project_icon(root, selected.map(PathBuf::as_path), &cache));
     json!({ "scope": scope, "repos": repos, "git": git, "files": files,
-        "directory": directory, "parent": Path::new(directory).parent() })
+        "directory": directory, "parent": Path::new(directory).parent(), "icon": icon })
 }
 
 #[cfg(test)]

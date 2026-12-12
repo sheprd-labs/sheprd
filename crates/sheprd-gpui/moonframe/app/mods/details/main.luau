@@ -540,6 +540,14 @@ return mod {
 		if not focused then
 			return ui.column { class = "sheprd-right", grow = true, padding = "normal", ui.text { "No worktree in focus", tone = "muted" } }
 		end
+		local icon = nil
+		local details = app.sheprd_details
+		if details and details.scope == (focused.local_folder or focused.folder) then
+			icon = details.icon
+		end
+		if type(icon) ~= "string" or icon == "" then
+			icon = nil
+		end
 		return ui.column {
 			class = "sheprd-right",
 			grow = true,
@@ -550,9 +558,32 @@ return mod {
 			ui.text { focused.label, class = "details-title", size = "large", weight = "bold", truncate = true },
 			shared_notice(focused),
 			ci_block(sheprd.main_ci, theme),
-			if state.tab == "agents"
-				then agents_pane(sheprd.agents or {}, focused, theme)
-				else local_pane(state.tab or "git", focused, app.sheprd_details, material, theme),
+			-- Takes the room left even when the tab is only a line of text, so
+			-- the icon stays at the foot.
+			ui.column {
+				grow = true,
+				gap = "none",
+				if state.tab == "agents"
+					then agents_pane(sheprd.agents or {}, focused, theme)
+					else local_pane(state.tab or "git", focused, app.sheprd_details, material, theme),
+			},
+			-- The project's own icon, at the pane's foot, when its checkout
+			-- has an icon.png. The row paints the sidebar behind the image,
+			-- so the letterbox around a non-square icon is not black.
+			if icon then ui.row {
+				class = "details-icon",
+				justify = "center",
+				align = "center",
+				shrink = false,
+				style = { background = theme.sidebar, padding = { x = 8, y = 8 } },
+				ui.image {
+					src = icon,
+					fit = "contain",
+					width = 160,
+					height = 64,
+					class = "details-icon-image",
+				},
+			} else false,
 		}
 	end,
 }
