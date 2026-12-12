@@ -1,6 +1,8 @@
 # 선택 기능인 `[features]` 플래그입니다. 설정 > 일반에 나옵니다.
 features-acp-chats = ACP 채팅
 features-acp-chats-description = sheprd-acp 채팅을 네이티브 채팅 보기로 보여 주고, 호스트에 설치된 에이전트와 새 채팅을 엽니다. 끄면 채팅 패인은 터미널로 남고, sheprd-acp나 에이전트를 찾지 않습니다.
+features-bedside = bedside에서 부하 읽기
+features-bedside-description = 이 컴퓨터와 bedside 데몬을 실행하는 SSH 호스트에서 CPU, 메모리, GPU, 디스크, 부하, 가동 시간을 bedside에서 읽습니다(`ssh HOST bedside connect --stdio`). 2초마다 그곳에서 도구를 실행하지 않습니다. bedside가 없는 호스트는 이전처럼 읽고 10분마다 다시 확인합니다.
 features-chat-diagrams = 채팅 다이어그램
 features-chat-diagrams-description = 채팅의 Mermaid와 Graphviz 코드 블록을 테마에 맞는 다이어그램으로 그리고, 소스로 바꾸는 전환 버튼을 둡니다. 끄면 코드로 보입니다.
 features-mcp = MCP 서버

@@ -2,11 +2,15 @@
 //! the sidebar's host rows. Every host has its own worker thread sampling it every
 //! couple of seconds: this machine through `sysinfo`, a remote host over one
 //! SSH shell (PowerShell on a Windows host), and a WSL distribution over one
-//! `wsl.exe` shell, kept open between samples. The UI thread only starts and stops
+//! `wsl.exe` shell, kept open between samples. With `[features] bedside` on,
+//! this machine and SSH hosts that run a bedside daemon are read from it
+//! instead (`bedside`). The UI thread only starts and stops
 //! workers and takes their samples on later ticks, so a slow or unreachable
 //! host never blocks rendering or delays another host.
 // i18n: migrated
 
+#[cfg(feature = "bedside")]
+mod bedside;
 mod error;
 mod gpu;
 mod hosted;
@@ -17,6 +21,9 @@ mod windows;
 #[cfg(test)]
 mod tests;
 
+// Each window's config turns bedside sampling on or off.
+#[cfg(feature = "bedside")]
+pub(crate) use bedside::set_enabled as set_bedside;
 pub(crate) use error::Error;
 // A host's load as data, for the layouts that draw it themselves.
 pub(crate) use hosted::host_load;
@@ -75,6 +82,9 @@ enum Source {
         os: Os,
         ticks: Option<Ticks>,
     },
+    /// This machine's or an SSH host's bedside daemon (`[features] bedside`).
+    #[cfg(feature = "bedside")]
+    Bedside(Box<bedside::Bedside>),
     /// A demo host: made-up numbers that move, from no machine.
     Demo {
         /// Samples taken, which set where the numbers are.
@@ -95,6 +105,37 @@ impl Source {
     /// reconnect goes straight to PowerShell. `gpu` is whether a Windows
     /// host's script probes its cards.
     fn open(host: &Host, windows: bool, gpu: bool) -> Result<Self> {
+        // A host running bedside answers from it. One without, or whose
+        // daemon is down, is read directly; when that works, bedside is
+        // missing there rather than the host being unreachable, and it is
+        // not asked again for a while.
+        #[cfg(feature = "bedside")]
+        if !windows && !Self::demo(host) && bedside::wanted(host, Instant::now()) {
+            match bedside::Bedside::open(host) {
+                Ok(source) => {
+                    bedside::record_found(host);
+                    return Ok(Self::Bedside(Box::new(source)));
+                }
+                Err(error) => {
+                    let direct = Self::open_direct(host, windows, gpu);
+                    if direct.is_ok() {
+                        bedside::record_missing(host, &error, Instant::now());
+                    }
+                    return direct;
+                }
+            }
+        }
+        Self::open_direct(host, windows, gpu)
+    }
+
+    /// Whether `host` shows made-up numbers rather than a machine's.
+    #[cfg(feature = "bedside")]
+    fn demo(host: &Host) -> bool {
+        matches!(host, Host::Demo) || (matches!(host, Host::Local) && crate::demo::active())
+    }
+
+    /// `host` without its bedside: `sysinfo`, a shell, or PowerShell.
+    fn open_direct(host: &Host, windows: bool, gpu: bool) -> Result<Self> {
         match host {
             // The demo samples no machine, its own computer included.
             Host::Demo => Ok(Self::Demo { count: 0 }),
@@ -152,9 +193,19 @@ impl Source {
         })
     }
 
+    fn is_bedside(&self) -> bool {
+        #[cfg(feature = "bedside")]
+        if let Self::Bedside(_) = self {
+            return true;
+        }
+        false
+    }
+
     /// `gpu` probes the host's cards too; without it no GPU tool runs.
     fn sample(&mut self, gpu: bool) -> Result<Sample> {
         match self {
+            #[cfg(feature = "bedside")]
+            Self::Bedside(source) => source.sample(gpu),
             Self::Demo { count } => {
                 *count = count.wrapping_add(1);
                 Ok(demo_sample(*count))
@@ -296,7 +347,7 @@ impl Stop {
 }
 
 /// Every host's sampler, shared by the windows that show it.
-static FEEDS: std::sync::LazyLock<host_feed::Pool<Host, Sample>> =
+static FEEDS: std::sync::LazyLock<host_feed::Pool<Host, Taken>> =
     std::sync::LazyLock::new(host_feed::Pool::default);
 
 /// Whether each window's samplers should probe GPUs, by window, read before
@@ -314,7 +365,15 @@ fn gpu_wanted() -> bool {
         .any(|wanted| *wanted)
 }
 
-fn spawn(host: Host) -> Option<Reader<Sample>> {
+/// A worker's sample and where it came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Taken {
+    pub sample: Sample,
+    /// Read from the host's bedside daemon.
+    pub bedside: bool,
+}
+
+fn spawn(host: Host) -> Option<Reader<Taken>> {
     FEEDS.read(&host.clone(), 4, move |feed| {
         let spawned = thread::Builder::new()
             .name("herdr-system-load".into())
@@ -326,32 +385,59 @@ fn spawn(host: Host) -> Option<Reader<Sample>> {
     })
 }
 
-fn run(host: &Host, feed: &Feed<Sample>) {
+fn run(host: &Host, feed: &Feed<Taken>) {
     let mut source: Option<Source> = None;
     // Once a host answers through PowerShell it stays a Windows host.
     let mut windows = false;
     loop {
         let gpu = gpu_wanted();
+        #[cfg(feature = "bedside")]
+        reconsider(host, &mut source, Instant::now());
         let opened = match source.take() {
             Some(source) => Ok(source),
             None => Source::open(host, windows, gpu),
         };
         let result = opened.and_then(|mut opened| {
             windows |= matches!(opened, Source::Windows { .. });
-            let sample = opened.sample(gpu);
+            let bedside = opened.is_bedside();
+            let sample = opened.sample(gpu).map(|sample| Taken { sample, bedside });
             // A failed remote step leaves the shell unusable; reconnect.
             if sample.is_ok() || matches!(opened, Source::Local { .. }) {
                 source = Some(opened);
             }
             sample
         });
-        if let Ok(sample) = &result {
-            crate::capacity::record(host, sample, std::time::SystemTime::now());
+        if let Ok(taken) = &result {
+            crate::capacity::record(host, &taken.sample, std::time::SystemTime::now());
         }
         let due = Instant::now() + if result.is_ok() { INTERVAL } else { RETRY };
         if !feed.publish(result) || !feed.wait(due) {
             return;
         }
+    }
+}
+
+/// Moves `host`'s open source to or from its bedside daemon when
+/// `[features] bedside` was turned off or on, or when a host found without
+/// one is due to be asked again. A host still without one keeps its source,
+/// so its CPU counters and shell carry on.
+#[cfg(feature = "bedside")]
+fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant) {
+    match source {
+        Some(Source::Bedside(_)) if !bedside::enabled() => *source = None,
+        Some(Source::Local { .. } | Source::Remote { .. }) if bedside::wanted(host, now) => {
+            match bedside::Bedside::open(host) {
+                Ok(opened) => {
+                    bedside::record_found(host);
+                    *source = Some(Source::Bedside(Box::new(opened)));
+                }
+                // A host that could not be reached says nothing about its
+                // bedside; its next sample fails and reopens it anyway.
+                Err(error) if bedside::unreachable(&error) => {}
+                Err(error) => bedside::record_missing(host, &error, now),
+            }
+        }
+        _ => {}
     }
 }
 
@@ -366,6 +452,8 @@ pub(crate) struct Reading {
     gpu_history: VecDeque<f32>,
     /// Why the latest sample failed; the last good one stays shown.
     error: Option<String>,
+    /// The latest sample came from the host's bedside daemon.
+    bedside: bool,
 }
 
 impl Reading {
@@ -394,6 +482,22 @@ impl Reading {
         self.error.as_deref()
     }
 
+    /// Whether the latest sample came from the host's bedside daemon.
+    pub fn bedside(&self) -> bool {
+        self.bedside
+    }
+
+    /// Takes a worker's answer, as [`Self::apply`] does a sample.
+    fn take(&mut self, answer: &Result<Taken>) -> bool {
+        match answer {
+            Ok(taken) => {
+                let moved = std::mem::replace(&mut self.bedside, taken.bedside) != taken.bedside;
+                self.apply(&Ok(taken.sample)) || moved
+            }
+            Err(error) => self.fail(error),
+        }
+    }
+
     /// Takes a worker's answer. True when it changes what a host shows at
     /// a glance: its first sample, or a failure starting or ending; a newer
     /// sample of a host already shown is not.
@@ -412,12 +516,17 @@ impl Reading {
                 self.latest = Some(sample);
                 self.error = None;
             }
-            Err(error) => {
-                // The display boundary: the cause says what went wrong remotely.
-                self.error = Some(crate::i18n::errors::with_causes(error));
-            }
+            Err(error) => return self.fail(error),
         }
         (first && self.latest.is_some()) || failed != self.error.is_some()
+    }
+
+    /// Takes a failed sample; true when the host was not failing before.
+    fn fail(&mut self, error: &crate::Error) -> bool {
+        // The display boundary: the cause says what went wrong remotely.
+        self.error
+            .replace(crate::i18n::errors::with_causes(error))
+            .is_none()
     }
 }
 
@@ -435,7 +544,7 @@ fn push(history: &mut VecDeque<f32>, value: Option<f32>) {
 #[derive(Default)]
 struct Monitor {
     /// None once its thread could not start.
-    worker: Option<Reader<Sample>>,
+    worker: Option<Reader<Taken>>,
     reading: Reading,
 }
 
@@ -520,7 +629,7 @@ impl SystemLoad {
             while let Some(worker) = &monitor.worker {
                 match worker.try_recv() {
                     Ok(result) => {
-                        changed |= monitor.reading.apply(&result);
+                        changed |= monitor.reading.take(&result);
                         self.pending = true;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,

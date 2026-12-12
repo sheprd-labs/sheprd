@@ -1,6 +1,6 @@
 //! Many hosts, each sampling on its own clock, draw the window together.
 
-use super::super::{Error, GPU, INTERVAL, Monitor, Reading, SystemLoad, gpu_wanted};
+use super::super::{Error, GPU, INTERVAL, Monitor, Reading, SystemLoad, Taken, gpu_wanted};
 use super::Sample;
 use crate::{
     host_feed::{Feed, Pool},
@@ -14,7 +14,7 @@ use std::{
 const FRAME: Duration = Duration::from_millis(16);
 
 /// `count` remote hosts whose answers the test publishes itself.
-fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Sample>>>) {
+fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Taken>>>) {
     let pool = Pool::default();
     let mut load = SystemLoad::default();
     let mut hosts = Vec::new();
@@ -37,10 +37,13 @@ fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Sample>>>) {
     (load, hosts, feeds)
 }
 
-fn sample(cpu: f32) -> crate::Result<Sample> {
-    Ok(Sample {
-        cpu: Some(cpu),
-        ..Sample::default()
+fn sample(cpu: f32) -> crate::Result<Taken> {
+    Ok(Taken {
+        sample: Sample {
+            cpu: Some(cpu),
+            ..Sample::default()
+        },
+        bedside: false,
     })
 }
 

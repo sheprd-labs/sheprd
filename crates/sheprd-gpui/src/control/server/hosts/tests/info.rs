@@ -97,13 +97,15 @@ fn a_load_sample_maps_to_its_info() {
         uptime: Some(3600),
         ..Default::default()
     };
-    let info = load_info("Local", &sample);
+    let info = load_info("Local", &sample, false);
     assert_eq!(info.host, "Local");
     assert_eq!(info.cpu_percent, Some(12.5));
     assert_eq!(info.cores, Some(8));
     assert_eq!(info.load, Some([1., 0.5, 0.25]));
     assert_eq!(info.uptime_seconds, Some(3600));
     assert_eq!((info.memory_used, info.disk_total), (None, None));
+    assert!(!info.bedside);
+    assert!(load_info("Local", &sample, true).bedside);
 }
 
 #[test]
@@ -119,13 +121,13 @@ fn a_gpu_sample_maps_to_its_info() {
         }),
         ..Default::default()
     };
-    let info = load_info("Local", &sample);
+    let info = load_info("Local", &sample, false);
     assert_eq!(info.gpu_count, Some(1));
     assert_eq!(info.gpu_percent, Some(45.));
     assert_eq!(
         (info.gpu_memory_used, info.gpu_memory_total),
         (Some(9 << 30), Some(24 << 30))
     );
-    let none = load_info("Local", &crate::system_load::Sample::default());
+    let none = load_info("Local", &crate::system_load::Sample::default(), false);
     assert_eq!((none.gpu_count, none.gpu_percent), (None, None));
 }

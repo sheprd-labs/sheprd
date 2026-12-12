@@ -1,0 +1,213 @@
+//! A host sampled through its bedside daemon (`[features] bedside`, the
+//! `bedside` Cargo feature). This machine's daemon answers on its default
+//! socket or pipe; an SSH host's through `ssh HOST bedside connect --stdio`,
+//! which carries bedside's protocol to the host's local socket, so no TCP
+//! listener or token is needed and SSH authenticates the connection as it
+//! does the shell. The daemon pushes a sample every second; each of ours
+//! takes the newest one it sent.
+//!
+//! A host without a usable bedside (not installed, not running, or another
+//! protocol) is sampled as before, through `sysinfo` or its SSH shell, and
+//! remembered here so that it is not asked again on every reconnect; it is
+//! asked again after [`MISSING_SSH`] (this machine after [`MISSING_LOCAL`],
+//! as looking costs only a socket connect).
+
+mod read;
+
+use super::{Error, STEP_TIMEOUT, Sample};
+use crate::{Result, usage::Host};
+use bedside_client::{Addr, Client, ConnError, Info, Subscription, proto};
+use read::Described;
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// Finds `bedside` where per-user installs put it: a noninteractive SSH
+/// shell does not read the profile that adds these to `PATH`. A host
+/// without it exits 127 here ([`ConnError::Exited`]).
+// i18n: data
+const SCRIPT: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\" \
+     exec bedside connect --stdio 2>/dev/null";
+
+/// The status `ssh` exits with when it fails itself, rather than passing
+/// on the remote command's.
+const SSH_FAILED: i32 = 255;
+
+/// An SSH host found without a usable bedside is asked again after this.
+const MISSING_SSH: Duration = Duration::from_secs(10 * 60);
+/// This machine is asked again sooner: its daemon may start at any time,
+/// and asking costs a socket connect.
+const MISSING_LOCAL: Duration = Duration::from_secs(60);
+
+/// `[features] bedside`, as the windows' config last set it.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Hosts found without a usable bedside, until they are asked again.
+static MISSING: std::sync::LazyLock<Mutex<Missing>> = std::sync::LazyLock::new(Mutex::default);
+
+/// Turns bedside sampling on or off for every host, from the next sample:
+/// a host on bedside goes back to its shell, and one on its shell is asked
+/// whether it runs bedside.
+pub(crate) fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub(super) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// Whether `host` should be asked for its bedside now.
+pub(super) fn wanted(host: &Host, now: Instant) -> bool {
+    enabled() && missing().due(host, now)
+}
+
+/// Records that `host` has no usable bedside, as `error` showed.
+pub(super) fn record_missing(host: &Host, error: &crate::Error, now: Instant) {
+    tracing::debug!(
+        category = "system-load",
+        host = ?host,
+        error = %crate::i18n::errors::with_causes(error),
+        "no bedside on this host; sampling it directly"
+    );
+    missing().insert(host, now);
+}
+
+/// Whether `error` says only that the host could not be reached (SSH
+/// itself failed, exiting 255, or nothing answered in time), and nothing
+/// about its bedside: such a host is asked again on the next try.
+pub(super) fn unreachable(error: &crate::Error) -> bool {
+    match error {
+        crate::Error::SystemLoad(Error::Bedside(ConnError::Exited(status))) => {
+            status.code() == Some(SSH_FAILED)
+        }
+        crate::Error::SystemLoad(Error::Bedside(ConnError::Timeout)) => true,
+        _ => false,
+    }
+}
+
+/// Records that `host` answered through bedside.
+pub(super) fn record_found(host: &Host) {
+    missing().remove(host);
+}
+
+fn missing() -> std::sync::MutexGuard<'static, Missing> {
+    MISSING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// When each host without bedside is asked again.
+#[derive(Debug, Default)]
+pub(super) struct Missing(HashMap<Host, Instant>);
+
+impl Missing {
+    /// Whether `host` may be asked at `now`: one bedside can serve, not
+    /// found missing lately.
+    pub(super) fn due(&self, host: &Host, now: Instant) -> bool {
+        matches!(host, Host::Local | Host::Ssh(_))
+            && self.0.get(host).is_none_or(|again| now >= *again)
+    }
+
+    pub(super) fn insert(&mut self, host: &Host, now: Instant) {
+        let wait = match host {
+            Host::Local => MISSING_LOCAL,
+            _ => MISSING_SSH,
+        };
+        self.0.insert(host.clone(), now + wait);
+    }
+
+    pub(super) fn remove(&mut self, host: &Host) {
+        self.0.remove(host);
+    }
+}
+
+fn failed(error: ConnError) -> crate::Error {
+    Error::Bedside(error).into()
+}
+
+pub(super) struct Bedside {
+    /// Live samples; over SSH it owns `ssh`, killed and reaped on drop.
+    live: Subscription,
+    host: Described,
+    /// The SSH host's shared channel. Declared after `live` so that it is
+    /// freed after `ssh` is reaped.
+    _channel: Option<sheprd_client::SshChannel>,
+}
+
+impl Bedside {
+    /// Connects to `host`'s bedside and subscribes to its samples; fails
+    /// when the host has none, it is not running, or it speaks another
+    /// protocol. May wait up to [`STEP_TIMEOUT`]: call it off the UI thread.
+    pub(super) fn open(host: &Host) -> Result<Self> {
+        match host {
+            Host::Local => {
+                let client = Client::connect(&Addr::Local(local_socket())).map_err(failed)?;
+                Self::start(client, None, crate::config::home().ok().as_deref())
+            }
+            Host::Ssh(target) => {
+                let (mut command, channel) = sheprd_client::shared_script_command(
+                    target,
+                    SCRIPT,
+                    sheprd_client::SshLane::Quick,
+                )?;
+                command.stderr(Stdio::null());
+                let client = Client::over_command(command).map_err(failed)?;
+                Self::start(client, channel, None)
+            }
+            _ => Err(Error::BedsideUnsupported.into()),
+        }
+    }
+
+    /// Reads the daemon's info and subscribes; `channel` carries the
+    /// connection, if one does. `home` is the home directory, when known,
+    /// whose filesystem is the disk shown; else it is guessed.
+    pub(super) fn start(
+        client: Client,
+        channel: Option<sheprd_client::SshChannel>,
+        home: Option<&std::path::Path>,
+    ) -> Result<Self> {
+        // On failure `subscribe` has dropped the client, and with it `ssh`,
+        // before `channel` goes.
+        let (live, info) = subscribe(client)?;
+        Ok(Self {
+            live,
+            host: Described::new(&info, home),
+            _channel: channel,
+        })
+    }
+
+    /// Reads the newest sample the daemon sent since the last call, waiting
+    /// up to [`STEP_TIMEOUT`] only when none has come. `gpu` reads the
+    /// host's cards too.
+    pub(super) fn sample(&mut self, gpu: bool) -> Result<Sample> {
+        let live = self
+            .live
+            .latest_or_wait(Some(STEP_TIMEOUT))
+            .map_err(failed)?;
+        Ok(self.host.sample(&live, gpu))
+    }
+}
+
+fn subscribe(mut client: Client) -> Result<(Subscription, Info)> {
+    client.set_timeout(Some(STEP_TIMEOUT));
+    let info = client.info().map_err(failed)?;
+    if info.proto() != Some(proto::VERSION) {
+        return Err(Error::BedsideProtocol(info.proto()).into());
+    }
+    Ok((client.subscribe().map_err(failed)?, info))
+}
+
+/// Where a daemon started with default settings listens on this machine.
+#[cfg(unix)]
+fn local_socket() -> std::path::PathBuf {
+    bedside_client::transport::default_path()
+}
+
+#[cfg(windows)]
+fn local_socket() -> std::path::PathBuf {
+    bedside_client::transport::default_name().into()
+}

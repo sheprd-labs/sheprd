@@ -60,6 +60,7 @@ fn the_moonframe_window_requires_opt_in() -> anyhow::Result<()> {
 /// has it.
 const SWITCHED: &[(&str, &str, bool)] = &[
     ("azure", "cloud_azure", cfg!(feature = "azure")),
+    ("bedside", "bedside", cfg!(feature = "bedside")),
     ("boat", "cloud_boat", cfg!(feature = "boat")),
     ("boxd", "cloud_boxd", cfg!(feature = "boxd")),
     ("cloud", "cloud_providers", cfg!(feature = "cloud")),

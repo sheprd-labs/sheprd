@@ -364,7 +364,10 @@ fn system(view: &SheprdWindow) -> Response {
     let reading = view.system_load.get(&host);
     let load = reading
         .and_then(crate::system_load::Reading::latest)
-        .map(|sample| Box::new(load_info(&label, sample)));
+        .map(|sample| {
+            let bedside = reading.is_some_and(crate::system_load::Reading::bedside);
+            Box::new(load_info(&label, sample, bedside))
+        });
     let note = match (&load, reading.and_then(crate::system_load::Reading::error)) {
         (_, Some(error)) => Some(error.to_owned()),
         (Some(_), None) => None,
@@ -379,8 +382,14 @@ fn system(view: &SheprdWindow) -> Response {
     }
 }
 
-pub(super) fn load_info(host: &str, sample: &crate::system_load::Sample) -> LoadInfo {
+/// `bedside` is whether the sample came from the host's bedside daemon.
+pub(super) fn load_info(
+    host: &str,
+    sample: &crate::system_load::Sample,
+    bedside: bool,
+) -> LoadInfo {
     LoadInfo {
+        bedside,
         host: host.to_owned(),
         cpu_percent: sample.cpu,
         memory_used: sample.memory.map(|memory| memory.used),

@@ -1406,6 +1406,25 @@ and memory** in Settings, to hide it. Sampling then stops while no
 [Devices overview](#devices-overview) is open, unless `record_capacity`
 keeps it going for the [capacity history](#capacity-history).
 
+With **Load from bedside** turned on in Settings > Labs (`[features] bedside
+= true`; off by default), this machine and SSH hosts that run a
+[bedside](https://github.com/theontho/bedside) daemon are read from it
+instead: CPU, memory, cores, load averages, uptime, the disk holding home
+directories, and each GPU's usage and video memory (NVIDIA, AMD, Apple, and
+Raspberry Pi), from the daemon's live samples, with no tool started on the host
+for each one. This machine's daemon is reached on its default socket (named
+pipe on Windows); an SSH host's through `ssh HOST bedside connect --stdio` on
+the host's shared SSH connection, which needs a bedside that has that
+command (protocol 3) in a directory a noninteractive shell finds (`PATH`, `~/.local/bin`,
+`~/.cargo/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`) and no TCP
+listener or token. A host without bedside, whose daemon is not running, or
+that speaks another protocol is read as above and asked again after ten
+minutes (this machine after one). A remote host's disk is the filesystem
+holding `/home` (`/Users` on macOS), as bedside does not say where its user's
+home is. The load tooltip says **From bedside** while a host is read this way,
+and `sheprd system --json` adds `"bedside": true`. Windows SSH hosts keep
+their PowerShell reading.
+
 GPU and video memory are off by default, with a setting each for the status
 bar and the sidebar. Top-level `show_gpu_load = true`, or **GPU and video
 memory** in Settings > Status bar, shows the selected host's in the status bar;

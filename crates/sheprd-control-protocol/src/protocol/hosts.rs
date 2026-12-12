@@ -451,6 +451,10 @@ pub struct LoadInfo {
     pub gpu_memory_used: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_memory_total: Option<u64>,
+    /// Read from the host's bedside daemon (`[features] bedside`) rather
+    /// than by Sheprd itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bedside: bool,
 }
 
 /// A workspace's listening ports, and its host's forwards. Boxed in

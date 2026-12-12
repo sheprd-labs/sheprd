@@ -483,6 +483,9 @@ fn load(load: &LoadInfo) -> String {
     if let Some(uptime) = load.uptime_seconds {
         lines.push(format!("  Up      {}", duration(uptime)));
     }
+    if load.bedside {
+        lines.push("  Source  bedside".to_owned());
+    }
     lines.join("\n")
 }
 
