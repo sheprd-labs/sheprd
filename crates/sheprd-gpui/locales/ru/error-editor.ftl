@@ -1,13 +1,13 @@
-# Opening a file in the editor pane, a terminal editor such as Neovim.
-# editor_command is a config key; nvim is a program's name.
+# Открытие файла в панели редактора, терминальном редакторе вроде Neovim.
+# editor_command — ключ конфига; nvim — имя программы.
 
-error-editor-busy = Another file is still opening in the editor
-error-editor-command = editor_command must be at most 1024 bytes without quotes, backslashes, or control characters
-error-editor-no-pane = No local pane to open the editor beside
-error-editor-path = This path cannot be typed into a shell safely, so it opens in the default app
-error-editor-remote = The Neovim in the editor pane did not answer
-error-editor-remote-busy = The Neovim in the editor pane is busy: answer it, then try again
-error-editor-remote-failed = The Neovim in the editor pane could not open the file
-error-editor-remote-launch = Could not run nvim to reach the editor pane
-error-editor-response = Unexpected daemon response while opening the editor pane
-error-editor-unsupported = Opening a terminal editor needs a Unix shell in the pane
+error-editor-busy = Другой файл ещё открывается в редакторе
+error-editor-command = editor_command должен быть не длиннее 1024 байт без кавычек, обратных косых черт и управляющих символов
+error-editor-no-pane = Нет локальной панели, чтобы открыть редактор рядом
+error-editor-path = Этот путь нельзя безопасно ввести в оболочку, поэтому он открывается в приложении по умолчанию
+error-editor-remote = Neovim в панели редактора не ответил
+error-editor-remote-busy = Neovim в панели редактора занят: ответьте ему, затем повторите
+error-editor-remote-failed = Neovim в панели редактора не смог открыть файл
+error-editor-remote-launch = Не удалось запустить nvim для достижения панели редактора
+error-editor-response = Неожиданный ответ демона при открытии панели редактора
+error-editor-unsupported = Открытие терминального редактора требует оболочки Unix в панели

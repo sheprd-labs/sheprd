@@ -1,13 +1,14 @@
-# Why VS Code did not run on an SSH host, for that host's workspaces. The
-# "command line" is VS Code's own `code` program, which the app downloads.
+# Почему VS Code не запустился на SSH-хосте для рабочих пространств этого хоста.
+# «Командная строка» — собственная программа `code` VS Code, которую
+# приложение загружает.
 
-error-code-server-host-download = Could not download VS Code's command line on the host.
-# curl and wget are program names.
-error-code-server-host-no-downloader = The host has neither curl nor wget to download VS Code's command line.
-# { $name } is the address the app loads the host's VS Code at, such as
+error-code-server-host-download = Не удалось загрузить командную строку VS Code на хосте.
+# curl и wget — имена программ.
+error-code-server-host-no-downloader = На хосте нет ни curl, ни wget для загрузки командной строки VS Code.
+# { $name } — адрес, по которому приложение загружает VS Code хоста, например
 # vscode-0123456789abcdef.localhost.
-error-code-server-host-not-loopback = This computer resolves { $name } to another machine, so the host's VS Code token is not sent there.
-error-code-server-host-setup = Could not prepare VS Code's folder in the host's home folder.
-error-code-server-host-ssh = SSH could not reach the host, or could not forward VS Code's port.
-error-code-server-host-unpack = Could not unpack VS Code's command line on the host.
-error-code-server-host-unsupported = VS Code's command line is not made for this host's system or processor.
+error-code-server-host-not-loopback = Этот компьютер разрешает { $name } в другую машину, поэтому токен VS Code хоста туда не отправляется.
+error-code-server-host-setup = Не удалось подготовить папку VS Code в домашней папке хоста.
+error-code-server-host-ssh = SSH не смог достичь хоста или пробросить порт VS Code.
+error-code-server-host-unpack = Не удалось распаковать командную строку VS Code на хосте.
+error-code-server-host-unsupported = Командная строка VS Code не сделана для системы или процессора этого хоста.

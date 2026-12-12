@@ -1,12 +1,11 @@
-# Starting or talking to the herdr server. Terminal > Reconnect is a menu
-# command.
+# Запуск или обмен с сервером herdr. Terminal > Reconnect — команда меню.
 
-error-daemon-cancelled = daemon startup cancelled
-# $status is how the server ended, in the system's words.
-error-daemon-exited = herdr server exited before accepting connections: { $status }. Check the Herdr server log.
-# The server reported an error without saying what it was.
-error-daemon-response = Invalid daemon error
-# $error is the system's text.
-error-daemon-spawn = Could not start herdr server: { $error }. Use Terminal > Reconnect to retry.
-# $path is the server's socket.
-error-daemon-timeout = Timed out waiting for herdr server at { $path }. Check the Herdr server log and use Terminal > Reconnect.
+error-daemon-cancelled = запуск демона отменён
+# $status — как завершился сервер, словами системы.
+error-daemon-exited = сервер herdr завершился до принятия соединений: { $status }. Проверьте журнал сервера Herdr.
+# Сервер сообщил об ошибке, не сказав, в чём она.
+error-daemon-response = Неверная ошибка демона
+# $error — текст системы.
+error-daemon-spawn = Не удалось запустить сервер herdr: { $error }. Используйте Terminal > Reconnect для повтора.
+# $path — сокет сервера.
+error-daemon-timeout = Время ожидания сервера herdr по адресу { $path } истекло. Проверьте журнал сервера Herdr и используйте Terminal > Reconnect.

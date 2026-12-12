@@ -1,29 +1,30 @@
-# The VS Code server the app reaches or starts for code tabs.
+# Сервер VS Code, к которому приложение подключается или запускает
+# для вкладок кода.
 
-# $status is how the process ended, in the system's words.
-error-code-server-exited = VS Code stopped ({ $status }).
-error-code-server-no-data-dir = There is no folder for the app's data. Set HOME.
-error-code-server-no-free-port = Could not find a free port for VS Code.
-# $status is an HTTP status code, such as 404.
-error-code-server-not-server = This address is not a VS Code server (HTTP { $status }).
-error-code-server-port-check = Could not check port { $port } on 127.0.0.1.
-# `port` is a config key under the [code] table.
-error-code-server-port-taken = Port { $port } on 127.0.0.1 is in use by another program. Quit it, or remove `port` under [code] in config-gpui.local.toml to pick another one; VS Code then starts without the settings it kept for this port.
-error-code-server-silent = VS Code did not answer within { $seconds } seconds.
-# $program is the path of the program that did not start.
-error-code-server-spawn = Could not start { $program }.
-# $status is an HTTP status code, such as 500.
-error-code-server-status = The VS Code server answered HTTP { $status }.
-error-code-server-token-file = Could not use the VS Code token file { $path }.
-error-code-server-token-random = Could not make a VS Code connection token.
-# ?tkn= is the part of the address that carries the token.
-error-code-server-token-refused = The server refused the connection token. Use the address it prints, with its ?tkn=.
-# $address is the server's host and port. $reason is why no answer came.
+# $status — как завершился процесс, словами системы.
+error-code-server-exited = VS Code остановился ({ $status }).
+error-code-server-no-data-dir = Нет папки для данных приложения. Задайте HOME.
+error-code-server-no-free-port = Не удалось найти свободный порт для VS Code.
+# $status — код состояния HTTP, например 404.
+error-code-server-not-server = Этот адрес не сервер VS Code (HTTP { $status }).
+error-code-server-port-check = Не удалось проверить порт { $port } на 127.0.0.1.
+# `port` — ключ конфига в таблице [code].
+error-code-server-port-taken = Порт { $port } на 127.0.0.1 занят другой программой. Закройте её или удалите `port` в [code] из config-gpui.local.toml, чтобы выбрать другой; тогда VS Code запустится без настроек, сохранённых для этого порта.
+error-code-server-silent = VS Code не ответил в течение { $seconds } секунд.
+# $program — путь программы, которая не запустилась.
+error-code-server-spawn = Не удалось запустить { $program }.
+# $status — код состояния HTTP, например 500.
+error-code-server-status = Сервер VS Code ответил HTTP { $status }.
+error-code-server-token-file = Не удалось использовать файл токена VS Code { $path }.
+error-code-server-token-random = Не удалось создать токен соединения VS Code.
+# ?tkn= — часть адреса, несущая токен.
+error-code-server-token-refused = Сервер отклонил токен соединения. Используйте адрес, который он печатает, с его ?tkn=.
+# $address — хост и порт сервера. $reason — почему ответа не было.
 error-code-server-unreachable = { $reason ->
-    [refused] Connection refused at { $address }.
-    [timeout] No answer within 3 seconds at { $address }.
-    [unknown-host] Unknown host at { $address }.
-   *[other] No connection at { $address }.
+    [refused] Соединение отклонено на { $address }.
+    [timeout] Нет ответа в течение 3 секунд на { $address }.
+    [unknown-host] Неизвестный хост на { $address }.
+   *[other] Нет соединения на { $address }.
 }
-error-code-server-watch = Could not watch the VS Code process.
-error-code-server-worker = Could not start the VS Code worker.
+error-code-server-watch = Не удалось следить за процессом VS Code.
+error-code-server-worker = Не удалось запустить рабочий процесс VS Code.

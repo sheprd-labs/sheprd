@@ -1,7 +1,6 @@
-# Sending work to another host.
+# Отправка работы на другой хост.
 
 error-dispatch-busy = Другой хост ещё настраивается. Дождитесь завершения.
-# $host is a host's name.
-error-dispatch-host-unavailable = { $host } недоступен для скрипта. Выберите другой хост.
+# $host — имя хоста.
+error-dispatch-host-unavailable = { $host } недоступен для сценария. Выберите другой хост.
 error-dispatch-invalid-history = Неверная сохранённая история отправки
-

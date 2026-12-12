@@ -1,27 +1,27 @@
-# Failures reading or saving a sign-in (GitHub, a cloud provider) in the
-# system keyring or the private credential file. Keep config keys and
-# values (allow_plaintext_credentials = true, [github], [coder]) and the
-# environment variables GH_TOKEN and GITHUB_TOKEN as they are.
+# Сбои чтения или сохранения входа (GitHub, облачный провайдер) в системной
+# связке ключей или приватном файле учётных данных. Сохраните ключи и
+# значения конфига (allow_plaintext_credentials = true, [github], [coder])
+# и переменные окружения GH_TOKEN и GITHUB_TOKEN как есть.
 
-error-credentials-encoding = Invalid GitHub credential encoding.
-error-credentials-io = Cannot access private credential file.
-# macOS only.
-error-credentials-keychain-read = Cannot read GitHub Keychain entry. Unlock your login Keychain or set GH_TOKEN.
-# macOS only.
-error-credentials-keychain-write = GitHub Keychain update failed. Unlock your login Keychain and try again.
-# 0600 is the file's Unix permissions: only its owner can read and write it.
-error-credentials-permissions = Cannot access private credential file. Require an owned directory and regular 0600 file; symlinks are rejected.
-error-credentials-policy = No secure credential store configured. Explicitly opt in with allow_plaintext_credentials = true in the [github] or [coder] table, or use GH_TOKEN / GITHUB_TOKEN for GitHub.
-# Linux only.
-error-credentials-secret-service-read = Cannot read GitHub sign-in from the desktop keyring. Unlock your keyring or set GH_TOKEN.
-# Linux only. Secret Service is the desktop keyring's protocol; GNOME
-# Keyring, KWallet, and KeePassXC are programs that provide it.
-error-credentials-secret-service-unavailable = No desktop keyring (Secret Service) is running. Start GNOME Keyring, KWallet, or KeePassXC, or set [github] allow_plaintext_credentials = true, or use GH_TOKEN / GITHUB_TOKEN.
-# Linux only.
-error-credentials-secret-service-write = GitHub keyring update failed. Unlock your desktop keyring and try again.
-error-credentials-unsupported = No GitHub credential store is available on this platform. Use GH_TOKEN / GITHUB_TOKEN.
+error-credentials-encoding = Неверная кодировка учётных данных GitHub.
+error-credentials-io = Нет доступа к приватному файлу учётных данных.
+# Только macOS.
+error-credentials-keychain-read = Не удалось прочитать запись GitHub в Keychain. Разблокируйте входную связку ключей или задайте GH_TOKEN.
+# Только macOS.
+error-credentials-keychain-write = Обновление GitHub Keychain не удалось. Разблокируйте входную связку ключей и повторите.
+# 0600 — права Unix-файла: читать и писать может только владелец.
+error-credentials-permissions = Нет доступа к приватному файлу учётных данных. Требуется принадлежащая пользователю папка и обычный файл с правами 0600; символические ссылки отклоняются.
+error-credentials-policy = Нет безопасного хранилища учётных данных. Явно включите allow_plaintext_credentials = true в таблице [github] или [coder], либо используйте GH_TOKEN / GITHUB_TOKEN для GitHub.
+# Только Linux.
+error-credentials-secret-service-read = Не удалось прочитать вход GitHub из связки ключей рабочего стола. Разблокируйте связку ключей или задайте GH_TOKEN.
+# Только Linux. Secret Service — протокол связки ключей рабочего стола;
+# GNOME Keyring, KWallet и KeePassXC — программы, которые его предоставляют.
+error-credentials-secret-service-unavailable = Связка ключей рабочего стола (Secret Service) не запущена. Запустите GNOME Keyring, KWallet или KeePassXC, либо задайте [github] allow_plaintext_credentials = true, либо используйте GH_TOKEN / GITHUB_TOKEN.
+# Только Linux.
+error-credentials-secret-service-write = Обновление связки ключей GitHub не удалось. Разблокируйте связку ключей рабочего стола и повторите.
+error-credentials-unsupported = На этой платформе нет хранилища учётных данных GitHub. Используйте GH_TOKEN / GITHUB_TOKEN.
 
-# Windows only.
-error-credentials-credential-manager-read = Cannot read a saved sign-in from Windows Credential Manager. Sign in again, or set GH_TOKEN for GitHub.
-# Windows only.
-error-credentials-credential-manager-write = Windows Credential Manager update failed. Try again.
+# Только Windows.
+error-credentials-credential-manager-read = Не удалось прочитать сохранённый вход из Windows Credential Manager. Войдите снова или задайте GH_TOKEN для GitHub.
+# Только Windows.
+error-credentials-credential-manager-write = Обновление Windows Credential Manager не удалось. Повторите попытку.

@@ -1,10 +1,10 @@
-# Failures reaching or serving the control socket that `sheprd <command>`
-# uses to drive the running app. $path is the socket or named pipe; $error
-# is the system's own words.
+# Сбои подключения или обслуживания управляющего сокета, который использует
+# команда `sheprd <command>` для управления запущенным приложением.
+# $path — сокет или именованный канал; $error — слова системы.
 
-error-control-message-size = Control request or response exceeds { $limit } bytes
-error-control-no-response = Sheprd closed the control connection without answering
-error-control-pipe-foreign = { $path } is held by something other than this user's Sheprd, so it is not used
-error-control-socket-in-use = Another Sheprd already serves { $path }
-error-control-unavailable = Sheprd is not running, or its control socket { $path } is unreachable: { $error }
-error-control-user = Could not identify the Windows user: { $error }
+error-control-message-size = Запрос или ответ управления превышает { $limit } байт
+error-control-no-response = Sheprd закрыл управляющее соединение без ответа
+error-control-pipe-foreign = { $path } занят чем-то, кроме Sheprd этого пользователя, поэтому он не используется
+error-control-socket-in-use = Другой Sheprd уже обслуживает { $path }
+error-control-unavailable = Sheprd не запущен или его управляющий сокет { $path } недоступен: { $error }
+error-control-user = Не удалось определить пользователя Windows: { $error }
