@@ -547,6 +547,31 @@ impl SheprdWindow {
         Scrollbar::new(pane, self.cell_width, self.config.terminal.line_height())
     }
 
+    /// Widens a pane's thumb while the pointer is over its track or holds
+    /// it, redrawing only when that changes.
+    pub(crate) fn hover_scrollbar(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let held = self.scrollbar_drag.as_ref().filter(|drag| drag.held);
+        let local = position - self.bounds.origin;
+        let cell_height = self.config.terminal.line_height();
+        let hot = self
+            .live
+            .surface
+            .as_deref()
+            .filter(|surface| surface.popup.is_none())
+            .and_then(|surface| {
+                surface.panes.iter().find_map(|pane| {
+                    let bar = Scrollbar::new(pane, self.cell_width, cell_height)?;
+                    let holds = held.is_some_and(|drag| drag.pane == pane.pane_id);
+                    (holds || bar.track.contains(&local)).then_some(bar.track)
+                })
+            });
+        let mut painter = self.painter.borrow_mut();
+        if painter.hot_scrollbar != hot {
+            painter.hot_scrollbar = hot;
+            cx.notify();
+        }
+    }
+
     /// Grabs the thumb where pressed, or jumps it under the pointer when the
     /// press lands on the track.
     pub(crate) fn scrollbar_mouse_down(

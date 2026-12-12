@@ -13,7 +13,7 @@ pub(crate) mod reader;
 /// Lines of notes kept visible however short the window.
 const MIN_NOTES_LINES: f32 = 4.;
 const MAX_NOTES_LINES: f32 = 14.;
-const THUMB_WIDTH: f32 = 4.;
+const THUMB_WIDTH: f32 = crate::scrollbar::REST;
 const MIN_THUMB: f32 = 16.;
 
 /// The thumb of the notes' scrollbar: where `max` pixels of overflow, scrolled
@@ -35,7 +35,7 @@ pub(crate) fn scroll_thumb(
     let top = (height - thumb) * scrolled / max;
     Some(Bounds::new(
         point(
-            viewport.right() - px(THUMB_WIDTH + 2.),
+            viewport.right() - px(THUMB_WIDTH + crate::scrollbar::INSET),
             viewport.top() + px(top),
         ),
         size(px(THUMB_WIDTH), px(thumb)),
@@ -46,7 +46,7 @@ pub(crate) fn scroll_thumb(
 /// the content lays out, so the thumb follows this frame's scroll position
 /// rather than the previous one's.
 fn scroll_bar(scroll: &ScrollHandle, theme: &crate::config::Theme) -> Canvas<()> {
-    let thumb = rgba((theme.muted << 8) | 0x99);
+    let thumb = rgba((theme.muted << 8) | crate::scrollbar::ALPHA);
     let handle = scroll.clone();
     canvas(
         |_, _, _| (),
