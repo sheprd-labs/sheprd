@@ -132,7 +132,7 @@ fn memory_of(used: f64, total: f64) -> Option<Memory> {
 
 /// MiB in bytes; None when negative or not a number.
 fn bytes(mib: f64) -> Option<u64> {
-    (mib.is_finite() && mib >= 0.).then(|| (mib * MIB) as u64)
+    (mib.is_finite() && mib >= 0.).then_some((mib * MIB) as u64)
 }
 
 fn percent(value: f64) -> f32 {
