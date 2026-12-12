@@ -56,6 +56,7 @@ impl SheprdWindow {
         crate::capacity::set_recording(self.config.record_capacity);
         #[cfg(feature = "bedside")]
         crate::system_load::set_bedside(self.config.features.bedside);
+        crate::system_load::set_interval(self.config.system_load.interval);
         if !self.config.show_system_load
             && !self.config.record_capacity
             && !self.config.gpu_sampled()

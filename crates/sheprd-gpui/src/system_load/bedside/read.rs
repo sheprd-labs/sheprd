@@ -97,6 +97,11 @@ impl Described {
         }
     }
 
+    /// Each card's series prefix (`g0`, `a0`, ...).
+    pub(super) fn cards(&self) -> impl Iterator<Item = &str> {
+        self.cards.iter().map(|card| card.prefix.as_str())
+    }
+
     pub(super) fn sample(&self, live: &Live<'_>, gpu: bool) -> Sample {
         let memory = mib(live, "mem.used")
             .zip(mib(live, "mem.total"))

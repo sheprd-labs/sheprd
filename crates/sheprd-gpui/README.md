@@ -1392,7 +1392,7 @@ directory, and uptime in its tooltip. With more than one host, each
 host row in the sidebar shows its own: right-aligned gauges after the name in
 compact layouts, and the sparkline and meter on a second line otherwise. This
 machine is read in process; each connected Linux or macOS remote host is read
-every two seconds over its own SSH shell, kept open while the host is connected
+every two seconds (see `[system_load] interval` below) over its own SSH shell, kept open while the host is connected
 (`/proc` on Linux; `vm_stat` and a one-second `iostat` on macOS; `df -Pk
 "$HOME"` on both, with `/proc/uptime` on Linux and `kern.boottime` on macOS).
 A Windows SSH host, whose login shell is `cmd.exe` or PowerShell (or Git
@@ -1424,6 +1424,26 @@ holding `/home` (`/Users` on macOS), as bedside does not say where its user's
 home is. The load tooltip says **From bedside** while a host is read this way,
 and `sheprd system --json` adds `"bedside": true`. Windows SSH hosts keep
 their PowerShell reading.
+
+A host read through bedside is read as often as its daemon samples (its
+`interval`, a second by default) rather than every two seconds, and its
+graphs start full: on connecting, and again after a reconnect, Sheprd reads
+the last 32 seconds of CPU (and each GPU's usage, when it is shown) from the
+daemon's stored history, in one request bounded to three seconds; a daemon
+that cannot answer leaves the graphs to fill from live samples. Each
+sparkline bar covers two seconds, the mean of the readings in it, so the
+graphs span the same 32 seconds at one sample a second as at one every two;
+a host read less often gets a bar per reading.
+
+`[system_load] interval` sets how often hosts are read: `"bedside"` (the
+default) follows each bedside daemon and reads every other host every two
+seconds; a number of seconds (`interval = 5`, `interval = 1.5`) reads every
+host that often, bedside or not. No host is read more than once a second,
+even from a daemon that samples faster, nor less than once a minute; the
+windows redraw for newer readings at most as often as the most often read
+host. `sheprd config set system_load.interval 5` changes it while Sheprd
+runs, and `sheprd system` prints the selected host's interval (`Every   1 s`,
+`"interval_seconds"` with `--json`).
 
 GPU and video memory are off by default, with a setting each for the status
 bar and the sidebar. Top-level `show_gpu_load = true`, or **GPU and video
@@ -2955,7 +2975,8 @@ restart an agent already waiting on you counts as new once.
 To tell when a machine needs replacing, Sheprd keeps 90 days of each host's
 CPU and memory in `capacity.json` in its state directory. Every half hour
 keeps its busy peak: the level the host stayed under for all but the
-busiest 5% of the samples taken every two seconds. A short spike does not
+busiest 5% of the samples taken in it (every two seconds, or as
+`[system_load] interval` says). A short spike does not
 count, a long afternoon at full load does. Memory is the share of the total
 in use. Hours Sheprd was not running, or a host was not connected, stay
 empty rather than read as idle.

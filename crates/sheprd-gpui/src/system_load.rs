@@ -1,6 +1,6 @@
 //! CPU, memory and GPU of each host the window lists, for the status bar and
 //! the sidebar's host rows. Every host has its own worker thread sampling it every
-//! couple of seconds: this machine through `sysinfo`, a remote host over one
+//! couple of seconds (`[system_load] interval`, `cadence`): this machine through `sysinfo`, a remote host over one
 //! SSH shell (PowerShell on a Windows host), and a WSL distribution over one
 //! `wsl.exe` shell, kept open between samples. With `[features] bedside` on,
 //! this machine and SSH hosts that run a bedside daemon are read from it
@@ -11,8 +11,10 @@
 
 #[cfg(feature = "bedside")]
 mod bedside;
+mod cadence;
 mod error;
 mod gpu;
+mod history;
 mod hosted;
 mod render;
 mod sample;
@@ -24,6 +26,8 @@ mod tests;
 // Each window's config turns bedside sampling on or off.
 #[cfg(feature = "bedside")]
 pub(crate) use bedside::set_enabled as set_bedside;
+// ... and how often hosts are sampled.
+pub(crate) use cadence::set as set_interval;
 pub(crate) use error::Error;
 // A host's load as data, for the layouts that draw it themselves.
 pub(crate) use hosted::host_load;
@@ -42,27 +46,26 @@ pub(crate) use render::{
 pub(crate) use sample::Sample;
 // Settings' live preview and tests build samples with a GPU or disk.
 pub(crate) use gpu::Gpu;
+pub(crate) use history::HISTORY;
+use history::Trend;
 pub(crate) use sample::{Disk, Memory};
 use sample::{Os, Ticks};
 use sheprd_remote_control::disk::HomeDisk;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     sync::{
         Condvar, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const INTERVAL: Duration = Duration::from_secs(2);
 /// A host that could not be reached is tried again after this long.
 const RETRY: Duration = Duration::from_secs(30);
 /// macOS hosts spend one second of this measuring CPU.
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
-/// CPU samples kept for the sparklines.
-pub(crate) const HISTORY: usize = 16;
 /// Each host takes a thread and a shell kept open. A fleet of dozens of
 /// hosts all get one; an unbounded endpoint list still cannot start more.
 const HOST_LIMIT: usize = 64;
@@ -96,6 +99,8 @@ enum Source {
         target: String,
         /// Whether the session's script probes the GPU.
         gpu: bool,
+        /// How often the script answers.
+        every: Duration,
         ticks: Option<Ticks>,
     },
 }
@@ -111,7 +116,7 @@ impl Source {
         // not asked again for a while.
         #[cfg(feature = "bedside")]
         if !windows && !Self::demo(host) && bedside::wanted(host, Instant::now()) {
-            match bedside::Bedside::open(host) {
+            match bedside::Bedside::open(host, gpu) {
                 Ok(source) => {
                     bedside::record_found(host);
                     return Ok(Self::Bedside(Box::new(source)));
@@ -182,23 +187,57 @@ impl Source {
     /// PowerShell, gives none. Answers come a period apart, so its counters
     /// measure CPU usage up to the next.
     fn windows(target: &str, gpu: bool) -> Result<Self> {
-        let mut session = WindowsSession::connect(target, &windows::script(gpu)).map_err(remote)?;
+        let every = cadence::interval(cadence::setting(), None);
+        let mut session =
+            WindowsSession::connect(target, &windows::script(gpu, every)).map_err(remote)?;
         let text = session.sample(STEP_TIMEOUT).map_err(remote)?;
         let ticks = sample::parse(&text, None)?.ticks;
         Ok(Self::Windows {
             session,
             target: target.to_owned(),
             gpu,
+            every,
             ticks,
         })
     }
 
     fn is_bedside(&self) -> bool {
+        self.bedside_interval().is_some()
+    }
+
+    /// How often the host's bedside daemon samples, when it is read
+    /// through one.
+    fn bedside_interval(&self) -> Option<Duration> {
         #[cfg(feature = "bedside")]
-        if let Self::Bedside(_) = self {
-            return true;
+        if let Self::Bedside(source) = self {
+            return Some(source.interval());
         }
-        false
+        None
+    }
+
+    /// When the last sample was taken, Unix milliseconds: the daemon's
+    /// clock for a bedside host, so its live samples and its stored
+    /// history fall in the same sparkline bars; now for any other.
+    fn time(&self) -> i64 {
+        #[cfg(feature = "bedside")]
+        if let Self::Bedside(source) = self
+            && let Some(time) = source.time()
+        {
+            return time;
+        }
+        now_millis()
+    }
+
+    /// Fills `trend` from the history a bedside daemon gave on connecting.
+    fn backfill(&mut self, trend: &mut Trend) {
+        #[cfg(feature = "bedside")]
+        if let Self::Bedside(source) = self
+            && let Some(backfill) = source.take_backfill()
+        {
+            backfill.fill(trend);
+        }
+        #[cfg(not(feature = "bedside"))]
+        let _ = trend;
     }
 
     /// `gpu` probes the host's cards too; without it no GPU tool runs.
@@ -252,13 +291,17 @@ impl Source {
                 session,
                 target,
                 gpu: probing,
+                every,
                 ticks,
             } => {
-                // The script knows whether to probe the GPU from its start.
-                if *probing != gpu {
-                    *session =
-                        WindowsSession::connect(target, &windows::script(gpu)).map_err(remote)?;
+                // The script knows whether to probe the GPU, and how often
+                // to answer, from its start.
+                let wanted = cadence::interval(cadence::setting(), None);
+                if *probing != gpu || *every != wanted {
+                    *session = WindowsSession::connect(target, &windows::script(gpu, wanted))
+                        .map_err(remote)?;
                     *probing = gpu;
+                    *every = wanted;
                 }
                 let text = session.sample(STEP_TIMEOUT).map_err(remote)?;
                 let answer = sample::parse(&text, *ticks)?;
@@ -267,6 +310,14 @@ impl Source {
             }
         }
     }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 /// A demo host's `count`th sample: busy, with CPU rising and falling as
@@ -365,12 +416,16 @@ fn gpu_wanted() -> bool {
         .any(|wanted| *wanted)
 }
 
-/// A worker's sample and where it came from.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// A worker's sample, where it came from, and the host's recent history,
+/// which the worker keeps so that every window shows all of it.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Taken {
     pub sample: Sample,
     /// Read from the host's bedside daemon.
     pub bedside: bool,
+    pub trend: Trend,
+    /// How long the worker waits before its next sample.
+    pub interval: Option<Duration>,
 }
 
 fn spawn(host: Host) -> Option<Reader<Taken>> {
@@ -389,18 +444,30 @@ fn run(host: &Host, feed: &Feed<Taken>) {
     let mut source: Option<Source> = None;
     // Once a host answers through PowerShell it stays a Windows host.
     let mut windows = false;
+    // Kept across reconnects, so a bedside daemon's history fills the gap.
+    let mut trend = Trend::default();
     loop {
         let gpu = gpu_wanted();
         #[cfg(feature = "bedside")]
-        reconsider(host, &mut source, Instant::now());
+        reconsider(host, &mut source, Instant::now(), gpu);
         let opened = match source.take() {
             Some(source) => Ok(source),
             None => Source::open(host, windows, gpu),
         };
         let result = opened.and_then(|mut opened| {
             windows |= matches!(opened, Source::Windows { .. });
+            opened.backfill(&mut trend);
             let bedside = opened.is_bedside();
-            let sample = opened.sample(gpu).map(|sample| Taken { sample, bedside });
+            let interval = cadence::interval(cadence::setting(), opened.bedside_interval());
+            let sample = opened.sample(gpu).map(|sample| {
+                trend.record(opened.time(), &sample);
+                Taken {
+                    sample,
+                    bedside,
+                    trend: trend.clone(),
+                    interval: Some(interval),
+                }
+            });
             // A failed remote step leaves the shell unusable; reconnect.
             if sample.is_ok() || matches!(opened, Source::Local { .. }) {
                 source = Some(opened);
@@ -408,12 +475,22 @@ fn run(host: &Host, feed: &Feed<Taken>) {
             sample
         });
         if let Ok(taken) = &result {
-            crate::capacity::record(host, &taken.sample, std::time::SystemTime::now());
+            crate::capacity::record(host, &taken.sample, SystemTime::now());
         }
-        let due = Instant::now() + if result.is_ok() { INTERVAL } else { RETRY };
+        let due = Instant::now() + wait_after(&result);
         if !feed.publish(result) || !feed.wait(due) {
             return;
         }
+    }
+}
+
+/// How long a worker waits after `result`: its interval after a sample,
+/// and [`RETRY`] after a failure, so a host that cannot be reached, or
+/// answers too slowly, is not dialled again on every tick.
+fn wait_after(result: &Result<Taken>) -> Duration {
+    match result {
+        Ok(taken) => taken.interval.unwrap_or(cadence::DEFAULT),
+        Err(_) => RETRY,
     }
 }
 
@@ -422,11 +499,11 @@ fn run(host: &Host, feed: &Feed<Taken>) {
 /// one is due to be asked again. A host still without one keeps its source,
 /// so its CPU counters and shell carry on.
 #[cfg(feature = "bedside")]
-fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant) {
+fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant, gpu: bool) {
     match source {
         Some(Source::Bedside(_)) if !bedside::enabled() => *source = None,
         Some(Source::Local { .. } | Source::Remote { .. }) if bedside::wanted(host, now) => {
-            match bedside::Bedside::open(host) {
+            match bedside::Bedside::open(host, gpu) {
                 Ok(opened) => {
                     bedside::record_found(host);
                     *source = Some(Source::Bedside(Box::new(opened)));
@@ -446,14 +523,14 @@ fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant) {
 #[derive(Default)]
 pub(crate) struct Reading {
     latest: Option<Sample>,
-    /// Recent CPU usage, oldest first.
-    history: VecDeque<f32>,
-    /// Recent GPU usage, oldest first; empty on a host without one.
-    gpu_history: VecDeque<f32>,
+    /// Recent CPU and GPU usage.
+    trend: Trend,
     /// Why the latest sample failed; the last good one stays shown.
     error: Option<String>,
     /// The latest sample came from the host's bedside daemon.
     bedside: bool,
+    /// How often the host is sampled, as its worker last said.
+    interval: Option<Duration>,
 }
 
 impl Reading {
@@ -470,12 +547,14 @@ impl Reading {
         self.latest.as_ref()
     }
 
+    /// Recent CPU usage, a bar per [`history::BAR`], oldest first.
     pub fn history(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
-        self.history.iter().copied()
+        self.trend.cpu.values()
     }
 
+    /// Recent GPU usage, oldest first; empty on a host without one.
     pub fn gpu_history(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
-        self.gpu_history.iter().copied()
+        self.trend.gpu.values()
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -487,38 +566,49 @@ impl Reading {
         self.bedside
     }
 
-    /// Takes a worker's answer, as [`Self::apply`] does a sample.
+    /// How often the host is sampled; None until its worker answers.
+    pub fn interval(&self) -> Option<Duration> {
+        self.interval
+    }
+
+    /// Takes a worker's answer, with the history it keeps. True as for
+    /// [`Self::apply`], or when the sample's source changed.
     fn take(&mut self, answer: &Result<Taken>) -> bool {
         match answer {
             Ok(taken) => {
                 let moved = std::mem::replace(&mut self.bedside, taken.bedside) != taken.bedside;
-                self.apply(&Ok(taken.sample)) || moved
+                self.interval = taken.interval;
+                self.trend.clone_from(&taken.trend);
+                self.show(taken.sample) || moved
             }
             Err(error) => self.fail(error),
         }
     }
 
-    /// Takes a worker's answer. True when it changes what a host shows at
-    /// a glance: its first sample, or a failure starting or ending; a newer
+    /// Takes a sample with no history of its own, a bar per sample (a
+    /// drawing fixture). True when it changes what a host shows at a
+    /// glance: its first sample, or a failure starting or ending; a newer
     /// sample of a host already shown is not.
     fn apply(&mut self, result: &Result<Sample>) -> bool {
-        let first = self.latest.is_none();
-        let failed = self.error.is_some();
         match result {
             Ok(sample) => {
-                let sample = *sample;
-                push(&mut self.history, sample.cpu);
+                self.trend.cpu.push(sample.cpu);
                 match sample.gpu {
-                    Some(gpu) => push(&mut self.gpu_history, gpu.busy),
-                    // A card that stops answering takes its graph with it.
-                    None => self.gpu_history.clear(),
+                    Some(gpu) => self.trend.gpu.push(gpu.busy),
+                    None => self.trend.gpu.clear(),
                 }
-                self.latest = Some(sample);
-                self.error = None;
+                self.show(*sample)
             }
-            Err(error) => return self.fail(error),
+            Err(error) => self.fail(error),
         }
-        (first && self.latest.is_some()) || failed != self.error.is_some()
+    }
+
+    /// Shows `sample` as the latest, as [`Self::apply`] says.
+    fn show(&mut self, sample: Sample) -> bool {
+        let first = self.latest.is_none();
+        let failed = self.error.take().is_some();
+        self.latest = Some(sample);
+        first || failed
     }
 
     /// Takes a failed sample; true when the host was not failing before.
@@ -528,17 +618,6 @@ impl Reading {
             .replace(crate::i18n::errors::with_causes(error))
             .is_none()
     }
-}
-
-/// Keeps the last [`HISTORY`] values.
-fn push(history: &mut VecDeque<f32>, value: Option<f32>) {
-    let Some(value) = value else {
-        return;
-    };
-    if history.len() == HISTORY {
-        history.pop_front();
-    }
-    history.push_back(value);
 }
 
 #[derive(Default)]
@@ -602,9 +681,10 @@ impl SystemLoad {
     ///
     /// Every host samples on its own clock, so with many hosts a sample
     /// lands every few frames. Newer samples of hosts already shown are
-    /// therefore reported at most once per [`INTERVAL`], drawing them all
-    /// together; a host added, dropped, answering for the first time, or
-    /// starting or ending a failure is reported at once.
+    /// therefore reported at most once per interval of the most often
+    /// sampled host (`cadence::redraw`), drawing them all together; a host
+    /// added, dropped, answering for the first time, or starting or ending
+    /// a failure is reported at once.
     pub fn poll(&mut self, hosts: impl IntoIterator<Item = Host>, gpu: bool) -> bool {
         self.poll_at(hosts, gpu, Instant::now())
     }
@@ -637,9 +717,14 @@ impl SystemLoad {
                 }
             }
         }
+        let every = cadence::redraw(
+            self.monitors
+                .values()
+                .filter_map(|monitor| monitor.reading.interval),
+        );
         let due = self
             .reported
-            .is_none_or(|at| now.saturating_duration_since(at) >= INTERVAL);
+            .is_none_or(|at| now.saturating_duration_since(at) >= every);
         if self.pending && (changed || due) {
             self.pending = false;
             self.reported = Some(now);

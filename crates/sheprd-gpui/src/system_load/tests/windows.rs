@@ -2,6 +2,7 @@
 //! the stream, and, on Windows, the script run by a real PowerShell.
 use super::*;
 use crate::system_load::{sample::Disk, windows::script};
+use std::time::Duration;
 
 /// Two answers as [`SCRIPT`] prints them, two seconds apart, with CRLF line
 /// endings: 24 cores, 64 GiB of memory, one NVIDIA card.
@@ -75,12 +76,15 @@ fn the_script_carries_the_gpu_choice_and_the_interval() {
         (true, "$herdrGpu = $true\n"),
         (false, "$herdrGpu = $false\n"),
     ] {
-        let script = script(gpu);
+        let script = script(gpu, Duration::from_secs(2));
         assert!(script.contains(line), "{gpu}");
         assert!(script.contains("cpu-idle"));
         assert!(script.contains("Start-Sleep -Seconds 2\n"));
         assert!(!script.contains("__"), "every placeholder is filled");
     }
+    // A setting of a second and a half waits two, so answers never pile up.
+    let slower = script(false, Duration::from_millis(1500));
+    assert!(slower.contains("Start-Sleep -Seconds 2\n"));
 }
 
 /// The load script run by this machine's own PowerShell: answers keep coming
@@ -138,7 +142,10 @@ fn a_windows_ssh_host_is_sampled_through_powershell() {
 #[test]
 fn the_load_script_fits_the_command_line() {
     for gpu in [false, true] {
-        let length = crate::windows_host::tests::remote_command_length(&script(gpu));
+        let length = crate::windows_host::tests::remote_command_length(&script(
+            gpu,
+            Duration::from_secs(60),
+        ));
         assert!(length < crate::windows_host::COMMAND_LIMIT, "{length}");
     }
 }

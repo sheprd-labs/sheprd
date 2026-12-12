@@ -3,8 +3,11 @@
 //! socket or pipe; an SSH host's through `ssh HOST bedside connect --stdio`,
 //! which carries bedside's protocol to the host's local socket, so no TCP
 //! listener or token is needed and SSH authenticates the connection as it
-//! does the shell. The daemon pushes a sample every second; each of ours
-//! takes the newest one it sent.
+//! does the shell. The daemon pushes a sample every second (its info's
+//! `interval`); each of ours takes the newest one it sent, as often as the
+//! daemon samples unless `[system_load] interval` says otherwise
+//! (`cadence`). On connecting, the sparklines' window is read from the
+//! daemon's stored history first (`backfill`), so the graphs start full.
 //!
 //! A host without a usable bedside (not installed, not running, or another
 //! protocol) is sampled as before, through `sysinfo` or its SSH shell, and
@@ -12,11 +15,14 @@
 //! asked again after [`MISSING_SSH`] (this machine after [`MISSING_LOCAL`],
 //! as looking costs only a socket connect).
 
+mod backfill;
 mod read;
 
-use super::{Error, STEP_TIMEOUT, Sample};
+pub(super) use backfill::Backfill;
+
+use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
-use bedside_client::{Addr, Client, ConnError, Info, Subscription, proto};
+use bedside_client::{Addr, Client, ConnError, Subscription, proto};
 use read::Described;
 use std::{
     collections::HashMap,
@@ -25,7 +31,7 @@ use std::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Finds `bedside` where per-user installs put it: a noninteractive SSH
@@ -133,20 +139,31 @@ pub(super) struct Bedside {
     /// Live samples; over SSH it owns `ssh`, killed and reaped on drop.
     live: Subscription,
     host: Described,
+    /// How often the daemon samples.
+    interval: Duration,
+    /// When the newest sample read was taken, Unix seconds by the host's
+    /// clock.
+    time: i64,
+    /// The stored history read on connecting, until the worker takes it.
+    backfill: Option<Backfill>,
     /// The SSH host's shared channel. Declared after `live` so that it is
     /// freed after `ssh` is reaped.
     _channel: Option<sheprd_client::SshChannel>,
 }
 
 impl Bedside {
-    /// Connects to `host`'s bedside and subscribes to its samples; fails
-    /// when the host has none, it is not running, or it speaks another
-    /// protocol. May wait up to [`STEP_TIMEOUT`]: call it off the UI thread.
-    pub(super) fn open(host: &Host) -> Result<Self> {
+    /// Connects to `host`'s bedside, reads the sparklines' window from its
+    /// history (`gpu`: each card's too) and subscribes to its samples;
+    /// fails when the host has none, it is not running, or it speaks
+    /// another protocol. May wait up to [`STEP_TIMEOUT`] for each answer:
+    /// call it off the UI thread.
+    pub(super) fn open(host: &Host, gpu: bool) -> Result<Self> {
+        let now = SystemTime::now();
         match host {
             Host::Local => {
                 let client = Client::connect(&Addr::Local(local_socket())).map_err(failed)?;
-                Self::start(client, None, crate::config::home().ok().as_deref())
+                let home = crate::config::home().ok();
+                Self::start(client, None, home.as_deref(), gpu, now)
             }
             Host::Ssh(target) => {
                 let (mut command, channel) = sheprd_client::shared_script_command(
@@ -156,49 +173,69 @@ impl Bedside {
                 )?;
                 command.stderr(Stdio::null());
                 let client = Client::over_command(command).map_err(failed)?;
-                Self::start(client, channel, None)
+                Self::start(client, channel, None, gpu, now)
             }
             _ => Err(Error::BedsideUnsupported.into()),
         }
     }
 
-    /// Reads the daemon's info and subscribes; `channel` carries the
-    /// connection, if one does. `home` is the home directory, when known,
-    /// whose filesystem is the disk shown; else it is guessed.
+    /// Reads the daemon's info and history up to `now`, and subscribes;
+    /// `channel` carries the connection, if one does. `home` is the home
+    /// directory, when known, whose filesystem is the disk shown; else it
+    /// is guessed.
     pub(super) fn start(
-        client: Client,
+        mut client: Client,
         channel: Option<sheprd_client::SshChannel>,
         home: Option<&std::path::Path>,
+        gpu: bool,
+        now: SystemTime,
     ) -> Result<Self> {
-        // On failure `subscribe` has dropped the client, and with it `ssh`,
-        // before `channel` goes.
-        let (live, info) = subscribe(client)?;
+        // On failure the client is dropped, and with it `ssh`, before
+        // `channel` goes.
+        client.set_timeout(Some(STEP_TIMEOUT));
+        let info = client.info().map_err(failed)?;
+        if info.proto() != Some(proto::VERSION) {
+            return Err(Error::BedsideProtocol(info.proto()).into());
+        }
+        let host = Described::new(&info, home);
+        let backfill = Backfill::query(&mut client, host.cards(), gpu, now);
+        let live = client.subscribe().map_err(failed)?;
         Ok(Self {
             live,
-            host: Described::new(&info, home),
+            host,
+            interval: cadence::from_info(info.interval()),
+            time: 0,
+            backfill,
             _channel: channel,
         })
     }
 
     /// Reads the newest sample the daemon sent since the last call, waiting
-    /// up to [`STEP_TIMEOUT`] only when none has come. `gpu` reads the
-    /// host's cards too.
+    /// only when none has come: up to [`STEP_TIMEOUT`], or two of the
+    /// daemon's intervals when that is longer. `gpu` reads the host's
+    /// cards too.
     pub(super) fn sample(&mut self, gpu: bool) -> Result<Sample> {
-        let live = self
-            .live
-            .latest_or_wait(Some(STEP_TIMEOUT))
-            .map_err(failed)?;
+        let wait = STEP_TIMEOUT.max(self.interval.saturating_mul(2));
+        let live = self.live.latest_or_wait(Some(wait)).map_err(failed)?;
+        self.time = live.time();
         Ok(self.host.sample(&live, gpu))
     }
-}
 
-fn subscribe(mut client: Client) -> Result<(Subscription, Info)> {
-    client.set_timeout(Some(STEP_TIMEOUT));
-    let info = client.info().map_err(failed)?;
-    if info.proto() != Some(proto::VERSION) {
-        return Err(Error::BedsideProtocol(info.proto()).into());
+    /// How often the daemon samples (its info's `interval`).
+    pub(super) fn interval(&self) -> Duration {
+        self.interval
     }
-    Ok((client.subscribe().map_err(failed)?, info))
+
+    /// When the newest sample read was taken, Unix milliseconds by the
+    /// host's clock; None before the first.
+    pub(super) fn time(&self) -> Option<i64> {
+        (self.time > 0).then(|| self.time.saturating_mul(1_000))
+    }
+
+    /// The history read on connecting, once.
+    pub(super) fn take_backfill(&mut self) -> Option<Backfill> {
+        self.backfill.take()
+    }
 }
 
 /// Where a daemon started with default settings listens on this machine.

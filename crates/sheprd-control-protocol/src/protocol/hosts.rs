@@ -455,6 +455,10 @@ pub struct LoadInfo {
     /// than by Sheprd itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bedside: bool,
+    /// Seconds between samples of the host (`[system_load] interval`, or
+    /// its bedside daemon's); absent from builds before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_seconds: Option<f64>,
 }
 
 /// A workspace's listening ports, and its host's forwards. Boxed in

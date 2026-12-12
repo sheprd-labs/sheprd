@@ -61,6 +61,7 @@ mod sprites;
 pub(crate) mod ssh_hosts;
 pub(crate) mod status_bar;
 mod status_icons;
+pub(crate) mod system_load;
 mod tab_labels;
 pub(crate) mod tab_layout;
 #[cfg(any(
@@ -175,6 +176,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+pub use system_load::SystemLoadConfig;
 pub use tab_labels::TabLabels;
 pub use tab_layout::TabLayoutMode;
 pub use theme::Theme;
@@ -373,6 +375,8 @@ pub struct Config {
     pub status_icons: StatusIcons,
     /// Which suggestions the app offers outside any prompt.
     pub suggestions: crate::suggestions::SuggestionsConfig,
+    /// How often hosts' CPU, memory, GPU and disk are read.
+    pub system_load: SystemLoadConfig,
     /// What a tab with no name of its own is called.
     pub tab_labels: TabLabels,
     /// How tab strips draw their tabs, from View > Tab Layout.
@@ -578,6 +582,7 @@ impl Default for Config {
             status_bar: StatusBar::default(),
             status_icons: StatusIcons::default(),
             suggestions: crate::suggestions::SuggestionsConfig::default(),
+            system_load: SystemLoadConfig::default(),
             tab_labels: TabLabels::default(),
             tab_layout: TabLayoutMode::default(),
             // Tabs are terminal chrome, so they read in the monospace face the
@@ -940,6 +945,7 @@ impl Config {
         config.mods = settings.mods;
         config.status_bar = settings.status_bar;
         config.suggestions = settings.suggestions;
+        config.system_load = settings.system_load;
         config.tab_labels = settings.tab_labels;
         config.tab_layout = settings.tab_layout;
         settings.ssh.check()?;

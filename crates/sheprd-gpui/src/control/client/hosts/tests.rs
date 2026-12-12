@@ -189,6 +189,7 @@ fn usage_and_load_read_in_plain_units() {
             gpu_memory_used: None,
             gpu_memory_total: None,
             bedside: false,
+            interval_seconds: None,
         })),
         note: None,
     };

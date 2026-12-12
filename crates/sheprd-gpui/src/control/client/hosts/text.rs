@@ -486,7 +486,16 @@ fn load(load: &LoadInfo) -> String {
     if load.bedside {
         lines.push("  Source  bedside".to_owned());
     }
+    if let Some(seconds) = load.interval_seconds.filter(|seconds| seconds.is_finite()) {
+        lines.push(format!("  Every   {} s", seconds_text(seconds)));
+    }
     lines.join("\n")
+}
+
+/// `seconds` with no more decimals than it has, up to two: `1`, `1.5`.
+fn seconds_text(seconds: f64) -> String {
+    let text = format!("{seconds:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 pub(super) fn system(reply: &Reply) -> String {

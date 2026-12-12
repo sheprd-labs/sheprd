@@ -268,6 +268,16 @@ trail = 16
 # Power Mode, "always", or "never".
 still_motion = "auto"
 
+[system_load]
+# How often each host's CPU, memory, GPU and disk are read. "bedside" (the
+# default) follows a host's bedside daemon (`[features] bedside`), which
+# samples every second, and reads every other host every two seconds; a
+# number of seconds reads every host that often. Either way no host is read
+# more than once a second, nor less than once a minute. Each sparkline bar
+# covers two seconds (the mean of the readings in them), so the graphs span
+# the last 32 seconds at any interval up to two.
+interval = "bedside"
+
 [palette]
 # Two short Shift taps open the unified palette in the focused GUI window.
 # Cmd-Shift-P opens All; Cmd-P starts on Navigation. Ordinary Shift typing and

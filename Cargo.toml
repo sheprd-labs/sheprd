@@ -338,6 +338,3 @@ accesskit_macos = { git = "https://github.com/sheprd-labs/accesskit", rev = "d79
 # which would clash with Herdr's (crates/sheprd-gpui/windows.manifest); this
 # no-op stands in for it. See crates/embed-resource.
 embed-resource = { path = "crates/embed-resource" }
-# TEMPORARY: bedside-client 0.3.0 is not on crates.io yet, so it is taken
-# from a local bedside checkout at 0.3.0. Drop this line once it is published.
-bedside-client = { path = "/Users/mac/src/bedside/crates/bedside-client" }

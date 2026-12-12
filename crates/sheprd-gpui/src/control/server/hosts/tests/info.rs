@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[gpui::test]
 fn a_host_is_selected_by_id_or_label_and_a_refusal_says_why(cx: &mut TestAppContext) {
@@ -97,7 +98,7 @@ fn a_load_sample_maps_to_its_info() {
         uptime: Some(3600),
         ..Default::default()
     };
-    let info = load_info("Local", &sample, false);
+    let info = load_info("Local", &sample, false, None);
     assert_eq!(info.host, "Local");
     assert_eq!(info.cpu_percent, Some(12.5));
     assert_eq!(info.cores, Some(8));
@@ -105,7 +106,10 @@ fn a_load_sample_maps_to_its_info() {
     assert_eq!(info.uptime_seconds, Some(3600));
     assert_eq!((info.memory_used, info.disk_total), (None, None));
     assert!(!info.bedside);
-    assert!(load_info("Local", &sample, true).bedside);
+    assert!(load_info("Local", &sample, true, None).bedside);
+    assert_eq!(info.interval_seconds, None);
+    let every = load_info("Local", &sample, true, Some(Duration::from_millis(1500)));
+    assert_eq!(every.interval_seconds, Some(1.5));
 }
 
 #[test]
@@ -121,13 +125,13 @@ fn a_gpu_sample_maps_to_its_info() {
         }),
         ..Default::default()
     };
-    let info = load_info("Local", &sample, false);
+    let info = load_info("Local", &sample, false, None);
     assert_eq!(info.gpu_count, Some(1));
     assert_eq!(info.gpu_percent, Some(45.));
     assert_eq!(
         (info.gpu_memory_used, info.gpu_memory_total),
         (Some(9 << 30), Some(24 << 30))
     );
-    let none = load_info("Local", &crate::system_load::Sample::default(), false);
+    let none = load_info("Local", &crate::system_load::Sample::default(), false, None);
     assert_eq!((none.gpu_count, none.gpu_percent), (None, None));
 }

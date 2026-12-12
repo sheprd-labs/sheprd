@@ -5,6 +5,7 @@
 use super::super::{
     Error, Reading, Taken,
     bedside::{Bedside, Missing, unreachable},
+    history::{HISTORY, Trend},
 };
 use super::Sample;
 use crate::{i18n::errors::Localize, usage::Host};
@@ -17,7 +18,7 @@ use std::{
     io::Write,
     net::{TcpListener, TcpStream},
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MIB: u64 = 1 << 20;
@@ -47,7 +48,7 @@ fn directory(out: &mut Vec<u8>, series: &[(&str, u32)]) {
     proto::end(out, at);
 }
 
-fn live(out: &mut Vec<u8>, time: i64, values: &[i32]) {
+pub(super) fn live(out: &mut Vec<u8>, time: i64, values: &[i32]) {
     let at = proto::begin(out, resp::LIVE);
     out.i64le(time);
     out.u16le(u16::try_from(values.len()).unwrap());
@@ -57,23 +58,56 @@ fn live(out: &mut Vec<u8>, time: i64, values: &[i32]) {
     proto::end(out, at);
 }
 
-/// A source on a daemon that answers `info`, then sends `series` and
-/// `samples`, then hangs up once the test drops the returned stream.
+/// An `E` frame: the daemon refusing a request by `name`.
+fn refused(out: &mut Vec<u8>, name: &str) {
+    let at = proto::begin(out, resp::ERR);
+    out.extend_from_slice(name.as_bytes());
+    proto::end(out, at);
+}
+
+/// A source on a daemon that answers `info`, refuses the history query as
+/// a daemon without one would, then sends `series` and `samples`, then
+/// hangs up once the test drops the returned stream.
 fn daemon(
     text: &str,
     series: &[(&str, u32)],
     samples: &[(i64, &[i32])],
     home: Option<&Path>,
 ) -> (TcpStream, crate::Result<Bedside>) {
+    let mut history = Vec::new();
+    refused(&mut history, "UnknownRequest");
+    answering(
+        text,
+        &history,
+        series,
+        samples,
+        home,
+        false,
+        SystemTime::now(),
+    )
+}
+
+/// As [`daemon`], answering the history query with the frame `history`;
+/// `gpu` asks for the cards' history too, and `now` ends the window.
+pub(super) fn answering(
+    text: &str,
+    history: &[u8],
+    series: &[(&str, u32)],
+    samples: &[(i64, &[i32])],
+    home: Option<&Path>,
+    gpu: bool,
+    now: SystemTime,
+) -> (TcpStream, crate::Result<Bedside>) {
     let (mut daemon, client) = pair();
     let mut out = Vec::new();
     info(&mut out, text);
+    out.extend_from_slice(history);
     directory(&mut out, series);
     for (time, values) in samples {
         live(&mut out, *time, values);
     }
     daemon.write_all(&out).unwrap();
-    (daemon, Bedside::start(client, None, home))
+    (daemon, Bedside::start(client, None, home, gpu, now))
 }
 
 /// The newer of two samples is the one read, with NVIDIA and AMD cards and
@@ -233,7 +267,9 @@ fn another_protocol_is_refused() {
 fn a_connection_that_ends_at_once_fails_with_its_cause() {
     let (daemon, client) = pair();
     drop(daemon);
-    let error = Bedside::start(client, None, None).err().unwrap();
+    let error = Bedside::start(client, None, None, false, SystemTime::now())
+        .err()
+        .unwrap();
     let crate::Error::SystemLoad(inner @ Error::Bedside(_)) = &error else {
         panic!("{error:?}");
     };
@@ -274,7 +310,9 @@ fn a_host_without_bedside_reports_the_missing_command() {
     let mut command = sheprd_client::new_command("/bin/sh");
     command.args(["-c", "exit 127"]);
     let client = Client::over_command(command).unwrap();
-    let error = Bedside::start(client, None, None).err().unwrap();
+    let error = Bedside::start(client, None, None, false, SystemTime::now())
+        .err()
+        .unwrap();
     assert!(
         matches!(
             &error,
@@ -320,6 +358,7 @@ fn a_reading_remembers_whether_bedside_supplied_it() {
         Ok(Taken {
             sample: Sample::default(),
             bedside,
+            ..Taken::default()
         })
     };
     assert!(reading.take(&taken(true)), "the first sample shows");
@@ -341,13 +380,14 @@ fn a_reading_remembers_whether_bedside_supplied_it() {
 #[test]
 #[ignore = "needs a running bedside daemon"]
 fn bedside_live_local_daemon() {
-    let mut source = Bedside::open(&Host::Local).unwrap();
+    let mut source = Bedside::open(&Host::Local, true).unwrap();
+    live_history(&mut source, "local");
     for _ in 0..3 {
         let sample = source.sample(true).unwrap();
         eprintln!("local: {sample:?}");
         assert!(sample.cpu.is_some() && sample.memory.is_some() && sample.cores.is_some());
         assert!(sample.disk.is_some() && sample.uptime.is_some());
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(source.interval());
     }
 }
 
@@ -362,14 +402,31 @@ fn bedside_live_ssh_hosts() {
     };
     for host in hosts.split(',').filter(|host| !host.is_empty()) {
         let started = Instant::now();
-        let mut source = Bedside::open(&Host::Ssh(host.to_owned())).unwrap();
+        let mut source = Bedside::open(&Host::Ssh(host.to_owned()), true).unwrap();
         eprintln!("{host}: open took {:?}", started.elapsed());
+        live_history(&mut source, host);
         for _ in 0..3 {
             let sample = source.sample(true).unwrap();
             eprintln!("{host}: {sample:?}");
             assert!(sample.cpu.is_some() && sample.memory.is_some());
             assert!(sample.disk.is_some() && sample.uptime.is_some());
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(source.interval());
         }
     }
+}
+
+/// A live daemon's history fills the CPU graph at once, and it says how
+/// often it samples.
+fn live_history(source: &mut Bedside, name: &str) {
+    let interval = source.interval();
+    let mut trend = Trend::default();
+    source
+        .take_backfill()
+        .expect("the daemon answers history")
+        .fill(&mut trend);
+    let bars: Vec<f32> = trend.cpu.values().collect();
+    eprintln!("{name}: every {interval:?}, backfilled {bars:?}");
+    assert!(interval >= Duration::from_millis(100) && interval <= Duration::from_secs(60));
+    assert!(bars.len() >= HISTORY - 2, "{name}: {} bars", bars.len());
+    assert!(bars.iter().all(|cpu| (0.0..=100.).contains(cpu)));
 }
