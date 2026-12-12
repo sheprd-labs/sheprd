@@ -121,7 +121,7 @@ impl MultilineInput {
                     } else {
                         self.edit.next()
                     };
-                    self.edit.select_to(offset, true);
+                    self.edit.select_for_delete(offset);
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }
@@ -135,6 +135,7 @@ impl MultilineInput {
                     self.killed = self.edit.text[cut.clone()].to_owned();
                     self.edit.anchor = cut.start;
                     self.edit.cursor = cut.end;
+                    self.edit.own_step();
                     self.replace_text_in_range(None, "", window, cx);
                 }
             }
@@ -143,6 +144,7 @@ impl MultilineInput {
             "y" if self.killed.is_empty() => {}
             "y" => {
                 let killed = self.killed.clone();
+                self.edit.own_step();
                 self.replace_text_in_range(None, &killed, window, cx);
             }
             _ => return false,
@@ -181,6 +183,19 @@ impl MultilineInput {
         if matches!(key, "enter" | "escape") {
             return;
         }
+        if let Some(redo) = actions::undo_key(key, modifiers) {
+            let changed = if redo {
+                self.edit.redo()
+            } else {
+                self.edit.undo()
+            };
+            if changed {
+                self.did_edit(true, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.control_key(key, modifiers, window, cx) {
             self.reveal_caret |= self.edit.cursor != previous_cursor;
             cx.stop_propagation();
@@ -210,7 +225,7 @@ impl MultilineInput {
                         } else {
                             range.end
                         };
-                        self.edit.select_to(offset, true);
+                        self.edit.select_for_delete(offset);
                     }
                     self.replace_text_in_range(None, "", window, cx);
                 }
@@ -227,12 +242,14 @@ impl MultilineInput {
                             cx,
                         );
                         if key == "x" {
+                            self.edit.own_step();
                             self.replace_text_in_range(None, "", window, cx);
                         }
                     }
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.edit.own_step();
                         self.replace_text_in_range(None, &text, window, cx);
                     }
                 }
@@ -247,7 +264,7 @@ impl MultilineInput {
                         } else {
                             self.edit.next()
                         };
-                        self.edit.select_to(offset, true);
+                        self.edit.select_for_delete(offset);
                     }
                     self.replace_text_in_range(None, "", window, cx);
                 }
@@ -285,7 +302,7 @@ impl MultilineInput {
                 self.edit.select_to(offset, modifiers.shift);
             } else {
                 if selection.is_empty() {
-                    self.edit.select_to(offset, true);
+                    self.edit.select_for_delete(offset);
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }

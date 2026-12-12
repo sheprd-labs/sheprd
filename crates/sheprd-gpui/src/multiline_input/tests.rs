@@ -5,6 +5,7 @@ use gpui::{Entity, Modifiers, TestAppContext, TouchPhase, VisualTestContext};
 
 mod resize;
 mod scrolling;
+mod undo;
 
 fn field(cx: &mut TestAppContext) -> (Entity<MultilineInput>, &mut VisualTestContext) {
     let (input, cx) = cx.add_window_view(|_, cx| MultilineInput::new(cx));
