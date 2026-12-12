@@ -3,9 +3,9 @@
 One place in Sheprd's Settings to add the MCP servers a person uses (Linear,
 Notion, Sentry, a local command, and so on), sign in to each once, and have
 every agent they switch between use them: Claude, Codex, OpenCode, and any
-other ACP agent, on every paired host. Sheprd keeps the tokens and refreshes
-them; agents never see a token and the person never signs in again unless a
-sign-in is revoked. Read `AGENTS.md` first; its rules apply throughout.
+other ACP agent, on each fleet computer that supports MCP sync. Sheprd keeps
+and refreshes the tokens without exposing them to agents. Read `AGENTS.md`
+first. Its rules apply throughout.
 
 This is the reverse of `docs/mcp-plan.md`, where Sheprd is an MCP server for
 other clients. Here Sheprd is an MCP client of the person's servers and hands
@@ -37,7 +37,7 @@ them on to its agents.
 | Without the daemon | The forwarder runs the gateway in-process, refreshing only for that host under the credential store's process lock, so a chat still works on a host without remote control installed. |
 | Tool names | Prefixed `SERVER__TOOL` so servers cannot collide; each description names its server. |
 | Secrets | Tokens, API keys, and secret environment values live in `sheprd-credentials`, never in `config.toml`, argv, an agent's environment, a transcript, or a log. |
-| Multi-host | The server list syncs through the fleet log. Each sign-in has one home host that alone holds the refresh token; other hosts get short-lived access tokens from it over the end-to-end tunnel. |
+| Multi-host | Fleet computers sync server records in a separate encrypted `PURPOSE_MCP` session. Each sign-in's home host keeps the refresh token and supplies short-lived access tokens on request. |
 | Who gets it | Every chat agent by default when a server is enabled. Agents in plain terminal tabs get it through an explicit "Add to…" action. |
 
 ## Shape
@@ -45,12 +45,12 @@ them on to its agents.
 ```text
 Settings > MCP ──► config.toml [mcp]       (servers, no secrets)
                    sheprd-credentials      (tokens, keys, secret env)
-                   fleet log               (server list, synced)
 
 chat: sheprd-acp ──stdio──► sheprd-acp mcp-gateway (forwarder, per chat)
                                    │ private socket
                                    ▼
                   sheprd-remote-control: gateway (per host)
+                    ├─► peer gateways (PURPOSE_MCP over the fleet tunnel)
                     ├─► Linear   (HTTP + OAuth, refreshed here or fetched
                     ├─► Sentry    from the sign-in's home host)
                     └─► local cmd (stdio, one per workspace when cwd matters)
@@ -127,26 +127,59 @@ chat: sheprd-acp ──stdio──► sheprd-acp mcp-gateway (forwarder, per cha
   collisions; the gateway listed for ACP, Claude, and Codex agents and after
   a restore; the forwarder's fallback; no secret in argv, env, or logs.
 
-### 7. Multi-host
+### 7. Multi-host sync
 
-- The server list (no secrets) is a fleet log entry, so every paired host
-  sees the same servers.
-- A sign-in's home host is where it was made, and only it holds the refresh
-  token. Copying a refresh token to every host is refused by design: rotating
-  providers would invalidate the others, and some revoke the whole grant on
-  reuse.
-- Other hosts ask the home host for an access token over the end-to-end
-  tunnel when theirs nears expiry or a call returns 401, and keep it in their
-  own credential store.
-- With the home host offline, others work until their access tokens expire,
-  then show "waiting for HOST" with **Move sign-in here**: one browser sign-in
-  on this host makes it the new home.
-- Secret environment values of stdio servers are sent the same way; each host
-  reports whether the command exists there.
+Keep the signed fleet log and its checkpoints unchanged. Older builds reject
+unknown operation tags (`control/fleet/body.rs`). An unreadable parent could
+block later operations, including member removals. Adding server records to
+the checkpoint state would also change its hash.
+
+#### A separate session between fleet computers
+
+- Add `PURPOSE_MCP` to the recognized purposes and dispatch it after the
+  fleet proof in `relay/serve.rs`. Use the existing end-to-end encrypted
+  tunnel. Only current computer members participate. Phones are excluded.
+- Raise `exchange::LEVEL` from 1 to 2 in `control/fleet/exchange.rs`. Dial
+  only after the peer's own `Hello` advertises level 2 or higher. Skip
+  unknown or older peers because an unrecognized first byte can reach SSH.
+  Wait for an MCP acknowledgement before sending records or secrets.
+- Keep the minimum level for `Roster`, `Below` and larger fleets at 1.
+  In `fleet/spread.rs`, make the admission checks use that fixed minimum
+  so raising the advertised level leaves existing fleets working.
+
+#### Server records
+
+- On connection and after edits, exchange bounded batches of records keyed by
+  stable server ID. Include the name, URL or command, non-secret arguments
+  and environment, enabled flag, auth kind and home member ID. Keep all
+  secrets out of these records.
+- On each edit, increment the highest counter seen for that server. Keep
+  the greater `(counter, writer member ID)` pair so concurrent edits resolve
+  the same way everywhere. Retain a versioned deletion marker so an offline
+  peer cannot restore an older copy when it reconnects.
+
+#### Credentials and removal
+
+- Only the host where the person signed in holds and rotates the refresh
+  token. Other computers request a short-lived access token directly from
+  that home over `PURPOSE_MCP` on first use, near expiry or once after a
+  401. Cache it in the local credential store. Fetch secret environment
+  values for stdio servers separately over the same session. Each host
+  reports whether the command exists locally.
+- Recheck membership before releasing credentials. As soon as a daemon
+  learns of a removal, close that member's sessions and refuse new requests.
+  Already issued access tokens may remain valid until expiry.
+- If the home is offline, use a valid cached token until it expires. If
+  the home was removed, stop using its credentials immediately. When a new
+  token is needed and the home is unavailable, show "waiting for HOST" and
+  **Move sign-in here**. A fresh browser sign-in updates the home member ID
+  in the server record.
+
+Test mixed versions (including large fleet admission and removal), malformed
+and oversized frames, concurrent edits, deletion across reconnects, token
+rotation, offline expiry, moving a sign-in and removal during a session.
 
 ## Open questions
 
-- Whether the fleet log's entry types can take a new kind without breaking
-  older clients; check before phase 7.
 - Per-tool switches and per-agent server choice.
 - The same list in the iOS and Android settings.
