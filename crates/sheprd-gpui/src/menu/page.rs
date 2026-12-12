@@ -201,6 +201,9 @@ pub(crate) enum WorkspaceMenuAction {
     /// Forget a retained project: its row leaves Spaces until its folder is
     /// opened again.
     RemoveProject,
+    /// Show a local workspace folder in Finder or the system file manager.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    RevealInFileManager,
     Checkpoints,
     /// Send one prompt to several agents, or reopen their comparison.
     FanOut,
@@ -314,7 +317,12 @@ impl WorkspaceMenuAction {
     /// Whether the popover draws the action in its header, not with the
     /// tiles and rows.
     pub(crate) fn in_header(self) -> bool {
-        matches!(self, Self::Mute | Self::Unmute)
+        match self {
+            Self::Mute | Self::Unmute => true,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::RevealInFileManager => true,
+            _ => false,
+        }
     }
 
     /// Embedded icon for the row, so each action is recognizable before reading.
@@ -336,6 +344,8 @@ impl WorkspaceMenuAction {
             Self::TeleportBack => "icons/teleport-back.svg",
             Self::ClearTeleported => "icons/close.svg",
             Self::RemoveProject => "icons/close.svg",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::RevealInFileManager => "icons/file.svg",
             Self::Checkpoints => "icons/refresh.svg",
             Self::FanOut => "icons/fan-out.svg",
             Self::Orchestrator => "icons/github.svg",

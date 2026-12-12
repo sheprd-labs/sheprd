@@ -28,6 +28,8 @@ mod naming;
 mod pull_requests;
 mod remote_branches;
 mod rename_double_click;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod reveal;
 #[cfg(all(feature = "container", any(target_os = "linux", target_os = "macos")))]
 mod sandbox_dispatch;
 #[cfg(all(
@@ -360,6 +362,9 @@ pub(crate) fn check_menu_interactions(
             Some(WorkspaceMenuAction::Dialog(action)) => {
                 assert!(opened == Some(super::Page::Dialog(action)))
             }
+            // Revealing a folder leaves the menu where it is.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Some(WorkspaceMenuAction::RevealInFileManager) => assert!(opened == Some(page)),
             Some(_) => assert!(opened != Some(page), "the second action did not run"),
             None => assert!(opened == Some(super::Page::Keybinds)),
         }
