@@ -23,8 +23,9 @@ pub(crate) struct Socket {
     pub process: String,
 }
 
-/// This computer's listening TCP sockets, as [`sockets`] keeps them.
-pub(super) fn read() -> std::io::Result<Vec<Socket>> {
+/// This computer's listening TCP sockets, as [`sockets`] keeps them. The
+/// workspace chips' scan of this machine reads them too.
+pub(crate) fn read() -> std::io::Result<Vec<Socket>> {
     // The library's error is not `Send`; its text is what it says.
     let all = listeners::get_all().map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(sockets(all))

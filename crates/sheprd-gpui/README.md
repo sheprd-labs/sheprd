@@ -1498,10 +1498,23 @@ a workspace when its process inherited the `HERDR_WORKSPACE_ID` Herdr sets in
 every pane, so system services and servers started outside Herdr never show,
 and its `HERDR_SOCKET_PATH` names the same daemon, so two sessions on one
 machine never claim each other's servers.
-Every five seconds each host runs `ss -ltnp` (Linux) or `lsof -iTCP
--sTCP:LISTEN` (macOS) in its own shell, this machine's locally, a connected
-remote host's over SSH, and a WSL distribution's through `wsl.exe` (see
-[WSL distributions](#wsl-distributions)), listing only your own processes.
+Every five seconds each host is scanned, listing only your own processes.
+This machine is read inside Sheprd, starting no program: its socket tables
+through libproc (macOS) or `/proc` (Linux), as the activity bar's **Ports**
+reads them, and each listener's environment and command line through the
+OS. A connected remote host runs `ss -ltnp` (Linux) or `lsof -iTCP
+-sTCP:LISTEN` (macOS) in its own shell over SSH, and a WSL distribution
+through `wsl.exe` (see [WSL distributions](#wsl-distributions)), then one
+more step that reads every listener's environment and command line at
+once (one `grep` over `/proc` on Linux, two `ps` on macOS), rather than a
+dozen short programs per listener. With **Load from bedside** on
+(`[features] bedside`), this machine and SSH hosts whose
+[bedside](https://github.com/theontho/bedside) daemon lists listening
+sockets (bedside after 0.3.0) are read from it instead, on the connection
+their CPU and memory are read on: the daemon gives each socket's process,
+parent and command line, so no `ss` or `lsof` runs, and only the
+environment step does (in Sheprd for this machine). A host whose daemon
+does not list them, or whose load is not being read, is scanned as above.
 Windows has neither tool: a Windows SSH host runs `Get-NetTCPConnection` in
 a PowerShell kept open over SSH, and this machine on a Windows client reads
 its TCP listener table and its processes inside Sheprd, starting no

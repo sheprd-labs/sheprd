@@ -1,22 +1,30 @@
 //! TCP ports each workspace's processes listen on, for the sidebar and the
 //! status bar, where clicking one opens it in a browser tab.
 //!
-//! Every host has its own worker thread scanning it every few seconds through
-//! one long-lived `sh`: a local one for this machine, the host's own over SSH
-//! for a remote one, and a distribution's own through `wsl.exe` for WSL. A
-//! Windows SSH host is scanned through PowerShell instead (`windows`), and
-//! this machine, when it runs Windows, in this process with no PowerShell
-//! (`native`). The UI thread only starts and stops workers and takes their
-//! answers on later ticks, so a slow `lsof` or an unreachable host never
-//! blocks rendering or delays another host.
+//! Every host has its own worker thread scanning it every few seconds. This
+//! machine is read in this process, starting no program (`local` on macOS
+//! and Linux, `native` on Windows); a remote host through one long-lived
+//! `sh`, the host's own over SSH, and a distribution's own through
+//! `wsl.exe` for WSL, with `ss` or `lsof` and one more step for every
+//! listener's environment (`owners`). A Windows SSH host is scanned through
+//! PowerShell instead (`windows`). With `[features] bedside` on, this
+//! machine and SSH hosts whose bedside daemon lists listening sockets are
+//! read from it, on the connection their system-load worker keeps
+//! (`bedside`), so no `ss` or `lsof` runs. The UI thread only starts and
+//! stops workers and takes their answers on later ticks, so a slow scan or
+//! an unreachable host never blocks rendering or delays another host.
 // i18n: migrated
 
+#[cfg(feature = "bedside")]
+mod bedside;
 mod command_line;
 mod core;
 pub(crate) use core::Place;
 mod error;
-#[cfg(any(windows, test))]
+#[cfg(unix)]
+mod local;
 mod native;
+mod owners;
 mod render;
 mod scan;
 pub(crate) mod tunnel;
@@ -146,10 +154,19 @@ fn session_name(api: &str) -> Option<&str> {
     }
 }
 
+/// How long a scanner starting beside the host's system-load worker waits
+/// for its bedside connection before scanning with tools.
+#[cfg(feature = "bedside")]
+const LINK_WAIT: Duration = Duration::from_secs(5);
+
 /// What a host is scanned through.
 enum Scanner {
-    /// A POSIX shell, running [`scan::COMMAND`] each scan.
+    /// A POSIX shell, running [`scan::COMMAND`] and then the [`owners`]
+    /// step each scan.
     Shell(Shell),
+    /// This Unix machine, read in this process (`local`).
+    #[cfg(unix)]
+    Local,
     /// A Windows host's PowerShell, printing the same lines on its own.
     Windows(WindowsSession),
     /// This Windows machine, read in this process (`native`).
@@ -212,10 +229,11 @@ fn git_bash(shell: &mut Shell) -> bool {
 
 #[cfg(unix)]
 fn local() -> Result<Scanner> {
-    local_shell().map(Scanner::Shell).map_err(failed)
+    Ok(Scanner::Local)
 }
 
-#[cfg(unix)]
+/// A shell on this machine, as a remote host's scan runs in.
+#[cfg(all(unix, test))]
 fn local_shell() -> Result<Shell> {
     let mut command = sheprd_client::new_command("/bin/sh");
     command
@@ -237,14 +255,40 @@ fn local() -> Result<Scanner> {
 fn scan(scanner: &mut Scanner) -> Result<Scan> {
     match scanner {
         Scanner::Shell(shell) => {
-            let output = shell.run(scan::COMMAND, STEP_TIMEOUT).map_err(failed)?;
-            parse(&output.stdout)
+            let mut text = shell
+                .run(scan::COMMAND, STEP_TIMEOUT)
+                .map_err(failed)?
+                .stdout;
+            let pids = scan::listed(&text);
+            let processes = environments(shell, &pids, true)?;
+            text.push_str(&native::owner_lines(
+                pids,
+                &processes,
+                native::Platform::Posix,
+            ));
+            parse(&text)
         }
+        #[cfg(unix)]
+        Scanner::Local => parse(&local::sample()?),
         Scanner::Windows(session) => parse(&session.sample(STEP_TIMEOUT).map_err(failed)?),
         #[cfg(windows)]
         Scanner::Native => parse(&native::sample().map_err(failed)?),
         Scanner::Demo => Ok(Scan::default()),
     }
+}
+
+/// The environment of `pids` and, with `args`, their command lines, read
+/// in `shell` with one step for all of them ([`owners`]).
+fn environments(
+    shell: &mut Shell,
+    pids: &[u32],
+    args: bool,
+) -> Result<HashMap<u32, native::Process>> {
+    let Some(step) = owners::command(pids, args) else {
+        return Ok(HashMap::new());
+    };
+    let output = shell.run(&step, STEP_TIMEOUT).map_err(failed)?;
+    Ok(owners::parse(&output.stdout))
 }
 
 fn failed(error: impl Into<crate::Error>) -> crate::Error {
@@ -271,25 +315,95 @@ fn run(host: &Host, feed: &Feed<Scan>) {
     let mut scanner: Option<Scanner> = None;
     // Once a host answers through PowerShell it stays a Windows host.
     let mut windows = false;
+    // The first scan waits a moment for the host's bedside connection.
+    #[cfg(feature = "bedside")]
+    let mut first = true;
     loop {
-        let opened = match scanner.take() {
-            Some(scanner) => Ok(scanner),
-            None => open(host, windows),
+        #[cfg(feature = "bedside")]
+        let result = match bedside_link(host, windows, std::mem::take(&mut first)) {
+            Some(link) => scan_bedside(host, &link, &mut scanner),
+            None => scan_directly(host, &mut scanner, &mut windows),
         };
-        let result = opened.and_then(|mut opened| {
-            let ports = scan(&mut opened);
-            windows |= matches!(opened, Scanner::Windows(_));
-            // A failed step leaves the shell unusable; a missing tool does not.
-            if !matches!(ports, Err(crate::Error::ListeningPorts(Error::Scan(_)))) {
-                scanner = Some(opened);
-            }
-            ports
-        });
+        #[cfg(not(feature = "bedside"))]
+        let result = scan_directly(host, &mut scanner, &mut windows);
         let due = Instant::now() + if result.is_ok() { INTERVAL } else { RETRY };
         if !feed.publish(result) || !feed.wait(due) {
             return;
         }
     }
+}
+
+/// One scan of `host` with its tools, through `scanner`, opened when
+/// there is none.
+fn scan_directly(host: &Host, scanner: &mut Option<Scanner>, windows: &mut bool) -> Result<Scan> {
+    let opened = match scanner.take() {
+        Some(scanner) => Ok(scanner),
+        None => open(host, *windows),
+    };
+    opened.and_then(|mut opened| {
+        let ports = scan(&mut opened);
+        *windows |= matches!(opened, Scanner::Windows(_));
+        // A failed step leaves the shell unusable; a missing tool does not.
+        if !matches!(ports, Err(crate::Error::ListeningPorts(Error::Scan(_)))) {
+            *scanner = Some(opened);
+        }
+        ports
+    })
+}
+
+/// `host`'s bedside connection, when its daemon lists listening sockets;
+/// on the `first` scan, waiting a moment for the system-load worker to
+/// open it. Never for a Windows host.
+#[cfg(feature = "bedside")]
+fn bedside_link(
+    host: &Host,
+    windows: bool,
+    first: bool,
+) -> Option<std::sync::Arc<crate::system_load::bedside::Link>> {
+    use crate::system_load::bedside::{await_link, link};
+    if windows || !bedside::candidate(host) || crate::demo::active() {
+        return None;
+    }
+    let link = if first {
+        await_link(host, LINK_WAIT)
+    } else {
+        link(host)
+    };
+    link.filter(|link| bedside::serves(link))
+}
+
+/// One scan of `host` from its bedside daemon. The environments that name
+/// listeners' panes are read in this process for this machine, and in the
+/// host's shell, opened when there is none, for an SSH host.
+#[cfg(feature = "bedside")]
+fn scan_bedside(
+    host: &Host,
+    link: &crate::system_load::bedside::Link,
+    scanner: &mut Option<Scanner>,
+) -> Result<Scan> {
+    let text = bedside::sample(link, |pids, args| {
+        #[cfg(unix)]
+        if *host == Host::Local {
+            return Ok(local::processes(pids, args));
+        }
+        if !matches!(scanner, Some(Scanner::Shell(_))) {
+            *scanner = Some(open(host, false)?);
+        }
+        match scanner {
+            Some(Scanner::Shell(shell)) => {
+                let read = environments(shell, pids, args);
+                if read.is_err() {
+                    // A failed step leaves the shell unusable.
+                    *scanner = None;
+                }
+                read
+            }
+            // A host whose environments no shell here can read (a Windows
+            // one, which bedside_link turns away) names no workspaces.
+            _ => Ok(HashMap::new()),
+        }
+    })?;
+    parse(&text)
 }
 
 /// One host's latest scan.

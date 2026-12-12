@@ -28,18 +28,20 @@ const MAX_WORKSPACE_ID: usize = 64;
 /// Longer socket paths than any Unix socket can have are not trusted.
 const MAX_SOCKET: usize = 1024;
 
-/// Prints `L <pid> <address:port> <process>` per listening socket, then
-/// `E <pid> <workspace> <api socket>` for each listener started inside a
-/// Herdr pane, the socket naming which daemon's pane that was,
-/// `C <pid> <terminal> <core socket>` for one started in a herdr-core
-/// terminal outside any Herdr workspace, each followed by
-/// `A <pid> <command line>`, which tells a coding agent's own listener from
-/// a server it starts; or `N` when the host has neither `ss` nor `lsof`.
-/// Linux prefers `ss`, which is quicker; macOS has only `lsof`. Both list
-/// only this user's processes with their owners, so another user's servers
-/// never show. The step runs in a long-lived shell, so it must not `exit`,
-/// and it adds each `PATH` entry only when missing: appending on every scan
-/// grows `PATH` without bound and slows every command lookup (issue #754).
+/// Prints `L <pid> <address:port> <process>` per listening socket, or `N`
+/// when the host has neither `ss` nor `lsof`. Linux prefers `ss`, which is
+/// quicker; macOS has only `lsof`. Both list only this user's processes
+/// with their owners, so another user's servers never show. The listeners'
+/// environments, which name their panes, are read by the next step for all
+/// of them at once (`owners`), giving `E <pid> <workspace> <api socket>`
+/// for each listener started inside a Herdr pane, the socket naming which
+/// daemon's pane that was, `C <pid> <terminal> <core socket>` for one
+/// started in a herdr-core terminal outside any Herdr workspace, each
+/// followed by `A <pid> <command line>`, which tells a coding agent's own
+/// listener from a server it starts. The step runs in a long-lived shell,
+/// so it must not `exit`, and it adds each `PATH` entry only when missing:
+/// appending on every scan grows `PATH` without bound and slows every
+/// command lookup (issue #754).
 // i18n: data
 pub(crate) const COMMAND: &str = r#"for herdr_dir in /usr/sbin /sbin; do
     case ":$PATH:" in
@@ -48,7 +50,7 @@ pub(crate) const COMMAND: &str = r#"for herdr_dir in /usr/sbin /sbin; do
     esac
 done
 if command -v ss >/dev/null 2>&1; then
-    herdr_ports=$(ss -ltnp 2>/dev/null | awk '{
+    ss -ltnp 2>/dev/null | awk '{
         rest = $0
         while (match(rest, /\("[^"]*",pid=[0-9]+/)) {
             entry = substr(rest, RSTART + 2, RLENGTH - 2)
@@ -56,44 +58,33 @@ if command -v ss >/dev/null 2>&1; then
             split(entry, part, "\",pid=")
             print "L", part[2], $4, part[1]
         }
-    }')
+    }'
 elif command -v lsof >/dev/null 2>&1; then
-    herdr_ports=$(lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null | awk '
+    lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null | awk '
         /^p/ { pid = substr($0, 2) }
         /^c/ { name = substr($0, 2) }
-        /^n/ { print "L", pid, substr($0, 2), name }')
+        /^n/ { print "L", pid, substr($0, 2), name }'
 else
-    herdr_ports=N
+    echo N
 fi
-printf '%s\n' "$herdr_ports"
-for herdr_pid in $(printf '%s\n' "$herdr_ports" | awk '$1 == "L" { print $2 }' | sort -un | head -n 128); do
-    if [ -r "/proc/$herdr_pid/environ" ]; then
-        herdr_env=$(tr '\0' '\n' < "/proc/$herdr_pid/environ")
-    else
-        herdr_env=$(ps -E -ww -o command= -p "$herdr_pid" 2>/dev/null | tr ' ' '\n')
-    fi
-    herdr_workspace=$(printf '%s\n' "$herdr_env" | sed -n 's/^HERDR_WORKSPACE_ID=//p' | head -n 1)
-    herdr_socket=$(printf '%s\n' "$herdr_env" | sed -n 's/^HERDR_SOCKET_PATH=//p' | head -n 1)
-    herdr_terminal=$(printf '%s\n' "$herdr_env" | sed -n 's/^HC_TERMINAL_ID=//p' | head -n 1)
-    herdr_core=$(printf '%s\n' "$herdr_env" | sed -n 's/^HC_TERMINAL_SOCKET=//p' | head -n 1)
-    tmux_terminal=$(printf '%s\n' "$herdr_env" | sed -n 's/^SHEPRD_TERMINAL_ID=//p' | head -n 1)
-    if [ -n "$herdr_workspace" ]; then
-        printf 'E %s %s %s\n' "$herdr_pid" "$herdr_workspace" "$herdr_socket"
-    elif [ -n "$herdr_terminal" ]; then
-        printf 'C %s %s %s\n' "$herdr_pid" "$herdr_terminal" "$herdr_core"
-    elif [ -n "$tmux_terminal" ]; then
-        printf 'C %s %s\n' "$herdr_pid" "$tmux_terminal"
-    else
-        continue
-    fi
-    if [ -r "/proc/$herdr_pid/cmdline" ]; then
-        herdr_args=$(tr '\0\n' '  ' < "/proc/$herdr_pid/cmdline")
-    else
-        herdr_args=$(ps -ww -o args= -p "$herdr_pid" 2>/dev/null | tr '\n' ' ')
-    fi
-    printf 'A %s %s\n' "$herdr_pid" "$(printf '%s' "$herdr_args" | cut -c 1-1024)"
-done
 true"#;
+
+/// The processes [`COMMAND`] listed, each once, lowest first, at most
+/// [`super::native::owners`]'s bound: those whose environment is read.
+pub(crate) fn listed(text: &str) -> Vec<u32> {
+    let mut pids: Vec<u32> = text
+        .lines()
+        .take(MAX_LISTENERS)
+        .filter_map(|line| {
+            let mut words = line.split(' ');
+            (words.next() == Some("L")).then(|| words.next()?.parse().ok())?
+        })
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.truncate(super::native::MAX_PROCESSES);
+    pids
+}
 
 /// The address a socket listens on, which decides how it can be reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

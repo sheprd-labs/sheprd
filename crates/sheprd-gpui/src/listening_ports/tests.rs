@@ -14,6 +14,7 @@ mod core;
 mod en_xa;
 mod excluded_processes;
 mod native;
+mod owners;
 mod process_owner;
 #[cfg(unix)]
 mod repeated_scans;

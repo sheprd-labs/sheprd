@@ -292,7 +292,7 @@ runs unchanged:
 | Pull requests, Issues, Tasks (orchestrator) | `sheprd-github`'s REST and GraphQL calls, plus the GitLab and Beads readers, for each repository's remote | Projects become real Git repositories in the profile, with a `github.com/acme/...` remote. `sheprd-github` gets one process-wide transport hook, grown from `fake_graphql`, that answers every call from the scenario without opening a socket. The orchestrator's SQLite database fills itself as it would with real data. |
 | Security | Dependabot alerts through the same GitHub calls | The same hook |
 | Automations | `sheprd-automate --json` reports for each host | A demo report source with scripts, schedules, and past runs |
-| Ports, and the port chips on workspaces | `local_ports/scan.rs` (the `listeners` crate) and `listening_ports` (`sh -s` with `lsof` or `ss`) | Listeners and processes from the scenario; neither scanner runs |
+| Ports, and the port chips on workspaces | `local_ports/scan.rs` (the `listeners` crate, which `listening_ports` reads this computer with too) and `listening_ports` (`sh -s` with `lsof` or `ss` on remote hosts) | Listeners and processes from the scenario; neither scanner runs |
 | Usage | `sheprd-usage` providers reading sign-ins | `Host::Demo` reports that drain as agents work |
 | Traces | `sheprd-traces` indexing Claude Code and Codex session files | Made-up session files in the profile's home; the real indexer reads them |
 | Memory | `sheprd-memory` SQLite for each repository | Entries written through its API into the profile's repositories |
