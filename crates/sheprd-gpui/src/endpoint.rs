@@ -565,6 +565,11 @@ impl SheprdWindow {
         #[cfg(feature = "container")]
         crate::container::lifecycle::resume(&self.endpoints[index].connection.target);
         self.endpoints[index].attempts = 0;
+        // Asked to, a host found without Herdr 1 is tried at once: the user
+        // may have just installed it.
+        if let ConnectTarget::Ssh { target, .. } = &self.endpoints[index].connection.target {
+            sheprd_client::forget_missing_herdr(target);
+        }
         self.endpoints[index].connection.start_local_herdr =
             self.endpoints[index].starts_herdr(self.config.terminal_backend, cx);
         self.endpoints[index].connect(self.options, index == 0);

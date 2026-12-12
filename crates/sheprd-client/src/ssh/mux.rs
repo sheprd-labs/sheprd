@@ -165,13 +165,15 @@ pub(crate) fn rides_user_master(target: &str, lane: Lane) -> bool {
     }
 }
 
-/// A bridge to `session` on `target` is connecting. When it connected before
-/// in this process, this is a reconnect, and the network path may have
-/// changed (the user's config can pick a LAN or a VPN address), so the host's
-/// current masters are retired: commands already on them finish, and the
-/// next one starts a new master. A first connect keeps them, so the master a
-/// probe or startup read just opened is reused. Any earlier failure backoff is
-/// cleared so the explicit connect tries at once.
+/// A bridge to `session` on `target` is connecting. When one connected since
+/// the last reconnect (see [`bridge_session_connected`]), this is a
+/// reconnect, and the network path may have changed (the user's config can
+/// pick a LAN or a VPN address), so the host's current masters are retired:
+/// commands already on them finish, and the next one starts a new master. A
+/// first connect keeps them, so the master a probe or startup read just
+/// opened is reused, and so does a retry of one that never came up, which
+/// would otherwise restart the host's masters on every failed attempt. Any
+/// earlier failure backoff is cleared so the explicit connect tries at once.
 pub(crate) fn bridge_connecting(target: &str, session: &str) {
     // Without masters, every connect may have taken a new path.
     #[cfg(not(unix))]
@@ -222,6 +224,15 @@ pub(crate) fn bridge_connected(target: &str) {
     shared::registry().bridge_connected(target);
     #[cfg(not(unix))]
     let _ = target;
+}
+
+/// A bridge to `session` on `target` connected: [`bridge_connected`], and its
+/// next connect is a reconnect.
+pub(crate) fn bridge_session_connected(target: &str, session: &str) {
+    #[cfg(unix)]
+    shared::registry().session_connected(target, session);
+    #[cfg(not(unix))]
+    let _ = (target, session);
 }
 
 /// Clears any failure backoff for `(target, host_keys)` ahead of an explicit
