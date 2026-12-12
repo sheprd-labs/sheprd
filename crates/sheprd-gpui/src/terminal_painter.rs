@@ -23,6 +23,7 @@ use self::images::{ImageCache, ImageGeometry, below_text};
 pub(crate) use self::images::{ImageTarget, PlacedImages};
 pub(crate) use self::images::{fit_bgra, texture};
 use crate::config::Theme;
+use crate::scrollbar;
 use crate::terminal::*;
 use gpui::*;
 use sheprd_client::protocol::{CellData, FrameData, PaneSurfacePane, SurfaceRect};
@@ -43,7 +44,6 @@ const CURRENT_MATCH_ALPHA: u32 = 0xa6;
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
 const SLOW_PAINT: Duration = Duration::from_millis(16);
 const SCROLLBAR_INSET: f32 = 1.;
-const SCROLLBAR_ALPHA: u32 = 0xc0;
 
 /// Why a span of cells is tinted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +136,9 @@ pub(crate) struct TerminalPainter {
     cell_width: Option<f32>,
     diagnostics: PaintDiagnostics,
     images: ImageCache,
+    /// The track of the pane scrollbar the pointer is over or holds, whose
+    /// thumb draws wide, as every scrollbar's does near the pointer.
+    pub(crate) hot_scrollbar: Option<Bounds<Pixels>>,
     /// Each image painted, with its z, in paint order.
     #[cfg(test)]
     painted_images: Vec<(i32, Bounds<Pixels>)>,
@@ -156,6 +159,7 @@ impl Default for TerminalPainter {
             cell_width: None,
             diagnostics: PaintDiagnostics::new(Instant::now()),
             images: ImageCache::default(),
+            hot_scrollbar: None,
             #[cfg(test)]
             painted_images: Vec::new(),
             #[cfg(test)]
@@ -691,8 +695,16 @@ impl TerminalPainter {
                     })
                     .filter_map(|pane| Scrollbar::new(pane, cell_width, self.cell_height))
                 {
-                    let width =
-                        (f32::from(bar.track.size.width) - 2. * SCROLLBAR_INSET).clamp(2., 4.);
+                    // At rest it keeps to the scrollbar's column; near the
+                    // pointer it widens over the text beside it.
+                    let (width, alpha) = match self.hot_scrollbar == Some(bar.track) {
+                        true => (scrollbar::HOVER, scrollbar::HOVER_ALPHA),
+                        false => (
+                            (f32::from(bar.track.size.width) - 2. * SCROLLBAR_INSET)
+                                .clamp(2., scrollbar::REST),
+                            scrollbar::ALPHA,
+                        ),
+                    };
                     window.paint_quad(
                         fill(
                             Bounds::new(
@@ -703,7 +715,7 @@ impl TerminalPainter {
                                     ),
                                 size(px(width), bar.thumb.size.height),
                             ),
-                            rgba((self.theme.muted << 8) | SCROLLBAR_ALPHA),
+                            rgba((self.theme.muted << 8) | alpha),
                         )
                         .corner_radii(px(width / 2.)),
                     );

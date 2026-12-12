@@ -39,7 +39,7 @@ pub(crate) mod rail;
 mod resume;
 mod rich;
 pub(crate) mod running;
-mod scrollbar;
+pub(super) mod scrollbar;
 pub(crate) mod selection;
 mod sent;
 mod settings;
@@ -335,7 +335,8 @@ impl SheprdWindow {
         let pane_id = chat.target.pane_id.clone();
         chat.text_geometry.begin_frame();
         chat.prepared.visuals.begin_frame();
-        let entries = if chat.session.synced() && chat.session.transcript().entries.is_empty() {
+        let listed = !(chat.session.synced() && chat.session.transcript().entries.is_empty());
+        let entries = if !listed {
             self.render_chat_empty(chat).into_any_element()
         } else {
             let pane_id = pane_id.clone();
@@ -472,6 +473,7 @@ impl SheprdWindow {
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .flex()
@@ -530,7 +532,8 @@ impl SheprdWindow {
                             .when(chat.input() != ChatInput::Terminal, |view| {
                                 view.pb(self.backend_label_height())
                                     .child(self.chat_column(self.render_chat_composer(chat, cx)))
-                            }),
+                            })
+                            .children(self.chat_scrollbar(chat, listed, cx)),
                     )
                     .children(self.render_chat_rail(chat, bounds, cx)),
             )

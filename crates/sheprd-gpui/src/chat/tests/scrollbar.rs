@@ -57,14 +57,30 @@ fn a_long_chat_draws_the_thumb_at_the_bottom_right(cx: &mut TestAppContext) {
         (chat.right() - thumb.right()).abs() < px(24.),
         "along the right edge: {thumb:?} in {chat:?}"
     );
-    // At the end, the thumb rests at the bottom of the entries.
+    // At the end, the thumb rests at the bottom of its track, which runs
+    // past the entries, beside the composer, to the foot of the pane.
     let list = view.read_with(cx, |view, _| {
         view.chats.pane("w1:p1").unwrap().list.viewport_bounds()
     });
+    let track = cx.debug_bounds("chat-scroll-track").unwrap();
     assert!(
-        (list.bottom() - thumb.bottom()).abs() < px(2.),
-        "at the bottom: {thumb:?} in {list:?}"
+        (track.top() - list.top()).abs() < px(1.),
+        "from the entries' top: {track:?} by {list:?}"
     );
+    assert!(
+        track.bottom() > list.bottom() + px(20.),
+        "past the entries: {track:?} by {list:?}"
+    );
+    assert!(
+        (chat.bottom() - track.bottom()).abs() < px(8.),
+        "to the pane's foot: {track:?} in {chat:?}"
+    );
+    assert!(
+        (track.bottom() - thumb.bottom()).abs() < px(2.),
+        "at the bottom: {thumb:?} in {track:?}"
+    );
+    // Grabbable across the whole band, though it draws slimmer.
+    assert_eq!(thumb.size.width, px(crate::scrollbar::EDGE));
 }
 
 #[gpui::test]
@@ -96,4 +112,41 @@ fn dragging_the_thumb_up_scrolls_and_stops_following(cx: &mut TestAppContext) {
         view.chats.pane("w1:p1").unwrap().glide.stopped()
     }));
     assert!(cx.debug_bounds("chat-jump").is_some());
+}
+
+#[gpui::test]
+fn the_thumb_widens_as_the_pointer_nears_the_edge(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = setup(cx);
+    let _chat = opened(&view, 40, cx);
+    let pill = |cx: &mut VisualTestContext| cx.debug_bounds("chat-scroll-w1:p1-pill").unwrap();
+    assert_eq!(pill(cx).size.width, px(crate::scrollbar::REST));
+    // Anywhere along the edge's band, not only on the thumb.
+    let track = cx.debug_bounds("chat-scroll-track").unwrap();
+    let thumb = cx.debug_bounds("chat-thumb").unwrap();
+    cx.simulate_mouse_move(
+        point(track.center().x, thumb.top() - px(40.)),
+        None,
+        Modifiers::none(),
+    );
+    redraw(&view, cx);
+    assert_eq!(pill(cx).size.width, px(crate::scrollbar::HOVER));
+    // The grip blocks the track beneath it, but the thumb stays wide.
+    let from = thumb.center();
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    redraw(&view, cx);
+    assert_eq!(pill(cx).size.width, px(crate::scrollbar::HOVER));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    let outside = point(track.left() - px(80.), from.y);
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+    redraw(&view, cx);
+    assert_eq!(pill(cx).size.width, px(crate::scrollbar::HOVER));
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    // Away from the edge, it slims back down.
+    cx.simulate_mouse_move(
+        point(track.left() - px(80.), thumb.top()),
+        None,
+        Modifiers::none(),
+    );
+    redraw(&view, cx);
+    assert_eq!(pill(cx).size.width, px(crate::scrollbar::REST));
 }
