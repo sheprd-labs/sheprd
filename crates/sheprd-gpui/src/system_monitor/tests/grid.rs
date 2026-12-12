@@ -1,0 +1,162 @@
+//! A bedside host's monitor tab laid out as bedside's btop view: a grid
+//! that fills a wide tab without scrolling, with the processes on the
+//! right at full height, and one column in a narrow tab, where the
+//! lower-priority panels fold to their title lines.
+use super::{
+    SERIAL,
+    page::{click, draw, window},
+};
+use crate::{SheprdWindow, system_monitor::Span};
+use gpui::{Entity, VisualTestContext, px, size};
+
+/// The bedside host's monitor, open in a window `width` by `height`.
+fn open(
+    cx: &mut gpui::TestAppContext,
+    width: f32,
+    height: f32,
+) -> (Entity<SheprdWindow>, &mut VisualTestContext) {
+    let (view, cx) = window(cx, true);
+    cx.simulate_resize(size(px(width), px(height)));
+    draw(cx);
+    click(cx, "system-load");
+    cx.update(|_, cx| view.update(cx, |view, cx| view.poll_system_monitor(cx)));
+    draw(cx);
+    (view, cx)
+}
+
+fn processes(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    let answer = bedside_client::proto::procs::parse(
+        b"sort=cpu\nkeys=cpu,mem\n\n42\tme\t12.5\t1048576\t-\t-\t-\t-\t-\tnode\tnode vite\n",
+    )
+    .unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            for page in view.system_monitor.pages.values_mut() {
+                page.data
+                    .apply(crate::system_monitor::feed::Update::Processes(
+                        answer.clone(),
+                    ));
+            }
+            cx.notify();
+        })
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+fn a_wide_tab_is_one_grid_with_the_processes_on_the_right(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (view, cx) = open(cx, 1700., 1000.);
+    let bounds = |cx: &mut VisualTestContext, part: &'static str| {
+        cx.debug_bounds(part)
+            .unwrap_or_else(|| panic!("{part} is drawn"))
+    };
+    for part in [
+        "system-monitor-section-memory",
+        "system-monitor-section-gpu",
+        "system-monitor-section-disks",
+        "system-monitor-section-network",
+        "system-monitor-section-sensors",
+        "system-monitor-section-battery",
+        "system-monitor-cores",
+        "system-monitor-list-ports",
+        "system-monitor-list-agents",
+        "system-monitor-list-jobs",
+        "system-monitor-list-alerts",
+    ] {
+        bounds(cx, part);
+    }
+    let tab = bounds(cx, "system-monitor-tab");
+    let cpu = bounds(cx, "system-monitor-section-cpu");
+    let memory = bounds(cx, "system-monitor-section-memory");
+    let disks = bounds(cx, "system-monitor-section-disks");
+    let power = bounds(cx, "system-monitor-section-power");
+    let list = bounds(cx, "system-monitor-processes");
+    // CPU over the middle band over the bottom band; disks beside memory.
+    assert!(cpu.bottom() <= memory.top(), "{cpu:?} over {memory:?}");
+    assert!(memory.bottom() <= power.top(), "{memory:?} over {power:?}");
+    assert!(
+        memory.right() <= disks.left(),
+        "{memory:?} beside {disks:?}"
+    );
+    // The list on the right, from the CPU's top to the bottom band's foot.
+    assert!(cpu.right() <= list.left(), "{cpu:?} left of {list:?}");
+    assert!(list.top() <= memory.top() && list.bottom() >= memory.bottom());
+    // All of it on screen: nothing to scroll to.
+    assert!(power.bottom() <= tab.bottom(), "{power:?} inside {tab:?}");
+    // The other lists are a click on the title line away.
+    click(cx, "system-monitor-list-ports");
+    assert!(cx.debug_bounds("system-monitor-ports").is_some());
+    assert!(cx.debug_bounds("system-monitor-processes").is_none());
+    click(cx, "system-monitor-list-processes");
+    // Once processes come, a click on Memory sorts them by it.
+    processes(&view, cx);
+    click(cx, "system-monitor-sort-mem");
+    let sort = view.read_with(cx, |view, _| {
+        view.system_monitor.pages.values().next().unwrap().sort
+    });
+    assert_eq!(sort, bedside_client::SortKey::Mem);
+}
+
+#[gpui::test]
+fn a_span_shows_as_picked_while_its_history_is_read(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (view, cx) = open(cx, 1700., 1000.);
+    click(cx, "system-monitor-span-day");
+    let span = view.read_with(cx, |view, _| {
+        view.system_monitor.pages.values().next().unwrap().span
+    });
+    assert_eq!(span, Span::Day);
+    assert!(
+        cx.debug_bounds("system-monitor-section-cpu").is_none(),
+        "reading its history"
+    );
+    assert!(
+        cx.debug_bounds("system-monitor-list-processes").is_some(),
+        "the list stays"
+    );
+    click(cx, "system-monitor-span-live");
+    assert!(cx.debug_bounds("system-monitor-section-cpu").is_some());
+}
+
+#[gpui::test]
+fn a_narrow_tab_folds_the_lower_panels_to_one_line(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (view, cx) = open(cx, 640., 1000.);
+    let width = view.read_with(cx, |view, _| {
+        let page = view.system_monitor.pages.values().next().unwrap();
+        page.size.get().map(|size| f32::from(size.width))
+    });
+    assert!(
+        width.is_some_and(|width| width < crate::system_monitor::layout::PAIRS_WIDTH),
+        "a narrow tab: {width:?}"
+    );
+    for (section, folded) in [
+        ("system-monitor-section-cpu", "system-monitor-folded-cpu"),
+        (
+            "system-monitor-section-memory",
+            "system-monitor-folded-memory",
+        ),
+        (
+            "system-monitor-section-network",
+            "system-monitor-folded-network",
+        ),
+    ] {
+        assert!(cx.debug_bounds(section).is_some(), "{section}");
+        assert!(cx.debug_bounds(folded).is_none(), "{folded}");
+    }
+    for folded in [
+        "system-monitor-folded-disks",
+        "system-monitor-folded-power",
+        "system-monitor-folded-gpu",
+        "system-monitor-folded-sensors",
+    ] {
+        assert!(cx.debug_bounds(folded).is_some(), "{folded}");
+    }
+    let memory = cx.debug_bounds("system-monitor-section-memory").unwrap();
+    let sensors = cx.debug_bounds("system-monitor-section-sensors").unwrap();
+    assert!(sensors.size.height < memory.size.height / 2., "one line");
+    // The list keeps the sort columns, without pid and user.
+    processes(&view, cx);
+    assert!(cx.debug_bounds("system-monitor-sort-mem").is_some());
+}

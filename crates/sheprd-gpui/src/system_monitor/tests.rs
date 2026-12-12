@@ -7,9 +7,17 @@ mod data;
 mod en_xa;
 #[cfg(feature = "bedside")]
 mod feed;
+#[cfg(feature = "bedside")]
+mod grid;
 mod page;
 #[cfg(feature = "bedside")]
 mod summary;
+#[cfg(feature = "bedside")]
+mod tip_card;
+
+/// Tests that put a bedside link where this machine's would be, or open a
+/// monitor that would use it, take turns.
+pub(super) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(feature = "bedside")]
 use crate::system_load::{Glance, bedside::Counts};
@@ -103,6 +111,7 @@ pub(super) fn glance(time: i64, cpu: f64) -> Arc<Glance> {
             jobs: Some(3),
             alerts: Some(1),
         },
+        recent: [10., 30., 42.].into(),
     })
 }
 
@@ -114,5 +123,6 @@ pub(super) fn later(first: &Glance, time: i64, cpu: f64) -> Arc<Glance> {
         info: first.info.clone(),
         sample: next.sample.clone(),
         counts: first.counts,
+        recent: first.recent.clone(),
     })
 }

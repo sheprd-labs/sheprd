@@ -23,6 +23,8 @@ mod view;
 mod words;
 
 #[cfg(feature = "bedside")]
+mod body;
+#[cfg(feature = "bedside")]
 mod catalog;
 #[cfg(feature = "bedside")]
 mod charts;
@@ -33,7 +35,9 @@ mod data;
 #[cfg(feature = "bedside")]
 mod feed;
 #[cfg(feature = "bedside")]
-mod sections;
+mod layout;
+#[cfg(feature = "bedside")]
+mod panels;
 #[cfg(feature = "bedside")]
 mod summary;
 #[cfg(feature = "bedside")]
@@ -68,6 +72,11 @@ pub(crate) struct Page {
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
     pub(crate) span: Span,
+    /// The tab's size when last drawn, which places its panels.
+    pub(crate) size: std::rc::Rc<std::cell::Cell<Option<Size<Pixels>>>>,
+    /// Which list the list panel shows.
+    #[cfg(feature = "bedside")]
+    pub(crate) list: tables::List,
     /// What the processes are sorted by.
     #[cfg(feature = "bedside")]
     pub(crate) sort: bedside_client::SortKey,
@@ -86,6 +95,9 @@ impl Page {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             span: Span::default(),
+            size: Default::default(),
+            #[cfg(feature = "bedside")]
+            list: tables::List::default(),
             #[cfg(feature = "bedside")]
             sort: bedside_client::SortKey::Cpu,
             drawn: None,

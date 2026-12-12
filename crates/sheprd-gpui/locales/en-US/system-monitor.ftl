@@ -12,6 +12,8 @@ system-monitor-about = { $os } · { $cpu } · { $cores ->
     [one] 1 core
    *[other] { $cores } cores
 } · up { $uptime } · bedside { $version }
+# The header's line: $about is what the host is, then its load averages.
+system-monitor-about-load = { $about } · load { $one } { $five } { $fifteen }
 # For a device without bedside: what Sheprd samples itself.
 system-monitor-about-sampled = { $cores ->
     [one] 1 core
@@ -89,7 +91,6 @@ system-monitor-line-sent = Sent
 system-monitor-line-charge = Charge
 system-monitor-line-time-left = Time left
 
-system-monitor-filesystems = Filesystems
 # $free and $size are sizes, such as "42 GB".
 system-monitor-filesystem-free = { $free } free of { $size }
 # $energy is an amount such as "12 Wh", $span how long the graphs reach.
@@ -182,6 +183,9 @@ system-monitor-tip-power-total = machine { $power }
 # $charge is a share such as "80%"; $left how long it lasts (may be empty).
 system-monitor-tip-battery-value = { $charge } on battery { $left }
 system-monitor-tip-battery-charging = { $charge } plugged in { $left }
+# The tooltip's pills: coding agents working, and waiting for their user.
+system-monitor-tip-working = { $count } working
+system-monitor-tip-waiting = { $count } waiting
 system-monitor-tip-agents-value = { $working } working · { $waiting } waiting
 system-monitor-tip-jobs = { $jobs ->
     [one] 1 job running

@@ -380,6 +380,13 @@ pub(crate) fn active_links() -> Vec<(Host, Weak<Link>)> {
         .collect()
 }
 
+/// [`register`], for tests elsewhere that stand a fake daemon in for a
+/// host's.
+#[cfg(test)]
+pub(crate) fn register_for_tests(host: &Host, link: &Arc<Link>) {
+    register(host, link);
+}
+
 /// Wakes callers of [`await_link`]: `host` was found without bedside.
 pub(super) fn notify_missing() {
     LINKS.changed.notify_all();

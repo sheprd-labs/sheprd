@@ -5,6 +5,9 @@ use crate::i18n::leak_tests::{assert_translated, uncut, under_en_xa};
 
 #[test]
 fn the_system_monitor_shows_only_messages_and_its_hosts_names() {
+    let _serial = super::SERIAL
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     under_en_xa("System monitor en-XA leak", |cx, recorder| {
         let (view, cx) = window(cx, cfg!(feature = "bedside"));
         recorder.baseline();

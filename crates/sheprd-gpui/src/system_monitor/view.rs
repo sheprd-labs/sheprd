@@ -1,7 +1,9 @@
-//! Drawing a monitor tab: its header with the device and the span picker,
-//! then a bedside host's sections and tables (`sections`, `tables`), or,
-//! for a host without bedside, what Sheprd samples itself and a note on
-//! what bedside adds. Everything is read from state the tick prepared.
+//! Drawing a monitor tab: one header line with the device, what it is, its
+//! load and the span picker, then a bedside host's panels placed for the
+//! tab's size (`body`), or, for a host without bedside, what Sheprd samples
+//! itself and a note on what bedside adds. Everything is read from state
+//! the tick prepared; the tab's size is measured as it paints and places
+//! the panels on the next frame.
 
 use super::{Page, Span};
 use crate::{
@@ -45,9 +47,12 @@ impl SheprdWindow {
             .map(|device| device.label.clone())
             .unwrap_or_else(|| page.endpoint.clone());
         let focus = page.focus.clone();
+        let measured = page.size.clone();
+        let tab_size = page.size.get().unwrap_or(size(px(1200.), px(800.)));
         div()
             .id(SharedString::from(slot.selector("system-monitor-tab")))
             .debug_selector(move || slot.selector("system-monitor-tab"))
+            .relative()
             .size_full()
             .min_w_0()
             .track_focus(&focus)
@@ -60,6 +65,19 @@ impl SheprdWindow {
                 cx.listener(move |_, _, window, cx| window.focus(&focus, cx)),
             )
             .child(
+                canvas(
+                    move |bounds, window, _| {
+                        if measured.get() != Some(bounds.size) {
+                            measured.set(Some(bounds.size));
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
                 div()
                     .id(SharedString::from(slot.selector("system-monitor-scroll")))
                     .size_full()
@@ -67,12 +85,14 @@ impl SheprdWindow {
                     .track_scroll(&page.scroll)
                     .child(
                         div()
-                            .p_5()
+                            .px_2()
+                            .pt_1()
+                            .pb_2()
                             .flex()
                             .flex_col()
-                            .gap_5()
+                            .gap_1()
                             .child(header(&look, page, &label, reading, slot, id, cx))
-                            .child(body(&look, page, reading, slot, id, cx)),
+                            .child(body(&look, page, reading, tab_size, slot, id, cx)),
                     ),
             )
             .into_any_element()
@@ -93,23 +113,17 @@ fn header(
     div()
         .debug_selector(move || slot.selector("system-monitor-header"))
         .flex()
-        .flex_wrap()
+        .flex_none()
         .items_center()
         .gap_3()
+        .min_h(px(26.))
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(look.ui.size + 4.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(fl!("system-monitor-title", host = label)),
-                )
-                .children(about.map(|about| look.mono(about))),
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(fl!("system-monitor-title", host = label)),
         )
+        .children(about.map(|about| look.mono(about).min_w_0().truncate()))
         .child(div().flex_1())
         .when(reading.is_some_and(bedside), |row| {
             row.child(spans(look, page, slot, id, cx))
@@ -127,13 +141,23 @@ fn bedside(reading: &Reading) -> bool {
     }
 }
 
-/// What the host is: its system, processor, cores, uptime and bedside's
-/// version, as far as known.
+/// What the host is: its system, processor, cores, uptime, load and
+/// bedside's version, as far as known.
 fn about(page: &Page, reading: Option<&Reading>) -> Option<String> {
     #[cfg(feature = "bedside")]
     if let Some(glance) = &page.data.glance {
         let summary = super::summary::Summary::of(glance);
-        return Some(super::tip::about(&summary, glance.info.get("version")));
+        let about = super::tip::about(&summary, glance.info.get("version"));
+        return Some(match summary.load {
+            Some([one, five, fifteen]) => fl!(
+                "system-monitor-about-load",
+                about = about,
+                one = format!("{one:.2}"),
+                five = format!("{five:.2}"),
+                fifteen = format!("{fifteen:.2}")
+            ),
+            None => about,
+        });
     }
     #[cfg(not(feature = "bedside"))]
     let _ = page;
@@ -168,8 +192,8 @@ fn spans(look: &Look, page: &Page, slot: Slot, id: TabId, cx: &mut Context<Shepr
                 .debug_selector(move || selector.clone())
                 .role(Role::Button)
                 .aria_label(span.label())
-                .px_3()
-                .py_1()
+                .px_2()
+                .text_size(look.small())
                 .cursor_pointer()
                 .when(shown, |button| {
                     button
@@ -191,20 +215,22 @@ fn spans(look: &Look, page: &Page, slot: Slot, id: TabId, cx: &mut Context<Shepr
         }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn body(
     look: &Look,
     page: &Page,
     reading: Option<&Reading>,
+    size: Size<Pixels>,
     slot: Slot,
     id: TabId,
     cx: &mut Context<SheprdWindow>,
 ) -> AnyElement {
     #[cfg(feature = "bedside")]
     if reading.is_some_and(bedside) {
-        return super::tables::bedside_body(look, page, slot, id, cx).into_any_element();
+        return super::body::bedside_body(look, page, size, slot, id, cx).into_any_element();
     }
     #[cfg(not(feature = "bedside"))]
-    let _ = (page, id, cx);
+    let _ = (page, id, cx, size);
     sampled(look, reading, slot).into_any_element()
 }
 

@@ -1,0 +1,80 @@
+//! The tooltip of a bedside host's load: a card with a row per part, the
+//! CPU's recent samples and the counts as pills, read from the glance the
+//! sampler holds, so hovering asks the daemon nothing.
+use super::{
+    INFO, SERIAL,
+    page::{draw, window},
+};
+use crate::{
+    system_load::bedside::{Link, register_for_tests},
+    usage::Host,
+};
+use bedside_client::{Info, testing::FakeDaemon};
+use gpui::{Modifiers, VisualTestContext};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn hover(cx: &mut VisualTestContext) {
+    let load = cx.debug_bounds("system-load").unwrap();
+    cx.simulate_mouse_move(load.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    draw(cx);
+}
+
+#[gpui::test]
+fn the_card_has_a_row_per_part_the_cpu_graph_and_the_counts(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (_view, cx) = window(cx, true);
+    assert!(cx.debug_bounds("system-load-tip").is_none());
+    hover(cx);
+    let tip = cx.debug_bounds("system-load-tip").expect("the card");
+    assert!(cx.debug_bounds("hint").is_none(), "not the plain tooltip");
+    for row in [
+        "system-load-tip-cpu",
+        "system-load-tip-cores",
+        "system-load-tip-memory",
+        "system-load-tip-swap",
+        "system-load-tip-gpu",
+        "system-load-tip-disk",
+        "system-load-tip-network",
+        "system-load-tip-sensors",
+        "system-load-tip-power",
+        "system-load-tip-battery",
+        "system-load-tip-counts",
+    ] {
+        let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row}"));
+        assert!(tip.contains(&bounds.origin), "{row} in the card");
+    }
+}
+
+#[gpui::test]
+fn hovering_asks_the_daemon_nothing(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (client, daemon) = FakeDaemon::pair().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let _served = daemon.serve(move |kind, _, daemon| {
+        log.lock().unwrap().push(kind);
+        daemon.directory(&[("cpu", 10)])
+    });
+    let live = client.subscribe().unwrap();
+    let link = Arc::new(Link::new(Info::parse(INFO.as_bytes()), live, None));
+    register_for_tests(&Host::Local, &link);
+    let (_view, cx) = window(cx, true);
+    // The window's own first ticks (its history fill) come before the
+    // baseline: the same time passes without a hover.
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(600));
+        draw(cx);
+    }
+    let before = asked.lock().unwrap().clone();
+    for _ in 0..3 {
+        hover(cx);
+        assert!(cx.debug_bounds("system-load-tip").is_some());
+    }
+    let after = asked.lock().unwrap().clone();
+    assert_eq!(after, before, "requests while hovering");
+    drop(link);
+}

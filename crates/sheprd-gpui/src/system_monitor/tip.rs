@@ -1,9 +1,9 @@
-//! The tooltip of a bedside host's load: everything at a glance, from its
-//! newest sample and its daemon's info (`summary`), in short labelled
-//! lines with a strip of every core's share, and a hint that a click
-//! opens the System monitor. Hosts without bedside keep their plain one.
-//! [`summary_text`] writes the same lines as text, for layouts that show
-//! only text tooltips.
+//! The tooltip of a bedside host's load: a small card in the mobile app's
+//! manner, read from the host's newest glance (`summary`) and the CPU's
+//! recent shares the sampler keeps, with a hint that a click opens the
+//! System monitor. Hosts without bedside keep their plain one.
+//! [`summary_text`] writes the same readings as text, for layouts whose
+//! tooltips are text only (Moonframe's).
 
 use super::{
     format::{self, Unit},
@@ -12,19 +12,31 @@ use super::{
 use crate::{
     config::Theme,
     i18n::fl,
-    system_load::{CPU_WARN, DISK_WARN, Glance, MEMORY_WARN, severity},
+    system_load::{CPU_WARN, DISK_WARN, Glance, MEMORY_WARN, bedside::RECENT, severity},
 };
 use bedside_client::proto::info::Os;
 use gpui::{prelude::*, *};
 use std::sync::Arc;
 
-const CORE_WIDTH: f32 = 4.;
-const CORE_HEIGHT: f32 = 14.;
+/// The card's width: a phone card's, roughly.
+const WIDTH: f32 = 320.;
+const LABEL_WIDTH: f32 = 44.;
+const METER_WIDTH: f32 = 96.;
+const VALUE_WIDTH: f32 = 40.;
+/// The CPU graph's bars: one per recent sample.
+const BAR_WIDTH: f32 = 2.;
+const BAR_GAP: f32 = 1.;
+const GRAPH_HEIGHT: f32 = 18.;
+const CORE_HEIGHT: f32 = 10.;
 /// Cores the strip draws; a bigger machine's strip ends there.
-const CORES: usize = 128;
-const LABEL_WIDTH: f32 = 64.;
+const CORES: usize = 96;
 
-/// The rich tooltip's view.
+/// The rich tooltip's view: a small card in the mobile app's manner. The
+/// host and its uptime, what it is, then a row per part with a label, a
+/// thin meter, its share and a word more, the CPU's recent samples as a
+/// small bar graph, and the agents, jobs and alerts as pills. Everything is
+/// read from the glance the sampler already holds: showing it asks the
+/// daemon nothing.
 pub(crate) struct Tip {
     pub(crate) name: SharedString,
     pub(crate) glance: Arc<Glance>,
@@ -58,20 +70,97 @@ impl Tip {
     }
 }
 
-/// One `LABEL  value` line.
-fn line(theme: &Theme, label: String, value: impl IntoElement) -> Div {
+/// A thin rounded meter filled to `percent`, colored by `warn`.
+fn meter(theme: &Theme, percent: f32, warn: f32) -> Div {
     div()
+        .flex_none()
+        .w(px(METER_WIDTH))
+        .h(px(5.))
+        .rounded_full()
+        .bg(rgb(theme.active))
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative((percent / 100.).clamp(0., 1.)))
+                .rounded_full()
+                .bg(rgb(severity(
+                    percent,
+                    warn,
+                    theme,
+                    theme.ink(theme.palette[2]),
+                ))),
+        )
+}
+
+/// One row: a label, then what follows it.
+fn row(theme: &Theme, key: &'static str, label: String) -> Div {
+    div()
+        .debug_selector(move || format!("system-load-tip-{key}")) // i18n: data
         .flex()
         .items_center()
         .gap_2()
+        .min_h(px(16.))
         .child(
             div()
                 .flex_none()
                 .w(px(LABEL_WIDTH))
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme.muted))
                 .child(label),
         )
-        .child(div().min_w_0().child(value))
+}
+
+/// A row with a meter: its share, then `detail`.
+fn metered(
+    theme: &Theme,
+    key: &'static str,
+    label: String,
+    percent: f32,
+    warn: f32,
+    detail: Option<String>,
+) -> Div {
+    row(theme, key, label)
+        .child(meter(theme, percent, warn))
+        .child(
+            div()
+                .flex_none()
+                .w(px(VALUE_WIDTH))
+                .flex()
+                .justify_end()
+                .child(format::value(percent, Unit::Percent)),
+        )
+        .children(detail.map(|detail| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(theme.subtext()))
+                .child(detail)
+        }))
+}
+
+/// A row of text only.
+fn plain(theme: &Theme, key: &'static str, label: String, text: String) -> Div {
+    row(theme, key, label).child(
+        div()
+            .min_w_0()
+            .truncate()
+            .text_color(rgb(theme.subtext()))
+            .child(text),
+    )
+}
+
+/// A count as a small pill in `color`.
+fn pill(theme: &Theme, color: u32, text: String) -> Div {
+    div()
+        .px(px(6.))
+        .rounded_full()
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.background))
+        .bg(rgb(color))
+        .child(text)
 }
 
 impl Render for Tip {
@@ -79,109 +168,278 @@ impl Render for Tip {
         let theme = &self.theme;
         let summary = Summary::of(&self.glance);
         let lines = lines(&summary);
-        let colored = |value: f32, warn: f32, text: String| {
-            div()
-                .text_color(rgb(severity(value, warn, theme, theme.foreground)))
-                .child(text)
-        };
-        let mut body = div()
+        let uptime = summary.uptime.map(crate::system_load::uptime);
+        let mut card = div()
             .debug_selector(|| "system-load-tip".into())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(3.))
             .px(px(10.))
             .py(px(8.))
-            .max_w(px(460.))
-            .rounded(px(crate::config::corners::CONTROL))
+            .w(px(WIDTH))
+            .rounded(px(crate::config::corners::PANEL))
+            .border_1()
+            .border_color(rgb(theme.active))
             .shadow_md()
-            .text_size(px(12.))
+            .text_size(px(11.))
             .text_color(rgb(theme.foreground))
             .bg(rgb(theme.surface))
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.name.clone()),
+                    )
+                    .children(uptime.map(|uptime| {
+                        div().flex_none().text_color(rgb(theme.muted)).child(uptime)
+                    })),
             )
             .child(
                 div()
-                    .text_color(rgb(theme.subtext()))
+                    .pb(px(3.))
+                    .truncate()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.muted))
                     .child(about(&summary, self.glance.info.get("version"))),
             );
         if let Some(cpu) = summary.cpu {
-            body = body.child(line(
-                theme,
-                fl!("system-monitor-tip-cpu"),
-                colored(cpu, CPU_WARN, lines.cpu.clone().unwrap_or_default()),
-            ));
+            card = card
+                .child(
+                    row(theme, "cpu", fl!("system-monitor-tip-cpu"))
+                        .child(history(theme, &self.glance.recent))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(VALUE_WIDTH))
+                                .flex()
+                                .justify_end()
+                                .text_color(rgb(severity(cpu, CPU_WARN, theme, theme.foreground)))
+                                .child(format::value(cpu, Unit::Percent)),
+                        )
+                        .children(lines.load.clone().map(|load| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(theme.subtext()))
+                                .child(load)
+                        })),
+                )
+                .when(!summary.cores.is_empty(), |card| {
+                    card.child(
+                        row(theme, "cores", fl!("system-monitor-tip-cores"))
+                            .child(cores(&summary.cores, theme)),
+                    )
+                });
         }
-        if !summary.cores.is_empty() {
-            body = body.child(line(
+        if let Some(memory) = &summary.memory {
+            let used = memory.used / memory.total.max(1.) * 100.;
+            card = card.child(metered(
                 theme,
-                fl!("system-monitor-tip-cores"),
-                cores(&summary.cores, theme),
-            ));
-        }
-        let rest = [
-            (fl!("system-monitor-tip-load"), lines.load.clone(), None),
-            (
+                "memory",
                 fl!("system-monitor-tip-memory"),
-                lines.memory.clone(),
-                summary
-                    .memory
-                    .as_ref()
-                    .map(|memory| (memory.used / memory.total.max(1.) * 100., MEMORY_WARN)),
-            ),
-            (fl!("system-monitor-tip-swap"), lines.swap.clone(), None),
-        ];
-        for (label, text, level) in rest {
-            if let Some(text) = text {
-                body = body.child(line(
+                used,
+                MEMORY_WARN,
+                Some(fl!(
+                    "system-monitor-tip-swap-value",
+                    used = format::value(memory.used, Unit::Mib),
+                    total = format::value(memory.total, Unit::Mib)
+                )),
+            ));
+            if let (Some(swap), Some(total)) = (memory.swap_used, memory.swap_total) {
+                card = card.child(metered(
                     theme,
-                    label,
-                    match level {
-                        Some((value, warn)) => colored(value, warn, text),
-                        None => div().child(text),
-                    },
+                    "swap",
+                    fl!("system-monitor-tip-swap"),
+                    swap / total.max(1.) * 100.,
+                    MEMORY_WARN,
+                    lines.swap.clone(),
                 ));
             }
         }
-        for card in &lines.cards {
-            body = body.child(line(
-                theme,
-                fl!("system-monitor-tip-gpu"),
-                div().child(card.clone()),
-            ));
+        for card_reading in &summary.cards {
+            card = card.child(gpu(theme, card_reading));
         }
-        if let Some((home, used)) = &lines.home {
-            body = body.child(line(
+        if let Some(home) = &summary.home {
+            card = card.child(metered(
                 theme,
+                "disk",
                 fl!("system-monitor-tip-disk"),
-                colored(*used, DISK_WARN, home.clone()),
+                home.used_percent(),
+                DISK_WARN,
+                Some(volume(home)),
             ));
         }
-        let more = [
-            (fl!("system-monitor-tip-volumes"), lines.filesystems.clone()),
-            (fl!("system-monitor-tip-network"), lines.network.clone()),
-            (fl!("system-monitor-tip-sensors"), lines.sensors.clone()),
-            (fl!("system-monitor-tip-power"), lines.power.clone()),
-            (fl!("system-monitor-tip-battery"), lines.battery.clone()),
-            (fl!("system-monitor-tip-agents"), lines.agents.clone()),
+        let texts = [
+            (
+                "network",
+                fl!("system-monitor-tip-network"),
+                lines.network.clone(),
+            ),
+            (
+                "sensors",
+                fl!("system-monitor-tip-sensors"),
+                lines.sensors.clone(),
+            ),
+            (
+                "power",
+                fl!("system-monitor-tip-power"),
+                lines.power.clone(),
+            ),
         ];
-        for (label, text) in more {
+        for (key, label, text) in texts {
             if let Some(text) = text {
-                body = body.child(line(theme, label, div().child(text)));
+                card = card.child(plain(theme, key, label, text));
             }
         }
-        if let Some(error) = &self.error {
-            body = body.child(div().text_color(rgb(theme.muted)).child(error.clone()));
+        if let Some(battery) = &summary.battery {
+            card = card.child(metered(
+                theme,
+                "battery",
+                fl!("system-monitor-tip-battery"),
+                battery.charge,
+                101.,
+                battery
+                    .minutes
+                    .map(|minutes| format::value(minutes, Unit::Minutes)),
+            ));
         }
-        body.child(
+        let pills = pills(theme, summary.counts);
+        if !pills.is_empty() {
+            card = card.child(
+                div()
+                    .debug_selector(|| "system-load-tip-counts".into()) // i18n: data
+                    .pt(px(3.))
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(pills),
+            );
+        }
+        if let Some(error) = &self.error {
+            card = card.child(div().text_color(rgb(theme.muted)).child(error.clone()));
+        }
+        card.child(
             div()
-                .pt_1()
+                .pt(px(3.))
+                .text_size(px(10.))
                 .text_color(rgb(theme.muted))
                 .child(fl!("system-monitor-tip-open")),
         )
     }
+}
+
+/// A GPU's row: its busy share on the meter, its name, temperature and
+/// video memory after.
+fn gpu(theme: &Theme, card: &Card) -> Div {
+    let mut detail = vec![card.name.clone()];
+    if let Some(temperature) = card.temperature {
+        detail.push(format::value(temperature, Unit::Celsius));
+    }
+    if let (Some(used), Some(total)) = (card.memory_used, card.memory_total) {
+        detail.push(fl!(
+            "system-monitor-tip-video-memory",
+            used = format::value(used, Unit::Mib),
+            total = format::value(total, Unit::Mib)
+        ));
+    }
+    metered(
+        theme,
+        "gpu",
+        fl!("system-monitor-tip-gpu"),
+        card.busy.unwrap_or(0.),
+        CPU_WARN,
+        None,
+    )
+    .child(
+        div()
+            .flex()
+            .gap_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(rgb(theme.subtext()))
+            .children(detail.into_iter().map(|part| div().flex_none().child(part))),
+    )
+}
+
+/// Agents working and waiting, jobs and alerts, each a pill when the
+/// daemon counts it and it is not zero.
+fn pills(theme: &Theme, counts: crate::system_load::bedside::Counts) -> Vec<Div> {
+    let ink = |slot: usize| theme.ink(theme.palette[slot]);
+    [
+        counts
+            .agents_working
+            .filter(|count| *count > 0)
+            .map(|count| {
+                pill(
+                    theme,
+                    ink(4),
+                    fl!("system-monitor-tip-working", count = count),
+                )
+            }),
+        counts
+            .agents_waiting
+            .filter(|count| *count > 0)
+            .map(|count| {
+                pill(
+                    theme,
+                    ink(3),
+                    fl!("system-monitor-tip-waiting", count = count),
+                )
+            }),
+        counts
+            .jobs
+            .filter(|count| *count > 0)
+            .map(|count| pill(theme, ink(6), fl!("system-monitor-tip-jobs", jobs = count))),
+        counts.alerts.filter(|count| *count > 0).map(|count| {
+            pill(
+                theme,
+                ink(1),
+                fl!("system-monitor-tip-alerts", alerts = count),
+            )
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The CPU's recent samples as bars standing up, oldest on the left.
+fn history(theme: &Theme, recent: &[f32]) -> Div {
+    let empty = RECENT.saturating_sub(recent.len());
+    div()
+        .flex()
+        .flex_none()
+        .items_end()
+        .gap(px(BAR_GAP))
+        .w(px(METER_WIDTH))
+        .h(px(GRAPH_HEIGHT))
+        .overflow_hidden()
+        .children(
+            std::iter::repeat_n(None, empty)
+                .chain(recent.iter().copied().map(Some))
+                .map(|share| {
+                    let bar = div().flex_none().w(px(BAR_WIDTH));
+                    match share {
+                        Some(share) => bar
+                            .h(px((GRAPH_HEIGHT * share.clamp(0., 100.) / 100.).max(1.)))
+                            .bg(rgb(severity(
+                                share,
+                                CPU_WARN,
+                                theme,
+                                theme.ink(theme.palette[4]),
+                            ))),
+                        None => bar.h(px(1.)).bg(rgb(theme.active)),
+                    }
+                }),
+        )
 }
 
 /// Every core's share as a bar standing up, colored by how busy it is.
@@ -194,7 +452,7 @@ fn cores(cores: &[f32], theme: &Theme) -> Div {
         .children(cores.iter().take(CORES).map(|share| {
             div()
                 .flex_none()
-                .w(px(CORE_WIDTH))
+                .w(px(3.))
                 .h(px((CORE_HEIGHT * share.clamp(0., 100.) / 100.).max(1.)))
                 .bg(rgb(severity(*share, CPU_WARN, theme, theme.muted)))
         }))
