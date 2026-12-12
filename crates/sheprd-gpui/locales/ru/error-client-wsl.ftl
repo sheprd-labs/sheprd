@@ -1,18 +1,18 @@
-# Failures reaching or managing a WSL (Windows Subsystem for Linux)
-# distribution. wsl.exe and wslpath are Windows commands. $path is a file or
-# folder dropped on a WSL terminal.
+# Сбои подключения или управления дистрибутивом WSL (Windows Subsystem for Linux).
+# wsl.exe и wslpath — команды Windows. $path — файл или папка, брошенная
+# на терминал WSL.
 
-error-client-wsl-catalog = unsupported WSL device list version, size, or entries
-error-client-wsl-catalog-schema = invalid WSL device list schema
-error-client-wsl-closed = WSL bridge closed; check that the distribution starts and Herdr is installed in it
-# $status is how wsl.exe exited, in the system's words.
-error-client-wsl-command = wsl.exe failed ({ $status })
-error-client-wsl-host-exists = this WSL distribution is already a device
-error-client-wsl-host-missing = this WSL distribution is not a saved device
-error-client-wsl-invalid-distro = invalid WSL distribution name
-error-client-wsl-path-invalid = { $path } is not an absolute Windows path a WSL distribution can map
-error-client-wsl-path-limit = a WSL distribution takes at most 256 dropped paths at once
-error-client-wsl-path-response = invalid answer from wslpath
-error-client-wsl-path-unmapped = { $path } is not reachable from this WSL distribution; only its own files and mounted drives are
-error-client-wsl-timeout = WSL did not answer in time; the distribution may be stopped or waiting for setup
-error-client-wsl-unsupported = WSL distributions are only available on Windows
+error-client-wsl-catalog = неподдерживаемая версия, размер или записи списка устройств WSL
+error-client-wsl-catalog-schema = неверная схема списка устройств WSL
+error-client-wsl-closed = WSL-мост закрыт; проверьте, что дистрибутив запускается и Herdr установлен в нём
+# $status — как завершился wsl.exe, словами системы.
+error-client-wsl-command = wsl.exe завершился неудачей ({ $status })
+error-client-wsl-host-exists = этот дистрибутив WSL уже является устройством
+error-client-wsl-host-missing = этот дистрибутив WSL не сохранённое устройство
+error-client-wsl-invalid-distro = недопустимое имя дистрибутива WSL
+error-client-wsl-path-invalid = { $path } не абсолютный путь Windows, который может отобразить дистрибутив WSL
+error-client-wsl-path-limit = дистрибутив WSL принимает не более 256 брошенных путей за раз
+error-client-wsl-path-response = неверный ответ wslpath
+error-client-wsl-path-unmapped = { $path } недоступен из этого дистрибутива WSL; доступны только его собственные файлы и смонтированные диски
+error-client-wsl-timeout = WSL не ответил вовремя; дистрибутив может быть остановлен или ждать настройки
+error-client-wsl-unsupported = дистрибутивы WSL доступны только на Windows

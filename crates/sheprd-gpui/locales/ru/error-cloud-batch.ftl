@@ -1,10 +1,10 @@
-# Cloud machines an agent asked for from the command line.
+# Облачные машины, которые агент запросил из командной строки.
 
-# $provider is a cloud provider's name.
-error-cloud-batch-not-offered = { $provider } machines cannot be created from the command line.
-# $code is the setup script's exit code.
-error-cloud-batch-setup-exited = The setup script exited { $code }.
-# $output is what the setup script printed, kept as it is.
-error-cloud-batch-setup-exited-output = The setup script exited { $code }: { $output }
-error-cloud-batch-setup-signal = A signal ended the setup script.
-error-cloud-batch-setup-signal-output = A signal ended the setup script: { $output }
+# $provider — имя облачного провайдера.
+error-cloud-batch-not-offered = машины { $provider } нельзя создать из командной строки.
+# $code — код завершения сценария настройки.
+error-cloud-batch-setup-exited = Сценарий настройки завершился с кодом { $code }.
+# $output — что напечатал сценарий настройки, сохранено как есть.
+error-cloud-batch-setup-exited-output = Сценарий настройки завершился с кодом { $code }: { $output }
+error-cloud-batch-setup-signal = Сигнал завершил сценарий настройки.
+error-cloud-batch-setup-signal-output = Сигнал завершил сценарий настройки: { $output }

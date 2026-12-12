@@ -1,17 +1,17 @@
-# Why the clipboard could not be read for a paste.
+# Почему не удалось прочитать буфер обмена для вставки.
 
-error-clipboard-changed = The clipboard changed while reading. Try pasting again.
-error-clipboard-encoding = Clipboard text is not valid UTF-8.
-error-clipboard-process = Could not read the clipboard; on Linux, install wl-clipboard for Wayland or xclip for X11.
-# $limit is a number of bytes.
-error-clipboard-size = Clipboard content exceeds the { $limit }-byte limit.
-error-clipboard-timeout = Clipboard acquisition timed out.
-error-clipboard-unsupported = Remote clipboard acquisition is not supported on this platform.
+error-clipboard-changed = Буфер обмена изменился во время чтения. Попробуйте вставить снова.
+error-clipboard-encoding = Текст буфера обмена не является корректным UTF-8.
+error-clipboard-process = Не удалось прочитать буфер обмена; в Linux установите wl-clipboard для Wayland или xclip для X11.
+# $limit — количество байт.
+error-clipboard-size = Содержимое буфера обмена превышает предел в { $limit } байт.
+error-clipboard-timeout = Получение буфера обмена истекло по времени.
+error-clipboard-unsupported = Удалённое получение буфера обмена не поддерживается на этой платформе.
 
-# macOS only: the helper process Sheprd starts to read the pasteboard.
-# $status is how the helper exited, as the system words it.
-error-clipboard-macos-exited = The macOS clipboard reader exited unsuccessfully ({ $status }). Try pasting again.
-error-clipboard-macos-missing = Sheprd's app was removed or replaced since it started, so it cannot read the clipboard. Restart Sheprd to paste.
-error-clipboard-macos-process = Could not run the macOS clipboard reader
-error-clipboard-macos-response = The macOS clipboard reader returned an invalid response
-error-clipboard-macos-text-encoding = Clipboard text is not valid UTF-8.
+# Только macOS: вспомогательный процесс, который Sheprd запускает для чтения pasteboard.
+# $status — как завершился помощник, словами системы.
+error-clipboard-macos-exited = Считыватель буфера обмена macOS завершился неудачей ({ $status }). Попробуйте вставить снова.
+error-clipboard-macos-missing = Приложение Sheprd было удалено или заменено с момента запуска, поэтому оно не может прочитать буфер обмена. Перезапустите Sheprd, чтобы вставить.
+error-clipboard-macos-process = Не удалось запустить считыватель буфера обмена macOS
+error-clipboard-macos-response = Считыватель буфера обмена macOS вернул недопустимый ответ
+error-clipboard-macos-text-encoding = Текст буфера обмена не является корректным UTF-8.

@@ -1,14 +1,14 @@
-# Failures attaching directly to one Herdr terminal.
+# Сбои прямого подключения к одному терминалу Herdr.
 
-error-client-terminal-attach-busy = too many terminal scrolls are waiting
-error-client-terminal-attach-ended = the terminal attach has ended
-error-client-terminal-attach-io = terminal attach I/O failed
-error-client-terminal-attach-protocol = terminal attach framing failed
-error-client-terminal-attach-refused = Herdr refused the terminal attach
-# $reason is Herdr's own message, kept as it is.
-error-client-terminal-attach-refused-reason = Herdr refused the terminal attach: { $reason }
-# $version is a protocol version number.
-error-client-terminal-attach-rejected = Herdr refused the terminal hello (protocol { $version })
-error-client-terminal-attach-scroll = a terminal scroll must move at least one line
-error-client-terminal-attach-size = terminal size must be nonzero
-error-client-terminal-attach-unexpected = Herdr answered the terminal hello with an unexpected message
+error-client-terminal-attach-busy = слишком много ожидает прокрутка терминала
+error-client-terminal-attach-ended = подключение к терминалу завершилось
+error-client-terminal-attach-io = сбой ввода-вывода подключения к терминалу
+error-client-terminal-attach-protocol = сбой кадрирования подключения к терминалу
+error-client-terminal-attach-refused = Herdr отклонил подключение к терминалу
+# $reason — собственное сообщение Herdr, сохранённое как есть.
+error-client-terminal-attach-refused-reason = Herdr отклонил подключение к терминалу: { $reason }
+# $version — номер версии протокола.
+error-client-terminal-attach-rejected = Herdr отклонил приветствие терминала (протокол { $version })
+error-client-terminal-attach-scroll = прокрутка терминала должна сдвинуться хотя бы на одну строку
+error-client-terminal-attach-size = размер терминала должен быть ненулевым
+error-client-terminal-attach-unexpected = Herdr ответил на приветствие терминала неожиданным сообщением

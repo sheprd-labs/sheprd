@@ -1,10 +1,11 @@
-# Failures making a new worktree for work on herdr-core (Herdr 2), which keeps
-# no worktrees of its own, so the checkout is made where Herdr 1 would.
-# $complaint is Git's own message, in its words.
+# Сбои создания нового рабочего дерева для работы над herdr-core (Herdr 2),
+# который не хранит собственных рабочих деревьев, поэтому чекаут делается
+# там, где сделал бы Herdr 1. $complaint — собственное сообщение Git,
+# его словами.
 
-error-client-worktree-fetch = Git could not fetch: { $complaint }
-error-client-worktree-gave-up = The new worktree was abandoned: its run stopped or ran out of time
-error-client-worktree-no-home = This computer has no home folder for new worktrees
-error-client-worktree-no-repository-name = That folder's repository has no name to file a worktree under
-error-client-worktree-refused = Git refused the new worktree: { $complaint }
-error-client-worktree-start = Git could not be started
+error-client-worktree-fetch = Git не смог получить данные: { $complaint }
+error-client-worktree-gave-up = Новое рабочее дерево оставлено: его запуск остановился или истекло время
+error-client-worktree-no-home = На этом компьютере нет домашней папки для новых рабочих деревьев
+error-client-worktree-no-repository-name = У репозитория этой папки нет имени для файла рабочего дерева
+error-client-worktree-refused = Git отклонил новое рабочее дерево: { $complaint }
+error-client-worktree-start = Git не удалось запустить

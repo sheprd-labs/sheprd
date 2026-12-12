@@ -1,10 +1,10 @@
-# The setup script a new cloud machine runs. [cloud] is a config table, and
-# agents and setup are its keys.
+# Сценарий настройки, который выполняет новая облачная машина. [cloud] —
+# таблица конфига, agents и setup — её ключи.
 
-# $device is a cloud device's name.
-error-cloud-setup-no-device = No cloud device { $device } in this window
-# $provider is a cloud provider's name.
-error-cloud-setup-no-script = No setup script is configured for { $provider } devices; set [cloud] agents or setup
-error-cloud-setup-script-nul = The cloud device setup script contains a NUL byte
-# $limit is a size in bytes.
-error-cloud-setup-script-too-long = The cloud device setup script is longer than { $limit } bytes
+# $device — имя облачного устройства.
+error-cloud-setup-no-device = В этом окне нет облачного устройства { $device }
+# $provider — имя облачного провайдера.
+error-cloud-setup-no-script = Для устройств { $provider } не настроен сценарий настройки; задайте [cloud] agents или setup
+error-cloud-setup-script-nul = Сценарий настройки облачного устройства содержит байт NUL
+# $limit — размер в байтах.
+error-cloud-setup-script-too-long = Сценарий настройки облачного устройства длиннее { $limit } байт
