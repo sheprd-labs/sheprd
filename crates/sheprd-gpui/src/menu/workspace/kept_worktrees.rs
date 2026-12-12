@@ -472,7 +472,7 @@ impl SheprdWindow {
         match done {
             KeptDone::Checkout {
                 request,
-                mut landing,
+                landing,
                 result,
             } => {
                 let current = self.menu.creation.as_deref() == Some(request.as_str());
@@ -480,7 +480,7 @@ impl SheprdWindow {
                     self.menu.creation = None;
                 }
                 // A command-line creation hears how it ended, and only it does.
-                if let Some(asked) = landing.answer.take() {
+                if let Some(asked) = landing.answer.clone() {
                     let endpoint = landing.endpoint.clone();
                     let made = result.map(|(ask, path)| {
                         self.land_kept_checkout(&ask, *landing, path.clone(), false, window, cx);
@@ -594,6 +594,15 @@ impl SheprdWindow {
         }
         if let Some(group) = &landing.group {
             self.collapsed_repos_mut().remove(group);
+        }
+        if landing
+            .answer
+            .as_ref()
+            .is_some_and(|asked| asked.for_chat())
+            && let Some(scope) = background.as_ref()
+        {
+            self.keep_workspace_in(scope, None, Some(Path::new(&path)), cx);
+            return;
         }
         let chosen = matches!(ask, Ask::Create { .. })
             .then_some(landing.chosen)

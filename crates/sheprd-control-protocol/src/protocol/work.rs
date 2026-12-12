@@ -20,6 +20,10 @@ pub enum WorkOp {
     /// Open the new-worktree dialog, where the user confirms creation; with
     /// `yes`, create the worktree at once instead, without the dialog.
     KeptCreate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
         branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backend: Option<sheprd_backend::WorktreeBackend>,

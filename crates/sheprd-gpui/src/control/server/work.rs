@@ -45,6 +45,8 @@ pub(super) fn serve(
         return;
     }
     if let WorkOp::KeptCreate {
+        agent,
+        prompt,
         branch,
         backend,
         base,
@@ -53,6 +55,8 @@ pub(super) fn serve(
     } = op
     {
         let dialog = worktrees::Dialog::Create(worktrees::Create {
+            agent,
+            prompt,
             branch,
             backend,
             base,
@@ -152,6 +156,8 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
             in_window(&caller, cx, |view, _, cx| close::list(view, &caller, cx))
         }
         WorkOp::KeptCreate {
+            agent,
+            prompt,
             branch,
             backend,
             base,
@@ -162,6 +168,8 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
                 view,
                 &caller,
                 worktrees::Dialog::Create(worktrees::Create {
+                    agent,
+                    prompt,
                     branch,
                     backend,
                     base,

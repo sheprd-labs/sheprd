@@ -113,6 +113,7 @@ def parse(arguments):
         raise Unsupported("This command needs the full Sheprd CLI binary on the host")
     if family == "worktree":
         verb = args.pop(0) if args else "status"
+        agent, prompt = None, None
         base, backend, cwd, yes = None, None, None, False
         if verb == "create":
             rest, iterator = [], iter(args)
@@ -130,6 +131,14 @@ def parse(arguments):
                     backend = next(iterator, "") if arg == "--backend" else arg.split("=", 1)[1]
                     if backend not in BACKENDS:
                         raise ValueError("--backend needs one of " + ", ".join(BACKENDS))
+                elif arg == "--agent" or arg.startswith("--agent="):
+                    agent = next(iterator, "") if arg == "--agent" else arg.split("=", 1)[1]
+                    if not agent:
+                        raise ValueError("--agent needs a chat agent")
+                elif arg == "--prompt" or arg.startswith("--prompt="):
+                    prompt = next(iterator, "") if arg == "--prompt" else arg.split("=", 1)[1]
+                    if not prompt.strip() or len(prompt.encode()) > 16384:
+                        raise ValueError("--prompt needs text up to 16 KiB")
                 elif arg == "--yes":
                     yes = True
                 elif arg.startswith("-"):
@@ -139,6 +148,12 @@ def parse(arguments):
             args = rest
         if verb == "create" and len(args) <= 1:
             operation = {"op": "kept_create", "branch": args[0] if args else None}
+            if agent is not None:
+                operation["agent"] = agent
+            if prompt is not None:
+                if agent is None:
+                    raise ValueError("--prompt needs --agent")
+                operation["prompt"] = prompt
             if base is not None:
                 operation["base"] = base
             if cwd is not None:
@@ -370,7 +385,7 @@ def run(arguments):
   tab [list]                                   (scoped to this workspace and host)
   tab close-finished [ID...] [--dry-run]       (closes only definitively finished tabs)
   worktree [status|mute|unmute|list|open|delete]
-  worktree create [BRANCH] [--base REF] [--cwd DIR] [--backend NAME] [--yes]
+  worktree create [BRANCH] [--base REF] [--cwd DIR] [--backend NAME] [--agent NAME [--prompt TEXT]] [--yes]
                                                (--yes creates without the dialog;
                                                --cwd picks another repository)
   notes [list|get|set TEXT|clear]              (list is restricted to this host)
