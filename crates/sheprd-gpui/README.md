@@ -3001,7 +3001,14 @@ busiest 5% of the samples taken in it (every two seconds, or as
 `[system_load] interval` says). A short spike does not
 count, a long afternoon at full load does. Memory is the share of the total
 in use. Hours Sheprd was not running, or a host was not connected, stay
-empty rather than read as idle.
+empty rather than read as idle, except on a host read through bedside
+(**Load from bedside**): when it connects, its empty half hours of the last
+90 days are filled from the daemon's stored minute averages, a day per
+request, asking only for the time since it was last asked. Such a half
+hour is the 95th percentile of its 30 minutes, all but the busiest minute;
+a minute's average already smooths shorter spikes, so a filled half hour
+of bursty load reads a little lower than one Sheprd sampled, and a steady
+load reads the same. A half hour Sheprd recorded itself is never replaced.
 
 The Usage section's **Machines** page (the switch beside its title, next to
 **Plans**) draws the history three ways, picked at its top right with the

@@ -8,6 +8,8 @@
 //! half hour ends and when the app quits. Hours the app was not running, or
 //! a host was not reached, stay empty rather than read as idle.
 
+#[cfg(feature = "bedside")]
+mod bedside;
 mod judge;
 mod track;
 
@@ -18,6 +20,11 @@ pub(crate) use crate::control::protocol::hosts::{
     CapacityMetric as Metric, CapacityRange as Range, CapacityReason as Reason,
     CapacityVerdict as Verdict,
 };
+// A bedside host's empty half hours are filled from its daemon's store.
+#[cfg(feature = "bedside")]
+pub(crate) use bedside::fill as fill_from_bedside;
+#[cfg(all(feature = "bedside", test))]
+pub(crate) use bedside::peaks as bedside_peaks;
 pub(crate) use judge::{FULL, Judgement, Layout, Page, Series, TIGHT, busy, judge};
 pub(crate) use track::{SLOT_SECONDS, Track};
 
@@ -206,10 +213,7 @@ impl Capacity {
         now: SystemTime,
     ) {
         let slot = slot(now);
-        let track = match self.saved.hosts.get_mut(key) {
-            Some(track) => track,
-            None => self.saved.hosts.entry(key.to_owned()).or_default(),
-        };
+        let track = self.saved.hosts.entry(key.to_owned()).or_default();
         self.dirty |= track.record(slot, cpu, memory);
         let seconds = now
             .duration_since(UNIX_EPOCH)
@@ -217,6 +221,22 @@ impl Capacity {
         if self.dirty && seconds.saturating_sub(self.saved_at) >= SAVE_EVERY {
             self.save(Some(seconds));
         }
+    }
+
+    /// Fills `key`'s empty closed half hours with `peaks`, and records
+    /// that its bedside daemon was asked up to `asked`.
+    #[cfg(feature = "bedside")]
+    fn fill(
+        &mut self,
+        key: &str,
+        peaks: &std::collections::BTreeMap<u64, bedside::Peak>,
+        asked: u64,
+    ) {
+        let track = self.saved.hosts.entry(key.to_owned()).or_default();
+        for (slot, (cpu, memory)) in peaks {
+            self.dirty |= track.fill(*slot, *cpu, *memory);
+        }
+        track.set_asked(asked);
     }
 
     /// Hands a copy to the writer, dropping hosts not seen for 90 days.

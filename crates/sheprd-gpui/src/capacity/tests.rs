@@ -4,6 +4,9 @@ use super::*;
 use std::time::Duration;
 use track::{KEEP, SLOTS_PER_DAY};
 
+#[cfg(feature = "bedside")]
+mod bedside;
+
 const NOW: u64 = 1_000_000;
 
 /// A track with one sample per day, the last on `NOW`'s slot.

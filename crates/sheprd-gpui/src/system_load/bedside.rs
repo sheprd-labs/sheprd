@@ -162,6 +162,7 @@ impl Bedside {
     pub(super) fn open(host: &Host, gpu: bool) -> Result<Self> {
         let source = Self::connect(host, gpu)?;
         register(host, &source.link);
+        crate::capacity::fill_from_bedside(host, source.link.clone());
         Ok(source)
     }
 

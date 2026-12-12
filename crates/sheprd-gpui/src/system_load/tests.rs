@@ -270,6 +270,8 @@ mod bedside;
 mod bedside_history;
 #[cfg(feature = "bedside")]
 mod bedside_link;
+#[cfg(feature = "bedside")]
+mod bedside_live_link;
 mod disk_uptime;
 mod en_xa;
 mod gpu;
