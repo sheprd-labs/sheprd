@@ -215,3 +215,11 @@ system-monitor-sensors-more = +{ $hidden }
 # As above for temperatures; $max is the group's hottest, such as "100°C".
 system-monitor-sensors-more-max = +{ $hidden } max { $max }
 system-monitor-sensors-none = No sensors are readable on this host.
+
+## A graph's corner and its readout under the pointer.
+
+# The span's lowest and highest reading of the graph's first line.
+system-monitor-graph-range = { $low } – { $high }
+system-monitor-graph-now = now
+# $span is how long ago, such as "12m".
+system-monitor-graph-ago = { $span } ago

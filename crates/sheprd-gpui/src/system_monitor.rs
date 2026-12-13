@@ -41,6 +41,8 @@ mod layout;
 #[cfg(feature = "bedside")]
 mod panels;
 #[cfg(feature = "bedside")]
+mod plot;
+#[cfg(feature = "bedside")]
 mod sensor_panel;
 #[cfg(feature = "bedside")]
 mod sensors;
@@ -79,6 +81,9 @@ pub(crate) struct Page {
     pub(crate) scroll: ScrollHandle,
     /// The list panel's rows.
     pub(crate) rows: ScrollHandle,
+    /// Which graph the pointer is over.
+    #[cfg(feature = "bedside")]
+    pub(crate) hover: graph::Hover,
     /// The Sensors panel's room when last drawn.
     #[cfg(feature = "bedside")]
     pub(crate) sensors_room: sensor_panel::Room,
@@ -106,6 +111,8 @@ impl Page {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             rows: ScrollHandle::new(),
+            #[cfg(feature = "bedside")]
+            hover: Default::default(),
             #[cfg(feature = "bedside")]
             sensors_room: Default::default(),
             span: Span::default(),

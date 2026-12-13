@@ -25,7 +25,7 @@ mod read;
 pub(crate) mod records;
 
 pub(super) use backfill::Backfill;
-pub(crate) use glance::{Counts, Glance, RECENT};
+pub(crate) use glance::{Counts, Glance};
 pub(super) use link::register;
 #[cfg(test)]
 pub(crate) use link::register_for_tests;

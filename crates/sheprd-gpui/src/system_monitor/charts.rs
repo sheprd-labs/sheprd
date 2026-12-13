@@ -104,8 +104,8 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
         .fold(0f32, |peak, value| peak.max(*value));
     let ceiling = match chart.unit.ceiling() {
         Some(ceiling) => ceiling.max(peak),
-        // Some room over the peak, and never a zero scale.
-        None => (peak * 1.1).max(1.),
+        // Some room over the peak, rounded, and never a zero scale.
+        None => super::plot::nice_ceiling(peak),
     };
     Chart {
         title: chart.title.clone(),

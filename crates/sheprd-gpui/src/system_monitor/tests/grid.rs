@@ -252,3 +252,29 @@ fn the_sensors_panel_shows_every_group_in_its_room(cx: &mut gpui::TestAppContext
     });
     assert!(room.is_some(), "measured");
 }
+
+/// The pointer over a graph shows the time and readings under it.
+#[gpui::test]
+fn the_pointer_over_a_graph_reads_it_out(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (_view, cx) = open(cx, 1700., 1000.);
+    assert!(cx.debug_bounds("system-monitor-readout").is_none());
+    let graph = cx.debug_bounds("system-monitor-graph-cpu").unwrap();
+    cx.simulate_mouse_move(graph.center(), None, gpui::Modifiers::default());
+    draw(cx);
+    let readout = cx
+        .debug_bounds("system-monitor-readout")
+        .expect("a readout under the pointer");
+    assert!(
+        readout.left() >= graph.left() && readout.right() <= graph.right() + px(1.),
+        "{readout:?} inside {graph:?}"
+    );
+    // Off the graph, it goes.
+    cx.simulate_mouse_move(
+        point(graph.left() - px(40.), graph.top()),
+        None,
+        gpui::Modifiers::default(),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("system-monitor-readout").is_none());
+}

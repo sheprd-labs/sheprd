@@ -152,3 +152,9 @@ system-monitor-sensor-group-current = 전류
 system-monitor-sensors-more = +{ $hidden }
 system-monitor-sensors-more-max = +{ $hidden } 최고 { $max }
 system-monitor-sensors-none = 이 호스트에서 읽을 수 있는 센서가 없습니다.
+
+## A graph's corner and its readout under the pointer.
+
+system-monitor-graph-range = { $low } – { $high }
+system-monitor-graph-now = 지금
+system-monitor-graph-ago = { $span } 전

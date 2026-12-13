@@ -11,6 +11,8 @@ mod feed;
 mod grid;
 mod page;
 #[cfg(feature = "bedside")]
+mod plot;
+#[cfg(feature = "bedside")]
 mod sensors;
 #[cfg(feature = "bedside")]
 mod summary;

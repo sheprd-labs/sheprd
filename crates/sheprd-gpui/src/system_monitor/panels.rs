@@ -8,12 +8,14 @@
 use super::{
     catalog::{Kind, Title},
     charts::{Chart, Charts, Section, Shaped},
+    elide,
     format::{self, Unit},
     graph, layout,
+    plot::{self, Values},
     summary::{Filesystem, Summary},
     tip, words,
 };
-use crate::{browser::Slot, devices_overview::Look, i18n::fl, system_load::Glance};
+use crate::{browser::Slot, config::Theme, devices_overview::Look, i18n::fl, system_load::Glance};
 use gpui::{prelude::*, *};
 
 /// A core meter's row height.
@@ -37,6 +39,8 @@ pub(super) struct Parts<'a> {
     pub sensors: Option<&'a std::sync::Arc<[super::sensors::Entry]>>,
     /// The Sensors panel's room when last drawn.
     pub sensors_room: &'a super::sensor_panel::Room,
+    /// Which graph the pointer is over.
+    pub hover: &'a graph::Hover,
 }
 
 /// A thin bordered box: its name and `right` on one line, then `body`.
@@ -61,19 +65,21 @@ pub(super) fn shell(parts: &Parts, kind: Kind, right: Option<String>) -> Div {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .flex_none()
                 .items_center()
-                .gap_2()
+                .gap_x_2()
                 .text_size(look.small())
                 .child(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(graph::color(theme, 0)))
+                        .text_color(rgb(family(theme, kind, 0)))
                         .child(words::kind(kind)),
                 )
                 .child(div().flex_1())
-                .children(right.map(|right| look.mono(right).min_w_0().truncate())),
+                // Whole or on its own line under the name, never cut.
+                .children(right.map(|right| look.mono(right).flex_none().whitespace_nowrap())),
         )
 }
 
@@ -128,15 +134,22 @@ pub(super) fn cpu(parts: &Parts, section: &Section, core_height: f32) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .children(usage.map(|usage| main_graph(look, usage)))
+        .children(usage.map(|usage| main_graph(parts, Kind::Cpu, usage)))
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_x_3()
                 .text_size(look.small())
-                .children(usage.into_iter().flat_map(|usage| legend(look, usage)))
-                .children(load.into_iter().flat_map(|load| legend(look, load))),
+                .children(
+                    usage
+                        .into_iter()
+                        .flat_map(|usage| legend(look, Kind::Cpu, usage)),
+                )
+                .children(
+                    load.into_iter()
+                        .flat_map(|load| legend(look, Kind::Cpu, load)),
+                ),
         );
     shell(parts, Kind::Cpu, headline(parts, Kind::Cpu)).child(
         div()
@@ -173,7 +186,7 @@ fn core_meters(look: &Look, cores: &Chart, height: f32) -> Div {
                             share,
                             crate::system_load::CPU_WARN,
                             theme,
-                            graph::color(theme, 0),
+                            family(theme, Kind::Cpu, 0),
                         );
                         div()
                             .h(px(CORE_ROW))
@@ -199,7 +212,7 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
     let body = match kind {
         Kind::Disks => body
             .text_size(look.small())
-            .children(section.charts.iter().map(|chart| inline(look, chart)))
+            .children(section.charts.iter().map(|chart| inline(look, kind, chart)))
             .children(
                 super::summary::every_filesystem(parts.glance)
                     .iter()
@@ -212,24 +225,28 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
         )),
         Kind::Gpu if section.charts.len() > 1 => body
             .text_size(look.small())
-            .children(section.charts.iter().map(|chart| inline(look, chart))),
+            .children(section.charts.iter().map(|chart| inline(look, kind, chart))),
         _ => {
             let (first, rest) = section
                 .charts
                 .split_first()
                 .map_or((None, &[][..]), |(first, rest)| (Some(first), rest));
-            body.children(first.map(|first| main_graph(look, first)))
+            body.children(first.map(|first| main_graph(parts, kind, first)))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_x_3()
                         .text_size(look.small())
-                        .children(first.into_iter().flat_map(|first| legend(look, first))),
+                        .children(
+                            first
+                                .into_iter()
+                                .flat_map(|first| legend(look, kind, first)),
+                        ),
                 )
                 .children(
                     rest.iter()
-                        .map(|chart| inline(look, chart).text_size(look.small())),
+                        .map(|chart| inline(look, kind, chart).text_size(look.small())),
                 )
         }
     };
@@ -240,7 +257,12 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
             .flex()
             .flex_col()
             .text_size(look.small())
-            .children(battery.charts.iter().map(|chart| inline(look, chart)))
+            .children(
+                battery
+                    .charts
+                    .iter()
+                    .map(|chart| inline(look, Kind::Battery, chart)),
+            )
     });
     let energy = (kind == Kind::Power)
         .then_some(parts.energy)
@@ -254,30 +276,181 @@ fn chart(section: &Section, want: impl Fn(&Title) -> bool) -> Option<&Chart> {
     section.charts.iter().find(|chart| want(&chart.title))
 }
 
-/// A chart's lines in one graph taking the spare height.
-fn main_graph(look: &Look, chart: &Chart) -> Canvas<()> {
+/// Each part's colours, one per line: CPU blue, memory green, GPU
+/// magenta, network cyan (received) and yellow (sent), disks green (read)
+/// and red (written), power yellow, sensors red, the battery green.
+const FAMILIES: [(Kind, [usize; 2]); 8] = [
+    (Kind::Cpu, [4, 12]),
+    (Kind::Memory, [2, 10]),
+    (Kind::Gpu, [5, 13]),
+    (Kind::Network, [6, 3]),
+    (Kind::Disks, [2, 1]),
+    (Kind::Power, [3, 11]),
+    (Kind::Sensors, [1, 9]),
+    (Kind::Battery, [2, 3]),
+];
+
+/// Line `index`'s colour in `kind`'s graphs; past its family's two, the
+/// palette's next.
+pub(super) fn family(theme: &Theme, kind: Kind, index: usize) -> u32 {
+    let slots = FAMILIES
+        .iter()
+        .find(|(family, _)| *family == kind)
+        .map_or([4, 12], |(_, slots)| *slots);
+    match slots.get(index) {
+        Some(slot) => theme.ink(theme.palette[*slot]),
+        None => graph::color(theme, index),
+    }
+}
+
+/// A chart's lines in one graph taking the spare height: its newest
+/// reading large in the corner with the span's lowest and highest under
+/// it, and, with the pointer over it, the time and readings there.
+fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
+    let look = parts.look;
     let theme = look.theme;
-    let lines = chart
+    let name = parts.slot.selector(&key("graph", kind));
+    let hover_key = SharedString::from(name.clone());
+    let lines: Vec<(Values, u32)> = chart
         .lines
         .iter()
         .enumerate()
-        .map(|(index, line)| (line.values.clone(), graph::color(theme, index)))
+        .map(|(index, line)| {
+            (
+                Values::Gaps(line.values.clone()),
+                family(theme, kind, index),
+            )
+        })
         .collect();
-    graph::graph(lines, chart.ceiling, theme)
+    let corner = chart.lines.first().map(|first| {
+        let range = Values::Gaps(first.values.clone())
+            .range()
+            .map(|(low, high)| {
+                fl!(
+                    "system-monitor-graph-range",
+                    low = format::value(low, first.unit),
+                    high = format::value(high, first.unit)
+                )
+            });
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(
+                look.mono(value(first))
+                    .text_size(px(look.ui.size + 3.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(family(theme, kind, 0))),
+            )
+            .children(range.map(|range| {
+                look.mono(range)
+                    .text_size(look.small())
+                    .text_color(rgb(theme.muted))
+            }))
+    });
+    let hovered = parts
+        .hover
+        .borrow()
+        .as_ref()
+        .filter(|hovered| hovered.key == hover_key)
+        .map(|hovered| hovered.at);
+    let readout = hovered.map(|at| readout(parts, kind, chart, at));
+    div()
+        .debug_selector(move || name.clone())
+        .relative()
         .w_full()
         .flex_1()
         .min_h(px(MIN_GRAPH))
+        .child(
+            graph::graph(
+                lines,
+                chart.ceiling,
+                theme,
+                graph::Style {
+                    grid: true,
+                    hover: Some((parts.hover.clone(), hover_key)),
+                },
+            )
+            .size_full(),
+        )
+        .children(corner)
+        .children(readout)
+}
+
+/// The time and every line's reading where the pointer is, `at` across.
+fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
+    let look = parts.look;
+    let theme = look.theme;
+    let count = chart.lines.first().map_or(0, |line| line.values.len());
+    let index = graph::index_at(at, count);
+    let back = if count > 1 {
+        parts.charts.reach * (count - 1 - index) as u64 / (count - 1) as u64
+    } else {
+        0
+    };
+    let when = if back == 0 {
+        fl!("system-monitor-graph-now")
+    } else {
+        fl!(
+            "system-monitor-graph-ago",
+            span = crate::system_load::uptime(back)
+        )
+    };
+    let place = div().absolute().bottom_0();
+    let place = if at > 0.5 {
+        place.right(relative(1. - at))
+    } else {
+        place.left(relative(at))
+    };
+    place
+        .debug_selector(|| "system-monitor-readout".to_owned()) // i18n: data
+        .mx_2()
+        .px_1()
+        .rounded(px(crate::config::corners::CONTROL))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.active))
+        .text_size(look.small())
+        .flex()
+        .flex_col()
+        .child(div().text_color(rgb(theme.muted)).child(when))
+        .children(chart.lines.iter().enumerate().map(|(line_index, line)| {
+            let reading = line.values.get(index).copied().flatten();
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(family(theme, kind, line_index))),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(theme.subtext()))
+                        .child(words::label(&line.label)),
+                )
+                .child(look.mono(match reading {
+                    Some(reading) => format::value(reading, line.unit),
+                    None => fl!("system-monitor-none"),
+                }))
+        }))
 }
 
 /// A chart's legend: each line's color, name and newest reading, then the
 /// readings it does not draw.
-fn legend(look: &Look, chart: &Chart) -> Vec<Div> {
+fn legend(look: &Look, kind: Kind, chart: &Chart) -> Vec<Div> {
     let theme = look.theme;
     chart
         .lines
         .iter()
         .enumerate()
-        .map(|(index, line)| (Some(graph::color(theme, index)), line))
+        .map(|(index, line)| (Some(family(theme, kind, index)), line))
         .chain(chart.extras.iter().map(|line| (None, line)))
         .map(|(color, line)| {
             div()
@@ -299,9 +472,9 @@ fn legend(look: &Look, chart: &Chart) -> Vec<Div> {
 
 /// A chart on one line: its name, a small graph of its first line, and
 /// each line's newest reading.
-fn inline(look: &Look, chart: &Chart) -> Div {
+fn inline(look: &Look, kind: Kind, chart: &Chart) -> Div {
     let theme = look.theme;
-    let color = graph::color(theme, 0);
+    let color = family(theme, kind, 0);
     div()
         .flex()
         .flex_none()
@@ -311,8 +484,8 @@ fn inline(look: &Look, chart: &Chart) -> Div {
         .child(
             div()
                 .flex_none()
-                .w(px(LABEL_WIDTH))
-                .truncate()
+                .min_w(px(LABEL_WIDTH))
+                .whitespace_nowrap()
                 .text_color(rgb(theme.subtext()))
                 .child(words::title(&chart.title)),
         )
@@ -343,13 +516,15 @@ fn filesystem(look: &Look, fs: &Filesystem) -> Div {
         .items_center()
         .gap_2()
         .h(px(CORE_ROW))
-        .child(
-            div()
-                .flex_none()
-                .w(px(LABEL_WIDTH))
-                .truncate()
-                .child(look.mono(fs.mount.clone())),
-        )
+        .child(div().flex_none().w(px(LABEL_WIDTH)).child(elide::mono(
+            look,
+            &fs.mount,
+            (LABEL_WIDTH / elide::mono_char(look)).floor() as usize,
+            ElementId::from(SharedString::from(format!(
+                "system-monitor-mount-{}",
+                fs.mount
+            ))), // i18n: data
+        )))
         .child(meter(look, used, color).flex_1())
         .child(look.mono(fl!(
             "system-monitor-filesystem-free",
@@ -375,19 +550,26 @@ fn meter(look: &Look, percent: f32, color: u32) -> Div {
         )
 }
 
-/// A line's small graph, scaled to its unit's ceiling or its own peak.
+/// A line's small graph, scaled to its unit's ceiling or a round number
+/// over its own peak.
 fn spark(look: &Look, line: &Shaped, color: u32) -> Div {
-    let ceiling = line.unit.ceiling().unwrap_or_else(|| {
-        line.values
-            .iter()
-            .flatten()
-            .fold(0f32, |peak, value| peak.max(*value))
-            .max(f32::EPSILON)
-    });
-    div()
-        .min_w(px(24.))
-        .h(px(SPARK_HEIGHT))
-        .child(graph::graph(vec![(line.values.clone(), color)], ceiling, look.theme).size_full())
+    let values = Values::Gaps(line.values.clone());
+    let ceiling = line
+        .unit
+        .ceiling()
+        .unwrap_or_else(|| plot::nice_ceiling(values.range().map_or(0., |(_, high)| high)));
+    div().min_w(px(24.)).h(px(SPARK_HEIGHT)).child(
+        graph::graph(
+            vec![(values, color)],
+            ceiling,
+            look.theme,
+            graph::Style {
+                grid: false,
+                hover: None,
+            },
+        )
+        .size_full(),
+    )
 }
 
 /// A line's newest reading.

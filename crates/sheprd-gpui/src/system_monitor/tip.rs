@@ -12,7 +12,7 @@ use super::{
 use crate::{
     config::Theme,
     i18n::fl,
-    system_load::{CPU_WARN, DISK_WARN, Glance, MEMORY_WARN, bedside::RECENT, severity},
+    system_load::{CPU_WARN, DISK_WARN, Glance, MEMORY_WARN, severity},
 };
 use bedside_client::proto::info::Os;
 use gpui::{prelude::*, *};
@@ -24,8 +24,6 @@ const LABEL_WIDTH: f32 = 44.;
 const METER_WIDTH: f32 = 96.;
 const VALUE_WIDTH: f32 = 40.;
 /// The CPU graph's bars: one per recent sample.
-const BAR_WIDTH: f32 = 2.;
-const BAR_GAP: f32 = 1.;
 const GRAPH_HEIGHT: f32 = 18.;
 const CORE_HEIGHT: f32 = 10.;
 /// Cores the strip draws; a bigger machine's strip ends there.
@@ -134,7 +132,6 @@ fn metered(
         .children(detail.map(|detail| {
             div()
                 .min_w_0()
-                .truncate()
                 .text_color(rgb(theme.subtext()))
                 .child(detail)
         }))
@@ -142,13 +139,7 @@ fn metered(
 
 /// A row of text only.
 fn plain(theme: &Theme, key: &'static str, label: String, text: String) -> Div {
-    row(theme, key, label).child(
-        div()
-            .min_w_0()
-            .truncate()
-            .text_color(rgb(theme.subtext()))
-            .child(text),
-    )
+    row(theme, key, label).child(div().min_w_0().text_color(rgb(theme.subtext())).child(text))
 }
 
 /// A count as a small pill in `color`.
@@ -193,7 +184,6 @@ impl Render for Tip {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.name.clone()),
@@ -205,7 +195,6 @@ impl Render for Tip {
             .child(
                 div()
                     .pb(px(3.))
-                    .truncate()
                     .text_size(px(10.))
                     .text_color(rgb(theme.muted))
                     .child(about(&summary, self.glance.info.get("version"))),
@@ -225,11 +214,7 @@ impl Render for Tip {
                                 .child(format::value(cpu, Unit::Percent)),
                         )
                         .children(lines.load.clone().map(|load| {
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(theme.subtext()))
-                                .child(load)
+                            div().min_w_0().text_color(rgb(theme.subtext())).child(load)
                         })),
                 )
                 .when(!summary.cores.is_empty(), |card| {
@@ -411,34 +396,26 @@ fn pills(theme: &Theme, counts: crate::system_load::bedside::Counts) -> Vec<Div>
     .collect()
 }
 
-/// The CPU's recent samples as bars standing up, oldest on the left.
-fn history(theme: &Theme, recent: &[f32]) -> Div {
-    let empty = RECENT.saturating_sub(recent.len());
+/// The CPU's recent samples as a small line with its soft fill, oldest
+/// on the left, coloured by how busy it is now.
+fn history(theme: &Theme, recent: &Arc<[f32]>) -> Div {
+    let now = recent.last().copied().unwrap_or(0.);
+    let color = severity(now, CPU_WARN, theme, theme.ink(theme.palette[4]));
     div()
-        .flex()
         .flex_none()
-        .items_end()
-        .gap(px(BAR_GAP))
         .w(px(METER_WIDTH))
         .h(px(GRAPH_HEIGHT))
-        .overflow_hidden()
-        .children(
-            std::iter::repeat_n(None, empty)
-                .chain(recent.iter().copied().map(Some))
-                .map(|share| {
-                    let bar = div().flex_none().w(px(BAR_WIDTH));
-                    match share {
-                        Some(share) => bar
-                            .h(px((GRAPH_HEIGHT * share.clamp(0., 100.) / 100.).max(1.)))
-                            .bg(rgb(severity(
-                                share,
-                                CPU_WARN,
-                                theme,
-                                theme.ink(theme.palette[4]),
-                            ))),
-                        None => bar.h(px(1.)).bg(rgb(theme.active)),
-                    }
-                }),
+        .child(
+            super::graph::graph(
+                vec![(super::plot::Values::Full(recent.clone()), color)],
+                100.,
+                theme,
+                super::graph::Style {
+                    grid: false,
+                    hover: None,
+                },
+            )
+            .size_full(),
         )
 }
 

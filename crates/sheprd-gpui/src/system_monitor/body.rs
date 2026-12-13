@@ -47,9 +47,26 @@ pub(super) fn bedside_body(
         energy,
         sensors: data.sensors.as_ref(),
         sensors_room: &page.sensors_room,
+        hover: &page.hover,
     };
     let mode = layout::mode(f32::from(size.width));
-    let list = tables::list_panel(look, page, &glance.info, mode == Mode::Column, slot, id, cx);
+    // The list's width, which its last column's names are cut to.
+    let list_width = match mode {
+        Mode::Grid => f32::from(size.width) * (1. - layout::LEFT_SHARE),
+        _ => f32::from(size.width),
+    };
+    let list = tables::list_panel(
+        look,
+        page,
+        &glance.info,
+        tables::Room {
+            narrow: mode == Mode::Column,
+            width: list_width,
+        },
+        slot,
+        id,
+        cx,
+    );
     let shaped = data.has(page.span);
     let notes = div()
         .flex()

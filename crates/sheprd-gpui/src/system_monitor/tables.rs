@@ -88,6 +88,14 @@ impl List {
     }
 }
 
+/// The list panel's room: `narrow` drops columns, and its last column's
+/// names are cut to `width`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Room {
+    pub narrow: bool,
+    pub width: f32,
+}
+
 /// The list panel: a title line naming each list the daemon serves, the
 /// shown one marked, then its rows. `narrow` drops the processes' pid and
 /// user columns.
@@ -95,11 +103,12 @@ pub(super) fn list_panel(
     look: &Look,
     page: &Page,
     info: &Info,
-    narrow: bool,
+    room: Room,
     slot: Slot,
     id: TabId,
     cx: &mut Context<SheprdWindow>,
 ) -> Option<Div> {
+    let Room { narrow, width } = room;
     let served: Vec<List> = List::ALL
         .into_iter()
         .filter(|list| list.served(info))
@@ -116,14 +125,23 @@ pub(super) fn list_panel(
         List::Processes => data
             .processes
             .as_ref()
-            .map(|answer| processes(look, answer, page.sort, narrow, id, cx)),
-        List::Ports => data.listening.as_ref().map(|answer| ports(look, answer)),
+            .map(|answer| processes(look, answer, page.sort, narrow, width, id, cx)),
+        List::Ports => data
+            .listening
+            .as_ref()
+            .map(|answer| ports(look, answer, narrow, width)),
         List::Agents => data
             .agents
             .as_deref()
-            .map(|answer| agents(look, answer, now)),
-        List::Jobs => data.jobs.as_deref().map(|answer| jobs(look, answer, now)),
-        List::Alerts => data.alerts.as_ref().map(|answer| alerts(look, answer, now)),
+            .map(|answer| agents(look, answer, now, width)),
+        List::Jobs => data
+            .jobs
+            .as_deref()
+            .map(|answer| jobs(look, answer, now, width)),
+        List::Alerts => data
+            .alerts
+            .as_ref()
+            .map(|answer| alerts(look, answer, now, width)),
     };
     let error = data.errors.get(&shown.part());
     let missing = rows.is_none();
@@ -237,12 +255,39 @@ fn row(cells: Vec<AnyElement>, widths: &[f32]) -> Div {
         .gap_2()
         .h(px(ROW_HEIGHT))
         .children(cells.into_iter().enumerate().map(|(index, cell)| {
-            let column = div().min_w_0().truncate().child(cell);
+            // A column at least its width and never cut; the last, a name
+            // or command already cut to its room, takes the rest.
+            let column = div().child(cell);
             match widths.get(index) {
-                Some(width) if index < last => column.flex_none().w(px(*width)),
-                _ => column.flex_1(),
+                Some(width) if index < last => {
+                    column.flex_none().min_w(px(*width)).whitespace_nowrap()
+                }
+                _ => column.flex_1().min_w_0(),
             }
         }))
+}
+
+/// The characters left for the last column of a list `width` wide whose
+/// other columns are `widths` wide.
+fn room(look: &Look, width: f32, widths: &[f32]) -> usize {
+    let fixed: f32 = widths.iter().take(widths.len().saturating_sub(1)).sum();
+    let gaps = 8. * widths.len().saturating_sub(1) as f32;
+    // The panel's padding and the scroll bar.
+    let left = width - fixed - gaps - 28.;
+    (left / super::elide::mono_char(look)).floor().max(8.) as usize
+}
+
+/// The last column's name or command, cut in the middle to `room` with
+/// the whole as a tooltip.
+fn last(look: &Look, text: &str, room: usize, list: &str, index: usize) -> AnyElement {
+    super::elide::mono(
+        look,
+        text,
+        room,
+        ElementId::from(SharedString::from(format!(
+            "system-monitor-cell-{list}-{index}" // i18n: data
+        ))),
+    )
 }
 
 fn head(look: &Look, text: String) -> AnyElement {
@@ -278,6 +323,7 @@ fn processes(
     answer: &Processes,
     sort: SortKey,
     narrow: bool,
+    width: f32,
     id: TabId,
     cx: &mut Context<SheprdWindow>,
 ) -> Table {
@@ -313,7 +359,8 @@ fn processes(
     } else {
         &PROCESS_COLUMNS
     };
-    let rows = answer.processes.iter().map(|process| {
+    let room = room(look, width, widths);
+    let rows = answer.processes.iter().enumerate().map(|(index, process)| {
         row(
             columns(
                 vec![
@@ -333,10 +380,16 @@ fn processes(
                             .unwrap_or_default(),
                     ),
                     text(process.user.clone()),
-                    text(match &process.args {
-                        Some(args) if !args.is_empty() => args.clone(),
-                        _ => process.name.clone(),
-                    }),
+                    last(
+                        look,
+                        match &process.args {
+                            Some(args) if !args.is_empty() => args,
+                            _ => &process.name,
+                        },
+                        room,
+                        "processes", // i18n: data
+                        index,
+                    ),
                 ],
                 narrow,
             ),
@@ -364,30 +417,49 @@ fn processes(
 
 const PORT_COLUMNS: [f32; 4] = [56., 200., 64., 0.];
 
-fn ports(look: &Look, answer: &Listening) -> Table {
-    let rows = answer.listeners.iter().map(|listener| {
-        row(
-            vec![
-                mono(look, listener.proto.name().to_owned()),
-                mono(look, format!("{}:{}", listener.addr, listener.port)), // i18n: data
-                mono(
-                    look,
-                    listener.pid.map(|pid| pid.to_string()).unwrap_or_default(),
-                ),
-                text(listener.name.clone()),
-            ],
-            &PORT_COLUMNS,
-        )
-    });
+/// A narrow panel's: no pid.
+const NARROW_PORT_COLUMNS: [f32; 3] = [56., 200., 0.];
+
+fn ports(look: &Look, answer: &Listening, narrow: bool, width: f32) -> Table {
+    let widths: &[f32] = if narrow {
+        &NARROW_PORT_COLUMNS
+    } else {
+        &PORT_COLUMNS
+    };
+    let room = room(look, width, widths);
+    let drop_pid = |mut cells: Vec<AnyElement>| {
+        if narrow && cells.len() == 4 {
+            cells.remove(2);
+        }
+        cells
+    };
+    let rows = answer
+        .listeners
+        .iter()
+        .enumerate()
+        .map(|(index, listener)| {
+            row(
+                drop_pid(vec![
+                    mono(look, listener.proto.name().to_owned()),
+                    mono(look, format!("{}:{}", listener.addr, listener.port)), // i18n: data
+                    mono(
+                        look,
+                        listener.pid.map(|pid| pid.to_string()).unwrap_or_default(),
+                    ),
+                    last(look, &listener.name, room, "ports", index), // i18n: data
+                ]),
+                widths,
+            )
+        });
     Table {
         head: Some(row(
-            vec![
+            drop_pid(vec![
                 head(look, fl!("system-monitor-column-protocol")),
                 head(look, fl!("system-monitor-column-address")),
                 head(look, fl!("system-monitor-column-pid")),
                 head(look, fl!("system-monitor-column-program")),
-            ],
-            &PORT_COLUMNS,
+            ]),
+            widths,
         )),
         rows: rows.collect(),
         empty: answer
@@ -399,8 +471,9 @@ fn ports(look: &Look, answer: &Listening) -> Table {
 
 const AGENT_COLUMNS: [f32; 5] = [80., 80., 72., 80., 0.];
 
-fn agents(look: &Look, answer: &[Agent], now: i64) -> Table {
-    let rows = answer.iter().map(|agent| {
+fn agents(look: &Look, answer: &[Agent], now: i64, width: f32) -> Table {
+    let room = room(look, width, &AGENT_COLUMNS);
+    let rows = answer.iter().enumerate().map(|(index, agent)| {
         let doing = [&agent.title, &agent.branch, &agent.repo, &agent.model]
             .into_iter()
             .find_map(|text| text.as_deref().filter(|text| !text.is_empty()))
@@ -428,7 +501,7 @@ fn agents(look: &Look, answer: &[Agent], now: i64) -> Table {
                         .map(|start| crate::ago::text(crate::ago::since(start, now)))
                         .unwrap_or_default(),
                 ),
-                text(doing),
+                last(look, &doing, room, "agents", index), // i18n: data
             ],
             &AGENT_COLUMNS,
         )
@@ -451,8 +524,9 @@ fn agents(look: &Look, answer: &[Agent], now: i64) -> Table {
 
 const JOB_COLUMNS: [f32; 4] = [72., 80., 80., 0.];
 
-fn jobs(look: &Look, answer: &[Job], now: i64) -> Table {
-    let rows = answer.iter().map(|job| {
+fn jobs(look: &Look, answer: &[Job], now: i64, width: f32) -> Table {
+    let room = room(look, width, &JOB_COLUMNS);
+    let rows = answer.iter().enumerate().map(|(index, job)| {
         row(
             vec![
                 mono(
@@ -475,7 +549,7 @@ fn jobs(look: &Look, answer: &[Job], now: i64) -> Table {
                         .map(|start| crate::ago::text(crate::ago::since(start, now)))
                         .unwrap_or_default(),
                 ),
-                text(job.name().to_owned()),
+                last(look, job.name(), room, "jobs", index), // i18n: data
             ],
             &JOB_COLUMNS,
         )
@@ -497,9 +571,10 @@ fn jobs(look: &Look, answer: &[Job], now: i64) -> Table {
 
 const ALERT_COLUMNS: [f32; 3] = [72., 96., 0.];
 
-fn alerts(look: &Look, answer: &Alerts, now: i64) -> Table {
+fn alerts(look: &Look, answer: &Alerts, now: i64, width: f32) -> Table {
     let theme = look.theme;
-    let rows = answer.list.iter().map(|alert| {
+    let room = room(look, width, &ALERT_COLUMNS);
+    let rows = answer.list.iter().enumerate().map(|(index, alert)| {
         let active = alert.state == bedside_client::proto::alerts::State::Active;
         row(
             vec![
@@ -516,11 +591,17 @@ fn alerts(look: &Look, answer: &Alerts, now: i64) -> Table {
                     })
                     .into_any_element(),
                 mono(look, crate::ago::text(crate::ago::since(alert.since, now))),
-                text(if alert.msg.is_empty() {
-                    alert.rule.clone()
-                } else {
-                    alert.msg.clone()
-                }),
+                last(
+                    look,
+                    if alert.msg.is_empty() {
+                        &alert.rule
+                    } else {
+                        &alert.msg
+                    },
+                    room,
+                    "alerts", // i18n: data
+                    index,
+                ),
             ],
             &ALERT_COLUMNS,
         )

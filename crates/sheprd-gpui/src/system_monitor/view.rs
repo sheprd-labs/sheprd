@@ -113,6 +113,7 @@ fn header(
     div()
         .debug_selector(move || slot.selector("system-monitor-header"))
         .flex()
+        .flex_wrap()
         .flex_none()
         .items_center()
         .gap_3()
@@ -123,7 +124,7 @@ fn header(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(fl!("system-monitor-title", host = label)),
         )
-        .children(about.map(|about| look.mono(about).min_w_0().truncate()))
+        .children(about.map(|about| look.mono(about).min_w_0()))
         .child(div().flex_1())
         .when(reading.is_some_and(bedside), |row| {
             row.child(spans(look, page, slot, id, cx))
