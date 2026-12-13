@@ -5,6 +5,7 @@ use crate::system_monitor::{
     elide,
     sensors::{self, Entry, Line, Shade},
 };
+use bedside_client::proto::sensors::{Group, Unit, Value};
 
 const MAC: &[u8] = include_bytes!("fixtures/sensors-mac.txt");
 const LINUX: &[u8] = include_bytes!("fixtures/sensors-linux.txt");
@@ -13,8 +14,8 @@ fn groups(entries: &[Entry]) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for entry in entries {
         match out.last_mut() {
-            Some((group, count)) if *group == entry.group => *count += 1,
-            _ => out.push((entry.group.clone(), 1)),
+            Some((group, count)) if group == entry.group.name() => *count += 1,
+            _ => out.push((entry.group.name().to_owned(), 1)),
         }
     }
     out
@@ -42,12 +43,12 @@ fn a_macs_readings_come_in_bedsides_group_order() {
     assert_eq!(counts, expected);
     // The battery's state is a text; its cycles carry their design top.
     let state = entries.iter().find(|entry| entry.label == "State").unwrap();
-    assert_eq!((state.value, state.text.as_str()), (None, "full"));
+    assert_eq!((state.number(), state.text()), (None, Some("full")));
     let cycles = entries
         .iter()
         .find(|entry| entry.label == "Cycles")
         .unwrap();
-    assert_eq!((cycles.value, cycles.max), (Some(627.), Some(1000.)));
+    assert_eq!((cycles.number(), cycles.max), (Some(627.), Some(1000.)));
     assert_eq!(sensors::value_text(cycles), "627");
     let charge = entries
         .iter()
@@ -62,11 +63,11 @@ fn the_hottest_is_the_hottest_temperature_of_every_group() {
     let (group, celsius) = sensors::hottest(&entries).unwrap();
     let top = entries
         .iter()
-        .filter(|entry| entry.unit == "C")
-        .filter_map(|entry| entry.value)
+        .filter(|entry| entry.unit == Unit::Celsius)
+        .filter_map(|entry| entry.number())
         .fold(f64::MIN, f64::max);
     assert_eq!(celsius, top);
-    assert!(sensors::GROUPS.contains(&group));
+    assert!(Group::ALL.iter().any(|known| known.name() == group));
     // Linux: the CPU's power rails do not count, only its temperatures.
     let linux = sensors::parse(LINUX);
     let layout = sensors::layout(&linux, 1, 4);
@@ -94,7 +95,7 @@ fn a_full_box_deals_readings_to_every_group_in_turn() {
         .iter()
         .take_while(|line| !matches!(line, Line::Header { group, .. } if *group == 1))
         .filter_map(|line| match line {
-            Line::Reading { entry } => entries[*entry].value,
+            Line::Reading { entry } => entries[*entry].number(),
             _ => None,
         })
         .collect();
@@ -160,7 +161,7 @@ fn a_cramped_box_sums_each_group_up_on_one_line() {
     else {
         panic!("{:?}", lines[0]);
     };
-    assert_eq!(entries[*best].value, layout.groups[0].max);
+    assert_eq!(entries[*best].number(), layout.groups[0].max);
 }
 
 /// A header that would end a column moves to the next one with its
@@ -179,33 +180,24 @@ fn a_header_does_not_end_a_column() {
 
 #[test]
 fn readings_are_coloured_by_heat_or_share() {
-    let mut entry = Entry {
-        group: "cpu".into(),
-        label: "CPU Tp0I".into(),
-        unit: "C".into(),
-        value: Some(100.),
-        ..Entry::default()
-    };
+    let mut entry = Entry::new(Group::Cpu, "CPU Tp0I", Unit::Celsius, Value::Number(100.));
     assert_eq!(sensors::shade(&entry), Shade::Heat(1.));
     assert_eq!(sensors::value_text(&entry), "100°C");
-    entry.value = Some(150.);
+    entry.value = Value::Number(150.);
     assert_eq!(sensors::shade(&entry), Shade::Heat(1.), "capped");
-    let fan = Entry {
-        unit: "rpm".into(),
-        value: Some(2320.),
-        max: Some(4640.),
-        ..Entry::default()
-    };
+    let mut fan = Entry::new(Group::Fans, "Fan 0", Unit::Rpm, Value::Number(2320.));
+    fan.max = Some(4640.);
     assert_eq!(sensors::shade(&fan), Shade::Share(0.5));
     assert_eq!(sensors::value_text(&fan), "2320rpm");
-    let rail = Entry {
-        unit: "W".into(),
-        value: Some(32.8),
-        ..Entry::default()
-    };
+    let rail = Entry::new(Group::Power, "PSTR", Unit::Watts, Value::Number(32.8));
     assert_eq!(sensors::shade(&rail), Shade::Plain);
     assert_eq!(sensors::value_text(&rail), "32.8W");
-    let missing = Entry::default();
+    let missing = Entry::new(
+        Group::Battery,
+        "State",
+        Unit::None,
+        Value::Text(String::new()),
+    );
     assert_eq!(sensors::shade(&missing), Shade::Missing);
 }
 
@@ -231,15 +223,12 @@ fn plain(text: String) -> String {
 #[test]
 #[ignore = "needs this machine's bedside daemon"]
 fn bedside_live_sensors_dump() {
-    use bedside_client::{Addr, Client, proto};
+    use bedside_client::{Addr, Client};
     let grid = std::env::var("SHEPRD_SENSORS_GRID").unwrap_or_else(|_| "3,15".to_owned());
     let (columns, lines) = grid.split_once(',').unwrap();
     let (columns, lines): (usize, usize) = (columns.parse().unwrap(), lines.parse().unwrap());
     let mut client = Client::connect(&Addr::default_local()).unwrap();
-    let mut frame = Vec::new();
-    proto::simple(&mut frame, proto::req::SENSORS);
-    let answer = client.request(&frame, proto::resp::SENSORS).unwrap();
-    let entries = sensors::parse(&answer);
+    let entries = sensors::entries(client.sensors().unwrap());
     let layout = sensors::layout(&entries, columns, lines);
     let mut out = String::new();
     for (index, column) in layout.columns.iter().enumerate() {
@@ -271,9 +260,6 @@ fn bedside_live_sensors_dump() {
     }
     for (group, count) in groups(&entries) {
         out.push_str(&format!("= {group} {count}\n"));
-    }
-    if let Ok(path) = std::env::var("SHEPRD_SENSORS_RAW") {
-        std::fs::write(path, &answer).unwrap();
     }
     print!("{out}");
 }

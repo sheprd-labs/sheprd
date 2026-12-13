@@ -4,103 +4,40 @@
 //! down columns, with each group's hidden readings counted and, for
 //! temperatures, the hottest named in its header.
 //!
-//! A port of bedside's `sensors::parse` (src/sensors.rs) and the btop
-//! view's `sensors_box` (src/tui/panels.rs) at a4d5c58, so the groups,
+//! The readings are bedside's client's own; the layout is a port of the
+//! btop view's `sensors_box` (src/tui/panels.rs) at a4d5c58, so the groups,
 //! their order, which readings show and the `+N max X` summaries are the
 //! same as in bedside's terminal UI for the same answer and room.
 // i18n: migrated
 
 use crate::i18n::fl;
+use bedside_client::proto::{self, sensors::Unit};
 
-/// Group order for display; unknown groups sort last, by name.
-pub(crate) const GROUPS: [&str; 12] = [
-    "cpu", "gpu", "soc", "memory", "drives", "battery", "fans", "board", "power",
-    "other", // i18n: data
-    "voltage", "current", // i18n: data
-];
 /// Readings read from one answer at most, as bedside's TUI.
 pub(crate) const MAX_SENSORS: usize = 1024;
 /// Groups shown at most, as bedside's TUI.
 const MAX_GROUPS: usize = 32;
 
-/// One reading.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Entry {
-    pub group: String,
-    pub label: String,
-    /// C rpm V A W % mAh Wh min cycles, or empty (a count or a text).
-    pub unit: String,
-    pub value: Option<f64>,
-    /// What a meter fills to: a fan's top speed, a critical temperature,
-    /// a design capacity.
-    pub max: Option<f64>,
-    /// A value that is not a number (the battery's state).
-    pub text: String,
+/// One reading, as bedside's client reads it.
+pub(crate) type Entry = proto::sensors::Reading;
+
+fn is_temperature(entry: &Entry) -> bool {
+    entry.unit == Unit::Celsius
 }
 
-impl Entry {
-    pub(crate) fn is_temperature(&self) -> bool {
-        self.unit == "C" // i18n: data
-    }
+/// An `N` answer's readings (at most [`MAX_SENSORS`] of them, read in the
+/// daemon's order) in display order: by group, stable within one.
+pub(crate) fn entries(mut sensors: proto::sensors::Sensors) -> Vec<Entry> {
+    sensors.sort_by_group();
+    sensors.readings
 }
 
-fn rank(group: &str) -> usize {
-    GROUPS
-        .iter()
-        .position(|known| *known == group)
-        .unwrap_or(GROUPS.len())
-}
-
-/// An `N` answer's readings: `key=value` header lines up to an empty line,
-/// then `group TAB label TAB unit TAB value [TAB max]` rows, ordered by
-/// group (stable within one).
+/// [`entries`] of a raw `N` payload: the fixtures' and the live dump's.
+#[cfg(test)]
 pub(crate) fn parse(payload: &[u8]) -> Vec<Entry> {
-    let text = String::from_utf8_lossy(payload);
-    let mut lines = text.split('\n');
-    for line in lines.by_ref() {
-        if line.is_empty() {
-            break;
-        }
-    }
-    let mut entries = Vec::new();
-    for line in lines {
-        if entries.len() == MAX_SENSORS {
-            break;
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let mut fields = line.split('\t');
-        let (Some(group), Some(label), Some(unit), Some(value)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        let number = value.parse::<f64>().ok().filter(|value| value.is_finite());
-        entries.push(Entry {
-            group: group.to_owned(),
-            label: label.to_owned(),
-            unit: unit.to_owned(),
-            value: number,
-            max: fields.next().and_then(|max| max.parse::<f64>().ok()),
-            text: if number.is_none() {
-                value.to_owned()
-            } else {
-                String::new()
-            },
-        });
-    }
-    entries.sort_by(|a, b| {
-        let (first, second) = (rank(&a.group), rank(&b.group));
-        first.cmp(&second).then_with(|| {
-            if first == GROUPS.len() {
-                a.group.cmp(&b.group)
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-    });
-    entries
+    proto::sensors::parse_at_most(payload, MAX_SENSORS)
+        .map(entries)
+        .unwrap_or_default()
 }
 
 /// One group's run of readings.
@@ -143,12 +80,15 @@ pub(crate) struct Layout {
 pub(crate) fn layout(entries: &[Entry], columns: usize, height: usize) -> Layout {
     let mut groups: Vec<Group> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
-        if groups.last().is_none_or(|group| group.name != entry.group) {
+        if groups
+            .last()
+            .is_none_or(|group| group.name != entry.group.name())
+        {
             if groups.len() == MAX_GROUPS {
                 break;
             }
             groups.push(Group {
-                name: entry.group.clone(),
+                name: entry.group.name().to_owned(),
                 first: index,
                 count: 0,
                 shown: 0,
@@ -160,8 +100,8 @@ pub(crate) fn layout(entries: &[Entry], columns: usize, height: usize) -> Layout
             break;
         };
         group.count += 1;
-        if let Some(value) = entry.value
-            && entry.is_temperature()
+        if let Some(value) = entry.number()
+            && is_temperature(entry)
         {
             group.temperatures = true;
             group.max = Some(group.max.map_or(value, |max| max.max(value)));
@@ -184,13 +124,13 @@ pub(crate) fn layout(entries: &[Entry], columns: usize, height: usize) -> Layout
             };
             let mut best: Option<usize> = None;
             for at in group.first..group.first + group.count {
-                let Some(value) = entries[at].value else {
+                let Some(value) = entries[at].number() else {
                     continue;
                 };
-                if group.temperatures && !entries[at].is_temperature() {
+                if group.temperatures && !is_temperature(&entries[at]) {
                     continue;
                 }
-                if best.is_none_or(|best| entries[best].value.is_none_or(|top| value > top)) {
+                if best.is_none_or(|best| entries[best].number().is_none_or(|top| value > top)) {
                     best = Some(at);
                 }
             }
@@ -239,8 +179,8 @@ pub(crate) fn layout(entries: &[Entry], columns: usize, height: usize) -> Layout
             // Largest first, stable, a reading without a value last.
             order.sort_by(|&a, &b| {
                 let (first, second) = (
-                    entries[a].value.unwrap_or(-1e9),
-                    entries[b].value.unwrap_or(-1e9),
+                    entries[a].number().unwrap_or(-1e9),
+                    entries[b].number().unwrap_or(-1e9),
                 );
                 second
                     .partial_cmp(&first)
@@ -269,8 +209,8 @@ pub(crate) fn layout(entries: &[Entry], columns: usize, height: usize) -> Layout
 pub(crate) fn hottest(entries: &[Entry]) -> Option<(&str, f64)> {
     entries
         .iter()
-        .filter(|entry| entry.is_temperature())
-        .filter_map(|entry| entry.value.map(|value| (entry.group.as_str(), value)))
+        .filter(|entry| is_temperature(entry))
+        .filter_map(|entry| entry.number().map(|value| (entry.group.name(), value)))
         .fold(
             None,
             |best: Option<(&str, f64)>, (group, value)| match best {
@@ -282,14 +222,13 @@ pub(crate) fn hottest(entries: &[Entry]) -> Option<(&str, f64)> {
 
 /// A reading as bedside writes it: `79°C`, `2319rpm`, `12.74V`, `1h05m`.
 pub(crate) fn value_text(entry: &Entry) -> String {
-    let Some(value) = entry.value else {
-        return if entry.text.is_empty() {
-            "-".to_owned() // i18n: data
-        } else {
-            entry.text.clone()
+    let Some(value) = entry.number() else {
+        return match entry.text() {
+            Some(text) if !text.is_empty() => text.to_owned(),
+            _ => "-".to_owned(), // i18n: data
         };
     };
-    match entry.unit.as_str() {
+    match entry.unit.name() {
         "C" => format!("{value:.0}°C"),                     // i18n: data
         "rpm" => format!("{value:.0}rpm"),                  // i18n: data
         "V" => format!("{value:.2}V"),                      // i18n: data
@@ -320,10 +259,10 @@ pub(crate) enum Shade {
 }
 
 pub(crate) fn shade(entry: &Entry) -> Shade {
-    let Some(value) = entry.value else {
+    let Some(value) = entry.number() else {
         return Shade::Missing;
     };
-    if entry.is_temperature() {
+    if is_temperature(entry) {
         return Shade::Heat((value / 100.).clamp(0., 1.) as f32);
     }
     match entry.max {

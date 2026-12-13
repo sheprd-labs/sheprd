@@ -249,8 +249,8 @@ impl Asker {
                     .map(Update::Jobs),
                 Part::Alerts => link.alerts(TIMEOUT).map(Update::Alerts),
                 Part::Sensors => link
-                    .sensors(TIMEOUT)
-                    .map(|answer| Update::Sensors(sensors::parse(&answer).into())),
+                    .sensors(sensors::MAX_SENSORS, TIMEOUT)
+                    .map(|answer| Update::Sensors(sensors::entries(answer).into())),
                 Part::History => continue,
             };
             updates.push(answer.unwrap_or_else(|error| Update::Failed(part, error)));

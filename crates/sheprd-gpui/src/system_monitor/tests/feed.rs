@@ -250,9 +250,11 @@ fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
     );
     let at = |seconds| now + Duration::from_secs(seconds);
     // A job ending asks for the jobs a second later, not at their time.
-    link.note(&proto::events::parse(
-        b"t=1\nev=job.ended\tlease=L1\tlabel=cargo test\tstart=1\tend=2\n",
-    ));
+    link.note(
+        &proto::events::parse(b"t=1\nev=job.ended\tlease=L1\tlabel=cargo test\tstart=1\tend=2\n")
+            .unwrap()
+            .events,
+    );
     let asked = asker.ask(&link, &wants, at(1), SystemTime::now());
     assert_eq!(parts(&asked), [Part::Jobs]);
     // Without a listener event the sockets wait their minute; the parts
@@ -262,9 +264,11 @@ fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
         parts(&asked),
         [Part::Processes, Part::Agents, Part::Jobs, Part::Alerts]
     );
-    link.note(&proto::events::parse(
-        b"t=1\nev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\n",
-    ));
+    link.note(
+        &proto::events::parse(b"t=1\nev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\n")
+            .unwrap()
+            .events,
+    );
     let asked = asker.ask(&link, &wants, at(13), SystemTime::now());
     assert_eq!(parts(&asked), [Part::Listening]);
     // A minute after they were last asked for, the sockets are due.
@@ -290,13 +294,19 @@ fn the_tooltip_counts_again_on_their_kinds_events() {
     // Past the timer of a daemon without events: nothing changed.
     counter.refresh(&with, now + Duration::from_secs(20));
     assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (1, 1));
-    with.note(&proto::events::parse(
-        b"t=1\nev=agent.waiting\tid=3\tkind=claude\tstate=idle\n",
-    ));
+    with.note(
+        &proto::events::parse(b"t=1\nev=agent.waiting\tid=3\tkind=claude\tstate=idle\n")
+            .unwrap()
+            .events,
+    );
     counter.refresh(&with, now + Duration::from_secs(21));
     assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (2, 1));
     // A lost queue asks for every count.
-    with.note(&proto::events::parse(b"t=1\nev=resync\tdropped=2000\n"));
+    with.note(
+        &proto::events::parse(b"t=1\nev=resync\tdropped=2000\n")
+            .unwrap()
+            .events,
+    );
     counter.refresh(&with, now + Duration::from_secs(22));
     assert_eq!(
         (
