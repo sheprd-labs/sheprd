@@ -13,7 +13,9 @@ const LISTENER_OPENED: &str =
     "ev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\tpid=5\tppid=1\tuid=501\tname=node";
 
 fn kinds(text: &str) -> Vec<EventKind> {
-    proto::events::parse(text.as_bytes())
+    proto::events::parse(format!("t=1\n{text}").as_bytes())
+        .unwrap()
+        .events
         .into_iter()
         .map(|event| event.kind)
         .collect()
@@ -91,6 +93,26 @@ fn a_lost_queue_makes_every_answer_stale() {
 #[test]
 fn a_daemon_that_does_not_say_it_sends_events_is_read_without_them() {
     let (served, mut source) = sending("", Vec::new());
+    assert!(!source.link().has_events());
+    assert_eq!(source.sample(false).unwrap().cpu, Some(10.));
+    drop(source);
+    served.join().unwrap().unwrap();
+}
+
+/// A daemon that names events but refuses them gives the connection
+/// back, which is then read without them: no second connection.
+#[test]
+fn a_daemon_refusing_events_is_read_without_them_on_the_same_connection() {
+    let (client, daemon) = FakeDaemon::pair().unwrap();
+    let served = daemon.serve(|kind, body, daemon| match kind {
+        proto::req::INFO => daemon.info("proto=4\nos=linux\ninterval=1\ncaps=events\n"),
+        proto::req::SUBSCRIBE if body.is_empty() => {
+            daemon.directory(&[("cpu", 10)])?;
+            daemon.live(1_000, &[100])
+        }
+        _ => daemon.error(proto::err::CORRUPT),
+    });
+    let mut source = Bedside::start(client, None, None, false, SystemTime::now()).unwrap();
     assert!(!source.link().has_events());
     assert_eq!(source.sample(false).unwrap().cpu, Some(10.));
     drop(source);

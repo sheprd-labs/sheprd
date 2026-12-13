@@ -28,7 +28,7 @@ pub(crate) use link::{Changed, Link, await_link, link};
 
 use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
-use bedside_client::{Addr, Client, ConnError, Failure, proto};
+use bedside_client::{Addr, Client, ConnError, Failure, Subscription, proto};
 use read::Described;
 use std::{
     collections::HashMap,
@@ -134,6 +134,35 @@ impl Missing {
     }
 }
 
+/// Subscribes `client`, with events when `events`: a daemon that refuses
+/// them hands the connection back, which then subscribes without. Whether
+/// the subscription has events too.
+fn subscribe(client: Client, events: bool) -> Result<(Subscription, bool)> {
+    if !events {
+        return Ok((
+            client.subscribe().map_err(|error| failed(error.into()))?,
+            false,
+        ));
+    }
+    match client.subscribe_events() {
+        Ok(live) => Ok((live, true)),
+        Err(refused) => match refused.into_parts() {
+            (error, Some(client)) => {
+                tracing::debug!(
+                    category = "system-load",
+                    %error,
+                    "a bedside daemon refused events; reading it without"
+                );
+                Ok((
+                    client.subscribe().map_err(|error| failed(error.into()))?,
+                    false,
+                ))
+            }
+            (error, None) => Err(failed(error)),
+        },
+    }
+}
+
 /// `error` as a load error: a daemon of another protocol version, which
 /// says so in its hello, is [`Error::BedsideProtocol`], so the host shows
 /// which side to upgrade.
@@ -217,13 +246,7 @@ impl Bedside {
         let host = Described::new(&info, home);
         let backfill = Backfill::query(&mut client, host.usage_series(), gpu, now);
         let interval = info.interval_duration().unwrap_or(cadence::BEDSIDE_DEFAULT);
-        let events = info.serves_events();
-        let live = if events {
-            client.subscribe_events()
-        } else {
-            client.subscribe()
-        }
-        .map_err(failed)?;
+        let (live, events) = subscribe(client, info.serves_events())?;
         Ok(Self {
             link: std::sync::Arc::new(Link::new(info, live, events, channel)),
             host,
@@ -245,10 +268,20 @@ impl Bedside {
         let sample = self.host.sample(&live, gpu);
         // The events that came with it; a closed connection shows at the
         // next sample.
-        if self.link.has_events()
-            && let Ok(events) = subscription.events()
-        {
-            self.link.note(&events);
+        if self.link.has_events() {
+            if let Ok(events) = subscription.events() {
+                self.link.note(&events);
+            }
+            if let Ok(malformed) = subscription.malformed_events() {
+                for line in malformed {
+                    tracing::debug!(
+                        category = "system-load",
+                        why = line.why,
+                        line = %line.line,
+                        "a bedside event did not read"
+                    );
+                }
+            }
         }
         Ok(sample)
     }

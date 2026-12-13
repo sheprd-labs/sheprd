@@ -38,7 +38,7 @@ fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> Vec<u
         }
     }
     let mut out = Vec::new();
-    proto::encode_history(&mut out, &result, None).unwrap();
+    proto::history_frame(&mut out, &result, None).unwrap();
     out
 }
 

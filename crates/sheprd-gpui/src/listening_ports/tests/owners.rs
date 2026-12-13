@@ -210,11 +210,17 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     seen.at = Some(Seen::before(&with, now));
     assert!(seen.current(&with, now + Duration::from_secs(5)));
     assert!(!seen.current(&with, now + QUIET_RESCAN));
-    with.note(&proto::events::parse(b"t=1\nev=job.ended\tlease=L1\n"));
+    with.note(
+        &proto::events::parse(b"t=1\nev=job.ended\tlease=L1\n")
+            .unwrap()
+            .events,
+    );
     assert!(seen.current(&with, now), "a job is not a listener");
-    with.note(&proto::events::parse(
-        b"t=1\nev=listener.closed\tproto=tcp\taddr=127.0.0.1\tport=80\n",
-    ));
+    with.note(
+        &proto::events::parse(b"t=1\nev=listener.closed\tproto=tcp\taddr=127.0.0.1\tport=80\n")
+            .unwrap()
+            .events,
+    );
     assert!(!seen.current(&with, now));
     let (served_without, without) = link(false);
     seen.at = Some(Seen::before(&without, now));
