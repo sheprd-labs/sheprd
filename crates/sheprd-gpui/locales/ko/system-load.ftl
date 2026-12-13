@@ -40,6 +40,7 @@ system-load-tooltip-gpu-unmeasured =
 system-load-tooltip-video-memory = 비디오 메모리 { $total } 중 { $used } ({ $percent }%)
 system-load-tooltip-disk = 디스크 { $total } 중 { $free } 남음 ({ $percent }% 사용)
 system-load-tooltip-up = 가동 { $uptime }
+system-load-tooltip-bedside = bedside에서 읽음
 system-load-gigabytes = { $size } GB
 system-load-terabytes = { $size } TB
 system-load-uptime-days = { $days }일 { $hours }시간

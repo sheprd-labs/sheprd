@@ -57,6 +57,8 @@ system-load-tooltip-video-memory = Video memory { $used } of { $total } ({ $perc
 system-load-tooltip-disk = Disk { $free } free of { $total } ({ $percent }% used)
 # $uptime is how long the device has been up, as system-load-uptime-* write it.
 system-load-tooltip-up = Up { $uptime }
+# The readings came from the device's bedside daemon ([features] bedside).
+system-load-tooltip-bedside = From bedside
 
 # Sizes in binary units, as Activity Monitor and free -h count them.
 system-load-gigabytes = { $size } GB

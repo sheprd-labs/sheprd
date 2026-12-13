@@ -565,6 +565,9 @@ pub(super) fn details(reading: &Reading, host: &Host) -> String {
         if let Some(seconds) = sample.uptime {
             lines.push(fl!("system-load-tooltip-up", uptime = uptime(seconds)));
         }
+        if reading.bedside() {
+            lines.push(fl!("system-load-tooltip-bedside"));
+        }
     }
     if let Some(error) = reading.error() {
         lines.push(error.to_owned());
