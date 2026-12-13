@@ -24,7 +24,7 @@ use std::{
 };
 
 /// Rows of processes asked for.
-pub(crate) const PROCESSES: u16 = 40;
+pub(crate) const PROCESSES: u16 = 100;
 /// How long one answer is waited for; a history answer, larger, longer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(15);

@@ -7,7 +7,7 @@ use super::{
     page::{click, draw, window},
 };
 use crate::{SheprdWindow, system_monitor::Span};
-use gpui::{Entity, VisualTestContext, px, size};
+use gpui::{Entity, ScrollDelta, ScrollEvent, VisualTestContext, point, px, size};
 
 /// The bedside host's monitor, open in a window `width` by `height`.
 fn open(
@@ -161,4 +161,54 @@ fn a_narrow_tab_folds_the_lower_panels_to_one_line(cx: &mut gpui::TestAppContext
     // The list keeps the sort columns, without pid and user.
     processes(&view, cx);
     assert!(cx.debug_bounds("system-monitor-sort-mem").is_some());
+}
+
+/// A list longer than its panel scrolls under its column heads: the wheel
+/// over it brings the last row into view.
+#[gpui::test]
+fn a_long_list_scrolls_to_its_last_row(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (view, cx) = open(cx, 1700., 1000.);
+    let mut text = String::from("t=5\ncomplete=1\nunreadable=0\n\n");
+    for port in 0..200 {
+        text.push_str(&format!(
+            "tcp\t0.0.0.0\t{}\t42\t7\t501\tnode\tnode vite\n",
+            3000 + port
+        ));
+    }
+    let answer = bedside_client::proto::listening::parse(text.as_bytes()).unwrap();
+    assert_eq!(answer.listeners.len(), 200);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            for page in view.system_monitor.pages.values_mut() {
+                page.data
+                    .apply(crate::system_monitor::feed::Update::Listening(
+                        answer.clone(),
+                    ));
+            }
+            cx.notify();
+        })
+    });
+    click(cx, "system-monitor-list-ports");
+    let rows = cx.debug_bounds("system-monitor-rows").unwrap();
+    let last = cx.debug_bounds("system-monitor-last-row").unwrap();
+    assert!(
+        last.top() > rows.bottom(),
+        "below the fold at first: {last:?}"
+    );
+    cx.simulate_event(ScrollEvent {
+        position: rows.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    draw(cx);
+    let rows = cx.debug_bounds("system-monitor-rows").unwrap();
+    let last = cx.debug_bounds("system-monitor-last-row").unwrap();
+    assert!(
+        last.top() >= rows.top() && last.bottom() <= rows.bottom() + px(1.),
+        "{last:?} in view in {rows:?}"
+    );
+    // The column heads stay above the rows.
+    let ports = cx.debug_bounds("system-monitor-ports").unwrap();
+    assert!(ports.top() < rows.top(), "{ports:?} over {rows:?}");
 }

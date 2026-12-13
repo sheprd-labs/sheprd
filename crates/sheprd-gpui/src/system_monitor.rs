@@ -71,6 +71,8 @@ pub(crate) struct Page {
     pub(crate) endpoint: String,
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    /// The list panel's rows.
+    pub(crate) rows: ScrollHandle,
     pub(crate) span: Span,
     /// The tab's size when last drawn, which places its panels.
     pub(crate) size: std::rc::Rc<std::cell::Cell<Option<Size<Pixels>>>>,
@@ -94,6 +96,7 @@ impl Page {
             endpoint,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            rows: ScrollHandle::new(),
             span: Span::default(),
             size: Default::default(),
             #[cfg(feature = "bedside")]

@@ -15,9 +15,15 @@ use crate::{
 use bedside_client::{Info, Listening, Processes, SortKey, proto::alerts::Alerts};
 use gpui::{prelude::*, *};
 
-/// Rows a list shows at most; the panel clips what does not fit.
-const ROWS: usize = 60;
 const ROW_HEIGHT: f32 = 16.;
+
+/// A list's column heads, which stay put, and its rows, which scroll
+/// under them; `empty` says why there are none.
+pub(super) struct Table {
+    head: Option<Div>,
+    rows: Vec<Div>,
+    empty: Option<String>,
+}
 
 /// Which list the panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +128,7 @@ pub(super) fn list_panel(
     let error = data.errors.get(&shown.part());
     let missing = rows.is_none();
     let selector = slot.selector(&format!("system-monitor-{}", shown.key())); // i18n: data
+    let scroll = slot.selector("system-monitor-rows"); // i18n: data
     let tabs = served.into_iter().map(|list| {
         let selector = slot.selector(&format!("system-monitor-list-{}", list.key())); // i18n: data
         let on = list == shown;
@@ -139,10 +146,24 @@ pub(super) fn list_panel(
             .child(list.title())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(page) = this.system_monitor.pages.get_mut(&id) {
+                    if page.list != list {
+                        page.rows.set_offset(point(px(0.), px(0.)));
+                    }
                     page.list = list;
                 }
                 cx.notify();
             }))
+    });
+    let (head, rows, empty) = match rows {
+        Some(table) => (table.head, table.rows, table.empty),
+        None => (None, Vec::new(), None),
+    };
+    let last = rows.len().saturating_sub(1);
+    let rows = rows.into_iter().enumerate().map(|(index, row)| {
+        // The last row's selector, for tests of the scrolling.
+        row.when(index == last, |row| {
+            row.debug_selector(|| "system-monitor-last-row".to_owned()) // i18n: data
+        })
     });
     Some(
         div()
@@ -187,7 +208,21 @@ pub(super) fn list_panel(
                                 .child(fl!("system-monitor-reading")),
                         )
                     })
-                    .children(rows),
+                    .children(head.map(|head| head.flex_none()))
+                    .child(
+                        // The rows scroll under the column heads.
+                        div()
+                            .id(SharedString::from(format!("{scroll}-rows"))) // i18n: data
+                            .debug_selector(move || scroll.clone())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&page.rows)
+                            .children(rows)
+                            .children(empty),
+                    ),
             ),
     )
 }
@@ -245,7 +280,7 @@ fn processes(
     narrow: bool,
     id: TabId,
     cx: &mut Context<SheprdWindow>,
-) -> Div {
+) -> Table {
     let theme = look.theme;
     let sorter = |key: SortKey, label: String| {
         let selector = format!("system-monitor-sort-{}", key.name()); // i18n: data
@@ -278,7 +313,7 @@ fn processes(
     } else {
         &PROCESS_COLUMNS
     };
-    let rows = answer.processes.iter().take(ROWS).map(|process| {
+    let rows = answer.processes.iter().map(|process| {
         row(
             columns(
                 vec![
@@ -308,10 +343,8 @@ fn processes(
             widths,
         )
     });
-    div()
-        .flex()
-        .flex_col()
-        .child(row(
+    Table {
+        head: Some(row(
             columns(
                 vec![
                     head(look, fl!("system-monitor-column-pid")),
@@ -323,14 +356,16 @@ fn processes(
                 narrow,
             ),
             widths,
-        ))
-        .children(rows)
+        )),
+        rows: rows.collect(),
+        empty: None,
+    }
 }
 
 const PORT_COLUMNS: [f32; 4] = [56., 200., 64., 0.];
 
-fn ports(look: &Look, answer: &Listening) -> Div {
-    let rows = answer.listeners.iter().take(ROWS).map(|listener| {
+fn ports(look: &Look, answer: &Listening) -> Table {
+    let rows = answer.listeners.iter().map(|listener| {
         row(
             vec![
                 mono(look, listener.proto.name().to_owned()),
@@ -344,10 +379,8 @@ fn ports(look: &Look, answer: &Listening) -> Div {
             &PORT_COLUMNS,
         )
     });
-    div()
-        .flex()
-        .flex_col()
-        .child(row(
+    Table {
+        head: Some(row(
             vec![
                 head(look, fl!("system-monitor-column-protocol")),
                 head(look, fl!("system-monitor-column-address")),
@@ -355,17 +388,19 @@ fn ports(look: &Look, answer: &Listening) -> Div {
                 head(look, fl!("system-monitor-column-program")),
             ],
             &PORT_COLUMNS,
-        ))
-        .children(rows)
-        .when(answer.listeners.is_empty(), |table| {
-            table.child(fl!("system-monitor-ports-none"))
-        })
+        )),
+        rows: rows.collect(),
+        empty: answer
+            .listeners
+            .is_empty()
+            .then(|| fl!("system-monitor-ports-none")),
+    }
 }
 
 const AGENT_COLUMNS: [f32; 5] = [80., 80., 72., 80., 0.];
 
-fn agents(look: &Look, answer: &[Agent], now: i64) -> Div {
-    let rows = answer.iter().take(ROWS).map(|agent| {
+fn agents(look: &Look, answer: &[Agent], now: i64) -> Table {
+    let rows = answer.iter().map(|agent| {
         let doing = [&agent.title, &agent.branch, &agent.repo, &agent.model]
             .into_iter()
             .find_map(|text| text.as_deref().filter(|text| !text.is_empty()))
@@ -398,10 +433,8 @@ fn agents(look: &Look, answer: &[Agent], now: i64) -> Div {
             &AGENT_COLUMNS,
         )
     });
-    div()
-        .flex()
-        .flex_col()
-        .child(row(
+    Table {
+        head: Some(row(
             vec![
                 head(look, fl!("system-monitor-column-agent")),
                 head(look, fl!("system-monitor-column-state")),
@@ -410,17 +443,16 @@ fn agents(look: &Look, answer: &[Agent], now: i64) -> Div {
                 head(look, fl!("system-monitor-column-doing")),
             ],
             &AGENT_COLUMNS,
-        ))
-        .children(rows)
-        .when(answer.is_empty(), |table| {
-            table.child(fl!("system-monitor-agents-none"))
-        })
+        )),
+        rows: rows.collect(),
+        empty: answer.is_empty().then(|| fl!("system-monitor-agents-none")),
+    }
 }
 
 const JOB_COLUMNS: [f32; 4] = [72., 80., 80., 0.];
 
-fn jobs(look: &Look, answer: &[Job], now: i64) -> Div {
-    let rows = answer.iter().take(ROWS).map(|job| {
+fn jobs(look: &Look, answer: &[Job], now: i64) -> Table {
+    let rows = answer.iter().map(|job| {
         row(
             vec![
                 mono(
@@ -448,10 +480,8 @@ fn jobs(look: &Look, answer: &[Job], now: i64) -> Div {
             &JOB_COLUMNS,
         )
     });
-    div()
-        .flex()
-        .flex_col()
-        .child(row(
+    Table {
+        head: Some(row(
             vec![
                 head(look, fl!("system-monitor-column-cpu")),
                 head(look, fl!("system-monitor-column-memory")),
@@ -459,18 +489,17 @@ fn jobs(look: &Look, answer: &[Job], now: i64) -> Div {
                 head(look, fl!("system-monitor-column-job")),
             ],
             &JOB_COLUMNS,
-        ))
-        .children(rows)
-        .when(answer.is_empty(), |table| {
-            table.child(fl!("system-monitor-jobs-none"))
-        })
+        )),
+        rows: rows.collect(),
+        empty: answer.is_empty().then(|| fl!("system-monitor-jobs-none")),
+    }
 }
 
 const ALERT_COLUMNS: [f32; 3] = [72., 96., 0.];
 
-fn alerts(look: &Look, answer: &Alerts, now: i64) -> Div {
+fn alerts(look: &Look, answer: &Alerts, now: i64) -> Table {
     let theme = look.theme;
-    let rows = answer.list.iter().take(ROWS).map(|alert| {
+    let rows = answer.list.iter().map(|alert| {
         let active = alert.state == bedside_client::proto::alerts::State::Active;
         row(
             vec![
@@ -496,11 +525,12 @@ fn alerts(look: &Look, answer: &Alerts, now: i64) -> Div {
             &ALERT_COLUMNS,
         )
     });
-    div()
-        .flex()
-        .flex_col()
-        .children(rows)
-        .when(answer.list.is_empty(), |table| {
-            table.child(fl!("system-monitor-alerts-none"))
-        })
+    Table {
+        head: None,
+        rows: rows.collect(),
+        empty: answer
+            .list
+            .is_empty()
+            .then(|| fl!("system-monitor-alerts-none")),
+    }
 }
