@@ -14,10 +14,15 @@
 
 use super::super::Error;
 use crate::usage::Host;
-use bedside_client::{ConnError, Info, Listening, ListeningRequest, Subscription, proto};
+use bedside_client::{
+    ConnError, Event, EventKind, Info, Listening, ListeningRequest, Subscription, proto,
+};
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -37,10 +42,45 @@ impl Links {
     }
 }
 
+/// What a daemon's events tell of: each kind's answer may be out of date
+/// once one of its events came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Changed {
+    Agents,
+    Jobs,
+    Listening,
+    Alerts,
+}
+
+impl Changed {
+    const ALL: [Self; 4] = [Self::Agents, Self::Jobs, Self::Listening, Self::Alerts];
+
+    /// The kind `event` tells of; None for a lost queue, which is all.
+    fn of(event: &EventKind) -> Option<Self> {
+        match event {
+            EventKind::AgentStarted(_)
+            | EventKind::AgentWorking(_)
+            | EventKind::AgentWaiting(_)
+            | EventKind::AgentEnded(_) => Some(Self::Agents),
+            EventKind::JobStarted(_) | EventKind::JobEnded(_) => Some(Self::Jobs),
+            EventKind::ListenerOpened(_) | EventKind::ListenerClosed(_) => Some(Self::Listening),
+            EventKind::AlertFired(_) | EventKind::AlertCleared(_) => Some(Self::Alerts),
+            // A resync, or a kind of a later version: anything may have
+            // changed.
+            _ => None,
+        }
+    }
+}
+
 /// One host's subscribed bedside connection and what its info said.
 pub(crate) struct Link {
     info: Info,
     live: Mutex<Subscription>,
+    /// The daemon sends events on the subscription.
+    events: bool,
+    /// How many events of each [`Changed`] kind came, so a reader can tell
+    /// whether its answer is out of date.
+    changes: [AtomicU64; 4],
     /// The SSH host's shared channel. Declared after `live` so that it is
     /// freed after `ssh` is reaped; in a lock only so the link can be
     /// shared between threads.
@@ -59,11 +99,14 @@ impl Link {
     pub(crate) fn new(
         info: Info,
         live: Subscription,
+        events: bool,
         channel: Option<sheprd_client::SshChannel>,
     ) -> Self {
         Self {
             info,
             live: Mutex::new(live),
+            events,
+            changes: Default::default(),
             _channel: Mutex::new(channel),
         }
     }
@@ -71,6 +114,33 @@ impl Link {
     /// The daemon's info, as read on connecting.
     pub(crate) fn info(&self) -> &Info {
         &self.info
+    }
+
+    /// The daemon tells of changes as they happen: readers ask again when
+    /// [`Self::changes`] moves rather than on a timer.
+    pub(crate) fn has_events(&self) -> bool {
+        self.events
+    }
+
+    /// A count that moves whenever the daemon told of a change of `what`.
+    pub(crate) fn changes(&self, what: Changed) -> u64 {
+        self.changes[what as usize].load(Ordering::Relaxed)
+    }
+
+    /// Counts `events` for [`Self::changes`].
+    pub(crate) fn note(&self, events: &[Event]) {
+        for event in events {
+            match Changed::of(&event.kind) {
+                Some(what) => {
+                    self.changes[what as usize].fetch_add(1, Ordering::Relaxed);
+                }
+                None => {
+                    for what in Changed::ALL {
+                        self.changes[what as usize].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
     }
 
     /// The subscription, for one sample or one request at a time.

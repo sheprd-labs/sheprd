@@ -267,6 +267,8 @@ fn a_remote_shell_is_sampled_with_the_host_command() {
 #[cfg(feature = "bedside")]
 mod bedside;
 #[cfg(feature = "bedside")]
+mod bedside_events;
+#[cfg(feature = "bedside")]
 mod bedside_history;
 #[cfg(feature = "bedside")]
 mod bedside_link;

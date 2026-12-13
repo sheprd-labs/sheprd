@@ -160,7 +160,8 @@ fn a_bedside_daemons_listeners_are_given_their_panes() {
         _ => daemon.error(proto::err::UNKNOWN_REQUEST),
     });
     let info = client.info().unwrap();
-    let link = crate::system_load::bedside::Link::new(info, client.subscribe().unwrap(), None);
+    let link =
+        crate::system_load::bedside::Link::new(info, client.subscribe().unwrap(), false, None);
     assert!(super::super::bedside::serves(&link));
     let mut asked = Vec::new();
     let text = super::super::bedside::sample(&link, |pids, args| {
@@ -180,4 +181,45 @@ fn a_bedside_daemons_listeners_are_given_their_panes() {
     assert_eq!(scan.ports.len(), 1, "{scan:?}");
     drop(link);
     served.join().unwrap().unwrap();
+}
+
+/// A daemon that tells of listeners is asked again when it tells of one,
+/// or after a quiet minute; one without events at every scan.
+#[cfg(feature = "bedside")]
+#[test]
+fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
+    use super::super::{QUIET_RESCAN, Seen};
+    use bedside_client::{proto, testing::FakeDaemon};
+    use std::time::{Duration, Instant};
+    let link = |events| {
+        let (mut client, daemon) = FakeDaemon::pair().unwrap();
+        let served = daemon.serve(|kind, _, daemon| match kind {
+            proto::req::INFO => daemon.info("proto=4\nos=linux\n"),
+            proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
+            _ => daemon.error(proto::err::UNKNOWN_REQUEST),
+        });
+        let info = client.info().unwrap();
+        let link =
+            crate::system_load::bedside::Link::new(info, client.subscribe().unwrap(), events, None);
+        (served, link)
+    };
+    let (served, with) = link(true);
+    let now = Instant::now();
+    let mut seen = Seen::default();
+    assert!(!seen.current(&with, now), "never scanned");
+    seen.at = Some(Seen::before(&with, now));
+    assert!(seen.current(&with, now + Duration::from_secs(5)));
+    assert!(!seen.current(&with, now + QUIET_RESCAN));
+    with.note(&proto::events::parse(b"t=1\nev=job.ended\tlease=L1\n"));
+    assert!(seen.current(&with, now), "a job is not a listener");
+    with.note(&proto::events::parse(
+        b"t=1\nev=listener.closed\tproto=tcp\taddr=127.0.0.1\tport=80\n",
+    ));
+    assert!(!seen.current(&with, now));
+    let (served_without, without) = link(false);
+    seen.at = Some(Seen::before(&without, now));
+    assert!(!seen.current(&without, now));
+    drop((with, without));
+    served.join().unwrap().unwrap();
+    served_without.join().unwrap().unwrap();
 }

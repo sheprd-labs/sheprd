@@ -10,4 +10,5 @@ error-system-load-bedside = Could not read this host's bedside daemon.
 error-system-load-bedside-protocol-older = This host's bedside speaks protocol { $version }, older than this Sheprd's { $ours }: upgrade bedside there.
 error-system-load-bedside-protocol-newer = This host's bedside speaks protocol { $version }, newer than this Sheprd's { $ours }: upgrade Sheprd.
 error-system-load-bedside-protocol-unknown = This host's bedside does not say which protocol it speaks.
+error-system-load-bedside-no-events = This host's bedside does not send events.
 error-system-load-bedside-unsupported = This host is not read through bedside.

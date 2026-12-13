@@ -64,7 +64,7 @@ pub(super) fn answering(
     for (time, values) in samples {
         daemon.live(*time, values).unwrap();
     }
-    (daemon, Bedside::start(client, None, home, gpu, now))
+    (daemon, Bedside::start(client, None, home, gpu, now, true))
 }
 
 /// The newer of two samples is the one read, with NVIDIA and AMD cards and
@@ -297,7 +297,7 @@ fn a_hello_of_another_version_says_which_side_to_upgrade() {
 fn a_connection_that_ends_at_once_fails_with_its_cause() {
     let (client, daemon) = FakeDaemon::pair().unwrap();
     drop(daemon);
-    let error = Bedside::start(client, None, None, false, SystemTime::now())
+    let error = Bedside::start(client, None, None, false, SystemTime::now(), true)
         .err()
         .unwrap();
     let crate::Error::SystemLoad(inner @ Error::Bedside(_)) = &error else {
@@ -347,7 +347,7 @@ fn a_host_without_bedside_reports_the_missing_command() {
     let mut command = sheprd_client::new_command("/bin/sh");
     command.args(["-c", "exit 127"]);
     let client = Client::over_command(command).unwrap();
-    let error = Bedside::start(client, None, None, false, SystemTime::now())
+    let error = Bedside::start(client, None, None, false, SystemTime::now(), true)
         .err()
         .unwrap();
     assert!(

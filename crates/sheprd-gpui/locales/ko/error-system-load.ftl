@@ -7,4 +7,5 @@ error-system-load-bedside = 이 호스트의 bedside 데몬을 읽지 못했습�
 error-system-load-bedside-protocol-older = 이 호스트의 bedside는 프로토콜 { $version }을(를) 사용하며, 이 Sheprd의 { $ours }보다 오래되었습니다. 그 호스트의 bedside를 업그레이드하세요.
 error-system-load-bedside-protocol-newer = 이 호스트의 bedside는 프로토콜 { $version }을(를) 사용하며, 이 Sheprd의 { $ours }보다 새롭습니다. Sheprd를 업그레이드하세요.
 error-system-load-bedside-protocol-unknown = 이 호스트의 bedside가 사용하는 프로토콜을 알려 주지 않습니다.
+error-system-load-bedside-no-events = 이 호스트의 bedside는 이벤트를 보내지 않습니다.
 error-system-load-bedside-unsupported = 이 호스트는 bedside로 읽지 않습니다.

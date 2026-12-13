@@ -24,11 +24,11 @@ mod read;
 
 pub(super) use backfill::Backfill;
 pub(super) use link::register;
-pub(crate) use link::{Link, await_link, link};
+pub(crate) use link::{Changed, Link, await_link, link};
 
 use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
-use bedside_client::{Addr, Client, ConnError, Failure, proto};
+use bedside_client::{Addr, Client, ConnError, Failure, ServerError, proto};
 use read::Described;
 use std::{
     collections::HashMap,
@@ -173,13 +173,23 @@ impl Bedside {
         Ok(source)
     }
 
+    /// Connects with events, or, to a daemon from before them, without.
     fn connect(host: &Host, gpu: bool) -> Result<Self> {
+        match Self::connect_with(host, gpu, true) {
+            Err(crate::Error::SystemLoad(Error::BedsideNoEvents)) => {
+                Self::connect_with(host, gpu, false)
+            }
+            connected => connected,
+        }
+    }
+
+    fn connect_with(host: &Host, gpu: bool, events: bool) -> Result<Self> {
         let now = SystemTime::now();
         match host {
             Host::Local => {
                 let client = Client::connect(&Addr::default_local()).map_err(failed)?;
                 let home = crate::config::home().ok();
-                Self::start(client, None, home.as_deref(), gpu, now)
+                Self::start(client, None, home.as_deref(), gpu, now, events)
             }
             Host::Ssh(target) => {
                 let (mut command, channel) = sheprd_client::shared_script_command(
@@ -189,7 +199,7 @@ impl Bedside {
                 )?;
                 command.stderr(Stdio::null());
                 let client = Client::over_command(command).map_err(failed)?;
-                Self::start(client, channel, None, gpu, now)
+                Self::start(client, channel, None, gpu, now, events)
             }
             _ => Err(Error::BedsideUnsupported.into()),
         }
@@ -198,13 +208,15 @@ impl Bedside {
     /// Reads the daemon's info and history up to `now`, and subscribes;
     /// `channel` carries the connection, if one does. `home` is the home
     /// directory, when known, whose filesystem is the disk shown; else it
-    /// is guessed.
+    /// is guessed. `events` subscribes to the daemon's events too:
+    /// [`Error::BedsideNoEvents`] from a daemon from before them.
     pub(super) fn start(
         mut client: Client,
         channel: Option<sheprd_client::SshChannel>,
         home: Option<&std::path::Path>,
         gpu: bool,
         now: SystemTime,
+        events: bool,
     ) -> Result<Self> {
         // On failure the client is dropped, and with it `ssh`, before
         // `channel` goes.
@@ -216,9 +228,17 @@ impl Bedside {
         let host = Described::new(&info, home);
         let backfill = Backfill::query(&mut client, host.usage_series(), gpu, now);
         let interval = info.interval_duration().unwrap_or(cadence::BEDSIDE_DEFAULT);
-        let live = client.subscribe().map_err(failed)?;
+        let live = if events {
+            client.subscribe_events().map_err(|error| match error {
+                // A protocol 4 daemon from before events refuses the flag.
+                ConnError::Server(ServerError::Corrupt) => Error::BedsideNoEvents.into(),
+                error => failed(error),
+            })?
+        } else {
+            client.subscribe().map_err(failed)?
+        };
         Ok(Self {
-            link: std::sync::Arc::new(Link::new(info, live, channel)),
+            link: std::sync::Arc::new(Link::new(info, live, events, channel)),
             host,
             interval,
             time: 0,
@@ -235,7 +255,15 @@ impl Bedside {
         let mut subscription = self.link.live();
         let live = subscription.latest_or_wait(Some(wait)).map_err(failed)?;
         self.time = live.time();
-        Ok(self.host.sample(&live, gpu))
+        let sample = self.host.sample(&live, gpu);
+        // The events that came with it; a closed connection shows at the
+        // next sample.
+        if self.link.has_events()
+            && let Ok(events) = subscription.events()
+        {
+            self.link.note(&events);
+        }
+        Ok(sample)
     }
 
     /// How often the daemon samples (its info's `interval`).

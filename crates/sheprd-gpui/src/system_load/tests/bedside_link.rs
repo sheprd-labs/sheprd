@@ -36,7 +36,7 @@ fn serving() -> (
         }
         _ => daemon.error(proto::err::UNKNOWN_REQUEST),
     });
-    let source = Bedside::start(client, None, None, false, SystemTime::now()).unwrap();
+    let source = Bedside::start(client, None, None, false, SystemTime::now(), true).unwrap();
     (served, source)
 }
 

@@ -988,7 +988,7 @@ dependencies = [
 [[package]]
 name = "bedside-client"
 version = "0.4.0"
-source = "git+https://github.com/theontho/bedside?rev=a4d5c58397adce356daf08b72a820767de049028#a4d5c58397adce356daf08b72a820767de049028"
+source = "git+https://github.com/theontho/bedside?rev=ff37172ea95333eb255d596d9e67b6acb823fdaf#ff37172ea95333eb255d596d9e67b6acb823fdaf"
 dependencies = [
  "bedside-proto",
  "libc",
@@ -997,7 +997,7 @@ dependencies = [
 [[package]]
 name = "bedside-proto"
 version = "0.4.0"
-source = "git+https://github.com/theontho/bedside?rev=a4d5c58397adce356daf08b72a820767de049028#a4d5c58397adce356daf08b72a820767de049028"
+source = "git+https://github.com/theontho/bedside?rev=ff37172ea95333eb255d596d9e67b6acb823fdaf#ff37172ea95333eb255d596d9e67b6acb823fdaf"
 
 [[package]]
 name = "bincode"

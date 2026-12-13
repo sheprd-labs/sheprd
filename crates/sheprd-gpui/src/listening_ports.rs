@@ -61,6 +61,11 @@ pub(crate) use tunnel::{Key, Tunnels};
 const INTERVAL: Duration = Duration::from_secs(5);
 /// A host that could not be scanned is tried again after this long.
 const RETRY: Duration = Duration::from_secs(30);
+/// How long a bedside daemon that tells of listeners opening and closing
+/// is not asked again while it tells of none: a safety net for an event
+/// lost on the way, not the usual path.
+#[cfg(feature = "bedside")]
+const QUIET_RESCAN: Duration = Duration::from_secs(60);
 const STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Each host takes a thread and a shell kept open. A fleet of dozens of
 /// hosts all get one; an unbounded endpoint list still cannot start more.
@@ -318,11 +323,27 @@ fn run(host: &Host, feed: &Feed<Scan>) {
     // The first scan waits a moment for the host's bedside connection.
     #[cfg(feature = "bedside")]
     let mut first = true;
+    #[cfg(feature = "bedside")]
+    let mut seen = Seen::default();
     loop {
         #[cfg(feature = "bedside")]
         let result = match bedside_link(host, windows, std::mem::take(&mut first)) {
-            Some(link) => scan_bedside(host, &link, &mut scanner),
-            None => scan_directly(host, &mut scanner, &mut windows),
+            Some(link) if seen.current(&link, Instant::now()) => {
+                if !feed.wait(Instant::now() + INTERVAL) {
+                    return;
+                }
+                continue;
+            }
+            Some(link) => {
+                let before = Seen::before(&link, Instant::now());
+                let result = scan_bedside(host, &link, &mut scanner);
+                seen.at = result.is_ok().then_some(before);
+                result
+            }
+            None => {
+                seen = Seen::default();
+                scan_directly(host, &mut scanner, &mut windows)
+            }
         };
         #[cfg(not(feature = "bedside"))]
         let result = scan_directly(host, &mut scanner, &mut windows);
@@ -349,6 +370,38 @@ fn scan_directly(host: &Host, scanner: &mut Option<Scanner>, windows: &mut bool)
         }
         ports
     })
+}
+
+/// What the last scan from a bedside daemon that sends events saw, so the
+/// next waits for one of its listener events.
+#[cfg(feature = "bedside")]
+#[derive(Default)]
+struct Seen {
+    /// The link's listener changes at the last good scan, and when it was.
+    at: Option<(u64, Instant)>,
+}
+
+#[cfg(feature = "bedside")]
+impl Seen {
+    /// Whether the last scan still holds: the daemon sends events, told of
+    /// no listener since, and the scan is not older than [`QUIET_RESCAN`].
+    fn current(&self, link: &crate::system_load::bedside::Link, now: Instant) -> bool {
+        use crate::system_load::bedside::Changed;
+        link.has_events()
+            && self.at.is_some_and(|(changes, at)| {
+                changes == link.changes(Changed::Listening)
+                    && now.saturating_duration_since(at) < QUIET_RESCAN
+            })
+    }
+
+    /// What a scan starting `now` will have seen: the count is read
+    /// before it, so an event during the scan asks again.
+    fn before(link: &crate::system_load::bedside::Link, now: Instant) -> (u64, Instant) {
+        (
+            link.changes(crate::system_load::bedside::Changed::Listening),
+            now,
+        )
+    }
 }
 
 /// `host`'s bedside connection, when its daemon lists listening sockets;

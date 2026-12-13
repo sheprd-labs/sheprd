@@ -7,6 +7,11 @@ pub enum Error {
     #[cfg(feature = "bedside")]
     #[error("Could not read this host's bedside daemon.")]
     Bedside(#[source] bedside_client::ConnError),
+    /// A daemon from before events refused to send them; it is read
+    /// without.
+    #[cfg(feature = "bedside")]
+    #[error("This host's bedside does not send events.")]
+    BedsideNoEvents,
     /// The daemon's protocol version (its hello's or its info's `proto`), if
     /// it said, when it is not this Sheprd's.
     #[cfg(feature = "bedside")]

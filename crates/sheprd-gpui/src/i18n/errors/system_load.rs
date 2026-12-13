@@ -28,6 +28,8 @@ impl Localize for Error {
             #[cfg(feature = "bedside")]
             Self::BedsideProtocol(None) => fl!("error-system-load-bedside-protocol-unknown"),
             #[cfg(feature = "bedside")]
+            Self::BedsideNoEvents => fl!("error-system-load-bedside-no-events"),
+            #[cfg(feature = "bedside")]
             Self::BedsideUnsupported => fl!("error-system-load-bedside-unsupported"),
             Self::Output => fl!("error-system-load-output"),
             Self::Remote(_) => fl!("error-system-load-remote"),
