@@ -15,7 +15,13 @@ use super::{
     summary::{Filesystem, Summary},
     tip, words,
 };
-use crate::{browser::Slot, config::Theme, devices_overview::Look, i18n::fl, system_load::Glance};
+use crate::{
+    browser::Slot,
+    config::Theme,
+    devices_overview::Look,
+    i18n::fl,
+    system_load::{Glance, hues},
+};
 use gpui::{prelude::*, *};
 
 /// A core meter's row height.
@@ -74,7 +80,7 @@ pub(super) fn shell(parts: &Parts, kind: Kind, right: Option<String>) -> Div {
                     div()
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(family(theme, kind, 0)))
+                        .text_color(rgb(color(theme, kind, 0, 0)))
                         .child(words::kind(kind)),
                 )
                 .child(div().flex_1())
@@ -144,11 +150,11 @@ pub(super) fn cpu(parts: &Parts, section: &Section, core_height: f32) -> Div {
                 .children(
                     usage
                         .into_iter()
-                        .flat_map(|usage| legend(look, Kind::Cpu, usage)),
+                        .flat_map(|usage| legend(look, Kind::Cpu, 0, usage)),
                 )
                 .children(
                     load.into_iter()
-                        .flat_map(|load| legend(look, Kind::Cpu, load)),
+                        .flat_map(|load| legend(look, Kind::Cpu, 1, load)),
                 ),
         );
     shell(parts, Kind::Cpu, headline(parts, Kind::Cpu)).child(
@@ -186,7 +192,7 @@ fn core_meters(look: &Look, cores: &Chart, height: f32) -> Div {
                             share,
                             crate::system_load::CPU_WARN,
                             theme,
-                            family(theme, Kind::Cpu, 0),
+                            color(theme, Kind::Cpu, core + 1, 0),
                         );
                         div()
                             .h(px(CORE_ROW))
@@ -212,7 +218,13 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
     let body = match kind {
         Kind::Disks => body
             .text_size(look.small())
-            .children(section.charts.iter().map(|chart| inline(look, kind, chart)))
+            .children(
+                section
+                    .charts
+                    .iter()
+                    .enumerate()
+                    .map(|(item, chart)| inline(look, kind, item, chart)),
+            )
             .children(
                 super::summary::every_filesystem(parts.glance)
                     .iter()
@@ -223,9 +235,13 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
             parts.sensors,
             parts.sensors_room,
         )),
-        Kind::Gpu if section.charts.len() > 1 => body
-            .text_size(look.small())
-            .children(section.charts.iter().map(|chart| inline(look, kind, chart))),
+        Kind::Gpu if section.charts.len() > 1 => body.text_size(look.small()).children(
+            section
+                .charts
+                .iter()
+                .enumerate()
+                .map(|(item, chart)| inline(look, kind, item, chart)),
+        ),
         _ => {
             let (first, rest) = section
                 .charts
@@ -241,13 +257,12 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                         .children(
                             first
                                 .into_iter()
-                                .flat_map(|first| legend(look, kind, first)),
+                                .flat_map(|first| legend(look, kind, 0, first)),
                         ),
                 )
-                .children(
-                    rest.iter()
-                        .map(|chart| inline(look, kind, chart).text_size(look.small())),
-                )
+                .children(rest.iter().enumerate().map(|(item, chart)| {
+                    inline(look, kind, item + 1, chart).text_size(look.small())
+                }))
         }
     };
     let battery_rows = battery.map(|battery| {
@@ -261,7 +276,8 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                 battery
                     .charts
                     .iter()
-                    .map(|chart| inline(look, Kind::Battery, chart)),
+                    .enumerate()
+                    .map(|(item, chart)| inline(look, Kind::Battery, item, chart)),
             )
     });
     let energy = (kind == Kind::Power)
@@ -276,31 +292,25 @@ fn chart(section: &Section, want: impl Fn(&Title) -> bool) -> Option<&Chart> {
     section.charts.iter().find(|chart| want(&chart.title))
 }
 
-/// Each part's colours, one per line: CPU blue, memory green, GPU
-/// magenta, network cyan (received) and yellow (sent), disks green (read)
-/// and red (written), power yellow, sensors red, the battery green.
-const FAMILIES: [(Kind, [usize; 2]); 8] = [
-    (Kind::Cpu, [4, 12]),
-    (Kind::Memory, [2, 10]),
-    (Kind::Gpu, [5, 13]),
-    (Kind::Network, [6, 3]),
-    (Kind::Disks, [2, 1]),
-    (Kind::Power, [3, 11]),
-    (Kind::Sensors, [1, 9]),
-    (Kind::Battery, [2, 3]),
-];
-
-/// Line `index`'s colour in `kind`'s graphs; past its family's two, the
-/// palette's next.
-pub(super) fn family(theme: &Theme, kind: Kind, index: usize) -> u32 {
-    let slots = FAMILIES
-        .iter()
-        .find(|(family, _)| *family == kind)
-        .map_or([4, 12], |(_, slots)| *slots);
-    match slots.get(index) {
-        Some(slot) => theme.ink(theme.palette[*slot]),
-        None => graph::color(theme, index),
+/// Where `kind`'s colours start on the wheel ([`hues`]).
+fn hue(kind: Kind) -> usize {
+    match kind {
+        Kind::Cpu => hues::CPU,
+        Kind::Memory => hues::MEMORY,
+        Kind::Gpu => hues::GPU,
+        Kind::Disks => hues::DISKS,
+        Kind::Network => hues::NETWORK,
+        Kind::Sensors => hues::SENSORS,
+        Kind::Power => hues::POWER,
+        Kind::Battery => hues::BATTERY,
     }
+}
+
+/// The colour of line `line` of `kind`'s graph `item` (its first, or a
+/// second card, disk or core), as the tooltip and the sidebar colour the
+/// same reading.
+pub(super) fn color(theme: &Theme, kind: Kind, item: usize, line: usize) -> u32 {
+    hues::of(theme, hue(kind), item, line)
 }
 
 /// A chart's lines in one graph taking the spare height: its newest
@@ -318,7 +328,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
         .map(|(index, line)| {
             (
                 Values::Gaps(line.values.clone()),
-                family(theme, kind, index),
+                color(theme, kind, 0, index),
             )
         })
         .collect();
@@ -343,7 +353,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                 look.mono(value(first))
                     .text_size(px(look.ui.size + 3.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(family(theme, kind, 0))),
+                    .text_color(rgb(color(theme, kind, 0, 0))),
             )
             .children(range.map(|range| {
                 look.mono(range)
@@ -428,7 +438,7 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
                         .flex_none()
                         .size(px(6.))
                         .rounded_full()
-                        .bg(rgb(family(theme, kind, line_index))),
+                        .bg(rgb(color(theme, kind, 0, line_index))),
                 )
                 .child(
                     div()
@@ -444,13 +454,13 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
 
 /// A chart's legend: each line's color, name and newest reading, then the
 /// readings it does not draw.
-fn legend(look: &Look, kind: Kind, chart: &Chart) -> Vec<Div> {
+fn legend(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Vec<Div> {
     let theme = look.theme;
     chart
         .lines
         .iter()
         .enumerate()
-        .map(|(index, line)| (Some(family(theme, kind, index)), line))
+        .map(|(index, line)| (Some(color(theme, kind, item, index)), line))
         .chain(chart.extras.iter().map(|line| (None, line)))
         .map(|(color, line)| {
             div()
@@ -472,9 +482,9 @@ fn legend(look: &Look, kind: Kind, chart: &Chart) -> Vec<Div> {
 
 /// A chart on one line: its name, a small graph of its first line, and
 /// each line's newest reading.
-fn inline(look: &Look, kind: Kind, chart: &Chart) -> Div {
+fn inline(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Div {
     let theme = look.theme;
-    let color = family(theme, kind, 0);
+    let color = color(theme, kind, item, 0);
     div()
         .flex()
         .flex_none()

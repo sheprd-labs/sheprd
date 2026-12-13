@@ -332,15 +332,20 @@ pub(crate) struct Hint {
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "hint".into())
-            .px(px(8.))
-            .py(px(4.))
-            .rounded(px(crate::config::corners::CONTROL))
-            .shadow_md()
-            .text_size(px(12.))
-            .text_color(rgb(self.foreground))
-            .bg(rgb(self.surface))
-            .child(self.text.clone())
+        hint(self.text.clone(), self.foreground, self.surface)
     }
+}
+
+/// A [`Hint`]'s look, for a tooltip view of its own.
+pub(crate) fn hint(text: SharedString, foreground: u32, surface: u32) -> Div {
+    div()
+        .debug_selector(|| "hint".into())
+        .px(px(8.))
+        .py(px(4.))
+        .rounded(px(crate::config::corners::CONTROL))
+        .shadow_md()
+        .text_size(px(12.))
+        .text_color(rgb(foreground))
+        .bg(rgb(surface))
+        .child(text)
 }

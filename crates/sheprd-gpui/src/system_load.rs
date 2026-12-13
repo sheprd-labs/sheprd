@@ -17,6 +17,11 @@ mod error;
 mod gpu;
 mod history;
 mod hosted;
+pub(crate) mod hues;
+mod live;
+#[cfg(test)]
+pub(crate) use live::Hint as LiveHint;
+pub(crate) use live::{Live, publish};
 mod render;
 mod sample;
 mod windows;
@@ -123,6 +128,10 @@ impl Source {
         // missing there rather than the host being unreachable, and it is
         // not asked again for a while.
         #[cfg(feature = "bedside")]
+        if only(host) {
+            return Self::open_bedside_only(host, gpu);
+        }
+        #[cfg(feature = "bedside")]
         if !windows && !Self::demo(host) && bedside::wanted(host, Instant::now()) {
             match bedside::Bedside::open(host, gpu) {
                 Ok(source) => {
@@ -139,6 +148,29 @@ impl Source {
             }
         }
         Self::open_direct(host, windows, gpu)
+    }
+
+    /// `host`'s bedside, and nothing else: a host no window is connected
+    /// to is read only from its daemon, never by commands over SSH, and
+    /// one found without a daemon is asked again when `wanted` says.
+    #[cfg(feature = "bedside")]
+    fn open_bedside_only(host: &Host, gpu: bool) -> Result<Self> {
+        let now = Instant::now();
+        if !bedside::wanted(host, now) {
+            return Err(Error::BedsideUnsupported.into());
+        }
+        match bedside::Bedside::open(host, gpu) {
+            Ok(source) => {
+                bedside::record_found(host);
+                Ok(Self::Bedside(Box::new(source)))
+            }
+            Err(error) => {
+                if !bedside::unreachable(&error) {
+                    bedside::record_missing(host, &error, now);
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Whether `host` shows made-up numbers rather than a machine's.
@@ -444,6 +476,22 @@ static FEEDS: std::sync::LazyLock<host_feed::Pool<Host, Taken>> =
 static GPU: std::sync::LazyLock<Mutex<HashMap<u64, bool>>> =
     std::sync::LazyLock::new(Mutex::default);
 
+/// Each [`SystemLoad`]'s hosts, by its id, and whether it wants each read
+/// only from its bedside ([`SystemLoad::poll_with`]).
+static ONLY: std::sync::LazyLock<Mutex<HashMap<u64, HashMap<Host, bool>>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Whether `host` is read only from its bedside: some window wants it so,
+/// and none reads it otherwise.
+fn only(host: &Host) -> bool {
+    let wants = ONLY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut asked = wants
+        .values()
+        .filter_map(|hosts| hosts.get(host))
+        .peekable();
+    asked.peek().is_some() && asked.all(|only| *only)
+}
+
 fn gpu_wanted() -> bool {
     GPU.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -674,7 +722,7 @@ fn reconsider_with(
 
 /// One host's samples: the latest, and recent CPU and GPU usage for
 /// sparklines.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Reading {
     latest: Option<Sample>,
     /// Recent CPU and GPU usage.
@@ -787,6 +835,9 @@ struct Monitor {
     /// None once its thread could not start.
     worker: Option<Reader<Taken>>,
     reading: Reading,
+    /// Read only from its bedside: shown once it has a sample, so a host
+    /// without one shows nothing, as before.
+    only: bool,
 }
 
 /// Every sampled host's reading, keyed by host.
@@ -817,12 +868,18 @@ impl Drop for SystemLoad {
         GPU.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
+        ONLY.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
     }
 }
 
 impl SystemLoad {
     pub fn get(&self, host: &Host) -> Option<&Reading> {
-        self.monitors.get(host).map(|monitor| &monitor.reading)
+        self.monitors
+            .get(host)
+            .filter(|monitor| !monitor.only || monitor.reading.latest().is_some())
+            .map(|monitor| &monitor.reading)
     }
 
     /// Records `sample` for `host` as if its worker had answered; no worker
@@ -861,7 +918,39 @@ impl SystemLoad {
     /// added, dropped, answering for the first time, or starting or ending
     /// a failure is reported at once.
     pub fn poll(&mut self, hosts: impl IntoIterator<Item = Host>, gpu: bool) -> bool {
-        self.poll_at(hosts, gpu, Instant::now())
+        self.poll_with(hosts, Vec::new(), gpu)
+    }
+
+    /// [`Self::poll`], and `only` too, read only from their bedside
+    /// daemons; one without is not shown.
+    pub fn poll_with(
+        &mut self,
+        hosts: impl IntoIterator<Item = Host>,
+        only: Vec<Host>,
+        gpu: bool,
+    ) -> bool {
+        let hosts: Vec<Host> = hosts.into_iter().collect();
+        let only: Vec<Host> = only
+            .into_iter()
+            .filter(|host| !hosts.contains(host))
+            .collect();
+        ONLY.lock().unwrap_or_else(PoisonError::into_inner).insert(
+            self.id,
+            hosts
+                .iter()
+                .map(|host| (host.clone(), false))
+                .chain(only.iter().map(|host| (host.clone(), true)))
+                .collect(),
+        );
+        let changed = self.poll_at(
+            hosts.into_iter().chain(only.iter().cloned()),
+            gpu,
+            Instant::now(),
+        );
+        for (host, monitor) in &mut self.monitors {
+            monitor.only = only.contains(host);
+        }
+        changed
     }
 
     fn poll_at(&mut self, hosts: impl IntoIterator<Item = Host>, gpu: bool, now: Instant) -> bool {
@@ -878,6 +967,7 @@ impl SystemLoad {
                 .or_insert_with_key(|host| Monitor {
                     worker: spawn(host.clone()),
                     reading: Reading::default(),
+                    only: false,
                 });
         }
         for monitor in self.monitors.values_mut() {

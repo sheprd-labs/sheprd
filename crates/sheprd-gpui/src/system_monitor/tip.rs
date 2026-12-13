@@ -6,13 +6,16 @@
 //! tooltips are text only (Moonframe's).
 
 use super::{
+    catalog::Kind,
     format::{self, Unit},
+    panels::color,
     summary::{Card, Filesystem, Summary},
 };
 use crate::{
     config::Theme,
     i18n::fl,
-    system_load::{CPU_WARN, DISK_WARN, Glance, MEMORY_WARN, severity},
+    system_load::{CPU_WARN, DISK_WARN, Glance, Live, MEMORY_WARN, severity},
+    usage::Host,
 };
 use bedside_client::proto::info::Os;
 use gpui::{prelude::*, *};
@@ -34,18 +37,23 @@ const CORES: usize = 96;
 /// thin meter, its share and a word more, the CPU's recent samples as a
 /// small bar graph, and the agents, jobs and alerts as pills. Everything is
 /// read from the glance the sampler already holds: showing it asks the
-/// daemon nothing.
+/// daemon nothing. While it shows, it follows the newer glances the
+/// window publishes ([`Live`]).
 pub(crate) struct Tip {
+    pub(crate) host: Host,
     pub(crate) name: SharedString,
     pub(crate) glance: Arc<Glance>,
     pub(crate) theme: Theme,
     /// The host's error, while its newest sample failed.
     pub(crate) error: Option<SharedString>,
+    pub(crate) _live: Option<Subscription>,
 }
 
 impl Tip {
-    /// A tooltip builder for `glance`, named `name`.
+    /// A tooltip builder for `host`'s `glance`, named `name`; the tooltip
+    /// follows the newer ones while it shows.
     pub(crate) fn tooltip(
+        host: Host,
         name: String,
         glance: Arc<Glance>,
         theme: &Theme,
@@ -57,19 +65,41 @@ impl Tip {
             error.map(SharedString::from),
         );
         move |_, cx| {
-            cx.new(|_| Self {
-                name: name.clone(),
-                glance: glance.clone(),
-                theme: theme.clone(),
-                error: error.clone(),
+            cx.new(|cx| {
+                let live = cx.observe_global::<Live>(Self::follow);
+                Self {
+                    host: host.clone(),
+                    name: name.clone(),
+                    glance: glance.clone(),
+                    theme: theme.clone(),
+                    error: error.clone(),
+                    _live: Some(live),
+                }
             })
             .into()
         }
     }
+
+    /// Takes the host's newest glance and error, and draws again when they
+    /// changed.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(reading) = Live::reading(cx, &self.host) else {
+            return;
+        };
+        let error = reading.error().map(SharedString::from);
+        let Some(glance) = reading.glance().cloned() else {
+            return;
+        };
+        if *glance != *self.glance || error != self.error {
+            self.glance = glance;
+            self.error = error;
+            cx.notify();
+        }
+    }
 }
 
-/// A thin rounded meter filled to `percent`, colored by `warn`.
-fn meter(theme: &Theme, percent: f32, warn: f32) -> Div {
+/// A thin rounded meter filled to `percent`: `normal`, or by `warn`.
+fn meter(theme: &Theme, percent: f32, warn: f32, normal: u32) -> Div {
     div()
         .flex_none()
         .w(px(METER_WIDTH))
@@ -82,12 +112,7 @@ fn meter(theme: &Theme, percent: f32, warn: f32) -> Div {
                 .h_full()
                 .w(relative((percent / 100.).clamp(0., 1.)))
                 .rounded_full()
-                .bg(rgb(severity(
-                    percent,
-                    warn,
-                    theme,
-                    theme.ink(theme.palette[2]),
-                ))),
+                .bg(rgb(severity(percent, warn, theme, normal))),
         )
 }
 
@@ -116,11 +141,11 @@ fn metered(
     key: &'static str,
     label: String,
     percent: f32,
-    warn: f32,
+    (warn, normal): (f32, u32),
     detail: Option<String>,
 ) -> Div {
     row(theme, key, label)
-        .child(meter(theme, percent, warn))
+        .child(meter(theme, percent, warn, normal))
         .child(
             div()
                 .flex_none()
@@ -231,7 +256,7 @@ impl Render for Tip {
                 "memory",
                 fl!("system-monitor-tip-memory"),
                 used,
-                MEMORY_WARN,
+                (MEMORY_WARN, color(theme, Kind::Memory, 0, 0)),
                 Some(fl!(
                     "system-monitor-tip-swap-value",
                     used = format::value(memory.used, Unit::Mib),
@@ -244,13 +269,13 @@ impl Render for Tip {
                     "swap",
                     fl!("system-monitor-tip-swap"),
                     swap / total.max(1.) * 100.,
-                    MEMORY_WARN,
+                    (MEMORY_WARN, color(theme, Kind::Memory, 1, 0)),
                     lines.swap.clone(),
                 ));
             }
         }
-        for card_reading in &summary.cards {
-            card = card.child(gpu(theme, card_reading));
+        for (index, card_reading) in summary.cards.iter().enumerate() {
+            card = card.child(gpu(theme, index, card_reading));
         }
         if let Some(home) = &summary.home {
             card = card.child(metered(
@@ -258,7 +283,7 @@ impl Render for Tip {
                 "disk",
                 fl!("system-monitor-tip-disk"),
                 home.used_percent(),
-                DISK_WARN,
+                (DISK_WARN, color(theme, Kind::Disks, 0, 0)),
                 Some(volume(home)),
             ));
         }
@@ -290,7 +315,7 @@ impl Render for Tip {
                 "battery",
                 fl!("system-monitor-tip-battery"),
                 battery.charge,
-                101.,
+                (101., color(theme, Kind::Battery, 0, 0)),
                 battery
                     .minutes
                     .map(|minutes| format::value(minutes, Unit::Minutes)),
@@ -321,9 +346,10 @@ impl Render for Tip {
     }
 }
 
-/// A GPU's row: its busy share on the meter, its name, temperature and
-/// video memory after.
-fn gpu(theme: &Theme, card: &Card) -> Div {
+/// A GPU's row: its busy share on the meter, in card `index`'s colour as
+/// the System monitor draws it, its name, temperature and video memory
+/// after.
+fn gpu(theme: &Theme, index: usize, card: &Card) -> Div {
     let mut detail = vec![card.name.clone()];
     if let Some(temperature) = card.temperature {
         detail.push(format::value(temperature, Unit::Celsius));
@@ -340,7 +366,7 @@ fn gpu(theme: &Theme, card: &Card) -> Div {
         "gpu",
         fl!("system-monitor-tip-gpu"),
         card.busy.unwrap_or(0.),
-        CPU_WARN,
+        (CPU_WARN, color(theme, Kind::Gpu, index, 0)),
         None,
     )
     .child(
@@ -400,7 +426,7 @@ fn pills(theme: &Theme, counts: crate::system_load::bedside::Counts) -> Vec<Div>
 /// on the left, coloured by how busy it is now.
 fn history(theme: &Theme, recent: &Arc<[f32]>) -> Div {
     let now = recent.last().copied().unwrap_or(0.);
-    let color = severity(now, CPU_WARN, theme, theme.ink(theme.palette[4]));
+    let color = severity(now, CPU_WARN, theme, color(theme, Kind::Cpu, 0, 0));
     div()
         .flex_none()
         .w(px(METER_WIDTH))

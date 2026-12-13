@@ -78,3 +78,36 @@ fn hovering_asks_the_daemon_nothing(cx: &mut gpui::TestAppContext) {
     assert_eq!(after, before, "requests while hovering");
     drop(link);
 }
+
+/// An open card follows the host's newer glances as the window publishes
+/// them, asking nothing more.
+#[gpui::test]
+fn an_open_card_follows_newer_samples(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let first = super::glance(5_000, 42.);
+    let (_view, cx) = window(cx, true);
+    let tip = cx.update(|window, cx| {
+        let theme = crate::config::Theme::default();
+        let build = crate::system_monitor::Tip::tooltip(
+            Host::Local,
+            "box".into(),
+            first.clone(),
+            &theme,
+            None,
+        );
+        build(window, cx)
+            .downcast::<crate::system_monitor::Tip>()
+            .expect("the card's view")
+    });
+    let cpu = |cx: &mut VisualTestContext| tip.read_with(cx, |tip, _| tip.glance.sample.get("cpu"));
+    assert_eq!(cpu(cx), Some(42.));
+    let mut load = crate::system_load::SystemLoad::default();
+    load.record_glance(
+        Host::Local,
+        crate::system_load::Sample::default(),
+        super::later(&first, 5_001, 77.),
+    );
+    cx.update(|_, cx| crate::system_load::publish(&load, cx));
+    cx.run_until_parked();
+    assert_eq!(cpu(cx), Some(77.));
+}

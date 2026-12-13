@@ -1421,6 +1421,14 @@ listener or token. A host without bedside, whose daemon is not running, or
 that speaks another protocol is read as above and asked again after ten
 minutes (this machine after one); one that could not be reached at all (SSH
 or the network failing, no answer in time) is asked again at its next try.
+An enabled SSH host the window is not connected to (no Herdr 1 there, say,
+and none of its tabs open) is read from its bedside alone, so its row shows
+its load without clicking it first: one SSH channel on the host's shared
+connection and a sample a second, nothing else run there; one without
+bedside shows nothing, as before, and is asked again after ten minutes. A
+cloud machine is never woken for it. Each graph and meter has its own colour
+from the theme, the same in the sidebar, the tooltip and the System monitor,
+and an open load tooltip follows the newer samples.
 The disk is the filesystem the daemon says holds its user's home; a daemon of
 bedside 0.3.0 or older does not say, and the filesystem holding `/home`
 (`/Users` on macOS, this machine's own home here) is shown instead. Each GPU

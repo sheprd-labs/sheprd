@@ -284,5 +284,8 @@ mod history;
 mod hosted;
 mod hosted_disk;
 mod hosted_gpu;
+mod hues;
+#[cfg(feature = "bedside")]
+mod live;
 mod redraws;
 mod windows;

@@ -30,6 +30,7 @@ fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Taken>>>) {
             Monitor {
                 worker,
                 reading: Reading::default(),
+                only: false,
             },
         );
         hosts.push(host);

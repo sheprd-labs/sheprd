@@ -99,3 +99,43 @@ fn a_load_sample_leaves_the_main_state_alone(cx: &mut TestAppContext) {
         assert_ne!(before.device_load, after.device_load);
     });
 }
+
+/// With bedside on, an enabled SSH host the window is not connected to is
+/// sampled from its bedside daemon, so its row shows its load without
+/// clicking it first; with bedside off it is not.
+#[gpui::test]
+fn an_unconnected_ssh_host_shows_its_load_from_bedside(cx: &mut TestAppContext) {
+    use sheprd_client::ConnectTarget;
+    let target = ConnectTarget::Ssh {
+        target: "me@bedside-only.test".into(),
+        session: "default".into(),
+    };
+    let remote = Host::of(&target).unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = crate::sidebar::layout_tests::fixture_window(window, cx);
+        view.endpoints.push(crate::endpoint::Endpoint::new(
+            "ssh:bedside-only".into(),
+            "Remote".into(),
+            target,
+            true,
+        ));
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.config.show_system_load = true;
+        view.config.features.bedside = true;
+        let index = view.endpoints.len() - 1;
+        assert!(!view.endpoint_online(index), "not connected");
+        assert_eq!(view.bedside_only_hosts(), vec![remote.clone()]);
+        view.config.features.bedside = false;
+        assert!(view.bedside_only_hosts().is_empty());
+        // Its daemon's sample shows on its row, unselected.
+        view.system_load.record(remote, sample());
+        let state = view.hosted_state(cx);
+        let id = state.main["devices"][index]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(state.device_load[id.as_str()]["cpu"].as_f64(), Some(12.));
+    });
+}

@@ -941,6 +941,8 @@ impl SheprdWindow {
         self.poll_automations(cx);
         self.poll_remote_updates(window, cx);
         if self.update_system_load() {
+            // Open load tooltips follow the newer readings.
+            crate::system_load::publish(&self.system_load, cx);
             cx.notify();
         }
         self.poll_mods(window, cx);
