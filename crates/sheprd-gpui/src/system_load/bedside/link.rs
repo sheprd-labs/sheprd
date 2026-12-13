@@ -332,6 +332,14 @@ impl Link {
         self.ask(timeout, Timed::alerts)
     }
 
+    /// Every sensor reading (`n`), as the daemon's `N` answer; from a
+    /// daemon that reads them (an info `sensors` key).
+    pub(crate) fn sensors(&self, timeout: Duration) -> crate::Result<Vec<u8>> {
+        let mut frame = Vec::with_capacity(5);
+        proto::empty_frame(&mut frame, proto::req::SENSORS);
+        self.ask(timeout, |live| live.request(&frame, proto::resp::SENSORS))
+    }
+
     /// `request` on the subscription, waiting up to `timeout` for its
     /// answer once the sampler lets go of it.
     fn ask<T>(

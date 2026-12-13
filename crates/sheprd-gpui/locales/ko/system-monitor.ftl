@@ -134,3 +134,21 @@ system-monitor-tip-waiting = { $count }개 대기 중
 system-monitor-tip-agents-value = { $working }개 작업 중 · { $waiting }개 대기 중
 system-monitor-tip-jobs = 작업 { $jobs }개 실행 중
 system-monitor-tip-alerts = 알림 { $alerts }개
+
+## Sensors, grouped as bedside's sensors box groups them.
+
+system-monitor-sensor-group-cpu = CPU
+system-monitor-sensor-group-gpu = GPU
+system-monitor-sensor-group-soc = SoC
+system-monitor-sensor-group-memory = 메모리
+system-monitor-sensor-group-drives = 드라이브
+system-monitor-sensor-group-battery = 배터리
+system-monitor-sensor-group-fans = 팬
+system-monitor-sensor-group-board = 보드
+system-monitor-sensor-group-power = 전력
+system-monitor-sensor-group-other = 기타
+system-monitor-sensor-group-voltage = 전압
+system-monitor-sensor-group-current = 전류
+system-monitor-sensors-more = +{ $hidden }
+system-monitor-sensors-more-max = +{ $hidden } 최고 { $max }
+system-monitor-sensors-none = 이 호스트에서 읽을 수 있는 센서가 없습니다.

@@ -212,3 +212,43 @@ fn a_long_list_scrolls_to_its_last_row(cx: &mut gpui::TestAppContext) {
     let ports = cx.debug_bounds("system-monitor-ports").unwrap();
     assert!(ports.top() < rows.top(), "{ports:?} over {rows:?}");
 }
+
+/// The Sensors panel lays a Mac's 304 readings out in its room, as
+/// bedside's sensors box does, inside the panel.
+#[gpui::test]
+fn the_sensors_panel_shows_every_group_in_its_room(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (view, cx) = open(cx, 1700., 1000.);
+    let entries: std::sync::Arc<[crate::system_monitor::sensors::Entry]> =
+        crate::system_monitor::sensors::parse(include_bytes!("fixtures/sensors-mac.txt")).into();
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            for page in view.system_monitor.pages.values_mut() {
+                page.data
+                    .apply(crate::system_monitor::feed::Update::Sensors(
+                        entries.clone(),
+                    ));
+            }
+            cx.notify();
+        })
+    });
+    // The panel measures its room as it paints, then lays out for it.
+    draw(cx);
+    draw(cx);
+    let panel = cx.debug_bounds("system-monitor-section-sensors").unwrap();
+    let body = cx.debug_bounds("system-monitor-sensors").unwrap();
+    assert!(
+        body.top() >= panel.top() && body.bottom() <= panel.bottom() + px(1.),
+        "{body:?} inside {panel:?}"
+    );
+    let room = view.read_with(cx, |view, _| {
+        view.system_monitor
+            .pages
+            .values()
+            .next()
+            .unwrap()
+            .sensors_room
+            .get()
+    });
+    assert!(room.is_some(), "measured");
+}

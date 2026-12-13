@@ -45,6 +45,8 @@ pub(super) fn bedside_body(
         summary: &summary,
         glance,
         energy,
+        sensors: data.sensors.as_ref(),
+        sensors_room: &page.sensors_room,
     };
     let mode = layout::mode(f32::from(size.width));
     let list = tables::list_panel(look, page, &glance.info, mode == Mode::Column, slot, id, cx);
@@ -128,8 +130,12 @@ impl Panels<'_> {
         let band = |kinds: [Kind; 3], weight: f32| {
             let panels: Vec<Div> = kinds
                 .into_iter()
-                .filter_map(|kind| self.panel(kind, core_height))
-                .map(|panel| grow(panel, 1.))
+                .filter_map(|kind| {
+                    // The sensors flow into columns, as many as they get.
+                    let share = if kind == Kind::Sensors { 2. } else { 1. };
+                    self.panel(kind, core_height)
+                        .map(|panel| grow(panel, share))
+                })
                 .collect();
             (!panels.is_empty()).then(|| grow(div().flex().gap_2().children(panels), weight))
         };

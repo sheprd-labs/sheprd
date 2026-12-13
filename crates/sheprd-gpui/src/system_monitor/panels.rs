@@ -33,6 +33,10 @@ pub(super) struct Parts<'a> {
     pub summary: &'a Summary,
     pub glance: &'a Glance,
     pub energy: Option<f64>,
+    /// Every sensor reading, once the daemon answered.
+    pub sensors: Option<&'a std::sync::Arc<[super::sensors::Entry]>>,
+    /// The Sensors panel's room when last drawn.
+    pub sensors_room: &'a super::sensor_panel::Room,
 }
 
 /// A thin bordered box: its name and `right` on one line, then `body`.
@@ -73,8 +77,22 @@ pub(super) fn shell(parts: &Parts, kind: Kind, right: Option<String>) -> Div {
         )
 }
 
-/// `kind`'s newest reading in a few words, for its title line.
-pub(super) fn headline(summary: &Summary, kind: Kind) -> Option<String> {
+/// `kind`'s newest reading in a few words, for its title line; the
+/// sensors' from every reading once the daemon answered, so the hottest
+/// is bedside's hottest.
+pub(super) fn headline(parts: &Parts, kind: Kind) -> Option<String> {
+    if kind == Kind::Sensors
+        && let Some((group, celsius)) = parts
+            .sensors
+            .and_then(|entries| super::sensors::hottest(entries))
+    {
+        return Some(fl!(
+            "system-monitor-tip-hottest",
+            sensor = super::sensors::group_name(group),
+            temperature = format!("{celsius:.0}°C") // i18n: data
+        ));
+    }
+    let summary = parts.summary;
     let lines = tip::lines(summary);
     match kind {
         Kind::Cpu => lines.cpu,
@@ -91,7 +109,7 @@ pub(super) fn headline(summary: &Summary, kind: Kind) -> Option<String> {
 /// A panel folded to its title line.
 pub(super) fn folded(parts: &Parts, kind: Kind) -> Div {
     let selector = parts.slot.selector(&key("folded", kind));
-    shell(parts, kind, headline(parts.summary, kind))
+    shell(parts, kind, headline(parts, kind))
         .flex_none()
         .child(div().debug_selector(move || selector.clone()))
 }
@@ -120,7 +138,7 @@ pub(super) fn cpu(parts: &Parts, section: &Section, core_height: f32) -> Div {
                 .children(usage.into_iter().flat_map(|usage| legend(look, usage)))
                 .children(load.into_iter().flat_map(|load| legend(look, load))),
         );
-    shell(parts, Kind::Cpu, headline(parts.summary, Kind::Cpu)).child(
+    shell(parts, Kind::Cpu, headline(parts, Kind::Cpu)).child(
         div()
             .flex()
             .flex_1()
@@ -176,7 +194,7 @@ fn core_meters(look: &Look, cores: &Chart, height: f32) -> Div {
 pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section>) -> Div {
     let look = parts.look;
     let kind = section.kind;
-    let shell = shell(parts, kind, headline(parts.summary, kind));
+    let shell = shell(parts, kind, headline(parts, kind));
     let body = div().flex().flex_col().flex_1().min_h_0().gap_1();
     let body = match kind {
         Kind::Disks => body
@@ -187,9 +205,11 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                     .iter()
                     .map(|fs| filesystem(look, fs)),
             ),
-        Kind::Sensors => body
-            .text_size(look.small())
-            .children(section.charts.iter().map(|chart| readings(look, chart))),
+        Kind::Sensors => body.child(super::sensor_panel::body(
+            look,
+            parts.sensors,
+            parts.sensors_room,
+        )),
         Kind::Gpu if section.charts.len() > 1 => body
             .text_size(look.small())
             .children(section.charts.iter().map(|chart| inline(look, chart))),
@@ -309,31 +329,6 @@ fn inline(look: &Look, chart: &Chart) -> Div {
                 .chain(&chart.extras)
                 .map(|line| look.mono(value(line)).flex_none()),
         )
-}
-
-/// Every line of a chart as a name and its reading, flowing on.
-fn readings(look: &Look, chart: &Chart) -> Div {
-    let theme = look.theme;
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_x_3()
-        .child(
-            div()
-                .text_color(rgb(theme.muted))
-                .child(words::title(&chart.title)),
-        )
-        .children(chart.lines.iter().map(|line| {
-            div()
-                .flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_color(rgb(theme.subtext()))
-                        .child(words::label(&line.label)),
-                )
-                .child(look.mono(value(line)))
-        }))
 }
 
 /// A filesystem's mount, a meter of its use, and its free space.

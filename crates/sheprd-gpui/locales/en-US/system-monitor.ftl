@@ -195,3 +195,23 @@ system-monitor-tip-alerts = { $alerts ->
     [one] 1 alert
    *[other] { $alerts } alerts
 }
+
+## Sensors, grouped as bedside's sensors box groups them.
+
+system-monitor-sensor-group-cpu = cpu
+system-monitor-sensor-group-gpu = gpu
+system-monitor-sensor-group-soc = soc
+system-monitor-sensor-group-memory = memory
+system-monitor-sensor-group-drives = drives
+system-monitor-sensor-group-battery = battery
+system-monitor-sensor-group-fans = fans
+system-monitor-sensor-group-board = board
+system-monitor-sensor-group-power = power
+system-monitor-sensor-group-other = other
+system-monitor-sensor-group-voltage = voltage
+system-monitor-sensor-group-current = current
+# A group header's note when $hidden of its readings do not fit.
+system-monitor-sensors-more = +{ $hidden }
+# As above for temperatures; $max is the group's hottest, such as "100°C".
+system-monitor-sensors-more-max = +{ $hidden } max { $max }
+system-monitor-sensors-none = No sensors are readable on this host.

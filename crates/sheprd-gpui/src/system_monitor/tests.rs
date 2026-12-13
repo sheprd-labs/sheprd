@@ -11,6 +11,8 @@ mod feed;
 mod grid;
 mod page;
 #[cfg(feature = "bedside")]
+mod sensors;
+#[cfg(feature = "bedside")]
 mod summary;
 #[cfg(feature = "bedside")]
 mod tip_card;

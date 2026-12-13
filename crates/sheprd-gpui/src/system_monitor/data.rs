@@ -39,6 +39,8 @@ pub(crate) struct Data {
     pub agents: Option<Vec<records::Agent>>,
     pub jobs: Option<Vec<records::Job>>,
     pub alerts: Option<Alerts>,
+    /// Every sensor reading, in bedside's group order.
+    pub sensors: Option<Arc<[super::sensors::Entry]>>,
     /// Why each kind's last answer failed, for display.
     pub errors: HashMap<Part, String>,
     /// The host had no bedside connection at the reader's last look.
@@ -93,6 +95,7 @@ impl Data {
             Update::Agents(_) => Some(Part::Agents),
             Update::Jobs(_) => Some(Part::Jobs),
             Update::Alerts(_) => Some(Part::Alerts),
+            Update::Sensors(_) => Some(Part::Sensors),
             Update::Failed(..) | Update::Unlinked => None,
         };
         if let Some(part) = part {
@@ -120,6 +123,7 @@ impl Data {
             Update::Agents(agents) => self.agents = Some(agents),
             Update::Jobs(jobs) => self.jobs = Some(jobs),
             Update::Alerts(alerts) => self.alerts = Some(alerts),
+            Update::Sensors(sensors) => self.sensors = Some(sensors),
             Update::Failed(part, error) => {
                 // The display boundary: the cause says what went wrong.
                 self.errors

@@ -33,11 +33,17 @@ mod columns;
 #[cfg(feature = "bedside")]
 mod data;
 #[cfg(feature = "bedside")]
+mod elide;
+#[cfg(feature = "bedside")]
 mod feed;
 #[cfg(feature = "bedside")]
 mod layout;
 #[cfg(feature = "bedside")]
 mod panels;
+#[cfg(feature = "bedside")]
+mod sensor_panel;
+#[cfg(feature = "bedside")]
+mod sensors;
 #[cfg(feature = "bedside")]
 mod summary;
 #[cfg(feature = "bedside")]
@@ -73,6 +79,9 @@ pub(crate) struct Page {
     pub(crate) scroll: ScrollHandle,
     /// The list panel's rows.
     pub(crate) rows: ScrollHandle,
+    /// The Sensors panel's room when last drawn.
+    #[cfg(feature = "bedside")]
+    pub(crate) sensors_room: sensor_panel::Room,
     pub(crate) span: Span,
     /// The tab's size when last drawn, which places its panels.
     pub(crate) size: std::rc::Rc<std::cell::Cell<Option<Size<Pixels>>>>,
@@ -97,6 +106,8 @@ impl Page {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             rows: ScrollHandle::new(),
+            #[cfg(feature = "bedside")]
+            sensors_room: Default::default(),
             span: Span::default(),
             size: Default::default(),
             #[cfg(feature = "bedside")]

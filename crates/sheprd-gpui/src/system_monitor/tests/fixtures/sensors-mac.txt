@@ -1,0 +1,306 @@
+t=1797129319
+
+current	I5SR	A	0.051
+current	DC in ID0R	A	0.662
+current	IDBR	A	0.230
+current	IMVC	A	1.484
+current	IMVR	A	0.482
+current	IP0b	A	0.541
+current	IP1l	A	0.003
+current	IP2l	A	0.006
+current	IP3b	A	0.108
+current	IP5l	A	0.027
+current	IP9b	A	0.067
+current	IPBR	A	0.060
+current	IPMC	A	0.572
+current	IPSC	A	0.833
+current	IR0b	A	1.440
+current	IR0l	A	0.014
+current	IR1l	A	0.000
+current	IR3b	A	0.097
+current	IR6b	A	0.015
+current	IR8b	A	0.026
+current	IR9b	A	0.164
+current	IRab	A	0.454
+current	ISVC	A	3.254
+current	ISVR	A	0.478
+current	IU1R	A	0.005
+current	IU2R	A	0.002
+current	Ib0f	A	0.060
+current	Ib8f	A	0.004
+power	P5SR	W	0.82
+power	Display PDBR	W	2.90
+power	DC in PDTR	W	24.68
+power	PHPC	W	6.59
+power	PHPM	W	0.89
+power	PHPS	W	3.43
+power	PMVC	W	4.89
+power	PMVR	W	5.39
+power	PP1l	W	0.02
+power	PP2l	W	0.01
+power	PP3b	W	0.33
+power	PP4b	W	0.54
+power	PP5l	W	0.03
+power	PP6b	W	0.01
+power	PP7b	W	0.22
+power	PP8b	W	0.07
+power	PP9b	W	0.10
+power	Battery PPBR	W	0.75
+power	PPMC	W	1.29
+power	PPSC	W	2.23
+power	PR0b	W	0.49
+power	PR0l	W	0.02
+power	PR3b	W	0.21
+power	PR6b	W	0.12
+power	PR8b	W	0.33
+power	PR9b	W	0.12
+power	PRab	W	0.76
+power	System total PSTR	W	15.20
+power	PSVC	W	5.30
+power	PSVR	W	5.49
+power	PU1R	W	0.06
+power	PU2R	W	0.02
+power	PZC0	W	8.39
+power	PZC1	W	7.71
+power	PZCU	W	0.44
+power	Pb0f	W	0.78
+other	TAOL	C	26.69
+battery	Battery TB0T	C	32.80
+battery	Battery TB1T	C	32.80
+battery	Battery TB2T	C	31.90
+cpu	CPU TC10	C	55.58
+cpu	CPU TC11	C	57.82
+cpu	CPU TC12	C	57.33
+cpu	CPU TC13	C	57.92
+cpu	CPU TC20	C	52.91
+cpu	CPU TC21	C	53.10
+cpu	CPU TC22	C	52.66
+cpu	CPU TC23	C	52.13
+cpu	CPU TC30	C	52.36
+cpu	CPU TC31	C	54.22
+cpu	CPU TC32	C	53.18
+cpu	CPU TC33	C	52.80
+cpu	CPU TCDX	C	58.27
+cpu	CPU TCHP	C	42.68
+cpu	CPU TCMb	C	66.86
+cpu	CPU TCMz	C	78.16
+other	TD00	C	26.62
+other	TD01	C	26.90
+other	TD02	C	26.53
+other	TD03	C	26.77
+other	TD04	C	26.41
+other	TD10	C	27.42
+other	TD11	C	28.20
+other	TD12	C	27.20
+other	TD13	C	28.44
+other	TD14	C	27.47
+other	TD20	C	28.95
+other	TD21	C	32.48
+other	TD22	C	30.12
+other	TD23	C	34.14
+other	TD24	C	29.38
+other	TDBP	C	31.69
+other	TDEL	C	32.38
+other	TDER	C	32.31
+other	TDTC	C	32.88
+other	TDTP	C	32.56
+other	TDVx	C	34.14
+other	TDeL	C	31.12
+other	TDeR	C	31.31
+drives	SSD TH0a	C	39.52
+drives	SSD TH0b	C	39.76
+drives	SSD TH0x	C	39.76
+other	TMVR	C	40.57
+other	TPD0	C	45.12
+other	TPD1	C	45.48
+other	TPD2	C	45.39
+other	TPD3	C	45.30
+other	TPD4	C	45.48
+other	TPD5	C	45.12
+other	TPD6	C	45.21
+other	TPD7	C	45.65
+other	TPD8	C	45.30
+other	TPD9	C	45.30
+other	TPDX	C	45.65
+other	TPDa	C	45.39
+other	TPDb	C	45.57
+other	TPDc	C	45.30
+other	TPDd	C	44.86
+other	TPDe	C	45.30
+other	TPDf	C	44.86
+other	TPDg	C	45.21
+other	TPDh	C	44.86
+other	TPDi	C	45.39
+other	TPDj	C	45.57
+other	TPMP	C	44.77
+other	TPSP	C	45.93
+other	TPVD	C	47.60
+other	TRD0	C	48.94
+other	TRD1	C	48.41
+other	TRD2	C	48.85
+other	TRD3	C	48.67
+other	TRD4	C	48.85
+other	TRD5	C	48.23
+other	TRD6	C	48.32
+other	TRD7	C	48.50
+other	TRD8	C	48.50
+other	TRD9	C	48.58
+other	TRDX	C	49.12
+other	TRDa	C	48.85
+other	TRDb	C	48.41
+other	TRDc	C	48.32
+other	TRDd	C	48.32
+other	TRDe	C	48.76
+other	TRDf	C	48.23
+other	TRDg	C	47.96
+other	TRDh	C	48.14
+other	TRDi	C	48.67
+other	TRDj	C	48.50
+soc	SoC TS0P	C	44.96
+soc	SoC TSVR	C	44.15
+soc	SoC TSWR	C	46.16
+soc	SoC TSXR	C	47.38
+other	TVA0	C	27.85
+other	TVD0	C	63.04
+other	TVS0	C	38.54
+other	TVS1	C	36.97
+other	TVS2	C	36.36
+other	TVSx	C	38.54
+other	TVV0	C	54.54
+other	Wi-Fi TW0P	C	45.51
+other	Airflow Ta06	C	10.90
+other	Airflow TaLP	C	43.41
+other	Airflow TaLT	C	37.09
+other	Airflow TaLW	C	34.54
+other	Airflow TaRF	C	45.27
+other	Airflow TaRT	C	34.01
+other	Airflow TaRW	C	32.76
+other	Airflow TaTP	C	46.82
+other	Td00	C	48.32
+other	Td01	C	48.32
+other	Td02	C	49.80
+other	Td04	C	49.75
+other	Td05	C	49.75
+other	Td06	C	50.67
+other	Td08	C	47.80
+other	Td09	C	47.80
+other	Td0A	C	48.62
+other	Td0C	C	49.49
+other	Td0D	C	49.49
+other	Td0E	C	50.59
+cpu	E-core Te00	C	51.34
+cpu	E-core Te01	C	64.69
+cpu	E-core Te02	C	70.48
+gpu	GPU Tg04	C	50.34
+gpu	GPU Tg05	C	59.54
+gpu	GPU Tg0C	C	49.74
+gpu	GPU Tg0D	C	58.94
+other	Th00	C	51.75
+other	Th01	C	59.08
+other	Th02	C	62.42
+other	Th04	C	50.45
+other	Th05	C	50.45
+other	Th06	C	49.39
+other	Th08	C	48.90
+other	Th09	C	48.90
+other	Th0A	C	49.25
+memory	Memory Tm00	C	49.65
+memory	Memory Tm01	C	49.65
+memory	Memory Tm02	C	50.73
+memory	Memory Tm04	C	52.29
+memory	Memory Tm05	C	52.29
+memory	Memory Tm06	C	53.06
+cpu	CPU Tp00	C	52.83
+cpu	P-core Tp01	C	61.83
+cpu	CPU Tp02	C	70.55
+cpu	CPU Tp04	C	49.09
+cpu	P-core Tp05	C	58.07
+cpu	CPU Tp06	C	69.73
+cpu	CPU Tp08	C	48.81
+cpu	E-core Tp09	C	57.79
+cpu	CPU Tp0A	C	63.00
+cpu	CPU Tp0C	C	51.48
+cpu	P-core Tp0D	C	60.63
+cpu	CPU Tp0E	C	69.72
+cpu	CPU Tp0G	C	49.74
+cpu	P-core Tp0H	C	58.85
+cpu	CPU Tp0I	C	67.44
+cpu	CPU Tp0K	C	49.19
+cpu	P-core Tp0L	C	58.03
+cpu	CPU Tp0M	C	64.33
+cpu	CPU Tp0O	C	49.99
+cpu	P-core Tp0P	C	58.88
+cpu	CPU Tp0Q	C	63.77
+cpu	CPU Tp0S	C	50.12
+cpu	E-core Tp0T	C	59.18
+cpu	CPU Tp0U	C	63.10
+cpu	CPU Tp0W	C	50.88
+cpu	P-core Tp0X	C	59.81
+cpu	CPU Tp0Y	C	64.25
+cpu	CPU Tp0a	C	51.79
+cpu	P-core Tp0b	C	60.78
+cpu	CPU Tp0c	C	65.13
+soc	SoC Ts00	C	51.82
+soc	SoC Ts01	C	51.82
+soc	SoC Ts02	C	55.77
+soc	SoC Ts04	C	50.90
+soc	SoC Ts05	C	50.90
+soc	SoC Ts06	C	55.92
+other	Palm rest Ts0P	C	32.00
+soc	SoC Ts1P	C	30.00
+voltage	VC10	V	0.581
+voltage	VC11	V	0.771
+voltage	VC12	V	0.913
+voltage	VC13	V	1.066
+voltage	VC30	V	0.001
+voltage	VC31	V	0.001
+voltage	VC32	V	0.803
+voltage	VC33	V	0.632
+voltage	DC in VD0R	V	20.297
+voltage	VDMA	V	3.763
+voltage	VDMM	V	3.776
+voltage	VMVC	V	3.783
+voltage	VP0R	V	12.754
+voltage	VP0b	V	0.745
+voltage	VP0s	V	1.226
+voltage	VP1b	V	0.805
+voltage	VP1l	V	3.303
+voltage	VP2b	V	0.923
+voltage	VP2l	V	1.799
+voltage	VP3b	V	1.807
+voltage	VP3l	V	0.004
+voltage	VP4b	V	1.053
+voltage	VP5b	V	0.713
+voltage	VP5l	V	0.797
+voltage	VP6b	V	1.123
+voltage	VP7b	V	0.823
+voltage	VP8b	V	1.228
+voltage	VP9b	V	0.808
+voltage	VPab	V	0.584
+voltage	VR0b	V	0.866
+voltage	VR0l	V	0.750
+voltage	VR0s	V	1.499
+voltage	VR1b	V	0.579
+voltage	VR2b	V	1.053
+voltage	VR3b	V	1.797
+voltage	VR4b	V	1.051
+voltage	VR5b	V	0.637
+voltage	VR6b	V	0.861
+voltage	VR8b	V	1.227
+voltage	VR9b	V	1.126
+voltage	VRab	V	0.827
+voltage	VSVR	V	1.802
+voltage	Vb0f	V	12.750
+voltage	Vb1f	V	12.749
+fans	Fan 1	rpm	2319	5779
+fans	Fan 2	rpm	2497	6241
+battery	Charge	%	100	100
+battery	State		full
+battery	Health	%	77	100
+battery	Cycles	cycles	627	1000
+battery	Full charge	mAh	4676	6075
+battery	Power	W	0.00
+battery	Voltage	V	12.596
+battery	Current	A	0.000
+battery	Temperature	C	32.00
+battery	Adapter	W	90.00

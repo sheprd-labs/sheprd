@@ -1,0 +1,20 @@
+t=1797129323
+
+other	acpitz temp1	C	16.80
+drives	nvme0 Composite	C	44.85	79.85
+drives	nvme1 Composite	C	56.85	93.85
+cpu	k10temp Tctl	C	71.38
+cpu	k10temp Tccd1	C	68.00
+board	gigabyte_wmi temp1	C	47.00
+board	gigabyte_wmi temp2	C	51.00
+board	gigabyte_wmi temp3	C	71.00
+board	gigabyte_wmi temp4	C	21.00
+board	gigabyte_wmi temp5	C	52.00
+board	gigabyte_wmi temp6	C	54.00
+other	r8169_0_500:00 temp1	C	52.50
+other	iwlwifi_1 temp1	C	63.00
+cpu	CPU package	W	75.70
+cpu	CPU cores	W	8.70
+gpu	RTX 3090 temperature	C	62.00
+gpu	RTX 3090 fan	%	59	100
+gpu	RTX 3090 power	W	290.10	350.00

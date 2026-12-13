@@ -7,7 +7,7 @@
 //! page. It never opens a connection of its own: a host whose sampler has
 //! none is reported as [`Update::Unlinked`].
 
-use super::{columns::Columns, span::Span};
+use super::{columns::Columns, sensors, span::Span};
 use crate::{
     system_load::{
         Stop,
@@ -52,6 +52,7 @@ pub(crate) enum Part {
     Agents,
     Jobs,
     Alerts,
+    Sensors,
 }
 
 impl Part {
@@ -59,7 +60,9 @@ impl Part {
     fn every(self) -> Duration {
         Duration::from_secs(match self {
             Self::Processes => 2,
-            Self::Agents | Self::Jobs => 5,
+            // As bedside's TUI asks; the daemon re-reads them every few
+            // seconds at most.
+            Self::Agents | Self::Jobs | Self::Sensors => 5,
             Self::History | Self::Listening | Self::Alerts => 10,
         })
     }
@@ -74,6 +77,7 @@ pub(crate) enum Update {
     Agents(Vec<records::Agent>),
     Jobs(Vec<records::Job>),
     Alerts(Alerts),
+    Sensors(Arc<[sensors::Entry]>),
     Failed(Part, crate::Error),
     /// The host has no bedside connection now.
     Unlinked,
@@ -195,6 +199,8 @@ impl Asker {
             (Part::Agents, info.serves_agents()),
             (Part::Jobs, info.tracks_jobs()),
             (Part::Alerts, info.serves_alerts()),
+            // As bedside's TUI: any `sensors` key says the daemon reads them.
+            (Part::Sensors, info.get("sensors").is_some()), // i18n: data
         ];
         for (part, served) in served {
             if !served || !self.due(part, now) {
@@ -217,6 +223,9 @@ impl Asker {
                     .and_then(|json| records::jobs(&json))
                     .map(Update::Jobs),
                 Part::Alerts => link.alerts(TIMEOUT).map(Update::Alerts),
+                Part::Sensors => link
+                    .sensors(TIMEOUT)
+                    .map(|answer| Update::Sensors(sensors::parse(&answer).into())),
                 Part::History => continue,
             };
             updates.push(answer.unwrap_or_else(|error| Update::Failed(part, error)));
