@@ -3,22 +3,33 @@
 //! otherwise ask on a timer, and reads a daemon without them as before.
 use super::super::bedside::{Bedside, Changed};
 use bedside_client::{
-    proto::{self, events::EventKind},
+    proto::{
+        self,
+        events::{EventKind, Job},
+        listening::{Listener, Proto},
+    },
     testing::FakeDaemon,
 };
 use std::time::SystemTime;
 
-const JOB_ENDED: &str = "ev=job.ended\tlease=L1\tlabel=cargo test\tunit=\tstart=1\tend=2";
-const LISTENER_OPENED: &str =
-    "ev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\tpid=5\tppid=1\tuid=501\tname=node";
+fn job_ended() -> EventKind {
+    EventKind::JobEnded(
+        Job::default()
+            .with_lease("L1")
+            .with_label("cargo test")
+            .with_start(1)
+            .with_end(2),
+    )
+}
 
-fn kinds(text: &str) -> Vec<EventKind> {
-    proto::events::parse(format!("t=1\n{text}").as_bytes())
-        .unwrap()
-        .events
-        .into_iter()
-        .map(|event| event.kind)
-        .collect()
+fn listener_opened() -> EventKind {
+    EventKind::ListenerOpened(
+        Listener::new(Proto::Tcp, [127, 0, 0, 1].into(), 8080)
+            .with_pid(5)
+            .with_ppid(1)
+            .with_uid(501)
+            .with_name("node"),
+    )
 }
 
 /// A daemon whose info says `caps`, that answers a subscribe with events
@@ -68,8 +79,8 @@ fn each_event_moves_its_kinds_count() {
     let (served, mut source) = sending(
         "caps=changes,events\n",
         vec![
-            kinds(&format!("{JOB_ENDED}\n{LISTENER_OPENED}\n")),
-            kinds(&format!("{LISTENER_OPENED}\n")),
+            vec![job_ended(), listener_opened()],
+            vec![listener_opened()],
         ],
     );
     assert!(source.link().has_events());
@@ -83,7 +94,10 @@ fn each_event_moves_its_kinds_count() {
 
 #[test]
 fn a_lost_queue_makes_every_answer_stale() {
-    let (served, mut source) = sending("caps=events\n", vec![kinds("ev=resync\tdropped=1500\n")]);
+    let (served, mut source) = sending(
+        "caps=events\n",
+        vec![vec![EventKind::Resync { dropped: 1500 }]],
+    );
     source.sample(false).unwrap();
     assert_eq!(counts(&source), [1; 4]);
     drop(source);

@@ -206,7 +206,14 @@ fn a_bedside_daemons_listeners_are_given_their_panes() {
 #[test]
 fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     use super::super::{QUIET_RESCAN, Seen};
-    use bedside_client::{proto, testing::FakeDaemon};
+    use bedside_client::{
+        proto::{
+            self,
+            events::{Event, EventKind, Job},
+            listening::{Listener, Proto},
+        },
+        testing::FakeDaemon,
+    };
     use std::time::{Duration, Instant};
     let link = |events| {
         let (mut client, daemon) = FakeDaemon::pair().unwrap();
@@ -227,17 +234,15 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     seen.at = Some(Seen::before(&with, now));
     assert!(seen.current(&with, now + Duration::from_secs(5)));
     assert!(!seen.current(&with, now + QUIET_RESCAN));
-    with.note(
-        &proto::events::parse(b"t=1\nev=job.ended\tlease=L1\n")
-            .unwrap()
-            .events,
-    );
+    with.note(&[Event::new(
+        1_000,
+        EventKind::JobEnded(Job::default().with_lease("L1")),
+    )]);
     assert!(seen.current(&with, now), "a job is not a listener");
-    with.note(
-        &proto::events::parse(b"t=1\nev=listener.closed\tproto=tcp\taddr=127.0.0.1\tport=80\n")
-            .unwrap()
-            .events,
-    );
+    with.note(&[Event::new(
+        1_000,
+        EventKind::ListenerClosed(Listener::new(Proto::Tcp, [127, 0, 0, 1].into(), 80)),
+    )]);
     assert!(!seen.current(&with, now));
     let (served_without, without) = link(false);
     seen.at = Some(Seen::before(&without, now));
