@@ -69,7 +69,7 @@ impl Backfill {
         };
         let bucket = |name: &str, index: usize| {
             let series = frame.find(name)?;
-            let count = u32::try_from(series.b.get(index)?.n).ok()?;
+            let count = u32::try_from(series.buckets.get(index)?.n).ok()?;
             Some((series.avg(index)?.clamp(0., 100.), count))
         };
         let buckets = frame.nb as usize;
