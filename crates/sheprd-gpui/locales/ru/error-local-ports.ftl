@@ -1,7 +1,7 @@
-# Why this computer's listening ports could not be read or acted on, in the Ports section.
+# Почему слушающие порты этого компьютера не удалось прочитать или обработать в разделе «Порты».
 
-error-local-ports-busy = Still acting on the last processes. Try again in a moment.
-error-local-ports-scan = Could not list this computer's listening ports.
-error-local-ports-stopped = The port list stopped updating. Open the Ports section again to retry.
-error-local-ports-unsupported = Listing and signalling this computer's ports needs macOS or Linux.
-error-local-ports-worker = Could not start reading this computer's ports.
+error-local-ports-busy = Ещё выполняются действия над последними процессами. Повторите попытку через мгновение.
+error-local-ports-scan = Не удалось перечислить слушающие порты этого компьютера.
+error-local-ports-stopped = Список портов перестал обновляться. Откройте раздел «Порты» снова, чтобы повторить.
+error-local-ports-unsupported = Перечисление и отправка сигналов портам этого компьютера требуют macOS или Linux.
+error-local-ports-worker = Не удалось начать чтение портов этого компьютера.

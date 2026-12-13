@@ -1,45 +1,40 @@
-# The account menu's Azure DevOps page: each organization the Orchestrator
-# reads, the token it is read with, and pasting one. $organization is an
-# Azure DevOps organization's name, such as contoso; $user the name Azure
-# DevOps shows for an account. AZURE_DEVOPS_EXT_PAT is an environment
-# variable and `az` a command: keep both as they are.
+# Страница меню аккаунта Azure DevOps: каждая организация, которую читает Orchestrator, токен, которым она читается, и вставка токена. $organization — имя организации Azure DevOps, например contoso; $user — имя, которое Azure DevOps показывает для аккаунта. AZURE_DEVOPS_EXT_PAT — переменная окружения, `az` — команда: оба остаются как есть.
 
-azure-devops-menu-help = Paste a personal access token to read pull requests and work items. It needs the Code (Read) and Work Items (Read) scopes.
-azure-devops-menu-no-store = This window does not keep Azure DevOps tokens.
-azure-devops-menu-organization = Organization
-azure-devops-menu-token = Personal access token
-azure-devops-menu-create-token = Create a token in Azure DevOps
-azure-devops-menu-check-and-save = Check and save
-azure-devops-menu-forget = Forget
-azure-devops-menu-organization-first = Type the organization's name first.
-azure-devops-menu-paste-first = Paste a token first.
+azure-devops-menu-help = Вставьте персональный токен доступа, чтобы читать pull request и рабочие элементы. Ему нужны области Code (Read) и Work Items (Read).
+azure-devops-menu-no-store = Это окно не хранит токены Azure DevOps.
+azure-devops-menu-organization = Организация
+azure-devops-menu-token = Персональный токен доступа
+azure-devops-menu-create-token = Создать токен в Azure DevOps
+azure-devops-menu-check-and-save = Проверить и сохранить
+azure-devops-menu-forget = Забыть
+azure-devops-menu-organization-first = Сначала введите имя организации.
+azure-devops-menu-paste-first = Сначала вставьте токен.
 
-# Where an organization's token comes from, shown as $from in the lines below.
-azure-devops-menu-from-environment = from AZURE_DEVOPS_EXT_PAT
-azure-devops-menu-from-saved = saved here
-azure-devops-menu-from-cli = from the Azure CLI (az)
+# Откуда берётся токен организации, показывается как $from в строках ниже.
+azure-devops-menu-from-environment = из AZURE_DEVOPS_EXT_PAT
+azure-devops-menu-from-saved = сохранён здесь
+azure-devops-menu-from-cli = из Azure CLI (az)
 
-# Shown as $projects in the lines below.
+# Показывается как $projects в строках ниже.
 azure-devops-menu-projects =
     { $count ->
-        [one] 1 project
-       *[other] { $count } projects
+        [one] 1 проект
+       *[other] { $count } проектов
     }
-# More projects than the page reads: $count is a lower bound.
-azure-devops-menu-projects-more = { $count }+ projects
-azure-devops-menu-projects-hidden = the token does not list projects
+# Проектов больше, чем читает страница: $count — нижняя граница.
+azure-devops-menu-projects-more = { $count }+ проектов
+azure-devops-menu-projects-hidden = токен не перечисляет проекты
 
-azure-devops-menu-looking = Looking for a token…
-azure-devops-menu-no-token = No token. Paste one below.
-azure-devops-menu-checking = Checking the token { $from }…
-azure-devops-menu-signed-in = Signed in, { $from }; { $projects }.
-azure-devops-menu-refused = Azure DevOps refused the token { $from }. Paste a new one.
-azure-devops-menu-environment-refused = Azure DevOps refused AZURE_DEVOPS_EXT_PAT. Change or unset it: it is tried before a token saved here.
-azure-devops-menu-failed = { $error } The token is { $from }.
-azure-devops-menu-record-failed = { $error } Saving a token replaces them.
-azure-devops-menu-saved = Saved for { $organization }, signed in as { $user }; { $projects }.
-azure-devops-menu-removed = Forgot the token for { $organization }.
+azure-devops-menu-looking = Поиск токена…
+azure-devops-menu-no-token = Токена нет. Вставьте один ниже.
+azure-devops-menu-checking = Проверка токена { $from }…
+azure-devops-menu-signed-in = Вход выполнен, { $from }; { $projects }.
+azure-devops-menu-refused = Azure DevOps отклонил токен { $from }. Вставьте новый.
+azure-devops-menu-environment-refused = Azure DevOps отклонил AZURE_DEVOPS_EXT_PAT. Измените или сбросьте его: он пробуется перед токеном, сохранённым здесь.
+azure-devops-menu-failed = { $error } Токен — { $from }.
+azure-devops-menu-record-failed = { $error } Сохранение токена заменяет их.
+azure-devops-menu-saved = Сохранено для { $organization }, вход как { $user }; { $projects }.
+azure-devops-menu-removed = Токен для { $organization } забыт.
 
-# The Pull requests section's banner while an Azure DevOps repository waits
-# for a token; clicking it opens this page.
-azure-devops-menu-connect-banner = Connect Azure DevOps to read { $repository }
+# Баннер раздела «Pull requests», пока репозиторий Azure DevOps ждёт токен; нажатие открывает эту страницу.
+azure-devops-menu-connect-banner = Подключите Azure DevOps, чтобы читать { $repository }

@@ -1,7 +1,6 @@
-# Favorite agents: listed first in the agents panel, on every device.
+# Избранные агенты: перечисляются первыми в панели агентов на каждом устройстве.
 agent-favorites-add = Добавить в избранное
-agent-favorites-remove = Убрать из избранного
+agent-favorites-remove = Удалить из избранного
 agent-favorites-heading = Избранное
-# The star on a favorite agent's row; clicking it unstars the agent.
-agent-favorites-unstar = Убрать {$agent} из избранного
-
+# Звезда в строке избранного агента; нажатие убирает его из избранного.
+agent-favorites-unstar = Удалить {$agent} из избранного

@@ -1,25 +1,25 @@
-# Why launch at login could not be turned on or off (Windows and Linux).
-# sheprd-launcher.exe is a file name.
+# Почему не удалось включить или выключить запуск при входе (Windows и Linux).
+# sheprd-launcher.exe — имя файла.
 
-# $path is where the launcher should be.
-error-launch-at-login-no-launcher = Launch at login needs sheprd-launcher.exe beside the app, at { $path }
-error-launch-at-login-current-exe = Could not find the running executable
-# $operation is what failed on the startup entry in the registry.
+# $path — где должен быть запускатель.
+error-launch-at-login-no-launcher = Запуск при входе требует sheprd-launcher.exe рядом с приложением, по адресу { $path }
+error-launch-at-login-current-exe = Не удалось найти запущенный исполняемый файл
+# $operation — что не удалось сделать с записью запуска в реестре.
 error-launch-at-login-registry = { $operation ->
-    [open] Could not open the startup entry
-    [read] Could not read the startup entry
-    [write] Could not write the startup entry
-   *[remove] Could not remove the startup entry
+    [open] Не удалось открыть запись запуска
+    [read] Не удалось прочитать запись запуска
+    [write] Не удалось записать запись запуска
+   *[remove] Не удалось удалить запись запуска
 }
-# $path is the running executable path that cannot be written to a desktop entry.
-error-launch-at-login-invalid-executable-path = Launch at login cannot write executable path { $path }
-# $path is a symlink or non-regular file refused in the XDG autostart directory.
-error-launch-at-login-unsafe-path = Refusing to use symlink or non-regular autostart path { $path }
-# $path is the XDG autostart directory that could not be created.
-error-launch-at-login-autostart-dir = Could not create the autostart directory { $path }
-# $operation is what failed on the XDG autostart entry; $path is its path.
+# $path — путь запущенного исполняемого файла, который нельзя записать в запись рабочего стола.
+error-launch-at-login-invalid-executable-path = Запуск при входе не может записать путь исполняемого файла { $path }
+# $path — символическая ссылка или необычный файл, отклонённые в папке автозапуска XDG.
+error-launch-at-login-unsafe-path = Отказ использовать символическую ссылку или необычный путь автозапуска { $path }
+# $path — папка автозапуска XDG, которую не удалось создать.
+error-launch-at-login-autostart-dir = Не удалось создать папку автозапуска { $path }
+# $operation — что не удалось сделать с записью автозапуска XDG; $path — её путь.
 error-launch-at-login-autostart = { $operation ->
-    [read] Could not read the autostart entry at { $path }
-    [write] Could not write the autostart entry at { $path }
-   *[remove] Could not remove the autostart entry at { $path }
+    [read] Не удалось прочитать запись автозапуска по адресу { $path }
+    [write] Не удалось записать запись автозапуска по адресу { $path }
+   *[remove] Не удалось удалить запись автозапуска по адресу { $path }
 }

@@ -1,14 +1,10 @@
-# How long ago something happened, after a label or inside a sentence:
-# "Last seen 3 h ago", "Restore it from 2 days ago?". $count is whole
-# minutes, hours, or days.
+# Как давно что-то произошло, после метки или в предложении: «Последний раз видели 3 ч назад», «Восстановить из 2 дней назад?». $count — целые минуты, часы или дни.
 
 ago-now = только что
-ago-minutes = { $count } мин. назад
-ago-hours = { $count } ч. назад
+ago-minutes = { $count } мин назад
+ago-hours = { $count } ч назад
 ago-days = { $count ->
     [1] вчера
     [one] { $count } день назад
-    [few] { $count } дня назад
-    [many] { $count } дней назад
    *[other] { $count } дней назад
 }

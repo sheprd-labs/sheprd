@@ -1,30 +1,28 @@
-# Notes the user wrote for an agent, on a page in a browser tab, on code
-# in the code view, or on terminal text: the Send button, the line under
-# notes that wait, and the flash once a batch went somewhere.
-# "browser feedback" is a command name and stays as written.
+# Заметки, написанные пользователем для агента: на странице во вкладке браузера, в коде в режиме кода или по тексту терминала; кнопка «Отправить», строка под ожидающими заметками и вспышка после отправки пакета.
+# «browser feedback» — имя команды, остаётся как есть.
 
-# The Send button: every note was sent, none was, or $count are new.
-agent-notes-resend-all = Resend all
-agent-notes-send = Send to agent
-agent-notes-send-new = Send { $count } new
-# The line under notes that wait.
-agent-notes-queued-until-idle = Queued until the agent is idle
-agent-notes-kept-for-feedback = Kept for `browser feedback`
+# Кнопка «Отправить»: отправлены все заметки, ни одной или $count новых.
+agent-notes-resend-all = Отправить все повторно
+agent-notes-send = Отправить агенту
+agent-notes-send-new = Отправить { $count } новых
+# Строка под ожидающими заметками.
+agent-notes-queued-until-idle = В очереди, пока агент не станет свободен
+agent-notes-kept-for-feedback = Оставлено для `browser feedback`
 
-## Where a batch went
+## Куда ушёл пакет
 
-agent-notes-copied-no-agent = No agent to send to, so the notes were copied
-agent-notes-sent-waiting = Notes sent to the waiting agent
-agent-notes-will-send = Notes will go to the agent once it is idle
-agent-notes-sent = Notes sent to the agent
-agent-notes-unconfirmed = The agent may already have the notes; check before sending them again
-agent-notes-session-not-shown = The agent's session is not shown here; notes copied
-agent-notes-daemon-not-selected = The original daemon is not selected; pending notes copied
-# Notes no agent took, kept for the agent to fetch: $reason says why.
+agent-notes-copied-no-agent = Агента для отправки нет, поэтому заметки скопированы
+agent-notes-sent-waiting = Заметки отправлены ожидающему агенту
+agent-notes-will-send = Заметки отправятся агенту, как только он станет свободен
+agent-notes-sent = Заметки отправлены агенту
+agent-notes-unconfirmed = Агент, возможно, уже получил заметки; проверьте перед повторной отправкой
+agent-notes-session-not-shown = Сессия агента не показана здесь; заметки скопированы
+agent-notes-daemon-not-selected = Исходный демон не выбран; ожидающие заметки скопированы
+# Заметки, которые не принял ни один агент, оставлены для агента, чтобы он забрал их: $reason объясняет почему.
 agent-notes-kept =
     { $reason ->
-        [no-agent] No agent runs in that pane; notes kept for `browser feedback`
-        [pane-gone] The agent's pane is not here; notes kept for `browser feedback`
-        [not-ready] The agent is not ready; notes kept for `browser feedback`
-       *[unreachable] Could not reach the agent; notes kept for `browser feedback`
+        [no-agent] В этой панели не работает агент; заметки оставлены для `browser feedback`
+        [pane-gone] Панели агента здесь нет; заметки оставлены для `browser feedback`
+        [not-ready] Агент не готов; заметки оставлены для `browser feedback`
+       *[unreachable] Не удалось достучаться до агента; заметки оставлены для `browser feedback`
     }

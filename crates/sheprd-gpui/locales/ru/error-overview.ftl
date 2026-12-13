@@ -1,8 +1,5 @@
-# Why the overview page's marks or an agent's reopened tab failed.
+# Сбои страницы обзора: загрузка, обновление и вычисление метрик.
 
-error-overview-invalid-marks = Invalid saved overview marks
-error-overview-json = Cannot read saved overview marks: { $error }
-error-overview-reopen-response = Unexpected daemon response while opening the agent's tab
-error-overview-reply-script = Cannot run the host's herdr command: { $error }
-error-overview-reply-core = Cannot reach herdr-core: { $error }
-error-overview-reply-gone = The agent left its terminal before the reply was typed, so nothing was sent.
+error-overview-load = Не удалось загрузить обзор: { $error }
+error-overview-refresh = Не удалось обновить обзор: { $error }
+error-overview-metric = Не удалось вычислить метрику { $metric }: { $error }

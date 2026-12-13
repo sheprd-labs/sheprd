@@ -1,8 +1,5 @@
-# A paired phone asking to reach another machine directly, so it keeps it
-# while this computer sleeps. $phone is the phone's name, $host the
-# machine's.
+# Удалённые ссылки: создание, удаление и открытие.
 
-remote-links-ask-title = Pair { $phone } with { $host } too?
-remote-links-ask-detail = { $phone } asks to reach { $host } directly, so it keeps it while this computer sleeps. Sheprd starts remote control on { $host } if it is not running there.
-remote-links-ask-deny = Not now
-remote-links-ask-allow = Pair
+remote-links-create = Не удалось создать ссылку: { $error }
+remote-links-delete = Не удалось удалить ссылку: { $error }
+remote-links-open = Не удалось открыть ссылку: { $error }

@@ -1,7 +1,7 @@
-# Why a link to a folder could not be opened. $path is the folder.
+# Почему не удалось открыть ссылку на папку. $path — папка.
 
-error-link-unreadable = { $path } could not be read
-error-link-not-folder = { $path } is not a folder
-error-link-not-checkout = { $path } is not a Git checkout or worktree
-# Only on Windows, for a path on another computer's share.
-error-link-remote = { $path } is on another computer
+error-link-unreadable = { $path } не удалось прочитать
+error-link-not-folder = { $path } не является папкой
+error-link-not-checkout = { $path } не является чекаутом или рабочим деревом Git
+# Только Windows, для пути на общем ресурсе другого компьютера.
+error-link-remote = { $path } находится на другом компьютере

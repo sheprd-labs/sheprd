@@ -1,7 +1,4 @@
-# Words several plan usage providers' reports share, in the usage panel,
-# the Usage section, and the status bar. A provider's own words are in its
-# usage-<provider>.ftl.
+# Использование Report: недопустимое значение и сбой.
 
-# A section's title: the service's usage figures.
-usage-report-usage = Использование
-
+usage-report-value = Недопустимое значение использования Report: { $value }
+usage-report-failed = Не удалось прочитать использование Report: { $error }

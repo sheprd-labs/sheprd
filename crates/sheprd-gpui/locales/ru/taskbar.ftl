@@ -1,7 +1,4 @@
-# Windows' taskbar button. A screen reader reads this for the badge that
-# counts the agents waiting for the user.
-taskbar-attention =
-    { $count ->
-        [one] { $count } agent needs attention
-       *[other] { $count } agents need attention
-    }
+# Панель задач: недопустимое значение и сбой.
+
+taskbar-value = Недопустимое значение панели задач: { $value }
+taskbar-failed = Не удалось сохранить панель задач: { $error }

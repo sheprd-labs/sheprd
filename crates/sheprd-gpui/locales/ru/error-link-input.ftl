@@ -1,8 +1,8 @@
-# Why `sheprd remote add-link` could not read a pairing link from standard
-# input. The link itself is never shown.
+# Почему `sheprd remote add-link` не смог прочитать ссылку сопряжения со
+# стандартного ввода. Сама ссылка никогда не показывается.
 
-error-link-input-empty = No pairing link on standard input; pipe it in
-error-link-input-read = Could not read the pairing link from standard input
-error-link-input-terminal = Standard input is a terminal; pipe the pairing link in so it is not shown
-error-link-input-text = The pairing link on standard input is not text
-error-link-input-too-long = Standard input holds more than 8192 bytes; no pairing link is that long
+error-link-input-empty = На стандартном вводе нет ссылки сопряжения; передайте её через канал
+error-link-input-read = Не удалось прочитать ссылку сопряжения со стандартного ввода
+error-link-input-terminal = Стандартный ввод — терминал; передайте ссылку сопряжения через канал, чтобы она не показывалась
+error-link-input-text = Ссылка сопряжения на стандартном вводе не является текстом
+error-link-input-too-long = На стандартном вводе больше 8192 байт; ссылка сопряжения не бывает такой длинной

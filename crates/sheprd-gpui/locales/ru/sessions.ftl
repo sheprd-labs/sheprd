@@ -1,7 +1,5 @@
-# Listing the sessions a window can attach to: the local ones and each saved
-# device's. The sessions picker shows these where the list would be.
+# Сессии: создание, удаление и сбой.
 
-sessions-device-scan-stopped = сканирование устройства неожиданно остановилось
-sessions-device-probe-stopped = проверка устройства неожиданно остановилась
-sessions-scan-stopped = сканирование сессий неожиданно остановилось
-
+sessions-create = Не удалось создать сессию: { $error }
+sessions-delete = Не удалось удалить сессию: { $error }
+sessions-failed = Сбой сессии: { $error }

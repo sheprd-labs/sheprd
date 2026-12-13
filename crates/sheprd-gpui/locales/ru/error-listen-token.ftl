@@ -1,9 +1,10 @@
-# Why `sheprd remote relays token` could not read a private relay's listen
-# token from standard input. The token itself is never shown.
+# Почему `sheprd remote relays token` не смог прочитать токен прослушивания
+# приватного ретранслятора со стандартного ввода. Сам токен никогда не
+# показывается.
 
-error-listen-token-empty = No listen token on standard input. Pipe it in, or pass --clear to forget it.
-error-listen-token-read = Could not read the listen token from standard input.
-error-listen-token-terminal = Standard input is a terminal. Pipe the listen token in so it is not shown.
-error-listen-token-text = The listen token on standard input is not text.
-error-listen-token-token = A relay's listen token is 16 to 255 characters, without spaces.
-error-listen-token-too-long = Standard input holds more than 1024 bytes; a listen token is at most 255.
+error-listen-token-empty = Нет токена прослушивания на стандартном вводе. Передайте его через канал или передайте --clear, чтобы забыть его.
+error-listen-token-read = Не удалось прочитать токен прослушивания со стандартного ввода.
+error-listen-token-terminal = Стандартный ввод — терминал. Передайте токен прослушивания через канал, чтобы он не показывался.
+error-listen-token-text = Токен прослушивания на стандартном вводе не является текстом.
+error-listen-token-token = Токен прослушивания ретранслятора — это 16-255 символов без пробелов.
+error-listen-token-too-long = На стандартном вводе больше 1024 байт; токен прослушивания — не более 255.

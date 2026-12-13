@@ -1,31 +1,27 @@
-# Azure VM and sandbox sizes in Settings > Cloud devices. vCPU is a count of
-# virtual processors; GiB is binary gigabytes. Size names such as
-# Standard_D2pds_v6 come from Azure and stay as they are.
+# Размеры виртуальных машин и песочниц Azure в Настройки > Облачные устройства. vCPU — число виртуальных процессоров; GiB — двоичные гигабайты. Названия размеров, например Standard_D2pds_v6, берутся из Azure и остаются как есть.
 
-# $gib is a memory size in GiB, with one decimal when it is not whole.
-azure-sizes-gib = { $gib } ГиБ
-# A VM size's specs: $memory is an azure-sizes-gib message, $arch an
-# azure-sizes-arch one.
+# $gib — размер памяти в GiB, с одним десятичным знаком, если он не целый.
+azure-sizes-gib = { $gib } GiB
+# Спецификация размера виртуальной машины: $memory — сообщение azure-sizes-gib, $arch — azure-sizes-arch.
 azure-sizes-vm = { $cores } vCPU · { $memory } · { $arch }
-# The processor architecture.
+# Архитектура процессора.
 azure-sizes-arch = { $arch ->
         [arm] Arm
        *[x64] x64
     }
-# A sandbox size: $cores may be a fraction, such as 0.5.
+# Размер песочницы: $cores может быть дробью, например 0.5.
 azure-sizes-sandbox = { $cores } vCPU · { $memory }
-# A list price in US dollars; $amount already has its decimals.
+# Цена по тарифу в долларах США; $amount уже с десятичными знаками.
 azure-sizes-hourly = ${ $amount }/ч
-# $monthly is the price over 730 running hours, in whole dollars.
+# $monthly — цена за 730 часов работы, в целых долларах.
 azure-sizes-hourly-monthly = ${ $amount }/ч · ~${ $monthly }/мес
-# A saved VM's size: $size is Azure's name for it, $spec an azure-sizes-vm
-# message; Spot VMs run on spare capacity at a lower price.
+# Размер сохранённой виртуальной машины: $size — имя Azure для него, $spec — сообщение azure-sizes-vm; Spot VM работают на свободных мощностях по сниженной цене.
 azure-sizes-device-vm = { $size } · { $spec } · { $spot ->
-        [yes] Спот
+        [yes] Spot
        *[no] обычная цена
     }
-# A saved VM whose size the region does not list.
+# Сохранённая виртуальная машина, размер которой регион не перечисляет.
 azure-sizes-device-vm-unlisted = { $size } · { $spot ->
-        [yes] Спот
+        [yes] Spot
        *[no] обычная цена
     }

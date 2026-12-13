@@ -1,5 +1,4 @@
-# The workspaces and tabs whose notifications are muted, saved by the app.
-error-notification-mutes-invalid = Неверные сохранённые отключения уведомлений
-# $error is the JSON parser's own words.
-error-notification-mutes-json = Не удалось прочитать сохранённые отключения уведомлений: { $error }
-
+# Рабочие пространства и вкладки, у которых отключены уведомления, сохранённые приложением.
+error-notification-mutes-invalid = Недопустимые сохранённые отключения уведомлений
+# $error — собственные слова парсера JSON.
+error-notification-mutes-json = Невозможно прочитать сохранённые отключения уведомлений: { $error }

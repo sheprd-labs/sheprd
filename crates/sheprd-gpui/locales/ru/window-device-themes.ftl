@@ -1,4 +1,4 @@
-# A device's own color scheme, which the window pins while it shows that
-# device: the status line when the choice could not be saved. $error says
-# why.
-window-device-themes-save-failed = Сохранение конфигурации GUI: { $error }
+# Темы устройства окна: недопустимое значение и сбой.
+
+window-device-themes-value = Недопустимое значение темы устройства: { $value }
+window-device-themes-failed = Не удалось сохранить тему устройства: { $error }

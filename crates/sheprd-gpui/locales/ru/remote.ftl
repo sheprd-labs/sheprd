@@ -1,9 +1,5 @@
-# The other machines a paired phone reaches, under its name in Settings >
-# Remote control. $names lists them, separated by commas; the app joins
-# the states it has with " · ".
-remote-hosts =
-    { $state ->
-        [paired] Also on { $names }
-        [pairing] pairing { $names }
-       *[failed] failed on { $names }
-    }
+# Удалённое устройство: подключение, отключение и сбой.
+
+remote-connect = Не удалось подключиться к удалённому устройству: { $error }
+remote-disconnect = Не удалось отключиться от удалённого устройства: { $error }
+remote-failed = Сбой удалённого устройства: { $error }

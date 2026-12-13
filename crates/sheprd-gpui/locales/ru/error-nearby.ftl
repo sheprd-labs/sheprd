@@ -1,12 +1,12 @@
-# Failures relaying frames through sheprd-nearby, the Bluetooth helper for
-# nearby pairing and presence.
+# Сбои ретрансляции кадров через sheprd-nearby, Bluetooth-помощник для
+# сопряжения поблизости и присутствия.
 
-error-nearby-malformed = a nearby frame is not JSON this relay reads
-# $program is a file name, such as sheprd-remote-control.
-error-nearby-missing = { $program } is not beside the app
-error-nearby-no-state-dir = this computer has no state directory
-# $pipe is a standard stream: stdin, stdout, or stderr.
-error-nearby-pipe = the nearby helper has no { $pipe } pipe
-error-nearby-spawn = could not start the nearby helper
-# $limit is a size in bytes.
-error-nearby-too-large = a nearby frame is over { $limit } bytes
+error-nearby-malformed = кадр поблизости не является JSON, который этот ретранслятор читает
+# $program — имя файла, например sheprd-remote-control.
+error-nearby-missing = { $program } нет рядом с приложением
+error-nearby-no-state-dir = у этого компьютера нет каталога состояния
+# $pipe — стандартный поток: stdin, stdout или stderr.
+error-nearby-pipe = у помощника поблизости нет потока { $pipe }
+error-nearby-spawn = не удалось запустить помощника поблизости
+# $limit — размер в байтах.
+error-nearby-too-large = кадр поблизости больше { $limit } байт

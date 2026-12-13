@@ -1,12 +1,12 @@
-# Failures finding the sheprd-relay-agent build Sheprd installs on a machine
-# it shares as a fleet's plain host.
+# Сбои поиска сборки sheprd-relay-agent, которую Sheprd устанавливает на
+# машину, разделяемую как обычный хост флота.
 
-# $path is a folder in this app's state; $error is the system's reason.
-error-fleet-agent-build-cache = Could not make a folder for the relay agent's download in { $path }: { $error }
-# $target is a Rust target such as aarch64-unknown-linux-musl; $error says why.
-error-fleet-agent-build-download = Could not download this release's sheprd-relay-agent for { $target }: { $error }
-# $platform is the host's platform, such as "Linux x86_64".
-error-fleet-agent-build-no-build = This development build ships no sheprd-relay-agent for { $platform }
-error-fleet-agent-build-no-state-dir = Could not find this app's state directory
-# $platform is what the host reported, such as "FreeBSD amd64".
-error-fleet-agent-build-unsupported = A plain host runs Linux or macOS on x86_64 or ARM64; this host reports { $platform }
+# $path — папка в состоянии этого приложения; $error — причина системы.
+error-fleet-agent-build-cache = Не удалось создать папку для загрузки ретрансляторного агента в { $path }: { $error }
+# $target — цель Rust, например aarch64-unknown-linux-musl; $error — причина.
+error-fleet-agent-build-download = Не удалось загрузить sheprd-relay-agent этого выпуска для { $target }: { $error }
+# $platform — платформа хоста, например «Linux x86_64».
+error-fleet-agent-build-no-build = В этой сборке для разработки нет sheprd-relay-agent для { $platform }
+error-fleet-agent-build-no-state-dir = Не удалось найти папку состояния этого приложения
+# $platform — что сообщил хост, например «FreeBSD amd64».
+error-fleet-agent-build-unsupported = Обычный хост работает на Linux или macOS на x86_64 или ARM64; этот хост сообщает { $platform }

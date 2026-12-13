@@ -1,11 +1,5 @@
-# A phone paired for remote control, under its name in Settings > Remote
-# control and the title bar's remote menu. $ago is an ago- message, such as
-# "3 h ago".
-remote-device-line = { $seen ->
-        [connected] Connected now
-        [never] Never connected
-       *[seen] Last seen { $ago }
-    } · { $push ->
-        [on] notifications on
-       *[off] notifications off
-    }
+# Удалённое устройство: подключение, отключение и сбой.
+
+remote-device-connect = Не удалось подключиться к устройству: { $error }
+remote-device-disconnect = Не удалось отключиться от устройства: { $error }
+remote-device-failed = Сбой удалённого устройства: { $error }

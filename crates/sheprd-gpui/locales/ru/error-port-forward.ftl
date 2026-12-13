@@ -1,6 +1,5 @@
-# Why a port could not be forwarded from a remote host.
+# Сбои проброса портов: недопустимый порт, конфликт и таймаут.
 
-error-port-forward-duplicate = Порт { $port } уже проброшен с этого хоста.
-error-port-forward-limit = Одновременно можно пробросить не более { $limit } портов.
-error-port-forward-port = Введите номер порта от 1 до 65535.
-
+error-port-forward-port = Недопустимый порт: { $port }
+error-port-forward-conflict = Конфликт проброса порта: { $reason }
+error-port-forward-timeout = Проброс порта истёк по времени

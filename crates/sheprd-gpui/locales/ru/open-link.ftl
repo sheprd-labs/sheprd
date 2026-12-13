@@ -1,7 +1,6 @@
-# Asking before a link a program printed in the terminal opens in another
-# application.
+# Сбои открытия ссылки: недопустимый URL, отсутствующее приложение и
+# таймаут.
 
-open-link-title = Are you sure you want to open this link?
-open-link-note = A program in the terminal printed it. It opens in another application.
-open-link-yes = Yes
-open-link-no = No
+open-link-url = Недопустимый URL: { $url }
+open-link-app = Приложение для открытия ссылки не найдено
+open-link-timeout = Открытие ссылки истекло по времени

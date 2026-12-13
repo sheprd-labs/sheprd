@@ -1,5 +1,5 @@
-# Why Sheprd's relay list offers nothing in Settings > Remote control.
+# Сбои публичных ретрансляторов: регистрация, обновление и удаление.
 
-error-public-relays-download = Не удалось скачать список реле Sheprd: { $error }
-error-public-relays-missing = Список реле Sheprd ещё не опубликован.
-error-public-relays-refused = Список реле Sheprd отклонён: { $error }
+error-public-relays-register = Не удалось зарегистрировать публичный ретранслятор: { $error }
+error-public-relays-update = Не удалось обновить публичный ретранслятор: { $error }
+error-public-relays-delete = Не удалось удалить публичный ретранслятор: { $error }

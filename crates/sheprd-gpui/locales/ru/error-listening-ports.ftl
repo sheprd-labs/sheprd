@@ -1,9 +1,9 @@
-# Why a host's listening ports could not be read, or a tunnel to one did not open.
+# Почему не удалось прочитать слушающие порты хоста или открыть туннель к одному из них.
 
-error-listening-ports-scan = Could not read listening ports on this host.
-error-listening-ports-tool = Neither ss nor lsof is installed on this host, so listening ports cannot be read.
-# $status is how ssh exited, in the system's words.
-error-listening-ports-tunnel-exited = SSH ended before the tunnel opened ({ $status }).
-error-listening-ports-tunnel-port = No free local port for an SSH tunnel.
-error-listening-ports-tunnel-start = Could not start ssh for a tunnel.
-error-listening-ports-tunnel-timeout = The SSH tunnel did not open in time.
+error-listening-ports-scan = Не удалось прочитать слушающие порты на этом хосте.
+error-listening-ports-tool = На этом хосте не установлены ни ss, ни lsof, поэтому слушающие порты прочитать нельзя.
+# $status — как завершился ssh, словами системы.
+error-listening-ports-tunnel-exited = SSH завершился до того, как туннель открылся ({ $status }).
+error-listening-ports-tunnel-port = Нет свободного локального порта для SSH-туннеля.
+error-listening-ports-tunnel-start = Не удалось запустить ssh для туннеля.
+error-listening-ports-tunnel-timeout = SSH-туннель не открылся вовремя.

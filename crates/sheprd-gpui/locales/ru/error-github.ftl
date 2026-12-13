@@ -1,115 +1,115 @@
-# GitHub failures: sign-in, its requests, the GitHub CLI, pull request
-# lookups, and pull request actions. GitHub's own words, and the system's,
-# stay as they are in $error and $reason.
+# Сбои GitHub: вход, запросы, GitHub CLI, поиск запросов на вытягивание и
+# действия с ними. Слова самого GitHub и системы сохраняются как есть в
+# $error и $reason.
 
-error-github-authentication = GitHub authentication required. Use menu > GitHub sign-in or set GH_TOKEN / GITHUB_TOKEN.
-error-github-authorization = GitHub authorization failed. Check OAuth application settings.
-# HERDR_GITHUB_OAUTH_CLIENT_ID is an environment variable.
-error-github-client-id-encoding = HERDR_GITHUB_OAUTH_CLIENT_ID must be UTF-8
-error-github-denied = GitHub authorization denied.
-error-github-device = Invalid GitHub device authorization response.
-error-github-encoding = Invalid GitHub credential encoding.
-error-github-expired = GitHub code expired. Sign in again.
-error-github-check-log-location = GitHub did not say where the job's log is.
-error-github-check-log-read = The job's log could not be read.
-error-github-check-log-too-long = The job's log is too long to read to its end.
-error-github-forbidden = GitHub denied access: check token permissions or SSO authorization.
-error-github-header = Invalid GitHub authorization header.
-# $key is the config key or environment variable that holds the client ID,
-# such as github.oauth_client_id.
-error-github-invalid-client-id = { $key } must be 1..256 ASCII letters, digits, '.', '_' or '-' (public client ID, not a secret)
-error-github-json = Invalid GitHub JSON response.
-# $error is the network library's own description of the failure.
-error-github-network = GitHub network request failed or timed out ({ $error }).
-error-github-query = GitHub query failed. Check token repository permissions and rate limits.
-error-github-rate-limit = GitHub rate limit reached. Retry later.
-# $time is the local time, hours and minutes, when GitHub's quota refills.
-error-github-rate-limit-until = GitHub rate limit reached. Retry after { $time }.
-error-github-read = GitHub response could not be read within the size/time limit.
-# $reason is GitHub's own text.
-error-github-rejected = GitHub refused the request: { $reason }
-# $repository is owner/name. $sign_in is how the user signed in: app (a
-# GitHub App) or token (any other token).
+error-github-authentication = Требуется аутентификация GitHub. Используйте меню > Вход в GitHub или задайте GH_TOKEN / GITHUB_TOKEN.
+error-github-authorization = Авторизация GitHub не удалась. Проверьте настройки OAuth-приложения.
+# HERDR_GITHUB_OAUTH_CLIENT_ID — переменная окружения.
+error-github-client-id-encoding = HERDR_GITHUB_OAUTH_CLIENT_ID должен быть UTF-8
+error-github-denied = Авторизация GitHub отклонена.
+error-github-device = Неверный ответ авторизации устройства GitHub.
+error-github-encoding = Неверная кодировка учётных данных GitHub.
+error-github-expired = Код GitHub истёк. Войдите снова.
+error-github-check-log-location = GitHub не сообщил, где находится журнал задания.
+error-github-check-log-read = Журнал задания не удалось прочитать.
+error-github-check-log-too-long = Журнал задания слишком длинный, чтобы прочитать его до конца.
+error-github-forbidden = GitHub отклонил доступ: проверьте права токена или авторизацию SSO.
+error-github-header = Неверный заголовок авторизации GitHub.
+# $key — ключ конфига или переменная окружения, хранящая идентификатор клиента,
+# например github.oauth_client_id.
+error-github-invalid-client-id = { $key } должен содержать 1..256 ASCII-букв, цифр, '.', '_' или '-' (публичный идентификатор клиента, не секрет)
+error-github-json = Неверный ответ GitHub в JSON.
+# $error — собственное описание сбоя сетевой библиотекой.
+error-github-network = Сетевой запрос GitHub не удался или истёк по времени ({ $error }).
+error-github-query = Запрос GitHub не удался. Проверьте права токена на репозитории и лимиты.
+error-github-rate-limit = Лимит GitHub исчерпан. Повторите позже.
+# $time — местное время, часы и минуты, когда квота GitHub восстановится.
+error-github-rate-limit-until = Лимит GitHub исчерпан. Повторите после { $time }.
+error-github-read = Ответ GitHub не удалось прочитать в пределах размера/времени.
+# $reason — текст самого GitHub.
+error-github-rejected = GitHub отклонил запрос: { $reason }
+# $repository — owner/name. $sign_in — как пользователь вошёл: app (GitHub App)
+# или token (любой другой токен).
 error-github-repository-hidden = { $sign_in ->
-    [app] GitHub cannot see { $repository } with this sign-in. This GitHub App sign-in only reaches repositories the App is installed on: install it for the repository's owner and approve the permissions it asks for, or add the account that owns it on the GitHub page.
-   *[token] GitHub cannot see { $repository } with this sign-in. Check the remote, the token's repository access, and SSO authorization, or add the account that owns it on the GitHub page.
+    [app] GitHub не видит { $repository } при этом входе. Вход через GitHub App достигает только репозиториев, на которые установлено приложение: установите его для владельца репозитория и одобрите запрашиваемые права, либо добавьте аккаунт, владеющий им, на странице GitHub.
+   *[token] GitHub не видит { $repository } при этом входе. Проверьте удалённый репозиторий, доступ токена к репозиториям и авторизацию SSO, либо добавьте аккаунт, владеющий им, на странице GitHub.
 }
-error-github-size = GitHub response exceeded the size limit.
-# $status is the HTTP status code.
-error-github-status = GitHub request failed (HTTP { $status }). Check network and repository access.
-error-github-token = Invalid GitHub token. Replace the configured credential.
-error-github-token-type = Unsupported GitHub token type.
-# $kind names the background task that stopped. $worker is its English name,
-# shown for a task not listed here.
+error-github-size = Ответ GitHub превысил предел размера.
+# $status — код состояния HTTP.
+error-github-status = Запрос GitHub не удался (HTTP { $status }). Проверьте сеть и доступ к репозиторию.
+error-github-token = Неверный токен GitHub. Замените настроенные учётные данные.
+error-github-token-type = Неподдерживаемый тип токена GitHub.
+# $kind — имя фоновой задачи, которая остановилась. $worker — её английское имя,
+# показывается для задачи, не перечисленной здесь.
 error-github-worker = { $kind ->
-    [authentication] GitHub authentication worker stopped.
-    [list] GitHub list worker stopped.
-    [profile] GitHub profile worker stopped.
-   *[other] GitHub { $worker } worker stopped.
+    [authentication] Рабочий процесс аутентификации GitHub остановился.
+    [list] Рабочий процесс списка GitHub остановился.
+    [profile] Рабочий процесс профиля GitHub остановился.
+   *[other] Рабочий процесс GitHub { $worker } остановился.
 }
 
-## The [github] accounts and enterprise config lists. [github], accounts and enterprise are config names.
+## Списки аккаунтов [github] и enterprise. [github], accounts и enterprise — имена конфига.
 
-error-github-accounts-duplicate-id = [github] accounts and enterprise list the id { $id } twice
-error-github-accounts-id = [github] accounts id must be 32 lowercase hexadecimal digits
-error-github-accounts-not-a-list = [github] accounts must be a list of account tables
-# $owner is the name as written in the config, in quotes.
-error-github-accounts-owner = [github] accounts owner { $owner } is not a GitHub user or organization name
-error-github-accounts-random = Could not generate a GitHub account ID
-# $server is the host as written in the config, in quotes.
-error-github-accounts-server = [github] enterprise server { $server } is not a host name with an optional port
-error-github-accounts-too-many = [github] accounts may list at most { $limit } accounts
+error-github-accounts-duplicate-id = [github] accounts и enterprise содержат id { $id } дважды
+error-github-accounts-id = [github] accounts id должен быть 32 шестнадцатеричными цифрами в нижнем регистре
+error-github-accounts-not-a-list = [github] accounts должен быть списком таблиц аккаунтов
+# $owner — имя как записано в конфиге, в кавычках.
+error-github-accounts-owner = [github] accounts owner { $owner } не является именем пользователя или организации GitHub
+error-github-accounts-random = Не удалось сгенерировать идентификатор аккаунта GitHub
+# $server — хост как записан в конфиге, в кавычках.
+error-github-accounts-server = [github] enterprise server { $server } не является именем хоста с необязательным портом
+error-github-accounts-too-many = [github] accounts может содержать не более { $limit } аккаунтов
 
-## The GitHub CLI (gh). `gh auth login` and `gh auth status` are commands.
+## GitHub CLI (gh). `gh auth login` и `gh auth status` — команды.
 
-error-github-cli-host-keychain = GitHub CLI on this device keeps its token in the macOS keychain, which SSH sessions cannot read. Sign in here instead, or run `gh auth login --insecure-storage` there.
-error-github-cli-host-missing = GitHub CLI (gh) was not found on this device. Install it there and run `gh auth login`, or sign in here.
-error-github-cli-host-timeout = This device's GitHub CLI did not answer within 20 seconds. Check that the device is reachable and `gh auth status` there, then try again.
-error-github-cli-missing = GitHub CLI (gh) was not found. Install it and run `gh auth login`, or sign in here.
-error-github-cli-process = Could not run the GitHub CLI (gh).
-error-github-cli-rejected = GitHub rejected the GitHub CLI's token. Run `gh auth login` to renew it, then try again.
-error-github-cli-signed-out = GitHub CLI is not signed in to github.com. Run `gh auth login`, then try again.
-error-github-cli-timeout = GitHub CLI did not answer within 10 seconds. Check `gh auth status`, then try again.
+error-github-cli-host-keychain = GitHub CLI на этом устройстве хранит токен в связке ключей macOS, которую SSH-сессии не могут прочитать. Войдите здесь или выполните там `gh auth login --insecure-storage`.
+error-github-cli-host-missing = GitHub CLI (gh) не найден на этом устройстве. Установите его там и выполните `gh auth login`, либо войдите здесь.
+error-github-cli-host-timeout = GitHub CLI на этом устройстве не ответил в течение 20 секунд. Проверьте, что устройство доступно и там работает `gh auth status`, затем повторите.
+error-github-cli-missing = GitHub CLI (gh) не найден. Установите его и выполните `gh auth login`, либо войдите здесь.
+error-github-cli-process = Не удалось запустить GitHub CLI (gh).
+error-github-cli-rejected = GitHub отклонил токен GitHub CLI. Выполните `gh auth login`, чтобы обновить его, затем повторите.
+error-github-cli-signed-out = GitHub CLI не вошёл в github.com. Выполните `gh auth login`, затем повторите.
+error-github-cli-timeout = GitHub CLI не ответил в течение 10 секунд. Проверьте `gh auth status`, затем повторите.
 
-## Finding a branch's pull request.
+## Поиск запроса на вытягивание ветки.
 
-error-github-pull-request-absolute-path = Daemon did not provide an absolute checkout and repository key.
-error-github-pull-request-ambiguous = Multiple PRs match this branch; no PR selected.
-error-github-pull-request-ambiguous-worktree = Multiple local worktrees match the daemon branch.
-error-github-pull-request-branch = No supported branch available.
-error-github-pull-request-branch-changed = Checkout branch changed. Waiting for daemon metadata.
-error-github-pull-request-cancelled = PR lookup cancelled.
-error-github-pull-request-checkout = Local checkout unavailable or not a trusted Git repository.
-error-github-pull-request-encoding = Invalid process text.
-error-github-pull-request-identity = PR identity does not match the repository and branch.
-error-github-pull-request-metadata = No repository metadata.
-error-github-pull-request-missing-worktree = No local worktree matches the daemon branch.
-error-github-pull-request-origin = PR lookup supports GitHub.com and signed-in GitHub Enterprise Server origins only.
-# $kind is the step that failed. $operation is its English description,
-# shown for a step not listed here.
+error-github-pull-request-absolute-path = Демон не предоставил абсолютный чекаут и ключ репозитория.
+error-github-pull-request-ambiguous = Несколько PR совпадают с этой веткой; PR не выбран.
+error-github-pull-request-ambiguous-worktree = Несколько локальных рабочих деревьев совпадают с веткой демона.
+error-github-pull-request-branch = Нет поддерживаемой ветки.
+error-github-pull-request-branch-changed = Ветка чекаута изменилась. Ожидание метаданных демона.
+error-github-pull-request-cancelled = Поиск PR отменён.
+error-github-pull-request-checkout = Локальный чекаут недоступен или не является доверенным репозиторием Git.
+error-github-pull-request-encoding = Неверный текст процесса.
+error-github-pull-request-identity = Идентичность PR не совпадает с репозиторием и веткой.
+error-github-pull-request-metadata = Нет метаданных репозитория.
+error-github-pull-request-missing-worktree = Ни одно локальное рабочее дерево не совпадает с веткой демона.
+error-github-pull-request-origin = Поиск PR поддерживает только GitHub.com и подписанные GitHub Enterprise Server источники.
+# $kind — шаг, который сбился. $operation — его описание по-английски,
+# показывается для шага, не перечисленного здесь.
 error-github-pull-request-process = { $kind ->
-    [configure-errors] Could not configure process errors for Git PR lookup.
-    [configure-output] Could not configure process output for Git PR lookup.
-    [create-channel] Could not create process output channel for Git PR lookup.
-    [launch-git] Could not launch Git (install git on PATH) for Git PR lookup.
-    [read-output] Could not read process output for Git PR lookup.
-    [wait] Could not wait for process for Git PR lookup.
-   *[other] Could not { $operation } for Git PR lookup.
+    [configure-errors] Не удалось настроить ошибки процесса для поиска PR Git.
+    [configure-output] Не удалось настроить вывод процесса для поиска PR Git.
+    [create-channel] Не удалось создать канал вывода процесса для поиска PR Git.
+    [launch-git] Не удалось запустить Git (установите git в PATH) для поиска PR Git.
+    [read-output] Не удалось прочитать вывод процесса для поиска PR Git.
+    [wait] Не удалось дождаться завершения процесса для поиска PR Git.
+   *[other] Не удалось { $operation } для поиска PR Git.
 }
-error-github-pull-request-repository = GitHub repository unavailable. Check repository access and token permissions.
-error-github-pull-request-repository-mismatch = Local repository does not match daemon metadata.
-error-github-pull-request-size = PR response exceeded the size limit.
-error-github-pull-request-timeout = PR lookup timed out (15 seconds).
-error-github-pull-request-untrusted-endpoint = PR lookup requires your owned local session socket or a saved SSH device. Other socket locations are unsupported.
-error-github-pull-request-workspace-repository = Workspace directory is not in a Git repository.
-error-github-pull-request-worktree-lookup = Local repository unavailable for worktree lookup.
+error-github-pull-request-repository = Репозиторий GitHub недоступен. Проверьте доступ к репозиторию и права токена.
+error-github-pull-request-repository-mismatch = Локальный репозиторий не совпадает с метаданными демона.
+error-github-pull-request-size = Ответ PR превысил предел размера.
+error-github-pull-request-timeout = Поиск PR истёк по времени (15 секунд).
+error-github-pull-request-untrusted-endpoint = Поиск PR требует ваш собственный локальный сокет сессии или сохранённое SSH-устройство. Другие расположения сокета не поддерживаются.
+error-github-pull-request-workspace-repository = Папка рабочего пространства не находится в репозитории Git.
+error-github-pull-request-worktree-lookup = Локальный репозиторий недоступен для поиска рабочих деревьев.
 
-## Commenting on, merging, or reading reviews of a pull request.
+## Комментирование, слияние или чтение обзоров запроса на вытягивание.
 
-error-github-pr-actions-busy = A pull request action is already running.
-error-github-pr-actions-comment-body = Enter a comment of at most 4096 characters.
-error-github-pr-actions-merge-changed = The branch changed since this dialog opened. Review the pull request again.
-error-github-pr-actions-merge-method = The repository does not allow this merge method.
-error-github-pr-actions-process = Could not start the pull request worker.
-error-github-pr-actions-target = This pull request cannot be acted on here: it is not open, or its details are incomplete. Refresh and try again.
-error-github-pr-actions-worker = Pull request worker stopped. Check the pull request on GitHub before retrying.
+error-github-pr-actions-busy = Действие с запросом на вытягивание уже выполняется.
+error-github-pr-actions-comment-body = Введите комментарий не длиннее 4096 символов.
+error-github-pr-actions-merge-changed = Ветка изменилась с момента открытия этого диалога. Проверьте запрос на вытягивание снова.
+error-github-pr-actions-merge-method = Репозиторий не разрешает этот способ слияния.
+error-github-pr-actions-process = Не удалось запустить рабочий процесс запроса на вытягивание.
+error-github-pr-actions-target = С этим запросом на вытягивание нельзя работать здесь: он не открыт или его данные неполны. Обновите и повторите.
+error-github-pr-actions-worker = Рабочий процесс запроса на вытягивание остановился. Проверьте запрос на вытягивание на GitHub перед повтором.

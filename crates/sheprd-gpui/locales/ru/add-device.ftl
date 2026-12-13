@@ -1,87 +1,80 @@
-# The Add Device dialog: its frame and rail, and the SSH host form.
+# Диалог «Добавить устройство»: его рамка и панель, а также форма SSH-хоста.
 
-add-device-title = Add Device
-add-device-close = Close
-# The rail's entries. Cloud providers and WSL keep their own names.
-add-device-source-host = SSH host
-# Another computer's Sheprd, found over Bluetooth.
-add-device-source-nearby = Nearby Sheprd
-add-device-source-catalog = Add provider
-# The heading over the rail's cloud providers.
-add-device-cloud-heading = CLOUD
-# The device picker's line under "Add Device…": what this build can add.
-add-device-offer-ssh-wsl-cloud = An SSH host, a WSL distribution, or a cloud machine
-add-device-offer-ssh-wsl = An SSH host or a WSL distribution
-add-device-offer-ssh-cloud = An SSH host or a cloud machine
-add-device-offer-ssh = Set up a remote host over SSH
-add-device-coder-connect = Connect a Coder deployment in Settings, then create or attach workspaces here.
-add-device-open-settings = Open Settings…
-# The Add provider pane's lead, over tiles of providers not set up yet.
-add-device-providers-all-set = Every cloud provider is set up and listed beside SSH.
-add-device-providers-lead = Set up a provider in Settings, and Add Device lists it beside SSH.
+add-device-title = Добавить устройство
+add-device-close = Закрыть
+# Пункты панели. Облачные провайдеры и WSL сохраняют свои имена.
+add-device-source-host = SSH-хост
+# Sheprd другого компьютера, найденный по Bluetooth.
+add-device-source-nearby = Ближайший Sheprd
+add-device-source-catalog = Добавить провайдера
+# Заголовок над облачными провайдерами в панели.
+add-device-cloud-heading = ОБЛАКО
+# Строка диалога выбора устройства под «Добавить устройство…»: что эта сборка умеет добавлять.
+add-device-offer-ssh-wsl-cloud = SSH-хост, дистрибутив WSL или облачная машина
+add-device-offer-ssh-wsl = SSH-хост или дистрибутив WSL
+add-device-offer-ssh-cloud = SSH-хост или облачная машина
+add-device-offer-ssh = Настроить удалённый хост по SSH
+add-device-coder-connect = Подключите развёртывание Coder в настройках, затем создавайте или подключайтесь к рабочим пространствам здесь.
+add-device-open-settings = Открыть настройки…
+# Заголовок панели «Добавить провайдера» над плитками провайдеров, которые ещё не настроены.
+add-device-providers-all-set = Все облачные провайдеры настроены и перечислены рядом с SSH.
+add-device-providers-lead = Настройте провайдера в настройках, и «Добавить устройство» перечислит его рядом с SSH.
 
-# The SSH form. $target is what the user typed, such as user@host or an
-# SSH alias; $user is the login SSH resolved for it.
-add-device-target-placeholder = user@hostname or SSH alias
-add-device-label-placeholder = The SSH target
-add-device-intro = Sheprd checks the host over SSH and saves the device. Setup stays in this dialog, including installation and SSH prompts. Installing configures ~/.local/bin in the remote shell's PATH.
-add-device-target = SSH target
-add-device-label = Label (optional)
-add-device-session = Remote session (optional)
-add-device-checking = Checking { $target }…
-add-device-installing-core = Installing herdr-core on { $target }…
-add-device-starting = Herdr is installed on { $target } but not running. Starting it…
-# A check Tailscale SSH refused. The connection that asked for it has already
-# closed, so nothing is held open and nobody is waiting on this dialog: the
-# address is shown under the message as a link, and opening it is what lets the
-# next check through.
-add-device-tailscale-refused = Tailscale SSH needs you to prove your identity. Open the address, then check the host again.
-add-device-saving = Herdr is running on { $target }. Saving the device…
-add-device-fetching-key = Fetching the host key of { $target }…
-add-device-verifying = Checking { $target } is not saved yet…
-add-device-cancel = Cancel
-add-device-trust-key = Trust key
-add-device-submit = Add device
-add-device-submit-checking = Checking…
-add-device-check-failed = Check { $target }: { $error }
-add-device-ssh-failed = SSH to { $target }: { $error }
+# Форма SSH. $target — то, что ввёл пользователь, например user@host или SSH-алиас; $user — логин, который SSH для него разрешил.
+add-device-target-placeholder = user@hostname или SSH-алиас
+add-device-label-placeholder = SSH-цель
+add-device-intro = Sheprd проверяет хост по SSH и сохраняет устройство. Настройка остаётся в этом диалоге, включая установку и SSH-запросы. Установка настраивает ~/.local/bin в PATH удалённой оболочки.
+add-device-target = SSH-цель
+add-device-label = Метка (необязательно)
+add-device-session = Удалённая сессия (необязательно)
+add-device-checking = Проверка { $target }…
+add-device-installing-core = Установка herdr-core на { $target }…
+add-device-starting = Herdr установлен на { $target }, но не запущен. Запускаем…
+# Проверка Tailscale SSH отказалась. Соединение, которое её запросило, уже закрыто, поэтому ничего не удерживается открытым и никто не ждёт этот диалог: адрес показан под сообщением как ссылка, и открытие его пропускает следующую проверку.
+add-device-tailscale-refused = Tailscale SSH требует подтвердить вашу личность. Откройте адрес, затем проверьте хост снова.
+add-device-saving = Herdr работает на { $target }. Сохраняем устройство…
+add-device-fetching-key = Получение ключа хоста { $target }…
+add-device-verifying = Проверка { $target }, ещё не сохранён…
+add-device-cancel = Отмена
+add-device-trust-key = Доверять ключу
+add-device-submit = Добавить устройство
+add-device-submit-checking = Проверка…
+add-device-check-failed = Проверка { $target }: { $error }
+add-device-ssh-failed = SSH к { $target }: { $error }
 
-# macOS's Local Network permission, which an SSH check can be refused.
-add-device-local-network-settings = Open Local Network Settings
-add-device-local-network-waiting = macOS refused Sheprd's connection to { $target } on your local network. Allow Sheprd when macOS asks, or turn it on in System Settings › Privacy & Security › Local Network. Sheprd checks again by itself.
+# Разрешение macOS «Локальная сеть», в котором проверка SSH может быть отклонена.
+add-device-local-network-settings = Открыть настройки локальной сети
+add-device-local-network-waiting = macOS отклонил подключение Sheprd к { $target } в вашей локальной сети. Разрешите Sheprd, когда macOS попросит, или включите его в Системные настройки › Конфиденциальность и безопасность › Локальная сеть. Sheprd проверит снова сам.
 
-# Approving an SSH host's key. $known_hosts is the file the key is saved to,
-# and $host_file the key's own file on the host.
-add-device-key-changed = The host key of { $target } differs from the one you trusted before. Someone could be intercepting the connection; check it in a terminal.
-add-device-key-fetch-failed = Fetch the host key of { $target }: { $error }
-add-device-key-unknown = { $target } is not a known host yet. Trust it only if this fingerprint matches the host's own key:
-add-device-key-check = On the host, ssh-keygen -lf { $host_file } prints it. Trusting adds the key to { $known_hosts }.
+# Утверждение ключа SSH-хоста. $known_hosts — файл, куда ключ сохраняется, а $host_file — собственный файл ключа на хосте.
+add-device-key-changed = Ключ хоста { $target } отличается от того, которому вы доверяли раньше. Кто-то может перехватывать соединение; проверьте его в терминале.
+add-device-key-fetch-failed = Получить ключ хоста { $target }: { $error }
+add-device-key-unknown = { $target } ещё не известный хост. Доверяйте ему только если этот отпечаток совпадает с собственным ключом хоста:
+add-device-key-check = На хосте `ssh-keygen -lf { $host_file }` печатает его. Доверие добавляет ключ в { $known_hosts }.
 
-# What setup offers when the host check finds herdr-core missing, an old
-# Herdr, or SSH needing the user.
-add-device-ask-install = herdr-core was not detected on { $target }. Should we install it?
-add-device-ask-update = The Herdr on { $target } is too old for this app. Install herdr-core instead?
-add-device-ask-terminal = Setting up { $target } needs your input, such as an SSH password or host key. Continue here?
-add-device-ask-restart = Restart the Herdr server on { $target }? Setup asks you to confirm here before stopping any running panes.
-# $example is the target with a placeholder login, such as name@host.
-add-device-ask-key-user = { $target } accepted none of your SSH keys for the user { $user }. If you log in there as someone else, change the target to { $example } and press Enter to check it. Otherwise, install your key for { $user }? Setup installs your SSH key, asks for the password here, then checks the host again.
-add-device-ask-key = { $target } accepted none of your SSH keys. Install your key there? Setup installs your SSH key, asks for the password here, then checks the host again.
-# The placeholder login in $example above.
+# Что предлагает настройка, когда проверка хоста находит отсутствующий herdr-core, старый Herdr или требующий пользователя SSH.
+add-device-ask-install = herdr-core не обнаружен на { $target }. Установить?
+add-device-ask-update = Herdr на { $target } слишком стар для этого приложения. Установить herdr-core вместо него?
+add-device-ask-terminal = Настройка { $target } требует вашего ввода, например пароль SSH или ключ хоста. Продолжить здесь?
+add-device-ask-restart = Перезапустить сервер Herdr на { $target }? Настройка просит вас подтвердить здесь перед остановкой работающих панелей.
+# $example — цель с подставным логином, например name@host.
+add-device-ask-key-user = { $target } не принял ни одного из ваших SSH-ключей для пользователя { $user }. Если вы входите туда под другим именем, измените цель на { $example } и нажмите Enter для проверки. Иначе установить ваш ключ для { $user }? Настройка установит ваш SSH-ключ, запросит пароль здесь, затем проверит хост снова.
+add-device-ask-key = { $target } не принял ни одного из ваших SSH-ключей. Установить ваш ключ там? Настройка установит ваш SSH-ключ, запросит пароль здесь, затем проверит хост снова.
+# Подставной логин в $example выше.
 add-device-example-user = name
-add-device-install = Install herdr-core
-add-device-open-terminal = Continue setup
-add-device-set-up-key = Set up key login
-# Windows runs no setup in a local terminal yet, so these say which command
-# to run in one.
-add-device-terminal-input = Setting up { $target } needs a terminal: SSH needs your input, such as a password or host key. Run `herdr machine add { $target }` in a terminal, then add the device again.
-add-device-terminal-restart = Setting up { $target } needs a terminal: its Herdr server has to restart. Run `herdr machine add { $target }` in a terminal, then add the device again.
-add-device-terminal-key-user = Setting up { $target } needs a terminal: it accepted none of your SSH keys for the user { $user } (use { $example } to log in as someone else). Run `herdr machine add { $target }` in a terminal, then add the device again.
-add-device-terminal-key = Setting up { $target } needs a terminal: it accepted none of your SSH keys. Run `herdr machine add { $target }` in a terminal, then add the device again.
-# The SSH host form's opt-in to connect without verifying the host's key.
-add-device-skip-host-key = Skip host key verification (dangerous)
-# Shown while the opt-in is on. Coder is a product name; keep it as it is.
-add-device-skip-host-key-warning = Herdr will accept any key this host offers, now and on every connection. Anyone who can intercept the connection can impersonate the host and read your terminals. Use it only for hosts that keep no key, such as Coder workspaces.
-# The SSH host form's choice to merge the newly added host into this computer's fleet.
-add-device-add-to-fleet = Add to your fleet
-add-device-add-to-fleet-description = Invites a computer running Sheprd as a member, or installs sheprd-relay-agent on a plain SSH host so your fleet can reach it.
-add-device-add-to-fleet-unchecked = Unchecked SSH hosts cannot be added to your fleet.
+add-device-install = Установить herdr-core
+add-device-open-terminal = Продолжить настройку
+add-device-set-up-key = Настроить вход по ключу
+# В Windows локальный терминал пока не выполняет настройку, поэтому здесь сказано, какую команду запустить в нём.
+add-device-terminal-input = Настройка { $target } требует терминал: SSH требует вашего ввода, например пароль или ключ хоста. Запустите `herdr machine add { $target }` в терминале, затем добавьте устройство снова.
+add-device-terminal-restart = Настройка { $target } требует терминал: его сервер Herdr нужно перезапустить. Запустите `herdr machine add { $target }` в терминале, затем добавьте устройство снова.
+add-device-terminal-key-user = Настройка { $target } требует терминал: он не принял ни одного из ваших SSH-ключей для пользователя { $user } (используйте { $example }, чтобы войти под другим именем). Запустите `herdr machine add { $target }` в терминале, затем добавьте устройство снова.
+add-device-terminal-key = Настройка { $target } требует терминал: он не принял ни одного из ваших SSH-ключей. Запустите `herdr machine add { $target }` в терминале, затем добавьте устройство снова.
+# Выбор формы SSH-хоста отказаться от проверки ключа хоста.
+add-device-skip-host-key = Пропустить проверку ключа хоста (опасно)
+# Показывается, пока выбор включён. Coder — название продукта, остаётся как есть.
+add-device-skip-host-key-warning = Herdr примет любой ключ, который предложит этот хост, сейчас и при каждом подключении. Любой, кто сможет перехватить соединение, сможет выдать себя за хост и читать ваши терминалы. Используйте только для хостов без ключа, таких как рабочие пространства Coder.
+# Выбор формы SSH-хоста объединить только что добавленный хост с парком этого компьютера.
+add-device-add-to-fleet = Добавить в ваш парк
+add-device-add-to-fleet-description = Приглашает компьютер с запущенным Sheprd в качестве участника или устанавливает sheprd-relay-agent на обычный SSH-хост, чтобы ваш парк мог до него добраться.
+add-device-add-to-fleet-unchecked = Непроверенные SSH-хосты нельзя добавить в ваш парк.

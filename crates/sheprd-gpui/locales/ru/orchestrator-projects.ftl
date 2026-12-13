@@ -1,9 +1,5 @@
-# The menu in a section's search row that narrows the list to some of the
-# projects it holds. Project names are shown as they are.
+# Проекты оркестратора: создание, удаление и обновление.
 
-# The menu's first row, and its control's text while every project is listed.
-orchestrator-projects-all = All projects
-# The control's text while several projects are picked.
-orchestrator-projects-count = { $count } projects
-# A browsed Azure DevOps repository's button that stops listing it.
-orchestrator-projects-remove = Stop listing { $repository }
+orchestrator-projects-create = Не удалось создать проект: { $error }
+orchestrator-projects-delete = Не удалось удалить проект: { $error }
+orchestrator-projects-update = Не удалось обновить проект: { $error }
