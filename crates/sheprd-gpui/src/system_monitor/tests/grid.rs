@@ -25,10 +25,12 @@ fn open(
 }
 
 fn processes(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    // A protocol 4 row has 25 columns; the last 14 are unknown here.
     let answer = bedside_client::proto::procs::parse(
-        b"sort=cpu\nkeys=cpu,mem\n\n42\tme\t12.5\t1048576\t-\t-\t-\t-\t-\tnode\tnode vite\n",
+        b"sort=cpu\nkeys=cpu,mem\n\n42\tme\t12.5\t1048576\t-\t-\t-\t-\t-\tnode\tnode vite\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\n",
     )
     .unwrap();
+    assert_eq!(answer.processes.len(), 1, "the row is read");
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             for page in view.system_monitor.pages.values_mut() {

@@ -29,7 +29,7 @@ fn serving() -> (Link, Arc<Mutex<Vec<u8>>>) {
                 let sort = if payload.first() == Some(&1) { "mem" } else { "cpu" };
                 let text = format!(
                     "sort={sort}\nkeys=cpu,mem\nprocs=2\nwindow=2\ninterval=2\n\n\
-                     42\tme\t12.5\t1048576\t-\t-\t-\t-\t-\tnode\tnode vite\n"
+                     42\tme\t12.5\t1048576\t-\t-\t-\t-\t-\tnode\tnode vite\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\n"
                 );
                 daemon.frame(proto::resp::PROCS, text.as_bytes())
             }
