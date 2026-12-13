@@ -343,4 +343,4 @@ embed-resource = { path = "crates/embed-resource" }
 # TEMPORARY: bedside 0.4.0 (protocol 4) is on bedside's main branch, pinned
 # here, and not on crates.io yet; bedside-client takes bedside-proto from the
 # same checkout. Drop this line once 0.4.0 is published.
-bedside-client = { git = "https://github.com/theontho/bedside", rev = "6634b201518037e32757925dfbe050af2c21f1d8" }
+bedside-client = { git = "https://github.com/theontho/bedside", rev = "cc771795aa023eae608b18b250ad7b6b59b7c4b8" }
