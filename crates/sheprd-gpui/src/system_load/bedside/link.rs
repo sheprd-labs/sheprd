@@ -14,7 +14,7 @@
 
 use super::super::Error;
 use crate::usage::Host;
-use bedside_client::{ConnError, Info, Listening, Subscription, proto};
+use bedside_client::{ConnError, Info, Listening, ListeningRequest, Subscription, proto};
 use std::{
     collections::HashMap,
     sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
@@ -78,13 +78,12 @@ impl Link {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The host's listening sockets with the processes holding them, from
-    /// a daemon that serves them (`Info::serves_listening`). Blocking: call
-    /// it from a worker. Waits for the subscription while the sampler holds
-    /// it, then up to `timeout` for the answer.
+    /// The host's listening sockets with the processes holding them.
+    /// Blocking: call it from a worker. Waits for the subscription while the
+    /// sampler holds it, then up to `timeout` for the answer.
     pub(crate) fn listening(&self, timeout: Duration) -> crate::Result<Listening> {
-        let mut frame = Vec::with_capacity(5);
-        proto::simple(&mut frame, proto::req::LISTENING);
+        // No environment variables: the listeners' are read separately.
+        let frame = ListeningRequest::new().frame().map_err(failed)?;
         let answer = self
             .live()
             .request_with_timeout(&frame, proto::resp::LISTENING, Some(timeout))

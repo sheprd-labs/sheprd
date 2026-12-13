@@ -15,13 +15,16 @@ fn serving() -> (
 ) {
     let (client, daemon) = FakeDaemon::pair().unwrap();
     let mut time = 1_000;
-    let served = daemon.serve(move |kind, _, daemon| match kind {
-        proto::req::INFO => daemon.info("proto=3\nos=linux\ninterval=1\nlistening=1\n"),
+    let served = daemon.serve(move |kind, body, daemon| match kind {
+        proto::req::INFO => daemon.info("proto=4\nos=linux\ninterval=1\n"),
         proto::req::SUBSCRIBE => {
             daemon.directory(&[("cpu", 10)])?;
             daemon.live(time, &[100])
         }
         proto::req::LISTENING => {
+            // Protocol 4's fixed `t`: a u16 count of environment variable
+            // names, none here.
+            assert_eq!(body, [0, 0], "the listening request's payload");
             time += 1;
             // A sample arrives before the answer: it is held for the
             // sampler, not taken for the answer.
@@ -45,7 +48,6 @@ fn other_features_send_requests_on_the_samplers_connection() {
     bedside::register(&host, source.link());
     assert_eq!(source.sample(false).unwrap().cpu, Some(10.));
     let link = bedside::link(&host).unwrap();
-    assert!(link.info().serves_listening());
     let listening = link.listening(Duration::from_secs(5)).unwrap();
     let [listener] = listening.listeners.as_slice() else {
         panic!("{listening:?}");

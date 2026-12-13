@@ -134,8 +134,15 @@ impl Missing {
     }
 }
 
-fn failed(error: ConnError) -> crate::Error {
-    Error::Bedside(error).into()
+/// `error` as a load error: a daemon of another protocol version, which
+/// says so in its hello, is [`Error::BedsideProtocol`], so the host shows
+/// which side to upgrade.
+pub(super) fn failed(error: ConnError) -> crate::Error {
+    match error {
+        ConnError::Version { daemon } => Error::BedsideProtocol(Some(daemon)),
+        error => Error::Bedside(error),
+    }
+    .into()
 }
 
 pub(super) struct Bedside {

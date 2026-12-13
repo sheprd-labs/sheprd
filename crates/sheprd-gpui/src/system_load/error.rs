@@ -7,9 +7,10 @@ pub enum Error {
     #[cfg(feature = "bedside")]
     #[error("Could not read this host's bedside daemon.")]
     Bedside(#[source] bedside_client::ConnError),
-    /// The daemon's protocol version (its info's `proto`), if it said.
+    /// The daemon's protocol version (its hello's or its info's `proto`), if
+    /// it said, when it is not this Sheprd's.
     #[cfg(feature = "bedside")]
-    #[error("This host's bedside speaks protocol {0:?}, which this Sheprd does not.")]
+    #[error("This host's bedside speaks protocol {0:?}, not this Sheprd's.")]
     BedsideProtocol(Option<u32>),
     /// A kind of host no bedside is asked on (WSL, cloud, demo).
     #[cfg(feature = "bedside")]

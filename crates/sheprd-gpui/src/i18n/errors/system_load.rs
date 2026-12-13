@@ -10,7 +10,20 @@ impl Localize for Error {
             Self::Bedside(_) => fl!("error-system-load-bedside"),
             #[cfg(feature = "bedside")]
             Self::BedsideProtocol(Some(version)) => {
-                fl!("error-system-load-bedside-protocol", version = *version)
+                let ours = bedside_client::proto::VERSION;
+                if *version < ours {
+                    fl!(
+                        "error-system-load-bedside-protocol-older",
+                        version = *version,
+                        ours = ours
+                    )
+                } else {
+                    fl!(
+                        "error-system-load-bedside-protocol-newer",
+                        version = *version,
+                        ours = ours
+                    )
+                }
             }
             #[cfg(feature = "bedside")]
             Self::BedsideProtocol(None) => fl!("error-system-load-bedside-protocol-unknown"),

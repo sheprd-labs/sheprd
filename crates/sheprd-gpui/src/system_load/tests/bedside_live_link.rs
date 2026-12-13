@@ -27,19 +27,15 @@ fn bedside_live_link_serves_requests_between_samples() {
         let mut source = Bedside::open(&host, false).unwrap();
         let link = source.link().clone();
         source.sample(false).unwrap();
-        if link.info().serves_listening() {
-            let started = Instant::now();
-            let listening = link.listening(Duration::from_secs(10)).unwrap();
-            eprintln!(
-                "{host:?}: {} listening sockets (complete: {}) in {:?}",
-                listening.listeners.len(),
-                listening.complete,
-                started.elapsed()
-            );
-            assert!(!listening.listeners.is_empty());
-        } else {
-            eprintln!("{host:?}: this daemon does not list listening sockets");
-        }
+        let started = Instant::now();
+        let listening = link.listening(Duration::from_secs(10)).unwrap();
+        eprintln!(
+            "{host:?}: {} listening sockets (complete: {}) in {:?}",
+            listening.listeners.len(),
+            listening.complete,
+            started.elapsed()
+        );
+        assert!(!listening.listeners.is_empty());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

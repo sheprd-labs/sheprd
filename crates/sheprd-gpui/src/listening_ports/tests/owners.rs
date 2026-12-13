@@ -146,7 +146,7 @@ fn a_bedside_daemons_listeners_are_given_their_panes() {
     use bedside_client::{proto, testing::FakeDaemon};
     let (mut client, daemon) = FakeDaemon::pair().unwrap();
     let served = daemon.serve(|kind, _, daemon| match kind {
-        proto::req::INFO => daemon.info("proto=3\nos=linux\nlistening=1\n"),
+        proto::req::INFO => daemon.info("proto=4\nos=linux\n"),
         proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
         proto::req::LISTENING => daemon.frame(
             proto::resp::LISTENING,

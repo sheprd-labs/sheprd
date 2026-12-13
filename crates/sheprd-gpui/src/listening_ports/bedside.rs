@@ -17,11 +17,10 @@ use crate::usage::Host;
 use bedside_client::{Proto, proto::info::Os};
 use std::{collections::HashMap, net::SocketAddr};
 
-/// Whether `link`'s daemon can list `host`'s ports: it serves `t`, and the
-/// host's environments can be read after it (a POSIX host).
+/// Whether `link`'s daemon can list `host`'s ports: every daemon serves `t`,
+/// and the host's environments can be read after it on a POSIX host.
 pub(super) fn serves(link: &crate::system_load::bedside::Link) -> bool {
-    let info = link.info();
-    info.serves_listening() && !matches!(info.os(), Some(Os::Windows))
+    !matches!(link.info().os(), Some(Os::Windows))
 }
 
 /// One answer for `host` in the lines every host's answer has: its

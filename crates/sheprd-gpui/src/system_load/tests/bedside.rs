@@ -4,7 +4,7 @@
 //! `SHEPRD_BEDSIDE_HOSTS`.
 use super::super::{
     Error, Reading, Taken,
-    bedside::{Bedside, Missing, unreachable},
+    bedside::{Bedside, Missing, failed, unreachable},
     history::{HISTORY, Trend},
 };
 use super::Sample;
@@ -88,8 +88,10 @@ fn a_bedside_host_reads_its_newest_sample() {
         ("a0.u", 1),
         ("a0.vram", 1),
         ("a0.vramt", 1),
+        ("fs.root.avail", 1),
+        ("fs.models.avail", 1),
     ];
-    let older = [0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1];
+    let older = [0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0];
     let newer = [
         255,
         150,
@@ -107,10 +109,13 @@ fn a_bedside_host_reads_its_newest_sample() {
         20,
         proto::NONE,
         512,
+        3000,
+        2,
     ];
     let (mut daemon, source) = daemon(
-        "host=box\nproto=3\nos=linux\ncores=12\nboot=1000\nfs.root=/\nfs.root.dev=nvme0n1\n\
-fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n",
+        "host=box\nproto=4\nos=linux\ncores=12\nboot=1000\nfs.root=/\nfs.root.dev=nvme0n1\n\
+fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu_series.g0=nvidia,g0.u,g0.mem,g0.memt,,\n\
+gpu.a0=Radeon\ngpu_series.a0=amd,a0.u,a0.vram,a0.vramt,,\n",
         series,
         &[(1_500, &older), (1_501, &newer)],
         None,
@@ -149,7 +154,8 @@ fs.models=/mnt/models\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n",
 #[test]
 fn cards_without_their_own_memory_report_only_how_busy_they_are() {
     let (mut daemon, source) = daemon(
-        "proto=3\nos=macos\ngpu.m0=Apple M1 Pro GPU\ngpu.v0=V3D\n",
+        "proto=4\nos=macos\ngpu.m0=Apple M1 Pro GPU\ngpu_series.m0=apple,m0.u,m0.mem,,,\n\
+gpu.v0=V3D\ngpu_series.v0=broadcom,v0.u,,,,\n",
         &[("m0.u", 1), ("m0.mem", 1), ("m0.memt", 1), ("v0.u", 1)],
         &[(10, &[30, 2048, 32768, 50])],
         None,
@@ -173,18 +179,21 @@ fn the_disk_is_the_filesystem_holding_home_directories() {
         ("fs.home.size", 1),
         ("fs.data.used", 1),
         ("fs.data.size", 1),
+        ("fs.root.avail", 1),
+        ("fs.home.avail", 1),
+        ("fs.data.avail", 1),
     ];
-    let values: &[i32] = &[10, 100, 20, 200, 30, 300];
+    let values: &[i32] = &[10, 100, 20, 200, 30, 300, 90, 180, 270];
     let disk = |text: &str, home: Option<&Path>| {
         let (_daemon, source) = daemon(text, series, &[(1, values)], home);
         source.unwrap().sample(false).unwrap().disk.unwrap().total / MIB
     };
-    let linux = "proto=3\nos=linux\nfs.root=/\nfs.home=/home\nfs.data=/srv/data\n";
+    let linux = "proto=4\nos=linux\nfs.root=/\nfs.home=/home\nfs.data=/srv/data\n";
     assert_eq!(disk(linux, None), 200);
     assert_eq!(disk(linux, Some(Path::new("/srv/data/me"))), 300);
     // `/homework` is not under `/home`.
     assert_eq!(disk(linux, Some(Path::new("/homework"))), 100);
-    let macos = "proto=3\nos=macos\nfs.root=/\nfs.data=/Volumes/Data\n";
+    let macos = "proto=4\nos=macos\nfs.root=/\nfs.data=/Volumes/Data\n";
     assert_eq!(disk(macos, None), 100);
 }
 
@@ -198,20 +207,21 @@ fn the_daemons_home_filesystem_is_the_disk() {
         ("fs.home.used", 1),
         ("fs.home.size", 1),
         ("fs.home.avail", 1),
+        ("fs.root.avail", 1),
     ];
     let (_daemon, source) = daemon(
-        "proto=3\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=root\n",
+        "proto=4\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=root\n",
         series,
-        &[(1, &[10, 100, 20, 200, 150])],
+        &[(1, &[10, 100, 20, 200, 150, 90])],
         Some(Path::new("/home/me")),
     );
     let disk = source.unwrap().sample(false).unwrap().disk.unwrap();
     assert_eq!((disk.available, disk.total), (90 * MIB, 100 * MIB));
-    // `.avail` is what is free to users when the daemon sends it.
+    // What is free to users is the filesystem's `.avail`.
     let (_daemon, source) = daemon(
-        "proto=3\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=home\n",
+        "proto=4\nos=linux\nfs.root=/\nfs.home=/home\nhome_fs=home\n",
         series,
-        &[(1, &[10, 100, 20, 200, 150])],
+        &[(1, &[10, 100, 20, 200, 150, 90])],
         None,
     );
     let disk = source.unwrap().sample(false).unwrap().disk.unwrap();
@@ -223,7 +233,7 @@ fn the_daemons_home_filesystem_is_the_disk() {
 #[test]
 fn a_card_is_read_by_the_series_its_daemon_names() {
     let (_daemon, source) = daemon(
-        "proto=3\nos=linux\ngpu.x0=Arc A770\ngpu_series.x0=intel,x0.busy,x0.vr,x0.vrt,,\n",
+        "proto=4\nos=linux\ngpu.x0=Arc A770\ngpu_series.x0=intel,x0.busy,x0.vr,x0.vrt,,\n",
         &[("x0.busy", 1), ("x0.vr", 1), ("x0.vrt", 1)],
         &[(1, &[64, 1024, 16384])],
         None,
@@ -237,7 +247,7 @@ fn a_card_is_read_by_the_series_its_daemon_names() {
 #[test]
 fn a_host_without_a_listed_home_filesystem_has_no_disk() {
     let (_daemon, source) = daemon(
-        "proto=3\nos=linux\nfs.data=/srv/data\n",
+        "proto=4\nos=linux\nfs.data=/srv/data\n",
         &[("fs.data.used", 1), ("fs.data.size", 1)],
         &[(1, &[1, 2])],
         None,
@@ -261,6 +271,24 @@ fn another_protocol_is_refused() {
         source.err().unwrap(),
         crate::Error::SystemLoad(Error::BedsideProtocol(None))
     ));
+}
+
+/// A daemon whose hello names another protocol says which side to upgrade.
+#[test]
+fn a_hello_of_another_version_says_which_side_to_upgrade() {
+    let older = failed(ConnError::Version { daemon: 3 });
+    assert!(matches!(
+        older,
+        crate::Error::SystemLoad(Error::BedsideProtocol(Some(3)))
+    ));
+    assert!(
+        older.localize().contains("bedside there"),
+        "{}",
+        older.localize()
+    );
+    let newer = failed(ConnError::Version { daemon: 5 }).localize();
+    assert!(newer.contains("Sheprd."), "{newer}");
+    assert!(!unreachable(&failed(ConnError::Version { daemon: 3 })));
 }
 
 /// A host whose `bedside connect --stdio` ends at once, as one without

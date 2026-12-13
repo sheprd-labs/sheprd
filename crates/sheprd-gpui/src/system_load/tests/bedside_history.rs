@@ -38,7 +38,7 @@ fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> Vec<u
         }
     }
     let mut out = Vec::new();
-    proto::encode_result(&mut out, &result);
+    proto::encode_history(&mut out, &result, None).unwrap();
     out
 }
 
@@ -65,7 +65,8 @@ fn query(daemon: &mut FakeDaemon) -> (i64, i64, u32, Vec<String>) {
     (int(0), int(8), step, names)
 }
 
-const CARDS: &str = "proto=3\nos=linux\ninterval=1\ngpu.g0=RTX 3090\ngpu.a0=Radeon\n";
+const CARDS: &str = "proto=4\nos=linux\ninterval=1\ngpu.g0=RTX 3090\n\
+gpu_series.g0=nvidia,g0.u,g0.mem,g0.memt,,\ngpu.a0=Radeon\ngpu_series.a0=amd,a0.u,a0.vram,a0.vramt,,\n";
 
 /// The window ends at the current bar, plus one for a clock running
 /// ahead, and starts [`HISTORY`] bars back; each bar is the mean of the
@@ -184,11 +185,11 @@ fn a_bedside_host_is_read_as_often_as_its_daemon_samples() {
         source.unwrap().interval()
     };
     assert_eq!(
-        fast("proto=3\n"),
+        fast("proto=4\n"),
         Duration::from_secs(1),
         "unsaid: a second"
     );
-    let quarter = fast("proto=3\ninterval=0.25\n");
+    let quarter = fast("proto=4\ninterval=0.25\n");
     assert_eq!(quarter, Duration::from_millis(250));
     assert_eq!(
         cadence::interval(Interval::Bedside, Some(quarter)),
@@ -209,7 +210,7 @@ fn a_bedside_host_is_read_as_often_as_its_daemon_samples() {
 #[test]
 fn live_samples_carry_the_daemons_clock() {
     let (mut daemon, source) = answering(
-        "proto=3\n",
+        "proto=4\n",
         &history(NOW, 1, &[("cpu", 10, &[&[10]])]),
         &[("cpu", 10)],
         &[],

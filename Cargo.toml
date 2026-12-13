@@ -51,9 +51,9 @@ regex                = "1.13"
 base64               = "0.23.1"
 # A host's bedside daemon as its load source (`sheprd-gpui`'s `bedside`):
 # local socket and child-process transports only, no TCP or tokens.
-# "0.3" while the [patch.crates-io] below points at bedside's main (still
-# numbered 0.3.0); "0.4" once that is published.
-bedside-client       = { default-features = false, version = "0.3" }
+# Protocol 4 (bedside 0.4); the [patch.crates-io] below points at bedside's
+# main until 0.4.0 is on crates.io.
+bedside-client       = { default-features = false, version = "0.4" }
 async-channel        = "2"
 bincode              = { default-features = false, features = ["serde", "std"], version = "2" }
 # Reads the Windows clipboard off the UI thread, sized before it is copied.
@@ -340,9 +340,7 @@ accesskit_macos = { git = "https://github.com/sheprd-labs/accesskit", rev = "d79
 # which would clash with Herdr's (crates/sheprd-gpui/windows.manifest); this
 # no-op stands in for it. See crates/embed-resource.
 embed-resource = { path = "crates/embed-resource" }
-# TEMPORARY: bedside-client's typed readings, requests while subscribed and
-# listening sockets are on bedside's main branch (pinned here), still 0.3.0, and
-# not on crates.io yet. Drop these two lines (and bump the requirement above
-# to "0.4") once bedside 0.4.0 is published.
-bedside-client = { git = "https://github.com/theontho/bedside", rev = "fefbcdaf8d7f4932596ad1782f253d29c8c214c8" }
-bedside-proto = { git = "https://github.com/theontho/bedside", rev = "fefbcdaf8d7f4932596ad1782f253d29c8c214c8" }
+# TEMPORARY: bedside 0.4.0 (protocol 4) is on bedside's main branch, pinned
+# here, and not on crates.io yet; bedside-client takes bedside-proto from the
+# same checkout. Drop this line once 0.4.0 is published.
+bedside-client = { git = "https://github.com/theontho/bedside", rev = "a4d5c58397adce356daf08b72a820767de049028" }
