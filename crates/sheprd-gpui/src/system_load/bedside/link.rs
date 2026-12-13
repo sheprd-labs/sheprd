@@ -329,7 +329,7 @@ impl Link {
     /// The active and recently cleared alerts; from a daemon with alert
     /// rules (`Info::serves_alerts`).
     pub(crate) fn alerts(&self, timeout: Duration) -> crate::Result<proto::alerts::Alerts> {
-        self.ask(timeout, Timed::alerts)
+        self.ask(timeout, |live| live.alerts())
     }
 
     /// The sensor readings (`n`), at most `max` of them, in the daemon's

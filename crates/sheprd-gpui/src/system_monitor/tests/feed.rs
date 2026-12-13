@@ -8,11 +8,24 @@ use crate::system_monitor::{
     feed::{Asker, Part, Update, Wants},
     span::Span,
 };
-use bedside_client::{SortKey, proto, proto::QueryResult};
+use bedside_client::{
+    SortKey, proto,
+    proto::{
+        QueryResult,
+        alerts::{Alert, Alerts, State},
+        events::{AgentSession, AgentState as Live, Event, EventKind, Job},
+        listening::{Listener, Listening, Proto},
+    },
+};
 use std::{
     sync::Mutex,
     time::{Duration, Instant, SystemTime},
 };
+
+/// `kind` as the daemon tells of it.
+fn event(kind: EventKind) -> Event {
+    Event::new(1_000, kind)
+}
 
 /// A link on a daemon that answers every request the reader sends, and
 /// records which it was asked, with the payload of history queries.
@@ -38,9 +51,15 @@ fn serving_events(events: bool) -> (Link, Arc<Mutex<Vec<u8>>>) {
                 );
                 daemon.frame(proto::resp::PROCS, text.as_bytes())
             }
-            proto::req::LISTENING => daemon.frame(
-                proto::resp::LISTENING,
-                b"t=5\ncomplete=1\nunreadable=0\n\ntcp\t0.0.0.0\t5173\t42\t7\t501\tnode\tnode vite\n",
+            proto::req::LISTENING => daemon.listening(
+                &Listening::default().with_time(5).with_listeners(vec![
+                    Listener::new(Proto::Tcp, [0, 0, 0, 0].into(), 5173)
+                        .with_pid(42)
+                        .with_ppid(7)
+                        .with_uid(501)
+                        .with_name("node")
+                        .with_args("node vite"),
+                ]),
             ),
             proto::req::AGENTS => daemon.frame(
                 proto::resp::AGENTS,
@@ -50,10 +69,14 @@ fn serving_events(events: bool) -> (Link, Arc<Mutex<Vec<u8>>>) {
                 proto::resp::JOBS,
                 br#"{"live":[{"lease":"L1","label":"cargo test","now":{"cpu":2.5,"mem":512}}],"done":[]}"#,
             ),
-            proto::req::ALERTS => daemon.frame(
-                proto::resp::ALERTS,
-                b"t=5\nstate=active\trule=disk_full\tsubject=fs.root.free%\tsince=1\tmsg=disk low\n",
-            ),
+            proto::req::ALERTS => daemon.alerts(&Alerts::default().with_t(5).with_list(vec![
+                Alert::default()
+                    .with_state(State::Active)
+                    .with_rule("disk_full")
+                    .with_subject("fs.root.free%")
+                    .with_since(1)
+                    .with_msg("disk low"),
+            ])),
             proto::req::QUERY => {
                 let mut result = QueryResult::new(&["cpu"], 0, 120, 60, "raw");
                 result.series[0].scale = 10;
@@ -250,11 +273,13 @@ fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
     );
     let at = |seconds| now + Duration::from_secs(seconds);
     // A job ending asks for the jobs a second later, not at their time.
-    link.note(
-        &proto::events::parse(b"t=1\nev=job.ended\tlease=L1\tlabel=cargo test\tstart=1\tend=2\n")
-            .unwrap()
-            .events,
-    );
+    link.note(&[event(EventKind::JobEnded(
+        Job::default()
+            .with_lease("L1")
+            .with_label("cargo test")
+            .with_start(1)
+            .with_end(2),
+    ))]);
     let asked = asker.ask(&link, &wants, at(1), SystemTime::now());
     assert_eq!(parts(&asked), [Part::Jobs]);
     // Without a listener event the sockets wait their minute; the parts
@@ -264,11 +289,11 @@ fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
         parts(&asked),
         [Part::Processes, Part::Agents, Part::Jobs, Part::Alerts]
     );
-    link.note(
-        &proto::events::parse(b"t=1\nev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\n")
-            .unwrap()
-            .events,
-    );
+    link.note(&[event(EventKind::ListenerOpened(Listener::new(
+        Proto::Tcp,
+        [127, 0, 0, 1].into(),
+        8080,
+    )))]);
     let asked = asker.ask(&link, &wants, at(13), SystemTime::now());
     assert_eq!(parts(&asked), [Part::Listening]);
     // A minute after they were last asked for, the sockets are due.
@@ -294,19 +319,16 @@ fn the_tooltip_counts_again_on_their_kinds_events() {
     // Past the timer of a daemon without events: nothing changed.
     counter.refresh(&with, now + Duration::from_secs(20));
     assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (1, 1));
-    with.note(
-        &proto::events::parse(b"t=1\nev=agent.waiting\tid=3\tkind=claude\tstate=idle\n")
-            .unwrap()
-            .events,
-    );
+    with.note(&[event(EventKind::AgentWaiting(
+        AgentSession::default()
+            .with_id(3)
+            .with_kind("claude")
+            .with_state(Live::Idle),
+    ))]);
     counter.refresh(&with, now + Duration::from_secs(21));
     assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (2, 1));
     // A lost queue asks for every count.
-    with.note(
-        &proto::events::parse(b"t=1\nev=resync\tdropped=2000\n")
-            .unwrap()
-            .events,
-    );
+    with.note(&[event(EventKind::Resync { dropped: 2000 })]);
     counter.refresh(&with, now + Duration::from_secs(22));
     assert_eq!(
         (

@@ -185,8 +185,7 @@ fn readings_are_coloured_by_heat_or_share() {
     assert_eq!(sensors::value_text(&entry), "100°C");
     entry.value = Value::Number(150.);
     assert_eq!(sensors::shade(&entry), Shade::Heat(1.), "capped");
-    let mut fan = Entry::new(Group::Fans, "Fan 0", Unit::Rpm, Value::Number(2320.));
-    fan.max = Some(4640.);
+    let fan = Entry::new(Group::Fans, "Fan 0", Unit::Rpm, Value::Number(2320.)).with_max(4640.);
     assert_eq!(sensors::shade(&fan), Shade::Share(0.5));
     assert_eq!(sensors::value_text(&fan), "2320rpm");
     let rail = Entry::new(Group::Power, "PSTR", Unit::Watts, Value::Number(32.8));
