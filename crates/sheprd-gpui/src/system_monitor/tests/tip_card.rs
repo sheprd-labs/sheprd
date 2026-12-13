@@ -60,7 +60,7 @@ fn hovering_asks_the_daemon_nothing(cx: &mut gpui::TestAppContext) {
         daemon.directory(&[("cpu", 10)])
     });
     let live = client.subscribe().unwrap();
-    let link = Arc::new(Link::new(Info::parse(INFO.as_bytes()), live, None));
+    let link = Arc::new(Link::new(Info::parse(INFO.as_bytes()), live, false, None));
     register_for_tests(&Host::Local, &link);
     let (_view, cx) = window(cx, true);
     // The window's own first ticks (its history fill) come before the

@@ -11,7 +11,7 @@ use super::{columns::Columns, sensors, span::Span};
 use crate::{
     system_load::{
         Stop,
-        bedside::{self, Link, records},
+        bedside::{self, Changed, Link, records},
     },
     usage::Host,
 };
@@ -57,14 +57,30 @@ pub(crate) enum Part {
 
 impl Part {
     /// How often it is asked again; history follows its span instead.
-    fn every(self) -> Duration {
+    /// `events`: the daemon tells of changes of this part's kind, and it
+    /// is asked at once on one ([`Self::changed`]). Listening sockets
+    /// change only by those; agents and jobs carry usage that moves
+    /// between them, and alerts their values.
+    fn every(self, events: bool) -> Duration {
         Duration::from_secs(match self {
             Self::Processes => 2,
             // As bedside's TUI asks; the daemon re-reads them every few
             // seconds at most.
             Self::Agents | Self::Jobs | Self::Sensors => 5,
+            Self::Listening if events => 60,
             Self::History | Self::Listening | Self::Alerts => 10,
         })
+    }
+
+    /// The kind of the daemon's events that changes this part's answer.
+    fn changed(self) -> Option<Changed> {
+        match self {
+            Self::Listening => Some(Changed::Listening),
+            Self::Agents => Some(Changed::Agents),
+            Self::Jobs => Some(Changed::Jobs),
+            Self::Alerts => Some(Changed::Alerts),
+            Self::History | Self::Processes | Self::Sensors => None,
+        }
     }
 }
 
@@ -161,13 +177,21 @@ fn run(host: &Host, shared: &Shared, send: &mpsc::Sender<Update>) {
     }
 }
 
+/// The link's changes of `part`'s kind so far; 0 for a part no event
+/// changes.
+fn changes(link: &Link, part: Part) -> u64 {
+    part.changed().map_or(0, |kind| link.changes(kind))
+}
+
 /// The series a span's history was read for.
 type Series = Arc<[Arc<str>]>;
 
 /// When each kind of answer is due, and which history was read for what.
 #[derive(Debug, Default)]
 pub(crate) struct Asker {
-    asked: HashMap<Part, Instant>,
+    /// When each part was asked for, and the link's changes of its kind
+    /// then.
+    asked: HashMap<Part, (Instant, u64)>,
     /// The sort key the last processes were asked by.
     sort: Option<SortKey>,
     /// When each span was read, and for which series.
@@ -203,10 +227,11 @@ impl Asker {
             (Part::Sensors, info.get("sensors").is_some()), // i18n: data
         ];
         for (part, served) in served {
-            if !served || !self.due(part, now) {
+            if !served || !self.due(link, part, now) {
                 continue;
             }
-            self.asked.insert(part, now);
+            // Marked before asking: an event during the answer asks again.
+            self.asked.insert(part, (now, changes(link, part)));
             let answer = match part {
                 Part::Processes => {
                     self.sort = Some(wants.sort);
@@ -233,10 +258,14 @@ impl Asker {
         updates
     }
 
-    fn due(&self, part: Part, now: Instant) -> bool {
-        self.asked
-            .get(&part)
-            .is_none_or(|asked| now.saturating_duration_since(*asked) >= part.every())
+    /// Whether `part` is due: its time has come, or the daemon told of a
+    /// change of its kind since it was asked for.
+    fn due(&self, link: &Link, part: Part, now: Instant) -> bool {
+        let events = link.has_events();
+        self.asked.get(&part).is_none_or(|(asked, seen)| {
+            now.saturating_duration_since(*asked) >= part.every(events)
+                || (events && *seen != changes(link, part))
+        })
     }
 
     /// The span's history, when it was not read for these series yet, or

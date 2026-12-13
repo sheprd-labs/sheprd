@@ -3,7 +3,7 @@
 //! span and series, and the processes again at once when their order
 //! changes.
 use super::*;
-use crate::system_load::bedside::{Link, records::AgentState};
+use crate::system_load::bedside::{Counter, Link, records::AgentState};
 use crate::system_monitor::{
     feed::{Asker, Part, Update, Wants},
     span::Span,
@@ -17,6 +17,11 @@ use std::{
 /// A link on a daemon that answers every request the reader sends, and
 /// records which it was asked, with the payload of history queries.
 fn serving() -> (Link, Arc<Mutex<Vec<u8>>>) {
+    serving_events(false)
+}
+
+/// [`serving`], from a daemon that sends events when `events`.
+fn serving_events(events: bool) -> (Link, Arc<Mutex<Vec<u8>>>) {
     let (client, daemon) = FakeDaemon::pair().unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = asked.clone();
@@ -59,7 +64,10 @@ fn serving() -> (Link, Arc<Mutex<Vec<u8>>>) {
         }
     });
     let live = client.subscribe().unwrap();
-    (Link::new(Info::parse(INFO.as_bytes()), live, false, None), asked)
+    (
+        Link::new(Info::parse(INFO.as_bytes()), live, events, None),
+        asked,
+    )
 }
 
 fn wants(span: Span, sort: SortKey, series: &Arc<[Arc<str>]>) -> Wants {
@@ -210,4 +218,104 @@ fn a_daemon_serving_nothing_more_is_not_asked() {
     let link = Link::new(Info::parse(b"proto=3\n"), live, false, None);
     assert_eq!(Counts::ask(&link), Counts::default());
     assert_eq!(*asked.lock().unwrap(), [proto::req::SUBSCRIBE]);
+}
+
+/// The parts one call asked for.
+fn parts(updates: &[Update]) -> Vec<Part> {
+    updates
+        .iter()
+        .map(|update| match update {
+            Update::History(..) => Part::History,
+            Update::Processes(_) => Part::Processes,
+            Update::Listening(_) => Part::Listening,
+            Update::Agents(_) => Part::Agents,
+            Update::Jobs(_) => Part::Jobs,
+            Update::Alerts(_) => Part::Alerts,
+            Update::Sensors(_) => Part::Sensors,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
+    let (link, _asked) = serving_events(true);
+    let none: Arc<[Arc<str>]> = Vec::new().into();
+    let wants = wants(Span::Hour, SortKey::Cpu, &none);
+    let mut asker = Asker::default();
+    let now = Instant::now();
+    assert_eq!(
+        parts(&asker.ask(&link, &wants, now, SystemTime::now())).len(),
+        5
+    );
+    let at = |seconds| now + Duration::from_secs(seconds);
+    // A job ending asks for the jobs a second later, not at their time.
+    link.note(&proto::events::parse(
+        b"t=1\nev=job.ended\tlease=L1\tlabel=cargo test\tstart=1\tend=2\n",
+    ));
+    let asked = asker.ask(&link, &wants, at(1), SystemTime::now());
+    assert_eq!(parts(&asked), [Part::Jobs]);
+    // Without a listener event the sockets wait their minute; the parts
+    // whose rows carry usage keep their time.
+    let asked = asker.ask(&link, &wants, at(12), SystemTime::now());
+    assert_eq!(
+        parts(&asked),
+        [Part::Processes, Part::Agents, Part::Jobs, Part::Alerts]
+    );
+    link.note(&proto::events::parse(
+        b"t=1\nev=listener.opened\tproto=tcp\taddr=127.0.0.1\tport=8080\n",
+    ));
+    let asked = asker.ask(&link, &wants, at(13), SystemTime::now());
+    assert_eq!(parts(&asked), [Part::Listening]);
+    // A minute after they were last asked for, the sockets are due.
+    assert!(parts(&asker.ask(&link, &wants, at(74), SystemTime::now())).contains(&Part::Listening));
+}
+
+#[test]
+fn the_tooltip_counts_again_on_their_kinds_events() {
+    let (with, asked) = serving_events(true);
+    let count = |kind| {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| **asked == kind)
+            .count()
+    };
+    let mut counter = Counter::default();
+    let now = Instant::now();
+    counter.refresh(&with, now);
+    assert_eq!(counter.counts.jobs, Some(1));
+    assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (1, 1));
+    // Past the timer of a daemon without events: nothing changed.
+    counter.refresh(&with, now + Duration::from_secs(20));
+    assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (1, 1));
+    with.note(&proto::events::parse(
+        b"t=1\nev=agent.waiting\tid=3\tkind=claude\tstate=idle\n",
+    ));
+    counter.refresh(&with, now + Duration::from_secs(21));
+    assert_eq!((count(proto::req::AGENTS), count(proto::req::JOBS)), (2, 1));
+    // A lost queue asks for every count.
+    with.note(&proto::events::parse(b"t=1\nev=resync\tdropped=2000\n"));
+    counter.refresh(&with, now + Duration::from_secs(22));
+    assert_eq!(
+        (
+            count(proto::req::AGENTS),
+            count(proto::req::JOBS),
+            count(proto::req::ALERTS)
+        ),
+        (3, 2, 2)
+    );
+    // Without events, on the timer.
+    let (without, asked) = serving();
+    let mut counter = Counter::default();
+    counter.refresh(&without, now);
+    counter.refresh(&without, now + Duration::from_secs(20));
+    let jobs = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|asked| **asked == proto::req::JOBS)
+        .count();
+    assert_eq!(jobs, 2);
 }

@@ -25,7 +25,7 @@ mod read;
 pub(crate) mod records;
 
 pub(super) use backfill::Backfill;
-pub(crate) use glance::{Counts, Glance};
+pub(crate) use glance::{Counter, Counts, Glance};
 pub(super) use link::register;
 #[cfg(test)]
 pub(crate) use link::register_for_tests;
@@ -247,7 +247,7 @@ pub(super) struct Bedside {
     /// The newest sample read, whole.
     last: Option<OwnedSample>,
     /// The counts no sample carries.
-    counter: glance::Counter,
+    counter: Counter,
     /// The CPU's recent shares.
     recent: glance::Recent,
 }
@@ -318,7 +318,7 @@ impl Bedside {
         Ok(Self {
             info: shared,
             last: None,
-            counter: glance::Counter::default(),
+            counter: Counter::default(),
             recent: glance::Recent::default(),
             link: std::sync::Arc::new(Link::new(info, live, events, channel)),
             host,

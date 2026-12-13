@@ -1,10 +1,12 @@
 //! Everything a bedside host's newest sample says, kept whole for the rich
 //! tooltip and the System monitor's live graphs, with the daemon's info and
 //! a few counts no sample carries: coding agents working and waiting, jobs
-//! running and alerts active. The counts are asked for every [`COUNTS`]
-//! on the sampler's own connection, only of a daemon that serves them.
+//! running and alerts active. The counts are asked for on the sampler's
+//! own connection, only of a daemon that serves them: when its events
+//! tell of a change of that kind, or every [`COUNTS`] from a daemon
+//! without events.
 
-use super::{Link, records};
+use super::{Changed, Link, records};
 use bedside_client::{Info, OwnedSample};
 use std::{
     collections::VecDeque,
@@ -12,8 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How often the counts are asked for again.
+/// How often the counts are asked for again, from a daemon without events.
 pub(crate) const COUNTS: Duration = Duration::from_secs(15);
+/// How often a count is asked for again from a daemon with events that
+/// told of no change of its kind: a net for an event lost on the way.
+pub(crate) const QUIET_COUNTS: Duration = Duration::from_secs(5 * 60);
+/// The kinds counted, in the order [`Counter`] keeps them.
+const KINDS: [Changed; 3] = [Changed::Agents, Changed::Jobs, Changed::Alerts];
 /// The longest a count's answer is waited for: a slow one is skipped
 /// rather than holding the next sample.
 const COUNT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -30,42 +37,57 @@ pub(crate) struct Counts {
 
 impl Counts {
     /// Asks `link`'s daemon for each count it serves.
+    #[cfg(test)]
     pub(crate) fn ask(link: &Link) -> Self {
+        let mut counts = Self::default();
+        for kind in KINDS {
+            counts.ask_kind(link, kind);
+        }
+        counts
+    }
+
+    /// Asks `link`'s daemon for the count of `kind`, if it serves it.
+    fn ask_kind(&mut self, link: &Link, kind: Changed) {
         let info = link.info();
-        let agents = info
-            .serves_agents()
-            .then(|| link.agents(false, COUNT_TIMEOUT))
-            .and_then(|answer| {
-                answer
-                    .and_then(|json| records::agents(&json))
-                    .map_err(note)
-                    .ok()
-            });
-        let (agents_working, agents_waiting) = match agents {
-            Some(agents) => {
-                let (working, waiting) = Self::states(&agents);
-                (Some(working), Some(waiting))
+        match kind {
+            Changed::Agents => {
+                let agents = info
+                    .serves_agents()
+                    .then(|| link.agents(false, COUNT_TIMEOUT))
+                    .and_then(|answer| {
+                        answer
+                            .and_then(|json| records::agents(&json))
+                            .map_err(note)
+                            .ok()
+                    });
+                (self.agents_working, self.agents_waiting) = match agents {
+                    Some(agents) => {
+                        let (working, waiting) = Self::states(&agents);
+                        (Some(working), Some(waiting))
+                    }
+                    None => (None, None),
+                };
             }
-            None => (None, None),
-        };
-        Self {
-            agents_working,
-            agents_waiting,
-            jobs: info
-                .tracks_jobs()
-                .then(|| link.jobs(COUNT_TIMEOUT))
-                .and_then(|answer| {
-                    answer
-                        .and_then(|json| records::jobs(&json))
-                        .map_err(note)
-                        .ok()
-                })
-                .map(|jobs| count(jobs.len())),
-            alerts: info
-                .serves_alerts()
-                .then(|| link.alerts(COUNT_TIMEOUT))
-                .and_then(|answer| answer.map_err(note).ok())
-                .map(|alerts| count(alerts.active().count())),
+            Changed::Jobs => {
+                self.jobs = info
+                    .tracks_jobs()
+                    .then(|| link.jobs(COUNT_TIMEOUT))
+                    .and_then(|answer| {
+                        answer
+                            .and_then(|json| records::jobs(&json))
+                            .map_err(note)
+                            .ok()
+                    })
+                    .map(|jobs| count(jobs.len()));
+            }
+            Changed::Alerts => {
+                self.alerts = info
+                    .serves_alerts()
+                    .then(|| link.alerts(COUNT_TIMEOUT))
+                    .and_then(|answer| answer.map_err(note).ok())
+                    .map(|alerts| count(alerts.active().count()));
+            }
+            Changed::Listening => {}
         }
     }
 
@@ -140,23 +162,36 @@ impl PartialEq for Glance {
     }
 }
 
-/// When the counts are due again, and the last read.
+/// When each count is due again, and the last read.
 #[derive(Debug, Default)]
-pub(super) struct Counter {
+pub(crate) struct Counter {
     pub counts: Counts,
-    asked: Option<Instant>,
+    /// For each of [`KINDS`], the link's changes of that kind when it was
+    /// last asked for, and when.
+    asked: [Option<(u64, Instant)>; 3],
 }
 
 impl Counter {
-    /// Asks again when [`COUNTS`] have passed since the last time.
-    pub(super) fn refresh(&mut self, link: &Link, now: Instant) {
-        if self
-            .asked
-            .is_some_and(|asked| now.saturating_duration_since(asked) < COUNTS)
-        {
-            return;
+    /// Asks again for each count whose kind the daemon's events changed,
+    /// or, without events, when [`COUNTS`] have passed; and for any when
+    /// [`QUIET_COUNTS`] have.
+    pub(crate) fn refresh(&mut self, link: &Link, now: Instant) {
+        for (kind, asked) in KINDS.into_iter().zip(&mut self.asked) {
+            let changes = link.changes(kind);
+            let due = asked.is_none_or(|(seen, at)| {
+                let quiet = now.saturating_duration_since(at);
+                if link.has_events() {
+                    seen != changes || quiet >= QUIET_COUNTS
+                } else {
+                    quiet >= COUNTS
+                }
+            });
+            if due {
+                // Marked before asking: an event during the answer asks
+                // again.
+                *asked = Some((changes, now));
+                self.counts.ask_kind(link, kind);
+            }
         }
-        self.asked = Some(now);
-        self.counts = Counts::ask(link);
     }
 }
