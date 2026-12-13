@@ -43,7 +43,9 @@ impl Backfill {
         // One slot past the newest, for a daemon whose clock runs ahead.
         let (start, end) = (slot_start(oldest), slot_start(newest.saturating_add(2)));
         let answer =
-            client.history_with_timeout(start, end, BAR.as_secs() as u32, &names, Some(TIMEOUT));
+            client
+                .with_timeout(Some(TIMEOUT))
+                .history(start, end, BAR.as_secs() as u32, &names);
         match answer {
             Ok(frame) => Some(Self::read(&frame, &names[1..])),
             Err(error) => {

@@ -9,7 +9,7 @@ use super::super::{
 };
 use super::Sample;
 use crate::{i18n::errors::Localize, usage::Host};
-use bedside_client::{Client, ConnError, proto, testing::FakeDaemon};
+use bedside_client::{Client, ConnError, proto, proto::QueryResult, testing::FakeDaemon};
 use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
@@ -26,31 +26,15 @@ fn daemon(
     samples: &[(i64, &[i32])],
     home: Option<&Path>,
 ) -> (FakeDaemon, crate::Result<Bedside>) {
-    answering(
-        text,
-        &refused(),
-        series,
-        samples,
-        home,
-        false,
-        SystemTime::now(),
-    )
+    answering(text, None, series, samples, home, false, SystemTime::now())
 }
 
-/// The daemon refusing a request, as one without it does.
-pub(super) fn refused() -> Vec<u8> {
-    let mut out = Vec::new();
-    let at = proto::begin(&mut out, proto::resp::ERR);
-    out.extend_from_slice(proto::err::UNKNOWN_REQUEST.as_bytes());
-    proto::end(&mut out, at);
-    out
-}
-
-/// As [`daemon`], answering the history query with the frames `history`;
-/// `gpu` asks for the cards' history too, and `now` ends the window.
+/// As [`daemon`], answering the history query with `history` (None: an
+/// unknown request, as a daemon without history answers); `gpu` asks for
+/// the cards' history too, and `now` ends the window.
 pub(super) fn answering(
     text: &str,
-    history: &[u8],
+    history: Option<&QueryResult>,
     series: &[(&str, u32)],
     samples: &[(i64, &[i32])],
     home: Option<&Path>,
@@ -59,7 +43,10 @@ pub(super) fn answering(
 ) -> (FakeDaemon, crate::Result<Bedside>) {
     let (client, mut daemon) = FakeDaemon::pair().unwrap();
     daemon.info(text).unwrap();
-    daemon.raw(history).unwrap();
+    match history {
+        Some(history) => daemon.history(history).unwrap(),
+        None => daemon.error(proto::err::UNKNOWN_REQUEST).unwrap(),
+    }
     daemon.directory(series).unwrap();
     for (time, values) in samples {
         daemon.live(*time, values).unwrap();

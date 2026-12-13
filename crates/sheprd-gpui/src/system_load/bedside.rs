@@ -268,19 +268,24 @@ impl Bedside {
         let sample = self.host.sample(&live, gpu);
         // The events that came with it; a closed connection shows at the
         // next sample.
-        if self.link.has_events() {
-            if let Ok(events) = subscription.events() {
-                self.link.note(&events);
+        if self.link.has_events()
+            && let Ok(drained) = subscription.drain_events()
+        {
+            self.link.note(&drained.events);
+            for line in drained.malformed {
+                tracing::debug!(
+                    category = "system-load",
+                    why = line.why,
+                    line = %line.line,
+                    "a bedside event did not read"
+                );
             }
-            if let Ok(malformed) = subscription.malformed_events() {
-                for line in malformed {
-                    tracing::debug!(
-                        category = "system-load",
-                        why = line.why,
-                        line = %line.line,
-                        "a bedside event did not read"
-                    );
-                }
+            if drained.malformed_dropped > 0 {
+                tracing::debug!(
+                    category = "system-load",
+                    lost = drained.malformed_dropped,
+                    "more bedside events did not read"
+                );
             }
         }
         Ok(sample)

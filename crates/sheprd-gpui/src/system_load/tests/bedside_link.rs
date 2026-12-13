@@ -3,7 +3,13 @@
 //! samples, and it goes with the sampler.
 use super::super::bedside::{self, Bedside};
 use crate::usage::Host;
-use bedside_client::{proto, testing::FakeDaemon};
+use bedside_client::{
+    proto::{
+        self,
+        listening::{Listener, Listening, Proto},
+    },
+    testing::FakeDaemon,
+};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A sampler on a daemon that answers info, refuses history, sends a
@@ -29,10 +35,14 @@ fn serving() -> (
             // A sample arrives before the answer: it is held for the
             // sampler, not taken for the answer.
             daemon.live(time, &[200])?;
-            daemon.frame(
-                proto::resp::LISTENING,
-                b"t=5\ncomplete=1\nunreadable=0\n\ntcp\t0.0.0.0\t5173\t42\t7\t501\tnode\tnode vite\n",
-            )
+            daemon.listening(&Listening::default().with_time(5).with_listeners(vec![
+                    Listener::new(Proto::Tcp, [0, 0, 0, 0].into(), 5173)
+                        .with_pid(42)
+                        .with_ppid(7)
+                        .with_uid(501)
+                        .with_name("node")
+                        .with_args("node vite"),
+                ]))
         }
         _ => daemon.error(proto::err::UNKNOWN_REQUEST),
     });

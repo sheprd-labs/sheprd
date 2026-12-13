@@ -143,20 +143,37 @@ fn this_machine_is_read_without_starting_a_program() {
 #[cfg(feature = "bedside")]
 #[test]
 fn a_bedside_daemons_listeners_are_given_their_panes() {
-    use bedside_client::{proto, testing::FakeDaemon};
+    use bedside_client::{
+        proto::{
+            self,
+            listening::{Listener, Listening, Proto},
+        },
+        testing::FakeDaemon,
+    };
+    let node = |proto, addr: &str, port, pid, args: &str| {
+        Listener::new(proto, addr.parse().unwrap(), port)
+            .with_pid(pid)
+            .with_ppid(7)
+            .with_uid(501)
+            .with_name("node")
+            .with_args(args)
+    };
+    let listening = Listening::default()
+        .with_time(5)
+        .with_complete(false)
+        .with_unreadable(1)
+        .with_listeners(vec![
+            node(Proto::Tcp, "0.0.0.0", 5173, 42, "node vite"),
+            node(Proto::Tcp, "::1", 5173, 42, "node vite"),
+            node(Proto::Udp, "0.0.0.0", 5353, 42, "node vite"),
+            Listener::new(Proto::Tcp, "127.0.0.1".parse().unwrap(), 8080).with_uid(0),
+            node(Proto::Tcp, "0.0.0.0", 9229, 43, "node --inspect"),
+        ]);
     let (mut client, daemon) = FakeDaemon::pair().unwrap();
-    let served = daemon.serve(|kind, _, daemon| match kind {
+    let served = daemon.serve(move |kind, _, daemon| match kind {
         proto::req::INFO => daemon.info("proto=4\nos=linux\n"),
         proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
-        proto::req::LISTENING => daemon.frame(
-            proto::resp::LISTENING,
-            b"t=5\ncomplete=0\nunreadable=1\n\n\
-              tcp\t0.0.0.0\t5173\t42\t7\t501\tnode\tnode vite\n\
-              tcp\t::1\t5173\t42\t7\t501\tnode\tnode vite\n\
-              udp\t0.0.0.0\t5353\t42\t7\t501\tnode\tnode vite\n\
-              tcp\t127.0.0.1\t8080\t-\t-\t0\t-\t-\n\
-              tcp\t0.0.0.0\t9229\t43\t7\t501\tnode\tnode --inspect\n",
-        ),
+        proto::req::LISTENING => daemon.listening(&listening),
         _ => daemon.error(proto::err::UNKNOWN_REQUEST),
     });
     let info = client.info().unwrap();
@@ -193,7 +210,7 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     use std::time::{Duration, Instant};
     let link = |events| {
         let (mut client, daemon) = FakeDaemon::pair().unwrap();
-        let served = daemon.serve(|kind, _, daemon| match kind {
+        let served = daemon.serve(move |kind, _, daemon| match kind {
             proto::req::INFO => daemon.info("proto=4\nos=linux\n"),
             proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
             _ => daemon.error(proto::err::UNKNOWN_REQUEST),

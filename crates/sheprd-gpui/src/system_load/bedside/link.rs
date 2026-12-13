@@ -14,9 +14,7 @@
 
 use super::super::Error;
 use crate::usage::Host;
-use bedside_client::{
-    ConnError, Event, EventKind, Info, Listening, ListeningRequest, Subscription, proto,
-};
+use bedside_client::{ConnError, Event, EventKind, Info, Listening, Subscription};
 use std::{
     collections::HashMap,
     sync::{
@@ -153,14 +151,10 @@ impl Link {
     /// sampler holds it, then up to `timeout` for the answer.
     pub(crate) fn listening(&self, timeout: Duration) -> crate::Result<Listening> {
         // No environment variables: the listeners' are read separately.
-        let frame = ListeningRequest::new().frame().map_err(failed)?;
-        let answer = self
-            .live()
-            .request_with_timeout(&frame, proto::resp::LISTENING, Some(timeout))
-            .map_err(failed)?;
-        proto::listening::parse(&answer)
-            // i18n: data
-            .map_err(|_| failed(ConnError::corrupt("listening sockets")))
+        self.live()
+            .with_timeout(Some(timeout))
+            .listening_report()
+            .map_err(failed)
     }
 
     /// The stored history of `names` over `start..end` (Unix seconds) in
@@ -174,7 +168,8 @@ impl Link {
         timeout: Duration,
     ) -> crate::Result<bedside_client::RFrame> {
         self.live()
-            .history_with_timeout(start, end, step, names, Some(timeout))
+            .with_timeout(Some(timeout))
+            .history(start, end, step, names)
             .map_err(failed)
     }
 }

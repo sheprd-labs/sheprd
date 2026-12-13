@@ -6,7 +6,7 @@ use super::super::{
     history::{HISTORY, Trend},
 };
 use super::Sample;
-use super::bedside::{answering, refused};
+use super::bedside::answering;
 use crate::config::system_load::Interval;
 use bedside_client::{
     proto::{self, Agg, QueryResult, req},
@@ -21,9 +21,9 @@ fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(NOW as u64)
 }
 
-/// An `R` answer over `[start, start + 2 × buckets)` in 2-second buckets:
+/// A history answer over `[start, start + 2 × buckets)` in 2-second buckets:
 /// for each series its scale and, per bucket, the raw values in it.
-fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> Vec<u8> {
+fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> QueryResult {
     let names: Vec<&str> = series.iter().map(|(name, ..)| *name).collect();
     let mut result = QueryResult::new(&names, start, start + 2 * buckets, 2, "raw");
     for (index, (_, scale, values)) in series.iter().enumerate() {
@@ -37,9 +37,7 @@ fn history(start: i64, buckets: i64, series: &[(&str, u32, &[&[i64]])]) -> Vec<u
             series.aggs[bucket] = agg;
         }
     }
-    let mut out = Vec::new();
-    proto::history_frame(&mut out, &result, None).unwrap();
-    out
+    result
 }
 
 /// The history query the client sent: start, end, step and names.
@@ -47,22 +45,18 @@ fn query(daemon: &mut FakeDaemon) -> (i64, i64, u32, Vec<String>) {
     assert_eq!(daemon.request().unwrap().0, req::INFO, "info first");
     let (kind, body) = daemon.request().unwrap();
     assert_eq!(kind, req::QUERY, "then the history query");
-    let int = |at: usize| i64::from_le_bytes(body[at..at + 8].try_into().unwrap());
-    let step = u32::from_le_bytes(body[16..20].try_into().unwrap());
-    let count = u16::from_le_bytes(body[20..22].try_into().unwrap());
-    let mut names = Vec::new();
-    let mut at = 22;
-    for _ in 0..count {
-        let length = u16::from_le_bytes(body[at..at + 2].try_into().unwrap()) as usize;
-        names.push(String::from_utf8(body[at + 2..at + 2 + length].to_vec()).unwrap());
-        at += 2 + length;
-    }
+    let query = proto::decode_query(&body).unwrap();
+    let names = query
+        .names
+        .iter()
+        .map(|name| String::from_utf8(name.to_vec()).unwrap())
+        .collect();
     assert_eq!(
         daemon.request().unwrap().0,
         req::SUBSCRIBE,
         "then the subscription"
     );
-    (int(0), int(8), step, names)
+    (query.start, query.stop, query.step, names)
 }
 
 const CARDS: &str = "proto=4\nos=linux\ninterval=1\ngpu.g0=RTX 3090\n\
@@ -89,7 +83,7 @@ fn connecting_fills_the_graphs_from_the_daemons_history() {
     let series: &[(&str, u32)] = &[("cpu", 10), ("g0.u", 1), ("a0.u", 1)];
     let (mut daemon, source) = answering(
         CARDS,
-        &answer,
+        Some(&answer),
         series,
         &[(NOW, &[555, 50, 30])],
         None,
@@ -122,7 +116,7 @@ fn connecting_fills_the_graphs_from_the_daemons_history() {
 fn a_daemon_without_history_is_read_live() {
     let (mut daemon, source) = answering(
         CARDS,
-        &refused(),
+        None,
         &[("cpu", 10)],
         &[(NOW, &[123])],
         None,
@@ -161,7 +155,7 @@ fn a_reconnect_fills_the_gap() {
     );
     let (_daemon, source) = answering(
         CARDS,
-        &answer,
+        Some(&answer),
         &[("cpu", 10)],
         &[(NOW, &[0])],
         None,
@@ -181,7 +175,7 @@ fn a_reconnect_fills_the_gap() {
 #[test]
 fn a_bedside_host_is_read_as_often_as_its_daemon_samples() {
     let fast = |text: &str| {
-        let (_daemon, source) = answering(text, &refused(), &[], &[], None, false, now());
+        let (_daemon, source) = answering(text, None, &[], &[], None, false, now());
         source.unwrap().interval()
     };
     assert_eq!(
@@ -211,7 +205,7 @@ fn a_bedside_host_is_read_as_often_as_its_daemon_samples() {
 fn live_samples_carry_the_daemons_clock() {
     let (mut daemon, source) = answering(
         "proto=4\n",
-        &history(NOW, 1, &[("cpu", 10, &[&[10]])]),
+        Some(&history(NOW, 1, &[("cpu", 10, &[&[10]])])),
         &[("cpu", 10)],
         &[],
         None,
