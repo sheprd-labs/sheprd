@@ -1406,8 +1406,8 @@ and memory** in Settings, to hide it. Sampling then stops while no
 [Devices overview](#devices-overview) is open, unless `record_capacity`
 keeps it going for the [capacity history](#capacity-history).
 
-With **Load from bedside** turned on in Settings > Labs (`[features] bedside
-= true`; off by default), this machine and SSH hosts that run a
+With **Read from bedside** on in Settings > Labs (`[features] bedside`; on
+by default), this machine and SSH hosts that run a
 [bedside](https://github.com/theontho/bedside) daemon are read from it
 instead: CPU, memory, cores, load averages, uptime, the disk holding home
 directories, and each GPU's usage and video memory (NVIDIA, AMD, Apple, and
@@ -1507,13 +1507,15 @@ OS. A connected remote host runs `ss -ltnp` (Linux) or `lsof -iTCP
 through `wsl.exe` (see [WSL distributions](#wsl-distributions)), then one
 more step that reads every listener's environment and command line at
 once (one `grep` over `/proc` on Linux, two `ps` on macOS), rather than a
-dozen short programs per listener. With **Load from bedside** on
+dozen short programs per listener. With **Read from bedside** on
 (`[features] bedside`), this machine and SSH hosts whose
 [bedside](https://github.com/theontho/bedside) daemon lists listening
 sockets (bedside after 0.3.0) are read from it instead, on the connection
 their CPU and memory are read on: the daemon gives each socket's process,
 parent and command line, so no `ss` or `lsof` runs, and only the
-environment step does (in Sheprd for this machine). A host whose daemon
+environment step does (in Sheprd for this machine). A daemon that tells of
+sockets opening and closing as they happen is asked again only then, or
+after a quiet minute, rather than every 5 seconds. A host whose daemon
 does not list them, or whose load is not being read, is scanned as above.
 Windows has neither tool: a Windows SSH host runs `Get-NetTCPConnection` in
 a PowerShell kept open over SSH, and this machine on a Windows client reads
@@ -3002,7 +3004,7 @@ busiest 5% of the samples taken in it (every two seconds, or as
 count, a long afternoon at full load does. Memory is the share of the total
 in use. Hours Sheprd was not running, or a host was not connected, stay
 empty rather than read as idle, except on a host read through bedside
-(**Load from bedside**): when it connects, its empty half hours of the last
+(**Read from bedside**): when it connects, its empty half hours of the last
 90 days are filled from the daemon's stored minute averages, a day per
 request, asking only for the time since it was last asked. Such a half
 hour is the 95th percentile of its 30 minutes, all but the busiest minute;
