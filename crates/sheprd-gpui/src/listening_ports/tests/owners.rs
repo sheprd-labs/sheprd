@@ -209,7 +209,7 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     use bedside_client::{
         proto::{
             self,
-            events::{Event, EventKind, Job},
+            events::{Event, EventKind},
             listening::{Listener, Proto},
         },
         testing::FakeDaemon,
@@ -234,11 +234,11 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
     seen.at = Some(Seen::before(&with, now));
     assert!(seen.current(&with, now + Duration::from_secs(5)));
     assert!(!seen.current(&with, now + QUIET_RESCAN));
-    with.note(&[Event::new(
-        1_000,
-        EventKind::JobEnded(Job::default().with_lease("L1")),
-    )]);
-    assert!(seen.current(&with, now), "a job is not a listener");
+    with.note(&[Event::new(1_000, EventKind::Unknown("disk.full".into()))]);
+    assert!(
+        seen.current(&with, now),
+        "an unknown event is not a listener"
+    );
     with.note(&[Event::new(
         1_000,
         EventKind::ListenerClosed(Listener::new(Proto::Tcp, [127, 0, 0, 1].into(), 80)),

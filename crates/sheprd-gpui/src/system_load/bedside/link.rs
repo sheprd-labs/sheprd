@@ -44,30 +44,11 @@ impl Links {
 /// once one of its events came.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Changed {
-    Agents,
-    Jobs,
     Listening,
-    Alerts,
 }
 
 impl Changed {
-    const ALL: [Self; 4] = [Self::Agents, Self::Jobs, Self::Listening, Self::Alerts];
-
-    /// The kind `event` tells of; None for a lost queue, which is all.
-    fn of(event: &EventKind) -> Option<Self> {
-        match event {
-            EventKind::AgentStarted(_)
-            | EventKind::AgentWorking(_)
-            | EventKind::AgentWaiting(_)
-            | EventKind::AgentEnded(_) => Some(Self::Agents),
-            EventKind::JobStarted(_) | EventKind::JobEnded(_) => Some(Self::Jobs),
-            EventKind::ListenerOpened(_) | EventKind::ListenerClosed(_) => Some(Self::Listening),
-            EventKind::AlertFired(_) | EventKind::AlertCleared(_) => Some(Self::Alerts),
-            // A resync, or a kind of a later version: anything may have
-            // changed.
-            _ => None,
-        }
-    }
+    const ALL: [Self; 1] = [Self::Listening];
 }
 
 /// One host's subscribed bedside connection and what its info said.
@@ -78,7 +59,7 @@ pub(crate) struct Link {
     events: bool,
     /// How many events of each [`Changed`] kind came, so a reader can tell
     /// whether its answer is out of date.
-    changes: [AtomicU64; 4],
+    changes: [AtomicU64; 1],
     /// The SSH host's shared channel. Declared after `live` so that it is
     /// freed after `ssh` is reaped; in a lock only so the link can be
     /// shared between threads.
@@ -128,11 +109,14 @@ impl Link {
     /// Counts `events` for [`Self::changes`].
     pub(crate) fn note(&self, events: &[Event]) {
         for event in events {
-            match Changed::of(&event.kind) {
-                Some(what) => {
-                    self.changes[what as usize].fetch_add(1, Ordering::Relaxed);
+            match &event.kind {
+                EventKind::ListenerOpened(_) | EventKind::ListenerClosed(_) => {
+                    self.changes[Changed::Listening as usize].fetch_add(1, Ordering::Relaxed);
                 }
-                None => {
+                EventKind::Unknown(_) => {}
+                // A resync, or a kind of a later version: anything may have
+                // changed.
+                _ => {
                     for what in Changed::ALL {
                         self.changes[what as usize].fetch_add(1, Ordering::Relaxed);
                     }

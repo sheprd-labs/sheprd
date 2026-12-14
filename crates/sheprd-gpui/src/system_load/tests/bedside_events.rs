@@ -5,22 +5,12 @@ use super::super::bedside::{Bedside, Changed};
 use bedside_client::{
     proto::{
         self,
-        events::{EventKind, Job},
+        events::EventKind,
         listening::{Listener, Proto},
     },
     testing::FakeDaemon,
 };
 use std::time::SystemTime;
-
-fn job_ended() -> EventKind {
-    EventKind::JobEnded(
-        Job::default()
-            .with_lease("L1")
-            .with_label("cargo test")
-            .with_start(1)
-            .with_end(2),
-    )
-}
 
 fn listener_opened() -> EventKind {
     EventKind::ListenerOpened(
@@ -64,30 +54,20 @@ fn sending(
     (served, source)
 }
 
-fn counts(source: &Bedside) -> [u64; 4] {
-    let link = source.link();
-    [
-        link.changes(Changed::Agents),
-        link.changes(Changed::Jobs),
-        link.changes(Changed::Listening),
-        link.changes(Changed::Alerts),
-    ]
-}
-
 #[test]
 fn each_event_moves_its_kinds_count() {
     let (served, mut source) = sending(
         "caps=changes,events\n",
         vec![
-            vec![job_ended(), listener_opened()],
+            vec![EventKind::Unknown("disk.full".into()), listener_opened()],
             vec![listener_opened()],
         ],
     );
     assert!(source.link().has_events());
-    assert_eq!(counts(&source), [0; 4]);
+    assert_eq!(source.link().changes(Changed::Listening), 0);
     // The newest sample is read, and the events of both frames before it.
     source.sample(false).unwrap();
-    assert_eq!(counts(&source), [0, 1, 2, 0]);
+    assert_eq!(source.link().changes(Changed::Listening), 2);
     drop(source);
     served.join().unwrap().unwrap();
 }
@@ -99,7 +79,7 @@ fn a_lost_queue_makes_every_answer_stale() {
         vec![vec![EventKind::Resync { dropped: 1500 }]],
     );
     source.sample(false).unwrap();
-    assert_eq!(counts(&source), [1; 4]);
+    assert_eq!(source.link().changes(Changed::Listening), 1);
     drop(source);
     served.join().unwrap().unwrap();
 }
