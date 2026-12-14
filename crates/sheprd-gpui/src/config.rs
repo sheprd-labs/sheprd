@@ -658,58 +658,6 @@ impl Config {
         })
     }
 
-    pub fn path() -> Result<PathBuf> {
-        Ok(config_dir()?.join("config-gpui.toml"))
-    }
-
-    /// Where mods live, one folder each (`docs/mods-plan.md`). Kept under
-    /// `gpui-mods` so it does not collide with Moonframe's `mods/` folder.
-    pub fn mods_dir() -> Result<PathBuf> {
-        Ok(config_dir()?.join("gpui-mods"))
-    }
-
-    pub fn local_path() -> Result<PathBuf> {
-        Ok(Self::path()?.with_extension("local.toml"))
-    }
-
-    pub fn load() -> Result<Self> {
-        Self::load_path(
-            &Self::path()?,
-            &daemon_config_path(sheprd_client::local_var),
-        )
-    }
-
-    /// First-frame settings only: no lock, migration, writes, or fsync. The
-    /// background load performs maintenance after the window has appeared.
-    pub(crate) fn load_startup() -> Result<Self> {
-        Self::load_startup_path(
-            &Self::path()?,
-            &daemon_config_path(sheprd_client::local_var),
-        )
-    }
-
-    fn load_startup_path(path: &Path, daemon: &Path) -> Result<Self> {
-        let (text, source) = Self::overrides_text(path)?;
-        Self::parse_layers([DEFAULT_CONFIG, &text], &daemon_settings(daemon))
-            .map_err(|error| error.at_path(&source))
-            .map(|config| config.with_desktop_defaults(&text).with_code_token())
-    }
-
-    /// `daemon` is the herdr config whose settings this GUI also honors. It is
-    /// read for those keys alone and never written; a missing one is normal.
-    fn load_path(path: &Path, daemon: &Path) -> Result<Self> {
-        let base = daemon_settings(daemon);
-        let (_lock, local) = Self::prepare_files(path)?;
-        let text = fs::read_to_string(&local)
-            .map_err(|error| crate::Error::from(error).at_path(&local))?;
-        // Validate the override independently so bad types/unknown keys cannot
-        // disappear inside the merge. Empty arrays explicitly replace defaults.
-        Self::parse_over(&text, &base).map_err(|error| error.at_path(&local))?;
-        Self::parse_layers([DEFAULT_CONFIG, &text], &base)
-            .map_err(|error| error.at_path(&local))
-            .map(|config| config.with_desktop_defaults(&text).with_code_token())
-    }
-
     fn with_code_token(mut self) -> Self {
         self.code.read_token_file(home().ok().as_deref());
         self

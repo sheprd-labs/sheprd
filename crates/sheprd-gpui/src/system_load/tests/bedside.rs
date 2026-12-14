@@ -368,6 +368,10 @@ fn hosts_without_bedside_are_asked_again_later() {
     assert!(missing.due(&Host::Ssh("other".into()), now));
     missing.remove(&ssh);
     assert!(missing.due(&ssh, now));
+    // Transport/timeout failures get their own retry backoff.
+    missing.insert_retry(&ssh, now);
+    assert!(!missing.due(&ssh, now + Duration::from_secs(59)));
+    assert!(missing.due(&ssh, now + Duration::from_secs(60)));
     for host in [Host::Wsl("Ubuntu".into()), Host::Demo] {
         assert!(!missing.due(&host, now), "{host:?}");
     }

@@ -223,6 +223,15 @@ impl Capacity {
         }
     }
 
+    /// Closes any persisted open slot older than `current` on `key`'s track
+    /// and returns how far its bedside daemon was previously asked.
+    #[cfg(feature = "bedside")]
+    fn advance_for_bedside(&mut self, key: &str, current: u64) -> Option<u64> {
+        let track = self.saved.hosts.get_mut(key)?;
+        self.dirty |= track.advance(current);
+        track.asked()
+    }
+
     /// Fills `key`'s empty closed half hours with `peaks`, and records
     /// that its bedside daemon was asked up to `asked`.
     #[cfg(feature = "bedside")]

@@ -125,7 +125,11 @@ impl Source {
                 Err(error) => {
                     let direct = Self::open_direct(host, windows, gpu);
                     if direct.is_ok() {
-                        bedside::record_missing(host, &error, Instant::now());
+                        if bedside::unreachable(&error) {
+                            bedside::record_unreachable(host, &error, Instant::now());
+                        } else {
+                            bedside::record_missing(host, &error, Instant::now());
+                        }
                     }
                     return direct;
                 }
@@ -304,7 +308,9 @@ impl Source {
                     *probing = gpu;
                     *every = wanted;
                 }
-                let text = session.sample(STEP_TIMEOUT).map_err(remote)?;
+                let text = session
+                    .sample(windows_sample_timeout(*every))
+                    .map_err(remote)?;
                 let answer = sample::parse(&text, *ticks)?;
                 *ticks = answer.ticks;
                 Ok(answer.sample)
@@ -354,6 +360,13 @@ fn azure_shell(account: &str, id: &str) -> Result<Shell> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     Ok(Shell::start(command)?)
+}
+
+/// How long a worker waits for a Windows PowerShell sample whose script
+/// sleeps for `every` between answers: the script's rounded sleep plus
+/// [`STEP_TIMEOUT`] for running the CIM/GPU probes.
+fn windows_sample_timeout(every: Duration) -> Duration {
+    windows::sleep(every).saturating_add(STEP_TIMEOUT)
 }
 
 fn remote(error: impl Into<crate::Error>) -> crate::Error {
@@ -509,9 +522,9 @@ fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant, gpu: bool)
                     bedside::record_found(host);
                     *source = Some(Source::Bedside(Box::new(opened)));
                 }
-                // A host that could not be reached says nothing about its
-                // bedside; its next sample fails and reopens it anyway.
-                Err(error) if bedside::unreachable(&error) => {}
+                Err(error) if bedside::unreachable(&error) => {
+                    bedside::record_unreachable(host, &error, now);
+                }
                 Err(error) => bedside::record_missing(host, &error, now),
             }
         }

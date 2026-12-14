@@ -19,6 +19,7 @@ fn gathering_for_a_while() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(60);
+    #[cfg(feature = "bedside")]
     super::super::set_bedside(bedside);
     let mut load = SystemLoad::default();
     let mut ports = ListeningPorts::default();

@@ -94,3 +94,46 @@ fn the_store_remembers_how_far_bedside_was_asked() {
     let old: Track = serde_json::from_str(r#"{"start":0,"cpu":[],"memory":[]}"#).unwrap();
     assert_eq!(old.asked(), None);
 }
+
+/// A malformed history response with a far-future slot trims before padding
+/// instead of allocating beyond `KEEP`.
+#[test]
+fn filling_a_far_future_slot_stays_bounded_by_keep() {
+    let mut track = Track::default();
+    assert!(track.fill(NOW, Some(20), Some(30)));
+    let far = NOW + 10_000_000;
+    assert!(track.fill(far, Some(50), Some(60)));
+    assert_eq!(track.at(NOW), (None, None));
+    assert_eq!(track.at(far), (Some(50), Some(60)));
+    assert!(track.valid());
+    // Partially overlapping shift beyond `KEEP` keeps the newest suffix.
+    let next = far + KEEP + 5;
+    assert!(track.fill(far + 10, Some(40), None));
+    assert!(track.fill(next, Some(70), None));
+    assert_eq!(track.at(far), (None, None));
+    assert_eq!(track.at(far + 10), (Some(40), None));
+    assert_eq!(track.at(next), (Some(70), None));
+    assert!(track.valid());
+}
+
+/// Advancing a persisted track on restart closes its old open slot so the
+/// offline gap up to `current` is seen as empty and can be backfilled.
+#[test]
+fn advancing_a_persisted_track_opens_the_offline_gap_for_backfill() {
+    let mut store = Capacity::for_test([]);
+    let before = UNIX_EPOCH + Duration::from_secs((NOW - 10) * SLOT_SECONDS);
+    store.record("ssh:box", Some(25.), Some(40.), before);
+    // Before advancing, slots after the persisted open slot are rejected.
+    assert!(!store.track("ssh:box").unwrap().empty(NOW - 5));
+    assert_eq!(store.advance_for_bedside("ssh:box", NOW), None);
+    let track = store.track("ssh:box").unwrap();
+    assert_eq!(track.at(NOW - 10), (Some(25), Some(40)));
+    assert!(track.empty(NOW - 5));
+    assert!(store.dirty);
+    let peaks = std::collections::BTreeMap::from([(NOW - 5, (Some(65), Some(70)))]);
+    store.fill("ssh:box", &peaks, NOW);
+    assert_eq!(
+        store.track("ssh:box").unwrap().at(NOW - 5),
+        (Some(65), Some(70))
+    );
+}

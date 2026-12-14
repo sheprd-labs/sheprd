@@ -143,11 +143,26 @@ impl Track {
         }
     }
 
+    /// Closes any persisted open slot older than `slot` without starting a
+    /// new open slot, so offline gaps up to `slot` can be checked and filled
+    /// before the next live sample arrives. True when an open slot closed.
+    #[cfg(feature = "bedside")]
+    pub(crate) fn advance(&mut self, slot: u64) -> bool {
+        if self.open.as_ref().is_some_and(|open| open.slot < slot)
+            && let Some(previous) = self.open.take()
+        {
+            self.close(&previous);
+            return true;
+        }
+        false
+    }
+
     /// Sets the busy peaks of closed `slot` from elsewhere (a bedside
     /// daemon's history), where nothing was recorded; a value already kept
     /// wins. Nothing at or after the open slot, which is still sampled, nor
     /// further back than [`KEEP`] slots before the newest kept. True when
     /// anything was set.
+    #[cfg(feature = "bedside")]
     pub(crate) fn fill(&mut self, slot: u64, cpu: Option<u8>, memory: Option<u8>) -> bool {
         let percent = |value: Option<u8>| value.filter(|value| *value <= 100);
         let (cpu, memory) = (percent(cpu), percent(memory));
@@ -169,6 +184,24 @@ impl Track {
                 self.memory.push_front(None);
             }
             self.start = slot;
+        } else {
+            // Trim any slots that would fall outside the retained window
+            // before padding, so a far-future slot cannot allocate beyond
+            // `KEEP`.
+            let keep_from = slot.saturating_sub(KEEP - 1);
+            if keep_from > self.start {
+                let drop_count = keep_from - self.start;
+                if drop_count >= self.cpu.len() as u64 {
+                    self.cpu.clear();
+                    self.memory.clear();
+                    self.start = slot;
+                } else {
+                    let drop = drop_count as usize;
+                    self.cpu.drain(..drop);
+                    self.memory.drain(..drop);
+                    self.start = keep_from;
+                }
+            }
         }
         let Ok(index) = usize::try_from(slot - self.start) else {
             return false;
@@ -193,15 +226,18 @@ impl Track {
     }
 
     /// Whether nothing was recorded in closed `slot`.
+    #[cfg(feature = "bedside")]
     pub(crate) fn empty(&self, slot: u64) -> bool {
         self.open.as_ref().is_none_or(|open| slot < open.slot) && self.at(slot) == (None, None)
     }
 
     /// How far a bedside daemon was asked for this track's empty slots.
+    #[cfg(feature = "bedside")]
     pub(crate) fn asked(&self) -> Option<u64> {
         self.asked
     }
 
+    #[cfg(feature = "bedside")]
     pub(crate) fn set_asked(&mut self, slot: u64) {
         self.asked = self.asked.max(Some(slot));
     }

@@ -585,6 +585,7 @@ fn connect_powershell(
         await_ready(stream, stop, Instant::now()).map(drop)
     })?
     .map_err(|closed| crate::Error::from(Error::Refused(closed.failure)))?;
+    mux::bridge_session_connected(target, session);
     Ok(Bridge {
         stream,
         child,

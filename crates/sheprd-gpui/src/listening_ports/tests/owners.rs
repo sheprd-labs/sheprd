@@ -244,10 +244,21 @@ fn a_bedside_daemon_with_events_is_asked_again_on_a_listener_event() {
         EventKind::ListenerClosed(Listener::new(Proto::Tcp, [127, 0, 0, 1].into(), 80)),
     )]);
     assert!(!seen.current(&with, now));
+    // A replacement link starting at the same change count forces a rescan.
+    let (served_replacement, replacement) = link(true);
+    seen.at = Some(Seen::before(&replacement, now));
+    assert!(seen.current(&replacement, now));
+    let (served_fresh, fresh) = link(true);
+    assert!(
+        !seen.current(&fresh, now),
+        "a new link with the same count must rescan"
+    );
     let (served_without, without) = link(false);
     seen.at = Some(Seen::before(&without, now));
     assert!(!seen.current(&without, now));
-    drop((with, without));
+    drop((with, replacement, fresh, without));
     served.join().unwrap().unwrap();
+    served_replacement.join().unwrap().unwrap();
+    served_fresh.join().unwrap().unwrap();
     served_without.join().unwrap().unwrap();
 }

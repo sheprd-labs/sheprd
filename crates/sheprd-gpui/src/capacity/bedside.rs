@@ -21,11 +21,14 @@ use super::{
     key, slot, store,
     track::{Histogram, KEEP, SLOT_SECONDS, SLOTS_PER_DAY},
 };
-use crate::{system_load::bedside::Link, usage::Host};
+use crate::{
+    system_load::bedside::{self, Link},
+    usage::Host,
+};
 use bedside_client::{RFrame, series};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, atomic::Ordering},
+    sync::{Weak, atomic::Ordering},
     thread,
     time::{Duration, SystemTime},
 };
@@ -36,9 +39,11 @@ const STEP: u32 = 60;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Fills `host`'s empty half hours from `link`'s daemon, on a thread of
-/// its own; nothing while recording is off or no store is installed.
-pub(crate) fn fill(host: &Host, link: Arc<Link>) {
-    if !super::RECORDING.load(Ordering::Relaxed) || store().is_none() {
+/// its own; nothing while recording or bedside is off, or no store is
+/// installed. Holds only a weak reference so the sampler controls how long
+/// the link lives.
+pub(crate) fn fill(host: &Host, link: Weak<Link>) {
+    if !active() || store().is_none() {
         return;
     }
     let key = key(host);
@@ -50,23 +55,34 @@ pub(crate) fn fill(host: &Host, link: Arc<Link>) {
     }
 }
 
-fn run(key: &str, link: &Link, now: SystemTime) {
+fn active() -> bool {
+    super::RECORDING.load(Ordering::Relaxed) && bedside::enabled()
+}
+
+fn run(key: &str, link: &Weak<Link>, now: SystemTime) {
     // The half hour being sampled is recorded live; only closed ones fill.
     let current = slot(now);
-    let Some(asked) = store().map(|store| store.track(key).and_then(|track| track.asked())) else {
+    let Some(asked) = store().map(|mut store| store.advance_for_bedside(key, current)) else {
         return;
     };
     let from = asked.unwrap_or(0).max(current.saturating_sub(KEEP));
     let mut day = from;
     while day < current {
+        if !active() {
+            break;
+        }
         let end = (day + SLOTS_PER_DAY).min(current);
-        let empty = store().is_some_and(|store| {
+        let empty = store().is_some_and(|mut store| {
+            store.advance_for_bedside(key, current);
             store
                 .track(key)
                 .is_none_or(|track| (day..end).any(|slot| track.empty(slot)))
         });
         let peaks = if empty {
-            match ask(link, day, end) {
+            let Some(live) = link.upgrade() else {
+                break;
+            };
+            match ask(&live, day, end) {
                 Ok(peaks) => peaks,
                 Err(error) => {
                     tracing::debug!(
@@ -78,8 +94,14 @@ fn run(key: &str, link: &Link, now: SystemTime) {
                 }
             }
         } else {
+            if link.strong_count() == 0 {
+                break;
+            }
             BTreeMap::new()
         };
+        if !active() {
+            break;
+        }
         let Some(mut store) = store() else {
             return;
         };
@@ -103,7 +125,9 @@ fn ask(link: &Link, start: u64, end: u64) -> crate::Result<BTreeMap<u64, Peak>> 
         &[series::CPU, series::MEM_USED, series::MEM_TOTAL],
         TIMEOUT,
     )?;
-    Ok(peaks(&frame))
+    let mut result = peaks(&frame);
+    result.retain(|slot, _| (start..end).contains(slot));
+    Ok(result)
 }
 
 /// One half hour's busy peaks, percent.

@@ -53,6 +53,9 @@ impl Changed {
 
 /// One host's subscribed bedside connection and what its info said.
 pub(crate) struct Link {
+    /// Unique per-connection identity so readers detect a replacement link
+    /// even when its event counter starts at the same value.
+    id: u64,
     info: Info,
     live: Mutex<Subscription>,
     /// The daemon sends events on the subscription.
@@ -81,13 +84,20 @@ impl Link {
         events: bool,
         channel: Option<sheprd_client::SshChannel>,
     ) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             info,
             live: Mutex::new(live),
             events,
             changes: Default::default(),
             _channel: Mutex::new(channel),
         }
+    }
+
+    /// Unique identity of this subscription link.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// The daemon's info, as read on connecting.

@@ -52,6 +52,9 @@ const MISSING_SSH: Duration = Duration::from_secs(10 * 60);
 /// This machine is asked again sooner: its daemon may start at any time,
 /// and asking costs a socket connect.
 const MISSING_LOCAL: Duration = Duration::from_secs(60);
+/// A host whose bedside timed out or dropped while direct sampling worked
+/// is backed off this long so it is not probed on every sample.
+const RETRY_UNREACHABLE: Duration = Duration::from_secs(60);
 
 /// `[features] bedside`, as the windows' config last set it.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -66,7 +69,7 @@ pub(crate) fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
 }
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
@@ -84,6 +87,20 @@ pub(super) fn record_missing(host: &Host, error: &crate::Error, now: Instant) {
         "no bedside on this host; sampling it directly"
     );
     missing().insert(host, now);
+    link::notify_missing();
+}
+
+/// Records a transient transport or timeout failure probing `host`'s
+/// bedside while direct sampling works, with its own backoff so the worker
+/// does not block every sample re-probing a slow or hung daemon.
+pub(super) fn record_unreachable(host: &Host, error: &crate::Error, now: Instant) {
+    tracing::debug!(
+        category = "system-load",
+        host = ?host,
+        error = %crate::i18n::errors::with_causes(error),
+        "bedside timed out or dropped; backing off before retrying"
+    );
+    missing().insert_retry(host, now);
     link::notify_missing();
 }
 
@@ -127,6 +144,10 @@ impl Missing {
             _ => MISSING_SSH,
         };
         self.0.insert(host.clone(), now + wait);
+    }
+
+    pub(super) fn insert_retry(&mut self, host: &Host, now: Instant) {
+        self.0.insert(host.clone(), now + RETRY_UNREACHABLE);
     }
 
     pub(super) fn remove(&mut self, host: &Host) {
@@ -198,7 +219,7 @@ impl Bedside {
     pub(super) fn open(host: &Host, gpu: bool) -> Result<Self> {
         let source = Self::connect(host, gpu)?;
         register(host, &source.link);
-        crate::capacity::fill_from_bedside(host, source.link.clone());
+        crate::capacity::fill_from_bedside(host, std::sync::Arc::downgrade(&source.link));
         Ok(source)
     }
 
