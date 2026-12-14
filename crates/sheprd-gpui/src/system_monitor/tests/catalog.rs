@@ -238,3 +238,13 @@ fn network_falls_back_to_single_line_without_tx() {
         Form::Lines
     );
 }
+
+#[test]
+fn sensors_section_is_created_from_advertised_capability_without_history_charts() {
+    let info = Info::parse(b"proto=4\nos=linux\nsensors=hwmon\n");
+    let catalog = Catalog::of(&info, ["cpu"]);
+    assert!(
+        catalog.section(Kind::Sensors).is_some(),
+        "sensors capability creates the Sensors section even without t.*/fan.* history series"
+    );
+}

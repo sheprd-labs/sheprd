@@ -103,6 +103,7 @@ fn a_load_sample_leaves_the_main_state_alone(cx: &mut TestAppContext) {
 /// With bedside on, an enabled SSH host the window is not connected to is
 /// sampled from its bedside daemon, so its row shows its load without
 /// clicking it first; with bedside off it is not.
+#[cfg(feature = "bedside")]
 #[gpui::test]
 fn an_unconnected_ssh_host_shows_its_load_from_bedside(cx: &mut TestAppContext) {
     use sheprd_client::ConnectTarget;

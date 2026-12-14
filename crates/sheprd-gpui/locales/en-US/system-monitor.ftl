@@ -110,6 +110,9 @@ system-monitor-filesystem-free = { $free } free of { $size }
 system-monitor-energy = { $energy } used over { $span }
 # $cost is the price in bedside's currency, such as "$0.42".
 system-monitor-energy-cost = { $energy } used over { $span }, about { $cost }
+# When part of the span has no power readings: $measured is the covered duration.
+system-monitor-energy-partial = { $energy } measured over { $measured } of { $span }
+system-monitor-energy-cost-partial = { $energy } measured over { $measured } of { $span }, about { $cost }
 
 # Units. $value, $size, $rate and $energy are numbers already formatted.
 system-monitor-percent = { $value }%

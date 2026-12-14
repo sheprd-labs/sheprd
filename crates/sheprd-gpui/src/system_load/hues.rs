@@ -19,11 +19,15 @@ const ITEM_STEP: usize = 5;
 const LINE_STEP: usize = 7;
 
 /// Where each kind starts on the wheel.
+#[cfg(any(feature = "bedside", test))]
 pub(crate) const SENSORS: usize = 0;
 pub(crate) const DISKS: usize = 1;
+#[cfg(any(feature = "bedside", test))]
 pub(crate) const POWER: usize = 2;
+#[cfg(any(feature = "bedside", test))]
 pub(crate) const BATTERY: usize = 3;
 pub(crate) const MEMORY: usize = 4;
+#[cfg(any(feature = "bedside", test))]
 pub(crate) const NETWORK: usize = 6;
 pub(crate) const CPU: usize = 8;
 pub(crate) const GPU: usize = 10;

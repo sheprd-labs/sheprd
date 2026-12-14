@@ -76,7 +76,7 @@ fn text(cx: &App, host: &Host) -> SharedString {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(feature = "bedside", test))]
 impl Hint {
     /// What the tooltip says now.
     pub(crate) fn text(&self) -> &str {

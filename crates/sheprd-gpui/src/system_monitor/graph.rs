@@ -5,7 +5,7 @@
 //! turns it into paths. A pointer over a graph draws a thin crosshair at
 //! its reading and sets [`Hover`], which the panel reads for its readout.
 
-use super::plot::{self, BandRun, Direction, Runs, Values};
+use super::plot::{self, BandRun, Direction, Runs, Timeline, Values};
 use crate::config::{Theme, mix};
 use gpui::*;
 use std::{cell::RefCell, rc::Rc};
@@ -47,11 +47,16 @@ pub(crate) struct Style {
     pub grid: bool,
     /// Line, stacked layer-cake, or mirrored split layout.
     pub mode: Mode,
+    /// Lower bound of the y axis (0 for nonnegative series; negative for signed).
+    pub floor: f32,
+    /// Optional timestamps for horizontal placement, gap breaking, and hover lookup.
+    pub timeline: Option<Timeline>,
     /// Its name for [`Hover`]; None: it does not answer the pointer.
     pub hover: Option<(Hover, SharedString)>,
 }
 
 /// The reading index `at` (0 to 1) falls on in `count` readings.
+#[cfg(test)]
 pub(crate) fn index_at(at: f32, count: usize) -> usize {
     if count <= 1 {
         return 0;
@@ -59,7 +64,18 @@ pub(crate) fn index_at(at: f32, count: usize) -> usize {
     ((at.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)
 }
 
-/// `lines` drawn to `ceiling` across the canvas; the caller sizes it.
+fn hover_index(timeline: Option<&Timeline>, at: f32, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match timeline {
+        Some(timeline) => timeline.index_at(at, count),
+        None if count == 1 => Some(0),
+        None => Some(((at.clamp(0., 1.) * (count - 1) as f32).round() as usize).min(count - 1)),
+    }
+}
+
+/// `lines` drawn across `[style.floor, ceiling]` on the canvas; the caller sizes it.
 pub(crate) fn graph(
     lines: Vec<(Values, u32)>,
     ceiling: f32,
@@ -75,6 +91,10 @@ pub(crate) fn graph(
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let mirrored = style.mode == Mode::Mirrored && lines.len() >= 2;
             let mid = (height * 0.5).round();
+            let floor = style.floor;
+            let span = (ceiling - floor).max(f32::EPSILON);
+            let zero_y = (height - ((0. - floor) / span).clamp(0., 1.) * height).clamp(0., height);
+            let timeline = style.timeline.as_ref();
             if style.grid {
                 let shares: &[f32] = if mirrored {
                     &[0.25, 0.75]
@@ -102,16 +122,33 @@ pub(crate) fn graph(
                     ),
                     rgb(center_color),
                 ));
+            } else if floor < 0. && ceiling > 0. {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, bounds.origin.y + px(zero_y.round())),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    rgb(center_color),
+                ));
             }
             match style.mode {
                 Mode::Lines => {
                     for (values, color) in &lines {
-                        let runs = plot::cached(values, width, height, ceiling);
+                        let runs = plot::cached_band_with(
+                            values,
+                            timeline,
+                            width,
+                            0.,
+                            height,
+                            floor,
+                            ceiling,
+                            Direction::Up,
+                        );
                         paint_line_runs(
                             window,
                             bounds,
                             &runs,
-                            height,
+                            zero_y,
                             Direction::Up,
                             *color,
                             (0.25, 0.),
@@ -120,8 +157,16 @@ pub(crate) fn graph(
                 }
                 Mode::Mirrored if mirrored => {
                     let (upper_values, upper_color) = &lines[0];
-                    let upper_runs =
-                        plot::cached_band(upper_values, width, 0., mid, ceiling, Direction::Up);
+                    let upper_runs = plot::cached_band_with(
+                        upper_values,
+                        timeline,
+                        width,
+                        0.,
+                        mid,
+                        0.,
+                        ceiling,
+                        Direction::Up,
+                    );
                     paint_line_runs(
                         window,
                         bounds,
@@ -132,11 +177,13 @@ pub(crate) fn graph(
                         (0.32, 0.05),
                     );
                     let (lower_values, lower_color) = &lines[1];
-                    let lower_runs = plot::cached_band(
+                    let lower_runs = plot::cached_band_with(
                         lower_values,
+                        timeline,
                         width,
                         mid,
                         height,
+                        0.,
                         ceiling,
                         Direction::Down,
                     );
@@ -152,12 +199,21 @@ pub(crate) fn graph(
                 }
                 Mode::Mirrored => {
                     for (values, color) in &lines {
-                        let runs = plot::cached(values, width, height, ceiling);
+                        let runs = plot::cached_band_with(
+                            values,
+                            timeline,
+                            width,
+                            0.,
+                            height,
+                            floor,
+                            ceiling,
+                            Direction::Up,
+                        );
                         paint_line_runs(
                             window,
                             bounds,
                             &runs,
-                            height,
+                            zero_y,
                             Direction::Up,
                             *color,
                             (0.25, 0.),
@@ -167,7 +223,8 @@ pub(crate) fn graph(
                 Mode::Stacked => {
                     let layer_values: Vec<Values> =
                         lines.iter().map(|(values, _)| values.clone()).collect();
-                    let bands = plot::cached_stacked(&layer_values, width, height, ceiling);
+                    let bands =
+                        plot::cached_stacked_with(&layer_values, timeline, width, height, ceiling);
                     for ((_, color), layer_runs) in lines.iter().zip(bands.iter()) {
                         for run in layer_runs {
                             paint_stacked_band(window, bounds, run, *color);
@@ -195,8 +252,9 @@ pub(crate) fn graph(
                     Mode::Stacked => {
                         let mut acc = 0f32;
                         for (values, color) in &lines {
-                            let index = index_at(share, values.len());
-                            if let Some(value) = values.get(index).filter(|value| *value > 0.) {
+                            if let Some(index) = hover_index(timeline, share, values.len())
+                                && let Some(value) = values.get(index).filter(|value| *value > 0.)
+                            {
                                 acc = (acc + value).min(ceiling);
                                 let y = height - (acc / scale).clamp(0., 1.) * height;
                                 paint_dot(window, at(x, y), *color);
@@ -205,21 +263,26 @@ pub(crate) fn graph(
                     }
                     Mode::Mirrored if mirrored => {
                         let (upper_values, upper_color) = &lines[0];
-                        if let Some(value) = upper_values.get(index_at(share, upper_values.len())) {
+                        if let Some(index) = hover_index(timeline, share, upper_values.len())
+                            && let Some(value) = upper_values.get(index)
+                        {
                             let y = mid - (value / scale).clamp(0., 1.) * mid;
                             paint_dot(window, at(x, y), *upper_color);
                         }
                         let (lower_values, lower_color) = &lines[1];
-                        if let Some(value) = lower_values.get(index_at(share, lower_values.len())) {
+                        if let Some(index) = hover_index(timeline, share, lower_values.len())
+                            && let Some(value) = lower_values.get(index)
+                        {
                             let y = mid + (value / scale).clamp(0., 1.) * (height - mid);
                             paint_dot(window, at(x, y), *lower_color);
                         }
                     }
                     Mode::Lines | Mode::Mirrored => {
                         for (values, color) in &lines {
-                            let index = index_at(share, values.len());
-                            if let Some(value) = values.get(index) {
-                                let y = height - (value / scale).clamp(0., 1.) * height;
+                            if let Some(index) = hover_index(timeline, share, values.len())
+                                && let Some(value) = values.get(index)
+                            {
+                                let y = height - ((value - floor) / span).clamp(0., 1.) * height;
                                 paint_dot(window, at(x, y), *color);
                             }
                         }

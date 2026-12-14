@@ -4,12 +4,15 @@
 //! bounded number of buckets.
 
 use crate::i18n::fl;
+#[cfg(feature = "bedside")]
 use std::time::Duration;
 
 /// Buckets a stored span is read in: enough for a graph's width, few
 /// enough that a week of every series is a small answer.
+#[cfg(feature = "bedside")]
 pub(crate) const BUCKETS: u32 = 120;
 /// Live samples kept: five minutes at bedside's usual one a second.
+#[cfg(feature = "bedside")]
 pub(crate) const LIVE_POINTS: usize = 300;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -26,6 +29,7 @@ impl Span {
     pub(crate) const ALL: [Self; 4] = [Self::Live, Self::Hour, Self::Day, Self::Week];
 
     /// How far back it reaches.
+    #[cfg(feature = "bedside")]
     pub(crate) fn length(self) -> Duration {
         Duration::from_secs(match self {
             Self::Live => LIVE_POINTS as u64,
@@ -36,6 +40,7 @@ impl Span {
     }
 
     /// One bucket's width, seconds: a sample a second while live.
+    #[cfg(feature = "bedside")]
     pub(crate) fn step(self) -> u32 {
         match self {
             Self::Live => 1,
@@ -46,6 +51,7 @@ impl Span {
     /// How long a stored span's answer serves before it is read again:
     /// a bucket's width, at least half a minute. The live span is read
     /// once, then grows from the samples.
+    #[cfg(feature = "bedside")]
     pub(crate) fn refresh(self) -> Option<Duration> {
         match self {
             Self::Live => None,

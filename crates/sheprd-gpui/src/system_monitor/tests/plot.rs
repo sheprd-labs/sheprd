@@ -257,3 +257,64 @@ fn real_linux_and_macos_disjoint_memory_bands_leave_free_headroom_at_100_ceiling
         mac_bands[3][0][0]
     );
 }
+
+#[test]
+fn downsampling_never_bridges_a_missing_reading_gap() {
+    // 300 samples with a single missing reading in the middle, drawn at 96px width.
+    let mut raw: Vec<Option<f32>> = vec![Some(50.); 300];
+    raw[150] = None;
+    let runs = plot::runs(&gaps(&raw), 96., 100., 100.);
+    assert_eq!(
+        runs.len(),
+        2,
+        "a single missing sample must split into two runs even when downsampled"
+    );
+    assert!(runs[0].last().unwrap().0 < runs[1].first().unwrap().0);
+
+    // Same for stacked bands.
+    let bands = plot::stacked_bands(&[gaps(&raw)], 96., 100., 100.);
+    assert_eq!(bands[0].len(), 2);
+}
+
+#[test]
+fn signed_range_plots_discharging_battery_below_zero_instead_of_clamping() {
+    let values = gaps(&[Some(-20.), Some(-10.), Some(0.), Some(15.)]);
+    let (floor, ceiling) = plot::signed_bounds(-20., 15.);
+    assert!(floor <= -20. && ceiling >= 15., "({floor}, {ceiling})");
+    let runs = plot::runs_in_band_with(&values, None, 40., 0., 100., floor, ceiling, Direction::Up);
+    assert_eq!(runs.len(), 1);
+    let ys: Vec<f32> = runs[0].iter().map(|(_, y)| *y).collect();
+    // -20 W is lower on screen (larger y) than -10 W, which is lower than 0 W, which is lower than +15 W.
+    assert!(
+        ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > ys[3],
+        "negative values are ordered below zero, not clamped: {ys:?}"
+    );
+}
+
+#[test]
+fn timeline_places_points_by_timestamp_and_breaks_across_interruptions() {
+    // Samples at t=0, 1, 2, then an interruption until t=100, 101.
+    let values = gaps(&[Some(20.), Some(30.), Some(40.), Some(60.), Some(70.)]);
+    let timeline = plot::Timeline::new(Arc::from([0, 1, 2, 100, 101]), None);
+    let runs = plot::runs_in_band_with(
+        &values,
+        Some(&timeline),
+        101.,
+        0.,
+        100.,
+        0.,
+        100.,
+        Direction::Up,
+    );
+    assert_eq!(runs.len(), 2, "interruption splits into two runs: {runs:?}");
+    // First run sits near x=0..2; second run sits near x=100..101.
+    assert!(runs[0].last().unwrap().0 < 5., "{:?}", runs[0]);
+    assert!(runs[1].first().unwrap().0 > 95., "{:?}", runs[1]);
+    // Hovering inside the gap returns None; hovering on the end returns the newest timestamp.
+    assert_eq!(timeline.index_at(0.5, 5), None);
+    assert_eq!(timeline.index_at(1.0, 5), Some(4));
+    // Cached history bucket age is relative to current clock, not always 'now'.
+    let week_timeline = plot::Timeline::new(Arc::from([1_000, 6_040]), Some(5_040));
+    // Bucket [6040, 11080): 30 minutes after it ended, time_at is 11_080 so age is 1_800s.
+    assert_eq!(week_timeline.time_at(1.0, Some(5_040)), Some(11_080));
+}

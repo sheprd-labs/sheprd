@@ -33,8 +33,29 @@ pub(crate) struct Chart {
     /// Whole-chart total series (e.g. `mem.used` share or `p.sys` / summed watts),
     /// for the corner readout, energy and stacked hover totals.
     pub total: Option<Shaped>,
+    /// What the bottom of the graph stands for (0 for nonnegative series;
+    /// negative for signed series such as discharging battery power).
+    pub floor: f32,
     /// What the top of the graph stands for.
     pub ceiling: f32,
+}
+
+/// Integrated energy over measured intervals in a span.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Energy {
+    /// Measured watt-hours across known readings.
+    pub watt_hours: f64,
+    /// Seconds with power readings that were integrated.
+    pub measured: u64,
+    /// Total duration of the span, in seconds.
+    pub span: u64,
+}
+
+impl Energy {
+    /// Whether part of the span lacked power readings.
+    pub(crate) fn partial(&self) -> bool {
+        self.measured < self.span
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,10 +64,14 @@ pub(crate) struct Section {
     pub charts: Vec<Chart>,
 }
 
-/// Every graph of a span, and the span's reach in seconds.
+/// Every graph of a span, its timestamps, and its reach in seconds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Charts {
     pub sections: Vec<Section>,
+    /// Each point's timestamp, Unix seconds, oldest first.
+    pub times: Arc<[i64]>,
+    /// Fixed bucket width in seconds for stored history, or None while live.
+    pub step: Option<u64>,
     /// Seconds from the oldest point to the newest.
     pub reach: u64,
 }
@@ -65,32 +90,89 @@ impl Charts {
                     .collect(),
             })
             .collect();
+        let times = columns.times();
+        let step = columns.step();
         let reach = columns
             .newest()
             .zip(columns.oldest())
             .map_or(0, |(newest, oldest)| {
                 newest.saturating_sub(oldest).max(0) as u64
             });
-        Self { sections, reach }
+        Self {
+            sections,
+            times,
+            step,
+            reach,
+        }
+    }
+
+    /// Timeline for horizontal positioning, gap breaking, and hover times.
+    pub(crate) fn timeline(&self) -> super::plot::Timeline {
+        super::plot::Timeline::new(self.times.clone(), self.step)
     }
 
     pub(crate) fn section(&self, kind: Kind) -> Option<&Section> {
         self.sections.iter().find(|section| section.kind == kind)
     }
 
-    /// The energy the machine used over the span, watt-hours: its whole
-    /// power's mean over the time the graphs reach. None where the host
-    /// does not measure the whole machine.
-    pub(crate) fn energy(&self, catalog: &Catalog) -> Option<f64> {
+    /// The energy the machine used over the span's measured intervals,
+    /// integrating only known buckets/samples rather than extrapolating
+    /// across missing gaps. None where the host does not measure whole
+    /// machine power or has no covered duration.
+    pub(crate) fn energy(&self, catalog: &Catalog) -> Option<Energy> {
         let spec = catalog.section(Kind::Power)?.charts.first()?;
         let _whole = catalog::total_power(spec)?;
         let power = self.section(Kind::Power)?.charts.first()?;
-        let mean = power
+        let values = power
             .total
             .as_ref()
-            .and_then(|total| total.mean)
-            .or_else(|| power.lines.first().and_then(|line| line.mean))?;
-        (self.reach > 0).then(|| f64::from(mean) * self.reach as f64 / 3_600.)
+            .map(|total| &total.values)
+            .or_else(|| power.lines.first().map(|line| &line.values))?;
+        let count = values.len().min(self.times.len());
+        if count == 0 {
+            return None;
+        }
+        let mut watt_seconds = 0f64;
+        let mut measured = 0u64;
+        let span = if let Some(step) = self.step {
+            for index in 0..count {
+                if let Some(watts) = values[index].filter(|w| w.is_finite() && *w >= 0.) {
+                    watt_seconds += f64::from(watts) * step as f64;
+                    measured += step;
+                }
+            }
+            if count >= 2 {
+                self.times[count - 1].saturating_sub(self.times[0]).max(0) as u64 + step
+            } else {
+                step
+            }
+        } else {
+            if count < 2 {
+                return None;
+            }
+            let timeline = self.timeline();
+            for index in 0..count - 1 {
+                if timeline.breaks_between(index, count) {
+                    continue;
+                }
+                if let (Some(w0), Some(w1)) = (
+                    values[index].filter(|w| w.is_finite() && *w >= 0.),
+                    values[index + 1].filter(|w| w.is_finite() && *w >= 0.),
+                ) {
+                    let dt = self.times[index + 1].saturating_sub(self.times[index]);
+                    if dt > 0 {
+                        watt_seconds += 0.5 * (f64::from(w0) + f64::from(w1)) * dt as f64;
+                        measured += dt as u64;
+                    }
+                }
+            }
+            self.reach
+        };
+        (measured > 0 && span > 0).then_some(Energy {
+            watt_hours: watt_seconds / 3_600.,
+            measured,
+            span: span.max(measured),
+        })
     }
 }
 
@@ -151,6 +233,7 @@ pub(crate) fn merge_cpu_gpu(cpu: &Chart, gpu: Option<&Section>) -> Option<Chart>
         lines: vec![cpu_total, gpu_line],
         extras,
         total: None,
+        floor: 0.,
         ceiling: 100.,
     })
 }
@@ -270,7 +353,7 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
             .flat_map(|line| line.values.iter().flatten())
             .fold(0f32, |peak, value| peak.max(*value)),
     };
-    let ceiling = match chart.unit.ceiling() {
+    let (floor, ceiling) = match chart.unit.ceiling() {
         Some(ceiling)
             if form == Form::Stacked
                 || matches!(
@@ -278,11 +361,19 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
                     Title::Cpu | Title::Memory | Title::Gpu(_) | Title::Swap | Title::Battery
                 ) =>
         {
-            ceiling
+            (0., ceiling)
         }
-        Some(ceiling) => ceiling.max(peak),
+        Some(ceiling) => (0., ceiling.max(peak)),
+        // Signed series (such as discharging battery power) extend below zero.
+        None if chart.title == Title::BatteryPower => {
+            let low = lines
+                .iter()
+                .flat_map(|line| line.values.iter().flatten())
+                .fold(0f32, |low, value| low.min(*value));
+            super::plot::signed_bounds(low, peak)
+        }
         // Some room over the peak, rounded, and never a zero scale.
-        None => super::plot::nice_ceiling(peak),
+        None => (0., super::plot::nice_ceiling(peak)),
     };
     Chart {
         title: chart.title.clone(),
@@ -295,6 +386,7 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
             .collect(),
         lines,
         total,
+        floor,
         ceiling,
     }
 }

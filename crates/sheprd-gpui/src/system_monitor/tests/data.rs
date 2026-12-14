@@ -90,9 +90,12 @@ fn a_stored_span_shapes_from_its_history_and_says_its_energy() {
     // A series the answer lacks draws nothing, rather than failing.
     let load = &data.charts.section(Kind::Cpu).unwrap().charts[1];
     assert_eq!(load.lines[0].latest, None);
-    // 200 W on average over the two hours from the first bucket to the last.
+    // 100W + 200W + 300W across three 1-hour buckets = 600 Wh, full coverage.
     let energy = data.charts.energy(data.catalog().unwrap()).unwrap();
-    assert!((energy - 400.).abs() < 0.01, "{energy}");
+    assert!((energy.watt_hours - 600.).abs() < 0.01, "{energy:?}");
+    assert_eq!(energy.measured, 3 * 3_600);
+    assert_eq!(energy.span, 3 * 3_600);
+    assert!(!energy.partial());
     // Going live again shows the live points.
     data.shape(Span::Live);
     let cpu = &data.charts.section(Kind::Cpu).unwrap().charts[0];
@@ -458,4 +461,37 @@ fn memory_caps_linux_cache_by_mem_free_and_keeps_macos_disjoint_under_100() {
             "without mem.free, sample {idx} still caps at 100%, got {sum}"
         );
     }
+}
+
+#[test]
+fn energy_integrates_only_known_buckets_and_marks_partial_coverage() {
+    let info = Info::parse(b"proto=4\nos=macos\n");
+    let catalog = Catalog::of(&info, ["p.sys"]);
+    // 24 one-hour buckets, only 1 bucket populated at 50 W -> 50 Wh measured over 1h of 24h.
+    let mut result = QueryResult::new(&["p.sys"], 0, 24 * 3_600, 3_600, "1m");
+    result.series[0].scale = 1;
+    result.series[0].aggs[5].add_raw(50);
+    let cols = Columns::from_frame(&RFrame::from_result(&result));
+    let charts = Charts::shape(&catalog, &cols);
+    let energy = charts.energy(&catalog).unwrap();
+    assert!((energy.watt_hours - 50.).abs() < 0.01, "{energy:?}");
+    assert_eq!(energy.measured, 3_600);
+    assert_eq!(energy.span, 24 * 3_600);
+    assert!(energy.partial());
+}
+
+#[test]
+fn discharging_battery_power_carries_signed_floor_below_zero() {
+    let info = Info::parse(b"proto=4\nos=macos\n");
+    let catalog = Catalog::of(&info, ["batt.w"]);
+    let cols = frame_multi(&[("batt.w", &[-20, -10])]);
+    let charts = Charts::shape(&catalog, &cols);
+    let batt_power = &charts.section(Kind::Battery).unwrap().charts[0];
+    assert_eq!(batt_power.title, Title::BatteryPower);
+    assert!(
+        batt_power.floor < -20.,
+        "floor covers discharging watts: {}",
+        batt_power.floor
+    );
+    assert_eq!(batt_power.ceiling, 0.);
 }

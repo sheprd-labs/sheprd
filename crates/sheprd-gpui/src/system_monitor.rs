@@ -16,11 +16,8 @@
 //! the terminals it concerns, and closing it is what stops its reader.
 // i18n: migrated
 
-mod format;
-mod graph;
 mod span;
 mod view;
-mod words;
 
 #[cfg(feature = "bedside")]
 mod body;
@@ -37,6 +34,10 @@ mod elide;
 #[cfg(feature = "bedside")]
 mod feed;
 #[cfg(feature = "bedside")]
+mod format;
+#[cfg(feature = "bedside")]
+mod graph;
+#[cfg(feature = "bedside")]
 mod layout;
 #[cfg(feature = "bedside")]
 mod panels;
@@ -52,6 +53,8 @@ mod summary;
 mod tables;
 #[cfg(feature = "bedside")]
 mod tip;
+#[cfg(feature = "bedside")]
+mod words;
 
 #[cfg(test)]
 mod tests;
@@ -68,9 +71,12 @@ use crate::{
     window::Flash,
 };
 use gpui::{prelude::*, *};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
+#[cfg(feature = "bedside")]
+use std::time::Duration;
 
 /// A page not drawn for this long is off screen: its reader rests.
+#[cfg(feature = "bedside")]
 const UNSEEN: Duration = Duration::from_secs(3);
 
 /// One open monitor tab's own state.
@@ -80,7 +86,11 @@ pub(crate) struct Page {
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
     /// The list panel's rows.
+    #[cfg(feature = "bedside")]
     pub(crate) rows: ScrollHandle,
+    /// The CPU panel's per-core meters when too many cores overflow horizontally.
+    #[cfg(feature = "bedside")]
+    pub(crate) cores: ScrollHandle,
     /// Which graph the pointer is over.
     #[cfg(feature = "bedside")]
     pub(crate) hover: graph::Hover,
@@ -110,7 +120,10 @@ impl Page {
             endpoint,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            #[cfg(feature = "bedside")]
             rows: ScrollHandle::new(),
+            #[cfg(feature = "bedside")]
+            cores: ScrollHandle::new(),
             #[cfg(feature = "bedside")]
             hover: Default::default(),
             #[cfg(feature = "bedside")]
@@ -130,6 +143,7 @@ impl Page {
     }
 
     /// Whether it was drawn lately, at `now`.
+    #[cfg(feature = "bedside")]
     fn seen(&self, now: std::time::Instant) -> bool {
         self.drawn
             .is_some_and(|drawn| now.saturating_duration_since(drawn) < UNSEEN)

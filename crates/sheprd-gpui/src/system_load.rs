@@ -19,9 +19,11 @@ mod history;
 mod hosted;
 pub(crate) mod hues;
 mod live;
-#[cfg(test)]
+#[cfg(all(feature = "bedside", test))]
 pub(crate) use live::Hint as LiveHint;
-pub(crate) use live::{Live, publish};
+#[cfg(feature = "bedside")]
+pub(crate) use live::Live;
+pub(crate) use live::publish;
 mod render;
 mod sample;
 mod windows;
@@ -483,6 +485,7 @@ static ONLY: std::sync::LazyLock<Mutex<HashMap<u64, HashMap<Host, bool>>>> =
 
 /// Whether `host` is read only from its bedside: some window wants it so,
 /// and none reads it otherwise.
+#[cfg(feature = "bedside")]
 fn only(host: &Host) -> bool {
     let wants = ONLY.lock().unwrap_or_else(PoisonError::into_inner);
     let mut asked = wants
@@ -771,6 +774,7 @@ impl Reading {
     }
 
     /// The latest sample whole, while the host is read through bedside.
+    #[cfg(feature = "bedside")]
     pub fn glance(&self) -> Option<&std::sync::Arc<Glance>> {
         self.glance.as_ref()
     }

@@ -28,6 +28,9 @@ pub(crate) const PROCESSES: u16 = 100;
 /// How long one answer is waited for; a history answer, larger, longer.
 const TIMEOUT: Duration = Duration::from_secs(5);
 const HISTORY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Backoff after a failed history query: starts short, doubles up to max.
+const HISTORY_RETRY_BASE: Duration = Duration::from_secs(5);
+const HISTORY_RETRY_MAX: Duration = Duration::from_secs(60);
 /// How often the thread looks at what is due.
 const TICK: Duration = Duration::from_millis(500);
 
@@ -144,15 +147,25 @@ impl Feed {
 
 fn run(host: &Host, shared: &Shared, send: &mpsc::Sender<Update>) {
     let mut asker = Asker::default();
+    let keep_going = || {
+        !shared.stop.stopped()
+            && shared
+                .wants
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .active
+    };
     loop {
         let wants = shared
             .wants
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if wants.active {
+        if wants.active && !shared.stop.stopped() {
             let updates = match bedside::link(host) {
-                Some(link) => asker.ask(&link, &wants, Instant::now(), SystemTime::now()),
+                Some(link) => {
+                    asker.ask_while(&link, &wants, Instant::now(), SystemTime::now(), keep_going)
+                }
                 None => vec![Update::Unlinked],
             };
             for update in updates {
@@ -173,24 +186,34 @@ fn changes(link: &Link, part: Part) -> u64 {
     part.changed().map_or(0, |kind| link.changes(kind))
 }
 
+/// Bounded exponential retry backoff after a failed history query.
+fn history_retry_delay(attempts: u32) -> Duration {
+    let shift = attempts.saturating_sub(1).min(4);
+    HISTORY_RETRY_BASE
+        .saturating_mul(1u32 << shift)
+        .min(HISTORY_RETRY_MAX)
+}
+
 /// The series a span's history was read for.
 type Series = Arc<[Arc<str>]>;
 
 /// When each kind of answer is due, and which history was read for what.
 #[derive(Debug, Default)]
 pub(crate) struct Asker {
-    /// When each part was asked for, and the link's changes of its kind
-    /// then.
-    asked: HashMap<Part, (Instant, u64)>,
+    /// When each part was asked for, the link identity, and its event count then.
+    asked: HashMap<Part, (Instant, u64, u64)>,
     /// The sort key the last processes were asked by.
     sort: Option<SortKey>,
-    /// When each span was read, and for which series.
+    /// When each span was successfully read, and for which series.
     read: HashMap<Span, (Instant, Series)>,
+    /// Last failed history attempt per span: `(at, consecutive_failures, series)`.
+    failed_history: HashMap<Span, (Instant, u32, Series)>,
 }
 
 impl Asker {
     /// Asks `link` for everything due at `now` (`wall`, the clock the
     /// history's range is read by).
+    #[cfg(test)]
     pub(crate) fn ask(
         &mut self,
         link: &Link,
@@ -198,8 +221,24 @@ impl Asker {
         now: Instant,
         wall: SystemTime,
     ) -> Vec<Update> {
+        self.ask_while(link, wants, now, wall, || true)
+    }
+
+    /// Asks `link` for everything due at `now`, rechecking `keep_going`
+    /// before each request so a hidden or closed page stops issuing new work.
+    pub(crate) fn ask_while(
+        &mut self,
+        link: &Link,
+        wants: &Wants,
+        now: Instant,
+        wall: SystemTime,
+        keep_going: impl Fn() -> bool,
+    ) -> Vec<Update> {
         let info = link.info();
         let mut updates = Vec::new();
+        if !keep_going() {
+            return updates;
+        }
         if let Some(update) = self.history(link, wants, now, wall) {
             updates.push(update);
         }
@@ -211,14 +250,18 @@ impl Asker {
             // Every protocol 4 daemon lists its listening sockets.
             (Part::Listening, true),
             // As bedside's TUI: any `sensors` key says the daemon reads them.
-            (Part::Sensors, info.get("sensors").is_some()), // i18n: data
+            (Part::Sensors, super::catalog::serves_sensors(info)),
         ];
         for (part, served) in served {
+            if !keep_going() {
+                break;
+            }
             if !served || !self.due(link, part, now) {
                 continue;
             }
             // Marked before asking: an event during the answer asks again.
-            self.asked.insert(part, (now, changes(link, part)));
+            self.asked
+                .insert(part, (now, link.id(), changes(link, part)));
             let answer = match part {
                 Part::Processes => {
                     self.sort = Some(wants.sort);
@@ -236,18 +279,20 @@ impl Asker {
         updates
     }
 
-    /// Whether `part` is due: its time has come, or the daemon told of a
-    /// change of its kind since it was asked for.
+    /// Whether `part` is due: its time has come, the link was replaced, or
+    /// the daemon told of a change of its kind since it was asked for.
     fn due(&self, link: &Link, part: Part, now: Instant) -> bool {
         let events = link.has_events();
-        self.asked.get(&part).is_none_or(|(asked, seen)| {
-            now.saturating_duration_since(*asked) >= part.every(events)
+        self.asked.get(&part).is_none_or(|(asked, link_id, seen)| {
+            *link_id != link.id()
+                || now.saturating_duration_since(*asked) >= part.every(events)
                 || (events && *seen != changes(link, part))
         })
     }
 
-    /// The span's history, when it was not read for these series yet, or
-    /// its answer is due again.
+    /// The span's history, when it was not successfully read for these
+    /// series yet (or is due for refresh), and not within a failure retry
+    /// backoff window.
     fn history(
         &mut self,
         link: &Link,
@@ -267,15 +312,33 @@ impl Asker {
         {
             return None;
         }
-        self.read.insert(span, (now, wants.series.clone()));
+        if let Some((failed_at, attempts, series)) = self.failed_history.get(&span)
+            && Arc::ptr_eq(series, &wants.series)
+            && now.saturating_duration_since(*failed_at) < history_retry_delay(*attempts)
+        {
+            return None;
+        }
         let end = bedside_client::proto::unix_secs(wall);
         let start = end.saturating_sub(span.length().as_secs() as i64);
         let (start, end) = bedside_client::proto::align(start, end, span.step());
         let names: Vec<&str> = wants.series.iter().map(|name| &**name).collect();
         Some(
             match link.history(start, end, span.step(), &names, HISTORY_TIMEOUT) {
-                Ok(frame) => Update::History(span, Columns::from_frame(&frame)),
-                Err(error) => Update::Failed(Part::History, error),
+                Ok(frame) => {
+                    self.read.insert(span, (now, wants.series.clone()));
+                    self.failed_history.remove(&span);
+                    Update::History(span, Columns::from_frame(&frame))
+                }
+                Err(error) => {
+                    let attempts = self
+                        .failed_history
+                        .get(&span)
+                        .filter(|(_, _, series)| Arc::ptr_eq(series, &wants.series))
+                        .map_or(1, |(_, prev, _)| prev.saturating_add(1));
+                    self.failed_history
+                        .insert(span, (now, attempts, wants.series.clone()));
+                    Update::Failed(Part::History, error)
+                }
             },
         )
     }

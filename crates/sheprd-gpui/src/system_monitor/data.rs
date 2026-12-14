@@ -100,6 +100,7 @@ impl Data {
             Update::History(Span::Live, columns) => {
                 // The seed goes before the samples taken meanwhile.
                 let mut seeded = columns;
+                seeded.clear_step();
                 if let Some(sample) = self.glance.as_ref().map(|glance| &glance.sample) {
                     seeded.push(sample, &self.series);
                 }

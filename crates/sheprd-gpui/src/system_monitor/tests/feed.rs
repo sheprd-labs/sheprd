@@ -218,3 +218,108 @@ fn an_event_asks_for_its_part_at_once_and_listeners_wait_for_one() {
     let asked = asker.ask(&link, &wants, at(75), SystemTime::now());
     assert_eq!(parts(&asked), [Part::Listening]);
 }
+
+#[test]
+fn failed_history_is_not_cached_as_successful_and_retries_with_backoff() {
+    let (client, daemon) = FakeDaemon::pair().unwrap();
+    let fail_queries = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fail = fail_queries.clone();
+    let queries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = queries.clone();
+    let _served = daemon.serve(move |kind, _, daemon| match kind {
+        proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
+        proto::req::QUERY => {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if fail.load(std::sync::atomic::Ordering::SeqCst) {
+                daemon.error(proto::err::UNKNOWN_REQUEST)
+            } else {
+                let mut result = QueryResult::new(&["cpu"], 0, 120, 60, "raw");
+                result.series[0].scale = 10;
+                result.series[0].aggs[0].add_raw(250);
+                daemon.history(&result)
+            }
+        }
+        proto::req::PROCS => daemon.frame(proto::resp::PROCS, b"sort=cpu\nkeys=cpu\n\n"),
+        proto::req::LISTENING => daemon.listening(&Listening::default()),
+        _ => daemon.error(proto::err::UNKNOWN_REQUEST),
+    });
+    let live = client.subscribe().unwrap();
+    let link = Link::new(Info::parse(INFO.as_bytes()), live, false, None);
+    let series: Arc<[Arc<str>]> = vec![Arc::from("cpu")].into();
+    let mut asker = Asker::default();
+    let now = Instant::now();
+    // First Live history query fails.
+    let first = asker.ask(
+        &link,
+        &wants(Span::Live, SortKey::Cpu, &series),
+        now,
+        SystemTime::now(),
+    );
+    assert!(
+        first
+            .iter()
+            .any(|u| matches!(u, Update::Failed(Part::History, _)))
+    );
+    // Within backoff (4s), Live is not retried yet.
+    let too_soon = asker.ask(
+        &link,
+        &wants(Span::Live, SortKey::Cpu, &series),
+        now + Duration::from_secs(4),
+        SystemTime::now(),
+    );
+    assert!(
+        !too_soon
+            .iter()
+            .any(|u| matches!(u, Update::History(..) | Update::Failed(Part::History, _)))
+    );
+    // After 5s backoff, Live retries and succeeds once the daemon answers.
+    fail_queries.store(false, std::sync::atomic::Ordering::SeqCst);
+    let retried = asker.ask(
+        &link,
+        &wants(Span::Live, SortKey::Cpu, &series),
+        now + Duration::from_secs(5),
+        SystemTime::now(),
+    );
+    assert!(
+        retried
+            .iter()
+            .any(|u| matches!(u, Update::History(Span::Live, _)))
+    );
+    // Once succeeded, Live is cached and not queried again.
+    let cached = asker.ask(
+        &link,
+        &wants(Span::Live, SortKey::Cpu, &series),
+        now + Duration::from_secs(120),
+        SystemTime::now(),
+    );
+    assert!(
+        !cached
+            .iter()
+            .any(|u| matches!(u, Update::History(..) | Update::Failed(Part::History, _)))
+    );
+    assert_eq!(queries.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn ask_while_stops_issuing_table_requests_when_page_becomes_inactive() {
+    let (link, asked) = serving();
+    let series: Arc<[Arc<str>]> = vec![Arc::from("cpu")].into();
+    let mut asker = Asker::default();
+    let checks = std::cell::Cell::new(0usize);
+    // Active for the first request (history), inactive before any table request runs.
+    let updates = asker.ask_while(
+        &link,
+        &wants(Span::Hour, SortKey::Cpu, &series),
+        Instant::now(),
+        SystemTime::now(),
+        || {
+            let n = checks.get();
+            checks.set(n + 1);
+            n == 0
+        },
+    );
+    assert_eq!(parts(&updates), [Part::History]);
+    let sent = asked.lock().unwrap();
+    assert!(!sent.contains(&proto::req::PROCS));
+    assert!(!sent.contains(&proto::req::LISTENING));
+}

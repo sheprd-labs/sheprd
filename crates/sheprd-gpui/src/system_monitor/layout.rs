@@ -79,9 +79,37 @@ pub(crate) fn grid_height(height: f32) -> f32 {
     (height - HEADER_HEIGHT).max(GRID_HEIGHT)
 }
 
+/// Rows and columns for `cores` per-core meters in a box `height` high and
+/// `max_width` wide, plus whether the grid overflows vertically and needs a
+/// scroll container. Caps columns to what fits inside `max_width` so high
+/// core counts never crush or clip the adjacent CPU graph.
+pub(crate) fn core_grid_in(
+    cores: usize,
+    height: f32,
+    max_width: f32,
+    row: f32,
+    col_width: f32,
+    col_gap: f32,
+) -> (usize, usize, bool) {
+    if cores == 0 {
+        return (0, 0, false);
+    }
+    let fit_rows = ((height / row.max(1.)).floor() as usize).clamp(1, cores);
+    let needed_cols = cores.div_ceil(fit_rows);
+    let stride = (col_width + col_gap).max(1.);
+    let max_cols = (((max_width + col_gap) / stride).floor() as usize).max(1);
+    if needed_cols <= max_cols {
+        (fit_rows, needed_cols, false)
+    } else {
+        let rows = cores.div_ceil(max_cols);
+        (rows, max_cols, true)
+    }
+}
+
 /// Rows and columns for `cores` per-core meters in a box `height` high,
 /// each row `row` high: as many rows as fit, at least one, then as many
 /// columns as the cores need.
+#[cfg(test)]
 pub(crate) fn core_grid(cores: usize, height: f32, row: f32) -> (usize, usize) {
     if cores == 0 {
         return (0, 0);
@@ -126,5 +154,16 @@ mod tests {
         assert_eq!(core_grid(64, 128., 16.), (8, 8));
         assert_eq!(core_grid(4, 5., 16.), (1, 4));
         assert_eq!(core_grid(0, 100., 16.), (0, 0));
+    }
+
+    #[test]
+    fn core_grid_caps_columns_to_available_width_and_enables_scroll() {
+        // 64 cores in 120px height (8 rows fit), 320px budget (2 columns of 148px + 12px gap fit):
+        // caps to 2 columns × 32 rows with scrolling enabled instead of 8 columns (>1180px).
+        assert_eq!(core_grid_in(64, 120., 320., 15., 148., 12.), (32, 2, true));
+        // 8 cores in 120px height fits in 1 column without scrolling.
+        assert_eq!(core_grid_in(8, 120., 320., 15., 148., 12.), (8, 1, false));
+        // Very narrow budget still caps at 1 column and scrolls.
+        assert_eq!(core_grid_in(16, 60., 100., 15., 148., 12.), (16, 1, true));
     }
 }

@@ -35,7 +35,9 @@ const FIRST_ROOM: Size<Pixels> = Size {
 pub(crate) type Room = Rc<Cell<Option<Size<Pixels>>>>;
 
 /// A layout by the answer it was made from, its columns and lines.
-type Laid = Option<(usize, usize, usize, Rc<Layout>)>;
+/// Retaining the `Arc<[Entry]>` keeps its allocation live so a newer answer
+/// cannot reuse its address and hit a stale layout.
+type Laid = Option<(Arc<[Entry]>, usize, usize, Rc<Layout>)>;
 
 thread_local! {
     /// The last layout made.
@@ -50,17 +52,17 @@ pub(crate) fn grid(room: Size<Pixels>, char_width: f32) -> (usize, usize) {
     (columns.clamp(1, 6), lines)
 }
 
-fn laid(entries: &Arc<[Entry]>, columns: usize, lines: usize) -> Rc<Layout> {
-    let key = (Arc::as_ptr(entries).cast::<()>() as usize, columns, lines);
+pub(crate) fn laid(entries: &Arc<[Entry]>, columns: usize, lines: usize) -> Rc<Layout> {
     LAID.with(|laid| {
         let mut laid = laid.borrow_mut();
-        if let Some((pointer, cached_columns, cached_lines, layout)) = laid.as_ref()
-            && (*pointer, *cached_columns, *cached_lines) == key
+        if let Some((cached_entries, cached_columns, cached_lines, layout)) = laid.as_ref()
+            && Arc::ptr_eq(cached_entries, entries)
+            && (*cached_columns, *cached_lines) == (columns, lines)
         {
             return layout.clone();
         }
         let layout = Rc::new(sensors::layout(entries, columns, lines));
-        *laid = Some((key.0, key.1, key.2, layout.clone()));
+        *laid = Some((entries.clone(), columns, lines, layout.clone()));
         layout
     })
 }

@@ -7,11 +7,11 @@
 
 use super::{
     catalog::{Form, Kind, Title},
-    charts::{self, Chart, Charts, Section, Shaped},
+    charts::{self, Chart, Charts, Energy, Section, Shaped},
     elide,
     format::{self, Unit},
     graph, layout,
-    plot::{self, Values},
+    plot::{self, Timeline, Values},
     summary::{Filesystem, Summary},
     tip, words,
 };
@@ -27,6 +27,8 @@ use gpui::{prelude::*, *};
 /// A core meter's row height.
 pub(super) const CORE_ROW: f32 = 15.;
 const CORE_COLUMN: f32 = 148.;
+const CORE_GAP: f32 = 12.;
+const MIN_CPU_GRAPH_WIDTH: f32 = 200.;
 /// The panel's title line and padding, above and below its content.
 pub(super) const CHROME: f32 = 30.;
 const LABEL_WIDTH: f32 = 92.;
@@ -40,11 +42,15 @@ pub(super) struct Parts<'a> {
     pub charts: &'a Charts,
     pub summary: &'a Summary,
     pub glance: &'a Glance,
-    pub energy: Option<f64>,
+    pub energy: Option<Energy>,
+    /// Current wall clock (Unix seconds) for relative hover ages.
+    pub now: i64,
     /// Every sensor reading, once the daemon answered.
     pub sensors: Option<&'a std::sync::Arc<[super::sensors::Entry]>>,
     /// The Sensors panel's room when last drawn.
     pub sensors_room: &'a super::sensor_panel::Room,
+    /// Scroll state when high core counts exceed available width.
+    pub cores_scroll: &'a ScrollHandle,
     /// Which graph the pointer is over.
     pub hover: &'a graph::Hover,
 }
@@ -130,14 +136,32 @@ pub(super) fn folded(parts: &Parts, kind: Kind) -> Div {
         .child(div().debug_selector(move || selector.clone()))
 }
 
+/// The Sensors panel alone, independent of graph history readiness.
+pub(super) fn sensors_panel(parts: &Parts) -> Div {
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .gap_1()
+        .child(super::sensor_panel::body(
+            parts.look,
+            parts.sensors,
+            parts.sensors_room,
+        ));
+    shell(parts, Kind::Sensors, headline(parts, Kind::Sensors)).child(body)
+}
+
 /// The CPU (with GPU mirrored below when the host has one): its usage graph
 /// with the GPU & load beside its legend, and a meter with a small graph for
-/// each core, `rows` to a column.
+/// each core, sized to fit beside the graph (scrolling vertically when many
+/// cores exceed the available width).
 pub(super) fn cpu(
     parts: &Parts,
     section: &Section,
     gpu: Option<&Section>,
     core_height: f32,
+    cpu_width: f32,
 ) -> Div {
     let look = parts.look;
     let usage = chart(section, |title| *title == Title::Cpu);
@@ -159,7 +183,7 @@ pub(super) fn cpu(
                     gpu.charts
                         .iter()
                         .enumerate()
-                        .map(|(item, chart)| inline(look, Kind::Gpu, item, chart)),
+                        .map(|(item, chart)| inline(parts, Kind::Gpu, item, chart)),
                 )
         });
     let legend_row = {
@@ -204,6 +228,9 @@ pub(super) fn cpu(
     } else {
         words::kind(Kind::Cpu)
     };
+    let core_budget = (cpu_width - MIN_CPU_GRAPH_WIDTH - CORE_GAP - 16.)
+        .max(0.)
+        .min(cpu_width * 0.55);
     shell_titled(parts, Kind::Cpu, heading, headline(parts, Kind::Cpu)).child(
         div()
             .flex()
@@ -211,22 +238,33 @@ pub(super) fn cpu(
             .min_h_0()
             .gap_3()
             .child(main)
-            .children(cores.map(|cores| core_meters(look, cores, core_height))),
+            .children(cores.map(|cores| core_meters(parts, cores, core_height, core_budget))),
     )
 }
 
-/// Each core: its number, a meter, its share and a small graph, in
-/// columns of as many rows as fit.
-fn core_meters(look: &Look, cores: &Chart, height: f32) -> Div {
+/// Each core: its number, a meter, its share and a small graph, bounded to
+/// `max_width` so high core counts scroll vertically rather than clipping
+/// or starving the CPU graph.
+fn core_meters(parts: &Parts, cores: &Chart, height: f32, max_width: f32) -> AnyElement {
+    let look = parts.look;
     let theme = look.theme;
-    let (rows, columns) = layout::core_grid(cores.lines.len(), height, CORE_ROW);
-    div()
+    let timeline = parts.charts.timeline();
+    let col_width = CORE_COLUMN.min(max_width.max(96.));
+    let (rows, columns, scrolls) = layout::core_grid_in(
+        cores.lines.len(),
+        height,
+        max_width,
+        CORE_ROW,
+        col_width,
+        CORE_GAP,
+    );
+    let grid = div()
         .debug_selector(|| "system-monitor-cores".to_owned()) // i18n: data
         .flex()
         .flex_none()
         .gap_3()
         .children((0..columns).map(|column| {
-            div().flex().flex_col().w(px(CORE_COLUMN)).children(
+            div().flex().flex_col().w(px(col_width)).children(
                 cores
                     .lines
                     .iter()
@@ -250,10 +288,25 @@ fn core_meters(look: &Look, cores: &Chart, height: f32) -> Div {
                             .child(look.mono(core.to_string()).w(px(18.)))
                             .child(meter(look, share, color).w(px(36.)))
                             .child(look.mono(value(line)).w(px(36.)).flex().justify_end())
-                            .child(spark(look, line, color).flex_1())
+                            .child(spark(look, line, color, Some(timeline.clone())).flex_1())
                     }),
             )
-        }))
+        }));
+    if scrolls {
+        let id = SharedString::from(parts.slot.selector("system-monitor-cores-scroll"));
+        div()
+            .id(id)
+            .debug_selector(|| "system-monitor-cores-scroll".to_owned()) // i18n: data
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(parts.cores_scroll)
+            .child(grid)
+            .into_any_element()
+    } else {
+        grid.into_any_element()
+    }
 }
 
 /// Every panel but the CPU's, unfolded: `battery` joins power.
@@ -270,7 +323,7 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                     .charts
                     .iter()
                     .enumerate()
-                    .map(|(item, chart)| inline(look, kind, item, chart)),
+                    .map(|(item, chart)| inline(parts, kind, item, chart)),
             )
             .children(
                 super::summary::every_filesystem(parts.glance)
@@ -287,7 +340,7 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                 .charts
                 .iter()
                 .enumerate()
-                .map(|(item, chart)| inline(look, kind, item, chart)),
+                .map(|(item, chart)| inline(parts, kind, item, chart)),
         ),
         _ => {
             let (first, rest) = section
@@ -308,7 +361,7 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                         ),
                 )
                 .children(rest.iter().enumerate().map(|(item, chart)| {
-                    inline(look, kind, item + 1, chart).text_size(look.small())
+                    inline(parts, kind, item + 1, chart).text_size(look.small())
                 }))
         }
     };
@@ -324,13 +377,13 @@ pub(super) fn section(parts: &Parts, section: &Section, battery: Option<&Section
                     .charts
                     .iter()
                     .enumerate()
-                    .map(|(item, chart)| inline(look, Kind::Battery, item, chart)),
+                    .map(|(item, chart)| inline(parts, Kind::Battery, item, chart)),
             )
     });
     let energy = (kind == Kind::Power)
         .then_some(parts.energy)
         .flatten()
-        .map(|energy| energy_line(look, energy, parts.glance, parts.charts.reach));
+        .map(|energy| energy_line(look, energy, parts.glance));
     shell.child(body).children(battery_rows).children(energy)
 }
 
@@ -554,6 +607,8 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                 graph::Style {
                     grid: true,
                     mode,
+                    floor: chart.floor,
+                    timeline: Some(parts.charts.timeline()),
                     hover: Some((parts.hover.clone(), hover_key)),
                 },
             )
@@ -561,6 +616,19 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
         )
         .children(overlays)
         .children(readout)
+}
+
+/// Relative age label for a hovered timestamp against `now`.
+pub(super) fn hover_age(now: i64, point_time: Option<i64>) -> String {
+    let back = point_time.map_or(0, |time| now.saturating_sub(time).max(0) as u64);
+    if back == 0 {
+        fl!("system-monitor-graph-now")
+    } else {
+        fl!(
+            "system-monitor-graph-ago",
+            span = crate::system_load::uptime(back)
+        )
+    }
 }
 
 /// The time and every line's reading where the pointer is, `at` across.
@@ -573,20 +641,9 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
         .map(|line| line.values.len())
         .max()
         .unwrap_or(0);
-    let index = graph::index_at(at, count);
-    let back = if count > 1 {
-        parts.charts.reach * (count - 1 - index) as u64 / (count - 1) as u64
-    } else {
-        0
-    };
-    let when = if back == 0 {
-        fl!("system-monitor-graph-now")
-    } else {
-        fl!(
-            "system-monitor-graph-ago",
-            span = crate::system_load::uptime(back)
-        )
-    };
+    let timeline = parts.charts.timeline();
+    let index = timeline.index_at(at, count);
+    let when = hover_age(parts.now, timeline.time_at(at, parts.charts.step));
     let place = div().absolute().bottom_0();
     let place = if at > 0.5 {
         place.right(relative(1. - at))
@@ -597,7 +654,7 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
         .then_some(chart.total.as_ref())
         .flatten()
         .map(|total| {
-            let reading = total.values.get(index).copied().flatten();
+            let reading = index.and_then(|i| total.values.get(i).copied().flatten());
             div()
                 .flex()
                 .items_center()
@@ -627,7 +684,7 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
         .child(div().text_color(rgb(theme.muted)).child(when))
         .children(stacked_total)
         .children(chart.lines.iter().enumerate().map(|(line_index, line)| {
-            let reading = line.values.get(index).copied().flatten();
+            let reading = index.and_then(|i| line.values.get(i).copied().flatten());
             div()
                 .flex()
                 .items_center()
@@ -681,9 +738,11 @@ fn legend(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Vec<Div> {
 
 /// A chart on one line: its name, a small graph of its first line, and
 /// each line's newest reading.
-fn inline(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Div {
+fn inline(parts: &Parts, kind: Kind, item: usize, chart: &Chart) -> Div {
+    let look = parts.look;
     let theme = look.theme;
     let color = color(theme, kind, item, 0);
+    let timeline = parts.charts.timeline();
     div()
         .flex()
         .flex_none()
@@ -702,7 +761,7 @@ fn inline(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Div {
             chart
                 .lines
                 .first()
-                .map(|line| spark(look, line, color).flex_1()),
+                .map(|line| spark(look, line, color, Some(timeline)).flex_1()),
         )
         .children(
             chart
@@ -759,14 +818,17 @@ fn meter(look: &Look, percent: f32, color: u32) -> Div {
         )
 }
 
-/// A line's small graph, scaled to its unit's ceiling or a round number
-/// over its own peak.
-fn spark(look: &Look, line: &Shaped, color: u32) -> Div {
+/// A line's small graph, scaled to its unit's ceiling or signed bounds
+/// around its own readings.
+fn spark(look: &Look, line: &Shaped, color: u32, timeline: Option<Timeline>) -> Div {
     let values = Values::Gaps(line.values.clone());
-    let ceiling = line
-        .unit
-        .ceiling()
-        .unwrap_or_else(|| plot::nice_ceiling(values.range().map_or(0., |(_, high)| high)));
+    let (floor, ceiling) = match line.unit.ceiling() {
+        Some(ceiling) => (0., ceiling),
+        None => {
+            let (low, high) = values.range().unwrap_or((0., 0.));
+            plot::signed_bounds(low, high)
+        }
+    };
     div().min_w(px(24.)).h(px(SPARK_HEIGHT)).child(
         graph::graph(
             vec![(values, color)],
@@ -775,6 +837,8 @@ fn spark(look: &Look, line: &Shaped, color: u32) -> Div {
             graph::Style {
                 grid: false,
                 mode: graph::Mode::Lines,
+                floor,
+                timeline,
                 hover: None,
             },
         )
@@ -790,24 +854,40 @@ fn value(line: &Shaped) -> String {
     }
 }
 
-/// The energy the span used and, with a price in bedside's config, what it
-/// cost.
-fn energy_line(look: &Look, energy: f64, glance: &Glance, reach: u64) -> Div {
+/// The energy the span used over measured intervals and, with a price in
+/// bedside's config, what it cost; incomplete coverage is called out.
+fn energy_line(look: &Look, energy: Energy, glance: &Glance) -> Div {
     let price = glance.info.num("price_per_kwh"); // i18n: data
     let currency = glance.info.get("currency").unwrap_or_default(); // i18n: data
-    let over = crate::system_load::uptime(reach);
-    let text = match price {
-        Some(price) => fl!(
-            "system-monitor-energy-cost",
-            energy = format::energy(energy),
-            span = over,
-            cost = format!("{currency}{:.2}", energy / 1000. * price)
-        ),
-        None => fl!(
-            "system-monitor-energy",
-            energy = format::energy(energy),
-            span = over
-        ),
+    let span = crate::system_load::uptime(energy.span);
+    let formatted = format::energy(energy.watt_hours);
+    let text = if energy.partial() {
+        let measured = crate::system_load::uptime(energy.measured);
+        match price {
+            Some(price) => fl!(
+                "system-monitor-energy-cost-partial",
+                energy = formatted,
+                measured = measured,
+                span = span,
+                cost = format!("{currency}{:.2}", energy.watt_hours / 1000. * price)
+            ),
+            None => fl!(
+                "system-monitor-energy-partial",
+                energy = formatted,
+                measured = measured,
+                span = span
+            ),
+        }
+    } else {
+        match price {
+            Some(price) => fl!(
+                "system-monitor-energy-cost",
+                energy = formatted,
+                span = span,
+                cost = format!("{currency}{:.2}", energy.watt_hours / 1000. * price)
+            ),
+            None => fl!("system-monitor-energy", energy = formatted, span = span),
+        }
     };
     div()
         .flex_none()

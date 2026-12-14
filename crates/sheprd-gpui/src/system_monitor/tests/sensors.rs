@@ -210,6 +210,18 @@ fn names_are_cut_in_the_middle_keeping_their_end() {
     assert_eq!(elide::middle("abc", 1).as_deref(), Some("…"));
 }
 
+#[test]
+fn sensor_panel_layout_cache_retains_entries_arc_identity() {
+    let first: std::sync::Arc<[Entry]> = sensors::parse(LINUX).into();
+    let cached = crate::system_monitor::sensor_panel::laid(&first, 2, 10);
+    let hit = crate::system_monitor::sensor_panel::laid(&first, 2, 10);
+    assert!(std::rc::Rc::ptr_eq(&cached, &hit));
+    let second: std::sync::Arc<[Entry]> = sensors::parse(MAC).into();
+    let miss = crate::system_monitor::sensor_panel::laid(&second, 2, 10);
+    assert!(!std::rc::Rc::ptr_eq(&cached, &miss));
+    assert_ne!(cached.groups.len(), miss.groups.len());
+}
+
 /// `text` without Fluent's invisible isolation marks.
 fn plain(text: String) -> String {
     text.replace(['\u{2068}', '\u{2069}'], "")

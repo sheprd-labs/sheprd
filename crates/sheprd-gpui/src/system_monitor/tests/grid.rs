@@ -122,6 +122,25 @@ fn a_span_shows_as_picked_while_its_history_is_read(cx: &mut gpui::TestAppContex
         cx.debug_bounds("system-monitor-list-processes").is_some(),
         "the list stays"
     );
+    // Live sensors stay visible while an uncached span's history loads.
+    let entries: std::sync::Arc<[crate::system_monitor::sensors::Entry]> =
+        crate::system_monitor::sensors::parse(include_bytes!("fixtures/sensors-mac.txt")).into();
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            for page in view.system_monitor.pages.values_mut() {
+                page.data
+                    .apply(crate::system_monitor::feed::Update::Sensors(
+                        entries.clone(),
+                    ));
+            }
+            cx.notify();
+        })
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("system-monitor-section-sensors").is_some(),
+        "live sensors stay visible while history loads"
+    );
     click(cx, "system-monitor-span-live");
     assert!(cx.debug_bounds("system-monitor-section-cpu").is_some());
 }

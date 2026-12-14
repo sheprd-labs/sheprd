@@ -14,6 +14,9 @@ use std::{
 pub(crate) struct Columns {
     /// Each point's time, Unix seconds, oldest first.
     times: VecDeque<i64>,
+    /// Fixed bucket width in seconds for stored history answers; None for
+    /// live sample streams whose spacing comes from `times` directly.
+    step: Option<u64>,
     /// Each series' value at each point; None where it has none.
     values: HashMap<Arc<str>, VecDeque<Option<f32>>>,
 }
@@ -35,7 +38,17 @@ impl Columns {
                 (Arc::from(series.name.as_str()), column)
             })
             .collect();
-        Self { times, values }
+        Self {
+            times,
+            step: Some(u64::from(frame.step).max(1)),
+            values,
+        }
+    }
+
+    /// Treats these columns as a live sample stream rather than fixed-width
+    /// stored history buckets.
+    pub(crate) fn clear_step(&mut self) {
+        self.step = None;
     }
 
     /// Adds `sample` as the newest point, reading `series`, unless it is
@@ -46,6 +59,7 @@ impl Columns {
         if self.times.back().is_some_and(|newest| *newest >= time) {
             return false;
         }
+        self.step = None;
         let len = self.times.len();
         self.times.push_back(time);
         for name in series {
@@ -76,6 +90,16 @@ impl Columns {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.times.is_empty()
+    }
+
+    /// Each point's timestamp, Unix seconds, oldest first.
+    pub(crate) fn times(&self) -> Arc<[i64]> {
+        self.times.iter().copied().collect()
+    }
+
+    /// Fixed bucket width in seconds for stored history, or None while live.
+    pub(crate) fn step(&self) -> Option<u64> {
+        self.step
     }
 
     /// The newest point's time.

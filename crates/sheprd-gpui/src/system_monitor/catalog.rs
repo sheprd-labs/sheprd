@@ -180,6 +180,11 @@ impl Names<'_> {
     }
 }
 
+/// Whether the daemon advertises live `n` sensor readings in its info.
+pub(crate) fn serves_sensors(info: &Info) -> bool {
+    info.get("sensors").is_some() // i18n: data
+}
+
 impl Catalog {
     /// The graphs of a host whose daemon says `info` and sends `names`.
     pub(crate) fn of<'a>(info: &Info, names: impl IntoIterator<Item = &'a str>) -> Self {
@@ -195,7 +200,9 @@ impl Catalog {
             (Kind::Battery, battery(&names)),
         ]
         .into_iter()
-        .filter(|(_, charts)| !charts.is_empty())
+        .filter(|(kind, charts)| {
+            !charts.is_empty() || (*kind == Kind::Sensors && serves_sensors(info))
+        })
         .map(|(kind, charts)| Section { kind, charts })
         .collect();
         Self { sections }
