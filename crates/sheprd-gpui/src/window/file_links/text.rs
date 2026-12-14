@@ -120,6 +120,8 @@ impl Document {
                     let mut input = MultilineInput::new(cx);
                     input.set_appearance(font, theme.clone(), cx);
                     input.set_fill(true, cx);
+                    // The editor keeps its own revisions within its size limit.
+                    input.set_owner_undo(true);
                     input.set_text_at(&self.text, 0, cx);
                     input
                 });

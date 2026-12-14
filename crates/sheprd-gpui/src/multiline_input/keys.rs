@@ -183,7 +183,9 @@ impl MultilineInput {
         if matches!(key, "enter" | "escape") {
             return;
         }
-        if let Some(redo) = actions::undo_key(key, modifiers) {
+        if let Some(redo) = actions::undo_key(key, modifiers)
+            && !self.owner_undo
+        {
             let changed = if redo {
                 self.edit.redo()
             } else {
