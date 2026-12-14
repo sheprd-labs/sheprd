@@ -988,7 +988,8 @@ dependencies = [
 [[package]]
 name = "bedside-client"
 version = "0.4.0"
-source = "git+https://github.com/theontho/bedside?rev=f9b0f7b80e5c5307c4780b34f64d0cafe6618bd9#f9b0f7b80e5c5307c4780b34f64d0cafe6618bd9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1a3cc1893e7dc59b85ad3f91dfebd0167740a317ecbd83c188cec24a04431d5"
 dependencies = [
  "bedside-proto",
  "libc",
@@ -997,7 +998,8 @@ dependencies = [
 [[package]]
 name = "bedside-proto"
 version = "0.4.0"
-source = "git+https://github.com/theontho/bedside?rev=f9b0f7b80e5c5307c4780b34f64d0cafe6618bd9#f9b0f7b80e5c5307c4780b34f64d0cafe6618bd9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96523213cdb82733cf445f27b02e0697812b628004b1c4b2e477fbd1c68ac6f6"
 
 [[package]]
 name = "bincode"
