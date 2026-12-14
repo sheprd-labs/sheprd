@@ -371,6 +371,7 @@ fn history(theme: &Theme, recent: &Arc<[f32]>) -> Div {
                 theme,
                 super::graph::Style {
                     grid: false,
+                    mode: super::graph::Mode::Lines,
                     hover: None,
                 },
             )

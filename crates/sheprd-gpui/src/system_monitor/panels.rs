@@ -6,8 +6,8 @@
 //! fold to their title line ([`folded`]).
 
 use super::{
-    catalog::{Kind, Title},
-    charts::{Chart, Charts, Section, Shaped},
+    catalog::{Form, Kind, Title},
+    charts::{self, Chart, Charts, Section, Shaped},
     elide,
     format::{self, Unit},
     graph, layout,
@@ -51,6 +51,10 @@ pub(super) struct Parts<'a> {
 
 /// A thin bordered box: its name and `right` on one line, then `body`.
 pub(super) fn shell(parts: &Parts, kind: Kind, right: Option<String>) -> Div {
+    shell_titled(parts, kind, words::kind(kind), right)
+}
+
+fn shell_titled(parts: &Parts, kind: Kind, heading: String, right: Option<String>) -> Div {
     let look = parts.look;
     let theme = look.theme;
     let selector = parts.slot.selector(&key("section", kind));
@@ -81,7 +85,7 @@ pub(super) fn shell(parts: &Parts, kind: Kind, right: Option<String>) -> Div {
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(color(theme, kind, 0, 0)))
-                        .child(words::kind(kind)),
+                        .child(heading),
                 )
                 .child(div().flex_1())
                 // Whole or on its own line under the name, never cut.
@@ -126,13 +130,65 @@ pub(super) fn folded(parts: &Parts, kind: Kind) -> Div {
         .child(div().debug_selector(move || selector.clone()))
 }
 
-/// The CPU: its usage graph with the load beside its legend, and a meter
-/// with a small graph for each core, `rows` to a column.
-pub(super) fn cpu(parts: &Parts, section: &Section, core_height: f32) -> Div {
+/// The CPU (with GPU mirrored below when the host has one): its usage graph
+/// with the GPU & load beside its legend, and a meter with a small graph for
+/// each core, `rows` to a column.
+pub(super) fn cpu(
+    parts: &Parts,
+    section: &Section,
+    gpu: Option<&Section>,
+    core_height: f32,
+) -> Div {
     let look = parts.look;
     let usage = chart(section, |title| *title == Title::Cpu);
+    let merged = usage.and_then(|usage| charts::merge_cpu_gpu(usage, gpu));
+    let primary = merged.as_ref().or(usage);
     let load = chart(section, |title| *title == Title::Load);
     let cores = chart(section, |title| *title == Title::Cores);
+    let gpu_selector = parts.slot.selector(&key("section", Kind::Gpu));
+    let gpu_extra_rows = gpu
+        .filter(|gpu| gpu.charts.len() > 1 || merged.is_none())
+        .map(|gpu| {
+            let selector = gpu_selector.clone();
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .flex_col()
+                .text_size(look.small())
+                .children(
+                    gpu.charts
+                        .iter()
+                        .enumerate()
+                        .map(|(item, chart)| inline(look, Kind::Gpu, item, chart)),
+                )
+        });
+    let legend_row = {
+        let mut row = div().flex().flex_wrap().gap_x_3().text_size(look.small());
+        if let Some(primary) = primary {
+            let entries = legend(look, Kind::Cpu, 0, primary);
+            if merged.is_some() && gpu_extra_rows.is_none() {
+                let mut entries = entries.into_iter();
+                if let Some(first) = entries.next() {
+                    row = row.child(first);
+                }
+                let selector = gpu_selector.clone();
+                row = row.child(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_3()
+                        .children(entries),
+                );
+            } else {
+                row = row.children(entries);
+            }
+        }
+        row.children(
+            load.into_iter()
+                .flat_map(|load| legend(look, Kind::Cpu, 1, load)),
+        )
+    };
     let main = div()
         .flex_1()
         .min_w_0()
@@ -140,24 +196,15 @@ pub(super) fn cpu(parts: &Parts, section: &Section, core_height: f32) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .children(usage.map(|usage| main_graph(parts, Kind::Cpu, usage)))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x_3()
-                .text_size(look.small())
-                .children(
-                    usage
-                        .into_iter()
-                        .flat_map(|usage| legend(look, Kind::Cpu, 0, usage)),
-                )
-                .children(
-                    load.into_iter()
-                        .flat_map(|load| legend(look, Kind::Cpu, 1, load)),
-                ),
-        );
-    shell(parts, Kind::Cpu, headline(parts, Kind::Cpu)).child(
+        .children(primary.map(|primary| main_graph(parts, Kind::Cpu, primary)))
+        .child(legend_row)
+        .children(gpu_extra_rows);
+    let heading = if merged.is_some() {
+        words::cpu_gpu_kind()
+    } else {
+        words::kind(Kind::Cpu)
+    };
+    shell_titled(parts, Kind::Cpu, heading, headline(parts, Kind::Cpu)).child(
         div()
             .flex()
             .flex_1()
@@ -313,6 +360,16 @@ pub(super) fn color(theme: &Theme, kind: Kind, item: usize, line: usize) -> u32 
     hues::of(theme, hue(kind), item, line)
 }
 
+/// The colour of line `index` in `chart`, giving the mirrored GPU half its
+/// own GPU hue so it matches the sidebar and tooltip.
+fn line_color(theme: &Theme, kind: Kind, item: usize, index: usize, chart: &Chart) -> u32 {
+    if kind == Kind::Cpu && chart.form == Form::Mirrored && index == 1 {
+        color(theme, Kind::Gpu, 0, 0)
+    } else {
+        color(theme, kind, item, index)
+    }
+}
+
 /// A chart's lines in one graph taking the spare height: its newest
 /// reading large in the corner with the span's lowest and highest under
 /// it, and, with the pointer over it, the time and readings there.
@@ -328,39 +385,89 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
         .map(|(index, line)| {
             (
                 Values::Gaps(line.values.clone()),
-                color(theme, kind, 0, index),
+                line_color(theme, kind, 0, index, chart),
             )
         })
         .collect();
-    let corner = chart.lines.first().map(|first| {
-        let range = Values::Gaps(first.values.clone())
-            .range()
-            .map(|(low, high)| {
-                fl!(
-                    "system-monitor-graph-range",
-                    low = format::value(low, first.unit),
-                    high = format::value(high, first.unit)
-                )
-            });
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .flex()
-            .flex_col()
-            .items_end()
-            .child(
-                look.mono(value(first))
+    let mode = match chart.form {
+        Form::Lines => graph::Mode::Lines,
+        Form::Stacked => graph::Mode::Stacked,
+        Form::Mirrored => graph::Mode::Mirrored,
+    };
+    let mirrored = chart.form == Form::Mirrored && chart.lines.len() >= 2;
+    let overlays = if mirrored {
+        let upper = &chart.lines[0];
+        let lower = &chart.lines[1];
+        let split_selector = parts.slot.selector(&key("split", kind));
+        let split_text = fl!(
+            "system-monitor-split-label",
+            upper = words::label(&upper.label),
+            lower = words::label(&lower.label)
+        );
+        vec![
+            div().absolute().top_0().right_0().child(
+                look.mono(value(upper))
                     .text_size(px(look.ui.size + 3.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(color(theme, kind, 0, 0))),
-            )
-            .children(range.map(|range| {
-                look.mono(range)
-                    .text_size(look.small())
-                    .text_color(rgb(theme.muted))
-            }))
-    });
+                    .text_color(rgb(line_color(theme, kind, 0, 0, chart))),
+            ),
+            div()
+                .debug_selector(move || split_selector.clone())
+                .absolute()
+                .top(relative(0.5))
+                .mt(px(-7.))
+                .left_1()
+                .px_1()
+                .rounded(px(2.))
+                .bg(rgb(theme.surface))
+                .whitespace_nowrap()
+                .text_size(px((look.ui.size - 2.).max(9.)))
+                .text_color(rgb(theme.muted))
+                .child(split_text),
+            div().absolute().bottom_0().right_0().child(
+                look.mono(value(lower))
+                    .text_size(px(look.ui.size + 3.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(line_color(theme, kind, 0, 1, chart))),
+            ),
+        ]
+    } else {
+        chart
+            .total
+            .as_ref()
+            .or(chart.lines.first())
+            .map(|first| {
+                let range = Values::Gaps(first.values.clone())
+                    .range()
+                    .map(|(low, high)| {
+                        fl!(
+                            "system-monitor-graph-range",
+                            low = format::value(low, first.unit),
+                            high = format::value(high, first.unit)
+                        )
+                    });
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(
+                        look.mono(value(first))
+                            .text_size(px(look.ui.size + 3.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(color(theme, kind, 0, 0))),
+                    )
+                    .children(range.map(|range| {
+                        look.mono(range)
+                            .text_size(look.small())
+                            .text_color(rgb(theme.muted))
+                    }))
+            })
+            .into_iter()
+            .collect()
+    };
     let hovered = parts
         .hover
         .borrow()
@@ -381,12 +488,13 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                 theme,
                 graph::Style {
                     grid: true,
+                    mode,
                     hover: Some((parts.hover.clone(), hover_key)),
                 },
             )
             .size_full(),
         )
-        .children(corner)
+        .children(overlays)
         .children(readout)
 }
 
@@ -394,7 +502,12 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
 fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
     let look = parts.look;
     let theme = look.theme;
-    let count = chart.lines.first().map_or(0, |line| line.values.len());
+    let count = chart
+        .lines
+        .iter()
+        .map(|line| line.values.len())
+        .max()
+        .unwrap_or(0);
     let index = graph::index_at(at, count);
     let back = if count > 1 {
         parts.charts.reach * (count - 1 - index) as u64 / (count - 1) as u64
@@ -415,6 +528,26 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
     } else {
         place.left(relative(at))
     };
+    let stacked_total = (chart.form == Form::Stacked && chart.lines.len() > 1)
+        .then_some(chart.total.as_ref())
+        .flatten()
+        .map(|total| {
+            let reading = total.values.get(index).copied().flatten();
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .text_color(rgb(theme.subtext()))
+                        .child(words::label(&total.label)),
+                )
+                .child(look.mono(match reading {
+                    Some(reading) => format::value(reading, total.unit),
+                    None => fl!("system-monitor-none"),
+                }))
+        });
     place
         .debug_selector(|| "system-monitor-readout".to_owned()) // i18n: data
         .mx_2()
@@ -427,6 +560,7 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
         .flex()
         .flex_col()
         .child(div().text_color(rgb(theme.muted)).child(when))
+        .children(stacked_total)
         .children(chart.lines.iter().enumerate().map(|(line_index, line)| {
             let reading = line.values.get(index).copied().flatten();
             div()
@@ -438,7 +572,7 @@ fn readout(parts: &Parts, kind: Kind, chart: &Chart, at: f32) -> Div {
                         .flex_none()
                         .size(px(6.))
                         .rounded_full()
-                        .bg(rgb(color(theme, kind, 0, line_index))),
+                        .bg(rgb(line_color(theme, kind, 0, line_index, chart))),
                 )
                 .child(
                     div()
@@ -460,7 +594,7 @@ fn legend(look: &Look, kind: Kind, item: usize, chart: &Chart) -> Vec<Div> {
         .lines
         .iter()
         .enumerate()
-        .map(|(index, line)| (Some(color(theme, kind, item, index)), line))
+        .map(|(index, line)| (Some(line_color(theme, kind, item, index, chart)), line))
         .chain(chart.extras.iter().map(|line| (None, line)))
         .map(|(color, line)| {
             div()
@@ -575,6 +709,7 @@ fn spark(look: &Look, line: &Shaped, color: u32) -> Div {
             look.theme,
             graph::Style {
                 grid: false,
+                mode: graph::Mode::Lines,
                 hover: None,
             },
         )

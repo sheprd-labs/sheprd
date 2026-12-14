@@ -46,6 +46,7 @@ system-monitor-none = –
 
 # Section headings.
 system-monitor-section-cpu = CPU
+system-monitor-section-cpu-gpu = CPU / GPU
 system-monitor-section-memory = Memory
 system-monitor-section-gpu = GPUs
 system-monitor-section-disks = Disks
@@ -72,18 +73,30 @@ system-monitor-chart-battery-power = Battery power
 
 # Legend entries.
 system-monitor-line-total = Total
-system-monitor-line-busiest = Busiest core
+system-monitor-line-gpu = GPU
 system-monitor-line-one-minute = 1 min
 system-monitor-line-five-minutes = 5 min
 system-monitor-line-fifteen-minutes = 15 min
+system-monitor-line-app = App
+system-monitor-line-wired = Wired
+system-monitor-line-kernel = Kernel
 system-monitor-line-used = Used
 system-monitor-line-cache = Cache
 system-monitor-line-compressed = Compressed
+system-monitor-line-zram = Zram
 system-monitor-line-swap = Swap used
 system-monitor-line-busy = Busy
 system-monitor-line-video-memory = Video memory
 system-monitor-line-temperature = Temperature
 system-monitor-line-power = Power
+system-monitor-line-power-cpu = CPU
+system-monitor-line-power-gpu = GPU
+system-monitor-line-power-ane = ANE
+system-monitor-line-power-dram = DRAM
+system-monitor-line-power-display = Display
+system-monitor-line-power-soc = SoC
+system-monitor-line-power-other = Other
+system-monitor-line-power-adapter = Adapter
 system-monitor-line-read = Read
 system-monitor-line-write = Write
 system-monitor-line-received = Received
@@ -189,6 +202,8 @@ system-monitor-sensors-none = No sensors are readable on this host.
 
 # The span's lowest and highest reading of the graph's first line.
 system-monitor-graph-range = { $low } – { $high }
+# Divider label between upper and lower mirrored halves (e.g. "Total ▲▼ GPU").
+system-monitor-split-label = { $upper } ▲▼ { $lower }
 system-monitor-graph-now = now
 # $span is how long ago, such as "12m".
 system-monitor-graph-ago = { $span } ago

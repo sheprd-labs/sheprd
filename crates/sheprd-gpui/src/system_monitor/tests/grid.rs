@@ -60,6 +60,8 @@ fn a_wide_tab_is_one_grid_with_the_processes_on_the_right(cx: &mut gpui::TestApp
         "system-monitor-section-network",
         "system-monitor-section-sensors",
         "system-monitor-section-battery",
+        "system-monitor-split-cpu",
+        "system-monitor-split-network",
         "system-monitor-cores",
         "system-monitor-list-ports",
     ] {
@@ -67,10 +69,16 @@ fn a_wide_tab_is_one_grid_with_the_processes_on_the_right(cx: &mut gpui::TestApp
     }
     let tab = bounds(cx, "system-monitor-tab");
     let cpu = bounds(cx, "system-monitor-section-cpu");
+    let gpu = bounds(cx, "system-monitor-section-gpu");
     let memory = bounds(cx, "system-monitor-section-memory");
     let disks = bounds(cx, "system-monitor-section-disks");
     let power = bounds(cx, "system-monitor-section-power");
     let list = bounds(cx, "system-monitor-processes");
+    // GPU lives inside the merged CPU/GPU panel.
+    assert!(
+        gpu.top() >= cpu.top() && gpu.bottom() <= cpu.bottom() + px(1.),
+        "{gpu:?} inside {cpu:?}"
+    );
     // CPU over the middle band over the bottom band; disks beside memory.
     assert!(cpu.bottom() <= memory.top(), "{cpu:?} over {memory:?}");
     assert!(memory.bottom() <= power.top(), "{memory:?} over {power:?}");
@@ -147,7 +155,6 @@ fn a_narrow_tab_folds_the_lower_panels_to_one_line(cx: &mut gpui::TestAppContext
     for folded in [
         "system-monitor-folded-disks",
         "system-monitor-folded-power",
-        "system-monitor-folded-gpu",
         "system-monitor-folded-sensors",
     ] {
         assert!(cx.debug_bounds(folded).is_some(), "{folded}");
@@ -274,4 +281,85 @@ fn the_pointer_over_a_graph_reads_it_out(cx: &mut gpui::TestAppContext) {
     );
     draw(cx);
     assert!(cx.debug_bounds("system-monitor-readout").is_none());
+}
+
+/// A host without a GPU renders the CPU chart single-sided (no mirrored split
+/// divider), while still rendering Memory, Power and mirrored Network.
+#[gpui::test]
+fn cpu_chart_falls_back_to_single_sided_without_gpu(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (client, mut daemon) = bedside_client::testing::FakeDaemon::pair().unwrap();
+    let series: &[(&str, u32)] = &[
+        ("cpu", 10),
+        ("mem.total", 1),
+        ("mem.used", 1),
+        ("mem.cache", 1),
+        ("n.eth0.rx", 1),
+        ("n.eth0.tx", 1),
+        ("p.sys", 10),
+        ("p.pkg", 10),
+    ];
+    daemon.directory(series).unwrap();
+    daemon
+        .sample(
+            5_000,
+            &[
+                Some(35.),
+                Some(16_384.),
+                Some(8_192.),
+                Some(4_096.),
+                Some(512.),
+                Some(128.),
+                Some(60.),
+                Some(25.),
+            ],
+        )
+        .unwrap();
+    let mut live = client.subscribe().unwrap();
+    let sample = live
+        .latest_or_wait(Some(std::time::Duration::from_secs(5)))
+        .unwrap()
+        .to_owned();
+    let no_gpu_glance = std::sync::Arc::new(crate::system_load::Glance {
+        info: std::sync::Arc::new(bedside_client::Info::parse(
+            b"proto=4\nhost=headless\nversion=0.4.0\nos=linux\ncpu=Xeon\ncores=4\nboot=1000\n",
+        )),
+        sample,
+        recent: [20., 35.].into(),
+    });
+    let (view, cx) = open(cx, 1700., 1000.);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.system_load.record_glance(
+                crate::usage::Host::Local,
+                super::page::sample(),
+                no_gpu_glance.clone(),
+            );
+            view.poll_system_monitor(cx);
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("system-monitor-graph-cpu").is_some());
+    assert!(
+        cx.debug_bounds("system-monitor-split-cpu").is_none(),
+        "no GPU means full-height single-sided CPU graph"
+    );
+    assert!(cx.debug_bounds("system-monitor-section-gpu").is_none());
+    // Network stays mirrored; Memory and Power stay stacked and hoverable.
+    assert!(cx.debug_bounds("system-monitor-split-network").is_some());
+    for graph_key in [
+        "system-monitor-graph-memory",
+        "system-monitor-graph-power",
+        "system-monitor-graph-network",
+    ] {
+        let bounds = cx
+            .debug_bounds(graph_key)
+            .unwrap_or_else(|| panic!("{graph_key} is drawn"));
+        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        draw(cx);
+        assert!(
+            cx.debug_bounds("system-monitor-readout").is_some(),
+            "hover readout works on {graph_key}"
+        );
+    }
 }

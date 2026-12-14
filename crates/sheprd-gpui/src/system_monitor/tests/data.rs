@@ -2,7 +2,8 @@
 //! history, the energy a span used, and the reader's answers.
 use super::*;
 use crate::system_monitor::{
-    catalog::{Kind, Title},
+    catalog::{Catalog, Form, Kind, Label, Title},
+    charts::{self, Charts},
     columns::Columns,
     data::Data,
     feed::{Part, Update},
@@ -84,9 +85,11 @@ fn a_stored_span_shapes_from_its_history_and_says_its_energy() {
     assert!(data.has(Span::Day));
     data.shape(Span::Day);
     let cpu = &data.charts.section(Kind::Cpu).unwrap().charts[0];
+    assert_eq!(cpu.lines.len(), 1, "no busiest-core series");
     assert_eq!(&*cpu.lines[0].values, &[Some(10.), Some(50.), Some(30.)]);
     // A series the answer lacks draws nothing, rather than failing.
-    assert_eq!(cpu.lines[1].latest, None);
+    let load = &data.charts.section(Kind::Cpu).unwrap().charts[1];
+    assert_eq!(load.lines[0].latest, None);
     // 200 W on average over the two hours from the first bucket to the last.
     let energy = data.charts.energy(data.catalog().unwrap()).unwrap();
     assert!((energy - 400.).abs() < 0.01, "{energy}");
@@ -115,4 +118,126 @@ fn a_failed_answer_shows_until_the_next_one_comes() {
     assert!(data.unlinked);
     assert!(data.apply(Update::Sensors(Arc::from([]))));
     assert!(!data.unlinked);
+}
+
+fn frame_multi(series: &[(&str, &[i64])]) -> Columns {
+    let names: Vec<&str> = series.iter().map(|(name, _)| *name).collect();
+    let count = series.first().map_or(0, |(_, values)| values.len());
+    let mut result = QueryResult::new(&names, 0, 60 * count as i64, 60, "1m");
+    for (out, (_, values)) in result.series.iter_mut().zip(series) {
+        out.scale = 1;
+        for (agg, value) in out.aggs.iter_mut().zip(*values) {
+            agg.add_raw(*value);
+        }
+    }
+    Columns::from_frame(&RFrame::from_result(&result))
+}
+
+#[test]
+fn cpu_and_gpu_merge_into_mirrored_chart_with_fallback_without_gpu() {
+    let info_single = Info::parse(
+        b"proto=4\nos=macos\ngpu.m0=Apple M1 Pro GPU\ngpu_series.m0=apple,m0.u,m0.mem,m0.memt,p.gpu,m0.t\n",
+    );
+    let cols = frame_multi(&[
+        ("cpu", &[20, 40]),
+        ("m0.u", &[10, 70]),
+        ("m0.mem", &[2_048, 4_096]),
+        ("m0.memt", &[16_384, 16_384]),
+        ("m0.t", &[50, 55]),
+        ("p.gpu", &[5, 15]),
+    ]);
+    let catalog = Catalog::of(
+        &info_single,
+        ["cpu", "m0.u", "m0.mem", "m0.memt", "m0.t", "p.gpu"],
+    );
+    let shaped = Charts::shape(&catalog, &cols);
+    let cpu = &shaped.section(Kind::Cpu).unwrap().charts[0];
+    let merged = charts::merge_cpu_gpu(cpu, shaped.section(Kind::Gpu)).unwrap();
+    assert_eq!(merged.form, Form::Mirrored);
+    assert_eq!(merged.ceiling, 100.);
+    assert_eq!(merged.lines.len(), 2);
+    assert_eq!(merged.lines[0].label, Label::Total);
+    assert_eq!(
+        merged.lines[1].label,
+        Label::Named("Apple M1 Pro GPU".into())
+    );
+    assert_eq!(&*merged.lines[0].values, &[Some(20.), Some(40.)]);
+    assert_eq!(&*merged.lines[1].values, &[Some(10.), Some(70.)]);
+    assert_eq!(merged.extras.len(), 3, "VRAM, temperature and power extras");
+
+    // Multi-GPU takes the point-wise maximum busy percent across cards.
+    let info_multi = Info::parse(
+        b"proto=4\nos=linux\ngpu.g0=RTX 4090\ngpu_series.g0=nvidia,g0.u,,,,\ngpu.g1=RTX 4090\ngpu_series.g1=nvidia,g1.u,,,,\n",
+    );
+    let cols_multi = frame_multi(&[("cpu", &[30, 50]), ("g0.u", &[80, 20]), ("g1.u", &[10, 90])]);
+    let catalog_multi = Catalog::of(&info_multi, ["cpu", "g0.u", "g1.u"]);
+    let shaped_multi = Charts::shape(&catalog_multi, &cols_multi);
+    let merged_multi = charts::merge_cpu_gpu(
+        &shaped_multi.section(Kind::Cpu).unwrap().charts[0],
+        shaped_multi.section(Kind::Gpu),
+    )
+    .unwrap();
+    assert_eq!(merged_multi.form, Form::Mirrored);
+    assert_eq!(merged_multi.lines[1].label, Label::Gpu);
+    assert_eq!(&*merged_multi.lines[1].values, &[Some(80.), Some(90.)]);
+
+    // Host with no GPU falls back to None (single-sided CPU chart).
+    assert!(charts::merge_cpu_gpu(cpu, None).is_none());
+}
+
+#[test]
+fn stacked_power_computes_other_remainder_and_stacked_ceiling() {
+    let mac = Info::parse(b"proto=4\nos=macos\n");
+    let catalog = Catalog::of(
+        &mac,
+        [
+            "p.sys",
+            "p.cpu",
+            "p.gpu",
+            "p.ane",
+            "p.dram",
+            "p.display",
+            "p.in",
+        ],
+    );
+    let cols = frame_multi(&[
+        ("p.sys", &[30, 50]),
+        ("p.cpu", &[10, 20]),
+        ("p.gpu", &[8, 12]),
+        ("p.ane", &[0, 2]),
+        ("p.dram", &[2, 3]),
+        ("p.display", &[3, 3]),
+        ("p.in", &[65, 65]),
+    ]);
+    let shaped = Charts::shape(&catalog, &cols);
+    let power = &shaped.section(Kind::Power).unwrap().charts[0];
+    assert_eq!(power.form, Form::Stacked);
+    let labels: Vec<&Label> = power.lines.iter().map(|line| &line.label).collect();
+    assert_eq!(
+        labels,
+        [
+            &Label::PowerCpu,
+            &Label::PowerGpu,
+            &Label::PowerAne,
+            &Label::PowerDram,
+            &Label::PowerDisplay,
+            &Label::PowerOther
+        ]
+    );
+    // Remainder: 30 - (10+8+0+2+3) = 7, 50 - (20+12+2+3+3) = 10.
+    assert_eq!(&*power.lines[5].values, &[Some(7.), Some(10.)]);
+    assert_eq!(power.total.as_ref().unwrap().latest, Some(50.));
+    assert!(power.ceiling >= 50., "ceiling covers whole system power");
+
+    // Linux uncapped power (p.pkg + g0.pw): ceiling covers the stacked sum, not just max single part.
+    let linux = Info::parse(
+        b"proto=4\nos=linux\ngpu.g0=RTX 3090\ngpu_series.g0=nvidia,g0.u,g0.mem,g0.memt,g0.pw,g0.t\n",
+    );
+    let catalog = Catalog::of(&linux, ["p.pkg", "g0.pw"]);
+    let cols = frame_multi(&[("p.pkg", &[80, 90]), ("g0.pw", &[220, 210])]);
+    let shaped = Charts::shape(&catalog, &cols);
+    let power = &shaped.section(Kind::Power).unwrap().charts[0];
+    assert_eq!(power.form, Form::Stacked);
+    assert_eq!(power.total.as_ref().unwrap().latest, Some(300.));
+    assert!(power.ceiling >= 300., "ceiling {} >= 300", power.ceiling);
 }

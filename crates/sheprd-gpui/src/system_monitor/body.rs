@@ -107,18 +107,23 @@ impl Panels<'_> {
             .flatten()
     }
 
-    /// `kind`'s panel, unfolded; power brings the battery along, and the
-    /// battery stands in for power on a host that measures only it.
+    /// `kind`'s panel, unfolded: CPU brings the GPU along (mirrored below it),
+    /// power brings the battery along, and either partner stands in alone if
+    /// the host reports only it.
     fn panel(&self, kind: Kind, core_height: f32) -> Option<Div> {
         let parts = self.parts;
         match kind {
-            Kind::Cpu => Some(panels::cpu(parts, self.section(kind)?, core_height)),
+            Kind::Cpu => match (self.section(Kind::Cpu), self.section(Kind::Gpu)) {
+                (Some(cpu), gpu) => Some(panels::cpu(parts, cpu, gpu, core_height)),
+                (None, Some(gpu)) => Some(panels::section(parts, gpu, None)),
+                (None, None) => None,
+            },
             Kind::Power => match (self.section(Kind::Power), self.section(Kind::Battery)) {
                 (Some(power), battery) => Some(panels::section(parts, power, battery)),
                 (None, Some(battery)) => Some(panels::section(parts, battery, None)),
                 (None, None) => None,
             },
-            Kind::Battery => None,
+            Kind::Gpu | Kind::Battery => None,
             _ => Some(panels::section(parts, self.section(kind)?, None)),
         }
     }
@@ -131,22 +136,24 @@ impl Panels<'_> {
                 .map(|panel| panel.h(px(height)));
         }
         let shown = match kind {
+            Kind::Cpu => self.section(Kind::Cpu).or(self.section(Kind::Gpu)),
             Kind::Power => self.section(Kind::Power).or(self.section(Kind::Battery)),
             _ => self.section(kind),
         };
         shown.map(|_| panels::folded(self.parts, kind))
     }
 
-    /// The grid: CPU over the memory, disks and network band over the
-    /// GPU, power and sensors band, and the list on the right at full
-    /// height, filling a tab `height` high (or taller, then scrolling).
+    /// The grid: CPU (with GPU) over the memory, disks and network band over
+    /// the power and sensors band, and the list on the right at full height,
+    /// filling a tab `height` high (or taller, then scrolling).
     fn grid(&self, height: f32, list: Option<Div>, notes: Div) -> Div {
         let body = layout::grid_height(height) - 8.;
         let [cpu_weight, middle_weight, bottom_weight] = layout::BAND_WEIGHTS;
         let core_height = body * cpu_weight / 100. - panels::CHROME;
-        let band = |kinds: [Kind; 3], weight: f32| {
+        let band = |kinds: &[Kind], weight: f32| {
             let panels: Vec<Div> = kinds
-                .into_iter()
+                .iter()
+                .copied()
                 .filter_map(|kind| {
                     // The sensors flow into columns, as many as they get.
                     let share = if kind == Kind::Sensors { 2. } else { 1. };
@@ -166,8 +173,8 @@ impl Panels<'_> {
             .min_w_0()
             .child(notes)
             .children(cpu)
-            .children(band(layout::MIDDLE, middle_weight))
-            .children(band(layout::BOTTOM, bottom_weight));
+            .children(band(&layout::MIDDLE, middle_weight))
+            .children(band(&layout::BOTTOM, bottom_weight));
         let has_list = list.is_some();
         div()
             .flex()

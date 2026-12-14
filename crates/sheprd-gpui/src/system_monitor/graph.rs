@@ -5,7 +5,7 @@
 //! turns it into paths. A pointer over a graph draws a thin crosshair at
 //! its reading and sets [`Hover`], which the panel reads for its readout.
 
-use super::plot::{self, Values};
+use super::plot::{self, BandRun, Direction, Runs, Values};
 use crate::config::{Theme, mix};
 use gpui::*;
 use std::{cell::RefCell, rc::Rc};
@@ -29,10 +29,24 @@ pub(crate) struct Hovered {
 /// Which graph is hovered, shared by a page's graphs.
 pub(crate) type Hover = Rc<RefCell<Option<Hovered>>>;
 
+/// How a graph's series are laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Independent lines from the bottom baseline upward.
+    #[default]
+    Lines,
+    /// Disjoint filled bands stacked monotonically from the bottom upward.
+    Stacked,
+    /// First series growing upward from the center baseline, second mirrored downward.
+    Mirrored,
+}
+
 /// How a graph is drawn.
 pub(crate) struct Style {
     /// Faint gridlines at a quarter, half and three quarters.
     pub grid: bool,
+    /// Line, stacked layer-cake, or mirrored split layout.
+    pub mode: Mode,
     /// Its name for [`Hover`]; None: it does not answer the pointer.
     pub hover: Option<(Hover, SharedString)>,
 }
@@ -53,13 +67,21 @@ pub(crate) fn graph(
     style: Style,
 ) -> Canvas<()> {
     let grid_color = mix(theme.surface, theme.foreground, 9);
+    let center_color = mix(theme.surface, theme.foreground, 26);
     let cross_color = mix(theme.surface, theme.foreground, 45);
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mirrored = style.mode == Mode::Mirrored && lines.len() >= 2;
+            let mid = (height * 0.5).round();
             if style.grid {
-                for share in [0.25, 0.5, 0.75] {
+                let shares: &[f32] = if mirrored {
+                    &[0.25, 0.75]
+                } else {
+                    &[0.25, 0.5, 0.75]
+                };
+                for &share in shares {
                     window.paint_quad(fill(
                         Bounds::new(
                             point(
@@ -72,45 +94,84 @@ pub(crate) fn graph(
                     ));
                 }
             }
-            let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-            for (values, color) in &lines {
-                let runs = plot::cached(values, width, height, ceiling);
-                let line = Hsla::from(rgb(*color));
-                for run in runs.iter() {
-                    let (Some(first), Some(last)) = (run.first(), run.last()) else {
-                        continue;
-                    };
-                    if run.len() == 1 {
-                        window.paint_quad(fill(
-                            Bounds::new(at(first.0 - 1., first.1 - 1.), size(px(2.), px(2.))),
-                            line,
-                        ));
-                        continue;
-                    }
-                    let mut area = PathBuilder::fill();
-                    area.move_to(at(first.0, height));
-                    for (x, y) in run {
-                        area.line_to(at(*x, *y));
-                    }
-                    area.line_to(at(last.0, height));
-                    area.close();
-                    if let Ok(area) = area.build() {
-                        window.paint_path(
-                            area,
-                            linear_gradient(
-                                180.,
-                                linear_color_stop(line.opacity(0.25), 0.),
-                                linear_color_stop(line.opacity(0.), 1.),
-                            ),
+            if mirrored {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x, bounds.origin.y + px(mid)),
+                        size(bounds.size.width, px(1.)),
+                    ),
+                    rgb(center_color),
+                ));
+            }
+            match style.mode {
+                Mode::Lines => {
+                    for (values, color) in &lines {
+                        let runs = plot::cached(values, width, height, ceiling);
+                        paint_line_runs(
+                            window,
+                            bounds,
+                            &runs,
+                            height,
+                            Direction::Up,
+                            *color,
+                            (0.25, 0.),
                         );
                     }
-                    let mut stroke = PathBuilder::stroke(px(1.5));
-                    stroke.move_to(at(first.0, first.1));
-                    for (x, y) in run.iter().skip(1) {
-                        stroke.line_to(at(*x, *y));
+                }
+                Mode::Mirrored if mirrored => {
+                    let (upper_values, upper_color) = &lines[0];
+                    let upper_runs =
+                        plot::cached_band(upper_values, width, 0., mid, ceiling, Direction::Up);
+                    paint_line_runs(
+                        window,
+                        bounds,
+                        &upper_runs,
+                        mid,
+                        Direction::Up,
+                        *upper_color,
+                        (0.32, 0.05),
+                    );
+                    let (lower_values, lower_color) = &lines[1];
+                    let lower_runs = plot::cached_band(
+                        lower_values,
+                        width,
+                        mid,
+                        height,
+                        ceiling,
+                        Direction::Down,
+                    );
+                    paint_line_runs(
+                        window,
+                        bounds,
+                        &lower_runs,
+                        mid,
+                        Direction::Down,
+                        *lower_color,
+                        (0.32, 0.05),
+                    );
+                }
+                Mode::Mirrored => {
+                    for (values, color) in &lines {
+                        let runs = plot::cached(values, width, height, ceiling);
+                        paint_line_runs(
+                            window,
+                            bounds,
+                            &runs,
+                            height,
+                            Direction::Up,
+                            *color,
+                            (0.25, 0.),
+                        );
                     }
-                    if let Ok(stroke) = stroke.build() {
-                        window.paint_path(stroke, line);
+                }
+                Mode::Stacked => {
+                    let layer_values: Vec<Values> =
+                        lines.iter().map(|(values, _)| values.clone()).collect();
+                    let bands = plot::cached_stacked(&layer_values, width, height, ceiling);
+                    for ((_, color), layer_runs) in lines.iter().zip(bands.iter()) {
+                        for run in layer_runs {
+                            paint_stacked_band(window, bounds, run, *color);
+                        }
                     }
                 }
             }
@@ -123,22 +184,45 @@ pub(crate) fn graph(
                 .filter(|hovered| hovered.key == *key)
                 .map(|hovered| hovered.at);
             if let Some(share) = hovered {
+                let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
                 let x = (share * width).round();
                 window.paint_quad(fill(
                     Bounds::new(at(x, 0.), size(px(1.), bounds.size.height)),
                     rgb(cross_color),
                 ));
-                for (values, color) in &lines {
-                    let index = index_at(share, values.len());
-                    if let Some(value) = values.get(index) {
-                        let y = height - (value / ceiling.max(f32::EPSILON)).clamp(0., 1.) * height;
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(at(x - 2.5, y - 2.5), size(px(5.), px(5.))),
-                                rgb(*color),
-                            )
-                            .corner_radii(px(2.5)),
-                        );
+                let scale = ceiling.max(f32::EPSILON);
+                match style.mode {
+                    Mode::Stacked => {
+                        let mut acc = 0f32;
+                        for (values, color) in &lines {
+                            let index = index_at(share, values.len());
+                            if let Some(value) = values.get(index).filter(|value| *value > 0.) {
+                                acc = (acc + value).min(ceiling);
+                                let y = height - (acc / scale).clamp(0., 1.) * height;
+                                paint_dot(window, at(x, y), *color);
+                            }
+                        }
+                    }
+                    Mode::Mirrored if mirrored => {
+                        let (upper_values, upper_color) = &lines[0];
+                        if let Some(value) = upper_values.get(index_at(share, upper_values.len())) {
+                            let y = mid - (value / scale).clamp(0., 1.) * mid;
+                            paint_dot(window, at(x, y), *upper_color);
+                        }
+                        let (lower_values, lower_color) = &lines[1];
+                        if let Some(value) = lower_values.get(index_at(share, lower_values.len())) {
+                            let y = mid + (value / scale).clamp(0., 1.) * (height - mid);
+                            paint_dot(window, at(x, y), *lower_color);
+                        }
+                    }
+                    Mode::Lines | Mode::Mirrored => {
+                        for (values, color) in &lines {
+                            let index = index_at(share, values.len());
+                            if let Some(value) = values.get(index) {
+                                let y = height - (value / scale).clamp(0., 1.) * height;
+                                paint_dot(window, at(x, y), *color);
+                            }
+                        }
                     }
                 }
             }
@@ -167,4 +251,135 @@ pub(crate) fn graph(
             });
         },
     )
+}
+
+fn paint_dot(window: &mut Window, center: Point<Pixels>, color: u32) {
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                point(center.x - px(2.5), center.y - px(2.5)),
+                size(px(5.), px(5.)),
+            ),
+            rgb(color),
+        )
+        .corner_radii(px(2.5)),
+    );
+}
+
+fn paint_line_runs(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    runs: &Runs,
+    baseline_y: f32,
+    direction: Direction,
+    color: u32,
+    (edge_alpha, base_alpha): (f32, f32),
+) {
+    let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+    let line = Hsla::from(rgb(color));
+    for run in runs.iter() {
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            continue;
+        };
+        if run.len() == 1 {
+            window.paint_quad(fill(
+                Bounds::new(at(first.0 - 1., first.1 - 1.), size(px(2.), px(2.))),
+                line,
+            ));
+            continue;
+        }
+        let mut area = PathBuilder::fill();
+        area.move_to(at(first.0, baseline_y));
+        for (x, y) in run {
+            area.line_to(at(*x, *y));
+        }
+        area.line_to(at(last.0, baseline_y));
+        area.close();
+        if let Ok(area) = area.build() {
+            let (top_stop, bottom_stop) = match direction {
+                Direction::Up => (edge_alpha, base_alpha),
+                Direction::Down => (base_alpha, edge_alpha),
+            };
+            window.paint_path(
+                area,
+                linear_gradient(
+                    180.,
+                    linear_color_stop(line.opacity(top_stop), 0.),
+                    linear_color_stop(line.opacity(bottom_stop), 1.),
+                ),
+            );
+        }
+        let mut stroke = PathBuilder::stroke(px(1.5));
+        stroke.move_to(at(first.0, first.1));
+        for (x, y) in run.iter().skip(1) {
+            stroke.line_to(at(*x, *y));
+        }
+        if let Ok(stroke) = stroke.build() {
+            window.paint_path(stroke, line);
+        }
+    }
+}
+
+fn paint_stacked_band(window: &mut Window, bounds: Bounds<Pixels>, run: &BandRun, color: u32) {
+    if !run
+        .iter()
+        .any(|&(_, y_top, y_bottom)| y_bottom - y_top > 0.05)
+    {
+        return;
+    }
+    let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+    let line = Hsla::from(rgb(color));
+    if run.len() == 1 {
+        let (x, y_top, y_bottom) = run[0];
+        let bar_h = (y_bottom - y_top).max(2.);
+        window.paint_quad(fill(
+            Bounds::new(at(x - 1., y_top), size(px(2.), px(bar_h))),
+            line.opacity(0.6),
+        ));
+        return;
+    }
+    let mut area = PathBuilder::fill();
+    area.move_to(at(run[0].0, run[0].1));
+    for &(x, y_top, _) in run.iter().skip(1) {
+        area.line_to(at(x, y_top));
+    }
+    for &(x, _, y_bottom) in run.iter().rev() {
+        area.line_to(at(x, y_bottom));
+    }
+    area.close();
+    if let Ok(area) = area.build() {
+        window.paint_path(
+            area,
+            linear_gradient(
+                180.,
+                linear_color_stop(line.opacity(0.55), 0.),
+                linear_color_stop(line.opacity(0.38), 1.),
+            ),
+        );
+    }
+    // Stroke only segments where this layer has positive thickness so zero-height
+    // bands never overwrite the top border of the layer directly beneath them.
+    let mut index = 0;
+    while index < run.len() {
+        if run[index].2 - run[index].1 <= 0.25 {
+            index += 1;
+            continue;
+        }
+        let start = index.saturating_sub(1);
+        while index < run.len() && run[index].2 - run[index].1 > 0.25 {
+            index += 1;
+        }
+        let end = (index + 1).min(run.len());
+        let segment = &run[start..end];
+        if segment.len() >= 2 {
+            let mut stroke = PathBuilder::stroke(px(1.25));
+            stroke.move_to(at(segment[0].0, segment[0].1));
+            for &(x, y_top, _) in segment.iter().skip(1) {
+                stroke.line_to(at(x, y_top));
+            }
+            if let Ok(stroke) = stroke.build() {
+                window.paint_path(stroke, line);
+            }
+        }
+    }
 }

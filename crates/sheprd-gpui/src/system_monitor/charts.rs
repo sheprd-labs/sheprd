@@ -3,7 +3,7 @@
 //! the scale each graph draws to, and its legend's latest readings.
 
 use super::{
-    catalog::{self, Catalog, Kind, Label, Line, Title},
+    catalog::{self, Catalog, Form, Kind, Label, Line, Title},
     columns::Columns,
     format::Unit,
 };
@@ -26,9 +26,13 @@ pub(crate) struct Shaped {
 pub(crate) struct Chart {
     pub title: Title,
     pub unit: Unit,
+    pub form: Form,
     pub lines: Vec<Shaped>,
     /// Legend-only readings.
     pub extras: Vec<Shaped>,
+    /// Whole-chart total series (e.g. `mem.used` share or `p.sys` / summed watts),
+    /// for the corner readout, energy and stacked hover totals.
+    pub total: Option<Shaped>,
     /// What the top of the graph stands for.
     pub ceiling: f32,
 }
@@ -79,30 +83,161 @@ impl Charts {
     /// does not measure the whole machine.
     pub(crate) fn energy(&self, catalog: &Catalog) -> Option<f64> {
         let spec = catalog.section(Kind::Power)?.charts.first()?;
-        let total = catalog::total_power(spec)?;
-        let index = spec.lines.iter().position(|line| line == total)?;
-        let mean = self
-            .section(Kind::Power)?
-            .charts
-            .first()?
-            .lines
-            .get(index)?
-            .mean?;
+        let _whole = catalog::total_power(spec)?;
+        let power = self.section(Kind::Power)?.charts.first()?;
+        let mean = power
+            .total
+            .as_ref()
+            .and_then(|total| total.mean)
+            .or_else(|| power.lines.first().and_then(|line| line.mean))?;
         (self.reach > 0).then(|| f64::from(mean) * self.reach as f64 / 3_600.)
     }
 }
 
+/// Combines CPU total usage with GPU busy usage into a single mirrored
+/// (`Total ▲▼ GPU`) chart, taking the point-wise max across multiple GPUs
+/// as bedside's TUI does. Returns `None` when the host has no GPU busy series,
+/// so the CPU panel falls back to a full-height CPU chart.
+pub(crate) fn merge_cpu_gpu(cpu: &Chart, gpu: Option<&Section>) -> Option<Chart> {
+    let cpu_total = cpu.lines.first()?.clone();
+    let busy_cards: Vec<(&Chart, &Shaped)> = gpu?
+        .charts
+        .iter()
+        .filter_map(|chart| {
+            let busy = chart.lines.iter().find(|line| line.label == Label::Busy)?;
+            Some((chart, busy))
+        })
+        .collect();
+    if busy_cards.is_empty() {
+        return None;
+    }
+    let (gpu_line, extras) = if busy_cards.len() == 1 {
+        let (card, busy) = busy_cards[0];
+        let label = match &card.title {
+            Title::Gpu(name) if !name.is_empty() => Label::Named(name.clone()),
+            _ => Label::Gpu,
+        };
+        let mut gpu_line = busy.clone();
+        gpu_line.label = label;
+        let extras = card
+            .lines
+            .iter()
+            .filter(|line| line.label != Label::Busy)
+            .chain(&card.extras)
+            .cloned()
+            .collect();
+        (gpu_line, extras)
+    } else {
+        let count = busy_cards
+            .iter()
+            .map(|(_, busy)| busy.values.len())
+            .max()
+            .unwrap_or(0)
+            .max(cpu_total.values.len());
+        let values: Arc<[Option<f32>]> = (0..count)
+            .map(|index| {
+                busy_cards
+                    .iter()
+                    .filter_map(|(_, busy)| busy.values.get(index).copied().flatten())
+                    .reduce(f32::max)
+            })
+            .collect();
+        (shaped_from(Label::Gpu, Unit::Percent, values), Vec::new())
+    };
+    Some(Chart {
+        title: Title::Cpu,
+        unit: Unit::Percent,
+        form: Form::Mirrored,
+        lines: vec![cpu_total, gpu_line],
+        extras,
+        total: None,
+        ceiling: 100.,
+    })
+}
+
 fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
-    let lines: Vec<Shaped> = chart
+    let mut lines: Vec<Shaped> = chart
         .lines
         .iter()
         .map(|line| shape_line(line, columns))
         .collect();
-    let peak = lines
-        .iter()
-        .flat_map(|line| line.values.iter().flatten())
-        .fold(0f32, |peak, value| peak.max(*value));
+    let mut total = chart.total.as_ref().map(|line| shape_line(line, columns));
+    if chart.fill_remainder
+        && let Some(cap) = &total
+    {
+        if lines.is_empty() {
+            lines.push(cap.clone());
+        } else {
+            let remainder: Arc<[Option<f32>]> = (0..cap.values.len())
+                .map(|index| {
+                    let cap_v = cap.values[index]?;
+                    let parts_sum: f32 = lines
+                        .iter()
+                        .filter_map(|line| line.values.get(index).copied().flatten())
+                        .map(|value| value.max(0.))
+                        .sum();
+                    Some((cap_v - parts_sum).max(0.))
+                })
+                .collect();
+            if remainder.iter().flatten().any(|&value| value > 0.05) {
+                lines.push(shaped_from(Label::PowerOther, chart.unit, remainder));
+            }
+        }
+    }
+    let form = if chart.form == Form::Mirrored && lines.len() < 2 {
+        Form::Lines
+    } else {
+        chart.form
+    };
+    if form == Form::Stacked && total.is_none() && lines.len() > 1 {
+        let count = lines
+            .iter()
+            .map(|line| line.values.len())
+            .max()
+            .unwrap_or(0);
+        let summed: Arc<[Option<f32>]> = (0..count)
+            .map(|index| {
+                let mut saw = false;
+                let mut sum = 0f32;
+                for line in &lines {
+                    if let Some(value) = line.values.get(index).copied().flatten() {
+                        saw = true;
+                        sum += value.max(0.);
+                    }
+                }
+                saw.then_some(sum)
+            })
+            .collect();
+        total = Some(shaped_from(Label::Total, chart.unit, summed));
+    }
+    let peak = match form {
+        Form::Stacked => {
+            let count = lines
+                .iter()
+                .map(|line| line.values.len())
+                .max()
+                .unwrap_or(0);
+            let stacked_peak = (0..count).fold(0f32, |peak, index| {
+                let sum: f32 = lines
+                    .iter()
+                    .filter_map(|line| line.values.get(index).copied().flatten())
+                    .map(|value| value.max(0.))
+                    .sum();
+                peak.max(sum)
+            });
+            let total_peak = total
+                .iter()
+                .flat_map(|line| line.values.iter().flatten())
+                .fold(0f32, |peak, value| peak.max(*value));
+            stacked_peak.max(total_peak)
+        }
+        Form::Lines | Form::Mirrored => lines
+            .iter()
+            .flat_map(|line| line.values.iter().flatten())
+            .fold(0f32, |peak, value| peak.max(*value)),
+    };
     let ceiling = match chart.unit.ceiling() {
+        Some(ceiling) if form == Form::Stacked => ceiling,
         Some(ceiling) => ceiling.max(peak),
         // Some room over the peak, rounded, and never a zero scale.
         None => super::plot::nice_ceiling(peak),
@@ -110,12 +245,14 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
     Chart {
         title: chart.title.clone(),
         unit: chart.unit,
+        form,
         extras: chart
             .extras
             .iter()
             .map(|line| shape_line(line, columns))
             .collect(),
         lines,
+        total,
         ceiling,
     }
 }
@@ -133,6 +270,10 @@ fn shape_line(line: &Line, columns: &Columns) -> Shaped {
         },
         None => vec![None; columns.len()].into(),
     };
+    shaped_from(line.label.clone(), line.unit, values)
+}
+
+fn shaped_from(label: Label, unit: Unit, values: Arc<[Option<f32>]>) -> Shaped {
     let latest = values.iter().rev().find_map(|value| *value);
     let (sum, count) = values
         .iter()
@@ -141,8 +282,8 @@ fn shape_line(line: &Line, columns: &Columns) -> Shaped {
             (sum + f64::from(*value), count + 1)
         });
     Shaped {
-        label: line.label.clone(),
-        unit: line.unit,
+        label,
+        unit,
         values,
         latest,
         mean: (count > 0).then(|| (sum / f64::from(count)) as f32),

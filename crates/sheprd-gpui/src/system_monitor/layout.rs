@@ -3,17 +3,17 @@
 //! never move a panel, and a panel the host does not report gives its
 //! room to the others.
 //!
-//! - Wide (a grid): CPU across the top of the left part, memory, disks
-//!   and network in the band below it, GPU, power and sensors in the band
-//!   under that, and the processes on the right at the body's full height.
-//!   The grid fills the tab; a tab shorter than the grid's least height
-//!   scrolls rather than squeezing it.
+//! - Wide (a grid): CPU (with GPU mirrored below it) across the top of the
+//!   left part, memory, disks and network in the band below it, power and
+//!   sensors in the band under that, and the processes on the right at the
+//!   body's full height. The grid fills the tab; a tab shorter than the
+//!   grid's least height scrolls rather than squeezing it.
 //! - Medium: CPU across the top, then the other panels two by two, then
 //!   the processes across the bottom.
 //! - Narrow: one column. CPU, memory and network keep their graphs; disks,
-//!   power, GPU and sensors fold to one line each, as bedside's narrow
-//!   boxes keep only their top rule; then the processes without their
-//!   user and pid columns.
+//!   power and sensors fold to one line each, as bedside's narrow boxes
+//!   keep only their top rule; then the processes without their user and
+//!   pid columns.
 
 use super::catalog::Kind;
 
@@ -57,15 +57,14 @@ pub(crate) fn mode(width: f32) -> Mode {
 
 /// The grid's middle band.
 pub(crate) const MIDDLE: [Kind; 3] = [Kind::Memory, Kind::Disks, Kind::Network];
-/// The grid's bottom band. Power holds the battery too.
-pub(crate) const BOTTOM: [Kind; 3] = [Kind::Gpu, Kind::Power, Kind::Sensors];
+/// The grid's bottom band. Power holds the battery too; GPU lives in the CPU panel.
+pub(crate) const BOTTOM: [Kind; 2] = [Kind::Power, Kind::Sensors];
 /// Every panel after the CPU, by priority: the order outside the grid.
-pub(crate) const PRIORITY: [Kind; 6] = [
+pub(crate) const PRIORITY: [Kind; 5] = [
     Kind::Memory,
     Kind::Network,
     Kind::Disks,
     Kind::Power,
-    Kind::Gpu,
     Kind::Sensors,
 ];
 
