@@ -386,21 +386,26 @@ struct Seen {
 impl Seen {
     /// Whether the last scan still holds: the same subscription still sends
     /// events, told of no listener since, and the scan is not older than
-    /// [`QUIET_RESCAN`].
+    /// [`QUIET_RESCAN`]. Drains pending push events first so slow load
+    /// sampling intervals do not delay port updates.
     fn current(&self, link: &crate::system_load::bedside::Link, now: Instant) -> bool {
         use crate::system_load::bedside::Changed;
-        link.has_events()
-            && self.at.is_some_and(|(id, changes, at)| {
-                id == link.id()
-                    && changes == link.changes(Changed::Listening)
-                    && now.saturating_duration_since(at) < QUIET_RESCAN
-            })
+        if !link.has_events() {
+            return false;
+        }
+        link.drain_events();
+        self.at.is_some_and(|(id, changes, at)| {
+            id == link.id()
+                && changes == link.changes(Changed::Listening)
+                && now.saturating_duration_since(at) < QUIET_RESCAN
+        })
     }
 
     /// What a scan starting `now` will have seen: the link identity and
     /// count are read before it, so an event or reconnect during the scan
     /// asks again.
     fn before(link: &crate::system_load::bedside::Link, now: Instant) -> (u64, u64, Instant) {
+        link.drain_events();
         (
             link.id(),
             link.changes(crate::system_load::bedside::Changed::Listening),

@@ -125,11 +125,7 @@ impl Source {
                 Err(error) => {
                     let direct = Self::open_direct(host, windows, gpu);
                     if direct.is_ok() {
-                        if bedside::unreachable(&error) {
-                            bedside::record_unreachable(host, &error, Instant::now());
-                        } else {
-                            bedside::record_missing(host, &error, Instant::now());
-                        }
+                        bedside::record_failure(host, &error, Instant::now());
                     }
                     return direct;
                 }
@@ -246,10 +242,19 @@ impl Source {
     }
 
     /// `gpu` probes the host's cards too; without it no GPU tool runs.
+    #[cfg(any(feature = "bedside", test))]
     fn sample(&mut self, gpu: bool) -> Result<Sample> {
+        self.sample_until(gpu, &|| false)
+    }
+
+    /// As [`Self::sample`], stopping long bedside sample waits early when
+    /// `stop()` returns true.
+    fn sample_until(&mut self, gpu: bool, stop: &dyn Fn() -> bool) -> Result<Sample> {
+        #[cfg(not(feature = "bedside"))]
+        let _ = stop;
         match self {
             #[cfg(feature = "bedside")]
-            Self::Bedside(source) => source.sample(gpu),
+            Self::Bedside(source) => source.sample_until(gpu, stop),
             Self::Demo { count } => {
                 *count = count.wrapping_add(1);
                 Ok(demo_sample(*count))
@@ -454,13 +459,51 @@ fn spawn(host: Host) -> Option<Reader<Taken>> {
     })
 }
 
+/// Keeps a host's sparkline [`Trend`] tagged with the clock that supplied its
+/// timestamps (daemon clock for bedside, local wall clock for direct reads).
+/// Switching clocks resets the trend so clock skew between hosts cannot freeze
+/// the graph.
+#[derive(Default)]
+struct ClockedTrend {
+    trend: Trend,
+    bedside: Option<bool>,
+}
+
+impl ClockedTrend {
+    /// Switches clock domain if needed, returning `true` when the previous
+    /// trend was cleared.
+    fn switch_clock(&mut self, bedside: bool) -> bool {
+        if self
+            .bedside
+            .replace(bedside)
+            .is_some_and(|was| was != bedside)
+        {
+            self.trend = Trend::default();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn record(&mut self, source: &mut Source, sample: &Sample) -> Trend {
+        self.switch_clock(source.is_bedside());
+        source.backfill(&mut self.trend);
+        self.trend.record(source.time(), sample);
+        self.trend.clone()
+    }
+}
+
 fn run(host: &Host, feed: &Feed<Taken>) {
     let mut source: Option<Source> = None;
     // Once a host answers through PowerShell it stays a Windows host.
     let mut windows = false;
-    // Kept across reconnects, so a bedside daemon's history fills the gap.
-    let mut trend = Trend::default();
+    // Kept across reconnects on the same clock, so a bedside daemon's history
+    // fills the gap; reset when switching between bedside and direct clocks.
+    let mut trend = ClockedTrend::default();
     loop {
+        if feed.stopped() {
+            return;
+        }
         let gpu = gpu_wanted();
         #[cfg(feature = "bedside")]
         reconsider(host, &mut source, Instant::now(), gpu);
@@ -470,23 +513,51 @@ fn run(host: &Host, feed: &Feed<Taken>) {
         };
         let result = opened.and_then(|mut opened| {
             windows |= matches!(opened, Source::Windows { .. });
-            opened.backfill(&mut trend);
             let bedside = opened.is_bedside();
             let interval = cadence::interval(cadence::setting(), opened.bedside_interval());
-            let sample = opened.sample(gpu).map(|sample| {
-                trend.record(opened.time(), &sample);
-                Taken {
-                    sample,
-                    bedside,
-                    trend: trend.clone(),
-                    interval: Some(interval),
+            let stop = || {
+                #[cfg(feature = "bedside")]
+                {
+                    feed.stopped() || !bedside::enabled()
                 }
-            });
-            // A failed remote step leaves the shell unusable; reconnect.
-            if sample.is_ok() || matches!(opened, Source::Local { .. }) {
-                source = Some(opened);
+                #[cfg(not(feature = "bedside"))]
+                {
+                    feed.stopped()
+                }
+            };
+            match opened.sample_until(gpu, &stop) {
+                Ok(sample) => {
+                    let recorded = trend.record(&mut opened, &sample);
+                    source = Some(opened);
+                    Ok(Taken {
+                        sample,
+                        bedside,
+                        trend: recorded,
+                        interval: Some(interval),
+                    })
+                }
+                Err(error) => {
+                    #[cfg(feature = "bedside")]
+                    if bedside && !feed.stopped() && bedside::enabled() {
+                        // Drop the dead bedside link before opening direct reads
+                        // so other features stop using the failed subscription.
+                        drop(opened);
+                        return fallback_after_bedside_failure(
+                            host,
+                            error,
+                            &mut windows,
+                            gpu,
+                            &mut source,
+                            &mut trend,
+                        );
+                    }
+                    // A failed remote step leaves the shell unusable; reconnect.
+                    if matches!(opened, Source::Local { .. }) {
+                        source = Some(opened);
+                    }
+                    Err(error)
+                }
             }
-            sample
         });
         if let Ok(taken) = &result {
             crate::capacity::record(host, &taken.sample, SystemTime::now());
@@ -496,6 +567,41 @@ fn run(host: &Host, feed: &Feed<Taken>) {
             return;
         }
     }
+}
+
+/// Falls back to direct sampling when a live bedside subscription stops
+/// producing samples, recording a bedside backoff when direct reads succeed
+/// so the host recovers fresh load readings instead of retrying the broken
+/// daemon on every tick.
+#[cfg(feature = "bedside")]
+fn fallback_after_bedside_failure(
+    host: &Host,
+    bedside_error: crate::Error,
+    windows: &mut bool,
+    gpu: bool,
+    source: &mut Option<Source>,
+    trend: &mut ClockedTrend,
+) -> Result<Taken> {
+    let Ok(mut direct) = Source::open_direct(host, *windows, gpu) else {
+        return Err(bedside_error);
+    };
+    bedside::record_failure(host, &bedside_error, Instant::now());
+    *windows |= matches!(direct, Source::Windows { .. });
+    let interval = cadence::interval(cadence::setting(), None);
+    let sample = direct.sample(gpu);
+    let result = sample.map(|sample| {
+        let recorded = trend.record(&mut direct, &sample);
+        Taken {
+            sample,
+            bedside: false,
+            trend: recorded,
+            interval: Some(interval),
+        }
+    });
+    if result.is_ok() || matches!(direct, Source::Local { .. }) {
+        *source = Some(direct);
+    }
+    result
 }
 
 /// How long a worker waits after `result`: its interval after a sample,
@@ -509,23 +615,36 @@ fn wait_after(result: &Result<Taken>) -> Duration {
 }
 
 /// Moves `host`'s open source to or from its bedside daemon when
-/// `[features] bedside` was turned off or on, or when a host found without
-/// one is due to be asked again. A host still without one keeps its source,
-/// so its CPU counters and shell carry on.
+/// `[features] bedside` was turned off or on, when an SSH host's shared
+/// master generation changed, or when a host found without one is due to be
+/// asked again. A host still without one keeps its source, so its CPU
+/// counters and shell carry on.
 #[cfg(feature = "bedside")]
 fn reconsider(host: &Host, source: &mut Option<Source>, now: Instant, gpu: bool) {
+    reconsider_with(host, source, now, gpu, bedside::enabled());
+}
+
+#[cfg(feature = "bedside")]
+fn reconsider_with(
+    host: &Host,
+    source: &mut Option<Source>,
+    now: Instant,
+    gpu: bool,
+    enabled: bool,
+) {
     match source {
-        Some(Source::Bedside(_)) if !bedside::enabled() => *source = None,
-        Some(Source::Local { .. } | Source::Remote { .. }) if bedside::wanted(host, now) => {
+        Some(Source::Bedside(bedside)) if !enabled || bedside.stale_ssh(host) => {
+            *source = None;
+        }
+        Some(Source::Local { .. } | Source::Remote { .. })
+            if enabled && bedside::wanted(host, now) =>
+        {
             match bedside::Bedside::open(host, gpu) {
                 Ok(opened) => {
                     bedside::record_found(host);
                     *source = Some(Source::Bedside(Box::new(opened)));
                 }
-                Err(error) if bedside::unreachable(&error) => {
-                    bedside::record_unreachable(host, &error, now);
-                }
-                Err(error) => bedside::record_missing(host, &error, now),
+                Err(error) => bedside::record_failure(host, &error, now),
             }
         }
         _ => {}

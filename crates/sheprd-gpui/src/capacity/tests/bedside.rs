@@ -137,3 +137,13 @@ fn advancing_a_persisted_track_opens_the_offline_gap_for_backfill() {
         (Some(65), Some(70))
     );
 }
+
+/// A misbehaving daemon reporting a huge `nb` with few real buckets cannot
+/// spin the capacity backfill thread.
+#[test]
+fn peaks_bounds_bucket_loop_against_huge_nb() {
+    let mut frame = minutes(NOW, &[Some((400, 8192, 16384))]);
+    frame.nb = u32::MAX;
+    let result = crate::capacity::bedside::peaks(&frame);
+    assert_eq!(result.get(&NOW), Some(&(Some(40), Some(50))));
+}

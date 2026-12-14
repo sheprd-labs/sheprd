@@ -112,3 +112,30 @@ fn a_daemon_refusing_events_is_read_without_them_on_the_same_connection() {
     drop(source);
     served.join().unwrap().unwrap();
 }
+
+/// Listener events pushed while the load sampler is sleeping are drained
+/// independently via `Link::drain_events` without waiting for a live sample.
+#[test]
+fn drain_events_counts_listeners_without_load_sampling() {
+    let (client, daemon) = FakeDaemon::pair().unwrap();
+    let served = daemon.serve(|kind, body, daemon| match kind {
+        proto::req::INFO => daemon.info("proto=4\nos=linux\ninterval=60\ncaps=events\n"),
+        proto::req::SUBSCRIBE if body == [proto::SUBSCRIBE_EVENTS] => {
+            daemon.directory(&[("cpu", 10)])?;
+            daemon.events(1_000_000, &[listener_opened()])
+        }
+        _ => daemon.error(proto::err::UNKNOWN_REQUEST),
+    });
+    let source = Bedside::start(client, None, None, false, SystemTime::now()).unwrap();
+    assert!(source.link().has_events());
+    assert_eq!(source.link().changes(Changed::Listening), 0);
+    // Allow the fake daemon thread to write the event frame before draining.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while source.link().changes(Changed::Listening) == 0 && std::time::Instant::now() < deadline {
+        source.link().drain_events();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(source.link().changes(Changed::Listening), 1);
+    drop(source);
+    served.join().unwrap().unwrap();
+}

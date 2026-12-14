@@ -90,9 +90,16 @@ static STORE: OnceLock<Mutex<Capacity>> = OnceLock::new();
 /// Hosts can still be sampled for the status bar or Devices with it off.
 static RECORDING: AtomicBool = AtomicBool::new(true);
 
-/// Turns recording on or off; samples taken while off are dropped.
+/// Turns recording on or off; samples taken while off are dropped. Turning it
+/// back on resumes bedside capacity backfill for already-connected hosts.
 pub(crate) fn set_recording(on: bool) {
-    RECORDING.store(on, Ordering::Relaxed);
+    let was = RECORDING.swap(on, Ordering::Relaxed);
+    #[cfg(feature = "bedside")]
+    if on && !was {
+        bedside::resume_all();
+    }
+    #[cfg(not(feature = "bedside"))]
+    let _ = was;
 }
 
 /// The store, once installed; tests and fixtures have none, and record
@@ -186,6 +193,8 @@ impl Capacity {
         if STORE.set(Mutex::new(self)).is_err() {
             return;
         }
+        #[cfg(feature = "bedside")]
+        bedside::resume_all();
         cx.on_app_quit(|cx| {
             let writer = store().and_then(|mut store| {
                 store.quitting = true;

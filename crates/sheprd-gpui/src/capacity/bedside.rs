@@ -27,8 +27,8 @@ use crate::{
 };
 use bedside_client::{RFrame, series};
 use std::{
-    collections::BTreeMap,
-    sync::{Weak, atomic::Ordering},
+    collections::{BTreeMap, HashMap},
+    sync::{LazyLock, Mutex, PoisonError, Weak, atomic::Ordering},
     thread,
     time::{Duration, SystemTime},
 };
@@ -37,21 +37,87 @@ use std::{
 const STEP: u32 = 60;
 /// How long one day's answer may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Hard upper bound on minute buckets processed from one day's history answer,
+/// so a daemon claiming a huge `frame.nb` cannot spin the capacity thread.
+const MAX_BUCKETS: usize = (SLOTS_PER_DAY as usize * SLOT_SECONDS as usize / STEP as usize) + 60;
+
+/// Hosts currently being backfilled from bedside; `Some(link)` queues one
+/// follow-up pass if recording was re-enabled while an earlier pass was
+/// exiting, guaranteeing per-host deduplication without losing resumes.
+static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Option<Weak<Link>>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Removes `key` from [`IN_FLIGHT`] if the backfill thread unwinds.
+struct InFlightGuard(Option<String>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            IN_FLIGHT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        }
+    }
+}
 
 /// Fills `host`'s empty half hours from `link`'s daemon, on a thread of
 /// its own; nothing while recording or bedside is off, or no store is
 /// installed. Holds only a weak reference so the sampler controls how long
-/// the link lives.
+/// the link lives. Deduplicated per host so concurrent triggers do not run
+/// overlapping history fills.
 pub(crate) fn fill(host: &Host, link: Weak<Link>) {
     if !active() || store().is_none() {
         return;
     }
     let key = key(host);
+    {
+        let mut in_flight = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pending) = in_flight.get_mut(&key) {
+            *pending = Some(link);
+            return;
+        }
+        in_flight.insert(key.clone(), None);
+    }
+    let guard = InFlightGuard(Some(key.clone()));
     let spawned = thread::Builder::new()
         .name("herdr-capacity-bedside".into())
-        .spawn(move || run(&key, &link, SystemTime::now()));
+        .spawn(move || run_loop(key, link, guard));
     if let Err(error) = spawned {
         tracing::warn!(category = "capacity", %error, "could not read a bedside host's history");
+    }
+}
+
+/// Starts or resumes capacity backfill for every host that already has a live
+/// bedside link (e.g. when recording transitions from off to on or once the
+/// capacity store is installed).
+pub(crate) fn resume_all() {
+    if !active() || store().is_none() {
+        return;
+    }
+    for (host, link) in bedside::active_links() {
+        fill(&host, link);
+    }
+}
+
+fn run_loop(key: String, mut link: Weak<Link>, mut guard: InFlightGuard) {
+    loop {
+        run(&key, &link, SystemTime::now());
+        let next = {
+            let mut in_flight = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+            match in_flight.get_mut(&key).and_then(Option::take) {
+                Some(next) if active() && store().is_some() => Some(next),
+                _ => {
+                    in_flight.remove(&key);
+                    guard.0 = None;
+                    None
+                }
+            }
+        };
+        match next {
+            Some(next) => link = next,
+            None => break,
+        }
     }
 }
 
@@ -138,7 +204,14 @@ pub(crate) type Peak = (Option<u8>, Option<u8>);
 pub(crate) fn peaks(frame: &RFrame) -> BTreeMap<u64, Peak> {
     let mut slots: BTreeMap<u64, (Histogram, Histogram)> = BTreeMap::new();
     let mean = |name: &str, index: usize| frame.find(name)?.avg(index);
-    for index in 0..frame.nb as usize {
+    let present = [series::CPU, series::MEM_USED, series::MEM_TOTAL]
+        .into_iter()
+        .filter_map(|name| frame.find(name))
+        .map(|series| series.buckets.len())
+        .max()
+        .unwrap_or(0);
+    let buckets = (frame.nb as usize).min(present).min(MAX_BUCKETS);
+    for index in 0..buckets {
         let Ok(start) = u64::try_from(frame.bucket_start(index)) else {
             continue;
         };

@@ -1,6 +1,7 @@
 //! Listeners' environments read for all of them at once: the step a POSIX
 //! host's shell runs and what it prints, this machine read in process, and
 //! a bedside daemon's listeners given their panes.
+#[cfg(any(unix, feature = "bedside"))]
 use super::*;
 use crate::listening_ports::{native::Process, owners, scan::listed};
 

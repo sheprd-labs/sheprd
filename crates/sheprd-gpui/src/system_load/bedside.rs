@@ -24,7 +24,7 @@ mod read;
 
 pub(super) use backfill::Backfill;
 pub(super) use link::register;
-pub(crate) use link::{Changed, Link, await_link, link};
+pub(crate) use link::{Changed, Link, active_links, await_link, link};
 
 use super::{Error, STEP_TIMEOUT, Sample, cadence};
 use crate::{Result, usage::Host};
@@ -55,6 +55,17 @@ const MISSING_LOCAL: Duration = Duration::from_secs(60);
 /// A host whose bedside timed out or dropped while direct sampling worked
 /// is backed off this long so it is not probed on every sample.
 const RETRY_UNREACHABLE: Duration = Duration::from_secs(60);
+/// Each sample-wait slice held on the shared subscription before releasing
+/// the lock for pending requests, event drains, and cancellation checks.
+const SAMPLE_SLICE: Duration = Duration::from_millis(200);
+
+/// Maximum time [`Bedside::sample_until`] waits for a live sample: at least
+/// [`STEP_TIMEOUT`], and at most two clamped daemon intervals so an untrusted
+/// or misconfigured daemon reporting a huge interval cannot hang host workers.
+pub(super) fn sample_wait(interval: Duration) -> Duration {
+    let clamped = interval.min(crate::config::system_load::MAX_INTERVAL);
+    STEP_TIMEOUT.max(clamped.saturating_mul(2))
+}
 
 /// `[features] bedside`, as the windows' config last set it.
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -76,6 +87,22 @@ pub(crate) fn enabled() -> bool {
 /// Whether `host` should be asked for its bedside now.
 pub(super) fn wanted(host: &Host, now: Instant) -> bool {
     enabled() && missing().due(host, now)
+}
+
+#[cfg(test)]
+pub(super) fn backed_off(host: &Host, now: Instant) -> bool {
+    !missing().due(host, now)
+}
+
+/// Records a bedside failure with the right backoff: transient transport or
+/// timeout errors back off briefly; missing daemon or protocol mismatch
+/// backs off longer.
+pub(super) fn record_failure(host: &Host, error: &crate::Error, now: Instant) {
+    if unreachable(error) {
+        record_unreachable(host, error, now);
+    } else {
+        record_missing(host, error, now);
+    }
 }
 
 /// Records that `host` has no usable bedside, as `error` showed.
@@ -207,6 +234,9 @@ pub(super) struct Bedside {
     time: i64,
     /// The stored history read on connecting, until the worker takes it.
     backfill: Option<Backfill>,
+    /// The shared SSH connection generation when this link opened, so a
+    /// master retirement/reconnect invalidates and reopens it.
+    ssh_generation: Option<u64>,
 }
 
 impl Bedside {
@@ -232,6 +262,7 @@ impl Bedside {
                 Self::start(client, None, home.as_deref(), gpu, now)
             }
             Host::Ssh(target) => {
+                let generation = sheprd_client::shared_generation(target);
                 let (mut command, channel) = sheprd_client::shared_script_command(
                     target,
                     SCRIPT,
@@ -239,7 +270,9 @@ impl Bedside {
                 )?;
                 command.stderr(Stdio::null());
                 let client = Client::over_command(command).map_err(failed)?;
-                Self::start(client, channel, None, gpu, now)
+                let mut source = Self::start(client, channel, None, gpu, now)?;
+                source.ssh_generation = Some(generation);
+                Ok(source)
             }
             _ => Err(Error::BedsideUnsupported.into()),
         }
@@ -274,42 +307,80 @@ impl Bedside {
             interval,
             time: 0,
             backfill,
+            ssh_generation: None,
         })
     }
 
+    /// Whether this SSH bedside link was opened under an older shared master
+    /// generation and should be dropped and reopened on the current one.
+    pub(super) fn stale_ssh(&self, host: &Host) -> bool {
+        matches!(
+            (host, self.ssh_generation),
+            (Host::Ssh(target), Some(generation))
+                if sheprd_client::shared_generation(target) != generation
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_ssh_generation(&mut self, generation: u64) {
+        self.ssh_generation = Some(generation);
+    }
+
     /// Reads the newest sample the daemon sent since the last call, waiting
-    /// only when none has come: up to [`STEP_TIMEOUT`], or two of the
-    /// daemon's intervals when that is longer. `gpu` reads the host's
-    /// cards too.
+    /// in short slices up to [`sample_wait`] so pending requests, event drains,
+    /// and cancellation checks interleave cleanly rather than blocking behind
+    /// the shared subscription lock. `gpu` reads the host's cards too.
+    #[cfg(test)]
     pub(super) fn sample(&mut self, gpu: bool) -> Result<Sample> {
-        let wait = STEP_TIMEOUT.max(self.interval.saturating_mul(2));
-        let mut subscription = self.link.live();
-        let live = subscription.latest_or_wait(Some(wait)).map_err(failed)?;
-        self.time = live.time();
-        let sample = self.host.sample(&live, gpu);
-        // The events that came with it; a closed connection shows at the
-        // next sample.
-        if self.link.has_events()
-            && let Ok(drained) = subscription.drain_events()
-        {
-            self.link.note(&drained.events);
-            for line in drained.malformed {
-                tracing::debug!(
-                    category = "system-load",
-                    why = line.why,
-                    line = %line.line,
-                    "a bedside event did not read"
-                );
+        self.sample_until(gpu, &|| false)
+    }
+
+    /// As [`Self::sample`], stopping early once `stop()` returns true.
+    pub(super) fn sample_until(&mut self, gpu: bool, stop: &dyn Fn() -> bool) -> Result<Sample> {
+        let deadline = Instant::now() + sample_wait(self.interval);
+        loop {
+            if stop() {
+                return Err(failed(ConnError::Closed));
             }
-            if drained.malformed_dropped > 0 {
-                tracing::debug!(
-                    category = "system-load",
-                    lost = drained.malformed_dropped,
-                    "more bedside events did not read"
-                );
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(failed(ConnError::Timeout));
+            }
+            let mut subscription = self.link.acquire_sampler(left).map_err(failed)?;
+            if stop() {
+                return Err(failed(ConnError::Closed));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(failed(ConnError::Timeout));
+            }
+            let slice = left.min(SAMPLE_SLICE);
+            match subscription.latest_or_wait(Some(slice)) {
+                Ok(live) => {
+                    self.time = live.time();
+                    let sample = self.host.sample(&live, gpu);
+                    // The events that came with it; a closed connection shows at
+                    // the next sample.
+                    if self.link.has_events()
+                        && let Ok(drained) = subscription.drain_events()
+                    {
+                        self.link.record_drained(drained);
+                    }
+                    return Ok(sample);
+                }
+                Err(ConnError::Timeout) => {
+                    if self.link.has_events()
+                        && let Ok(drained) = subscription.drain_events()
+                    {
+                        self.link.record_drained(drained);
+                    }
+                    // Release the lease so waiting requests or event drains run
+                    // before the next slice.
+                    drop(subscription);
+                }
+                Err(error) => return Err(failed(error)),
             }
         }
-        Ok(sample)
     }
 
     /// How often the daemon samples (its info's `interval`).

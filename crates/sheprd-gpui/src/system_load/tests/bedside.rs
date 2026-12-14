@@ -9,7 +9,9 @@ use super::super::{
 };
 use super::Sample;
 use crate::{i18n::errors::Localize, usage::Host};
-use bedside_client::{Client, ConnError, proto, proto::QueryResult, testing::FakeDaemon};
+#[cfg(unix)]
+use bedside_client::Client;
+use bedside_client::{ConnError, proto, proto::QueryResult, testing::FakeDaemon};
 use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
@@ -401,6 +403,75 @@ fn a_reading_remembers_whether_bedside_supplied_it() {
             .error()
             .is_some_and(|error| error.contains("bedside"))
     );
+}
+
+/// An SSH bedside link opened under an older shared master generation is
+/// invalidated by `reconsider` so the worker reopens on the new generation.
+#[test]
+fn reconsider_drops_bedside_source_when_ssh_generation_changes() {
+    let host = Host::Ssh("stale-ssh-gen-bedside-test".into());
+    let current = sheprd_client::shared_generation("stale-ssh-gen-bedside-test");
+    let (_daemon, source) = daemon("proto=4\nos=linux\n", &[("cpu", 10)], &[], None);
+    let mut bedside = source.unwrap();
+    bedside.set_ssh_generation(current);
+    assert!(!bedside.stale_ssh(&host));
+    let mut active = Some(super::super::Source::Bedside(Box::new(bedside)));
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true);
+    assert!(active.is_some(), "matching SSH generation keeps the link");
+    if let Some(super::super::Source::Bedside(ref mut bedside)) = active {
+        bedside.set_ssh_generation(current.wrapping_add(1));
+        assert!(bedside.stale_ssh(&host));
+    }
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true);
+    assert!(active.is_none(), "stale SSH generation must drop the link");
+}
+
+/// A live sample failure on a bedside connection falls back to direct reads,
+/// resets the trend clock, and backs off retrying bedside.
+#[test]
+fn live_sample_failure_falls_back_to_direct_reads() {
+    let mut windows = false;
+    let mut source = None;
+    let mut trend = super::super::ClockedTrend::default();
+    trend.switch_clock(true);
+    let taken = super::super::fallback_after_bedside_failure(
+        &Host::Demo,
+        failed(ConnError::Timeout),
+        &mut windows,
+        false,
+        &mut source,
+        &mut trend,
+    )
+    .unwrap();
+    assert!(!taken.bedside);
+    assert!(taken.sample.cpu.is_some());
+    assert!(source.is_some());
+    // Recording a timeout failure on an SSH host puts it into backoff.
+    let ssh_host = Host::Ssh("live-sample-failure-backoff-test".into());
+    let now = Instant::now();
+    assert!(!super::super::bedside::backed_off(&ssh_host, now));
+    super::super::bedside::record_failure(&ssh_host, &failed(ConnError::Timeout), now);
+    assert!(super::super::bedside::backed_off(&ssh_host, now));
+}
+
+/// A daemon advertising more than 16 GPUs is capped so `sample` cannot be
+/// forced to iterate an unbounded card list on every tick.
+#[test]
+fn daemon_gpu_list_is_capped_per_host() {
+    let mut info = String::from("proto=4\nos=linux\n");
+    let mut series_owned = Vec::new();
+    for i in 0..24 {
+        info.push_str(&format!(
+            "gpu.g{i}=Card {i}\ngpu_series.g{i}=nvidia,g{i}.u,g{i}.mem,g{i}.memt,,\n"
+        ));
+        series_owned.push((format!("g{i}.u"), 1u32));
+    }
+    let series: Vec<(&str, u32)> = series_owned.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+    // First 16 cards at 50%, cards 16..24 at 100%: if capped at 16, mean is 50%.
+    let values: Vec<i32> = (0..24).map(|i| if i < 16 { 50 } else { 100 }).collect();
+    let (_daemon, source) = daemon(&info, &series, &[(1_500, &values)], None);
+    let sample = source.unwrap().sample(true).unwrap();
+    assert_eq!(sample.gpu.and_then(|gpu| gpu.busy), Some(50.));
 }
 
 /// `cargo test -p sheprd-gpui -- --ignored bedside_live` with this

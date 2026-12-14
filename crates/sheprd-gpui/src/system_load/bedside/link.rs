@@ -14,15 +14,20 @@
 
 use super::super::Error;
 use crate::usage::Host;
-use bedside_client::{ConnError, Event, EventKind, Info, Listening, Subscription};
+use bedside_client::{ConnError, Drained, Event, EventKind, Info, Listening, Subscription};
 use std::{
     collections::HashMap,
+    ops::{Deref, DerefMut},
     sync::{
         Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+/// How long a non-blocking event drain waits to acquire the shared link
+/// before giving up (the next tick will drain instead).
+const DRAIN_WAIT: Duration = Duration::from_millis(250);
 
 /// Every host's link, while its worker holds it.
 static LINKS: LazyLock<Links> = LazyLock::new(Links::default);
@@ -57,6 +62,8 @@ pub(crate) struct Link {
     /// even when its event counter starts at the same value.
     id: u64,
     info: Info,
+    turn: Mutex<Turn>,
+    available: Condvar,
     live: Mutex<Subscription>,
     /// The daemon sends events on the subscription.
     events: bool,
@@ -67,6 +74,46 @@ pub(crate) struct Link {
     /// freed after `ssh` is reaped; in a lock only so the link can be
     /// shared between threads.
     _channel: Mutex<Option<sheprd_client::SshChannel>>,
+}
+
+struct Turn {
+    busy: bool,
+    /// Non-sampler callers waiting for `live`, so the sampler yields to them
+    /// between short poll slices.
+    waiters: usize,
+}
+
+/// Releases the [`Turn`] slot when dropped, after the subscription guard has
+/// already been released.
+struct TurnGuard<'a>(&'a Link);
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        let mut turn = self.0.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        turn.busy = false;
+        self.0.available.notify_all();
+    }
+}
+
+/// Exclusive access to a [`Link`]'s subscription; `sub` drops before `_turn`
+/// so the subscription mutex is free before the next waiter is woken.
+pub(super) struct LiveLease<'a> {
+    sub: MutexGuard<'a, Subscription>,
+    _turn: TurnGuard<'a>,
+}
+
+impl Deref for LiveLease<'_> {
+    type Target = Subscription;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sub
+    }
+}
+
+impl DerefMut for LiveLease<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.sub
+    }
 }
 
 impl std::fmt::Debug for Link {
@@ -88,6 +135,11 @@ impl Link {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             info,
+            turn: Mutex::new(Turn {
+                busy: false,
+                waiters: 0,
+            }),
+            available: Condvar::new(),
             live: Mutex::new(live),
             events,
             changes: Default::default(),
@@ -135,24 +187,113 @@ impl Link {
         }
     }
 
-    /// The subscription, for one sample or one request at a time.
-    pub(super) fn live(&self) -> MutexGuard<'_, Subscription> {
-        self.live.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Records a drained event batch and logs any malformed lines at debug level.
+    pub(crate) fn record_drained(&self, drained: Drained) {
+        self.note(&drained.events);
+        for line in drained.malformed {
+            tracing::debug!(
+                category = "system-load",
+                why = line.why,
+                line = %line.line,
+                "a bedside event did not read"
+            );
+        }
+        if drained.malformed_dropped > 0 {
+            tracing::debug!(
+                category = "system-load",
+                lost = drained.malformed_dropped,
+                "more bedside events did not read"
+            );
+        }
+    }
+
+    /// Drains any pending push events from the subscription without waiting
+    /// for a load sample, so callers such as listening-port scans observe
+    /// events even while the load worker sleeps between slow intervals.
+    pub(crate) fn drain_events(&self) {
+        if !self.events {
+            return;
+        }
+        if let Ok(mut lease) = self.acquire(DRAIN_WAIT, false)
+            && let Ok(drained) = lease.drain_events()
+        {
+            self.record_drained(drained);
+        }
+    }
+
+    /// Acquires exclusive access to the subscription, bounded by `timeout`.
+    /// Non-sampler callers register as waiters so the sampler yields between
+    /// short poll slices.
+    fn acquire(&self, timeout: Duration, is_sampler: bool) -> Result<LiveLease<'_>, ConnError> {
+        let deadline = Instant::now() + timeout;
+        let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_sampler {
+            turn.waiters += 1;
+        }
+        let acquired = loop {
+            if !turn.busy && (!is_sampler || turn.waiters == 0) {
+                turn.busy = true;
+                break true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break false;
+            }
+            turn = self
+                .available
+                .wait_timeout(turn, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        if !is_sampler {
+            turn.waiters -= 1;
+            if turn.waiters == 0 && !turn.busy {
+                self.available.notify_all();
+            }
+        }
+        drop(turn);
+        if !acquired {
+            return Err(ConnError::Timeout);
+        }
+        let guard = TurnGuard(self);
+        let sub = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(LiveLease { sub, _turn: guard })
+    }
+
+    /// The subscription for the load sampler, yielding whenever a request or
+    /// event drain is waiting.
+    pub(super) fn acquire_sampler(&self, timeout: Duration) -> Result<LiveLease<'_>, ConnError> {
+        self.acquire(timeout, true)
+    }
+
+    /// Runs a request on the shared subscription with the total wait —
+    /// lock acquisition plus network I/O — bounded by `timeout`.
+    pub(crate) fn request_with<T>(
+        &self,
+        timeout: Duration,
+        run: impl FnOnce(&mut Subscription, Duration) -> Result<T, ConnError>,
+    ) -> crate::Result<T> {
+        let deadline = Instant::now() + timeout;
+        let mut lease = self.acquire(timeout, false).map_err(failed)?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(failed(ConnError::Timeout));
+        }
+        run(&mut lease, left).map_err(failed)
     }
 
     /// The host's listening sockets with the processes holding them.
-    /// Blocking: call it from a worker. Waits for the subscription while the
-    /// sampler holds it, then up to `timeout` for the answer.
+    /// Blocking: call it from a worker. Total wait (including lock
+    /// acquisition) is bounded by `timeout`.
     pub(crate) fn listening(&self, timeout: Duration) -> crate::Result<Listening> {
         // No environment variables: the listeners' are read separately.
-        self.live()
-            .with_timeout(Some(timeout))
-            .listening_report()
-            .map_err(failed)
+        self.request_with(timeout, |sub, left| {
+            sub.with_timeout(Some(left)).listening_report()
+        })
     }
 
     /// The stored history of `names` over `start..end` (Unix seconds) in
-    /// buckets of `step` seconds, as [`Self::listening`] waits.
+    /// buckets of `step` seconds, with total wait bounded by `timeout`.
     pub(crate) fn history(
         &self,
         start: i64,
@@ -161,10 +302,10 @@ impl Link {
         names: &[&str],
         timeout: Duration,
     ) -> crate::Result<bedside_client::RFrame> {
-        self.live()
-            .with_timeout(Some(timeout))
-            .history(start, end, step, names)
-            .map_err(failed)
+        self.request_with(timeout, |sub, left| {
+            sub.with_timeout(Some(left))
+                .history(start, end, step, names)
+        })
     }
 }
 
@@ -176,6 +317,17 @@ fn failed(error: ConnError) -> crate::Error {
 pub(in crate::system_load) fn register(host: &Host, link: &Arc<Link>) {
     LINKS.hosts().insert(host.clone(), Arc::downgrade(link));
     LINKS.changed.notify_all();
+}
+
+/// Every host currently backed by a live bedside link, for resuming
+/// background work (such as capacity backfill) on existing connections.
+pub(crate) fn active_links() -> Vec<(Host, Weak<Link>)> {
+    let mut hosts = LINKS.hosts();
+    hosts.retain(|_, link| link.strong_count() > 0);
+    hosts
+        .iter()
+        .map(|(host, link)| (host.clone(), link.clone()))
+        .collect()
 }
 
 /// Wakes callers of [`await_link`]: `host` was found without bedside.

@@ -87,3 +87,53 @@ fn waiting_for_a_link_ends_at_once_when_none_can_come() {
     assert!(bedside::await_link(&host, Duration::from_secs(30)).is_none());
     assert!(started.elapsed() < Duration::from_secs(5));
 }
+
+/// A daemon reporting an extreme sampling interval has its wait clamped, and
+/// while the sampler waits for a silent daemon, requests on the shared link
+/// interleave promptly and cancellation wakes the sampler early.
+#[test]
+fn sampler_wait_is_clamped_and_interleaves_with_requests_and_stop() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    assert_eq!(
+        bedside::sample_wait(Duration::from_secs(86_400)),
+        Duration::from_secs(120)
+    );
+    let (client, daemon) = FakeDaemon::pair().unwrap();
+    let served = daemon.serve(|kind, _, daemon| match kind {
+        proto::req::INFO => daemon.info("proto=4\nos=linux\ninterval=60\n"),
+        proto::req::SUBSCRIBE => daemon.directory(&[("cpu", 10)]),
+        proto::req::LISTENING => daemon.listening(&Listening::default().with_time(5)),
+        _ => daemon.error(proto::err::UNKNOWN_REQUEST),
+    });
+    let mut source = Bedside::start(client, None, None, false, SystemTime::now()).unwrap();
+    let link = Arc::clone(source.link());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_sampler = Arc::clone(&stop);
+    let sampler = std::thread::spawn(move || {
+        source.sample_until(false, &|| stop_sampler.load(Ordering::Relaxed))
+    });
+    // Let the sampler enter its first poll slice on the silent daemon.
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    let listening = link.listening(Duration::from_secs(3)).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "request waited {:?} behind silent sampler",
+        started.elapsed()
+    );
+    assert_eq!(listening.time, 5);
+    let stopping = Instant::now();
+    stop.store(true, Ordering::Relaxed);
+    let result = sampler.join().unwrap();
+    assert!(result.is_err(), "stopped sampler should return an error");
+    assert!(
+        stopping.elapsed() < Duration::from_secs(2),
+        "cancellation took {:?}",
+        stopping.elapsed()
+    );
+    drop(link);
+    served.join().unwrap().unwrap();
+}

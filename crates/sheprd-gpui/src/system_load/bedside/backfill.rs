@@ -5,14 +5,15 @@
 //! fails or is slow the graphs fill from live samples as before.
 
 use super::super::history::{BAR, HISTORY, Trend, slot, slot_start};
+use super::read::MAX_CARDS;
 use bedside_client::{Client, RFrame};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How long the answer may take before the graphs start empty instead.
 const TIMEOUT: Duration = Duration::from_secs(3);
-/// Cards asked about: one series each, so a host listing more than this
-/// cannot make the request large.
-const MAX_CARDS: usize = 16;
+/// Hard upper bound on history buckets read from one sparkline backfill
+/// answer, so a daemon reporting a huge `frame.nb` cannot spin the worker.
+const MAX_BUCKETS: usize = HISTORY * 2;
 // i18n: data
 const CPU: &str = "cpu";
 
@@ -61,7 +62,7 @@ impl Backfill {
 
     /// The bars in `frame`: CPU, and the mean of the `busy` series (one per
     /// card) in each slot any of them has data for.
-    pub(super) fn read(frame: &RFrame, busy: &[String]) -> Self {
+    pub(in super::super) fn read(frame: &RFrame, busy: &[String]) -> Self {
         let step = i64::from(frame.step.max(1));
         let slot_of = |index: usize| {
             let start = frame
@@ -74,7 +75,14 @@ impl Backfill {
             let count = u32::try_from(series.buckets.get(index)?.n).ok()?;
             Some((series.avg(index)?.clamp(0., 100.), count))
         };
-        let buckets = frame.nb as usize;
+        let busy: Vec<&str> = busy.iter().take(MAX_CARDS).map(String::as_str).collect();
+        let present = std::iter::once(CPU)
+            .chain(busy.iter().copied())
+            .filter_map(|name| frame.find(name))
+            .map(|series| series.buckets.len())
+            .max()
+            .unwrap_or(0);
+        let buckets = (frame.nb as usize).min(present).min(MAX_BUCKETS);
         let cpu = (0..buckets)
             .filter_map(|index| {
                 let (mean, count) = bucket(CPU, index)?;
@@ -83,11 +91,17 @@ impl Backfill {
             .collect();
         let gpu = (0..buckets)
             .filter_map(|index| {
-                let read: Vec<(f64, u32)> =
-                    busy.iter().filter_map(|name| bucket(name, index)).collect();
-                let count = read.iter().map(|(_, count)| *count).max()?;
-                let mean = read.iter().map(|(mean, _)| mean).sum::<f64>() / read.len() as f64;
-                Some((slot_of(index), mean, count))
+                let mut sum = 0.0;
+                let mut cards = 0usize;
+                let mut count = 0u32;
+                for name in &busy {
+                    if let Some((mean, n)) = bucket(name, index) {
+                        sum += mean;
+                        cards += 1;
+                        count = count.max(n);
+                    }
+                }
+                (cards > 0).then(|| (slot_of(index), sum / cards as f64, count))
             })
             .collect();
         Self { cpu, gpu }

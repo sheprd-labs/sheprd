@@ -14,6 +14,9 @@ use bedside_client::{GpuVendor, Info, Sample as Live, proto::info::Os};
 use std::{path::Path, time::SystemTime};
 
 const MIB: f64 = (1u64 << 20) as f64;
+/// Maximum GPU cards tracked per host, matching history backfill so a
+/// misbehaving daemon cannot force unbounded work on every sample.
+pub(super) const MAX_CARDS: usize = 16;
 
 /// Where home directories usually are, for a daemon too old to say which
 /// filesystem holds its user's (`home_fs`, bedside after 0.3.0) on a host
@@ -46,13 +49,15 @@ impl Described {
             });
             home_filesystem(info, home.unwrap_or(guessed))
         });
+        let mut cards = info.gpus();
+        cards.truncate(MAX_CARDS);
         Self {
             cores: info
                 .cores()
                 .map(|cores| cores.logical)
                 .filter(|cores| *cores > 0),
             boot: info.boot(),
-            cards: info.gpus(),
+            cards,
             home_fs,
         }
     }

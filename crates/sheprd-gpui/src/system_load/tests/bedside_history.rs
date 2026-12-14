@@ -218,3 +218,48 @@ fn live_samples_carry_the_daemons_clock() {
     source.sample(false).unwrap();
     assert_eq!(source.time(), Some((NOW + 7) * 1_000));
 }
+
+/// A misbehaving daemon reporting a huge `nb` with few real buckets cannot
+/// spin the backfill worker.
+#[test]
+fn backfill_bounds_bucket_loop_against_huge_nb() {
+    let mut frame = bedside_client::RFrame::from_result(&history(
+        NOW,
+        2,
+        &[("cpu", 10, &[&[250], &[350]]), ("g0.u", 1, &[&[40], &[60]])],
+    ));
+    frame.nb = u32::MAX;
+    let backfill = super::super::bedside::Backfill::read(&frame, &["g0.u".to_owned()]);
+    let mut trend = Trend::default();
+    backfill.fill(&mut trend);
+    assert_eq!(trend.cpu.values().collect::<Vec<_>>(), [25., 35.]);
+    assert_eq!(trend.gpu.values().collect::<Vec<_>>(), [40., 60.]);
+}
+
+/// Switching between direct reads and bedside resets the sparkline trend so
+/// clock skew between this machine and a remote daemon cannot freeze bars;
+/// reconnecting on the same clock keeps them.
+#[test]
+fn switching_clocks_resets_trend_while_same_clock_keeps_it() {
+    let mut clocked = super::super::ClockedTrend::default();
+    let sample = |cpu| Sample {
+        cpu: Some(cpu),
+        ..Sample::default()
+    };
+    assert!(!clocked.switch_clock(false));
+    clocked.trend.record((NOW + 300) * 1_000, &sample(20.));
+    assert_eq!(clocked.trend.cpu.values().collect::<Vec<_>>(), [20.]);
+    // Switching to bedside (clock 5 minutes behind local) clears stale bars
+    // instead of folding the daemon's samples into the future local slot.
+    assert!(clocked.switch_clock(true));
+    clocked.trend.record(NOW * 1_000, &sample(40.));
+    clocked.trend.record((NOW + 2) * 1_000, &sample(60.));
+    assert_eq!(clocked.trend.cpu.values().collect::<Vec<_>>(), [40., 60.]);
+    // Reconnecting on bedside keeps existing bars.
+    assert!(!clocked.switch_clock(true));
+    clocked.trend.record((NOW + 4) * 1_000, &sample(80.));
+    assert_eq!(
+        clocked.trend.cpu.values().collect::<Vec<_>>(),
+        [40., 60., 80.]
+    );
+}
