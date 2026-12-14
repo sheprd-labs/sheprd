@@ -220,7 +220,9 @@ impl SheprdWindow {
                         }
                         this.apply_shared_theme(cx);
                         this.theme_light = light;
-                        if light != crate::app::light_appearance(cx) {
+                        if light != crate::app::light_appearance(cx)
+                            || this.theme.contrast != this.config.contrast.or_system()
+                        {
                             this.apply_system_theme(cx);
                         }
                         crate::settings_window::apply_loaded_theme(&mut this.config, &mut this.theme, theme_revision, cx);
@@ -230,7 +232,7 @@ impl SheprdWindow {
                             error: None,
                         });
                         this.config = config;
-                        this.sound.set_volume(this.config.sound.volume);
+                        this.sound.configure(this.config.sound);
                         this.gui_config_diagnostic.sync_own(this.config.diagnostic().as_deref());
                         crate::settings_window::apply_loaded_theme(&mut this.config, &mut this.theme, theme_revision, cx);
                         this.tick_toasts(
@@ -424,11 +426,14 @@ impl SheprdWindow {
                 | Command::Quit
                 | Command::Logs
                 | Command::About
+                | Command::TakeTour
                 | Command::InstallBrowserSkill
                 | Command::ToggleFullScreen
                 | Command::CycleWindows
                 | Command::CloseWindow
-                | Command::ReloadConfig => 2,
+                | Command::ReloadConfig
+                | Command::TryDemo
+                | Command::DemoJournal => 2,
                 Command::OpenNotificationTarget => 1,
             };
             groups[group].1.push((

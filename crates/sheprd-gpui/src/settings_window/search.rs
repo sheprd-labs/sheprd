@@ -102,10 +102,12 @@ impl SettingsWindow {
             catalog::Availability::FollowingSystemTheme => {
                 ThemeName::follows_system(self.drafted_theme())
             }
-            catalog::Availability::Windows => cfg!(windows),
+            catalog::Availability::LaunchAtLogin => cfg!(any(windows, target_os = "linux")),
             catalog::Availability::MessageEffects => self.config.chat.message_effects,
             #[cfg(feature = "cloud")]
             catalog::Availability::CloudProviders => !crate::cloud::enabled().is_empty(),
+            #[cfg(feature = "reviews")]
+            catalog::Availability::ReviewServices => self.config.features.review_services,
         }
     }
 
@@ -189,6 +191,7 @@ impl SettingsWindow {
         cx.default_global::<RowBounds>().0.clear();
         self.select_section(entry.section, window, cx);
         let id = entry.id;
+        self.select_provider_for_row(id);
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |this, _, cx| this.scroll_to_row(id, cx));
         });

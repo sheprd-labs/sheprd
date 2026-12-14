@@ -24,16 +24,25 @@ struct SheprdRemoteApp: App {
                     // counts; pushes set it otherwise, from the same counts.
                     if phase == .active { UNUserNotificationCenter.current().setBadgeCount(model.fleet.recordBadge()) }
                 }
+                .onChange(of: model.fleet.signals.recapItems) { _, _ in
+                    if phase == .active { model.morning.collect(model.fleet) }
+                }
                 .onChange(of: phase, initial: true) { _, phase in
                     switch phase {
                     case .active:
                         model.tokens.refreshSharedTokens()
+                        model.morning.state.resume(at: .now)
                         model.fleet.activate()
+                        model.morning.collect(model.fleet)
                         model.nearby.start()
+                        model.announcements.refresh()
                         // Registering is idempotent: a computer that lost
                         // or never got this phone's tokens has them again.
                         Task { await model.tokens.sync() }
+                        Task { await model.privateRelays.shareAll() }
                     case .background:
+                        model.agents.relayRequest = nil
+                        model.morning.leave(model.fleet)
                         model.fleet.deactivate()
                         model.nearby.stop()
                     default: break
@@ -60,6 +69,7 @@ struct SheprdRemoteApp: App {
 private struct RouteWindow: View {
     let route: Route?
     @State private var path: [Route] = []
+    @State private var jumps = ChatJumps()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -71,11 +81,13 @@ private struct RouteWindow: View {
                 case let .worktrees(key)?: WorktreesScreen(key: key)
                 case let .changes(key)?: ChangesScreen(key: key)
                 case let .browser(key, title)?: ServedBrowserScreen(key: key, title: title)
+                case let .library(query)?: LibraryScreen(query: query)
                 case nil: ContentUnavailableView("Nothing to show", systemImage: "questionmark.bubble")
                 }
             }
             .withRoutes()
         }
+        .environment(jumps)
         .environment(\.windowRoutes, WindowRoutes { path.append($0) })
     }
 }

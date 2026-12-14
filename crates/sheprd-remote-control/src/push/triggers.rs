@@ -3,12 +3,14 @@
 
 use super::{
     EventId, Message, Urgency,
-    directives::{next_step, without_directives, wizzes},
+    directives::{next_steps, without_directives, wizzes},
     plain::{plain, verdict_first},
 };
+use crate::control::shortcuts::TextShortcuts;
 use serde::{Deserialize, Serialize};
 use sheprd_chat_protocol::{
     Change, EntryKind, NoticeLevel, Permission, Status, Transcript, TurnEnd, TurnSummary,
+    next_step, shortcut_hint,
 };
 
 /// The most characters of chat text an excerpt shows.
@@ -43,6 +45,8 @@ pub(crate) enum Kind {
     // keep-sorted start
     Error,
     Question,
+    /// A commit or tag waits for this device's signature.
+    Signature,
     /// An agent in a plain terminal waits for the user.
     TerminalAsking,
     /// An agent in a plain terminal finished what it was doing.
@@ -56,7 +60,10 @@ pub(crate) enum Kind {
 impl Kind {
     /// Whether it asks the user something, so it may not wait.
     pub(crate) fn asks(self) -> bool {
-        matches!(self, Self::Question | Self::TerminalAsking)
+        matches!(
+            self,
+            Self::Question | Self::Signature | Self::TerminalAsking
+        )
     }
 
     /// Whether it is about a terminal tab rather than a chat.
@@ -75,10 +82,10 @@ pub(crate) struct Notification {
     /// This decision's id, the same in every copy of the push.
     pub event: EventId,
     pub kind: Kind,
-    /// The message the agent suggested the person send next (`::next`), for
-    /// the native app's action: only a finished turn's own answer under
-    /// excerpt privacy. The Web Push message leaves it out.
-    pub next: Option<String>,
+    /// The messages the agent suggested the person send next (`::next`),
+    /// main first, for the native app's actions: only a finished turn's own
+    /// answer under excerpt privacy. The Web Push message leaves them out.
+    pub next: Vec<String>,
     pub pane: String,
     /// The permission request a question is, for the native app's answer
     /// buttons; the Web Push message leaves it out.
@@ -108,7 +115,7 @@ impl Notification {
             clear: false,
             event: EventId::new(),
             kind,
-            next: None,
+            next: Vec::new(),
             pane: chat.pane.to_owned(),
             permission: None,
             pr: None,
@@ -136,7 +143,7 @@ impl Notification {
             clear: true,
             event: EventId::new(),
             kind: Kind::Question,
-            next: None,
+            next: Vec::new(),
             pane: pane.to_owned(),
             permission: None,
             pr: None,
@@ -156,6 +163,45 @@ impl Notification {
             return self;
         }
         Self { pr, ..self }
+    }
+
+    /// With each suggestion that names a text shortcut (`::next
+    /// shortcut:ID`) replaced by the text of the one in `shortcuts`, which
+    /// a notification's button sends: dropped when this computer holds no
+    /// such shortcut or its text is too long for a button.
+    pub(crate) fn with_shortcuts(mut self, shortcuts: &TextShortcuts) -> Self {
+        self.next = next_step::collect(self.next.iter().filter_map(|step| {
+            if shortcut_hint::shortcut_id(step).is_some() {
+                shortcuts
+                    .named_by(step)
+                    .map(|shortcut| shortcut.text.trim())
+            } else {
+                Some(step.as_str())
+            }
+        }));
+        self
+    }
+
+    /// A commit or tag waits for this device's signature: request `id` on
+    /// `computer`. It names no pane, so the request stands in for one.
+    pub(crate) fn signature(id: &str, computer: &str, subject: Option<&str>, place: &str) -> Self {
+        let pane = signature_pane(id);
+        Self {
+            body: subject.map(excerpt).unwrap_or_default(),
+            clear: false,
+            kind: Kind::Signature,
+            subtitle: place.to_owned(),
+            title: format!("{computer} needs a signature"),
+            ..Self::cleared(&pane)
+        }
+    }
+
+    /// Closes request `id`'s notification: it was answered or is gone.
+    pub(crate) fn signature_cleared(id: &str) -> Self {
+        Self {
+            kind: Kind::Signature,
+            ..Self::cleared(&signature_pane(id))
+        }
     }
 
     /// Moves the badge alone: no pane has this notification to close.
@@ -202,6 +248,10 @@ fn path_segment(text: &str) -> String {
         }
     }
     segment
+}
+
+fn signature_pane(id: &str) -> String {
+    format!("sign:{id}")
 }
 
 /// The notification tag for the chat in `pane`.
@@ -261,7 +311,7 @@ pub(crate) fn decide(
         },
         Change::Status { status } if *status != before.status => {
             let (title, message) = match status {
-                Status::Failed { message } => (format!("{} failed", chat.agent), message),
+                Status::Failed { message, .. } => (format!("{} failed", chat.agent), message),
                 // An agent that quits while it waits on a question leaves it
                 // unanswerable; any other exit is the user's doing.
                 Status::Exited { message, .. } if before.is_blocked() => {
@@ -287,7 +337,9 @@ fn turn_ended(
     privacy: Privacy,
 ) -> Option<Notification> {
     // The user stopped it, so they know.
-    if summary.end == TurnEnd::Cancelled {
+    if summary.end == TurnEnd::Cancelled
+        || (before.inbox.is_some_and(|s| s.deferred()) && summary.end == TurnEnd::Done)
+    {
         return None;
     }
     // Token counts mean little on a lock screen; the chat keeps them.
@@ -297,7 +349,10 @@ fn turn_ended(
     // Only this turn's reply may nudge or suggest: an older one already did.
     let this_turn = this_turns_answer(before);
     let wizz = this_turn.is_some_and(wizzes);
-    let next = this_turn.filter(|_| shown).and_then(next_step);
+    let next = this_turn
+        .filter(|_| shown)
+        .map(next_steps)
+        .unwrap_or_default();
     let answer = last
         .filter(|_| shown)
         .map(|text| sentences(&verdict_first(&without_directives(text))));

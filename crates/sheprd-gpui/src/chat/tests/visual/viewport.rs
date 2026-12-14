@@ -25,8 +25,18 @@ fn exact_screenshot_math_and_later_code_render_and_scrollback_recovers() {
     prepared.update(&transcript, &keys);
     let before = prepared.body(latest).unwrap();
     let formulas = [
-        VisualId::of(("math", rich::MathMode::Inline, "A, C, G, b")),
-        VisualId::of(("math", rich::MathMode::Inline, r"d4/\chi4/R2")),
+        VisualId::of((
+            "math",
+            rich::MathMode::Inline,
+            rich::Scale::ONE,
+            "A, C, G, b",
+        )),
+        VisualId::of((
+            "math",
+            rich::MathMode::Inline,
+            rich::Scale::ONE,
+            r"d4/\chi4/R2",
+        )),
     ];
     let code = VisualId::of(("code", "rust", "let recovered = 42;\n"));
     assert!(formulas.iter().all(|id| !prepared.visuals.wants(*id)));
@@ -56,11 +66,17 @@ fn exact_screenshot_math_and_later_code_render_and_scrollback_recovers() {
             !prepared.visuals.wants(VisualId::of((
                 "math",
                 rich::MathMode::Inline,
+                rich::Scale::ONE,
                 format!("x_{{{n}}}"),
             )))
         })
         .unwrap();
-    let old = VisualId::of(("math", rich::MathMode::Inline, format!("x_{{{missing}}}")));
+    let old = VisualId::of((
+        "math",
+        rich::MathMode::Inline,
+        rich::Scale::ONE,
+        format!("x_{{{missing}}}"),
+    ));
     prepared.visuals.begin_frame();
     prepared.request_visible(EntryId(missing as u64 + 1), false);
     let jobs = prepared.visuals.jobs(&styled(0xffffff));
@@ -131,10 +147,12 @@ fn visible_math_reclaims_offscreen_texture_bytes_and_budget_failures_retry_once_
         width: 512.,
         height: 512.,
         baseline: Some(20.),
+        encoded: None,
     };
     let source = Source::Math {
         source: "x".into(),
         mode: rich::MathMode::Inline,
+        scale: rich::Scale::ONE,
     };
     let ids: Vec<_> = (0..=capacity)
         .map(|n| VisualId::of(("budget", n)))
@@ -194,10 +212,12 @@ fn a_formula_past_the_whole_budget_evicts_nothing_and_is_not_retried() {
         width: 1.,
         height: 1.,
         baseline: None,
+        encoded: None,
     };
     let source = Source::Math {
         source: "x".into(),
         mode: rich::MathMode::Inline,
+        scale: rich::Scale::ONE,
     };
     let (small, huge) = (VisualId::of("small"), VisualId::of("huge"));
     visuals.want(small, source.clone());
@@ -300,11 +320,39 @@ fn collapsed_tools_request_no_code_jobs_and_table_math_keeps_display_style() {
     assert!(prepared.visuals.finish(id, ticket, result));
 }
 
+fn pump_until_visual_ready(
+    view: &gpui::Entity<crate::SheprdWindow>,
+    program: &Program,
+    id: VisualId,
+    cx: &mut gpui::VisualTestContext,
+) {
+    use super::super::overlay::poll;
+    // Each poll drains at most `MAX_RUNNING` jobs on GPUI's synchronous test
+    // executor and schedules the next visible batch, so a full rich budget must
+    // complete within `MAX_RICH_VISUALS` polls regardless of host CPU load.
+    let max_polls = visual::MAX_RICH_VISUALS;
+    for _ in 0..max_polls {
+        cx.run_until_parked();
+        poll(view, program, cx);
+        let ready = view.read_with(cx, |view, _| {
+            match view.chats.pane("w1:p1").unwrap().prepared.visuals.shown(id) {
+                Shown::Ready(_) => true,
+                Shown::Pending => false,
+                Shown::Failed(error) => panic!("visual failed: {error}"),
+            }
+        });
+        if ready {
+            return;
+        }
+    }
+    panic!("visual {id:?} did not become ready within {max_polls} render polls");
+}
+
 #[gpui::test]
 fn idle_lazy_list_render_and_scroll_schedule_visible_jobs_without_new_agent_output(
     cx: &mut TestAppContext,
 ) {
-    use super::super::overlay::{attach_with, open, poll};
+    use super::super::overlay::{attach_with, open};
     let (view, _peer, cx) = open(cx, sheprd_client::ConnectTarget::Local);
     let program = Program::new();
     let mut entries: Vec<_> = (0..visual::MAX_RICH_VISUALS)
@@ -315,22 +363,13 @@ fn idle_lazy_list_render_and_scroll_schedule_visible_jobs_without_new_agent_outp
         "This **F3/E1, \\(d4/\\chi4/R2\\)** seed.\n\n```rust\nlet visible = 1;\n```",
     ));
     let _stream = attach_with(&view, &program, snapshot(cursor(1, 0), entries), cx);
-    let latest = VisualId::of(("math", rich::MathMode::Inline, r"d4/\chi4/R2"));
-    wait_until(|| {
-        cx.run_until_parked();
-        poll(&view, &program, cx);
-        view.read_with(cx, |view, _| {
-            matches!(
-                view.chats
-                    .pane("w1:p1")
-                    .unwrap()
-                    .prepared
-                    .visuals
-                    .shown(latest),
-                Shown::Ready(_)
-            )
-        })
-    });
+    let latest = VisualId::of((
+        "math",
+        rich::MathMode::Inline,
+        rich::Scale::ONE,
+        r"d4/\chi4/R2",
+    ));
+    pump_until_visual_ready(&view, &program, latest, cx);
     let missing = view.read_with(cx, |view, _| {
         let visuals = &view.chats.pane("w1:p1").unwrap().prepared.visuals;
         (0..visual::MAX_RICH_VISUALS)
@@ -338,12 +377,18 @@ fn idle_lazy_list_render_and_scroll_schedule_visible_jobs_without_new_agent_outp
                 !visuals.wants(VisualId::of((
                     "math",
                     rich::MathMode::Inline,
+                    rich::Scale::ONE,
                     format!("x_{{{n}}}"),
                 )))
             })
             .unwrap()
     });
-    let old = VisualId::of(("math", rich::MathMode::Inline, format!("x_{{{missing}}}")));
+    let old = VisualId::of((
+        "math",
+        rich::MathMode::Inline,
+        rich::Scale::ONE,
+        format!("x_{{{missing}}}"),
+    ));
     view.update(cx, |view, cx| {
         let pane = view.chats.pane_mut("w1:p1").unwrap();
         pane.list.scroll_to(gpui::ListOffset {
@@ -353,20 +398,6 @@ fn idle_lazy_list_render_and_scroll_schedule_visible_jobs_without_new_agent_outp
         pane.glide.user_scrolled();
         view.redraw_terminal(cx);
     });
-    wait_until(|| {
-        cx.run_until_parked();
-        poll(&view, &program, cx);
-        view.read_with(cx, |view, _| {
-            matches!(
-                view.chats
-                    .pane("w1:p1")
-                    .unwrap()
-                    .prepared
-                    .visuals
-                    .shown(old),
-                Shown::Ready(_)
-            )
-        })
-    });
+    pump_until_visual_ready(&view, &program, old, cx);
     assert!(cx.debug_bounds("chat-math-inline").is_some());
 }

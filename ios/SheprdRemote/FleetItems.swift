@@ -8,6 +8,8 @@ struct ChatItem: Identifiable, Hashable {
     let chat: Home.ChatRow
     /// This phone answered its question; the answer is on its way.
     var answered = false
+    /// This phone asked its stopped agent to start again.
+    var restarting = false
     /// When the agent last answered: the computer's time, else when this
     /// phone saw it.
     var lastAnswer: Date?
@@ -27,6 +29,10 @@ struct ChatItem: Identifiable, Hashable {
     }
     /// It replied since anyone last read it, on any device.
     var unread: Bool { chat.unread == true }
+    /// What its row says of where it stands.
+    var statusLine: ChatStatusLine {
+        .of(chat, answered: answered, restarting: restarting, lastAnswer: lastAnswer)
+    }
 }
 
 enum FleetError: Error, LocalizedError {
@@ -76,5 +82,33 @@ struct TerminalItem: Identifiable, Hashable {
     /// The terminal itself, at the agent's pane or the focused one.
     var terminalRoute: Route? {
         terminal.agentPane.map { .term(PaneKey(device: computer.device, pane: $0.pane), title: terminal.label) }
+    }
+}
+
+extension Fleet {
+    struct Machine: Identifiable {
+        var computer: Computer
+        var status: LinkStatus = .connecting
+        /// Changes even when a reconnect reaches the same address.
+        var connectionID: UUID?
+        var lastKnownStatus: LinkStatus?
+        var home: Home?
+        /// `home` came from the cache and the link has not refreshed it.
+        var stale = true
+        /// When the computer last sent `home`.
+        var updated: Date?
+        /// When `updated` was last persisted to `last-seen.json`.
+        var lastSeenSaved: Date?
+        /// When this phone saw its chats answer, for a computer that does
+        /// not date them itself.
+        var answers = AnswerTimes()
+        /// `home` came over the link now up, so the next one shows what
+        /// changed in between as it happened.
+        var watching = false
+        var id: String { computer.device }
+        var presentedStatus: LinkStatus { status.presented(lastKnown: lastKnownStatus) }
+        /// The computer answered and runs a Sheprd too old for this app. A
+        /// cached `home` may predate an update, so only a fresh one counts.
+        var needsUpdate: Bool { !stale && home?.needsUpdate == true }
     }
 }

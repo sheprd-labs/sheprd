@@ -151,12 +151,14 @@ fn a_herdr_2_agent_mid_turn_warns_a_restore_too() {
     };
     let sessions = |status| Sessions {
         births: Default::default(),
+        order: Default::default(),
         core: Some(std::sync::Arc::new(Session {
             agents: vec![agent(status)],
             ..Session::default()
         })),
         core_answers: true,
         herdr_1: None,
+        marks: Default::default(),
     };
     assert!(super::agent_working(
         &sessions(AgentStatus::Working),

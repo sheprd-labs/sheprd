@@ -27,10 +27,11 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
-/// The attach revision the daemon reads. Phones decode entries strictly,
-/// so the threads revision (5: handoff entries) waits until they draw them;
-/// until then the chat program sends its handoffs as notices.
-const PHONE_REVISION: u32 = 4;
+mod continuation;
+
+/// Revision 5 includes threads. The host retains them privately and adapts
+/// handoff entries and thread changes for revision 4 phones.
+const PHONE_REVISION: u32 = 5;
 
 /// How long connecting waits for a free pipe instance on Windows.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -74,8 +75,16 @@ pub(crate) struct View {
 /// A chat as a list row shows it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Summary {
+    /// Only the writer that confirmed a cursor can accept a targeted prompt.
+    pub(crate) epoch: Option<uuid::Uuid>,
+    /// Stable across pane changes, including a restored Library item's chat.
+    pub(crate) thread_id: Option<sheprd_chat_protocol::thread::ThreadId>,
+    pub(crate) inbox: Option<sheprd_chat_protocol::inbox::State>,
     pub(crate) connected: bool,
     pub(crate) status: sheprd_chat_protocol::Status,
+    /// Where the chat stands, which says what `status` cannot: that it asks,
+    /// or needs the person to sign in.
+    pub(crate) standing: sheprd_chat_protocol::Standing,
     /// The oldest question waiting for an answer.
     pub(crate) question: Option<sheprd_chat_protocol::Permission>,
     pub(crate) questions: usize,
@@ -97,20 +106,6 @@ pub(crate) struct Summary {
     pub(crate) running: usize,
 }
 
-/// When the latest turn ended: `None` when none has, or the program that
-/// ended it predates the time stamp, rather than an older turn's time.
-pub(crate) fn last_turn_ended_ms(transcript: &Transcript) -> Option<u64> {
-    transcript
-        .entries
-        .iter()
-        .rev()
-        .find_map(|entry| match &entry.kind {
-            sheprd_chat_protocol::EntryKind::Turn(turn) => Some(turn.ended_ms),
-            _ => None,
-        })
-        .flatten()
-}
-
 /// The start of the first prompt in `transcript` that says anything, on
 /// one line.
 pub(crate) fn first_prompt(transcript: &Transcript) -> Option<String> {
@@ -130,16 +125,37 @@ pub(crate) use sheprd_chat_protocol::excerpt::one_line as excerpt;
 
 #[derive(Default)]
 struct State {
+    thread: Option<sheprd_chat_protocol::thread::Thread>,
     cursor: Option<Cursor>,
     transcript: Transcript,
     connected: bool,
+    // The cached cursor survives a disconnect for replay. Welcome carries
+    // no epoch, so only a cursor received on this writer can guard a send.
+    writer: Option<SyncSender<ClientMessage>>,
+    cursor_confirmed: bool,
+}
+
+impl State {
+    fn set_writer(&mut self, writer: Option<SyncSender<ClientMessage>>) {
+        self.writer = writer;
+        self.cursor_confirmed = false;
+    }
+
+    fn confirm(&mut self, cursor: Cursor) {
+        self.cursor = Some(cursor);
+        self.cursor_confirmed = true;
+    }
+
+    fn connected_cursor(&self) -> Option<Cursor> {
+        self.cursor
+            .filter(|_| self.connected && self.writer.is_some() && self.cursor_confirmed)
+    }
 }
 
 pub(crate) struct Chat {
     pub(crate) pane: String,
     state: Mutex<State>,
     events: broadcast::Sender<Event>,
-    writer: Mutex<Option<SyncSender<ClientMessage>>>,
     acks: Mutex<HashMap<CommandId, oneshot::Sender<Option<sheprd_chat_protocol::Rejection>>>>,
     closed: AtomicBool,
     closer: Mutex<Option<Link>>,
@@ -246,7 +262,6 @@ impl Chat {
             pane,
             state: Mutex::new(State::default()),
             events,
-            writer: Mutex::new(None),
             acks: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
             closer: Mutex::new(None),
@@ -328,6 +343,15 @@ impl Chat {
         (state.transcript.clone(), state.cursor)
     }
 
+    /// A phone can check a reference without downloading another chat's transcript.
+    pub(crate) fn connected_cursor(&self) -> Option<Cursor> {
+        let state = lock(&self.state);
+        if self.is_closed() {
+            return None;
+        }
+        state.connected_cursor()
+    }
+
     /// Reads the transcript in place, for work that must not copy it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&Transcript) -> R) -> R {
         read(&lock(&self.state).transcript)
@@ -338,7 +362,11 @@ impl Chat {
         let state = lock(&self.state);
         let transcript = &state.transcript;
         Summary {
+            epoch: state.connected_cursor().map(|cursor| cursor.epoch),
             connected: state.connected,
+            thread_id: state.thread.as_ref().map(|thread| thread.id),
+            inbox: transcript.inbox,
+            standing: transcript.standing(),
             status: transcript.status.clone(),
             question: transcript.permissions.first().cloned(),
             questions: transcript.permissions.len(),
@@ -356,7 +384,7 @@ impl Chat {
             first_prompt: first_prompt(transcript),
             row_summary: lock(&self.row_summary).clone(),
             turn_started_ms: transcript.turn.map(|turn| turn.started_ms),
-            last_turn_ended_ms: last_turn_ended_ms(transcript),
+            last_turn_ended_ms: transcript.last_turn_ended_ms(),
             agent: transcript.agent.clone(),
             usage_percent: transcript
                 .usage
@@ -372,14 +400,42 @@ impl Chat {
         &self,
         command: Command,
     ) -> Result<Option<sheprd_chat_protocol::Rejection>> {
+        self.command_for_epoch(command, None).await
+    }
+
+    /// Bind a mobile context prompt to the writer of the checked chat.
+    pub(crate) async fn command_for_epoch(
+        &self,
+        command: Command,
+        epoch: Option<&str>,
+    ) -> Result<Option<sheprd_chat_protocol::Rejection>> {
         if relays_guest(&command) {
             return Ok(Some(sheprd_chat_protocol::Rejection::Unsupported));
         }
-        let id = CommandId::random();
+        self.command_with_id(CommandId::random(), command, epoch)
+            .await
+    }
+
+    pub(crate) async fn command_with_id(
+        &self,
+        id: CommandId,
+        command: Command,
+        epoch: Option<&str>,
+    ) -> Result<Option<sheprd_chat_protocol::Rejection>> {
         let (sender, receiver) = oneshot::channel();
         {
-            let writer = lock(&self.writer);
-            let writer = writer.as_ref().ok_or(Error::ChatUnavailable)?;
+            // Keep the writer and its confirmed cursor under the same lock
+            // until enqueue, even if another snapshot resets the epoch.
+            let state = lock(&self.state);
+            let writer = state.writer.as_ref().ok_or(Error::ChatUnavailable)?;
+            if let Some(expected) = epoch
+                && (self.is_closed()
+                    || state
+                        .connected_cursor()
+                        .is_none_or(|c| c.epoch.to_string() != expected))
+            {
+                return Err(Error::ChatUnavailable);
+            }
             let mut acks = lock(&self.acks);
             if acks.len() >= MAX_COMMANDS {
                 return Err(Error::Busy);
@@ -447,11 +503,15 @@ impl Chat {
         }
         let (sender, queued) = mpsc::sync_channel(MAX_COMMANDS);
         let hello = ClientMessage::Hello {
-            client: ClientKind::Remote,
+            client: ClientKind::RemoteInbox,
             revision: PHONE_REVISION,
             since,
             version: VERSION,
             drafts: true,
+            auth: true,
+            initial_tail: 0,
+            lazy_media: false,
+            viewed: true,
         };
         if thread::Builder::new()
             .name("herdr-remote-chat-writer".into())
@@ -462,14 +522,14 @@ impl Chat {
             *lock(&self.closer) = None;
             return;
         }
-        *lock(&self.writer) = Some(sender);
+        lock(&self.state).set_writer(Some(sender));
         let mut reader = BufReader::new(reader);
         while let Ok(Some(message)) = read_frame::<_, ServerMessage>(&mut reader) {
             if !self.receive(message, all) {
                 break;
             }
         }
-        *lock(&self.writer) = None;
+        lock(&self.state).set_writer(None);
         closer.close();
         *lock(&self.closer) = None;
         // Commands in flight end with the connection.
@@ -483,31 +543,66 @@ impl Chat {
                 self.set_connected(true, all);
                 true
             }
-            ServerMessage::Snapshot { cursor, transcript } => {
-                let transcript = Arc::new(*transcript);
-                {
+            ServerMessage::Snapshot {
+                cursor,
+                mut transcript,
+            } => {
+                let transcript = {
                     let mut state = lock(&self.state);
-                    state.cursor = Some(cursor);
+                    state.phone_snapshot(&mut transcript);
+                    state.confirm(cursor);
                     state.transcript = Transcript::clone(&transcript);
-                }
+                    Arc::new(*transcript)
+                };
                 self.publish(Event::Reset { transcript, cursor }, all);
                 true
             }
-            ServerMessage::Change { change, cursor } => {
-                let change = Arc::new(change);
-                {
+            ServerMessage::DeltaSnapshot(delta) => {
+                let transcript = {
                     let mut state = lock(&self.state);
+                    let valid = state.cursor.is_some_and(|known| {
+                        known.epoch == delta.cursor.epoch
+                            && known.seq == delta.base_seq
+                            && delta.cursor.seq >= delta.base_seq
+                    });
+                    if !valid || state.transcript.apply_delta(&delta, false).is_err() {
+                        state.cursor = None;
+                        return false;
+                    }
+                    state.confirm(delta.cursor);
+                    Arc::new(state.transcript.clone())
+                };
+                self.publish(
+                    Event::Reset {
+                        transcript,
+                        cursor: delta.cursor,
+                    },
+                    all,
+                );
+                true
+            }
+            ServerMessage::Change { change, cursor } => {
+                let change = {
+                    let mut state = lock(&self.state);
+                    if state.cursor.is_none_or(|known| known.epoch != cursor.epoch) {
+                        state.cursor = None;
+                        return false;
+                    }
+                    let change = state.phone_change(change);
                     if state.transcript.apply(&change).is_err() {
                         // Start over from a snapshot.
                         state.cursor = None;
                         return false;
                     }
-                    state.cursor = Some(cursor);
-                }
+                    state.confirm(cursor);
+                    Arc::new(change)
+                };
                 self.publish(Event::Change { change, cursor }, all);
                 true
             }
-            ServerMessage::History { .. } => false,
+            ServerMessage::History { .. }
+            | ServerMessage::Media { .. }
+            | ServerMessage::Outline { .. } => false,
             ServerMessage::Ack { id, rejected } => {
                 if let Some(sender) = lock(&self.acks).remove(&id) {
                     let _ = sender.send(rejected);
@@ -581,5 +676,79 @@ pub(crate) fn relays_guest(command: &Command) -> bool {
             origin.as_ref().is_some_and(|origin| origin.guest.is_some())
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn context_writer_waits_for_its_own_cursor_on_reconnect() {
+        let chat = Chat::dummy_for_test("pane");
+        let attach = || {
+            let (sender, queued) = mpsc::sync_channel(MAX_COMMANDS);
+            lock(&chat.state).set_writer(Some(sender));
+            assert!(chat.receive(
+                ServerMessage::Welcome {
+                    agent: "Agent".into(),
+                    pane: None,
+                    version: VERSION,
+                },
+                &chat.all
+            ));
+            queued
+        };
+        let snapshot = |cursor| {
+            assert!(chat.receive(
+                ServerMessage::Snapshot {
+                    cursor,
+                    transcript: Box::new(Transcript::new("Agent")),
+                },
+                &chat.all
+            ));
+        };
+        let original = Cursor::new_epoch();
+        let old = original.epoch.to_string();
+        let _first = attach();
+        snapshot(original);
+        assert_eq!(chat.connected_cursor(), Some(original));
+        assert_eq!(chat.summary().epoch, Some(original.epoch));
+
+        lock(&chat.state).set_writer(None);
+        chat.set_connected(false, &chat.all);
+        let second = attach();
+        assert_eq!(chat.base().1, Some(original));
+        assert_eq!(chat.connected_cursor(), None);
+        assert_eq!(chat.summary().epoch, None);
+        let reject_old = || chat.command_for_epoch(Command::Cancel, Some(&old));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), reject_old()).await,
+            Ok(Err(Error::ChatUnavailable))
+        ));
+        let replacement = Cursor::new_epoch();
+        snapshot(replacement);
+        assert_eq!(chat.connected_cursor(), Some(replacement));
+        assert_eq!(chat.summary().epoch, Some(replacement.epoch));
+        assert!(matches!(reject_old().await, Err(Error::ChatUnavailable)));
+        assert!(matches!(second.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        // A resumed stream can send a change instead of a snapshot.
+        let _third = attach();
+        assert_eq!(chat.connected_cursor(), None);
+        let next = Cursor {
+            seq: 1,
+            ..replacement
+        };
+        assert!(chat.receive(
+            ServerMessage::Change {
+                cursor: next,
+                change: sheprd_chat_protocol::Change::Clients { count: 1 },
+            },
+            &chat.all
+        ));
+        assert_eq!(chat.connected_cursor(), Some(next));
+        chat.close();
+        assert_eq!(chat.connected_cursor(), None);
     }
 }

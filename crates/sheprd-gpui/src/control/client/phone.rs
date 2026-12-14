@@ -99,6 +99,28 @@ pub(super) fn phone(command: PhoneCommand, context: &Context) -> crate::Result<O
                 Asked::Paste,
             )
         }
+        PhoneCommand::AddRelay {
+            device,
+            endpoint,
+            token_stdin,
+        } => {
+            let token = if token_stdin {
+                Some(super::remote::piped_token()?)
+            } else {
+                None
+            };
+            (
+                drive(
+                    device,
+                    Command::AddRelay {
+                        endpoint,
+                        token,
+                        from: from(context),
+                    },
+                ),
+                Asked::Relay,
+            )
+        }
         PhoneCommand::Links { device, computer } => {
             (drive(device, Command::Links { computer }), Asked::Links)
         }
@@ -200,6 +222,7 @@ pub(super) enum Asked {
     Open,
     Show,
     Paste,
+    Relay,
     Links,
     Retry,
 }
@@ -244,6 +267,7 @@ fn done(phone: &Phone, state: &PhoneState, asked: Asked) -> String {
     match asked {
         Asked::Show => format!("Shown on {name}"),
         Asked::Paste => format!("Copied to {name}'s clipboard"),
+        Asked::Relay => format!("Requested relay approval in Settings > Relays on {name}"),
         Asked::Retry => format!("{name} is reconnecting; see phone links in a few seconds"),
         _ if state.locked => format!("{name} is locked"),
         Asked::Open => match &state.screen {
@@ -309,13 +333,26 @@ fn share(path: &std::path::Path) -> crate::Result<Output> {
     };
     let request = control::Request::InstallLink { file };
     match control::request(&control::address(&state), &request) {
-        Ok(control::Response::InstallLink(link)) => Output::data(
-            format!(
-                "{url}\nInstall {} {} over the air for an hour: {}",
-                link.title, link.version, link.page
-            ),
-            &serde_json::json!({"url": url, "install": link}),
-        ),
+        Ok(control::Response::InstallLink(link)) => {
+            // The button line an agent copies into its reply mutes itself
+            // when the relay closes the link: the daemon's deadline, or an
+            // hour from now from a daemon too old to name it.
+            let expires = link
+                .expires
+                .unwrap_or_else(|| crate::palette::unix_now() + control::INSTALL_LINK_SECS);
+            let button = format!(
+                "::button[Install with OTA]({}){}",
+                link.page,
+                sheprd_chat_protocol::action_button::expiry_suffix(expires)
+            );
+            Output::data(
+                format!(
+                    "{url}\nInstall {} {} over the air for an hour: {}\nAs a chat button: {button}",
+                    link.title, link.version, link.page
+                ),
+                &serde_json::json!({"url": url, "install": link, "expires": expires, "button": button}),
+            )
+        }
         Ok(_) => Output::data(
             format!("{url}\nNo install link: the remote control daemon is older than this command"),
             &serde_json::json!({"url": url, "install_error": "the daemon is too old"}),

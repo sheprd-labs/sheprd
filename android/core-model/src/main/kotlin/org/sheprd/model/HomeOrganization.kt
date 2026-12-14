@@ -1,9 +1,13 @@
 package org.sheprd.model
 
+import kotlinx.serialization.Serializable
+
 /** Unique key identifying a chat or terminal pane on one paired computer. */
+@Serializable
 data class PaneKey(val device: String, val pane: String)
 
 /** Unique key identifying a workspace on one paired computer. */
+@Serializable
 data class WorkspaceKey(val device: String, val workspace: String)
 
 /** One chat row combined with its owning computer and workspace. */
@@ -84,7 +88,12 @@ enum class AgentSort(val label: String) {
     WORKSPACE("Workspace"),
     COMPUTER("Computer");
 
-    data class Section(val id: String, val title: String, val items: List<HomeRow>)
+    data class Section(val id: String, val title: String, val items: List<HomeRow>) {
+        val countLabel: String = run {
+            val hosts = if (id == "recent") items.mapTo(mutableSetOf()) { it.computer.device }.size else 0
+            if (hosts > 1) "${items.size} on $hosts hosts" else items.size.toString()
+        }
+    }
 
     companion object {
         fun organize(sort: AgentSort, chats: List<ChatItem>, agents: List<TerminalItem>): List<Section> {
@@ -331,7 +340,7 @@ object DemoData {
             {"id":"w5","label":"website","branch":"main","cwd":"/Users/demo/website","session":"default",
              "worktree":{"key":"/Users/demo/website/.git","label":"website","is_linked_worktree":false},
              "chats":[
-               {"pane":"c5","tab":"t5","title":"Landing page copy","agent":"Codex","status":"idle",
+               {"pane":"c5","tab":"t5","title":"Make the landing page copy shorter and…","agent":"Codex","status":"idle",
                 "summary":{"connected":true,"status":{"state":"idle"},"questions":0,
                            "last_text":"Rewrote the hero and the three feature blurbs."}}
              ],
@@ -352,15 +361,18 @@ object DemoData {
             {"content":"Push branch and open pull request","priority":"medium","status":"in_progress"}
           ],
           "activities":[
-            {"call_id":"sub-1","kind":"subagent","label":"Widget test runner","detail":"148 tests passed","started_ms":${nowMs - 40_000L},"finished_ms":${nowMs - 10_000L},"state":"finished"}
+            {"call_id":"sub-1","kind":"subagent","label":"Widget test runner","detail":"148 tests passed","started_ms":${nowMs - 40_000L},"finished_ms":${nowMs - 10_000L},"state":"finished"},
+            {"call_id":"shell-1","kind":"shell","label":"./gradlew assembleDirectDebug --continuous","started_ms":${nowMs - 88_000L},"state":"running","stoppable":true},
+            {"call_id":"monitor-1","kind":"monitor","label":"CI on fix/widget-refresh","detail":"Waiting for 3 checks","started_ms":${nowMs - 31_000L},"state":"running","stoppable":true}
           ],
+          "pull_requests":[{"number":412,"repo":"sheprd-labs/forecast","url":"https://github.com/sheprd-labs/forecast/pull/412","actions":["created","pushed"]}],
           "queued":[],"read_only":false,"session":null,"truncated":false,
           "status":{"state":"working"},"turn":{"started_ms":${nowMs - 95_000L}},
           "usage":{"cost":null,"size":200000,"used":62000},
           "permissions":[$QUESTION_JSON],
           "entries":[
             {"id":1,"kind":{"type":"user","text":"The widget fix looks good. Run the tests, then push the branch and open a pull request."}},
-            {"id":2,"kind":{"type":"tool","call_id":"call-test","kind":"execute","status":"completed","title":"Run ./gradlew test","locations":["app/src/main/kotlin/Widget.kt"],"content":[{"type":"text","text":"148 tests passed in 3.8s"}]}},
+            {"id":2,"kind":{"type":"tool","call_id":"call-test","kind":"execute","status":"completed","title":"Run ./gradlew test","locations":["app/src/main/kotlin/Widget.kt"],"content":[{"type":"text","text":"148 tests passed in 3.8s"},{"type":"diff","path":"app/src/main/kotlin/Widget.kt","old":"val count = 0\nupdateAll()","new":"val count = waiting.size\nupdateAll()\nscheduleRefresh()"}]}},
             {"id":3,"kind":{"type":"agent","text":"::confetti\nAll :big[**148 tests**] pass, including the two new widget tests.\n\n:::gentle\nI'll push `fix/widget-refresh` and open the pull request next.\n:::"}}
           ]}}
     """.trimIndent()

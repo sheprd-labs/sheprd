@@ -14,10 +14,10 @@ use crate::{
     script::{Changed, Line, Style},
 };
 use sheprd_chat_protocol::{
-    Change, ClientMessage, Command, CommandId, Cursor, Entry, EntryId, EntryKind, NoticeLevel,
-    Permission, PermissionId, PermissionKind, PermissionOption, PlanEntry, ServerMessage, Status,
-    Tokens, Tool, ToolContent, ToolKind, ToolStatus, Transcript, Turn, TurnEnd, TurnSummary,
-    VERSION,
+    Activity, ActivityKind, ActivityState, Change, ClientMessage, Command, CommandId, Cursor,
+    Entry, EntryId, EntryKind, NoticeLevel, Permission, PermissionId, PermissionKind,
+    PermissionOption, PlanEntry, ServerMessage, Status, Tokens, Tool, ToolContent, ToolKind,
+    ToolStatus, Transcript, Turn, TurnEnd, TurnSummary, VERSION,
 };
 use std::{
     collections::VecDeque,
@@ -58,6 +58,18 @@ pub(crate) enum Step {
     Say(&'static str),
     /// The plan the agent follows, as it stands now.
     Plan(Vec<(&'static str, sheprd_chat_protocol::PlanStatus)>),
+    /// A sub-agent or background shell starts, and runs until
+    /// [`Step::Finish`] names its `call` or the turn ends.
+    Spawn {
+        call: &'static str,
+        kind: ActivityKind,
+        label: &'static str,
+        detail: Option<&'static str>,
+    },
+    /// What [`Step::Spawn`] started as `call` ends well.
+    Finish { call: &'static str },
+    /// A change shown at once, such as a pull request or a side panel.
+    Show(Box<Change>),
 }
 
 /// A step under way.
@@ -104,6 +116,8 @@ pub(crate) struct Chat {
     turn_started: u64,
     /// Whether a turn ended that nobody has followed up on.
     finished: bool,
+    /// Words streamed per clock tick (from `--tps`).
+    words_per_tick: usize,
     /// The status the terminal last reported, so a change made between
     /// ticks, such as a prompt, is reported on the next one.
     reported: serde_json::Value,
@@ -133,10 +147,11 @@ impl Chat {
             doing: None,
             turn_started: 0,
             finished: false,
+            words_per_tick: WORDS_PER_TICK,
             reported: serde_json::Value::Null,
         };
-        for (prompt, steps) in story.history() {
-            chat.user(prompt);
+        for (prompt, steps) in chat.story.history() {
+            chat.user(&prompt);
             for step in steps {
                 chat.instant(step);
             }
@@ -148,24 +163,154 @@ impl Chat {
         });
         chat.reported = chat.status();
         if working {
-            let (prompt, steps) = story.opening();
-            chat.user(prompt);
+            let (prompt, steps) = chat.story.opening();
+            chat.user(&prompt);
             chat.begin(steps);
         }
         chat
     }
 
-    /// The OSC 7501 status the agent's terminal reports: working while a
-    /// turn runs, blocked while it asks, done once a turn ended unread.
+    /// The reported app identifier (e.g. `"claude"`, `"codex"`).
+    pub(crate) fn app(&self) -> &str {
+        self.story.app()
+    }
+
+    /// Sets how many words stream per 500 ms tick.
+    pub(crate) fn set_words_per_tick(&mut self, words: usize) {
+        self.words_per_tick = words.max(1);
+    }
+
+    fn resolve_pending_permissions(&mut self) {
+        for permission in self.transcript.permissions.clone() {
+            self.apply(Change::PermissionResolved { id: permission.id });
+        }
+    }
+
+    /// Forces the chat into `state` (for `sheprd demo set`), keeping the chat
+    /// transcript and terminal status synchronized.
+    pub(crate) fn set_state(&mut self, state: crate::spec::AgentState) {
+        match state {
+            crate::spec::AgentState::Working => {
+                self.resolve_pending_permissions();
+                if matches!(self.doing, Some(Doing::Asking { .. })) {
+                    self.doing = None;
+                }
+                if self.turn_started == 0 {
+                    let (_, steps) = self.story.opening();
+                    self.begin(steps);
+                } else {
+                    if self.doing.is_none() && self.steps.is_empty() {
+                        self.steps = self.story.opening().1.into();
+                    }
+                    if self.transcript.status != Status::Working {
+                        self.apply(Change::Status {
+                            status: Status::Working,
+                        });
+                    }
+                }
+            }
+            crate::spec::AgentState::Blocked => {
+                self.finished = false;
+                if self.turn_started == 0 {
+                    let (prompt, steps) = self.story.opening();
+                    self.user(&prompt);
+                    self.begin(steps);
+                } else {
+                    if self.steps.is_empty() {
+                        self.steps.push_back(Step::Say(
+                            "Permission granted — verification command succeeded.",
+                        ));
+                    }
+                    if self.transcript.status != Status::Working {
+                        self.apply(Change::Status {
+                            status: Status::Working,
+                        });
+                    }
+                }
+                if !matches!(self.doing, Some(Doing::Asking { .. })) {
+                    self.start(Step::Ask {
+                        title: "Run verification command in sandbox",
+                    });
+                }
+            }
+            crate::spec::AgentState::Done => {
+                self.resolve_pending_permissions();
+                if self.turn_started > 0 {
+                    self.end_turn(TurnEnd::Done);
+                } else {
+                    self.doing = None;
+                    self.steps.clear();
+                    self.finished = true;
+                    if self.transcript.turn.is_some() {
+                        self.apply(Change::Turn { turn: None });
+                    }
+                    if self.transcript.status != Status::Idle {
+                        self.apply(Change::Status {
+                            status: Status::Idle,
+                        });
+                    }
+                }
+            }
+            crate::spec::AgentState::Idle => {
+                self.resolve_pending_permissions();
+                if self.turn_started > 0 {
+                    self.end_turn(TurnEnd::Cancelled);
+                } else {
+                    self.doing = None;
+                    self.steps.clear();
+                    if self.transcript.turn.is_some() {
+                        self.apply(Change::Turn { turn: None });
+                    }
+                    if self.transcript.status != Status::Idle {
+                        self.apply(Change::Status {
+                            status: Status::Idle,
+                        });
+                    }
+                }
+                self.finished = false;
+            }
+            crate::spec::AgentState::Failed => {
+                self.resolve_pending_permissions();
+                if self.turn_started > 0 {
+                    self.end_turn(TurnEnd::Failed);
+                } else {
+                    self.doing = None;
+                    self.steps.clear();
+                    if self.transcript.turn.is_some() {
+                        self.apply(Change::Turn { turn: None });
+                    }
+                }
+                self.finished = false;
+                self.apply(Change::Status {
+                    status: Status::Failed {
+                        message: "Turn failed".to_owned(),
+                        restarts: false,
+                    },
+                });
+            }
+        }
+        self.reported = self.status();
+    }
+
+    /// The OSC 7501 status the agent's terminal reports: derived directly from
+    /// the transcript and active turn so chat and sidebar views always agree.
     pub(crate) fn status(&self) -> serde_json::Value {
         let app = self.story.app();
         let title = self.story.title();
+        if matches!(self.transcript.status, Status::Failed { .. }) {
+            return serde_json::json!({
+                "app": app, "state": "error", "msg": "Turn failed", "title": title,
+            });
+        }
         match &self.doing {
             Some(Doing::Asking { .. }) => serde_json::json!({
                 "app": app, "state": "blocked", "kind": "permission",
                 "msg": "Waiting for permission", "title": title,
             }),
             Some(_) => {
+                serde_json::json!({"app": app, "state": "working", "msg": "", "title": title})
+            }
+            None if self.turn_started > 0 => {
                 serde_json::json!({"app": app, "state": "working", "msg": "", "title": title})
             }
             None if self.finished => {
@@ -207,9 +352,8 @@ impl Chat {
     pub(crate) fn tick(&mut self) -> Changed {
         match self.doing.take() {
             Some(Doing::Streaming { id, mut rest }) => {
-                let chunk: Vec<_> = (0..WORDS_PER_TICK)
-                    .filter_map(|_| rest.pop_front())
-                    .collect();
+                let words = self.words_per_tick;
+                let chunk: Vec<_> = (0..words).filter_map(|_| rest.pop_front()).collect();
                 if !chunk.is_empty() {
                     self.apply(Change::Append {
                         id,
@@ -309,7 +453,34 @@ impl Chat {
             Step::Plan(plan) => self.apply(Change::Plan {
                 plan: plan_entries(&plan),
             }),
-            Step::Ask { .. } => {}
+            Step::Show(change) => self.apply(*change),
+            Step::Ask { .. } | Step::Spawn { .. } | Step::Finish { .. } => {}
+        }
+    }
+
+    /// Ends the running activities `which` picks, with their cards.
+    fn finish(&mut self, which: impl Fn(&Activity) -> bool, state: ActivityState) {
+        let ended: Vec<_> = self
+            .transcript
+            .activities
+            .iter()
+            .filter(|activity| activity.is_running() && which(activity))
+            .cloned()
+            .collect();
+        for mut activity in ended {
+            let card = self.transcript.entries.iter().find(|entry| {
+                matches!(&entry.kind, EntryKind::Tool(tool) if tool.call_id == activity.call_id)
+            });
+            if let Some(mut entry) = card.cloned() {
+                if let EntryKind::Tool(tool) = &mut entry.kind {
+                    tool.status = ToolStatus::Completed;
+                }
+                self.apply(Change::Replace { entry });
+            }
+            activity.detail = None;
+            activity.finished_ms = Some(now_ms());
+            activity.state = state;
+            self.apply(Change::Activity { activity });
         }
     }
 
@@ -389,10 +560,48 @@ impl Chat {
             Step::Plan(plan) => self.apply(Change::Plan {
                 plan: plan_entries(&plan),
             }),
+            Step::Spawn {
+                call,
+                kind,
+                label,
+                detail,
+            } => {
+                let shown = if kind == ActivityKind::Subagent {
+                    ToolKind::Subagent
+                } else {
+                    ToolKind::Execute
+                };
+                let mut card = tool(0, shown, label, ToolStatus::InProgress, Vec::new());
+                // A script can play again, so each start has an id of its own.
+                let call_id = format!("{call}-{}", self.next_entry);
+                card.call_id.clone_from(&call_id);
+                self.push(EntryKind::Tool(card));
+                self.apply(Change::Activity {
+                    activity: Activity {
+                        call_id,
+                        detail: detail.map(str::to_owned),
+                        finished_ms: None,
+                        kind,
+                        label: label.to_owned(),
+                        started_ms: now_ms(),
+                        state: ActivityState::Running,
+                        stoppable: false,
+                    },
+                });
+            }
+            Step::Finish { call } => {
+                let started = |activity: &Activity| {
+                    let id = activity.call_id.rsplit_once('-');
+                    id.is_some_and(|(name, _)| name == call)
+                };
+                self.finish(started, ActivityState::Finished);
+            }
+            Step::Show(change) => self.apply(*change),
         }
     }
 
     fn end_turn(&mut self, end: TurnEnd) {
+        self.finish(|_| true, ActivityState::Killed);
         let ended = now_ms();
         let duration = if self.turn_started > 0 {
             ended.saturating_sub(self.turn_started)
@@ -401,6 +610,7 @@ impl Chat {
         };
         let output = 1_800 + (self.next_entry % 7) * 350;
         self.push(EntryKind::Turn(TurnSummary {
+            patch: None,
             duration_ms: duration,
             ended_ms: Some(ended),
             end,
@@ -487,6 +697,9 @@ impl Chat {
                         self.steps.push_back(Step::Say(
                             "Understood, I won't run it. Tell me how you'd like to continue.",
                         ));
+                    }
+                    if self.turn_started == 0 {
+                        self.turn_started = now_ms();
                     }
                 }
             }
@@ -638,4 +851,63 @@ pub(crate) fn listen(chat: Shared, socket: &std::path::Path) -> Result<(), crate
 #[cfg(not(unix))]
 pub(crate) fn listen(_chat: Shared, _socket: &std::path::Path) -> Result<(), crate::Error> {
     Err(crate::Error::Unsupported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays the turn under way to its end, and returns how many activities
+    /// ran at once.
+    fn play(chat: &mut Chat) -> usize {
+        let mut most = 0;
+        for _ in 0..200 {
+            chat.tick();
+            let running = chat.transcript.activities.iter();
+            most = most.max(running.filter(|activity| activity.is_running()).count());
+            if chat.turn_started == 0 {
+                break;
+            }
+        }
+        assert_eq!(chat.turn_started, 0, "the turn ends");
+        most
+    }
+
+    fn assert_nothing_runs(chat: &Chat) {
+        let transcript = &chat.transcript;
+        assert!(transcript.activities.iter().all(|one| !one.is_running()));
+        assert!(transcript.entries.iter().all(|entry| {
+            !matches!(&entry.kind, EntryKind::Tool(tool) if tool.status == ToolStatus::InProgress)
+        }));
+    }
+
+    fn rate_limits() -> Chat {
+        Chat::new(
+            "demo-studio",
+            "t1",
+            Journal::default(),
+            Story::RateLimits,
+            true,
+        )
+    }
+
+    #[test]
+    fn the_rate_limits_turn_fills_the_side_rail_and_leaves_nothing_running() {
+        let mut chat = rate_limits();
+        assert_eq!(play(&mut chat), 3, "two sub-agents and a shell run at once");
+        assert_nothing_runs(&chat);
+        assert_eq!(chat.transcript.activities.len(), 3);
+        assert_eq!(chat.transcript.pull_requests.len(), 1);
+        assert_eq!(chat.transcript.rail_panels.len(), 1);
+    }
+
+    #[test]
+    fn a_replayed_turn_ends_its_own_cards() {
+        let mut chat = rate_limits();
+        play(&mut chat);
+        chat.set_state(crate::spec::AgentState::Working);
+        assert_eq!(play(&mut chat), 3, "the replay starts its own activities");
+        assert_nothing_runs(&chat);
+        assert_eq!(chat.transcript.activities.len(), 6);
+    }
 }

@@ -10,17 +10,28 @@ use crate::{config::RemoteConfig, i18n::Localize};
 use gpui::{App, BackgroundExecutor, Global, Task};
 use sheprd_remote_control::app::firewall::{self, Approval};
 use sheprd_remote_control::control::browser_tabs::BrowserTabs;
+use sheprd_remote_control::control::displays::DisplaySessions;
+use sheprd_remote_control::control::machines::MachineSessions;
 use sheprd_remote_control::control::pull_requests::PullRequests;
+use sheprd_remote_control::control::usage::ProviderUsage;
 use sheprd_remote_control::control::{self, Device, DeviceId, Request, Response, Status};
 
+#[cfg(target_os = "macos")]
+mod browser_live;
 mod browser_tabs;
 mod changes;
+mod device_live;
+mod displays;
 mod github;
 mod heal;
 mod links;
+mod machines;
 mod pull_requests;
 mod push_status;
+mod secrets;
+pub(crate) use secrets::Take;
 mod update;
+mod usage;
 pub(crate) use links::Links;
 use std::{
     cell::Cell,
@@ -113,6 +124,10 @@ pub(crate) struct Supervisor {
     /// The `[remote]` settings as last loaded.
     config: RemoteConfig,
     devices: Option<Vec<Device>>,
+    /// On-demand live remote/Android display frame polling for connected phones.
+    display_frames: displays::DisplayFrames,
+    displays: Option<Arc<DisplaySessions>>,
+    displays_sent: Option<Arc<DisplaySessions>>,
     /// Why the last service change failed, until the next one.
     failure: Option<Arc<crate::Error>>,
     /// Lending the main GitHub account to phones.
@@ -132,6 +147,10 @@ pub(crate) struct Supervisor {
     links: Links,
     /// Whether the settings were loaded once, before which nothing changes.
     loaded: bool,
+    /// On-demand live VM frame polling for connected phones.
+    machine_frames: machines::MachineFrames,
+    machines: Option<Arc<MachineSessions>>,
+    machines_sent: Option<Arc<MachineSessions>>,
     /// Ask now rather than at the next interval.
     poke: bool,
     polling: bool,
@@ -149,6 +168,8 @@ pub(crate) struct Supervisor {
     reconcile_task: Option<Task<bool>>,
     reconciling: bool,
     restart: Restart,
+    /// Offering `sheprd modal secret` cards to phones.
+    secrets: secrets::Secrets,
     send: Send,
     /// Local chat panes known to have an active read-only share.
     shared_panes: std::collections::BTreeSet<String>,
@@ -156,6 +177,10 @@ pub(crate) struct Supervisor {
     synced: Option<RemoteConfig>,
     /// Where the app's updater stands, and a phone's update running.
     updates: Updates,
+    usage: Option<Arc<ProviderUsage>>,
+    usage_refresh_requested: bool,
+    usage_sent: Option<Arc<ProviderUsage>>,
+    usage_sent_at: Option<Instant>,
     voice_polling: bool,
     watchers: Rc<Cell<usize>>,
     // keep-sorted end
@@ -173,6 +198,9 @@ impl Default for Supervisor {
             check_approval: check_approval_host,
             config: RemoteConfig::default(),
             devices: None,
+            display_frames: displays::DisplayFrames::default(),
+            displays: None,
+            displays_sent: None,
             failure: None,
             github: github::Lending::default(),
             heal: heal::Watcher::default(),
@@ -183,6 +211,9 @@ impl Default for Supervisor {
             last_poll: None,
             links: Links::default(),
             loaded: false,
+            machine_frames: machines::MachineFrames::default(),
+            machines: None,
+            machines_sent: None,
             poke: false,
             polling: false,
             pull_requests: None,
@@ -195,10 +226,15 @@ impl Default for Supervisor {
             reconcile_task: None,
             reconciling: false,
             restart: restart_host,
+            secrets: secrets::Secrets::default(),
             send: control::request,
             shared_panes: std::collections::BTreeSet::new(),
             synced: None,
             updates: Updates::default(),
+            usage: None,
+            usage_refresh_requested: false,
+            usage_sent: None,
+            usage_sent_at: None,
             voice_polling: false,
             watchers: Rc::default(),
             // keep-sorted end
@@ -316,6 +352,8 @@ impl Supervisor {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
+                #[cfg(target_os = "macos")]
+                cx.update(crate::browser::live::expire);
                 cx.update(Self::tick);
             }
         })
@@ -370,6 +408,7 @@ impl Supervisor {
 
     /// Starts what is due: a service change for new settings, then a poll.
     pub(crate) fn tick(cx: &mut App) {
+        crate::display::simulator::expire(cx);
         let executor = cx.background_executor().clone();
         let supervisor = cx.global_mut::<Self>();
         if supervisor.quitting || !supervisor.loaded {
@@ -444,6 +483,12 @@ impl Supervisor {
         Self::poll_changes(cx);
         Self::poll_github_leases(cx);
         Self::poll_voice(cx);
+        Self::poll_machine_frames(cx);
+        Self::poll_display_frames(cx);
+        Self::poll_device_live(cx);
+        #[cfg(target_os = "macos")]
+        Self::poll_browser_live(cx);
+        Self::poll_secrets(cx);
         let supervisor = cx.global_mut::<Self>();
         let watched = supervisor.watchers.get() > 0;
         let interval = if watched { WATCHED } else { UNWATCHED };
@@ -475,6 +520,21 @@ impl Supervisor {
             .browser_tabs
             .clone()
             .filter(|snapshot| supervisor.browser_tabs_sent.as_ref() != Some(snapshot));
+        let phone_connected = matches!(
+            &supervisor.health,
+            Health::Running(status) if status.connected > 0
+        );
+        let usage = supervisor.usage.clone().filter(|snapshot| {
+            supervisor.usage_sent.as_ref() != Some(snapshot)
+                || (phone_connected
+                    && supervisor
+                        .usage_sent_at
+                        .is_none_or(|sent| sent.elapsed() >= Duration::from_secs(5)))
+        });
+        let machines =
+            machines::snapshot_if_unsent(&supervisor.machines, &supervisor.machines_sent);
+        let displays =
+            displays::snapshot_if_unsent(&supervisor.displays, &supervisor.displays_sent);
         let outgoing = supervisor.links.outgoing();
         let update = supervisor.updates.outgoing();
         let task = executor.spawn(async move {
@@ -519,6 +579,36 @@ impl Supervisor {
                         Ok(Response::Done)
                     )
             });
+            let mut usage_refresh_asked = false;
+            let sent_usage = usage.filter(|snapshot| {
+                if status.is_err() {
+                    return false;
+                }
+                match send(
+                    &address,
+                    &Request::Usage {
+                        snapshot: snapshot.as_ref().clone(),
+                    },
+                ) {
+                    Ok(Response::Usage { refresh_requested }) => {
+                        usage_refresh_asked = refresh_requested;
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            let sent_machines = machines.filter(|snapshot| {
+                status.is_ok()
+                    && matches!(
+                        send(
+                            &address,
+                            &Request::Machines {
+                                snapshot: snapshot.as_ref().clone(),
+                            },
+                        ),
+                        Ok(Response::Done)
+                    )
+            });
             let hosts = status
                 .is_ok()
                 .then(|| links::exchange(&address, send, outgoing));
@@ -534,12 +624,35 @@ impl Supervisor {
                     Ok(Response::AppUpdate { requested: true })
                 )
             });
-            let sent = (sent, sent_prs, sent_tabs);
+            let sent_displays = displays::send_snapshot(&address, send, status.is_ok(), displays);
+            let sent = (
+                sent,
+                sent_prs,
+                sent_tabs,
+                sent_usage,
+                usage_refresh_asked,
+                sent_machines,
+                sent_displays,
+            );
             (status, devices, push, sent, hosts, update_asked)
         });
         cx.spawn(async move |cx| {
-            let (status, devices, push, (sent, sent_prs, sent_tabs), hosts, update_asked) =
-                task.await;
+            let (
+                status,
+                devices,
+                push,
+                (
+                    sent,
+                    sent_prs,
+                    sent_tabs,
+                    sent_usage,
+                    usage_refresh_asked,
+                    sent_machines,
+                    sent_displays,
+                ),
+                hosts,
+                update_asked,
+            ) = task.await;
             cx.update(|cx| {
                 let supervisor = cx.global_mut::<Self>();
                 let push_changed = match push {
@@ -552,11 +665,18 @@ impl Supervisor {
                 if update_asked {
                     supervisor.updates.requested();
                 }
+                if usage_refresh_asked {
+                    supervisor.usage_refresh_requested = true;
+                }
                 if status.is_err() {
                     supervisor.indicators_sent = None;
                     supervisor.pull_requests_sent = None;
                     supervisor.pull_requests_sent_at = None;
                     supervisor.browser_tabs_sent = None;
+                    supervisor.usage_sent = None;
+                    supervisor.usage_sent_at = None;
+                    supervisor.machines_sent = None;
+                    supervisor.displays_sent = None;
                     supervisor.links.lost();
                 } else if sent.is_some() {
                     supervisor.indicators_sent = sent;
@@ -564,11 +684,21 @@ impl Supervisor {
                 if let Some(sent) = sent_tabs {
                     supervisor.browser_tabs_sent = Some(sent);
                 }
+                if let Some(sent) = sent_usage {
+                    supervisor.usage_sent = Some(sent);
+                    supervisor.usage_sent_at = Some(Instant::now());
+                }
+                if let Some(sent) = sent_machines {
+                    supervisor.machines_sent = Some(sent);
+                }
+                if let Some(sent) = sent_displays {
+                    supervisor.displays_sent = Some(sent);
+                }
                 if let Some(sent) = sent_prs {
                     supervisor.pull_requests_sent = Some(sent);
                     supervisor.pull_requests_sent_at = Some(Instant::now());
                 }
-                if supervisor.polled(status, devices) || push_changed {
+                if supervisor.polled(status, devices) || push_changed || usage_refresh_asked {
                     cx.refresh_windows();
                 }
                 if let Some(hosts) = hosts {
@@ -849,50 +979,6 @@ impl Supervisor {
             });
         })
         .detach();
-    }
-
-    /// A supervisor whose service is in line with `config` and that asks
-    /// `send`, as tests use.
-    #[cfg(test)]
-    pub(crate) fn fixture(cx: &mut App, config: RemoteConfig, send: Send) {
-        cx.set_global(Self {
-            address: Some(PathBuf::from("remote-control.sock")),
-            synced: Some(config.clone()),
-            config,
-            loaded: true,
-            check_approval: || Approval::Lasting,
-            reconcile: |_, _| Ok(Outcome::Unchanged),
-            restart: |_| Ok(Outcome::Started),
-            send,
-            ..Self::default()
-        });
-    }
-
-    /// Takes settings as the config watcher would, as tests outside this
-    /// module do.
-    #[cfg(test)]
-    pub(crate) fn apply_config_for_tests(cx: &mut App, config: RemoteConfig) {
-        Self::apply_config(cx, config);
-    }
-
-    /// Replaces the restart, as tests outside this module do.
-    #[cfg(test)]
-    pub(crate) fn set_restart_for_tests(&mut self, restart: Restart) {
-        self.restart = restart;
-    }
-
-    /// Takes a firewall check's answer, as tests outside this module do.
-    #[cfg(test)]
-    pub(crate) fn set_approval_for_tests(cx: &mut App, approval: Approval) {
-        cx.global_mut::<Self>().approval = approval;
-    }
-
-    /// Takes a status and device list as a poll would have.
-    #[cfg(test)]
-    pub(crate) fn set_health(cx: &mut App, health: Health, devices: Option<Vec<Device>>) {
-        let supervisor = cx.global_mut::<Self>();
-        supervisor.health = health;
-        supervisor.devices = devices;
     }
 }
 

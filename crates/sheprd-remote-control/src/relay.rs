@@ -109,8 +109,10 @@ pub(crate) struct Relays {
     labels: BTreeMap<String, RelayLabel>,
     /// Install links open now ([`install`]).
     installs: Mutex<install::Open>,
-    /// The relays listened on that serve install links, by endpoint.
-    install_relays: Mutex<std::collections::BTreeSet<String>>,
+    /// The relays listened on that serve install links, by endpoint, together
+    /// with the dial keys each relay has acknowledged (`None` when seeded
+    /// directly in unit tests without a listener session).
+    install_relays: Mutex<BTreeMap<String, Option<Vec<Key>>>>,
     /// The QUIC certificate pin `[remote] relays` gives a relay, by
     /// endpoint: its listener trusts only that certificate.
     pins: BTreeMap<String, [u8; 32]>,
@@ -125,12 +127,17 @@ pub(crate) struct Relays {
     shared_file: PathBuf,
     /// Each relay's state, for `sheprd remote status`.
     status: Mutex<BTreeMap<String, Status>>,
+    /// Each relay's advertised static snapshot maximum lifetime (seconds) from
+    /// `/v1/info`; `Some(None)` means probed and unsupported.
+    static_max: Mutex<BTreeMap<String, Option<u32>>>,
     /// Tests about something else than standing by listen at once.
     #[cfg(test)]
     eager: std::sync::atomic::AtomicBool,
     /// This computer's own listen tokens, and the file that keeps them.
     tokens: Mutex<Tokens>,
     tokens_file: PathBuf,
+    /// The web share, served through the first relay, when it is on.
+    web: Option<Arc<crate::web_share::WebShare>>,
 }
 
 /// The listeners running, once [`Relays::start`] said what they serve.
@@ -139,6 +146,8 @@ struct Running {
     started: Option<Started>,
     /// Each listening relay's own stop, by endpoint.
     listeners: BTreeMap<String, watch::Sender<bool>>,
+    /// The relay the web share was last started on: the first one.
+    web_first: Option<String>,
 }
 
 #[derive(Debug)]
@@ -181,11 +190,36 @@ impl Relays {
             shared: Mutex::new(shared::load(&shared_file)),
             shared_file,
             status: Mutex::default(),
+            static_max: Mutex::default(),
             #[cfg(test)]
             eager: std::sync::atomic::AtomicBool::new(false),
             tokens: Mutex::new(relay_tokens::load(&tokens_file)),
             tokens_file,
+            web: None,
         })
+    }
+
+    /// Serves `web` through the first relay.
+    #[must_use]
+    pub(crate) fn with_web_share(mut self, web: Option<Arc<crate::web_share::WebShare>>) -> Self {
+        self.web = web;
+        self
+    }
+
+    /// The route this computer listens on, on every relay.
+    #[cfg(test)]
+    pub(crate) fn route(&self) -> sheprd_relay::RouteId {
+        self.keys.route()
+    }
+
+    /// The web share, when it is on.
+    pub(crate) fn web_share(&self) -> Option<&Arc<crate::web_share::WebShare>> {
+        self.web.as_ref()
+    }
+
+    /// Whether `endpoint` serves the web share: the first relay listened on.
+    pub(crate) fn serves_web_share(&self, endpoint: &Endpoint) -> bool {
+        self.web.is_some() && self.endpoints().first() == Some(endpoint)
     }
 
     /// Every relay to listen on: the configured ones, then the shared ones
@@ -229,36 +263,37 @@ impl Relays {
         )
     }
 
-    /// Selects a trusted HTTPS relay configured on this daemon for a shared
-    /// session. When `requested` is given, it must match a configured or shared
-    /// endpoint (never an arbitrary caller URL); otherwise prefers a listening
-    /// relay.
-    pub(crate) fn share_relay(&self, requested: Option<&str>) -> Option<Endpoint> {
-        let endpoints: Vec<Endpoint> = self
-            .endpoints()
-            .into_iter()
-            .filter(Endpoint::is_secure)
-            .collect();
-        if let Some(requested) = requested {
-            let parsed = Endpoint::parse(requested).ok()?;
-            return endpoints.into_iter().find(|endpoint| *endpoint == parsed);
-        }
+    /// Trusted session-sharing destinations, preferring listening relays
+    /// while preserving configuration order within each group.
+    pub(crate) fn share_relays(&self) -> Vec<Endpoint> {
+        let mut endpoints = self.endpoints();
+        endpoints.retain(Endpoint::is_secure);
         let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        endpoints.sort_by_cached_key(|endpoint| {
+            !matches!(
+                status.get(&endpoint.to_string()),
+                Some(Status::Listening { .. })
+            )
+        });
         endpoints
-            .iter()
-            .find(|endpoint| {
-                matches!(
-                    status.get(&endpoint.to_string()),
-                    Some(Status::Listening { .. })
-                )
-            })
-            .cloned()
-            .or_else(|| endpoints.into_iter().next())
+    }
+
+    /// A requested relay must match a configured or shared endpoint. Never
+    /// connect to an arbitrary caller URL or silently substitute the default.
+    pub(crate) fn share_relay(&self, requested: Option<&str>) -> Option<Endpoint> {
+        let mut endpoints = self.share_relays().into_iter();
+        match requested {
+            Some(requested) => {
+                let parsed = Endpoint::parse(requested).ok()?;
+                endpoints.find(|endpoint| *endpoint == parsed)
+            }
+            None => endpoints.next(),
+        }
     }
 
     /// The listen token to present on `endpoint`: this computer's own, else
     /// one a sharing computer sent; `None` on an open relay.
-    fn token(&self, endpoint: &Endpoint) -> Option<ListenToken> {
+    pub(crate) fn token(&self, endpoint: &Endpoint) -> Option<ListenToken> {
         let own = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(token) = own.get(endpoint) {
             return Some(token.clone());
@@ -354,12 +389,25 @@ impl Relays {
         self: &Arc<Self>,
         offer: control::relays::Offer,
     ) -> std::result::Result<Vec<String>, shared::Error> {
+        self.share_if(offer, || true)
+    }
+
+    /// Recheck a phone's pairing under the same lock that serializes
+    /// withdrawals, so an already-authenticated PUT cannot undo revocation.
+    pub(crate) fn share_if(
+        self: &Arc<Self>,
+        offer: control::relays::Offer,
+        allowed: impl FnOnce() -> bool,
+    ) -> std::result::Result<Vec<String>, shared::Error> {
         let before = self.presented();
         {
             // The file is what stands, not this copy: a command that could
             // not reach this daemon (a busy pipe looks the same as none)
             // wrote its offer there, and it is built on, never written over.
             let _file = shared::lock(&self.shared_file)?;
+            if !allowed() {
+                return Err(shared::Error::Revoked);
+            }
             let mut next = shared::load(&self.shared_file);
             if next.offer(offer)? {
                 shared::save(&self.shared_file, &next)?;
@@ -411,6 +459,10 @@ impl Relays {
     /// and its label.
     pub(crate) fn status(&self) -> BTreeMap<String, RelayStatus> {
         let rtt = nearest::millis(&self.rtt.lock().unwrap_or_else(PoisonError::into_inner));
+        let static_max = self
+            .static_max
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.status
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -427,10 +479,43 @@ impl Relays {
                     label: self.labels.get(endpoint).cloned().unwrap_or_default(),
                     state,
                     token,
+                    static_share_max_secs: static_max.get(endpoint).copied().flatten(),
                 };
                 (endpoint.clone(), status)
             })
             .collect()
+    }
+
+    /// Records `endpoint`'s advertised static snapshot maximum lifetime from
+    /// `/v1/info`.
+    pub(crate) fn set_static_max(&self, endpoint: &Endpoint, max_secs: Option<u32>) {
+        self.static_max
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(endpoint.to_string(), max_secs.filter(|&secs| secs > 0));
+    }
+
+    /// Returns `endpoint`'s cached static snapshot maximum lifetime, or fetches
+    /// `/v1/info` once to discover it.
+    pub(crate) async fn fetch_static_max(&self, endpoint: &Endpoint) -> Option<u32> {
+        let key = endpoint.to_string();
+        if let Some(cached) = self
+            .static_max
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .copied()
+        {
+            return cached;
+        }
+        let Ok(info) = sheprd_relay::client::fetch_info(endpoint).await else {
+            return None;
+        };
+        let max_secs = info
+            .static_share_max_secs
+            .filter(|&secs| secs > 0 && info.share_viewer && info.websocket && info.quic.is_some());
+        self.set_static_max(endpoint, max_secs);
+        max_secs
     }
 
     /// Records `endpoint`'s round trip while it listens; `None` forgets it,
@@ -458,13 +543,14 @@ impl Relays {
     }
 
     /// Whether anyone can dial in: a device or fleet computer that gave its
-    /// relay keys, an open pairing, or an open install link.
+    /// relay keys, an open pairing, an open install link, or the web share.
     fn needed(&self, served: &Served) -> bool {
         #[cfg(test)]
         if self.eager.load(std::sync::atomic::Ordering::Relaxed) {
             return true;
         }
-        self.pairing_key().is_some()
+        self.web.is_some()
+            || self.pairing_key().is_some()
             || listen::any_dial_key(&served.state)
             || !self.install_keys().is_empty()
     }
@@ -489,12 +575,13 @@ impl Relays {
     /// [`SHARED_RECHECK`], for an offer a command wrote there while this
     /// daemon ran but did not answer.
     pub(crate) fn start(self: &Arc<Self>, served: Served, stopped: watch::Receiver<bool>) {
-        self.reload();
         let runtime = Handle::current();
         let mut until = stopped.clone();
         let mut changed = self.changed.subscribe();
         let mut pairing = self.pairing_changed.subscribe();
-        let mut revoked = served.state.auth().watch_revocations();
+        let state = served.state.clone();
+        let mut revoked = state.auth().watch_revocations();
+        self.reload(&state);
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -519,7 +606,15 @@ impl Relays {
                         }
                     }
                     Ok(()) = changed.changed() => this.follow(),
-                    Ok(()) = revoked.changed() => this.follow(),
+                    Ok(()) = revoked.changed() => {
+                        let (relay, state) = (Arc::clone(&this), state.clone());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let before = relay.presented();
+                            relay.reload(&state);
+                            relay.reconnect_changed(&before);
+                            relay.follow();
+                        }).await;
+                    }
                     Ok(()) = pairing.changed() => {
                         lapse = Some(tokio::time::Instant::now() + PAIRING + Duration::from_secs(1));
                         this.follow();
@@ -534,10 +629,10 @@ impl Relays {
                         this.follow();
                     }
                     _ = recheck.tick() => {
-                        let this = Arc::clone(&this);
+                        let (this, state) = (Arc::clone(&this), state.clone());
                         let _ = tokio::task::spawn_blocking(move || {
                             let before = this.presented();
-                            if this.reload() {
+                            if this.reload(&state) {
                                 this.reconnect_changed(&before);
                                 this.follow();
                             }
@@ -555,7 +650,7 @@ impl Relays {
     /// changed. The file's lock is held until the copy in memory is
     /// replaced, as [`Self::share`] holds it, so an offer saved meanwhile is
     /// never undone by the older file read before it. Blocking.
-    fn reload(&self) -> bool {
+    fn reload(&self, state: &crate::web::State) -> bool {
         let _file = match shared::lock(&self.shared_file) {
             Ok(file) => file,
             Err(error) => {
@@ -563,7 +658,24 @@ impl Relays {
                 return false;
             }
         };
-        let saved = shared::load(&self.shared_file);
+        let mut saved = shared::load(&self.shared_file);
+        // Read pairings under the file lock also used to admit a phone offer.
+        // A delayed offer and a revocation therefore cannot undo each other.
+        let pruned = {
+            let auth = state.auth();
+            saved.retain_sources(|source| {
+                source
+                    .strip_prefix(control::relays::PHONE_SOURCE)
+                    .is_none_or(|id| {
+                        auth.devices()
+                            .get(&control::DeviceId(id.to_owned()))
+                            .is_some()
+                    })
+            })
+        };
+        if pruned && let Err(error) = shared::save(&self.shared_file, &saved) {
+            tracing::warn!(%error, "Could not persist revoked relay removal; retrying on reload");
+        }
         let mut shared = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if *shared == saved {
             return false;
@@ -597,6 +709,21 @@ impl Relays {
             (false, true) => Vec::new(),
             (false, false) => std::mem::take(&mut wanted),
         };
+        // The web share lives on the first relay. When another becomes
+        // first, both it and the one before reconnect: the new one turns
+        // web shares on as it starts, and the old one starts without them.
+        let first = wanted.first().map(ToString::to_string);
+        if self.web.is_some() && running.web_first != first {
+            for key in [running.web_first.take(), first.clone()]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(stop) = running.listeners.remove(&key) {
+                    let _ = stop.send(true);
+                }
+            }
+            running.web_first = first;
+        }
         let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         running.listeners.retain(|key, stop| {
             let keep = wanted.iter().any(|endpoint| endpoint.to_string() == *key);
@@ -605,11 +732,6 @@ impl Relays {
                 status.remove(key);
             }
             keep
-        });
-        // A relay withdrawn while it stood by had no listener to stop.
-        status.retain(|key, _| {
-            running.listeners.contains_key(key)
-                || standby.iter().any(|endpoint| endpoint.to_string() == *key)
         });
         for endpoint in &standby {
             status.insert(endpoint.to_string(), Status::Standby);
@@ -629,6 +751,12 @@ impl Relays {
                 stopped,
             ));
         }
+        // A relay withdrawn while it stood by, or while it was restarted for
+        // the web share, left the loop above before it could forget its standing.
+        status.retain(|key, _| {
+            running.listeners.contains_key(key)
+                || standby.iter().any(|endpoint| endpoint.to_string() == *key)
+        });
         drop(status);
         drop(running);
         if !stopping {

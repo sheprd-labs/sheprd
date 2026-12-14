@@ -105,6 +105,8 @@ pub enum Command {
     Quit,
     Logs,
     About,
+    /// The welcome tour, from its first chapter.
+    TakeTour,
     OpenNotificationTarget,
     NewBrowserTab,
     /// The focused workspace's repository's issues, pull requests, and runs.
@@ -162,6 +164,10 @@ pub enum Command {
     NextAgent,
     AgentNumber(u8),
     ReloadConfig,
+    /// Open the interactive demo app in a private profile.
+    TryDemo,
+    /// Open the live Demo Journal tab inside the demo app.
+    DemoJournal,
 }
 
 impl Command {
@@ -791,6 +797,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         message: "commands-about",
     },
     CommandInfo {
+        command: Command::TakeTour,
+        name: "take_tour",
+        message: "commands-take-tour",
+    },
+    CommandInfo {
         command: Command::NewBrowserTab,
         name: "new_browser_tab",
         message: "commands-new-browser-tab",
@@ -864,6 +875,16 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::CloseWindow,
         name: "close_window",
         message: "commands-close-window",
+    },
+    CommandInfo {
+        command: Command::TryDemo,
+        name: "try_demo",
+        message: "commands-try-demo",
+    },
+    CommandInfo {
+        command: Command::DemoJournal,
+        name: "demo_journal",
+        message: "commands-demo-journal",
     },
 ];
 

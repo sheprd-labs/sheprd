@@ -34,9 +34,15 @@ impl<R: FnMut(Update)> Session<R> {
             }
             // A resumed session replays history the transcript already
             // shows.
-            Inbound::Notification { .. } if self.thread.replaying() => {}
+            Inbound::Notification { .. }
+                if self.thread.replaying() || (!self.ready && self.idle.waking.is_some()) => {}
             Inbound::Notification { method, params } => match method.as_str() {
                 "session/update" => self.session_update(params),
+                "sheprd/codexLimit"
+                    if self.config.harness == Some(Agent::Codex) && self.turn.is_none() =>
+                {
+                    self.quota(params["reset_ms"].as_u64(), false);
+                }
                 steer::STEERED => self.steer_notified(true, params),
                 steer::UNSTEERED => self.steer_notified(false, params),
                 crate::harness::reset::METHOD => self.conversation_reset(params),
@@ -214,10 +220,13 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     fn authenticated(&mut self, load_session: bool, result: Result<Value, wire::Error>) {
-        self.explain_sign_in_at = None;
         match result {
             Ok(value) => match serde_json::from_value::<wire::AuthenticateResponse>(value) {
-                Ok(_) => self.open_session(load_session),
+                Ok(_) => {
+                    self.set_auth_prompt(None);
+                    self.finish_sign_in();
+                    self.open_session(load_session);
+                }
                 Err(error) => self.fail(&format!(
                     "{} returned an invalid authentication response: {error}",
                     self.config.agent
@@ -225,6 +234,7 @@ impl<R: FnMut(Update)> Session<R> {
             },
             Err(error) => {
                 let message = self.auth_failed_message(&error);
+                self.offer_agent_auth(message.clone());
                 self.fail(&message);
             }
         }
@@ -280,7 +290,7 @@ impl<R: FnMut(Update)> Session<R> {
             Ok(value) => value,
             // An agent switched back to that cannot continue its earlier
             // session starts a new one, and is handed the conversation.
-            Err(error) if loaded && self.thread.replaying() => {
+            Err(error) if loaded && self.thread.replaying() && !self.config.require_load => {
                 self.thread.resume_failed();
                 let notice = self.projector.notice(
                     NoticeLevel::Warning,
@@ -312,11 +322,20 @@ impl<R: FnMut(Update)> Session<R> {
                         return;
                     }
                     let message = self.auth_failed_message(&error);
+                    self.offer_agent_auth(message.clone());
                     return self.fail(&message);
                 }
                 return self.fail(&format!("Could not start the session: {}", error.message));
             }
         };
+        // Both native bridges return the ID they opened. A different (or
+        // missing) ID cannot safely receive a sleeping chat's queued prompt.
+        if self.idle.waking.is_some()
+            && (!loaded
+                || value.get("sessionId").and_then(Value::as_str) != self.config.load.as_deref())
+        {
+            return self.fail("The agent did not resume the original session.");
+        }
         // Read apart from the rest, so a setting of a kind this program does
         // not know cannot fail the whole session.
         let options = value
@@ -353,8 +372,11 @@ impl<R: FnMut(Update)> Session<R> {
         let Some(id) = self.acp_session.clone() else {
             return;
         };
-        self.open_history(&id.0, loaded);
-        if loaded {
+        let waking = self.idle.waking.is_some();
+        if !waking {
+            self.open_history(&id.0, loaded);
+        }
+        if loaded && !waking {
             self.thread.seed(&self.transcript.entries);
             if let Some(prompt) = self.thread.first_prompt().map(str::to_owned) {
                 self.keep_started(&prompt);
@@ -366,6 +388,7 @@ impl<R: FnMut(Update)> Session<R> {
         let continued = self.continued(loaded);
         self.emit(Change::Session {
             session: Some(sheprd_chat_protocol::SessionInfo {
+                restored_entries: self.restored_entries(),
                 can_steer: self.can_steer,
                 continued,
                 cwd: Some(self.config.cwd.display().to_string()),
@@ -385,17 +408,31 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.learn(loaded);
         self.projector.close();
-        self.hand_over(loaded);
-        self.status(Status::Idle);
+        if !waking {
+            self.hand_over(loaded);
+        }
+        self.sign_in_ready();
         if loaded {
-            // A continued session keeps its own settings.
-            self.config.settings = None;
+            // Native processes can start with default settings even on load.
+            // Restore this pane's choices before draining its wake-up queue.
+            self.config.settings = self.idle.waking.take();
         }
         self.carry_picks(loaded);
+        self.apply_pending_model();
         self.carry_deferred();
-        self.note_carried();
-        self.carry_next();
-        self.next_queued();
+        if waking {
+            self.idle.waking.clone_from(&self.config.settings);
+        } else {
+            self.note_carried();
+        }
+        // An idle snapshot promises that the first prompt can run with
+        // the permissions it shows. Keep starting until the last reply.
+        if self.carrying() {
+            self.carry_next();
+        } else {
+            self.status(Status::Idle);
+            self.next_queued();
+        }
     }
 
     /// The notice under the conversation a continued session brought with
@@ -553,11 +590,21 @@ impl<R: FnMut(Update)> Session<R> {
             }
         };
         let call_id = request.tool_call.tool_call_id.0.to_string();
-        let question = request
+        let mut question = request
             .meta
             .as_ref()
             .and_then(|meta| meta.get(crate::harness::out::QUESTION))
             .and_then(|question| serde_json::from_value::<Question>(question.clone()).ok());
+        if let Some(q) = &mut question {
+            // A bridge can opt into file answers, but cannot choose or reuse a token.
+            q.file_token = request
+                .meta
+                .as_ref()
+                .is_some_and(|m| {
+                    m.get(crate::harness::out::QUESTION_FILES) == Some(&Value::Bool(true))
+                })
+                .then(sheprd_chat_protocol::CommandId::random);
+        }
         let fields = request.tool_call.fields;
         let title = fields.title.clone();
         let tool = self.projector.tool(&self.transcript, &call_id, |tool| {
@@ -671,37 +718,67 @@ impl<R: FnMut(Update)> Session<R> {
         self.watchdog.clear();
         self.resolve_all();
         self.projector.close();
+        let codex_turn = result.as_ref().ok().and_then(|value| {
+            value
+                .get("sheprdCodexTurn")?
+                .as_str()?
+                .parse::<uuid::Uuid>()
+                .ok()
+        });
         let tokens = result.as_ref().ok().and_then(project::tokens);
-        let (end, tokens, error) = match result.map(serde_json::from_value::<wire::PromptResponse>)
-        {
-            Ok(Ok(response)) => {
-                let end = match response.stop_reason {
-                    wire::StopReason::EndTurn => TurnEnd::Done,
-                    wire::StopReason::Cancelled => TurnEnd::Cancelled,
-                    wire::StopReason::MaxTokens | wire::StopReason::MaxTurnRequests => {
-                        TurnEnd::Limit
+        let patch = result
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get("sheprdTurnPatch")?.as_str())
+            .filter(|patch| patch.len() <= project::MAX_ENTRY_TEXT)
+            .map(str::to_owned);
+        let quota = result
+            .as_ref()
+            .err()
+            .and_then(|e| e.data.as_ref())
+            .filter(|data| {
+                self.config.harness == Some(Agent::Codex) && data["sheprd_codex_limit"] == true
+            })
+            .map(|data| data["reset_ms"].as_u64());
+        let (end, tokens, error, needs_auth) =
+            match result.map(serde_json::from_value::<wire::PromptResponse>) {
+                Ok(Ok(response)) => {
+                    let end = match response.stop_reason {
+                        wire::StopReason::EndTurn => TurnEnd::Done,
+                        wire::StopReason::Cancelled => TurnEnd::Cancelled,
+                        wire::StopReason::MaxTokens | wire::StopReason::MaxTurnRequests => {
+                            TurnEnd::Limit
+                        }
+                        wire::StopReason::Refusal => TurnEnd::Refused,
+                        _ => TurnEnd::Other,
+                    };
+                    // The agent answered, so it is signed in: elsewhere, if
+                    // the prompt to do so is still open here.
+                    if end == TurnEnd::Done && self.auth_runner.is_none() {
+                        self.set_auth_prompt(None);
                     }
-                    wire::StopReason::Refusal => TurnEnd::Refused,
-                    _ => TurnEnd::Other,
-                };
-                (end, tokens, None)
-            }
-            Ok(Err(_)) => (TurnEnd::Other, None, None),
-            Err(error) if error.code == wire::Error::auth_required().code => (
-                TurnEnd::Failed,
-                None,
-                Some(self.auth_failed_message(&error)),
-            ),
-            Err(error) => (TurnEnd::Failed, None, Some(error.message)),
-        };
+                    (end, tokens, None, false)
+                }
+                Ok(Err(_)) => (TurnEnd::Other, None, None, false),
+                Err(error) if error.code == wire::Error::auth_required().code => (
+                    TurnEnd::Failed,
+                    None,
+                    Some(self.auth_failed_message(&error)),
+                    true,
+                ),
+                Err(error) => (TurnEnd::Failed, None, Some(error.message), false),
+            };
         let ended =
             self.projector
                 .direct_turn_ended(&self.transcript, now_ms(), end == TurnEnd::Done);
         self.emit_all(ended);
         // A turn the agent rejected may not have read the handoff it
         // carried, so the next prompt carries it again.
-        self.thread.turn_ended(error.is_some());
+        let arrived = self.thread.turn_ended(end);
         if let Some(error) = error {
+            if needs_auth {
+                self.offer_agent_auth(error.clone());
+            }
             let notice = self.projector.notice(NoticeLevel::Error, error);
             self.emit(notice);
         }
@@ -711,18 +788,54 @@ impl<R: FnMut(Update)> Session<R> {
             .map_or_else(now_ms, |turn| turn.started_ms);
         let ended = now_ms();
         let summary = self.projector.turn(TurnSummary {
+            patch,
             duration_ms: ended.saturating_sub(started),
             ended_ms: Some(ended),
             end,
             tokens,
         });
+        self.idle.finished(end);
         self.emit(summary);
+        if end == TurnEnd::Done
+            && self.config.harness == Some(Agent::Codex)
+            && let Some(turn) = codex_turn
+            && let Some(through) = self.transcript.last_entry_id()
+            && let Some(session) = self
+                .transcript
+                .session
+                .as_ref()
+                .and_then(|s| s.id.parse().ok())
+            && let Some(thread) = &mut self.transcript.thread
+        {
+            use sheprd_chat_protocol::thread::continuation::CodexPoint;
+            let points = &mut thread.codex_points;
+            points.push(CodexPoint {
+                through,
+                session,
+                turn,
+            });
+            points.drain(
+                ..points
+                    .len()
+                    .saturating_sub(sheprd_chat_protocol::thread::MAX_CODEX_POINTS),
+            );
+            self.thread_changed();
+        }
         self.emit(Change::Turn { turn: None });
         if matches!(self.transcript.status, Status::Working) {
             self.status(Status::Idle);
         }
         self.keep_entries();
+        if let Some(job) = arrived {
+            self.finish_arrival(job);
+        }
         self.turn_ended_steering();
+        if let Some(reset) = quota {
+            self.quota(reset, true);
+        }
+        if self.run_pending_switch(end == TurnEnd::Cancelled) {
+            return;
+        }
         self.next_queued();
     }
 
@@ -746,8 +859,10 @@ impl<R: FnMut(Update)> Session<R> {
         for id in pending {
             self.emit(Change::PermissionResolved { id });
         }
-        self.explain_sign_in_at = None;
+        self.cancel_sign_in();
         self.pending.clear();
+        self.pending_model = None;
+        self.pending_switch = None;
         self.turn = None;
         self.watchdog.clear();
         self.ready = false;

@@ -21,6 +21,8 @@ enum Route: Codable, Hashable {
     case changes(WorkspaceKey)
     /// A browser tab the computer serves (`ServedBrowserScreen`).
     case browser(BrowserKey, title: String)
+    /// What the chats sent and received, on every computer (`LibraryScreen`).
+    case library(LibraryQuery)
 
     /// Whether this opens the same tab as `other`, whatever either's title:
     /// a renamed chat, or a tab opened before its name arrived, is still it.
@@ -30,6 +32,7 @@ enum Route: Codable, Hashable {
         case let (.workspace(one), .workspace(two)), let (.worktrees(one), .worktrees(two)),
              let (.changes(one), .changes(two)): one == two
         case let (.browser(one, _), .browser(two, _)): one == two
+        case let (.library(one), .library(two)): one == two
         default: false
         }
     }
@@ -117,6 +120,21 @@ final class AppModel {
     var recentAgent = UserDefaults.standard.string(forKey: "recentAgent") {
         didSet { UserDefaults.standard.set(recentAgent, forKey: "recentAgent") }
     }
+    /// What the New Workspace form was last created with on this phone,
+    /// for computers too old to keep it (`recentWorkspace`). Kept across
+    /// launches.
+    var ownRecentWorkspace: RecentWorkspace.Made? {
+        get { ShareOptionsCache.recentWorkspace }
+        set { ShareOptionsCache.recentWorkspace = newValue }
+    }
+    /// Agents picked while a chat's agent answered, which each chat switches
+    /// to once that turn ends.
+    var nextAgents: [PaneKey: NextAgent] = [:]
+    /// Sends each chat's agent picks in order (`AgentPicks`).
+    @ObservationIgnored let agentPicks = AgentPicks()
+    /// When the workspace `ownRecentWorkspace` tells of was asked for: one
+    /// asked for earlier that takes longer to make does not replace it.
+    @ObservationIgnored var ownRecentAsked = Date.distantPast
     /// What new chats start with, by agent name, kept across launches.
     private(set) var startChoices = AppModel.savedStartChoices() {
         didSet {
@@ -152,6 +170,8 @@ final class AppModel {
     var notice: String?
     /// New workspaces computers are making in the background.
     var creations: [PendingCreation] = []
+    var unsentIssuePrompts: [UnsentIssuePrompt] = []
+    var issueLinks: [WorkspaceKey: IssueRoute] = [:]
     /// Counts every move between screens, so a workspace made in the
     /// background knows whether the person moved since asking. Nothing
     /// draws it.
@@ -160,6 +180,7 @@ final class AppModel {
     var noticeTitle: String?
     /// What each chat's composer held when the person left it, kept
     /// until they come back, for as long as the app runs.
+    var draftContext: [PaneKey: [DraftContext]] = [:]
     @ObservationIgnored var drafts: [PaneKey: ComposerDraft] = [:]
     /// The agent message whose suggested next message (`NextStep`) each
     /// chat's composer no longer offers: dismissed, edited, or sent. Kept
@@ -288,18 +309,32 @@ final class AppModel {
     }
     let sessions: Sessions
     let tokens: ActivityTokens
+    let privateRelays: PrivateRelays
     /// Settings' "Send test push", per computer.
     let pushTests: PushTests
     /// Settings' "Start Test Activity".
     let activityTest: ActivityTest
     let fleet: Fleet
+    /// DigitalOcean server deployment, shared across sheets and Workspaces so
+    /// a VM being created stays visible immediately even when the sheet hides.
+    let serverDeploy = ServerDeployModel()
+    /// The vault on this phone, shared by Settings > Vault and the chats'
+    /// `:::secret` cards, and by every window, so its changes run one at a time.
+    let vault = VaultStore.shared
+    /// Signing agents' commits from this device.
+    let signing = SigningStore()
     /// Pairing with the hosts each computer's Sheprd knows.
     let hostLinks: HostLinks
     /// This phone as a member of the person's fleet.
     let fleetMembership: FleetMembership
     let nearby = NearbyBrowser()
+    /// The maintainer's message pinned at the top of Home.
+    let announcements = Announcements()
     let collapsed = CollapsedStore()
     let tagFilter = TagFilterStore()
+    let asking = AskAgent()
+    let quick = QuickAsk()
+    let morning = MorningReturn()
     let agentScopeStore = AgentScopeStore()
     let shortcuts = ShortcutStore()
     /// Agents on paired computers driving the app, where each is allowed.
@@ -318,11 +353,13 @@ final class AppModel {
     /// again (`LinkNotice`).
     var dismissedNotices: Set<LinkNotice.Key> = []
     private let paths = NWPathMonitor()
+    private(set) var networkUnavailable = false
 
     init() {
         let sessions = Sessions()
         self.sessions = sessions
         tokens = ActivityTokens(sessions: sessions)
+        privateRelays = PrivateRelays(sessions: sessions)
         pushTests = PushTests(sessions: sessions, tokens: tokens)
         activityTest = ActivityTest(tokens: tokens)
         fleet = Fleet(sessions: sessions)
@@ -369,8 +406,11 @@ final class AppModel {
         fleetMembership.links = fleet
         fleetMembership.onLinked = { [weak self] in self?.add($0) ?? false }
         tokens.relayOrigin = { [weak fleet] device in fleet?.relayOrigin(device) }
+        privateRelays.computers = { [weak self] in self?.computers ?? [] }
+        privateRelays.relayOrigin = { [weak fleet] device in fleet?.relayOrigin(device) }
         fleet.onOnline = { [weak self] computer in
             self?.tokens.online(computer)
+            self?.privateRelays.online(computer)
             self?.hostLinks.check(computer)
             self?.fleetMembership.online(computer)
         }
@@ -392,16 +432,31 @@ final class AppModel {
         fleet.onShortcuts = { [shortcuts] in shortcuts.received($0, offered: $1, from: $2) }
         fleet.onShortcutsFetchFailed = { [shortcuts] in shortcuts.fetchFailed($0) }
         fleet.onOffline = { [shortcuts] in shortcuts.offline($0) }
-        fleet.onSummary = { [spotlight] in
+        fleet.onSummary = { [weak self, spotlight] in
             let summary = WidgetSummary.load()
             spotlight.update(summary)
             WatchLink.shared.publish(summary)
+            if let self {
+                var snapshots: [String: [ShareOptionsCache.CachedWorkspace]] = [:]
+                for machine in self.fleet.machines {
+                    if let home = machine.home {
+                        snapshots[machine.computer.fingerprint.hex] = home.workspaces.map(
+                            ShareOptionsCache.CachedWorkspace.init(workspace:)
+                        )
+                    }
+                }
+                ShareOptionsCache.recordWorkspaces(snapshots)
+            }
         }
         // At launch too: Spotlight may hold chats from before the lock.
         spotlight.update(WidgetSummary.load())
         WatchLink.shared.start()
-        paths.pathUpdateHandler = { [weak self] _ in
-            Task { @MainActor in self?.fleet.networkChanged() }
+        paths.pathUpdateHandler = { [weak self] path in
+            let unavailable = path.status == .unsatisfied
+            Task { @MainActor in
+                self?.networkUnavailable = unavailable
+                self?.fleet.networkChanged()
+            }
         }
         paths.start(queue: .main)
     }
@@ -442,6 +497,23 @@ final class AppModel {
         hostLinks.check(computer, force: true)
         // A computer in a fleet offers joining it.
         if computer.via == nil { Task { await fleetMembership.check(computer) } }
+        return saved
+    }
+
+    /// Adds a newly deployed cloud server, saving its relay first (so the new
+    /// link's proxy starts once), clearing any filter that would hide it, and
+    /// leaving it expanded in Workspaces.
+    @discardableResult
+    func addDeployedServer(_ computer: Computer, relayURL: String?) -> Bool {
+        if let relayURL {
+            _ = addRelay(relayURL)
+        }
+        let saved = add(computer)
+        collapsed.computers.forget(computer.device)
+        if !tagFilter.shown(among: shownComputers).contains(computer.device) {
+            tagFilter.tag = nil
+            tagFilter.device = nil
+        }
         return saved
     }
 
@@ -523,10 +595,26 @@ final class AppModel {
         return added
     }
 
+    /// Commit the address only once its private token has been saved.
+    func addRelay(_ text: String, token: String) throws -> SavedRelays.Added {
+        var relays = savedRelays
+        let added = relays.add(text)
+        switch added {
+        case .invalid, .full: return added
+        case .added, .known:
+            guard let relay = RelayEndpoint(text) else { return .invalid }
+            try privateRelays.set(token, for: relay)
+        }
+        keep(relays)
+        return added
+    }
+
     /// Forgets a relay. One a paired computer names is remembered as
     /// removed, so it is neither learned again nor dialed for that
     /// computer until the user types it back.
-    func removeRelay(_ relay: RelayEndpoint) {
+    func removeRelay(_ relay: RelayEndpoint) throws {
+        // Its computers stop listening there for this phone too.
+        try privateRelays.remove(relay)
         var relays = savedRelays
         if computers(naming: relay).isEmpty {
             relays.remove(relay)
@@ -534,6 +622,11 @@ final class AppModel {
             relays.drop(relay)
         }
         keep(relays)
+    }
+
+    /// The same label in Settings and the session share picker.
+    func savedRelayLabel(for relay: RelayEndpoint) -> RelayLabel? {
+        computers(naming: relay).lazy.compactMap { $0.relay?.label(for: relay) }.first
     }
 
     /// The paired computers that said they listen on `relay`.
@@ -552,8 +645,13 @@ final class AppModel {
     }
 
     func forget(_ computer: Computer) {
+        privateRelays.forget(computer)
+        creations.removeAll { $0.device == computer.device && $0.issue != nil }
+        draftContext = draftContext.filter { $0.key.device != computer.device }
+        Task { await FileDraftStore.shared.forget(computer.device) }
         computers.removeAll { $0.device == computer.device }
         save()
+        if ownRecentWorkspace?.device == computer.device { ownRecentWorkspace = nil }
         try? NotifyKey.forget(computer.fingerprint)
         if ActivityGrouping.shared(for: computer.fingerprint) {
             Task { await tokens.groupingChanged(sharedChanged: true) }

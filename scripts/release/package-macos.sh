@@ -56,12 +56,10 @@ for executable in sheprd "${companions[@]}"; do
 done
 # Saved service definitions still address the legacy helper filenames. Never
 # alias the main executable: the deployed bridge rejects two app executables.
-# sheprd-notify is newer than the rename, so nothing addresses a legacy name.
-for companion in "${companions[@]}"; do
-    if [[ $companion == sheprd-* && $companion != sheprd-notify ]]; then
-        cp "$app/Contents/MacOS/$companion" "$app/Contents/MacOS/herdr-${companion#sheprd-}"
-        chmod 755 "$app/Contents/MacOS/herdr-${companion#sheprd-}"
-    fi
+# Relative links keep both the DMG and updater archive from carrying a second
+# copy of each universal binary. sheprd-notify postdates the rename.
+for helper in acp remote-control automate nearby; do
+    ln -s "sheprd-$helper" "$app/Contents/MacOS/herdr-$helper"
 done
 cp "$release_root/assets/macos/Info.plist" "$app/Contents/Info.plist"
 # Each translation's InfoPlist.strings (docs/i18n.md); English is Info.plist itself.
@@ -72,6 +70,27 @@ plutil -replace CFBundleShortVersionString -string "$1" "$app/Contents/Info.plis
 plutil -replace CFBundleVersion -string "$1" "$app/Contents/Info.plist"
 plutil -insert LSMinimumSystemVersion -string 14.2 "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+# Embed the macOS Share Sheet extension when built beside both arch binaries.
+share_arm64=$(dirname -- "$2")/SheprdShare
+share_x86_64=$(dirname -- "$3")/SheprdShare
+if [[ -f $share_arm64 && -f $share_x86_64 ]]; then
+    [[ $(lipo -archs "$share_arm64") == arm64 ]] || fail 'First SheprdShare must be arm64 only'
+    [[ $(lipo -archs "$share_x86_64") == x86_64 ]] || fail 'Second SheprdShare must be x86_64 only'
+    share_appex="$app/Contents/PlugIns/SheprdShare.appex"
+    mkdir -p "$share_appex/Contents/MacOS"
+    lipo -create "$share_arm64" "$share_x86_64" -output "$share_appex/Contents/MacOS/SheprdShare"
+    for arch in arm64 x86_64; do
+        lipo "$share_appex/Contents/MacOS/SheprdShare" -verify_arch "$arch"
+    done
+    if codesign -d "$share_appex/Contents/MacOS/SheprdShare" 2>/dev/null; then
+        codesign --remove-signature "$share_appex/Contents/MacOS/SheprdShare"
+    fi
+    chmod 755 "$share_appex/Contents/MacOS/SheprdShare"
+    cp "$release_root/macos/sheprd-share/Info.plist" "$share_appex/Contents/Info.plist"
+    plutil -replace CFBundleShortVersionString -string "$1" "$share_appex/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "$1" "$share_appex/Contents/Info.plist"
+    plutil -lint "$share_appex/Contents/Info.plist"
+fi
 cp "$icns" "$app/Contents/Resources/Sheprd.icns"
 cp "$catalog" "$app/Contents/Resources/Assets.car"
 cp "$release_root/crates/sheprd-protocol/LICENSE-APACHE" "$app/Contents/Resources/"

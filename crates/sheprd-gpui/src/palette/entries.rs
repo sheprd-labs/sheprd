@@ -98,7 +98,12 @@ impl SheprdWindow {
                         self.live.supports_edit_scrollback || palette.core_view.is_some()
                     }
                     Command::ToggleMenuBar => crate::menus::IN_WINDOW,
-                    Command::OpenMachine | Command::NewMachine => cfg!(target_os = "macos"),
+                    Command::OpenMachine | Command::NewMachine => {
+                        cfg!(any(target_os = "macos", target_os = "linux"))
+                    }
+                    Command::TryDemo => !crate::demo::active(),
+                    Command::DemoJournal => crate::demo::active(),
+                    Command::TakeTour => self.config.features.onboarding_tour,
                     _ => true,
                 })
                 .map(|info| {
@@ -191,7 +196,7 @@ impl SheprdWindow {
         for entry in &mut entries {
             entry.boost = palette.boosts.of(entry.frecency.as_ref());
         }
-        self.enrich_palette_entries(&mut entries, &palette.answered);
+        self.enrich_palette_entries(&mut entries, &palette.answered, cx);
         palette.project_chips = deck::project_chips(&entries);
         palette.chat_revisions = self.palette_chat_revisions();
         palette.base = entries.clone().into();
@@ -200,7 +205,9 @@ impl SheprdWindow {
         palette.keymap = self.keymap().clone();
         palette.supports_clear = self.live.supports_pane_clear;
         palette.supports_edit_scrollback = self.live.supports_edit_scrollback;
+        palette.onboarding_tour = self.config.features.onboarding_tour;
         palette.core_rows = core_rows;
+        palette.pulls_revision = self.menu.pr_cache.revision();
         palette.notes_revision = notes.map(crate::worktree_notes::Notes::revision);
     }
 
@@ -237,9 +244,11 @@ impl SheprdWindow {
         let sources = self.palette_sources();
         let notes = crate::worktree_notes::Notes::of(cx);
         let changed = palette.notes_revision != notes.map(crate::worktree_notes::Notes::revision)
+            || palette.pulls_revision != self.menu.pr_cache.revision()
             || palette.keymap != *self.keymap()
             || palette.supports_clear != self.live.supports_pane_clear
             || palette.supports_edit_scrollback != self.live.supports_edit_scrollback
+            || palette.onboarding_tour != self.config.features.onboarding_tour
             || go_to::core_rows(&self.core_palette_entries(cx)) != palette.core_rows
             || self.palette_chat_revisions() != palette.chat_revisions
             || sources.len() != palette.sources.len()

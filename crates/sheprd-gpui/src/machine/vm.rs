@@ -15,18 +15,19 @@ use super::{
     metadata::MachineCapabilities, quit, store,
 };
 use gpui::{App, AsyncApp, Task};
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     rc::Rc,
 };
+#[cfg(target_os = "macos")]
+use std::{os::fd::OwnedFd, path::PathBuf};
 
 /// A machine that exists, its backend handle, and its active capabilities.
 #[derive(Clone)]
 struct Live {
     vm: HostVm,
+    os: super::metadata::GuestOs,
     capabilities: MachineCapabilities,
     /// Guest RAM allocation in GiB, used to enforce host memory headroom.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -116,6 +117,10 @@ pub(super) fn close() {
     CLOSED.set(true);
 }
 
+pub(super) fn reopen() {
+    CLOSED.set(false);
+}
+
 /// Whether machine `name` may start.
 fn startable(name: &Name) -> bool {
     !CLOSED.get() && !with(name, |machine| machine.held)
@@ -153,6 +158,33 @@ pub(super) fn live_capabilities(name: &Name) -> Option<MachineCapabilities> {
     })
 }
 
+/// Guest OS of a currently live machine, or `None` when stopped.
+pub(crate) fn guest_os(name: &Name) -> Option<super::metadata::GuestOs> {
+    MACHINES.with(|machines| {
+        machines
+            .borrow()
+            .get(name)
+            .and_then(|entry| entry.phase.live())
+            .map(|live| live.os)
+    })
+}
+
+/// Opens a raw vsock connection to the guest agent in running machine `name`
+/// for persistent binary streaming (`op: "stream"`).
+#[cfg(target_os = "macos")]
+pub(super) fn connect_agent(name: &Name, port: u32, cx: &mut App) -> Task<agent::Result<OwnedFd>> {
+    let vm = MACHINES.with(
+        |machines| match machines.borrow().get(name).map(|m| &m.phase) {
+            Some(Phase::Running(live)) => Some(live.vm.clone()),
+            _ => None,
+        },
+    );
+    match vm {
+        Some(vm) => vm.connect_vsock(name, port, cx),
+        None => Task::ready(Err(agent::Error::NotRunning(name.clone()))),
+    }
+}
+
 /// Exchanges one framed JSON request/reply with the guest agent in running
 /// machine `name`, handling transport serialization inside the host backend.
 pub(super) fn exchange_agent(
@@ -185,7 +217,8 @@ pub(super) fn exchange_agent(
                         stream
                             .set_write_timeout(Some(write_timeout))
                             .map_err(agent::Error::Io)?;
-                        agent::exchange_on(&stream, &request, None)
+                        sheprd_machine_protocol::exchange(&stream, &request)
+                            .map_err(agent::Error::from)
                     })
                     .await
             })
@@ -208,6 +241,19 @@ pub(crate) fn display_session(name: &Name) -> Option<RfbSession> {
             .get(name)
             .and_then(|entry| entry.phase.live())
             .and_then(|live| live.vm.display_session())
+    })
+}
+
+/// True when `name` is a running Custom QEMU VM booted with an empty disk and
+/// no attached installer ISO.
+#[cfg(target_os = "linux")]
+pub(crate) fn custom_unbootable_hint(name: &Name) -> bool {
+    MACHINES.with(|machines| {
+        machines
+            .borrow()
+            .get(name)
+            .and_then(|entry| entry.phase.live())
+            .is_some_and(|live| live.vm.custom_unbootable_hint())
     })
 }
 
@@ -320,6 +366,13 @@ fn fail(name: &Name, error: &Error, cx: &mut App) {
     set_phase(name, Phase::Failed(message), cx);
 }
 
+pub(crate) fn install_quit(cx: &mut App) {
+    APP.with(|app| {
+        app.get_or_init(|| cx.to_async());
+    });
+    quit::install(cx);
+}
+
 /// Starts machine `name` unless it is already on its way, resuming it if it
 /// was saved. A failure shows through [`status`].
 pub(crate) fn start(name: &Name, cx: &mut App) {
@@ -332,10 +385,7 @@ pub(crate) fn start(name: &Name, cx: &mut App) {
     if let Err(error) = check_capacity(name) {
         return fail(name, &error, cx);
     }
-    APP.with(|app| {
-        app.get_or_init(|| cx.to_async());
-    });
-    quit::install(cx);
+    install_quit(cx);
     set_phase(name, Phase::Starting(None), cx);
     let name = name.clone();
     let read = cx.background_executor().spawn({
@@ -350,8 +400,10 @@ pub(crate) fn start(name: &Name, cx: &mut App) {
             if !startable(&name) {
                 return set_phase(&name, Phase::Stopped, cx);
             }
-            if let Some(opening) = bundle.as_ref().ok().and_then(|bundle| bundle.guide) {
-                super::guide::begin(&name, opening, cx);
+            if let Some(bundle) = bundle.as_ref().ok()
+                && let Some(opening) = bundle.guide
+            {
+                super::guide::begin_for(&name, bundle.guest.os, opening, cx);
             }
             let watch_linux = bundle
                 .as_ref()
@@ -384,6 +436,8 @@ fn allocated_memory_gib(excluding: &Name) -> u32 {
 /// Builds machine `name` from `bundle`, shows it in the views waiting for it,
 /// and boots or resumes it.
 fn build(name: &Name, bundle: &Bundle, cx: &mut App) -> Result<()> {
+    agent::reset_frame_capability(name);
+    super::stream::reset_capability(name.as_str(), cx);
     #[cfg(target_os = "linux")]
     super::Limits::host_check_memory_budget(
         allocated_memory_gib(name),
@@ -392,6 +446,7 @@ fn build(name: &Name, bundle: &Bundle, cx: &mut App) -> Result<()> {
     let vm = HostVm::create(name.clone(), bundle)?;
     let live = Live {
         vm,
+        os: bundle.guest.os,
         capabilities: bundle.capabilities(),
         memory_gib: bundle.settings.memory_gib,
         fit: bundle.settings.display == Display::Fit,

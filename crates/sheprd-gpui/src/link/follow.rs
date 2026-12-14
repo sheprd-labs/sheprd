@@ -1,5 +1,5 @@
-//! Following a parsed link in a window: switching to a device, or showing a
-//! local checkout. A checkout already open in a workspace is focused; any
+//! Following a parsed link in a window: switching to a device, showing a
+//! local checkout, or opening the sheet that continues a shared session. A checkout already open in a workspace is focused; any
 //! other is only opened after the user agrees in the window, since a link can
 //! come from any web page and opening one starts a shell in that directory.
 // i18n: migrated
@@ -111,8 +111,10 @@ pub(crate) fn defer(link: Link, cx: &mut App) {
 
 /// Follows the link the app was started with once this window has what it
 /// needs: a device once the saved devices are loaded (a window starts with
-/// Local alone), a checkout once this computer's Herdr is connected. A notification from before the app started is not known, so
-/// starting the app was all its click could do.
+/// Local alone), a checkout once this computer's Herdr is connected. A
+/// notification posted while the app was closed carries a daemon signature and
+/// is handed to `system_notifications::open_link`; an unsigned or stale tag
+/// does nothing beyond starting the app.
 pub(crate) fn poll(view: &SheprdWindow, window: &Window, cx: &mut Context<SheprdWindow>) {
     let ready = match cx
         .try_global::<Pending>()
@@ -120,14 +122,18 @@ pub(crate) fn poll(view: &SheprdWindow, window: &Window, cx: &mut Context<Sheprd
     {
         None => return,
         Some(Link::Notification { .. }) => {
-            cx.global_mut::<Pending>().0 = None;
+            if let Some(Link::Notification { tag }) = cx.global_mut::<Pending>().0.take() {
+                cx.defer(move |cx| {
+                    crate::window::system_notifications::open_link(&tag, cx);
+                });
+            }
             return;
         }
         Some(Link::Device { id }) => {
             view.catalog.loaded() || view.endpoints.iter().any(|endpoint| &endpoint.id == id)
         }
         Some(Link::Open { .. }) => local_snapshot(view).is_some(),
-        Some(Link::Relay { .. }) => true,
+        Some(Link::Relay { .. } | Link::Share { .. }) => true,
     };
     let Some(handle) = MainWindow::of(window, cx) else {
         return;
@@ -189,6 +195,17 @@ fn follow_link(link: Link, handle: MainWindow, cx: &mut App) -> Result<Response,
             crate::settings_window::offer_linked_relay(source, relay, token, cx);
             Ok(Response::done(message))
         }
+        // The sheet only reads the session; it asks before starting a chat.
+        Link::Share { link } => handle
+            .update(cx, |view, window, cx| {
+                if !view.open_continue_share(link, window, cx) {
+                    return Err(Refusal::DialogOpen);
+                }
+                bring_forward(window, cx);
+                // i18n: data
+                Ok(Response::done("Opening the shared session"))
+            })
+            .unwrap_or(Err(Refusal::Closed)),
         Link::Open { path } => {
             let Ok(snapshot) = handle.read_with(cx, |view, _| local_snapshot(view)) else {
                 return Err(Refusal::Closed);

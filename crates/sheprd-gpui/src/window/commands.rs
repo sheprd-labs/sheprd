@@ -171,47 +171,6 @@ impl SheprdWindow {
         self.dispatch_navigation(target, cx)
     }
 
-    /// Back or Forward along the selected endpoint's focus trail. The trail
-    /// remembers the step only once its request is queued, so a press while
-    /// an earlier one is still landing leaves that one in charge.
-    pub(crate) fn travel(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        // A pane a section opened goes back to that section first.
-        if step == Step::Back
-            && self.activity_section().is_none()
-            && let Some(panel) = self.activity.return_to
-        {
-            self.show_activity_panel(panel, window, cx);
-            return;
-        }
-        let Some(snapshot) = self.live.snapshot.clone() else {
-            return;
-        };
-        let Some((index, pane)) = self.endpoints[self.selected_endpoint]
-            .history
-            .peek(step, &snapshot)
-            .map(|(index, pane)| (index, pane.to_owned()))
-        else {
-            return;
-        };
-        if self.navigate(NavigationTarget::Pane(&pane), cx) {
-            self.endpoints[self.selected_endpoint].history.begin(index);
-        }
-    }
-
-    pub(crate) fn can_travel(&self, step: Step) -> bool {
-        if step == Step::Back
-            && self.activity_section().is_none()
-            && self.activity.return_to.is_some()
-        {
-            return true;
-        }
-        self.live.snapshot.as_deref().is_some_and(|snapshot| {
-            self.endpoints[self.selected_endpoint]
-                .history
-                .can(step, snapshot)
-        })
-    }
-
     /// Complete an accepted navigation even if its context menu has since opened.
     #[track_caller]
     pub(crate) fn dispatch_navigation(
@@ -366,10 +325,14 @@ impl SheprdWindow {
         {
             self.input_probe.actions += 1;
         }
+        crate::habits::command(command);
         self.observe_recent_focus(window, cx);
-        if self.core_pane_command(command, window, cx)
-            || self.core_history_command(command, window, cx)
-        {
+        self.observe_nav_history(Some(window), cx);
+        if self.core_pane_command(command, window, cx) {
+            self.observe_nav_history(Some(window), cx);
+            return;
+        }
+        if self.core_history_command(command, window, cx) {
             return;
         }
         // A workspace the app keeps has no Herdr 1 panes: a pane command no
@@ -501,6 +464,14 @@ impl SheprdWindow {
                 self.install_browser_skill(window, cx);
                 return;
             }
+            Command::TryDemo => {
+                crate::demo::ui::try_demo(sheprd_demo::Preset::default(), cx);
+                return;
+            }
+            Command::DemoJournal => {
+                self.open_demo_journal(window, cx);
+                return;
+            }
             Command::Palette | Command::WorkspacePicker => {
                 self.open_palette(
                     if command == Command::WorkspacePicker {
@@ -592,6 +563,10 @@ impl SheprdWindow {
                 self.open_about(window, cx);
                 return;
             }
+            Command::TakeTour => {
+                self.open_tour(crate::tour::Chapter::Welcome, window, cx);
+                return;
+            }
             Command::Find => {
                 // In a review, Find searches its changes.
                 match self.focused_review(window, cx) {
@@ -644,14 +619,14 @@ impl SheprdWindow {
             // Window chrome only, so it runs while the daemon is still away.
             Command::ToggleStatusBar => {
                 self.status_bar_visible = !self.status_bar_visible;
-                window.focus(&self.focus, cx);
+                self.return_keyboard(window, cx);
                 cx.notify();
                 return;
             }
             Command::ToggleMenuBar => {
                 if crate::menus::IN_WINDOW {
                     self.menu_bar_visible = !self.menu_bar_visible;
-                    window.focus(&self.focus, cx);
+                    self.return_keyboard(window, cx);
                     cx.notify();
                 }
                 return;
@@ -817,9 +792,6 @@ impl SheprdWindow {
                     _ => Step::Forward,
                 };
                 self.travel(step, window, cx);
-                if self.activity_section().is_none() {
-                    window.focus(&self.focus, cx);
-                }
                 return;
             }
             Command::PreviousWorkspace
@@ -859,9 +831,22 @@ impl SheprdWindow {
                 handle.request(boot, method, params)
             });
             self.discard_composition(cx);
+            window.focus(&self.focus, cx);
+        } else {
+            self.return_keyboard(window, cx);
         }
-        window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Gives the keyboard back to Herdr 1's terminal after a command that
+    /// left Herdr 1 alone, unless a herdr-core pane holds it. Nothing draws
+    /// the window's own focus over a Herdr 2 tab, so moving it there left no
+    /// drawn element focused and every shortcut and menu command
+    /// unavailable (#1528).
+    fn return_keyboard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_terminals.focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
     }
 
     /// Focuses the workspace or agent a sidebar step lands on, selecting its
@@ -957,40 +942,7 @@ impl SheprdWindow {
     }
 }
 
-/// Runs a command that acts on the window itself rather than its content,
-/// for every kind of window, so the Settings and Log windows do not swallow
-/// it; whether `command` was one.
-pub(crate) fn run_window_command(
-    command: Command,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) -> bool {
-    match command {
-        Command::ToggleFullScreen => window.toggle_fullscreen(),
-        Command::CycleWindows => cycle_windows(window, cx),
-        Command::CloseWindow => window.remove_window(),
-        _ => return false,
-    }
-    true
-}
-
-/// Brings the app's next window forward, in the stable order the app lists
-/// its windows, as macOS's Cmd-` does: a front-to-back order would only ever
-/// swap the two most recent. Deferred, since activating a window updates it.
-fn cycle_windows(window: &Window, cx: &mut gpui::App) {
-    let Some(next) = next_window(&cx.windows(), window.window_handle()) else {
-        return;
-    };
-    cx.defer(move |cx| {
-        next.update(cx, |_, window, _| window.activate_window())
-            .ok();
-    });
-}
-
-/// The window after `current` in `windows`, wrapping; none when `current`
-/// is alone or unknown.
-pub(super) fn next_window<T: Copy + PartialEq>(windows: &[T], current: T) -> Option<T> {
-    let at = windows.iter().position(|window| *window == current)?;
-    let next = windows[(at + 1) % windows.len()];
-    (next != current).then_some(next)
-}
+mod window_actions;
+#[cfg(test)]
+pub(super) use window_actions::next_window;
+pub(crate) use window_actions::run_window_command;

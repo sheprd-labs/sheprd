@@ -30,7 +30,7 @@ fn the_host_menu_and_its_pages_show_only_messages_under_en_xa() {
         });
         cx.simulate_resize(size(px(1000.), px(800.)));
         draw(cx);
-        recorder.take();
+        recorder.baseline();
         // The header truncates the device's name and target, so their
         // characters are measured one at a time.
         let names = ["m5max-ms", "penso@box", "penso@box · default"];
@@ -42,6 +42,11 @@ fn the_host_menu_and_its_pages_show_only_messages_under_en_xa() {
 
         open(&view, cx, None);
         assert_translated("Host menu", &recorder.take(), &device);
+
+        view.update(cx, |view, _| view.endpoints[1].enabled = false);
+        open(&view, cx, None);
+        assert_translated("Host menu (paused)", &recorder.take(), &device);
+        view.update(cx, |view, _| view.endpoints[1].enabled = true);
 
         open(&view, cx, Some(Action::Rename));
         assert_translated("Host menu > Rename", &recorder.take(), &device);

@@ -53,6 +53,17 @@ final class AgentControl {
         guidingDevice = nil
     }
 
+    /// One request at a time, held only in memory until the person decides in Settings.
+    struct RelayRequest: Identifiable {
+        let id = UUID()
+        let relay: RelayEndpoint
+        let token: String?
+        let device: String
+        let fingerprint: Fingerprint
+        let computerName: String
+    }
+    var relayRequest: RelayRequest?
+
     /// What the window shows, as the root view reports it.
     @ObservationIgnored var front = Front()
 
@@ -95,6 +106,7 @@ final class AgentControl {
     func set(_ on: Bool, for computer: Computer, fleet: Fleet) {
         if on { turnedOff.remove(computer.fingerprint.hex) } else { turnedOff.insert(computer.fingerprint.hex) }
         fleet.setAgentControl(on, device: computer.device)
+        if !on, relayRequest?.device == computer.device { relayRequest = nil }
         if !on, guidingDevice == computer.device { clearGuide() }
     }
 
@@ -149,6 +161,15 @@ final class AgentControl {
             )
             showHighlight(target, model: model)
             answerAfterNavigation(computer, model: model, answer: answer)
+        case let .addRelay(endpoint, token, _):
+            guard relayRequest == nil, let relay = RelayEndpoint(endpoint) else { return answer(.refused(.other)) }
+            if let token {
+                guard relay.secure, PrivateRelayTokens.token(token) != nil else { return answer(.refused(.other)) }
+            }
+            relayRequest = RelayRequest(relay: relay, token: token, device: computer.device,
+                                        fingerprint: computer.fingerprint, computerName: model.displayName(computer))
+            _ = open(.settingsPage(.relays), on: computer.device, model: model)
+            answer(.done(state(for: computer, model: model)))
         case let .show(text, from):
             banner = Banner(computer: model.displayName(computer), text: text, note: true, from: from, device: computer.device)
             answer(.done(state(for: computer, model: model)))
@@ -391,9 +412,9 @@ final class AgentControl {
         case let .term(key, _)?: return key.device == device ? .term(pane: key.pane) : nil
         case let .workspace(key)?: return key.device == device ? .workspace(key.workspace) : nil
         case let .changes(key)?: return key.device == device ? .changes(workspace: key.workspace) : nil
-        // Agents cannot name a browser tab or the worktrees list yet: the
-        // phone says no screen.
-        case .browser?, .worktrees?: return nil
+        // Agents cannot name a browser tab, the worktrees list, or the
+        // Library yet: the phone says no screen.
+        case .browser?, .worktrees?, .library?: return nil
         case nil: break
         }
         return switch front.tab {
@@ -401,6 +422,8 @@ final class AgentControl {
         case .workspaces: .workspaces
         case .pullRequests: .pullRequests
         case .settings: front.settingsPage.map(AgentScreen.settingsPage) ?? .settings
+        // Agents cannot name the search yet: the phone says no screen.
+        case .search: nil
         }
     }
 }

@@ -74,6 +74,8 @@ impl Localize for Error {
             ),
             Self::GitHub(error) => error.localize(),
             Self::GitHubSecretInConfig(key) => fl!("error-github-secret-in-config", key = *key),
+            #[cfg(feature = "reviews")]
+            Self::Greptile(error) => error.to_string(),
             Self::ImageAnimationResize => fl!("error-image-animation-resize"),
             Self::ImageDecode(_) => fl!("error-image-decode"),
             Self::ImageDecodeLimit => fl!("error-image-decode-limit"),
@@ -105,7 +107,7 @@ impl Localize for Error {
             Self::Io(error) => error.to_string(),
             Self::Json(error) => error.to_string(),
             Self::Keymap(error) => error.localize(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::LaunchAtLogin(error) => error.localize(),
             Self::LinkedFileMissing { path: file } => {
                 fl!("error-linked-file-missing", path = path(file))
@@ -162,7 +164,7 @@ impl Localize for Error {
             Self::Path { path: file, source } => {
                 fl!("error-path", path = path(file), error = source.localize())
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::PopupOpener => fl!("error-popup-opener"),
             Self::PortForward(error) => error.localize(),
             Self::PreferencesPath => fl!("error-preferences-path"),

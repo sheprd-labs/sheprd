@@ -232,7 +232,16 @@ pub fn dispatch(
         }
         | Command::GuestPrompt { .. } => return Err(Rejection::Unsupported),
         // T3 threads keep no drafts, and their transcripts offer none.
-        Command::SetDraft { .. } => return Err(Rejection::Unsupported),
+        Command::Inbox { .. }
+        | Command::EditQueued { .. }
+        | Command::AnswerWithFile { .. }
+        | Command::BoundPrompt { .. }
+        | Command::DeliverPrompt { .. }
+        | Command::SetDraft { .. }
+        | Command::StartAuth { .. }
+        | Command::SubmitAuthCode { .. }
+        | Command::CancelAuth
+        | Command::Restart => return Err(Rejection::Unsupported),
         Command::Prompt {
             text, attachments, ..
         } => {
@@ -299,10 +308,21 @@ pub fn dispatch(
         Command::StopActivity { .. } => return Err(Rejection::UnknownActivity),
         Command::SetAutoAccept { .. }
         | Command::SetAgent { .. }
-        | Command::AddPullRequest { .. } => {
+        | Command::SwitchAgent { .. }
+        | Command::AddPullRequest { .. }
+        | Command::ShowComponent { .. }
+        | Command::UpsertRailPanel { .. }
+        | Command::RemoveRailPanel { .. }
+        | Command::UpsertWorktreeRailPanel { .. }
+        | Command::RemoveWorktreeRailPanel { .. } => {
             return Err(Rejection::NotReady);
         }
-        Command::LoadHistory { .. } => return Err(Rejection::Unsupported),
+        Command::SyncHandoff { .. }
+        | Command::LoadHistory { .. }
+        | Command::LoadMedia { .. }
+        | Command::LoadOutline { .. } => {
+            return Err(Rejection::Unsupported);
+        }
     };
     Ok(Dispatch {
         command_id: format!("sheprd:{}", id.0),

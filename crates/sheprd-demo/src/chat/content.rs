@@ -6,10 +6,13 @@ use super::{
     Step,
     tasks::{TASKS, Task},
 };
-use sheprd_chat_protocol::{PlanStatus, ToolContent, ToolKind};
+use sheprd_chat_protocol::{
+    ActivityKind, Change, PlanStatus, PullRequest, PullRequestAction, RailBadge, RailComponent,
+    RailListItem, RailPanel, RailProgress, RailTone, ToolContent, ToolKind,
+};
 
 /// One chat's conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Story {
     /// Claude adding rate limits to a login endpoint.
     RateLimits,
@@ -17,39 +20,48 @@ pub(crate) enum Story {
     Billing,
     /// A generated project's chat: [`super::tasks::TASKS`]'s row, wrapping.
     Task(u8),
+    /// A custom declarative scenario chat using its configured agent and task.
+    Custom {
+        agent: String,
+        app: String,
+        title: String,
+    },
 }
 
 impl Story {
-    pub(crate) fn agent(self) -> &'static str {
+    pub(crate) fn agent(&self) -> &str {
         match self {
             Self::RateLimits => "Claude",
             Self::Billing => "Codex",
-            Self::Task(index) => task(index).agent,
+            Self::Task(index) => task(*index).agent,
+            Self::Custom { agent, .. } => agent,
         }
     }
 
     /// The name the agent reports itself by.
-    pub(crate) fn app(self) -> &'static str {
+    pub(crate) fn app(&self) -> &str {
         match self {
             Self::RateLimits => "claude",
             Self::Billing => "codex",
-            Self::Task(index) => task(index).app,
+            Self::Task(index) => task(*index).app,
+            Self::Custom { app, .. } => app,
         }
     }
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(crate) fn title(&self) -> &str {
         match self {
             Self::RateLimits => "Add rate limiting to the login endpoint",
             Self::Billing => "Migrate the billing tables",
-            Self::Task(index) => task(index).title,
+            Self::Task(index) => task(*index).title,
+            Self::Custom { title, .. } => title,
         }
     }
 
     /// The turns before the demo began, each a prompt and what followed.
-    pub(crate) fn history(self) -> Vec<(&'static str, Vec<Step>)> {
+    pub(crate) fn history(&self) -> Vec<(String, Vec<Step>)> {
         match self {
             Self::RateLimits => vec![(
-                "Where do we check passwords on login?",
+                "Where do we check passwords on login?".to_owned(),
                 vec![
                     Step::Tool {
                         kind: ToolKind::Search,
@@ -64,7 +76,7 @@ impl Story {
                 ],
             )],
             Self::Billing => vec![(
-                "How are amounts stored in the billing tables?",
+                "How are amounts stored in the billing tables?".to_owned(),
                 vec![
                     Step::Tool {
                         kind: ToolKind::Read,
@@ -78,32 +90,63 @@ impl Story {
                     ),
                 ],
             )],
-            Self::Task(index) => task(index).history(),
+            Self::Task(index) => task(*index)
+                .history()
+                .into_iter()
+                .map(|(prompt, steps)| (prompt.to_owned(), steps))
+                .collect(),
+            Self::Custom { title, .. } => vec![(
+                format!("Review context before starting: {title}"),
+                vec![
+                    Step::Tool {
+                        kind: ToolKind::Search,
+                        title: "Inspect repository files",
+                        content: text("Located entry point and unit tests in src/."),
+                    },
+                    Step::Say(
+                        "I reviewed the repository structure and existing tests; ready to implement the requested changes.",
+                    ),
+                ],
+            )],
         }
     }
 
     /// The prompt and turn a working chat is in when the demo opens.
-    pub(crate) fn opening(self) -> (&'static str, Vec<Step>) {
+    pub(crate) fn opening(&self) -> (String, Vec<Step>) {
         match self {
             Self::RateLimits => (
-                "Add rate limiting to the login endpoint: 5 tries a minute per IP and per account.",
+                "Add rate limiting to the login endpoint: 5 tries a minute per IP and per account."
+                    .to_owned(),
                 rate_limits(),
             ),
             Self::Billing => (
-                "Move billing amounts to integer cents and round half to even everywhere.",
+                "Move billing amounts to integer cents and round half to even everywhere."
+                    .to_owned(),
                 billing(),
             ),
-            Self::Task(index) => (task(index).title, task(index).opening()),
+            Self::Task(index) => (task(*index).title.to_owned(), task(*index).opening()),
+            Self::Custom { title, .. } => (
+                title.clone(),
+                vec![
+                    Step::Think("Planning the minimal set of edits and regression tests."),
+                    Step::Tool {
+                        kind: ToolKind::Edit,
+                        title: "Apply implementation changes",
+                        content: vec![diff("src/lib.rs", Some("// TODO\n"), "// Implemented\n")],
+                    },
+                    Step::Say("Applied the changes and queued verification tests."),
+                ],
+            ),
         }
     }
 
     /// The turn a prompt gets: the agent looks, changes something, and
     /// says what it did. The words do not depend on the prompt.
-    pub(crate) fn reply(self, _prompt: &str) -> Vec<Step> {
+    pub(crate) fn reply(&self, _prompt: &str) -> Vec<Step> {
         let path = match self {
             Self::RateLimits => "src/auth/limits.rs",
             Self::Billing => "src/billing/round.rs",
-            Self::Task(_) => "src/lib.rs",
+            Self::Task(_) | Self::Custom { .. } => "src/lib.rs",
         };
         vec![
             Step::Think("Let me look at what that touches before changing anything."),
@@ -142,6 +185,18 @@ fn rate_limits() -> Vec<Step> {
         Step::Think(
             "Two keys: the client IP and the account email. A sliding window in the existing Redis keeps it working across the three API replicas, and the middleware stack already has a place for it before the handler.",
         ),
+        Step::Spawn {
+            call: "demo-callers",
+            kind: ActivityKind::Subagent,
+            label: "Find every caller of login()",
+            detail: Some("Reading src/routes/mobile.rs"),
+        },
+        Step::Spawn {
+            call: "demo-redis",
+            kind: ActivityKind::Subagent,
+            label: "Check the Redis key format",
+            detail: Some("Searching for incr_window"),
+        },
         Step::Tool {
             kind: ToolKind::Read,
             title: "Read src/auth/session.rs",
@@ -167,11 +222,36 @@ fn rate_limits() -> Vec<Step> {
                 "pub async fn login(form: Form<Login>, db: Db, ip: ClientIp) -> Result<Session> {\n    limits::check(&db.redis, [&ip.to_string(), &form.email]).await?;\n    let user = users::by_email(&db, &form.email).await?;\n",
             )],
         },
+        Step::Plan(vec![
+            ("Find where login is handled", PlanStatus::Completed),
+            (
+                "Add a limiter keyed by IP and by account",
+                PlanStatus::Completed,
+            ),
+            ("Return 429 with Retry-After", PlanStatus::InProgress),
+            ("Cover it with tests", PlanStatus::Pending),
+        ]),
+        Step::Spawn {
+            call: "demo-watch",
+            kind: ActivityKind::Shell,
+            label: "cargo watch -x 'test auth'",
+            detail: None,
+        },
+        Step::Show(Box::new(pull_request())),
+        Step::Show(Box::new(tests_panel(false))),
+        Step::Say(
+            "The limiter is in, and `login()` checks it before it looks at the password:\n\n| Key | Limit | On the sixth try |\n| --- | --- | --- |\n| Client IP | 5 a minute | `429` with `Retry-After` |\n| Account email | 5 a minute | `429` with `Retry-After` |\n\nTwo sub-agents are checking the other callers and the Redis keys while the tests run.",
+        ),
+        Step::Finish {
+            call: "demo-callers",
+        },
         Step::Tool {
             kind: ToolKind::Execute,
             title: "cargo test auth",
             content: text("running 9 tests\n.........\ntest result: ok. 9 passed; 0 failed"),
         },
+        Step::Finish { call: "demo-redis" },
+        Step::Show(Box::new(tests_panel(true))),
         Step::Plan(vec![
             ("Find where login is handled", PlanStatus::Completed),
             (
@@ -185,6 +265,74 @@ fn rate_limits() -> Vec<Step> {
             "Login is now limited to **5 tries a minute** per IP and per account:\n\n- `src/auth/limits.rs` counts tries in a sliding window in Redis, so every replica shares it.\n- `login()` checks both keys first and answers `429 Too Many Requests` with `Retry-After`.\n- Three new tests cover allowing, blocking, and the window resetting.\n\nAll 9 auth tests pass.",
         ),
     ]
+}
+
+/// The branch's pull request, the same one the Pull requests board lists.
+fn pull_request() -> Change {
+    Change::PullRequest {
+        pull_request: PullRequest {
+            actions: vec![PullRequestAction::Created, PullRequestAction::Pushed],
+            number: 142,
+            repo: "acme/acme-api".to_owned(),
+            url: PullRequest::url_of("acme/acme-api", 142),
+        },
+    }
+}
+
+/// The test suites as the agent reports them beside the chat, all of them
+/// green once `done`.
+fn tests_panel(done: bool) -> Change {
+    let suite = |title: &str, passed: u64, total: u64| RailListItem {
+        title: title.to_owned(),
+        subtitle: None,
+        dot: if passed == total {
+            RailTone::Success
+        } else {
+            RailTone::Warning
+        },
+        value: Some(format!("{passed}/{total}")),
+        spark: None,
+        badge: None,
+        action: None,
+        mono: true,
+    };
+    let limits = if done { 3 } else { 1 };
+    let passed = 6 + limits;
+    let tone = if done {
+        RailTone::Success
+    } else {
+        RailTone::Accent
+    };
+    Change::RailPanelUpsert {
+        panel: Box::new(RailPanel {
+            id: "tests".to_owned(),
+            title: "Tests".to_owned(),
+            icon: None,
+            badge: Some(RailBadge {
+                text: format!("{passed}/9"),
+                tone,
+            }),
+            pinned: false,
+            below_header: Some(RailProgress {
+                id: None,
+                label: None,
+                value: Some(passed),
+                max: 9,
+                caption: None,
+                tone,
+                segments: Vec::new(),
+                indeterminate: false,
+            }),
+            body: vec![RailComponent::List {
+                id: None,
+                items: vec![
+                    suite("auth::login", 4, 4),
+                    suite("auth::session", 2, 2),
+                    suite("auth::limits", limits, 3),
+                ],
+            }],
+        }),
+    }
 }
 
 fn billing() -> Vec<Step> {

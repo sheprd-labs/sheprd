@@ -31,6 +31,17 @@ fn equation_zoom_keeps_scaling_above_the_previous_thirty_two_pixel_cap() {
 }
 
 #[test]
+fn a_formula_past_the_raster_cap_still_reports_the_size_asked_for() {
+    // 50 draws below the cap of 64 raster points; 200 asks for four times it.
+    let below = draw_math("x", MathMode::Inline, 50., 0xffffff).unwrap();
+    let past = draw_math("x", MathMode::Inline, 200., 0xffffff).unwrap();
+    let ratio = past.height / below.height;
+    assert!((3.8..=4.2).contains(&ratio), "{ratio}");
+    let ratio = past.width / below.width;
+    assert!((3.8..=4.2).contains(&ratio), "{ratio}");
+}
+
+#[test]
 fn math_lowercase_ink_has_the_optical_height_of_body_text() {
     for size in [20., 40.] {
         for mode in [MathMode::Inline, MathMode::Display] {
@@ -158,7 +169,7 @@ fn normalizing_math_keeps_code_and_html_where_a_fresh_parse_finds_them() {
         let normalized = parse::normalize_math(text);
         assert_eq!(
             normalized.protected,
-            math_input::protected_ranges(&normalized.text),
+            protected_ranges(&normalized.text),
             "{text}"
         );
     }

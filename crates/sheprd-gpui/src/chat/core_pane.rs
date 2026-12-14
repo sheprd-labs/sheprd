@@ -228,6 +228,29 @@ impl SheprdWindow {
         group: Option<crate::browser::GroupId>,
         cx: &gpui::App,
     ) -> Result<(), super::StartError> {
+        self.start_core_chat_in_group(agent, tab, group, None, cx)
+    }
+
+    /// [`Self::start_core_chat_in_tab`] in the front group, with the settings
+    /// `carry` copies from another chat.
+    pub(crate) fn start_core_chat_in_front(
+        &mut self,
+        agent: Agent,
+        tab: TabId,
+        carry: Option<&Settings>,
+        cx: &gpui::App,
+    ) -> Result<(), super::StartError> {
+        self.start_core_chat_in_group(agent, tab, None, carry, cx)
+    }
+
+    fn start_core_chat_in_group(
+        &mut self,
+        agent: Agent,
+        tab: TabId,
+        group: Option<crate::browser::GroupId>,
+        carry: Option<&Settings>,
+        cx: &gpui::App,
+    ) -> Result<(), super::StartError> {
         let store = cx
             .try_global::<crate::browser::Store>()
             .ok_or(super::StartError::NoWorkspace)?;
@@ -248,7 +271,7 @@ impl SheprdWindow {
                 group,
             },
             cwd,
-            None,
+            carry,
             cx,
         )
     }
@@ -438,8 +461,27 @@ impl SheprdWindow {
         carry: Option<&Settings>,
         cx: &gpui::App,
     ) -> Result<(), super::StartError> {
+        self.start_core_chat_tab_tracked(agent, purpose, cwd, carry, cx)
+            .map(|_| ())
+    }
+
+    /// Starts a chat for `purpose` and returns the [`EndpointId`] the new
+    /// `sheprd-acp` process will advertise once it comes up.
+    pub(crate) fn start_core_chat_tab_tracked(
+        &mut self,
+        agent: Agent,
+        purpose: Purpose,
+        cwd: Option<std::path::PathBuf>,
+        carry: Option<&Settings>,
+        cx: &gpui::App,
+    ) -> Result<EndpointId, super::StartError> {
         let host = self.purpose_host(&purpose);
         let mut spawn = self.prepare_core_chat(agent, &host, carry)?;
+        let endpoint = spawn
+            .labels
+            .get(TOKEN)
+            .and_then(|value| value.parse::<EndpointId>().ok())
+            .ok_or(super::StartError::NotConnected)?;
         // A resumed session keeps the folder `prepare_core_chat` gave it.
         if self.chats.resume.is_none() {
             spawn.cwd = cwd;
@@ -448,7 +490,7 @@ impl SheprdWindow {
             return Err(super::StartError::SlotBusy);
         }
         self.chats.last_started = Some(agent);
-        Ok(())
+        Ok(endpoint)
     }
 
     pub(crate) fn prepare_core_chat(
@@ -565,9 +607,9 @@ impl SheprdWindow {
             .core_terminals
             .drives(tab)
             .then(|| self.chats.pane(&pane_id))
-            .flatten()
-            .filter(|chat| chat.available());
+            .flatten();
         let Some(chat) = chat else {
+            view.update(cx, |view, _| view.set_covered(false));
             return self.core_pane_menu_area(tab, terminal, view.clone(), cx);
         };
         // The cells' last size shapes the chat's rail; it covers the pane.
@@ -576,11 +618,22 @@ impl SheprdWindow {
             .bounds()
             .map(|bounds| bounds.size)
             .unwrap_or_default();
-        let overlay = if self.chats.raw(&pane_id) {
-            self.render_chat_switch(&pane_id, Place::Fill(size), cx)
-        } else {
+        let raw = self.chats.raw(&pane_id);
+        let covered = chat.available() && !raw;
+        let overlay = if covered {
             self.render_chat(chat, Place::Fill(size), cx)
+        } else if chat.available() {
+            self.render_chat_switch(&pane_id, Place::Fill(size), cx)
+        } else if chat.loading() && !raw {
+            self.render_acp_chat_loading(chat, Place::Fill(size), cx)
+        } else {
+            view.update(cx, |view, _| view.set_covered(false));
+            return self.core_pane_menu_area(tab, terminal, view.clone(), cx);
         };
+        // The chat paints its own ground, and on macOS leaves a page in it
+        // unpainted to show from beneath: the terminal's cells and ground
+        // under it would cover the page and stay put while the chat scrolls.
+        view.update(cx, |view, _| view.set_covered(covered));
         div()
             .relative()
             .flex()

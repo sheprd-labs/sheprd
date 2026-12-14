@@ -20,7 +20,8 @@ final class ChatScreenObserver {
         let agent: String
         let draft: Draft?
         let isWorking: Bool
-        let commandNames: [String]
+        let commands: [SlashCommand]
+        let hasModel: Bool
         let nextStep: NextStep.Offer?
     }
 
@@ -30,24 +31,35 @@ final class ChatScreenObserver {
     private(set) var name: String
     private(set) var subtitle = ""
     private(set) var promptCount = 0
-    private(set) var hasActivityPanel = false
+    private(set) var runningActivities = 0
     private(set) var usagePercent: Int?
     private(set) var isWorking = false
     private(set) var workingTools: [Tool] = []
     private(set) var turnStartedMs: UInt64?
     private(set) var activeQuestion: Permission?
+    private(set) var auth: AuthPrompt?
     private(set) var workspacePill: WorkspacePill?
+    /// The pull request of the branch the workspace has out, with the
+    /// state the computer's badge gives it.
+    private(set) var branchPullRequest: Home.PullRequest?
     private(set) var computer: Computer?
     private(set) var terminal: TerminalItem?
     private(set) var favoriteTarget: FavoriteTarget?
     private(set) var backendName: String?
     /// Snapshot handed to `Composer`, updated only when `ComposerKey` changes.
     private(set) var composerTranscript: Transcript?
+    /// The chat's plan credit, for the composer and the Session sheet.
+    let credit: ChatCreditFeed
 
     @ObservationIgnored private var composerKey: ComposerKey?
     @ObservationIgnored private var dismissedQuestion: PermissionId?
     @ObservationIgnored private var lastPushedGeneration = 0
     @ObservationIgnored private var lastLearnedChoices: [OfferedMode]?
+    /// The chat is in front, with nothing over it: what a quick question
+    /// found opens only then, and waits for it otherwise.
+    @ObservationIgnored var reading = false {
+        didSet { if reading, !oldValue { refresh() } }
+    }
     @ObservationIgnored private var queued = false
     @ObservationIgnored private var active = false
     @ObservationIgnored private weak var store: ChatStore?
@@ -59,12 +71,14 @@ final class ChatScreenObserver {
         self.key = key
         self.fallbackTitle = fallbackTitle
         self.name = fallbackTitle
+        credit = ChatCreditFeed(key: key)
     }
 
     func attach(store: ChatStore, model: AppModel) {
         self.store = store
         self.model = model
         active = true
+        credit.start(model: model)
         refresh()
     }
 
@@ -72,6 +86,7 @@ final class ChatScreenObserver {
         active = false
         queued = false
         store = nil
+        credit.stop()
     }
 
     func dismissActiveQuestion() {
@@ -90,6 +105,7 @@ final class ChatScreenObserver {
 
     private struct Snapshot {
         var workspacePill: WorkspacePill?
+        var branchPullRequest: Home.PullRequest?
         var computer: Computer?
         var terminal: TerminalItem?
         var favoriteTarget: FavoriteTarget?
@@ -146,6 +162,7 @@ final class ChatScreenObserver {
             }
             return Snapshot(
                 workspacePill: (item?.workspace ?? term?.workspace).map { WorkspacePill(id: $0.id, label: $0.label) },
+                branchPullRequest: (item?.workspace ?? term?.workspace)?.pullRequest,
                 computer: item?.computer ?? term?.computer,
                 terminal: term,
                 favoriteTarget: favoriteTarget,
@@ -172,6 +189,7 @@ final class ChatScreenObserver {
         }
 
         if workspacePill != snap.workspacePill { workspacePill = snap.workspacePill }
+        if branchPullRequest != snap.branchPullRequest { branchPullRequest = snap.branchPullRequest }
         if computer?.device != snap.computer?.device || computer?.name != snap.computer?.name {
             computer = snap.computer
         }
@@ -201,11 +219,14 @@ final class ChatScreenObserver {
 
         guard let raw = snap.raw, let live = snap.live else {
             if hasTranscript { hasTranscript = false }
+            if auth != nil { auth = nil }
             if composerTranscript != nil { composerTranscript = nil; composerKey = nil }
             return
         }
 
         if !hasTranscript { hasTranscript = true }
+        if auth != live.auth { auth = live.auth }
+        if reading { model.followAnswer(in: live, of: key) }
 
         let offered = StartChoice.offered(in: raw)
         if offered != lastLearnedChoices {
@@ -219,8 +240,8 @@ final class ChatScreenObserver {
         let nextPrompts = ChatTurns.promptCount(in: raw.entries)
         if promptCount != nextPrompts { promptCount = nextPrompts }
 
-        let nextPanel = raw.hasActivityPanel
-        if hasActivityPanel != nextPanel { hasActivityPanel = nextPanel }
+        let nextRunning = raw.runningActivities
+        if runningActivities != nextRunning { runningActivities = nextRunning }
 
         let nextUsage = raw.usage?.percent
         if usagePercent != nextUsage { usagePercent = nextUsage }
@@ -244,9 +265,13 @@ final class ChatScreenObserver {
             agent: live.agent,
             draft: live.draft,
             isWorking: live.status == .working,
-            commandNames: live.commands.map(\.name),
+            commands: live.commands,
+            hasModel: live.options.contains { $0.category == .model },
             nextStep: NextStep.offer(in: live)
         )
+        // A terminal agent's composer types into its terminal: no credit.
+        if snap.terminal == nil { credit.update(ChatCreditTrigger(live)) }
+
         if composerKey != nextComposerKey {
             composerKey = nextComposerKey
             composerTranscript = live

@@ -26,7 +26,9 @@ pub(crate) mod install;
 pub(crate) mod known;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod lend;
+pub(crate) mod live;
 pub(crate) mod metadata;
+pub(crate) mod picture;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod quit;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -38,12 +40,19 @@ mod settings;
 pub(crate) mod settings_request;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod store;
+pub(crate) mod stream;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod vm;
 
 pub use error::{Error, Result};
+
+/// The most pixels on a side of a machine's screen.
+const MAX_DISPLAY_SIDE: u16 = 8192;
 #[cfg(target_os = "linux")]
-pub(crate) use vm::display_session;
+pub(crate) use {
+    store::{EMPTY_DISK_BYTES, attach_custom_iso, custom_config_path, eject_custom_iso},
+    vm::{custom_unbootable_hint, display_session},
+};
 
 /// Applies `[machine]` settings at startup and keeps them updated on config reload.
 #[cfg(target_os = "linux")]
@@ -58,24 +67,21 @@ pub(crate) fn install_config(config: &crate::config::MachineConfig, cx: &mut gpu
     .detach();
 }
 
-/// Gracefully shuts down running virtual machines before quitting the app.
-///
-/// On Linux, intercepts quit before `cx.quit()` so KVM guests receive a full
-/// ACPI shutdown grace period instead of being cut short by GPUI's ~200 ms
-/// `on_app_quit` timeout. On macOS, AppKit's `applicationShouldTerminate:`
-/// already holds termination, so this delegates directly to `cx.quit()`.
+/// An action can originate in the editor itself. Wait for its window to
+/// become available before checking drafts, then begin platform shutdown.
 pub(crate) fn request_quit(cx: &mut gpui::App) {
-    #[cfg(target_os = "linux")]
-    {
+    cx.defer(|cx| {
+        if crate::window::hold_editor_quit(cx) {
+            return;
+        }
+        #[cfg(target_os = "linux")]
         quit::request_quit(cx);
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
+        #[cfg(not(target_os = "linux"))]
         cx.quit();
-    }
+    });
 }
 #[cfg(target_os = "macos")]
-pub(crate) use vm::{release, view};
+pub(crate) use vm::{install_quit, release, view};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use {
     settings::{Display, Limits, Patch, Settings},
@@ -84,7 +90,7 @@ pub(crate) use {
         resolve_name, update_settings_with_guest,
     },
     vm::{
-        Status, capacity, check_capacity, check_capacity_in, delete, running, save_image,
+        Status, capacity, check_capacity, check_capacity_in, delete, guest_os, running, save_image,
         shut_down, start, status, suspend,
     },
 };

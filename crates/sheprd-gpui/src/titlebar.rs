@@ -10,6 +10,7 @@ mod tabs;
 pub(crate) use tabs::{Ends, strip_height};
 
 pub(crate) use decorations::controls;
+pub(crate) use decorations::controls_width;
 pub(crate) use decorations::frame;
 pub(crate) use decorations::show_controls;
 
@@ -98,21 +99,24 @@ impl SheprdWindow {
         let uncommitted = self.git.uncommitted() == Some(true);
         let running = self.git.running().is_some();
         let anchor = self.git_anchor.clone();
-        let unopened = self.git_unopened_commits();
+        let checkout_status = self.git_checkout_status();
+        let unopened = match &checkout_status {
+            Some(crate::pull_request::CheckoutStatus::Unopened(commits)) => Some(*commits),
+            _ => None,
+        };
         let note =
             unopened.filter(|_| f32::from(window.viewport_size().width) >= UNOPENED_NOTE_MIN_WIDTH);
-        let pr = self
-            .git_pull_request()
-            .filter(|_| unopened.is_none())
-            .map(|pr| {
-                (
-                    format!("#{}", pr.number),
-                    crate::pull_request::color(&pr, theme),
-                    pr.additions,
-                    pr.deletions,
-                    pr.url.clone(),
-                )
-            });
+        let pr = match checkout_status {
+            Some(crate::pull_request::CheckoutStatus::PullRequest(pr)) => Some((
+                format!("#{}", pr.number),
+                crate::pull_request::color(&pr, theme),
+                pr.additions,
+                pr.deletions,
+                pr.url.clone(),
+                pr.has_details(),
+            )),
+            _ => None,
+        };
         Some(
             div()
                 .debug_selector(|| "titlebar-git-slot".into())
@@ -152,7 +156,7 @@ impl SheprdWindow {
                     )
                 })
                 .map(|button| match pr {
-                    Some((number, color, additions, deletions, url)) => button
+                    Some((number, color, additions, deletions, url, details)) => button
                         .child(
                             div()
                                 .id("titlebar-git-pr-link")
@@ -181,6 +185,8 @@ impl SheprdWindow {
                                 .child(
                                     div()
                                         .debug_selector(|| "titlebar-git-pr-lines".into())
+                                        // A host's report may not say.
+                                        .when(!details, |lines| lines.hidden())
                                         .row()
                                         .child(
                                             div()
@@ -641,6 +647,15 @@ const LEADING: f32 = if cfg!(target_os = "macos") {
 } else {
     MARGIN
 };
+/// Room a full-width row at the window's top leaves for the traffic lights.
+pub(crate) fn leading_room(window: &Window) -> f32 {
+    if window.is_fullscreen() {
+        MARGIN
+    } else {
+        LEADING
+    }
+}
+
 /// Room before the first control where nothing else needs clearing.
 const MARGIN: f32 = 8.;
 
@@ -674,7 +689,7 @@ pub(crate) fn sidebar_glyph(expanded: bool, theme: &crate::config::Theme) -> Div
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod git_button_tests;

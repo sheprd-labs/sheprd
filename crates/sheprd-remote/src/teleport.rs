@@ -23,6 +23,8 @@ pub mod marks;
 pub mod provision;
 pub mod remote;
 mod sessions;
+mod terminals;
+mod tmux;
 pub use sheprd_client::herdr::snapshot;
 mod warning;
 
@@ -33,6 +35,7 @@ pub use {
         dispatch_kept_workspace, dispatch_kept_worktree, dispatch_workspace, dispatch_worktree,
         prepare,
     },
+    git::resolve_commit,
     host::{Host, installed_programs_script},
     job::{HostRepositories, Keeping, Landed, Place, Retired, Source, open_repositories},
     launch::AgentKind,

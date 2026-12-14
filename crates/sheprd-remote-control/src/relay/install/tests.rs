@@ -67,9 +67,16 @@ fn links_are_given_on_the_nearest_relay_that_serves_them() {
     relays.set_rtt(&far, Some(Duration::from_millis(80)));
     relays.set_rtt(&near, Some(Duration::from_millis(20)));
     relays.set_rtt(&plain, Some(Duration::from_millis(1)));
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let link = relays
         .install_link("a-App.ipa", &app, 4, Duration::ZERO)
         .unwrap();
+    // The deadline is the one the relay keeps: an hour from opening.
+    let expires = link.expires.unwrap();
+    assert!((before + WINDOW.as_secs()..=before + WINDOW.as_secs() + 5).contains(&expires));
     let secret = URL_SAFE_NO_PAD.encode(relays.install_secret("a-App.ipa"));
     let route = relays.keys.route();
     assert_eq!(
@@ -195,5 +202,36 @@ fn android_install_link_points_at_app_apk_and_marks_platform() {
     assert_eq!(
         link.install,
         format!("https://relay.example/install/{route}/{secret}/app.apk")
+    );
+}
+
+#[test]
+fn opening_a_second_link_waits_for_its_dial_key_on_the_relay() {
+    let (_dir, relays) = relays();
+    let app = App {
+        bundle: "org.sheprd.remote".into(),
+        version: "20261206.1".into(),
+        title: "Sheprd".into(),
+        platform: Platform::Android,
+    };
+    let relay = Endpoint::parse("https://relay.example").unwrap();
+    let (_, first_secret) = relays.open_install("first-Sheprd.ipa");
+    let first_key =
+        sheprd_relay::client::public(&sheprd_relay::route::install_dial_key(&first_secret));
+    // The relay has acknowledged only the first link's dial key so far.
+    relays.set_install_keys(&relay, vec![first_key]);
+    assert!(matches!(
+        relays.install_link("second-Sheprd.apk", &app, 4, Duration::ZERO),
+        Err(Refusal::NoRelay)
+    ));
+    // Once the relay acknowledges the second link's key too, install_link succeeds.
+    let second_key = sheprd_relay::client::public(&sheprd_relay::route::install_dial_key(
+        &relays.install_secret("second-Sheprd.apk"),
+    ));
+    relays.set_install_keys(&relay, vec![first_key, second_key]);
+    assert!(
+        relays
+            .install_link("second-Sheprd.apk", &app, 4, Duration::ZERO)
+            .is_ok()
     );
 }
