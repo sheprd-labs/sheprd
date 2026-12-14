@@ -15,8 +15,8 @@
 use super::super::Error;
 use crate::usage::Host;
 use bedside_client::{
-    AgentsRequest, ConnError, Drained, Event, EventKind, Info, JobsRequest, Listening, Processes,
-    SortKey, Subscription, Timed, proto,
+    ConnError, Drained, Event, EventKind, Info, Listening, Processes, SortKey, Subscription, Timed,
+    proto,
 };
 use std::{
     collections::HashMap,
@@ -304,32 +304,6 @@ impl Link {
         timeout: Duration,
     ) -> crate::Result<Processes> {
         self.ask(timeout, |live| live.processes_report(key, count))
-    }
-
-    /// The coding agents' answer (`G`), as JSON text: with each session's
-    /// details when `details`, else only their states and numbers. From a
-    /// daemon that tracks them (`Info::serves_agents`).
-    pub(crate) fn agents(&self, details: bool, timeout: Duration) -> crate::Result<Vec<u8>> {
-        let request = if details {
-            AgentsRequest::new()
-        } else {
-            AgentsRequest::new().without_details()
-        };
-        self.ask(timeout, |live| live.agents(&request))
-            .map(String::into_bytes)
-    }
-
-    /// The running jobs' answer (`J`), as JSON text; from a daemon that
-    /// tracks jobs (`Info::tracks_jobs`).
-    pub(crate) fn jobs(&self, timeout: Duration) -> crate::Result<Vec<u8>> {
-        self.ask(timeout, |live| live.jobs(&JobsRequest::new()))
-            .map(String::into_bytes)
-    }
-
-    /// The active and recently cleared alerts; from a daemon with alert
-    /// rules (`Info::serves_alerts`).
-    pub(crate) fn alerts(&self, timeout: Duration) -> crate::Result<proto::alerts::Alerts> {
-        self.ask(timeout, |live| live.alerts())
     }
 
     /// The sensor readings (`n`), at most `max` of them, in the daemon's

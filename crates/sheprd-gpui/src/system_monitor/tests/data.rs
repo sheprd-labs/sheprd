@@ -10,9 +10,9 @@ use crate::system_monitor::{
 };
 use bedside_client::{RFrame, proto::QueryResult};
 
-/// A stored span's answer: `cpu` and `p.wall` at `values`, a bucket each.
+/// A stored span's answer: `cpu` and `p.sys` at `values`, a bucket each.
 fn frame(cpu: &[i64], watts: &[i64]) -> Columns {
-    let mut result = QueryResult::new(&["cpu", "p.wall"], 0, 3_600 * cpu.len() as i64, 3_600, "1m");
+    let mut result = QueryResult::new(&["cpu", "p.sys"], 0, 3_600 * cpu.len() as i64, 3_600, "1m");
     for (series, values) in result.series.iter_mut().zip([cpu, watts]) {
         series.scale = 1;
         for (agg, value) in series.aggs.iter_mut().zip(values) {
@@ -102,7 +102,7 @@ fn a_failed_answer_shows_until_the_next_one_comes() {
     let error = crate::system_load::Error::Bedside(bedside_client::ConnError::Closed).into();
     assert!(data.apply(Update::Failed(Part::Processes, error)));
     assert!(data.errors.contains_key(&Part::Processes));
-    assert!(data.apply(Update::Agents(Vec::new())));
+    assert!(data.apply(Update::Listening(Default::default())));
     assert!(
         data.errors.contains_key(&Part::Processes),
         "only its own answer clears it"
@@ -113,6 +113,6 @@ fn a_failed_answer_shows_until_the_next_one_comes() {
         "still unlinked changes nothing"
     );
     assert!(data.unlinked);
-    assert!(data.apply(Update::Jobs(Vec::new())));
+    assert!(data.apply(Update::Sensors(Arc::from([]))));
     assert!(!data.unlinked);
 }

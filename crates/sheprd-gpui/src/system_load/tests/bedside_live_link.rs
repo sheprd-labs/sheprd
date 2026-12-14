@@ -67,8 +67,7 @@ fn bedside_live_link_serves_requests_between_samples() {
 }
 
 /// The System monitor's requests, each answered by every daemon that
-/// serves it: processes (by CPU and by memory), agents with and without
-/// their details, running jobs and alerts.
+/// serves it: processes (by CPU and by memory) and sensors.
 #[test]
 #[ignore = "needs running bedside daemons"]
 fn bedside_live_link_serves_the_monitors_requests() {
@@ -88,18 +87,9 @@ fn bedside_live_link_serves_the_monitors_requests() {
                 assert!(!processes.processes.is_empty());
             }
         }
-        if info.serves_agents() {
-            for details in [true, false] {
-                let answer = link.agents(details, timeout).unwrap();
-                eprintln!("{host:?}: agents ({details}): {} bytes", answer.len());
-            }
-        }
-        if info.tracks_jobs() {
-            let answer = link.jobs(timeout).unwrap();
-            eprintln!("{host:?}: jobs: {} bytes", answer.len());
-        }
-        if info.serves_alerts() {
-            link.alerts(timeout).unwrap();
+        if info.serves_sensors() {
+            let sensors = link.sensors(256, timeout).unwrap();
+            eprintln!("{host:?}: {} sensors", sensors.readings.len());
         }
         assert!(source.sample(false).unwrap().cpu.is_some());
     }

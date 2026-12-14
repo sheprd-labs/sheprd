@@ -28,7 +28,7 @@ system-monitor-os-macos = macOS
 system-monitor-os-windows = Windows
 system-monitor-os-other = Another system
 system-monitor-waiting = Waiting for this device's first sample…
-system-monitor-no-bedside = Run bedside on this device to see its history, every core, disks, network, sensors, power, processes, ports, agents, jobs and alerts here.
+system-monitor-no-bedside = Run bedside on this device to see its history, every core, disks, network, sensors, power, processes and ports here.
 system-monitor-unlinked = This device's bedside connection is down; the tables come back when it reconnects.
 
 # The span picker.
@@ -109,19 +109,11 @@ system-monitor-rpm = { $value } rpm
 system-monitor-watts = { $value } W
 system-monitor-watt-hours = { $energy } Wh
 system-monitor-kilowatt-hours = { $energy } kWh
-# A job's CPU use, in cores, such as "2.5 cores".
-system-monitor-cores = { $cores } cores
 
 # Tables.
 system-monitor-processes = Top processes
 system-monitor-ports = Listening ports
 system-monitor-ports-none = Nothing is listening.
-system-monitor-agents = Coding agents
-system-monitor-agents-none = No coding agent is running.
-system-monitor-jobs = Jobs
-system-monitor-jobs-none = No job is running.
-system-monitor-alerts = Alerts
-system-monitor-alerts-none = No alerts lately.
 # A sortable column's heading while the rows are sorted by it.
 system-monitor-sorted = { $column } ▾
 system-monitor-column-pid = PID
@@ -132,16 +124,6 @@ system-monitor-column-command = Command
 system-monitor-column-protocol = Proto
 system-monitor-column-address = Address
 system-monitor-column-program = Program
-system-monitor-column-agent = Agent
-system-monitor-column-state = State
-system-monitor-column-started = Started
-system-monitor-column-doing = Working on
-system-monitor-column-job = Job
-system-monitor-agent-working = Working
-system-monitor-agent-waiting = Waiting
-system-monitor-agent-recent = Recent
-system-monitor-alert-active = Active
-system-monitor-alert-cleared = Cleared
 
 # The rich tooltip's line labels.
 system-monitor-tip-cpu = CPU
@@ -156,7 +138,6 @@ system-monitor-tip-network = Network
 system-monitor-tip-sensors = Sensors
 system-monitor-tip-power = Power
 system-monitor-tip-battery = Battery
-system-monitor-tip-agents = Agents
 system-monitor-tip-open = Click for the system monitor
 # A text tooltip's line: $label, then what it says.
 system-monitor-tip-labelled = { $label }: { $text }
@@ -183,18 +164,6 @@ system-monitor-tip-power-total = machine { $power }
 # $charge is a share such as "80%"; $left how long it lasts (may be empty).
 system-monitor-tip-battery-value = { $charge } on battery { $left }
 system-monitor-tip-battery-charging = { $charge } plugged in { $left }
-# The tooltip's pills: coding agents working, and waiting for their user.
-system-monitor-tip-working = { $count } working
-system-monitor-tip-waiting = { $count } waiting
-system-monitor-tip-agents-value = { $working } working · { $waiting } waiting
-system-monitor-tip-jobs = { $jobs ->
-    [one] 1 job running
-   *[other] { $jobs } jobs running
-}
-system-monitor-tip-alerts = { $alerts ->
-    [one] 1 alert
-   *[other] { $alerts } alerts
-}
 
 ## Sensors, grouped as bedside's sensors box groups them.
 

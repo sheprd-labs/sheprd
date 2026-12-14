@@ -24,7 +24,7 @@ mod tip_card;
 pub(super) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(feature = "bedside")]
-use crate::system_load::{Glance, bedside::Counts};
+use crate::system_load::Glance;
 #[cfg(feature = "bedside")]
 use bedside_client::{Info, testing::FakeDaemon};
 #[cfg(feature = "bedside")]
@@ -32,12 +32,12 @@ use std::sync::Arc;
 
 /// A Linux box with four cores, an NVIDIA card, two filesystems, a disk,
 /// an interface, two temperature sensors, a fan, power and a battery,
-/// serving processes, ports, agents, jobs and alerts.
+/// serving processes and ports.
 #[cfg(feature = "bedside")]
 pub(super) const INFO: &str = "proto=4\nhost=box\nversion=0.4.0\nos=linux\ncpu=Ryzen 5\n\
 cores=4\nboot=1000\ninterval=1\ngpu.g0=RTX 3090\n\
 gpu_series.g0=nvidia,g0.u,g0.mem,g0.memt,g0.pw,g0.t\nfs.root=/\nfs.data=/data\nhome_fs=root\n\
-fan.0=CPU fan\nprocs=cpu,mem\nagents=claude\njobs=1\nalerts=1\n\
+fan.0=CPU fan\nprocs=cpu,mem\n\
 price_per_kwh=0.30\ncurrency=$\n";
 
 #[cfg(feature = "bedside")]
@@ -74,7 +74,7 @@ pub(super) const SERIES: &[(&str, u32)] = &[
     ("t.cpu", 1),
     ("t.nvme0", 1),
     ("fan.0", 1),
-    ("p.wall", 10),
+    ("p.sys", 10),
     ("p.pkg", 10),
     ("batt", 1),
     ("ac", 1),
@@ -109,12 +109,6 @@ pub(super) fn glance(time: i64, cpu: f64) -> Arc<Glance> {
     Arc::new(Glance {
         info: Arc::new(Info::parse(INFO.as_bytes())),
         sample,
-        counts: Counts {
-            agents_working: Some(2),
-            agents_waiting: Some(1),
-            jobs: Some(3),
-            alerts: Some(1),
-        },
         recent: [10., 30., 42.].into(),
     })
 }
@@ -126,7 +120,6 @@ pub(super) fn later(first: &Glance, time: i64, cpu: f64) -> Arc<Glance> {
     Arc::new(Glance {
         info: first.info.clone(),
         sample: next.sample.clone(),
-        counts: first.counts,
         recent: first.recent.clone(),
     })
 }

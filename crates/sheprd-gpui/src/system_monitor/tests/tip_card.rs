@@ -1,6 +1,6 @@
-//! The tooltip of a bedside host's load: a card with a row per part, the
-//! CPU's recent samples and the counts as pills, read from the glance the
-//! sampler holds, so hovering asks the daemon nothing.
+//! The tooltip of a bedside host's load: a card with a row per part and
+//! the CPU's recent samples, read from the glance the sampler holds, so
+//! hovering asks the daemon nothing.
 use super::{
     INFO, SERIAL,
     page::{draw, window},
@@ -24,7 +24,7 @@ fn hover(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn the_card_has_a_row_per_part_the_cpu_graph_and_the_counts(cx: &mut gpui::TestAppContext) {
+fn the_card_has_a_row_per_part_and_the_cpu_graph(cx: &mut gpui::TestAppContext) {
     let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
     let (_view, cx) = window(cx, true);
     assert!(cx.debug_bounds("system-load-tip").is_none());
@@ -42,7 +42,6 @@ fn the_card_has_a_row_per_part_the_cpu_graph_and_the_counts(cx: &mut gpui::TestA
         "system-load-tip-sensors",
         "system-load-tip-power",
         "system-load-tip-battery",
-        "system-load-tip-counts",
     ] {
         let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("{row}"));
         assert!(tip.contains(&bounds.origin), "{row} in the card");

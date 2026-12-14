@@ -373,8 +373,7 @@ fn sensor_name(series: &str) -> String {
 
 /// The power series bedside reads, measured whole first, then by part.
 // i18n: data
-const POWER: [&str; 14] = [
-    "p.wall",
+const POWER: [&str; 13] = [
     "p.sys",
     "p.in",
     "p.pkg",
@@ -420,12 +419,11 @@ fn battery(names: &Names) -> Vec<Chart> {
     [charge, power].into_iter().flatten().collect()
 }
 
-/// Whole-machine power, the first a host measures: at the wall, the
-/// whole Mac, from the adapter; else none (the parts' sum leaves out the
-/// rest of the machine).
+/// Whole-machine power, the first a host measures: the whole Mac, from the
+/// adapter; else none (the parts' sum leaves out the rest of the machine).
 pub(crate) fn total_power(chart: &Chart) -> Option<&Line> {
     chart
         .lines
         .iter()
-        .find(|line| POWER[..3].contains(&&*line.series))
+        .find(|line| POWER[..2].contains(&&*line.series))
 }

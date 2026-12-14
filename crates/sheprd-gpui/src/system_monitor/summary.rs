@@ -1,9 +1,8 @@
 //! A bedside host at a glance, read from its newest sample and its
 //! daemon's info for the rich tooltip: what the host is, CPU with each
 //! core, load, memory and swap, each GPU, its filesystems, network,
-//! the hottest sensor and fans, power and battery, and what its agents,
-//! jobs and alerts amount to. Each part is None, or empty, where the host
-//! does not report it.
+//! the hottest sensor and fans, and power and battery. Each part is None,
+//! or empty, where the host does not report it.
 
 use crate::system_load::Glance;
 use bedside_client::{Info, OwnedSample, proto::info::Os, series};
@@ -90,7 +89,6 @@ pub(crate) struct Summary {
     pub fan: Option<f32>,
     pub power: Power,
     pub battery: Option<Battery>,
-    pub counts: crate::system_load::bedside::Counts,
 }
 
 impl Summary {
@@ -153,7 +151,7 @@ impl Summary {
                 .max_by(f32::total_cmp),
             power: Power {
                 cpu: get(series::P_PKG).or_else(|| get(series::P_CPU)),
-                total: [series::P_WALL, series::P_SYS, series::P_IN]
+                total: [series::P_SYS, series::P_IN]
                     .into_iter()
                     .find_map(|name| get(name).filter(|watts| *watts > 0.)),
             },
@@ -162,7 +160,6 @@ impl Summary {
                 plugged: get(series::AC).map(|ac| ac > 0.),
                 minutes: get("batt.min").filter(|minutes| *minutes > 0.), // i18n: data
             }),
-            counts: glance.counts,
         }
     }
 }

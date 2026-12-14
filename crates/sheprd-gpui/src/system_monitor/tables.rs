@@ -1,8 +1,8 @@
 //! The list panel beside a bedside host's graphs: its top processes
 //! (sorted by CPU or memory, a click on the column away), or, a click on
-//! the panel's title line away, its listening ports, coding agents, running
-//! jobs or alerts. A list shows only for a daemon that serves it; until its
-//! first answer it says it is reading, and a failed answer shows why.
+//! the panel's title line away, its listening ports. A list shows only for
+//! a daemon that serves it; until its first answer it says it is reading,
+//! and a failed answer shows why.
 
 use super::{Page, feed::Part, format};
 use crate::{
@@ -10,9 +10,8 @@ use crate::{
     browser::{Slot, TabId},
     devices_overview::Look,
     i18n::fl,
-    system_load::bedside::records::{Agent, AgentState, Job},
 };
-use bedside_client::{Info, Listening, Processes, SortKey, proto::alerts::Alerts};
+use bedside_client::{Info, Listening, Processes, SortKey};
 use gpui::{prelude::*, *};
 
 const ROW_HEIGHT: f32 = 16.;
@@ -31,19 +30,10 @@ pub(crate) enum List {
     #[default]
     Processes,
     Ports,
-    Agents,
-    Jobs,
-    Alerts,
 }
 
 impl List {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Processes,
-        Self::Ports,
-        Self::Agents,
-        Self::Jobs,
-        Self::Alerts,
-    ];
+    pub(crate) const ALL: [Self; 2] = [Self::Processes, Self::Ports];
 
     /// Whether the host's daemon serves it.
     pub(crate) fn served(self, info: &Info) -> bool {
@@ -51,9 +41,6 @@ impl List {
             Self::Processes => info.serves_procs(),
             // Every protocol 4 daemon lists its listening sockets.
             Self::Ports => true,
-            Self::Agents => info.serves_agents(),
-            Self::Jobs => info.tracks_jobs(),
-            Self::Alerts => info.serves_alerts(),
         }
     }
 
@@ -61,9 +48,6 @@ impl List {
         match self {
             Self::Processes => "processes", // i18n: data
             Self::Ports => "ports",         // i18n: data
-            Self::Agents => "agents",       // i18n: data
-            Self::Jobs => "jobs",           // i18n: data
-            Self::Alerts => "alerts",       // i18n: data
         }
     }
 
@@ -71,9 +55,6 @@ impl List {
         match self {
             Self::Processes => fl!("system-monitor-processes"),
             Self::Ports => fl!("system-monitor-ports"),
-            Self::Agents => fl!("system-monitor-agents"),
-            Self::Jobs => fl!("system-monitor-jobs"),
-            Self::Alerts => fl!("system-monitor-alerts"),
         }
     }
 
@@ -81,9 +62,6 @@ impl List {
         match self {
             Self::Processes => Part::Processes,
             Self::Ports => Part::Listening,
-            Self::Agents => Part::Agents,
-            Self::Jobs => Part::Jobs,
-            Self::Alerts => Part::Alerts,
         }
     }
 }
@@ -120,7 +98,6 @@ pub(super) fn list_panel(
     };
     let theme = look.theme;
     let data = &page.data;
-    let now = bedside_client::proto::unix_secs(std::time::SystemTime::now());
     let rows = match shown {
         List::Processes => data
             .processes
@@ -130,18 +107,6 @@ pub(super) fn list_panel(
             .listening
             .as_ref()
             .map(|answer| ports(look, answer, narrow, width)),
-        List::Agents => data
-            .agents
-            .as_deref()
-            .map(|answer| agents(look, answer, now, width)),
-        List::Jobs => data
-            .jobs
-            .as_deref()
-            .map(|answer| jobs(look, answer, now, width)),
-        List::Alerts => data
-            .alerts
-            .as_ref()
-            .map(|answer| alerts(look, answer, now, width)),
     };
     let error = data.errors.get(&shown.part());
     let missing = rows.is_none();
@@ -466,152 +431,5 @@ fn ports(look: &Look, answer: &Listening, narrow: bool, width: f32) -> Table {
             .listeners
             .is_empty()
             .then(|| fl!("system-monitor-ports-none")),
-    }
-}
-
-const AGENT_COLUMNS: [f32; 5] = [80., 80., 72., 80., 0.];
-
-fn agents(look: &Look, answer: &[Agent], now: i64, width: f32) -> Table {
-    let room = room(look, width, &AGENT_COLUMNS);
-    let rows = answer.iter().enumerate().map(|(index, agent)| {
-        let doing = [&agent.title, &agent.branch, &agent.repo, &agent.model]
-            .into_iter()
-            .find_map(|text| text.as_deref().filter(|text| !text.is_empty()))
-            .unwrap_or_default()
-            .to_owned();
-        row(
-            vec![
-                text(agent.kind.clone()),
-                text(match agent.state {
-                    AgentState::Working => fl!("system-monitor-agent-working"),
-                    AgentState::Idle => fl!("system-monitor-agent-waiting"),
-                    AgentState::Recent => fl!("system-monitor-agent-recent"),
-                }),
-                mono(
-                    look,
-                    agent
-                        .cpu
-                        .map(|cpu| format::value(cpu as f32, format::Unit::Percent))
-                        .unwrap_or_default(),
-                ),
-                mono(
-                    look,
-                    agent
-                        .start
-                        .map(|start| crate::ago::text(crate::ago::since(start, now)))
-                        .unwrap_or_default(),
-                ),
-                last(look, &doing, room, "agents", index), // i18n: data
-            ],
-            &AGENT_COLUMNS,
-        )
-    });
-    Table {
-        head: Some(row(
-            vec![
-                head(look, fl!("system-monitor-column-agent")),
-                head(look, fl!("system-monitor-column-state")),
-                head(look, fl!("system-monitor-column-cpu")),
-                head(look, fl!("system-monitor-column-started")),
-                head(look, fl!("system-monitor-column-doing")),
-            ],
-            &AGENT_COLUMNS,
-        )),
-        rows: rows.collect(),
-        empty: answer.is_empty().then(|| fl!("system-monitor-agents-none")),
-    }
-}
-
-const JOB_COLUMNS: [f32; 4] = [72., 80., 80., 0.];
-
-fn jobs(look: &Look, answer: &[Job], now: i64, width: f32) -> Table {
-    let room = room(look, width, &JOB_COLUMNS);
-    let rows = answer.iter().enumerate().map(|(index, job)| {
-        row(
-            vec![
-                mono(
-                    look,
-                    job.now
-                        .cpu
-                        .map(|cores| fl!("system-monitor-cores", cores = format!("{cores:.1}")))
-                        .unwrap_or_default(),
-                ),
-                mono(
-                    look,
-                    job.now
-                        .mem
-                        .map(|mib| format::value(mib as f32, format::Unit::Mib))
-                        .unwrap_or_default(),
-                ),
-                mono(
-                    look,
-                    job.start
-                        .map(|start| crate::ago::text(crate::ago::since(start, now)))
-                        .unwrap_or_default(),
-                ),
-                last(look, job.name(), room, "jobs", index), // i18n: data
-            ],
-            &JOB_COLUMNS,
-        )
-    });
-    Table {
-        head: Some(row(
-            vec![
-                head(look, fl!("system-monitor-column-cpu")),
-                head(look, fl!("system-monitor-column-memory")),
-                head(look, fl!("system-monitor-column-started")),
-                head(look, fl!("system-monitor-column-job")),
-            ],
-            &JOB_COLUMNS,
-        )),
-        rows: rows.collect(),
-        empty: answer.is_empty().then(|| fl!("system-monitor-jobs-none")),
-    }
-}
-
-const ALERT_COLUMNS: [f32; 3] = [72., 96., 0.];
-
-fn alerts(look: &Look, answer: &Alerts, now: i64, width: f32) -> Table {
-    let theme = look.theme;
-    let room = room(look, width, &ALERT_COLUMNS);
-    let rows = answer.list.iter().enumerate().map(|(index, alert)| {
-        let active = alert.state == bedside_client::proto::alerts::State::Active;
-        row(
-            vec![
-                div()
-                    .text_color(rgb(if active {
-                        theme.ink(theme.palette[1])
-                    } else {
-                        theme.muted
-                    }))
-                    .child(if active {
-                        fl!("system-monitor-alert-active")
-                    } else {
-                        fl!("system-monitor-alert-cleared")
-                    })
-                    .into_any_element(),
-                mono(look, crate::ago::text(crate::ago::since(alert.since, now))),
-                last(
-                    look,
-                    if alert.msg.is_empty() {
-                        &alert.rule
-                    } else {
-                        &alert.msg
-                    },
-                    room,
-                    "alerts", // i18n: data
-                    index,
-                ),
-            ],
-            &ALERT_COLUMNS,
-        )
-    });
-    Table {
-        head: None,
-        rows: rows.collect(),
-        empty: answer
-            .list
-            .is_empty()
-            .then(|| fl!("system-monitor-alerts-none")),
     }
 }

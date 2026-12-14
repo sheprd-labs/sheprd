@@ -6,10 +6,10 @@
 //!
 //! Graphs over a chosen span (live, an hour, a day, a week) come from the
 //! daemon's history and, while live, from the samples the host's load
-//! sampler already reads; tables of processes, listening ports, coding
-//! agents, jobs and alerts come from requests a reader (`feed`) sends on
-//! that sampler's connection while the tab is on screen. A device without
-//! bedside shows what Sheprd samples itself, and says what bedside adds.
+//! sampler already reads; tables of processes and listening ports come
+//! from requests a reader (`feed`) sends on that sampler's connection
+//! while the tab is on screen. A device without bedside shows what Sheprd
+//! samples itself, and says what bedside adds.
 //!
 //! Like the Devices overview, it is a tab rather than a popover: its
 //! graphs and tables want room, it can sit in a group of its own beside

@@ -25,7 +25,7 @@ fn the_system_monitor_shows_only_messages_and_its_hosts_names() {
         data.extend(
             [
                 "box", "Ryzen 5", "RTX 3090", "nvme0n1", "eth0", "/", "/data", "cpu", "nvme0",
-                "CPU fan", "p.wall", "p.pkg", "bedside",
+                "CPU fan", "p.sys", "p.pkg", "bedside",
             ]
             .map(str::to_owned),
         );

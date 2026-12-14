@@ -11,8 +11,8 @@ use super::{
     feed::{Part, Update, Wants},
     span::Span,
 };
-use crate::system_load::{Glance, bedside::records};
-use bedside_client::{Info, Listening, Processes, SortKey, proto::alerts::Alerts};
+use crate::system_load::Glance;
+use bedside_client::{Info, Listening, Processes, SortKey};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug, Default)]
@@ -36,9 +36,6 @@ pub(crate) struct Data {
     pub charts: Charts,
     pub processes: Option<Processes>,
     pub listening: Option<Listening>,
-    pub agents: Option<Vec<records::Agent>>,
-    pub jobs: Option<Vec<records::Job>>,
-    pub alerts: Option<Alerts>,
     /// Every sensor reading, in bedside's group order.
     pub sensors: Option<Arc<[super::sensors::Entry]>>,
     /// Why each kind's last answer failed, for display.
@@ -92,9 +89,6 @@ impl Data {
             Update::History(..) => Some(Part::History),
             Update::Processes(_) => Some(Part::Processes),
             Update::Listening(_) => Some(Part::Listening),
-            Update::Agents(_) => Some(Part::Agents),
-            Update::Jobs(_) => Some(Part::Jobs),
-            Update::Alerts(_) => Some(Part::Alerts),
             Update::Sensors(_) => Some(Part::Sensors),
             Update::Failed(..) | Update::Unlinked => None,
         };
@@ -120,9 +114,6 @@ impl Data {
             }
             Update::Processes(processes) => self.processes = Some(processes),
             Update::Listening(listening) => self.listening = Some(listening),
-            Update::Agents(agents) => self.agents = Some(agents),
-            Update::Jobs(jobs) => self.jobs = Some(jobs),
-            Update::Alerts(alerts) => self.alerts = Some(alerts),
             Update::Sensors(sensors) => self.sensors = Some(sensors),
             Update::Failed(part, error) => {
                 // The display boundary: the cause says what went wrong.

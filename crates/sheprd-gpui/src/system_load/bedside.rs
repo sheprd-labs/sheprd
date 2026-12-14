@@ -22,10 +22,9 @@ mod backfill;
 mod glance;
 mod link;
 mod read;
-pub(crate) mod records;
 
 pub(super) use backfill::Backfill;
-pub(crate) use glance::{Counter, Counts, Glance};
+pub(crate) use glance::Glance;
 pub(super) use link::register;
 #[cfg(test)]
 pub(crate) use link::register_for_tests;
@@ -246,8 +245,6 @@ pub(super) struct Bedside {
     info: std::sync::Arc<Info>,
     /// The newest sample read, whole.
     last: Option<OwnedSample>,
-    /// The counts no sample carries.
-    counter: Counter,
     /// The CPU's recent shares.
     recent: glance::Recent,
 }
@@ -318,7 +315,6 @@ impl Bedside {
         Ok(Self {
             info: shared,
             last: None,
-            counter: Counter::default(),
             recent: glance::Recent::default(),
             link: std::sync::Arc::new(Link::new(info, live, events, channel)),
             host,
@@ -402,17 +398,15 @@ impl Bedside {
                 Err(error) => return Err(failed(error)),
             }
         };
-        self.counter.refresh(&self.link, Instant::now());
         Ok(sample)
     }
 
-    /// The newest sample whole, with the daemon's info and counts; None
-    /// before the first.
+    /// The newest sample whole, with the daemon's info; None before the
+    /// first.
     pub(super) fn glance(&self) -> Option<Glance> {
         Some(Glance {
             info: self.info.clone(),
             sample: self.last.clone()?,
-            counts: self.counter.counts,
             recent: self.recent.shared.clone(),
         })
     }

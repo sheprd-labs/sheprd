@@ -34,11 +34,10 @@ const CORES: usize = 96;
 
 /// The rich tooltip's view: a small card in the mobile app's manner. The
 /// host and its uptime, what it is, then a row per part with a label, a
-/// thin meter, its share and a word more, the CPU's recent samples as a
-/// small bar graph, and the agents, jobs and alerts as pills. Everything is
-/// read from the glance the sampler already holds: showing it asks the
-/// daemon nothing. While it shows, it follows the newer glances the
-/// window publishes ([`Live`]).
+/// thin meter, its share and a word more, and the CPU's recent samples as
+/// a small bar graph. Everything is read from the glance the sampler
+/// already holds: showing it asks the daemon nothing. While it shows, it
+/// follows the newer glances the window publishes ([`Live`]).
 pub(crate) struct Tip {
     pub(crate) host: Host,
     pub(crate) name: SharedString,
@@ -165,18 +164,6 @@ fn metered(
 /// A row of text only.
 fn plain(theme: &Theme, key: &'static str, label: String, text: String) -> Div {
     row(theme, key, label).child(div().min_w_0().text_color(rgb(theme.subtext())).child(text))
-}
-
-/// A count as a small pill in `color`.
-fn pill(theme: &Theme, color: u32, text: String) -> Div {
-    div()
-        .px(px(6.))
-        .rounded_full()
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.background))
-        .bg(rgb(color))
-        .child(text)
 }
 
 impl Render for Tip {
@@ -321,18 +308,6 @@ impl Render for Tip {
                     .map(|minutes| format::value(minutes, Unit::Minutes)),
             ));
         }
-        let pills = pills(theme, summary.counts);
-        if !pills.is_empty() {
-            card = card.child(
-                div()
-                    .debug_selector(|| "system-load-tip-counts".into()) // i18n: data
-                    .pt(px(3.))
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(pills),
-            );
-        }
         if let Some(error) = &self.error {
             card = card.child(div().text_color(rgb(theme.muted)).child(error.clone()));
         }
@@ -378,48 +353,6 @@ fn gpu(theme: &Theme, index: usize, card: &Card) -> Div {
             .text_color(rgb(theme.subtext()))
             .children(detail.into_iter().map(|part| div().flex_none().child(part))),
     )
-}
-
-/// Agents working and waiting, jobs and alerts, each a pill when the
-/// daemon counts it and it is not zero.
-fn pills(theme: &Theme, counts: crate::system_load::bedside::Counts) -> Vec<Div> {
-    let ink = |slot: usize| theme.ink(theme.palette[slot]);
-    [
-        counts
-            .agents_working
-            .filter(|count| *count > 0)
-            .map(|count| {
-                pill(
-                    theme,
-                    ink(4),
-                    fl!("system-monitor-tip-working", count = count),
-                )
-            }),
-        counts
-            .agents_waiting
-            .filter(|count| *count > 0)
-            .map(|count| {
-                pill(
-                    theme,
-                    ink(3),
-                    fl!("system-monitor-tip-waiting", count = count),
-                )
-            }),
-        counts
-            .jobs
-            .filter(|count| *count > 0)
-            .map(|count| pill(theme, ink(6), fl!("system-monitor-tip-jobs", jobs = count))),
-        counts.alerts.filter(|count| *count > 0).map(|count| {
-            pill(
-                theme,
-                ink(1),
-                fl!("system-monitor-tip-alerts", alerts = count),
-            )
-        }),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 /// The CPU's recent samples as a small line with its soft fill, oldest
@@ -499,7 +432,6 @@ pub(crate) struct Lines {
     pub sensors: Option<String>,
     pub power: Option<String>,
     pub battery: Option<String>,
-    pub agents: Option<String>,
 }
 
 pub(crate) fn lines(summary: &Summary) -> Lines {
@@ -609,7 +541,6 @@ pub(crate) fn lines(summary: &Summary) -> Lines {
                 ),
             }
         }),
-        agents: agents(summary),
     }
 }
 
@@ -641,34 +572,6 @@ fn volume(fs: &Filesystem) -> String {
         free = format::value(fs.available, Unit::Mib),
         size = format::value(fs.size, Unit::Mib)
     )
-}
-
-/// Agents working and waiting, jobs running and alerts active, as far as
-/// the daemon counts them.
-fn agents(summary: &Summary) -> Option<String> {
-    let counts = summary.counts;
-    let parts: Vec<String> = [
-        counts
-            .agents_working
-            .zip(counts.agents_waiting)
-            .map(|(working, waiting)| {
-                fl!(
-                    "system-monitor-tip-agents-value",
-                    working = working,
-                    waiting = waiting
-                )
-            }),
-        counts
-            .jobs
-            .map(|jobs| fl!("system-monitor-tip-jobs", jobs = jobs)),
-        counts
-            .alerts
-            .map(|alerts| fl!("system-monitor-tip-alerts", alerts = alerts)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    (!parts.is_empty()).then(|| parts.join(" \u{b7} ")) // i18n: data
 }
 
 /// The tooltip's lines as text, for a layout whose tooltips are text.
@@ -706,7 +609,6 @@ pub(crate) fn summary_text(name: &str, glance: &Glance) -> String {
             labelled(fl!("system-monitor-tip-sensors"), lines.sensors),
             labelled(fl!("system-monitor-tip-power"), lines.power),
             labelled(fl!("system-monitor-tip-battery"), lines.battery),
-            labelled(fl!("system-monitor-tip-agents"), lines.agents),
             Some(fl!("system-monitor-tip-open")),
         ]
         .into_iter()

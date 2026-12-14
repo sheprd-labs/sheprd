@@ -62,9 +62,6 @@ fn a_wide_tab_is_one_grid_with_the_processes_on_the_right(cx: &mut gpui::TestApp
         "system-monitor-section-battery",
         "system-monitor-cores",
         "system-monitor-list-ports",
-        "system-monitor-list-agents",
-        "system-monitor-list-jobs",
-        "system-monitor-list-alerts",
     ] {
         bounds(cx, part);
     }

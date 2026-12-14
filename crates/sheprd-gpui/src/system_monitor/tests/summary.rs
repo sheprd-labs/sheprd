@@ -42,23 +42,13 @@ fn the_box_at_a_glance() {
         (battery.charge, battery.plugged, battery.minutes),
         (80., Some(true), Some(95.))
     );
-    assert_eq!(summary.counts.agents_working, Some(2));
 }
 
 #[test]
 fn the_text_tooltip_has_every_part_the_host_reports() {
     let glance = glance(5_000, 42.);
     let text = crate::i18n::leak_tests::unmarked(&tip::summary_text("box", &glance));
-    for part in [
-        "box",
-        "Ryzen 5",
-        "42%",
-        "RTX 3090",
-        "71 °C",
-        "2 working",
-        "3 jobs running",
-        "1 alert",
-    ] {
+    for part in ["box", "Ryzen 5", "42%", "RTX 3090", "71 °C"] {
         assert!(text.contains(part), "{part} in {text}");
     }
     // A host reporting little leaves the rest out.
