@@ -162,6 +162,40 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
         .map(|line| shape_line(line, columns))
         .collect();
     let mut total = chart.total.as_ref().map(|line| shape_line(line, columns));
+    if chart.title == Title::Memory
+        && chart.form == Form::Stacked
+        && let Some(cache_idx) = lines.iter().position(|line| line.label == Label::Cache)
+    {
+        // Match bedside's disjoint `mem_parts`: cap `Cache` to what the other
+        // memory bands and `mem.free` leave out of 100%, so Linux's
+        // `Buffers + Cached + SReclaimable` never double-counts pages already
+        // included in `mem.used` (`MemTotal - MemAvailable`) or hides free RAM.
+        let free = chart
+            .reserve
+            .as_ref()
+            .map(|(series, of)| shape_share(series, of, columns));
+        let count = lines[cache_idx].values.len();
+        let capped: Arc<[Option<f32>]> = (0..count)
+            .map(|index| {
+                let raw_cache = lines[cache_idx].values[index]?;
+                let used_sum: f32 = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, _)| idx != cache_idx)
+                    .filter_map(|(_, line)| line.values.get(index).copied().flatten())
+                    .map(|value| value.max(0.))
+                    .sum();
+                let free_pct = free
+                    .as_deref()
+                    .and_then(|values| values.get(index).copied().flatten())
+                    .unwrap_or(0.)
+                    .max(0.);
+                let rest = (100. - used_sum - free_pct).max(0.);
+                Some(raw_cache.min(rest))
+            })
+            .collect();
+        lines[cache_idx] = shaped_from(Label::Cache, Unit::Percent, capped);
+    }
     if chart.fill_remainder
         && let Some(cap) = &total
     {
@@ -266,19 +300,25 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
 }
 
 fn shape_line(line: &Line, columns: &Columns) -> Shaped {
-    let values: Arc<[Option<f32>]> = match columns.column(&line.series) {
-        Some(column) => match line.of.as_deref().and_then(|of| columns.column(of)) {
-            Some(whole) => column
-                .iter()
-                .zip(whole)
-                .map(|(part, whole)| share(*part, *whole))
-                .collect(),
-            None if line.of.is_some() => vec![None; columns.len()].into(),
-            None => column.iter().copied().collect(),
+    let values: Arc<[Option<f32>]> = match &line.of {
+        Some(of) => shape_share(&line.series, of, columns),
+        None => match columns.column(&line.series) {
+            Some(column) => column.iter().copied().collect(),
+            None => vec![None; columns.len()].into(),
         },
-        None => vec![None; columns.len()].into(),
     };
     shaped_from(line.label.clone(), line.unit, values)
+}
+
+fn shape_share(series: &str, of: &str, columns: &Columns) -> Arc<[Option<f32>]> {
+    match (columns.column(series), columns.column(of)) {
+        (Some(column), Some(whole)) => column
+            .iter()
+            .zip(whole)
+            .map(|(part, whole)| share(*part, *whole))
+            .collect(),
+        _ => vec![None; columns.len()].into(),
+    }
 }
 
 fn shaped_from(label: Label, unit: Unit, values: Arc<[Option<f32>]>) -> Shaped {

@@ -395,6 +395,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
         Form::Mirrored => graph::Mode::Mirrored,
     };
     let mirrored = chart.form == Form::Mirrored && chart.lines.len() >= 2;
+    let badge_bg = Hsla::from(rgb(theme.surface)).opacity(0.90);
     let overlays = if mirrored {
         let upper = &chart.lines[0];
         let lower = &chart.lines[1];
@@ -405,12 +406,19 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
             lower = words::label(&lower.label)
         );
         let mut items = vec![
-            div().absolute().top_0().right_0().child(
-                look.mono(value(upper))
-                    .text_size(px(look.ui.size + 3.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(line_color(theme, kind, 0, 0, chart))),
-            ),
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .px_1()
+                .rounded(px(2.))
+                .bg(badge_bg)
+                .child(
+                    look.mono(value(upper))
+                        .text_size(px(look.ui.size + 3.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(line_color(theme, kind, 0, 0, chart))),
+                ),
             div()
                 .debug_selector(move || split_selector.clone())
                 .absolute()
@@ -422,14 +430,21 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                 .bg(rgb(theme.surface))
                 .whitespace_nowrap()
                 .text_size(px((look.ui.size - 2.).max(9.)))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(theme.subtext()))
                 .child(split_text),
-            div().absolute().bottom_0().right_0().child(
-                look.mono(value(lower))
-                    .text_size(px(look.ui.size + 3.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(line_color(theme, kind, 0, 1, chart))),
-            ),
+            div()
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .px_1()
+                .rounded(px(2.))
+                .bg(badge_bg)
+                .child(
+                    look.mono(value(lower))
+                        .text_size(px(look.ui.size + 3.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(line_color(theme, kind, 0, 1, chart))),
+                ),
         ];
         if chart.unit == Unit::Percent {
             let cap = format::value(chart.ceiling, chart.unit);
@@ -441,10 +456,13 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                     .absolute()
                     .top_0()
                     .left_1()
+                    .px_1()
+                    .rounded(px(2.))
+                    .bg(badge_bg)
                     .child(
                         look.mono(cap.clone())
                             .text_size(look.small())
-                            .text_color(rgb(theme.muted)),
+                            .text_color(rgb(theme.subtext())),
                     ),
             );
             items.push(
@@ -453,10 +471,13 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                     .absolute()
                     .bottom_0()
                     .left_1()
+                    .px_1()
+                    .rounded(px(2.))
+                    .bg(badge_bg)
                     .child(
                         look.mono(cap)
                             .text_size(look.small())
-                            .text_color(rgb(theme.muted)),
+                            .text_color(rgb(theme.subtext())),
                     ),
             );
         }
@@ -489,6 +510,10 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                     .absolute()
                     .top_0()
                     .right_0()
+                    .px_1()
+                    .py(px(1.))
+                    .rounded(px(3.))
+                    .bg(badge_bg)
                     .flex()
                     .flex_col()
                     .items_end()
@@ -502,7 +527,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                         look.mono(range)
                             .debug_selector(move || range_selector.clone())
                             .text_size(look.small())
-                            .text_color(rgb(theme.muted))
+                            .text_color(rgb(theme.subtext()))
                     }))
             })
             .into_iter()

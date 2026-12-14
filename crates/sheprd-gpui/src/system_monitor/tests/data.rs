@@ -319,3 +319,143 @@ fn cpu_gpu_and_memory_keep_fixed_100_ceiling_while_network_and_power_autoscale()
     );
     assert_eq!(power.lines.len(), 6, "5 rails + Other");
 }
+
+#[test]
+fn memory_caps_linux_cache_by_mem_free_and_keeps_macos_disjoint_under_100() {
+    // Real live readings from lin-big-omarchy (64,233 MiB Linux host):
+    // sample 0: raw app+wired+zram+cache = 65,140 MiB (101.4% > 100%) while mem.free = 2,784 MiB (4.33%)
+    // sample 1: raw app+wired+zram+cache = 57,027 MiB (88.8%) while mem.free = 10,844 MiB (16.88%)
+    // sample 2: screenshot-like 28% + 1% + 1% + 73% raw cache = 103% with 2% free
+    let linux = Info::parse(b"proto=4\nos=linux\n");
+    let catalog = Catalog::of(
+        &linux,
+        [
+            "mem.total",
+            "mem.used",
+            "mem.app",
+            "mem.wired",
+            "zram.mem",
+            "mem.cache",
+            "mem.free",
+        ],
+    );
+    let cols = frame_multi(&[
+        ("mem.total", &[64_233, 64_233, 64_233]),
+        ("mem.used", &[20_988, 10_973, 19_270]),
+        ("mem.app", &[19_293, 9_349, 17_985]),
+        ("mem.wired", &[804, 734, 642]),
+        ("zram.mem", &[890, 890, 642]),
+        ("mem.cache", &[44_153, 46_054, 46_890]),
+        ("mem.free", &[2_784, 10_844, 1_285]),
+    ]);
+    let shaped = Charts::shape(&catalog, &cols);
+    let mem = &shaped.section(Kind::Memory).unwrap().charts[0];
+    assert_eq!(mem.form, Form::Stacked);
+    assert_eq!(mem.ceiling, 100.);
+
+    // Every sample matches bedside's `mem_parts`: cache = min(raw_cache, 100 - used - free),
+    // so bands sum to `100 - free` (never > 100%, leaving true free RAM empty at the top).
+    let expected_free = [
+        2_784. / 64_233. * 100.,
+        10_844. / 64_233. * 100.,
+        1_285. / 64_233. * 100.,
+    ];
+    for (idx, free_pct) in expected_free.iter().enumerate() {
+        let sum: f32 = mem
+            .lines
+            .iter()
+            .map(|line| line.values[idx].expect("value present"))
+            .sum();
+        assert!(sum <= 100., "sample {idx} summed to {sum}% > 100%");
+        assert!(
+            ((100. - sum) - free_pct).abs() < 0.05,
+            "sample {idx}: empty headroom {:.2}% should match mem.free {:.2}% (sum={sum:.2}%)",
+            100. - sum,
+            free_pct
+        );
+    }
+    // Latest Cache reading (legend) is also capped (~68%, not 73%).
+    let cache = mem
+        .lines
+        .iter()
+        .find(|line| line.label == Label::Cache)
+        .unwrap();
+    assert!(
+        cache.latest.unwrap() < 69.,
+        "capped cache should be ~68%, got {:?}",
+        cache.latest
+    );
+
+    // Real live readings from MacBookPro (32,768 MiB macOS host):
+    // app+wired+comp+cache already fits beneath `total - free`, so Cache is untouched.
+    let mac = Info::parse(b"proto=4\nos=macos\n");
+    let mac_catalog = Catalog::of(
+        &mac,
+        [
+            "mem.total",
+            "mem.used",
+            "mem.app",
+            "mem.wired",
+            "mem.comp",
+            "mem.cache",
+            "mem.free",
+        ],
+    );
+    let mac_cols = frame_multi(&[
+        ("mem.total", &[32_768, 32_768]),
+        ("mem.used", &[21_976, 26_511]),
+        ("mem.app", &[11_852, 18_992]),
+        ("mem.wired", &[3_594, 3_614]),
+        ("mem.comp", &[6_530, 3_904]),
+        ("mem.cache", &[7_624, 5_033]),
+        ("mem.free", &[2_697, 536]),
+    ]);
+    let mac_shaped = Charts::shape(&mac_catalog, &mac_cols);
+    let mac_mem = &mac_shaped.section(Kind::Memory).unwrap().charts[0];
+    assert_eq!(mac_mem.ceiling, 100.);
+    let mac_cache = mac_mem
+        .lines
+        .iter()
+        .find(|line| line.label == Label::Cache)
+        .unwrap();
+    assert!(
+        (mac_cache.values[0].unwrap() - (7_624. / 32_768. * 100.)).abs() < 0.05,
+        "macOS cache untouched when disjoint: {:?}",
+        mac_cache.values[0]
+    );
+    let mac_sum_0: f32 = mac_mem
+        .lines
+        .iter()
+        .map(|line| line.values[0].unwrap())
+        .sum();
+    assert!(
+        (mac_sum_0 - 90.33).abs() < 0.1,
+        "macOS leaves ~9.7% free at top, got sum {mac_sum_0:.2}%"
+    );
+
+    // Older daemon without `mem.free`: cache still caps at `100 - used` so bands never exceed 100%.
+    let no_free_catalog = Catalog::of(
+        &linux,
+        [
+            "mem.total",
+            "mem.used",
+            "mem.app",
+            "mem.wired",
+            "zram.mem",
+            "mem.cache",
+        ],
+    );
+    let no_free_shaped = Charts::shape(&no_free_catalog, &cols);
+    let no_free_mem = &no_free_shaped.section(Kind::Memory).unwrap().charts[0];
+    for idx in 0..3 {
+        let sum: f32 = no_free_mem
+            .lines
+            .iter()
+            .map(|line| line.values[idx].unwrap())
+            .sum();
+        assert!(
+            sum <= 100.01,
+            "without mem.free, sample {idx} still caps at 100%, got {sum}"
+        );
+    }
+}

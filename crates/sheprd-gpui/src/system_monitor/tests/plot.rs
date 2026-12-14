@@ -215,3 +215,45 @@ fn macos_and_linux_power_rails_build_disjoint_stacked_polygons() {
     assert_eq!(linux_bands[1][0][0].2, linux_bands[0][0][0].1);
     assert!((linux_bands[1][0][0].1 - 25.).abs() < 0.01);
 }
+
+#[test]
+fn real_linux_and_macos_disjoint_memory_bands_leave_free_headroom_at_100_ceiling() {
+    // Disjoint lin-big-omarchy bands (after mem_parts cache cap) at 100px height, ceiling = 100%:
+    // sample 0: app 30.04% + wired 1.25% + zram 1.39% + cache 62.99% = 95.67% (4.33% free -> y_top = 4.33px)
+    // sample 1: app 14.55% + wired 1.14% + zram 1.39% + cache 66.04% = 83.12% (16.88% free -> y_top = 16.88px)
+    let linux_layers = vec![
+        gaps(&[Some(30.04), Some(14.55)]),
+        gaps(&[Some(1.25), Some(1.14)]),
+        gaps(&[Some(1.39), Some(1.39)]),
+        gaps(&[Some(62.99), Some(66.04)]),
+    ];
+    let bands = plot::stacked_bands(&linux_layers, 40., 100., 100.);
+    // Top of Cache band sits strictly below ceiling (y=0), matching exact free RAM %.
+    assert!(
+        (bands[3][0][0].1 - 4.33).abs() < 0.05,
+        "{:?}",
+        bands[3][0][0]
+    );
+    assert!(
+        (bands[3][0][1].1 - 16.88).abs() < 0.05,
+        "{:?}",
+        bands[3][0][1]
+    );
+    // Used + Kernel + Zram top sits at 100 - 32.68 = 67.32px (sample 0) and 82.92px (sample 1).
+    assert!((bands[2][0][0].1 - 67.32).abs() < 0.05);
+    assert!((bands[2][0][1].1 - 82.92).abs() < 0.05);
+
+    // Real MacBookPro sample: 36.17% app + 10.97% wired + 19.93% comp + 23.27% cache = 90.34% -> y_top = 9.66px.
+    let mac_layers = vec![
+        gaps(&[Some(36.17), Some(36.17)]),
+        gaps(&[Some(10.97), Some(10.97)]),
+        gaps(&[Some(19.93), Some(19.93)]),
+        gaps(&[Some(23.27), Some(23.27)]),
+    ];
+    let mac_bands = plot::stacked_bands(&mac_layers, 40., 100., 100.);
+    assert!(
+        (mac_bands[3][0][0].1 - 9.66).abs() < 0.05,
+        "{:?}",
+        mac_bands[3][0][0]
+    );
+}

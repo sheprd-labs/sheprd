@@ -150,6 +150,7 @@ fn memory_stacks_disjoint_segments_on_macos_and_linux() {
             "mem.wired",
             "zram.mem",
             "mem.cache",
+            "mem.free",
         ],
     );
     let chart = &linux.section(Kind::Memory).unwrap().charts[0];
@@ -158,6 +159,14 @@ fn memory_stacks_disjoint_segments_on_macos_and_linux() {
     assert_eq!(
         labels,
         [&Label::Used, &Label::Kernel, &Label::Zram, &Label::Cache]
+    );
+    assert_eq!(
+        chart.reserve.as_ref().map(|(s, of)| (&**s, &**of)),
+        Some(("mem.free", "mem.total"))
+    );
+    assert!(
+        linux.series().iter().any(|series| &**series == "mem.free"),
+        "mem.free is requested for disjoint cache capping"
     );
 }
 

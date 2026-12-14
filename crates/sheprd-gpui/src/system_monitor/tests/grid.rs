@@ -477,3 +477,93 @@ fn cpu_gpu_scale_labels_and_macos_power_graph_render_cleanly(cx: &mut gpui::Test
     draw(cx);
     assert!(cx.debug_bounds("system-monitor-readout").is_some());
 }
+
+/// Real Linux readings where raw `mem.used + mem.cache` exceeds 100% still
+/// shape into disjoint bands under 100% (leaving `mem.free` empty at top) and
+/// paint the Memory graph, 0% - 100% scale badge, and hover readout cleanly.
+#[gpui::test]
+fn linux_memory_graph_caps_overlapping_cache_and_leaves_free_headroom(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (client, mut daemon) = bedside_client::testing::FakeDaemon::pair().unwrap();
+    let series: &[(&str, u32)] = &[
+        ("cpu", 10),
+        ("mem.total", 1),
+        ("mem.used", 1),
+        ("mem.app", 1),
+        ("mem.wired", 1),
+        ("zram.mem", 1),
+        ("mem.cache", 1),
+        ("mem.free", 1),
+        ("mem.avail", 1),
+    ];
+    daemon.directory(series).unwrap();
+    // Exact lin-big-omarchy reading where raw used+cache = 65,140 / 64,233 = 101.4%.
+    daemon
+        .sample(
+            6_000,
+            &[
+                Some(42.),
+                Some(64_233.),
+                Some(20_988.),
+                Some(19_293.),
+                Some(804.),
+                Some(890.),
+                Some(44_153.),
+                Some(2_784.),
+                Some(43_245.),
+            ],
+        )
+        .unwrap();
+    let mut live = client.subscribe().unwrap();
+    let sample = live
+        .latest_or_wait(Some(std::time::Duration::from_secs(5)))
+        .unwrap()
+        .to_owned();
+    let linux_glance = std::sync::Arc::new(crate::system_load::Glance {
+        info: std::sync::Arc::new(bedside_client::Info::parse(
+            b"proto=4\nhost=lin-big-omarchy\nversion=0.4.0\nos=linux\ncpu=Ryzen 5 5600X\ncores=12\nboot=1000\n",
+        )),
+        sample,
+        recent: [40., 42.].into(),
+    });
+    let (view, cx) = open(cx, 1280., 800.);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.system_load.record_glance(
+                crate::usage::Host::Local,
+                super::page::sample(),
+                linux_glance.clone(),
+            );
+            view.poll_system_monitor(cx);
+        })
+    });
+    draw(cx);
+    let mem_graph = cx
+        .debug_bounds("system-monitor-graph-memory")
+        .expect("memory graph is drawn");
+    assert!(
+        cx.debug_bounds("system-monitor-range-memory").is_some(),
+        "0% - 100% scale badge is drawn"
+    );
+    let (ceiling, band_sum) = view.read_with(cx, |view, _| {
+        let page = view.system_monitor.pages.values().next().unwrap();
+        let mem = &page
+            .data
+            .charts
+            .section(crate::system_monitor::catalog::Kind::Memory)
+            .unwrap()
+            .charts[0];
+        let sum: f32 = mem.lines.iter().filter_map(|line| line.latest).sum();
+        (mem.ceiling, sum)
+    });
+    assert_eq!(ceiling, 100.);
+    assert!(
+        (band_sum - 95.67).abs() < 0.1,
+        "stacked bands sum to 100% - free (95.67%), not 101.4%: {band_sum:.2}%"
+    );
+    cx.simulate_mouse_move(mem_graph.center(), None, gpui::Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("system-monitor-readout").is_some());
+}

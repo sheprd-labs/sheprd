@@ -141,6 +141,11 @@ pub(crate) struct Chart {
     /// Whether a stacked chart synthesizes an `Other` band from
     /// `(total - sum(lines)).max(0)`.
     pub fill_remainder: bool,
+    /// Optional `(series, of)` share (e.g. `("mem.free", "mem.total")`)
+    /// subtracted from 100% before capping a stacked `Cache` band, matching
+    /// bedside's disjoint `mem_parts` formula so Linux page cache never
+    /// double-counts pages already in `mem.used` or hides free RAM.
+    pub reserve: Option<(Arc<str>, Arc<str>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +216,18 @@ impl Catalog {
                 }
             }
         }
+        for (part, whole) in self
+            .sections
+            .iter()
+            .flat_map(|section| &section.charts)
+            .filter_map(|chart| chart.reserve.as_ref())
+        {
+            for name in [part, whole] {
+                if !series.contains(name) {
+                    series.push(name.clone());
+                }
+            }
+        }
         series
     }
 
@@ -230,6 +247,7 @@ fn chart(title: Title, unit: Unit, lines: Vec<Line>, names: &Names) -> Option<Ch
         extras: Vec::new(),
         total: None,
         fill_remainder: false,
+        reserve: None,
     })
 }
 
@@ -284,6 +302,7 @@ fn cpu(names: &Names) -> Vec<Chart> {
         extras: Vec::new(),
         total: None,
         fill_remainder: false,
+        reserve: None,
     });
     [total, load, cores].into_iter().flatten().collect()
 }
@@ -311,17 +330,22 @@ fn memory(info: &Info, names: &Names) -> Vec<Chart> {
             .then(|| Line::share("mem.used", total, Label::Used)); // i18n: data
         (bands, used)
     } else {
+        let used = (names.has("mem.used") && names.has("mem.cache") && names.has(total))
+            .then(|| Line::share("mem.used", total, Label::Used)); // i18n: data
         (
             vec![
                 Line::share("mem.used", total, Label::Used), // i18n: data
                 Line::share("mem.cache", total, Label::Cache), // i18n: data
             ],
-            None,
+            used,
         )
     };
+    let reserve = (names.has("mem.free") && names.has(total))
+        .then(|| (Arc::from("mem.free"), Arc::from(total))); // i18n: data
     let memory = chart(Title::Memory, Unit::Percent, lines, names).map(|mut chart| {
         chart.form = Form::Stacked;
         chart.total = total_line;
+        chart.reserve = reserve;
         chart
     });
     let swap = chart(
@@ -582,6 +606,7 @@ fn power(info: &Info, names: &Names) -> Vec<Chart> {
         extras: Vec::new(),
         total,
         fill_remainder,
+        reserve: None,
     };
     with_extras(Some(chart), extras, names)
         .into_iter()
