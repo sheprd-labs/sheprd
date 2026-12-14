@@ -241,3 +241,81 @@ fn stacked_power_computes_other_remainder_and_stacked_ceiling() {
     assert_eq!(power.total.as_ref().unwrap().latest, Some(300.));
     assert!(power.ceiling >= 300., "ceiling {} >= 300", power.ceiling);
 }
+
+#[test]
+fn cpu_gpu_and_memory_keep_fixed_100_ceiling_while_network_and_power_autoscale() {
+    let info = Info::parse(
+        b"proto=4\nos=macos\ngpu.m0=Apple M1 Pro GPU\ngpu_series.m0=apple,m0.u,m0.mem,m0.memt,p.gpu,m0.t\n",
+    );
+    let catalog = Catalog::of(
+        &info,
+        [
+            "cpu",
+            "m0.u",
+            "mem.total",
+            "mem.used",
+            "mem.app",
+            "mem.wired",
+            "mem.comp",
+            "mem.cache",
+            "n.en0.rx",
+            "n.en0.tx",
+            "p.sys",
+            "p.cpu",
+            "p.gpu",
+            "p.ane",
+            "p.dram",
+            "p.display",
+        ],
+    );
+    // Low utilization across CPU (5-12%), GPU (3-8%), Memory (25% total across bands),
+    // Network (10-18 KiB/s), and Power (12-16 W).
+    let cols = frame_multi(&[
+        ("cpu", &[5, 12]),
+        ("m0.u", &[3, 8]),
+        ("mem.total", &[32_768, 32_768]),
+        ("mem.used", &[6_554, 6_554]),
+        ("mem.app", &[4_915, 4_915]),
+        ("mem.wired", &[1_639, 1_639]),
+        ("mem.comp", &[0, 0]),
+        ("mem.cache", &[1_638, 1_638]),
+        ("n.en0.rx", &[10, 18]),
+        ("n.en0.tx", &[4, 7]),
+        ("p.sys", &[12, 16]),
+        ("p.cpu", &[4, 6]),
+        ("p.gpu", &[1, 1]),
+        ("p.ane", &[0, 0]),
+        ("p.dram", &[1, 2]),
+        ("p.display", &[2, 3]),
+    ]);
+    let shaped = Charts::shape(&catalog, &cols);
+    let cpu = &shaped.section(Kind::Cpu).unwrap().charts[0];
+    assert_eq!(cpu.ceiling, 100., "single-sided CPU stays fixed 0-100%");
+    let merged = charts::merge_cpu_gpu(cpu, shaped.section(Kind::Gpu)).unwrap();
+    assert_eq!(merged.ceiling, 100., "merged CPU/GPU stays fixed 0-100%");
+    let gpu_only = &shaped.section(Kind::Gpu).unwrap().charts[0];
+    assert_eq!(gpu_only.ceiling, 100., "GPU stays fixed 0-100%");
+
+    let memory = &shaped.section(Kind::Memory).unwrap().charts[0];
+    assert_eq!(memory.form, Form::Stacked);
+    assert_eq!(memory.ceiling, 100., "Memory stays fixed 0-100% of RAM");
+    let mem_sum: f32 = memory.lines.iter().filter_map(|line| line.latest).sum();
+    assert!((mem_sum - 25.).abs() < 0.1, "25% RAM used, got {mem_sum}");
+
+    // Network and Power keep relative max auto-scaling.
+    let network = &shaped.section(Kind::Network).unwrap().charts[0];
+    assert_eq!(network.form, Form::Mirrored);
+    assert!(
+        network.ceiling > 18. && network.ceiling < 30.,
+        "network autoscales near peak 18 KiB/s: {}",
+        network.ceiling
+    );
+    let power = &shaped.section(Kind::Power).unwrap().charts[0];
+    assert_eq!(power.form, Form::Stacked);
+    assert!(
+        power.ceiling > 16. && power.ceiling < 30.,
+        "power autoscales near peak 16 W: {}",
+        power.ceiling
+    );
+    assert_eq!(power.lines.len(), 6, "5 rails + Other");
+}

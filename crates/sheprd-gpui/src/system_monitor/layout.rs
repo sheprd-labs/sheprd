@@ -32,7 +32,7 @@ pub(crate) const LIST_HEIGHT: f32 = 340.;
 
 /// The share of the grid's height each band takes: the CPU, the memory,
 /// disks and network band, and the GPU, power and sensors band.
-pub(crate) const BAND_WEIGHTS: [f32; 3] = [34., 34., 32.];
+pub(crate) const BAND_WEIGHTS: [f32; 3] = [33., 33., 34.];
 /// The share of the grid's width the left part takes; the processes get
 /// the rest.
 pub(crate) const LEFT_SHARE: f32 = 0.6;

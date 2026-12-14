@@ -404,7 +404,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
             upper = words::label(&upper.label),
             lower = words::label(&lower.label)
         );
-        vec![
+        let mut items = vec![
             div().absolute().top_0().right_0().child(
                 look.mono(value(upper))
                     .text_size(px(look.ui.size + 3.))
@@ -430,22 +430,61 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(line_color(theme, kind, 0, 1, chart))),
             ),
-        ]
+        ];
+        if chart.unit == Unit::Percent {
+            let cap = format::value(chart.ceiling, chart.unit);
+            let upper_scale = parts.slot.selector(&key("scale-upper", kind));
+            let lower_scale = parts.slot.selector(&key("scale-lower", kind));
+            items.push(
+                div()
+                    .debug_selector(move || upper_scale.clone())
+                    .absolute()
+                    .top_0()
+                    .left_1()
+                    .child(
+                        look.mono(cap.clone())
+                            .text_size(look.small())
+                            .text_color(rgb(theme.muted)),
+                    ),
+            );
+            items.push(
+                div()
+                    .debug_selector(move || lower_scale.clone())
+                    .absolute()
+                    .bottom_0()
+                    .left_1()
+                    .child(
+                        look.mono(cap)
+                            .text_size(look.small())
+                            .text_color(rgb(theme.muted)),
+                    ),
+            );
+        }
+        items
     } else {
         chart
             .total
             .as_ref()
             .or(chart.lines.first())
             .map(|first| {
-                let range = Values::Gaps(first.values.clone())
-                    .range()
-                    .map(|(low, high)| {
-                        fl!(
-                            "system-monitor-graph-range",
-                            low = format::value(low, first.unit),
-                            high = format::value(high, first.unit)
-                        )
-                    });
+                let range = if chart.unit == Unit::Percent {
+                    Some(fl!(
+                        "system-monitor-graph-range",
+                        low = format::value(0., chart.unit),
+                        high = format::value(chart.ceiling, chart.unit)
+                    ))
+                } else {
+                    Values::Gaps(first.values.clone())
+                        .range()
+                        .map(|(low, high)| {
+                            fl!(
+                                "system-monitor-graph-range",
+                                low = format::value(low, first.unit),
+                                high = format::value(high, first.unit)
+                            )
+                        })
+                };
+                let range_selector = parts.slot.selector(&key("range", kind));
                 div()
                     .absolute()
                     .top_0()
@@ -461,6 +500,7 @@ fn main_graph(parts: &Parts, kind: Kind, chart: &Chart) -> Div {
                     )
                     .children(range.map(|range| {
                         look.mono(range)
+                            .debug_selector(move || range_selector.clone())
                             .text_size(look.small())
                             .text_color(rgb(theme.muted))
                     }))

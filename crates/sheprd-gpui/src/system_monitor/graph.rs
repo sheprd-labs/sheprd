@@ -352,21 +352,21 @@ fn paint_stacked_band(window: &mut Window, bounds: Bounds<Pixels>, run: &BandRun
             area,
             linear_gradient(
                 180.,
-                linear_color_stop(line.opacity(0.55), 0.),
-                linear_color_stop(line.opacity(0.38), 1.),
+                linear_color_stop(line.opacity(0.62), 0.),
+                linear_color_stop(line.opacity(0.42), 1.),
             ),
         );
     }
     // Stroke only segments where this layer has positive thickness so zero-height
-    // bands never overwrite the top border of the layer directly beneath them.
+    // or hairline bands never overwrite the layer directly beneath them.
     let mut index = 0;
     while index < run.len() {
-        if run[index].2 - run[index].1 <= 0.25 {
+        if run[index].2 - run[index].1 <= 0.75 {
             index += 1;
             continue;
         }
         let start = index.saturating_sub(1);
-        while index < run.len() && run[index].2 - run[index].1 > 0.25 {
+        while index < run.len() && run[index].2 - run[index].1 > 0.75 {
             index += 1;
         }
         let end = (index + 1).min(run.len());

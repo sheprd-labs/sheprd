@@ -237,7 +237,15 @@ fn shape_chart(chart: &catalog::Chart, columns: &Columns) -> Chart {
             .fold(0f32, |peak, value| peak.max(*value)),
     };
     let ceiling = match chart.unit.ceiling() {
-        Some(ceiling) if form == Form::Stacked => ceiling,
+        Some(ceiling)
+            if form == Form::Stacked
+                || matches!(
+                    chart.title,
+                    Title::Cpu | Title::Memory | Title::Gpu(_) | Title::Swap | Title::Battery
+                ) =>
+        {
+            ceiling
+        }
         Some(ceiling) => ceiling.max(peak),
         // Some room over the peak, rounded, and never a zero scale.
         None => super::plot::nice_ceiling(peak),

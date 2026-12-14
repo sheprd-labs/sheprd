@@ -156,7 +156,7 @@ impl Panels<'_> {
                 .copied()
                 .filter_map(|kind| {
                     // The sensors flow into columns, as many as they get.
-                    let share = if kind == Kind::Sensors { 2. } else { 1. };
+                    let share = if kind == Kind::Sensors { 1.5 } else { 1. };
                     self.panel(kind, core_height)
                         .map(|panel| grow(panel, share))
                 })

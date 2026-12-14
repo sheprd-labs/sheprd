@@ -362,4 +362,118 @@ fn cpu_chart_falls_back_to_single_sided_without_gpu(cx: &mut gpui::TestAppContex
             "hover readout works on {graph_key}"
         );
     }
+    assert!(
+        cx.debug_bounds("system-monitor-range-cpu").is_some(),
+        "single-sided CPU displays 0% - 100% scale range"
+    );
+    assert!(
+        cx.debug_bounds("system-monitor-range-memory").is_some(),
+        "Memory displays 0% - 100% scale range"
+    );
+}
+
+/// Merged CPU/GPU shows fixed 100% upper/lower scale labels, and macOS Power
+/// keeps enough room to draw its stacked layer-cake graph visibly alongside
+/// battery rows and sensor groups.
+#[gpui::test]
+fn cpu_gpu_scale_labels_and_macos_power_graph_render_cleanly(cx: &mut gpui::TestAppContext) {
+    let _serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (client, mut daemon) = bedside_client::testing::FakeDaemon::pair().unwrap();
+    let series: &[(&str, u32)] = &[
+        ("cpu", 10),
+        ("m0.u", 1),
+        ("m0.mem", 1),
+        ("m0.memt", 1),
+        ("m0.t", 1),
+        ("mem.total", 1),
+        ("mem.used", 1),
+        ("mem.app", 1),
+        ("mem.wired", 1),
+        ("mem.comp", 1),
+        ("mem.cache", 1),
+        ("n.en0.rx", 1),
+        ("n.en0.tx", 1),
+        ("p.sys", 10),
+        ("p.cpu", 10),
+        ("p.gpu", 10),
+        ("p.ane", 10),
+        ("p.dram", 10),
+        ("p.display", 10),
+        ("p.in", 10),
+        ("batt", 1),
+        ("ac", 1),
+        ("batt.min", 1),
+        ("batt.w", 10),
+        ("t.cpu", 1),
+    ];
+    daemon.directory(series).unwrap();
+    daemon
+        .sample(
+            5_000,
+            &[
+                Some(12.),
+                Some(8.),
+                Some(2_048.),
+                Some(16_384.),
+                Some(48.),
+                Some(32_768.),
+                Some(6_554.),
+                Some(4_915.),
+                Some(1_639.),
+                Some(0.),
+                Some(1_638.),
+                Some(120.),
+                Some(20.),
+                Some(40.),
+                Some(16.),
+                Some(1.),
+                Some(0.),
+                Some(2.),
+                Some(5.),
+                Some(65.),
+                Some(100.),
+                Some(1.),
+                Some(0.),
+                Some(0.),
+                Some(52.),
+            ],
+        )
+        .unwrap();
+    let mut live = client.subscribe().unwrap();
+    let sample = live
+        .latest_or_wait(Some(std::time::Duration::from_secs(5)))
+        .unwrap()
+        .to_owned();
+    let mac_glance = std::sync::Arc::new(crate::system_load::Glance {
+        info: std::sync::Arc::new(bedside_client::Info::parse(
+            b"proto=4\nhost=macbook\nversion=0.4.0\nos=macos\ncpu=Apple M1 Pro\ncores=10\nboot=1000\ngpu.m0=Apple M1 Pro GPU\ngpu_series.m0=apple,m0.u,m0.mem,m0.memt,p.gpu,m0.t\n",
+        )),
+        sample,
+        recent: [10., 12.].into(),
+    });
+    let (view, cx) = open(cx, 1280., 800.);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.system_load.record_glance(
+                crate::usage::Host::Local,
+                super::page::sample(),
+                mac_glance.clone(),
+            );
+            view.poll_system_monitor(cx);
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("system-monitor-scale-upper-cpu").is_some());
+    assert!(cx.debug_bounds("system-monitor-scale-lower-cpu").is_some());
+    assert!(cx.debug_bounds("system-monitor-range-memory").is_some());
+    let power_graph = cx
+        .debug_bounds("system-monitor-graph-power")
+        .expect("macOS power graph is drawn");
+    assert!(
+        f32::from(power_graph.size.height) >= 48.,
+        "power graph has enough height to render stacked layers: {power_graph:?}"
+    );
+    cx.simulate_mouse_move(power_graph.center(), None, gpui::Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("system-monitor-readout").is_some());
 }

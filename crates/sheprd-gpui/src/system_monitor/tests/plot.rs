@@ -154,3 +154,64 @@ fn stacked_bands_stack_monotonically_without_overlap() {
     let again = plot::cached_stacked(&layers, 40., 100., 100.);
     assert!(std::rc::Rc::ptr_eq(&first, &again));
 }
+
+#[test]
+fn low_utilization_cpu_gpu_and_memory_stay_proportional_to_100_percent() {
+    // Merged CPU/GPU mirrored halves at 10% CPU and 20% GPU against fixed ceiling 100.
+    let height = 200.;
+    let mid = 100.;
+    let cpu = gaps(&[Some(10.), Some(10.)]);
+    let gpu = gaps(&[Some(20.), Some(20.)]);
+    let cpu_runs = plot::runs_in_band(&cpu, 20., 0., mid, 100., Direction::Up);
+    let gpu_runs = plot::runs_in_band(&gpu, 20., mid, height, 100., Direction::Down);
+    // 10% of 100px upper half -> 10px above mid (y = 90), NOT at top (y = 0.75).
+    assert!((cpu_runs[0][0].1 - 90.).abs() < 0.01, "{cpu_runs:?}");
+    // 20% of 100px lower half -> 20px below mid (y = 120), NOT at bottom (y = 199.25).
+    assert!((gpu_runs[0][0].1 - 120.).abs() < 0.01, "{gpu_runs:?}");
+
+    // Single-sided CPU at 15% over full 100px height -> y = 85.
+    let single = plot::runs(&gaps(&[Some(15.), Some(15.)]), 20., 100., 100.);
+    assert!((single[0][0].1 - 85.).abs() < 0.01, "{single:?}");
+
+    // Stacked Memory at 25% total (15% app + 5% wired + 5% cache) fills bottom 25% (y_top = 75).
+    let mem_layers = vec![
+        gaps(&[Some(15.), Some(15.)]),
+        gaps(&[Some(5.), Some(5.)]),
+        gaps(&[Some(0.), Some(0.)]),
+        gaps(&[Some(5.), Some(5.)]),
+    ];
+    let mem_bands = plot::stacked_bands(&mem_layers, 20., 100., 100.);
+    assert!((mem_bands[3][0][0].1 - 75.).abs() < 0.01, "{mem_bands:?}");
+}
+
+#[test]
+fn macos_and_linux_power_rails_build_disjoint_stacked_polygons() {
+    // macOS power rails: p.cpu + p.gpu + p.ane + p.dram + p.display + Other up to p.sys (ceiling 50 W).
+    let mac_layers = vec![
+        gaps(&[Some(16.), Some(18.)]),
+        gaps(&[Some(1.), Some(2.)]),
+        gaps(&[Some(0.), Some(0.)]),
+        gaps(&[Some(2.), Some(2.)]),
+        gaps(&[Some(5.), Some(5.)]),
+        gaps(&[Some(16.), Some(13.)]),
+    ];
+    let mac_bands = plot::stacked_bands(&mac_layers, 20., 100., 50.);
+    assert_eq!(mac_bands.len(), 6);
+    // Point 0 sums to 40 / 50 = 80% of 100px -> top sits at y = 20.
+    assert!((mac_bands[5][0][0].1 - 20.).abs() < 0.01);
+    for idx in 1..6 {
+        assert_eq!(mac_bands[idx][0][0].2, mac_bands[idx - 1][0][0].1);
+    }
+
+    // Linux power rails: p.pkg + g0.pw (ceiling 400 W).
+    let linux_layers = vec![
+        gaps(&[Some(80.), Some(90.)]),
+        gaps(&[Some(220.), Some(210.)]),
+    ];
+    let linux_bands = plot::stacked_bands(&linux_layers, 20., 100., 400.);
+    assert_eq!(linux_bands.len(), 2);
+    // 80 W / 400 W = 20% -> y_top = 80; + 220 W = 300 W / 400 W = 75% -> y_top = 25.
+    assert!((linux_bands[0][0][0].1 - 80.).abs() < 0.01);
+    assert_eq!(linux_bands[1][0][0].2, linux_bands[0][0][0].1);
+    assert!((linux_bands[1][0][0].1 - 25.).abs() < 0.01);
+}
