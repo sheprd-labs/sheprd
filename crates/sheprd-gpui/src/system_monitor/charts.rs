@@ -7,7 +7,7 @@ use super::{
     columns::Columns,
     format::Unit,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// One line, filled.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +16,9 @@ pub(crate) struct Shaped {
     pub unit: Unit,
     /// Oldest first; None where there was no reading.
     pub values: Arc<[Option<f32>]>,
+    /// Per-bucket raw sample counts (`Bucket::n`) for stored history answers,
+    /// used to measure actual coverage within each bucket.
+    pub samples: Option<Arc<[u32]>>,
     /// The newest reading.
     pub latest: Option<f32>,
     /// The mean of its readings.
@@ -72,6 +75,8 @@ pub(crate) struct Charts {
     pub times: Arc<[i64]>,
     /// Fixed bucket width in seconds for stored history, or None while live.
     pub step: Option<u64>,
+    /// Daemon sampling interval for stored history buckets, or None while live.
+    pub sample_interval: Option<Duration>,
     /// Seconds from the oldest point to the newest.
     pub reach: u64,
 }
@@ -92,6 +97,7 @@ impl Charts {
             .collect();
         let times = columns.times();
         let step = columns.step();
+        let sample_interval = columns.sample_interval();
         let reach = columns
             .newest()
             .zip(columns.oldest())
@@ -102,6 +108,7 @@ impl Charts {
             sections,
             times,
             step,
+            sample_interval,
             reach,
         }
     }
@@ -123,22 +130,34 @@ impl Charts {
         let spec = catalog.section(Kind::Power)?.charts.first()?;
         let _whole = catalog::total_power(spec)?;
         let power = self.section(Kind::Power)?.charts.first()?;
-        let values = power
-            .total
-            .as_ref()
-            .map(|total| &total.values)
-            .or_else(|| power.lines.first().map(|line| &line.values))?;
+        let power_line = power.total.as_ref().or_else(|| power.lines.first())?;
+        let values = &power_line.values;
         let count = values.len().min(self.times.len());
         if count == 0 {
             return None;
         }
         let mut watt_seconds = 0f64;
-        let mut measured = 0u64;
+        let mut measured_secs = 0f64;
         let span = if let Some(step) = self.step {
+            let interval = self
+                .sample_interval
+                .unwrap_or(Duration::from_secs(1))
+                .as_secs_f64()
+                .clamp(0.05, 60.);
+            let step_f = step as f64;
             for index in 0..count {
                 if let Some(watts) = values[index].filter(|w| w.is_finite() && *w >= 0.) {
-                    watt_seconds += f64::from(watts) * step as f64;
-                    measured += step;
+                    let covered = match power_line
+                        .samples
+                        .as_deref()
+                        .and_then(|samples| samples.get(index).copied())
+                    {
+                        Some(0) => continue,
+                        Some(n) => (f64::from(n) * interval).min(step_f),
+                        None => step_f,
+                    };
+                    watt_seconds += f64::from(watts) * covered;
+                    measured_secs += covered;
                 }
             }
             if count >= 2 {
@@ -162,12 +181,13 @@ impl Charts {
                     let dt = self.times[index + 1].saturating_sub(self.times[index]);
                     if dt > 0 {
                         watt_seconds += 0.5 * (f64::from(w0) + f64::from(w1)) * dt as f64;
-                        measured += dt as u64;
+                        measured_secs += dt as f64;
                     }
                 }
             }
             self.reach
         };
+        let measured = measured_secs.round() as u64;
         (measured > 0 && span > 0).then_some(Energy {
             watt_hours: watt_seconds / 3_600.,
             measured,
@@ -399,7 +419,13 @@ fn shape_line(line: &Line, columns: &Columns) -> Shaped {
             None => vec![None; columns.len()].into(),
         },
     };
-    shaped_from(line.label.clone(), line.unit, values)
+    let mut shaped = shaped_from(line.label.clone(), line.unit, values);
+    if line.of.is_none() {
+        shaped.samples = columns
+            .counts(&line.series)
+            .map(|counts| counts.iter().copied().collect());
+    }
+    shaped
 }
 
 fn shape_share(series: &str, of: &str, columns: &Columns) -> Arc<[Option<f32>]> {
@@ -425,6 +451,7 @@ fn shaped_from(label: Label, unit: Unit, values: Arc<[Option<f32>]>) -> Shaped {
         label,
         unit,
         values,
+        samples: None,
         latest,
         mean: (count > 0).then(|| (sum / f64::from(count)) as f32),
     }

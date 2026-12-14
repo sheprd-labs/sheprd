@@ -8,7 +8,12 @@ use bedside_client::{OwnedSample, RFrame};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
+    time::Duration,
 };
+
+/// Hard upper bound on buckets read from a single history answer so an
+/// untrusted daemon reporting a huge `frame.nb` cannot spin the UI worker.
+const MAX_BUCKETS: usize = 4_096;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Columns {
@@ -17,31 +22,60 @@ pub(crate) struct Columns {
     /// Fixed bucket width in seconds for stored history answers; None for
     /// live sample streams whose spacing comes from `times` directly.
     step: Option<u64>,
+    /// Daemon sampling interval for stored history answers, used to turn
+    /// each bucket's raw sample count (`n`) into measured seconds.
+    sample_interval: Option<Duration>,
     /// Each series' value at each point; None where it has none.
     values: HashMap<Arc<str>, VecDeque<Option<f32>>>,
+    /// Raw sample count (`Bucket::n`) per bucket for stored history answers.
+    counts: HashMap<Arc<str>, VecDeque<u32>>,
 }
 
 impl Columns {
-    /// The buckets of `frame`: each bucket's average.
+    /// The buckets of `frame`: each bucket's average and sample count,
+    /// assuming the default 1-second daemon sampling interval.
+    #[cfg(test)]
     pub(crate) fn from_frame(frame: &RFrame) -> Self {
-        let count = frame.nb as usize;
+        Self::from_frame_with_interval(frame, Duration::from_secs(1))
+    }
+
+    /// The buckets of `frame` with the daemon's `sample_interval` for
+    /// coverage-aware energy integration.
+    pub(crate) fn from_frame_with_interval(frame: &RFrame, sample_interval: Duration) -> Self {
+        let present = frame
+            .series
+            .iter()
+            .map(|series| series.buckets.len())
+            .max()
+            .unwrap_or(0);
+        let count = (frame.nb as usize).min(present).min(MAX_BUCKETS);
         let times = (0..count)
             .map(|bucket| frame.bucket_start(bucket))
             .collect();
-        let values = frame
-            .series
-            .iter()
-            .map(|series| {
-                let column = (0..count)
-                    .map(|bucket| series.avg(bucket).map(|value| value as f32))
-                    .collect();
-                (Arc::from(series.name.as_str()), column)
-            })
-            .collect();
+        let mut values = HashMap::with_capacity(frame.series.len());
+        let mut counts = HashMap::with_capacity(frame.series.len());
+        for series in &frame.series {
+            let key: Arc<str> = Arc::from(series.name.as_str());
+            let column = (0..count)
+                .map(|bucket| series.avg(bucket).map(|value| value as f32))
+                .collect();
+            let sample_counts = (0..count)
+                .map(|bucket| {
+                    series
+                        .buckets
+                        .get(bucket)
+                        .map_or(0, |bk| u32::try_from(bk.n).unwrap_or(0))
+                })
+                .collect();
+            values.insert(key.clone(), column);
+            counts.insert(key, sample_counts);
+        }
         Self {
             times,
             step: Some(u64::from(frame.step).max(1)),
+            sample_interval: Some(sample_interval),
             values,
+            counts,
         }
     }
 
@@ -49,6 +83,8 @@ impl Columns {
     /// stored history buckets.
     pub(crate) fn clear_step(&mut self) {
         self.step = None;
+        self.sample_interval = None;
+        self.counts.clear();
     }
 
     /// Adds `sample` as the newest point, reading `series`, unless it is
@@ -59,7 +95,7 @@ impl Columns {
         if self.times.back().is_some_and(|newest| *newest >= time) {
             return false;
         }
-        self.step = None;
+        self.clear_step();
         let len = self.times.len();
         self.times.push_back(time);
         for name in series {
@@ -102,6 +138,11 @@ impl Columns {
         self.step
     }
 
+    /// Daemon sampling interval for stored history buckets, or None while live.
+    pub(crate) fn sample_interval(&self) -> Option<Duration> {
+        self.sample_interval
+    }
+
     /// The newest point's time.
     pub(crate) fn newest(&self) -> Option<i64> {
         self.times.back().copied()
@@ -115,5 +156,11 @@ impl Columns {
     /// `series`' values, oldest first; None when it has no column.
     pub(crate) fn column(&self, series: &str) -> Option<&VecDeque<Option<f32>>> {
         self.values.get(series)
+    }
+
+    /// `series`' per-bucket raw sample counts, oldest first; None while live
+    /// or when it has no column.
+    pub(crate) fn counts(&self, series: &str) -> Option<&VecDeque<u32>> {
+        self.counts.get(series)
     }
 }

@@ -181,9 +181,13 @@ fn run(host: &Host, shared: &Shared, send: &mpsc::Sender<Update>) {
 }
 
 /// The link's changes of `part`'s kind so far; 0 for a part no event
-/// changes.
+/// changes. Drains pending push events first so slow load sampling intervals
+/// do not delay table refreshes.
 fn changes(link: &Link, part: Part) -> u64 {
-    part.changed().map_or(0, |kind| link.changes(kind))
+    part.changed().map_or(0, |kind| {
+        link.drain_events();
+        link.changes(kind)
+    })
 }
 
 /// Bounded exponential retry backoff after a failed history query.
@@ -327,7 +331,11 @@ impl Asker {
                 Ok(frame) => {
                     self.read.insert(span, (now, wants.series.clone()));
                     self.failed_history.remove(&span);
-                    Update::History(span, Columns::from_frame(&frame))
+                    let interval = link
+                        .info()
+                        .interval_duration()
+                        .unwrap_or(Duration::from_secs(1));
+                    Update::History(span, Columns::from_frame_with_interval(&frame, interval))
                 }
                 Err(error) => {
                     let attempts = self

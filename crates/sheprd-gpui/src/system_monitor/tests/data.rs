@@ -11,13 +11,17 @@ use crate::system_monitor::{
 };
 use bedside_client::{RFrame, proto::QueryResult};
 
-/// A stored span's answer: `cpu` and `p.sys` at `values`, a bucket each.
+/// A stored span's answer: `cpu` and `p.sys` at `values`, one fully-measured
+/// 1-hour bucket each (`n = 3600` at 1 sample/sec).
 fn frame(cpu: &[i64], watts: &[i64]) -> Columns {
     let mut result = QueryResult::new(&["cpu", "p.sys"], 0, 3_600 * cpu.len() as i64, 3_600, "1m");
     for (series, values) in result.series.iter_mut().zip([cpu, watts]) {
         series.scale = 1;
         for (agg, value) in series.aggs.iter_mut().zip(values) {
-            agg.add_raw(*value);
+            agg.n = 3_600;
+            agg.min = *value;
+            agg.max = *value;
+            agg.sum = (*value as f64) * 3_600.;
         }
     }
     Columns::from_frame(&RFrame::from_result(&result))
@@ -467,10 +471,13 @@ fn memory_caps_linux_cache_by_mem_free_and_keeps_macos_disjoint_under_100() {
 fn energy_integrates_only_known_buckets_and_marks_partial_coverage() {
     let info = Info::parse(b"proto=4\nos=macos\n");
     let catalog = Catalog::of(&info, ["p.sys"]);
-    // 24 one-hour buckets, only 1 bucket populated at 50 W -> 50 Wh measured over 1h of 24h.
+    // 24 one-hour buckets, only 1 full bucket (3600 1s samples) populated at 50 W -> 50 Wh measured over 1h of 24h.
     let mut result = QueryResult::new(&["p.sys"], 0, 24 * 3_600, 3_600, "1m");
     result.series[0].scale = 1;
-    result.series[0].aggs[5].add_raw(50);
+    result.series[0].aggs[5].n = 3_600;
+    result.series[0].aggs[5].min = 50;
+    result.series[0].aggs[5].max = 50;
+    result.series[0].aggs[5].sum = 50. * 3_600.;
     let cols = Columns::from_frame(&RFrame::from_result(&result));
     let charts = Charts::shape(&catalog, &cols);
     let energy = charts.energy(&catalog).unwrap();
@@ -478,6 +485,64 @@ fn energy_integrates_only_known_buckets_and_marks_partial_coverage() {
     assert_eq!(energy.measured, 3_600);
     assert_eq!(energy.span, 24 * 3_600);
     assert!(energy.partial());
+}
+
+#[test]
+fn energy_uses_bucket_sample_counts_so_sparse_buckets_never_inflate_totals() {
+    let info = Info::parse(b"proto=4\nos=macos\n");
+    let catalog = Catalog::of(&info, ["p.sys"]);
+    // Week-view bucket of 5,040 s (84 min) with only 60 one-second samples at 60 W:
+    // measured time is 60 s (1 Wh), NOT 5,040 s (84 Wh), and coverage is partial.
+    let mut result = QueryResult::new(&["p.sys"], 0, 2 * 5_040, 5_040, "15m");
+    result.series[0].scale = 1;
+    for agg in &mut result.series[0].aggs {
+        agg.n = 60;
+        agg.min = 60;
+        agg.max = 60;
+        agg.sum = 60. * 60.;
+    }
+    let cols = Columns::from_frame_with_interval(
+        &RFrame::from_result(&result),
+        std::time::Duration::from_secs(1),
+    );
+    let charts = Charts::shape(&catalog, &cols);
+    let energy = charts.energy(&catalog).unwrap();
+    // 2 buckets * 60 s * 60 W / 3600 = 2.0 Wh, measured = 120 s out of 10,080 s.
+    assert!((energy.watt_hours - 2.0).abs() < 0.01, "{energy:?}");
+    assert_eq!(energy.measured, 120);
+    assert_eq!(energy.span, 2 * 5_040);
+    assert!(
+        energy.partial(),
+        "sparse buckets must report partial coverage"
+    );
+
+    // A 5-second daemon taking 720 samples in a 3,600 s bucket achieves full coverage.
+    let mut five_sec = QueryResult::new(&["p.sys"], 0, 3_600, 3_600, "1m");
+    five_sec.series[0].scale = 1;
+    five_sec.series[0].aggs[0].n = 720;
+    five_sec.series[0].aggs[0].min = 100;
+    five_sec.series[0].aggs[0].max = 100;
+    five_sec.series[0].aggs[0].sum = 100. * 720.;
+    let cols_5s = Columns::from_frame_with_interval(
+        &RFrame::from_result(&five_sec),
+        std::time::Duration::from_secs(5),
+    );
+    let charts_5s = Charts::shape(&catalog, &cols_5s);
+    let energy_5s = charts_5s.energy(&catalog).unwrap();
+    assert!((energy_5s.watt_hours - 100.).abs() < 0.01, "{energy_5s:?}");
+    assert_eq!(energy_5s.measured, 3_600);
+    assert!(!energy_5s.partial());
+}
+
+#[test]
+fn columns_from_frame_bounds_huge_nb() {
+    let mut result = QueryResult::new(&["cpu"], 0, 120, 60, "1m");
+    result.series[0].scale = 1;
+    result.series[0].aggs[0].add_raw(42);
+    let mut frame = RFrame::from_result(&result);
+    frame.nb = u32::MAX;
+    let cols = Columns::from_frame(&frame);
+    assert_eq!(cols.len(), 2);
 }
 
 #[test]

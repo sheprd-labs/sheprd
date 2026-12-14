@@ -316,14 +316,16 @@ impl Link {
         self.ask(timeout, |live| live.sensors_at_most(max))
     }
 
-    /// `request` on the subscription, waiting up to `timeout` for its
-    /// answer once the sampler lets go of it.
+    /// `request` on the subscription, with total wait — lock acquisition plus
+    /// network I/O — bounded by `timeout`.
     fn ask<T>(
         &self,
         timeout: Duration,
         request: impl FnOnce(&mut Timed<'_>) -> Result<T, ConnError>,
     ) -> crate::Result<T> {
-        request(&mut self.live().with_timeout(Some(timeout))).map_err(failed)
+        self.request_with(timeout, |sub, left| {
+            request(&mut sub.with_timeout(Some(left)))
+        })
     }
 
     /// The stored history of `names` over `start..end` (Unix seconds) in

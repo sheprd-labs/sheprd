@@ -38,6 +38,7 @@ fn the_card_has_a_row_per_part_and_the_cpu_graph(cx: &mut gpui::TestAppContext) 
         "system-load-tip-swap",
         "system-load-tip-gpu",
         "system-load-tip-disk",
+        "system-load-tip-volumes",
         "system-load-tip-network",
         "system-load-tip-sensors",
         "system-load-tip-power",
@@ -109,4 +110,16 @@ fn an_open_card_follows_newer_samples(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| crate::system_load::publish(&load, cx));
     cx.run_until_parked();
     assert_eq!(cpu(cx), Some(77.));
+}
+
+#[test]
+fn gpu_card_detail_includes_power_alongside_temperature_and_vram() {
+    let summary = crate::system_monitor::summary::Summary::of(&super::glance(5_000, 42.));
+    let card = summary.cards.first().expect("fixture includes a GPU");
+    assert!(card.power.is_some(), "fixture GPU reports power");
+    let detail = crate::system_monitor::tip::gpu_detail(card);
+    assert!(
+        detail.iter().any(|part| part.ends_with('W')),
+        "expected GPU power in rich tooltip detail: {detail:?}"
+    );
 }

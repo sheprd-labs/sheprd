@@ -276,6 +276,11 @@ impl Render for Tip {
         }
         let texts = [
             (
+                "volumes",
+                fl!("system-monitor-tip-volumes"),
+                lines.filesystems.clone(),
+            ),
+            (
                 "network",
                 fl!("system-monitor-tip-network"),
                 lines.network.clone(),
@@ -321,13 +326,15 @@ impl Render for Tip {
     }
 }
 
-/// A GPU's row: its busy share on the meter, in card `index`'s colour as
-/// the System monitor draws it, its name, temperature and video memory
-/// after.
-fn gpu(theme: &Theme, index: usize, card: &Card) -> Div {
+/// Detail chips for one GPU row in the rich tooltip card: name, temperature,
+/// power, and video memory.
+pub(crate) fn gpu_detail(card: &Card) -> Vec<String> {
     let mut detail = vec![card.name.clone()];
     if let Some(temperature) = card.temperature {
         detail.push(format::value(temperature, Unit::Celsius));
+    }
+    if let Some(watts) = card.power {
+        detail.push(format::value(watts, Unit::Watts));
     }
     if let (Some(used), Some(total)) = (card.memory_used, card.memory_total) {
         detail.push(fl!(
@@ -336,6 +343,14 @@ fn gpu(theme: &Theme, index: usize, card: &Card) -> Div {
             total = format::value(total, Unit::Mib)
         ));
     }
+    detail
+}
+
+/// A GPU's row: its busy share on the meter, in card `index`'s colour as
+/// the System monitor draws it, its name, temperature, power and video memory
+/// after.
+fn gpu(theme: &Theme, index: usize, card: &Card) -> Div {
+    let detail = gpu_detail(card);
     metered(
         theme,
         "gpu",

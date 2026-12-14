@@ -416,14 +416,29 @@ fn reconsider_drops_bedside_source_when_ssh_generation_changes() {
     bedside.set_ssh_generation(current);
     assert!(!bedside.stale_ssh(&host));
     let mut active = Some(super::super::Source::Bedside(Box::new(bedside)));
-    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true);
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true, false);
     assert!(active.is_some(), "matching SSH generation keeps the link");
     if let Some(super::super::Source::Bedside(ref mut bedside)) = active {
         bedside.set_ssh_generation(current.wrapping_add(1));
         assert!(bedside.stale_ssh(&host));
     }
-    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true);
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, true, false);
     assert!(active.is_none(), "stale SSH generation must drop the link");
+}
+
+/// Moving a host to bedside-only drops an existing direct sampler so a
+/// disconnected SSH host stops running shell probes.
+#[test]
+fn reconsider_drops_direct_source_when_host_becomes_bedside_only() {
+    let host = Host::Ssh("bedside-only-drop-test".into());
+    let mut active = Some(super::super::Source::open_direct(&Host::Local, false, false).unwrap());
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, false, false);
+    assert!(active.is_some(), "connected host keeps direct source");
+    super::super::reconsider_with(&host, &mut active, Instant::now(), false, false, true);
+    assert!(
+        active.is_none(),
+        "bedside-only host must drop direct source instead of running probes"
+    );
 }
 
 /// A live sample failure on a bedside connection falls back to direct reads,

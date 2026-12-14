@@ -41,6 +41,33 @@ pub(crate) struct Trend {
     pub gpu: History,
 }
 
+/// Keeps a host's sparkline [`Trend`] tagged with the clock that supplied its
+/// timestamps (daemon clock for bedside, local wall clock for direct reads).
+/// Switching clocks resets the trend so clock skew between hosts cannot freeze
+/// the graph.
+#[derive(Default)]
+pub(super) struct ClockedTrend {
+    pub(super) trend: Trend,
+    bedside: Option<bool>,
+}
+
+impl ClockedTrend {
+    /// Switches clock domain if needed, returning `true` when the previous
+    /// trend was cleared.
+    pub(super) fn switch_clock(&mut self, bedside: bool) -> bool {
+        if self
+            .bedside
+            .replace(bedside)
+            .is_some_and(|was| was != bedside)
+        {
+            self.trend = Trend::default();
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl Trend {
     /// `sample`, taken at `at` (Unix milliseconds). A card that stops
     /// answering takes its graph with it.
