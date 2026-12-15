@@ -11,7 +11,7 @@ mod group_actions;
 #[cfg(feature = "moonframe")]
 pub(crate) mod project_groups;
 
-pub use actions::{Action, Drag, Menu};
+pub use actions::{Action, Drag, Menu, NewWorktreeEdit};
 
 use super::{
     ActivityPanel, SidebarMetrics,
@@ -49,6 +49,9 @@ pub struct HostedState {
     pub palette: Palette,
     /// The colors, which move only with the theme.
     pub theme: Value,
+    /// The open new worktree dialog, for a layout that draws it; `null`
+    /// otherwise. Apart from `main`, so typing in it runs only its view.
+    pub new_worktree: Value,
 }
 
 /// Sheprd's theme and UI font, for a host's own widgets, so what it draws
@@ -91,10 +94,13 @@ pub(crate) struct SidebarLink {
 }
 
 impl SidebarLink {
-    pub(crate) fn is_project_picked(&self, project_id: &str) -> bool {
+    /// Whether the project `project_id` was picked: on `endpoint` when
+    /// given, or across every host from the merged project list.
+    pub(crate) fn is_project_picked(&self, endpoint: Option<&str>, project_id: &str) -> bool {
         matches!(
             &self.pick,
-            Some(SidebarPick::Project { project_id: id, .. }) if id == project_id
+            Some(SidebarPick::Project { endpoint: picked, project_id: id, .. })
+                if id == project_id && picked.as_deref() == endpoint
         )
     }
 }
@@ -102,7 +108,10 @@ impl SidebarLink {
 /// What the user explicitly clicked in the native left Spaces sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarPick {
+    /// A project header: under one host, or across every host in the
+    /// merged project list (`endpoint` unset).
     Project {
+        endpoint: Option<String>,
         project_id: String,
         label: String,
     },
@@ -147,8 +156,8 @@ pub struct Stamp {
     device_picker: Value,
     /// Every device's snapshot and folds; see `hosted_devices_stamp`.
     devices: u64,
-    /// Whether `[sidebar] merge_hosts` unifies projects across hosts.
-    merge_hosts: bool,
+    /// Active `[sidebar] merge_hosts` mode (`ByHost`, `Merged`, or `HideHost`).
+    merge_hosts: crate::config::MergeHosts,
     /// How many merged worktrees the sidebar's broom would remove.
     merged: usize,
     metrics: SidebarMetrics,
@@ -169,6 +178,8 @@ pub struct Stamp {
     status_bar: crate::config::status_bar::StatusBar,
     status_bar_visible: bool,
     theme: u32,
+    /// The open new worktree dialog a layout draws; `null` while closed.
+    new_worktree: Value,
 }
 
 impl PartialEq for Stamp {
@@ -207,6 +218,7 @@ impl PartialEq for Stamp {
             && self.status_bar == other.status_bar
             && self.status_bar_visible == other.status_bar_visible
             && self.theme == other.theme
+            && self.new_worktree == other.new_worktree
     }
 }
 
@@ -223,6 +235,7 @@ fn status_name(status: AgentStatus) -> &'static str {
 fn panel_id(panel: ActivityPanel) -> &'static str {
     match panel {
         ActivityPanel::Automations => "automations",
+        ActivityPanel::Bots => "bots",
         ActivityPanel::Issues => "issues",
         ActivityPanel::Library => "library",
         ActivityPanel::Memory => "memory",
@@ -278,6 +291,7 @@ struct AgentRowMeta<'a> {
     preview: Option<&'a crate::chat::RowPreview>,
     endpoint: &'a str,
     host: Option<&'a str>,
+    hide_host: bool,
     project: Option<&'a MergedProjectMeta>,
 }
 
@@ -315,8 +329,16 @@ fn agent_state(agent: &Listed<'_>, meta: AgentRowMeta<'_>) -> Value {
         "pane_name": agent.pane(),
         "project_id": meta.project.map(|p| p.project_id.as_str()),
         "project_name": meta.project.map(|p| p.project_name.as_str()),
-        "show_backend": meta.project.and_then(|p| p.show_backend.then_some(true)),
-        "show_host": meta.project.and_then(|p| p.show_host.then_some(true)),
+        "show_backend": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_backend)
+        },
+        "show_host": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_host)
+        },
         "state": meta.show_state.then(|| agent.state_label(&status_label)),
         "status": status_name(meta.status),
         "tab": place.and_then(|(_, tab)| tab),
@@ -448,7 +470,11 @@ impl SheprdWindow {
             details_position: self.details_position,
             device_picker: self.hosted_device_picker(),
             devices: self.hosted_devices_stamp(),
-            merge_hosts: self.merge_hosts_active(),
+            merge_hosts: if self.config.features.moonframe_layouts {
+                self.config.sidebar_style.merge_hosts
+            } else {
+                crate::config::MergeHosts::ByHost
+            },
             merged: self.merged_worktrees().len(),
             panel: self.activity_panel(),
             project_activity: self.project_activity.revision(),
@@ -464,6 +490,7 @@ impl SheprdWindow {
             status_bar: self.config.status_bar,
             status_bar_visible: self.status_bar_visible,
             theme: self.theme.background,
+            new_worktree: self.hosted_new_worktree(),
         }
     }
 
@@ -580,6 +607,7 @@ impl SheprdWindow {
                         preview: preview.as_ref(),
                         endpoint: &endpoint.id,
                         host,
+                        hide_host: self.merge_hosts_hides_host(),
                         project,
                     },
                 ))
@@ -600,9 +628,14 @@ impl SheprdWindow {
         let pick = self.sidebar_link.pick.as_ref()?;
         let seq = self.sidebar_link.pick_seq;
         Some(match pick {
-            SidebarPick::Project { project_id, label } => json!({
+            SidebarPick::Project {
+                endpoint,
+                project_id,
+                label,
+            } => json!({
                 "seq": seq,
                 "kind": "project",
+                "endpoint": endpoint,
                 "project_id": project_id,
                 "label": label,
             }),
@@ -642,10 +675,20 @@ impl SheprdWindow {
         });
     }
 
-    /// Records an explicit merged project header click in the native Spaces sidebar.
-    pub(crate) fn record_sidebar_project_pick(&mut self, project_id: String, label: String) {
+    /// Records an explicit project header click in the native Spaces
+    /// sidebar: under the host `endpoint`, or across every host when `None`.
+    pub(crate) fn record_sidebar_project_pick(
+        &mut self,
+        endpoint: Option<String>,
+        project_id: String,
+        label: String,
+    ) {
         self.sidebar_link.pick_seq = self.sidebar_link.pick_seq.saturating_add(1);
-        self.sidebar_link.pick = Some(SidebarPick::Project { project_id, label });
+        self.sidebar_link.pick = Some(SidebarPick::Project {
+            endpoint,
+            project_id,
+            label,
+        });
     }
 
     /// The window's state for a host's layout.
@@ -685,6 +728,7 @@ impl SheprdWindow {
         let theme = &self.theme;
         let mut main = json!({
                 "agents": agents,
+                "hide_host": self.merge_hosts_hides_host(),
                 "merge_hosts": self.merge_hosts_active(),
                 "moonframe_layouts": self.config.features.moonframe_layouts,
                 "sidebar_title_height": self.activity_title_height(),
@@ -734,6 +778,7 @@ impl SheprdWindow {
         HostedState {
             load: self.hosted_load(),
             device_load: self.hosted_device_loads(),
+            new_worktree: self.hosted_new_worktree(),
             palette: Palette {
                 accent: theme.primary(),
                 active: theme.active,

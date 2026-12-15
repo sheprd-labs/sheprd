@@ -59,6 +59,35 @@ extension AgentMessage {
 /// When a chat offers its agent's suggested next messages (`::next`) as
 /// buttons above the composer.
 public enum NextStep {
+    public struct Recommendations: Codable, Hashable, Sendable {
+        public struct Hint: Codable, Hashable, Sendable {
+            public let key: String
+            public let label: String
+            public let shortcut: String?
+        }
+        public let hints: [Hint]
+        public let passed: Bool
+
+        func merge(_ agent: [String], hidden: Set<String>, shortcuts: [TextShortcut]) -> [String] {
+            var result: [String] = []
+            for hint in hints where !hidden.contains(hint.key) {
+                let shortcut = hint.shortcut.flatMap { name in
+                    shortcuts.first { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+                }
+                NextDirective.offer(shortcut.map { "shortcut:\($0.id)" } ?? hint.label, to: &result)
+            }
+            for step in agent {
+                guard let chip = Suggestion(text: step, shortcuts: shortcuts) else { continue }
+                let label = chip.label.lowercased()
+                if passed && label == "fix ci" { continue }
+                if hints.contains(where: { $0.label.lowercased() == label || $0.shortcut?.lowercased() == label }) { continue }
+                if result.contains(where: { Suggestion(text: $0, shortcuts: shortcuts)?.text == chip.text }) { continue }
+                NextDirective.offer(step, to: &result)
+            }
+            return result
+        }
+    }
+
     /// The suggestions the chat offers, best first and never empty, and
     /// the agent message they came with, which dismissing them is
     /// remembered by.
@@ -73,13 +102,55 @@ public enum NextStep {
 
         /// The main suggestion.
         public var text: String { texts.first ?? "" }
+
+        /// The suggestions as the chat offers them, with `shortcuts`, the
+        /// person's text shortcuts, resolving those that name one
+        /// (`shortcut:ID`): best first, without any naming a shortcut
+        /// `shortcuts` lacks, so possibly empty.
+        public func suggestions(shortcuts: [TextShortcut]) -> [Suggestion] {
+            texts.compactMap { Suggestion(text: $0, shortcuts: shortcuts) }
+        }
+    }
+
+    /// One suggestion as a button offers it: words to send as written, or
+    /// one of the person's text shortcuts, shown by its label and sending
+    /// its whole text.
+    public struct Suggestion: Hashable, Identifiable, Sendable {
+        /// The `::next` line's text, unique within its offer.
+        public var id: String
+        /// What the button shows.
+        public var label: String
+        /// What the button sends.
+        public var text: String
+        /// The id of the shortcut it sends, whose use sending it records.
+        public var shortcut: String?
+
+        /// `text` as a button offers it: a `shortcut:ID` naming one of
+        /// `shortcuts` as that shortcut, one naming none as `nil`, and any
+        /// other text as itself.
+        public init?(text: String, shortcuts: [TextShortcut]) {
+            id = text
+            guard let named = ShortcutHint.shortcutID(in: text) else {
+                label = text
+                self.text = text
+                shortcut = nil
+                return
+            }
+            guard let found = shortcuts.first(where: { $0.id == named }) else { return nil }
+            label = found.label
+            self.text = found.text
+            shortcut = found.id
+        }
     }
 
     /// The suggestions `transcript` offers: the last agent message's, when
     /// nothing was said after it, the turn is over with nothing waiting on
     /// the person, and it is not the one `dismissed`. The composer offers
     /// it only while empty.
-    public static func offer(in transcript: Transcript, dismissed: EntryId? = nil) -> Offer? {
+    public static func offer(
+        in transcript: Transcript, dismissed: EntryId? = nil, live: Recommendations? = nil,
+        hidden: Set<String> = [], shortcuts: [TextShortcut] = []
+    ) -> Offer? {
         guard transcript.status == .idle, transcript.turn == nil, !transcript.readOnly,
               transcript.permissions.isEmpty, transcript.queued.isEmpty
         else { return nil }
@@ -88,8 +159,9 @@ public enum NextStep {
             case .user, .image(author: .user, _, _):
                 return nil
             case let .agent(text):
-                let next = AgentMessage.nextSteps(in: text)
-                guard entry.id != dismissed, !next.isEmpty else { return nil }
+                let agent = entry.id == dismissed ? [] : AgentMessage.nextSteps(in: text)
+                let next = live?.merge(agent, hidden: hidden, shortcuts: shortcuts) ?? agent
+                guard !next.isEmpty else { return nil }
                 return Offer(entry: entry.id, texts: next)
             case .thought, .image, .tool, .turn, .notice:
                 continue

@@ -54,6 +54,11 @@ const SAVED_PREFIX: &str = "ssh:";
 /// saved at most once.
 pub(crate) const WSL_PREFIX: &str = "wsl:";
 
+/// The endpoint ID of the saved SSH profile `profile`.
+pub(crate) fn saved_endpoint_id(profile: &str) -> String {
+    format!("{SAVED_PREFIX}{profile}")
+}
+
 /// The catalog profile ID behind a saved SSH endpoint's ID, which is what the
 /// `herdr machine` commands and per-device credentials are keyed by.
 pub(crate) fn saved_profile_id(endpoint_id: &str) -> Option<&str> {
@@ -613,6 +618,7 @@ impl SheprdWindow {
             image.cancel();
         }
         self.clear_pending_input();
+        self.menu.close_standalone_worktree();
         self.menu.reset();
         self.selection_epoch += 1;
         self.discard_composition(cx);

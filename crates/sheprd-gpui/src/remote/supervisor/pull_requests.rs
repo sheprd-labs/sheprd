@@ -158,6 +158,7 @@ impl SheprdWindow {
                             .collect(),
                         state: pr.state,
                         details: Details::of(&pr),
+                        facts: control::recommendations::PrFacts::of(&pr),
                         head_oid: reported_oid(&pr.head_ref_oid),
                     };
                     if badge.valid() {
@@ -184,10 +185,13 @@ impl SheprdWindow {
         absent.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
         let update = PullRequests {
             boot_id: boot,
+            recap_seen: crate::suggestions::Store::of(cx)
+                .and_then(crate::suggestions::Store::recap_seen),
             entries,
             unopened,
             uncommitted,
             absent,
+            rail: self.local_rail_facts(),
         };
         let supervisor = cx.global_mut::<Supervisor>();
         supervisor.set_change_sources(sources);

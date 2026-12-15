@@ -235,11 +235,19 @@ pub(crate) struct Fleet {
     saving: saved::Saving,
     /// Fleet hosts the last update could not save as devices.
     unsaved: Option<saved::Unsaved>,
+    /// Fleet hosts a device a person saved stands for, as the last update
+    /// of the saved devices found ([`saved::Plan::covered`]).
+    covered: BTreeMap<String, String>,
     error: Option<String>,
     /// Why the fleet's part of a Bluetooth pairing failed: kept apart from
     /// `error`, which the next good read clears, until a pairing's fleet
     /// step succeeds.
     pairing_error: Option<String>,
+    /// The last plain-host share's notice: set when the share left linger
+    /// off because the account has a systemd-homed home, whose agent stops
+    /// at logout — the only notice today; the next plain-host share
+    /// replaces or clears it.
+    notice: Option<String>,
     windows: HashMap<EntityId, Reached>,
     links: HashMap<String, Link>,
     /// Machines an invitation or share runs for.
@@ -316,6 +324,19 @@ impl Fleet {
     pub(crate) fn error(cx: &App) -> Option<String> {
         let fleet = cx.try_global::<Self>()?;
         fleet.error.clone().or_else(|| fleet.pairing_error.clone())
+    }
+
+    /// The last plain-host share's notice to show, if any: a share that
+    /// left linger off for a systemd-homed account, whose agent stops at
+    /// logout.
+    pub(crate) fn notice(cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.notice.clone()
+    }
+
+    /// Records the last plain-host share's notice, `None` clearing it.
+    pub(crate) fn set_notice(cx: &mut App, notice: Option<String>) {
+        cx.update_global::<Self, _>(|fleet, _| fleet.notice = notice);
+        cx.refresh_windows();
     }
 
     /// Every machine a window reaches now, by id.
@@ -460,6 +481,16 @@ impl Fleet {
         }
     }
 
+    /// Tells relay sharing the hosts the fleet lets this computer reach,
+    /// under the devices that stand for them.
+    pub(crate) fn share_relays(cx: &mut App) {
+        let Some(this) = cx.try_global::<Self>() else {
+            return;
+        };
+        let hosts = crate::relay_sharing::fleet_hosts(this.view.as_ref(), &this.covered);
+        crate::relay_sharing::RelaySharing::fleet(cx, hosts);
+    }
+
     /// Asks the daemon for the view now.
     pub(crate) fn refresh(cx: &mut App) {
         let Some(client) = Supervisor::client(cx) else {
@@ -490,6 +521,10 @@ impl Fleet {
                     Self::read_joins(cx);
                 }
                 if changed {
+                    // Relay sharing hears the fleet's hosts at once, so a
+                    // host held or flagged now hears nothing more; again
+                    // once the saved devices are kept.
+                    Self::share_relays(cx);
                     saved::keep(cx);
                     Self::tick(cx);
                 }

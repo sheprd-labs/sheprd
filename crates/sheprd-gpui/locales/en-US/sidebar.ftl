@@ -157,10 +157,12 @@ sidebar-agent-watching = { $count ->
 # Hovering the lock mark on a workspace row that comes from the Herdr desktop
 # app's read-only document.
 sidebar-herdr-app-read-only-hint = Owned by the Herdr app (read-only). Open new tabs and splits there.
-# The Spaces header toggle switching between merged projects across hosts and grouped by host.
+# The Spaces header toggle cycling between by-host, merged with host sub-groups, and merged with hosts hidden.
 sidebar-merge-hosts-merged = Merged
+sidebar-merge-hosts-hide-host = Hide host
 sidebar-merge-hosts-by-host = By host
-sidebar-merge-hosts-merged-hint = Showing unique projects across all hosts (click to group by host)
+sidebar-merge-hosts-merged-hint = Showing unique projects grouped by host (click to hide host headings)
+sidebar-merge-hosts-hide-host-hint = Showing all worktrees directly under each project without host headings (click to group by host)
 sidebar-merge-hosts-by-host-hint = Grouping by host (click to merge all hosts by project)
 
 # The pulse in a workspace row's status slot while a chat in it runs a
@@ -188,3 +190,10 @@ sidebar-pull-request-spoken-plain = Pull request { $number }, { $title }
 # The row's check mark, which opens the pull request's checks: its spoken
 # name. $state is what the checks add up to, such as Checks passed.
 sidebar-pull-request-checks = Open the checks of pull request { $number }: { $state }
+
+# The row ending a repository's group that folds its worktrees left alone
+# for a week; clicking it lists them again.
+sidebar-older-worktrees = { $count ->
+    [one] 1 older worktree
+   *[other] { $count } older worktrees
+}

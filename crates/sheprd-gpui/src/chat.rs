@@ -15,6 +15,7 @@
 //! be reached shows its terminal cells as before.
 // i18n: migrated
 
+pub(crate) mod audio;
 mod auto_convert;
 mod background;
 pub(crate) mod brief;
@@ -33,8 +34,10 @@ pub(crate) mod effects;
 mod existing;
 mod glide;
 mod harnesses;
+mod home;
 mod link;
 mod list;
+mod long_form;
 pub(crate) mod main_ci;
 pub(crate) mod modes;
 pub(crate) mod next_steps;
@@ -43,6 +46,7 @@ pub(crate) mod notes;
 mod outline;
 pub(crate) mod page;
 pub(crate) mod pasted;
+pub(crate) mod pending_draft;
 mod pick;
 pub(crate) mod prepared;
 #[cfg(feature = "integration-test")]
@@ -56,6 +60,7 @@ pub(crate) mod rail_run;
 pub(crate) mod rail_state;
 pub(crate) mod rail_target;
 mod reader;
+mod recommendations;
 pub(crate) mod remote_route;
 mod restore;
 mod results;
@@ -262,8 +267,9 @@ impl Target {
     }
 
     /// Where a prompt typed here comes from, as the chat's program sees it:
-    /// this app, on its machine or reaching it from another.
-    pub(crate) fn origin(&self) -> sheprd_chat_protocol::Origin {
+    /// this app, on its machine or reaching it from another, with the
+    /// person's text shortcuts its chips show a suggestion of.
+    pub(crate) fn origin(&self, cx: &gpui::App) -> sheprd_chat_protocol::Origin {
         use sheprd_chat_protocol::{Device, Origin, Via};
         let via = if self.is_local() {
             Via::Local
@@ -273,6 +279,7 @@ impl Target {
         // The chat offers the agent's `::next` suggestions as chips.
         Origin {
             suggests: true,
+            shortcuts: crate::text_shortcuts::Store::current(cx).hints(),
             ..Origin::new(Device::Desktop, via)
         }
     }

@@ -64,6 +64,7 @@ mod dialog {
 
     fn checkpoint(id: &str, branch: &str) -> Checkpoint {
         Checkpoint {
+            turn: None,
             id: id.into(),
             created: 0,
             label: format!("turn {id}"),
@@ -151,6 +152,7 @@ fn a_herdr_2_agent_mid_turn_warns_a_restore_too() {
     };
     let sessions = |status| Sessions {
         births: Default::default(),
+        order: Default::default(),
         core: Some(std::sync::Arc::new(Session {
             agents: vec![agent(status)],
             ..Session::default()

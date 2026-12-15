@@ -10,7 +10,9 @@
 //! notifies the window when what it recorded changed, so the host follows a
 //! resize, a scroll, or a chat going away in the next frame.
 
-use super::chats::ChatPane;
+mod history;
+mod ruler;
+use crate::chat::chats::ChatPane;
 use crate::{SheprdWindow, i18n::fl, notifications::safe_text};
 use gpui::{Bounds, Context, IntoElement, Pixels, Point, Styled as _, canvas};
 use serde_json::{Value, json};
@@ -45,6 +47,7 @@ const MIN_HEIGHT: f32 = 96.;
 /// Where each chat drawn last laid out its entries, by pane.
 #[derive(Debug, Default)]
 pub(crate) struct Spots {
+    history: Option<Rc<history::History>>,
     /// Bumped by every frame of the window, so the sweep knows what this
     /// frame drew.
     frame: Cell<u64>,
@@ -92,6 +95,7 @@ pub(crate) struct Hidden {
 /// on every notification.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TurnsStamp {
+    interactive: bool,
     area: Bounds<Pixels>,
     following: bool,
     origin: Point<Pixels>,
@@ -322,8 +326,13 @@ impl SheprdWindow {
     pub(crate) fn hosted_chat_turns_stamp(&self) -> Option<TurnsStamp> {
         let (pane, spot, chat) = self.turns_pane()?;
         Some(TurnsStamp {
+            interactive: self
+                .chat_turns
+                .history
+                .as_ref()
+                .is_some_and(|h| h.stamp.pane == pane),
             area: spot.area,
-            following: !chat.glide.stopped(),
+            following: chat.glide.following(),
             origin: self.chat_turns.origin.get(),
             outline: (
                 chat.session.outline().revision(),
@@ -360,7 +369,7 @@ impl SheprdWindow {
         }
         let selected = chat
             .seeking()
-            .or_else(|| reading(&turns, spot.top, !chat.glide.stopped()).map(|turn| turn.entry));
+            .or_else(|| reading(&turns, spot.top, chat.glide.following()).map(|turn| turn.entry));
         // Not until the total is the conversation's own.
         let hidden = turns.iter().find_map(|turn| turn.hidden);
         let counted = hidden.is_none_or(|hidden| hidden.prompts.is_some());
@@ -393,6 +402,7 @@ impl SheprdWindow {
             .collect();
         json!({
             "pane": pane,
+            "interactive": self.chat_turns.history.as_ref().is_some_and(|h| h.stamp.pane == pane),
             "left": f32::from(spot.area.origin.x - origin.x),
             "top": (f32::from(spot.area.origin.y - origin.y) + offset).floor(),
             "width": width.floor(),

@@ -27,7 +27,6 @@ pub(crate) enum Page {
     Application,
     /// The one-time offer to move `Herdr.app` to `Sheprd.app`.
     AppRename,
-    AppUpdate,
     /// Approving an automation script, or enabling automations on a host.
     Automation,
     /// The account menu's Azure DevOps tokens, beside GitHub's and GitLab's.
@@ -42,6 +41,8 @@ pub(crate) enum Page {
     /// Go to Symbol and Go to File over the focused pane's checkout.
     CodeSearch,
     ConfirmClose,
+    /// Continuing a session someone shared in a new chat, from its link.
+    ContinueShare,
     /// A herdr-core tab's or pane's right-click menu.
     CoreMenu,
     /// Where a herdr-core pane can move: a new tab, or another tab.
@@ -147,8 +148,6 @@ pub(crate) enum Page {
     Usage(crate::usage::Provider),
     /// A daemon refused the handshake until one side is updated.
     VersionMismatch,
-    /// Suggestions waiting when the person comes back after hours away.
-    WelcomeBack,
     Workspace,
     /// Asks whether to trust a repository's worktree script before it runs.
     WorktreeScript,

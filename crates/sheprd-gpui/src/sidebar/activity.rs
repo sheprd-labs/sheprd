@@ -56,6 +56,7 @@ pub(crate) fn label(panel: ActivityPanel) -> SharedString {
         ActivityPanel::Tasks => fl!("sidebar-activity-tasks"),
         ActivityPanel::Security => fl!("sidebar-activity-security"),
         ActivityPanel::Automations => fl!("sidebar-activity-automations"),
+        ActivityPanel::Bots => fl!("sidebar-activity-bots"),
         ActivityPanel::Ports => fl!("sidebar-activity-ports"),
         ActivityPanel::Usage => fl!("sidebar-activity-usage"),
         ActivityPanel::Traces => fl!("sidebar-activity-traces"),
@@ -74,6 +75,7 @@ pub(crate) fn icon(panel: ActivityPanel) -> &'static str {
         ActivityPanel::Tasks => "icons/beads.svg",
         ActivityPanel::Security => "icons/shield.svg",
         ActivityPanel::Automations => "icons/automations.svg",
+        ActivityPanel::Bots => "icons/agent-generic.svg",
         ActivityPanel::Ports => "icons/plug.svg",
         ActivityPanel::Usage => "icons/chart.svg",
         ActivityPanel::Traces => "icons/sessions.svg",
@@ -334,6 +336,7 @@ impl SheprdWindow {
                 ActivityPanel::Overview
                 | ActivityPanel::Security
                 | ActivityPanel::Automations
+                | ActivityPanel::Bots
                 | ActivityPanel::Ports
                 | ActivityPanel::Usage
                 | ActivityPanel::Traces
@@ -367,6 +370,7 @@ impl SheprdWindow {
             ActivityPanel::Overview => self.render_overview(window, cx),
             ActivityPanel::Security => self.render_security_section(window, cx),
             ActivityPanel::Automations => self.render_automations_section(cx),
+            ActivityPanel::Bots => self.render_bots(cx),
             ActivityPanel::Ports => self.render_local_ports_section(window, cx),
             ActivityPanel::Usage => self.render_usage_section(cx),
             ActivityPanel::Traces => self.render_traces_section(cx),
@@ -386,6 +390,10 @@ impl SheprdWindow {
                 .min_w_0()
                 .min_h_0()
                 .when_some(focus, |section, focus| section.track_focus(&focus))
+                .when(
+                    self.activity_section() == Some(ActivityPanel::Library),
+                    |section| section.on_key_down(cx.listener(Self::library_viewer_key)),
+                )
                 .when(overview, |section| {
                     section.on_key_down(cx.listener(Self::overview_key_down))
                 })
@@ -432,7 +440,7 @@ impl SheprdWindow {
             .flex_col()
             .h_full()
             .min_h_0()
-            .child(self.panel_title(ActivityPanel::Workspaces, cx))
+            .child(self.panel_title(ActivityPanel::Workspaces, window, cx))
             .child(div().row().flex_1().min_h_0().child(sidebar));
         let width = self
             .sidebar_mode()
@@ -686,7 +694,12 @@ impl SheprdWindow {
     /// The section's name over the sidebar, across its width, ended by the
     /// sidebar toggle. Over the rail, too narrow for the name, the toggle
     /// stands alone.
-    pub(crate) fn panel_title(&self, panel: ActivityPanel, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn panel_title(
+        &self,
+        panel: ActivityPanel,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let expanded = self.sidebar_visible;
         let theme = &self.theme;
         let font = &self.config.sidebar;
@@ -714,6 +727,15 @@ impl SheprdWindow {
                         .child(label(panel).to_uppercase()),
                 )
             })
+            .when(
+                expanded
+                    && panel == ActivityPanel::Workspaces
+                    && self.spaces_actions_in_title(window),
+                |title| {
+                    let look = crate::sidebar::layout::for_config(&self.config, self.fill());
+                    title.children(self.sidebar_heading_buttons(look, cx))
+                },
+            )
             .child(self.sidebar_toggle(cx))
     }
 }
@@ -774,6 +796,7 @@ fn panel_selector(panel: ActivityPanel) -> &'static str {
         ActivityPanel::Tasks => "activity-tasks",
         ActivityPanel::Security => "activity-security",
         ActivityPanel::Automations => "activity-automations",
+        ActivityPanel::Bots => "activity-bots",
         ActivityPanel::Ports => "activity-ports",
         ActivityPanel::Usage => "activity-usage",
         ActivityPanel::Traces => "activity-traces",

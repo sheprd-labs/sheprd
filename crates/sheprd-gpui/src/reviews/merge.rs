@@ -1,9 +1,10 @@
 //! One chat's findings from every enabled review service, merged: sorted by
 //! severity, and a finding two services both report (same file, line, and
-//! kind) shown once, tagged with both.
+//! kind) shown once, tagged with both. Only the chat's own pull requests'
+//! findings show, open first and resolved apart.
 
-use super::{InsightsKey, store::ReviewStore};
 use crate::i18n::fl;
+use crate::reviews::{InsightsKey, store::ReviewStore};
 use sheprd_review::{ChatInsights, Finding};
 
 /// One service's part of a chat's review.
@@ -48,7 +49,10 @@ fn qualified_id(service: &str, finding: &str) -> String {
 /// A chat's review across services.
 pub(crate) struct ChatReviews<'a> {
     pub(crate) services: Vec<ServiceView<'a>>,
+    /// Open on the chat's own pull requests.
     pub(crate) findings: Vec<MergedFinding<'a>>,
+    /// Resolved on the chat's own pull requests.
+    pub(crate) resolved: Vec<MergedFinding<'a>>,
 }
 
 impl ChatReviews<'_> {
@@ -64,7 +68,7 @@ impl ChatReviews<'_> {
     pub(crate) fn incomplete(&self) -> bool {
         self.services
             .iter()
-            .any(|s| s.failed || s.insights.is_some_and(|i| i.incomplete))
+            .any(|s| s.failed || (s.signed_in && s.insights.is_none_or(|i| i.incomplete)))
     }
 
     /// Whether the Review button has a service to ask.
@@ -117,10 +121,17 @@ impl ChatReviews<'_> {
     /// confidence when nothing is open.
     pub(crate) fn summary_label(&self) -> String {
         let total = self.findings.len();
-        if total == 0 && self.services.iter().any(|s| s.needs_sign_in) {
+        if self.services.iter().any(|s| s.needs_sign_in) {
             return fl!("reviews-rail-sign-in-again");
         }
-        if total == 0 && self.incomplete() {
+        if self
+            .services
+            .iter()
+            .any(|s| s.signed_in && !s.failed && s.insights.is_none())
+        {
+            return fl!("reviews-rail-loading");
+        }
+        if self.incomplete() {
             return fl!("reviews-rail-incomplete");
         }
         if total == 0
@@ -171,28 +182,72 @@ impl ReviewStore {
                 needs_sign_in: state.needs_sign_in,
             })
             .collect();
-        let findings = merge(&services);
-        ChatReviews { services, findings }
+        let findings = mine(merge(&services, open), key);
+        let resolved = mine(merge(&services, resolved), key);
+        ChatReviews {
+            services,
+            findings,
+            resolved,
+        }
     }
 }
 
-/// Findings of `services`, deduplicated by location and kind, sorted P0
-/// first with security findings leading each tier.
-fn merge<'a>(services: &[ServiceView<'a>]) -> Vec<MergedFinding<'a>> {
+/// `insights`' open findings, security first.
+fn open(insights: &ChatInsights) -> Vec<&Finding> {
+    insights
+        .security_findings
+        .iter()
+        .chain(&insights.review_findings)
+        .collect()
+}
+
+/// `insights`' resolved findings.
+fn resolved(insights: &ChatInsights) -> Vec<&Finding> {
+    insights.resolved_findings.iter().collect()
+}
+
+/// The findings of `merged` on `key`'s pull requests: another pull
+/// request's are not this chat's to fix, even from a service that reports
+/// the whole repository.
+fn mine<'a>(merged: Vec<MergedFinding<'a>>, key: &InsightsKey) -> Vec<MergedFinding<'a>> {
+    merged
+        .into_iter()
+        .filter(|m| belongs_to(m.finding, key))
+        .collect()
+}
+
+/// Whether `finding` is on one of `key`'s pull requests.
+fn belongs_to(finding: &Finding, key: &InsightsKey) -> bool {
+    let Some(number) = finding.pr_number else {
+        return false;
+    };
+    key.pulls.iter().any(|(repo, pull)| {
+        *pull == number
+            && finding
+                .repository
+                .as_deref()
+                .is_none_or(|r| r.eq_ignore_ascii_case(repo))
+    })
+}
+
+/// The findings `pick` takes from each of `services`, deduplicated by
+/// location and kind, sorted P0 first with security findings leading each
+/// tier.
+fn merge<'a>(
+    services: &[ServiceView<'a>],
+    pick: fn(&'a ChatInsights) -> Vec<&'a Finding>,
+) -> Vec<MergedFinding<'a>> {
     let mut merged: Vec<MergedFinding<'a>> = Vec::new();
     for service in services {
         let Some(insights) = service.insights else {
             continue;
         };
-        for finding in insights
-            .security_findings
-            .iter()
-            .chain(insights.review_findings.iter())
-        {
+        for finding in pick(insights) {
             // The same place in the same pull request, of the same kind.
             let same = merged.iter_mut().find(|m| {
                 !m.services.contains(&service.id)
                     && finding.file_path.is_some()
+                    && (finding.line_start.is_some() || finding.title == m.finding.title)
                     && m.finding.file_path == finding.file_path
                     && m.finding.line_start == finding.line_start
                     && m.finding.repository == finding.repository

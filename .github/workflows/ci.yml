@@ -15,8 +15,29 @@ on:
       - 'LICENSE'
       - 'NOTICE'
       - '.cargo/**'
-      - 'scripts/**'
-      - '.github/workflows/**'
+      # Scripts the native jobs run or crate tests read (ci-changes.sh).
+      - 'scripts/ci-changes.sh'
+      - 'scripts/ci-scope.py'
+      - 'scripts/ci-clean-self-hosted.sh'
+      - 'scripts/install-linux-deps.sh'
+      - 'scripts/install-herdr-windows.py'
+      - 'scripts/set-display-resolution.ps1'
+      - 'scripts/capture-native-x11.py'
+      - 'scripts/test-share-viewer.py'
+      - 'scripts/test-updater.py'
+      - 'scripts/update-manifest.py'
+      - 'scripts/relay-image.sh'
+      - 'scripts/tests/test_remote_browser_feedback.py'
+      # What a release builds, packages and publishes with.
+      - 'scripts/release/**'
+      - '!scripts/release/tests/**'
+      - '!scripts/release/dispatch.sh'
+      - '!scripts/release/test-release-security.py'
+      - '!scripts/release/check-commit-messages.py'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/nix.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -30,7 +51,6 @@ on:
       - '!**/*.md'
       - '!assets/social-preview-*'
       - '!assets/icons/sheprd-icon-badge.*'
-      - '!.github/workflows/site.yml'
       # Embedded in, shipped with, or tested by the crates, Markdown and all.
       - 'crates/*/prompts/**'
       - 'crates/sheprd-gpui/SOUND-NOTICE.md'
@@ -121,6 +141,7 @@ jobs:
       gpui: ${{ steps.scope.outputs.gpui }}
       macos_release: ${{ steps.changes.outputs.macos_release }}
       relay_agent: ${{ steps.changes.outputs.relay_agent }}
+      scripts: ${{ steps.changes.outputs.scripts }}
       website: ${{ steps.changes.outputs.website }}
       windows: ${{ steps.scope.outputs.windows }}
       windows_native: ${{ steps.changes.outputs.windows_native }}
@@ -198,7 +219,7 @@ jobs:
   # job's macOS leg on main and in the merge queue.
   source-checks:
     if: >-
-      needs.commits.outputs.code == 'true' &&
+      needs.commits.outputs.scripts == 'true' &&
       (github.repository == 'sheprd-labs/sheprd' || github.repository == 'penso/herdr-gpui') &&
       (github.event_name == 'pull_request' || github.event_name == 'merge_group' ||
        ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
@@ -387,6 +408,11 @@ jobs:
             echo "CARGO_BUILD_JOBS=2"
             echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld"
           } >> "$GITHUB_ENV"
+      # Only a release builds the static host binaries, so check before merge
+      # that nothing they depend on needs the C++ compiler musl lacks.
+      - name: Check the static host builds' dependencies
+        if: runner.os == 'Linux' && matrix.features == 'default'
+        run: bash scripts/release/check-host-deps.sh
       - name: Lint every target and feature
         if: matrix.features == 'all' && env.SCOPE != ''
         run: read -ra scope <<< "$SCOPE" && cargo clippy --locked "${scope[@]}" --all-targets --all-features -- -D warnings
@@ -604,9 +630,8 @@ jobs:
       - name: Install and uninstall the Windows installer
         run: python scripts/release/windows-installer.py smoke "dist/Sheprd-$VERSION-$TARGET-setup.exe"
 
-  # sheprd.org and its docs, which Netlify builds at deploy time. Python only,
-  # so a website-only change runs this and skips every native job; a broken
-  # link or page fails here before the deploy does.
+  # Check the docs, publishing contracts and homepage interactions before
+  # deployment. Website-only changes skip the native jobs.
   website:
     if: >-
       needs.commits.outputs.website == 'true' &&
@@ -617,7 +642,7 @@ jobs:
         (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))))
     name: Website and docs
     needs: commits
-    # Runs on hosted Ubuntu: Python-only check that needs no target/ cache and
+    # Runs on hosted Ubuntu: this job needs no target/ cache and
     # should not contend with Rust builds on the self-hosted Linux VM pool.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -637,6 +662,15 @@ jobs:
           "$RUNNER_TEMP/docs-venv/bin/python" website/tools/docs.py --check
       - name: Test the sheprd.org publishing contracts
         run: python3 -m unittest discover -s site/tests -v
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Test the homepage in Chromium
+        run: |
+          npm ci --prefix website/tools --ignore-scripts --no-audit --no-fund
+          website/tools/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          node website/tools/test_homepage.cjs
 
   # Keep the branch-protection context stable while requiring every platform
   # the run selected.
@@ -672,6 +706,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           COMMITS: ${{ needs.commits.result }}
           CODE: ${{ needs.commits.outputs.code }}
+          SCRIPTS: ${{ needs.commits.outputs.scripts }}
           FULL: ${{ needs.commits.outputs.full }}
           WINDOWS_SCOPE: ${{ needs.commits.outputs.windows }}
           PACKAGE_INPUTS: ${{ needs.commits.outputs.windows_package }}
@@ -693,7 +728,13 @@ jobs:
               test "$WINDOWS_SCOPE" = false && test "$WINDOWS" = skipped || exit 1
             fi
           else
-            test "$CODE" = false && test "$RESULT" = skipped && test "$SOURCE" = skipped && test "$WINDOWS" = skipped || exit 1
+            test "$CODE" = false && test "$RESULT" = skipped && test "$WINDOWS" = skipped || exit 1
+            # Scripts and workflows alone run the source and script checks.
+            if [ "$SCRIPTS" = true ]; then
+              test "$SOURCE" = success || exit 1
+            else
+              test "$SCRIPTS" = false && test "$SOURCE" = skipped || exit 1
+            fi
           fi
           # The GUI tests run with every platform: on main and in the merge
           # queue with code changes, on pull requests when their inputs

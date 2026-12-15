@@ -302,6 +302,52 @@ impl SheprdWindow {
         }
     }
 
+    /// Opens the Orchestrator item `key` on its list (Pull requests, Tasks,
+    /// or Issues) with its row revealed and selected, whatever the section's
+    /// search and filters would hide. False when the activity bar is hidden
+    /// or the section lists no such item.
+    pub(crate) fn reveal_orchestrator_item(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.reveal_orchestrator_page(key, None, window, cx)
+    }
+
+    /// [`Self::reveal_orchestrator_item`] with a pull request's `page` in
+    /// front instead of its conversation, such as its checks.
+    fn reveal_orchestrator_page(
+        &mut self,
+        key: &str,
+        page: Option<DetailTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.activity_bar_shown() {
+            return false;
+        }
+        let Some(view) = self.section_view() else {
+            return false;
+        };
+        let Some(tab) = view.read(cx).tab_for_item(key) else {
+            return false;
+        };
+        let (panel, resolved_tab) = match tab {
+            List::PullRequests => (ActivityPanel::PullRequests, List::PullRequests),
+            List::Tasks if self.activity_panel_listed(ActivityPanel::Tasks) => {
+                (ActivityPanel::Tasks, List::Tasks)
+            }
+            List::Issues | List::Tasks => (ActivityPanel::Issues, List::Issues),
+        };
+        // Switch the section first so `sync_activity_section` does not
+        // clear the detail pane opened right after.
+        self.show_activity_panel(panel, window, cx);
+        view.update(cx, |view, cx| {
+            view.open_item_page(key, resolved_tab, page, cx)
+        })
+    }
+
     /// Navigates to the item `origin` names: opens it in Sheprd's Orchestrator
     /// when listed and the activity bar is shown, falling back to its web URL.
     pub(crate) fn open_space_origin(
@@ -336,28 +382,9 @@ impl SheprdWindow {
         };
 
         if let Some(key) = key
-            && self.activity_bar_shown()
-            && let Some(view) = self.section_view()
+            && self.reveal_orchestrator_page(&key, page, window, cx)
         {
-            let target_tab = view.read(cx).tab_for_item(&key);
-            if let Some(tab) = target_tab {
-                let (panel, resolved_tab) = match tab {
-                    List::PullRequests => (ActivityPanel::PullRequests, List::PullRequests),
-                    List::Tasks if self.activity_panel_listed(ActivityPanel::Tasks) => {
-                        (ActivityPanel::Tasks, List::Tasks)
-                    }
-                    List::Issues | List::Tasks => (ActivityPanel::Issues, List::Issues),
-                };
-                // Switch the section first so `sync_activity_section` does not
-                // clear the detail pane opened right after.
-                self.show_activity_panel(panel, window, cx);
-                let opened = view.update(cx, |view, cx| {
-                    view.open_item_page(&key, resolved_tab, page, cx)
-                });
-                if opened {
-                    return;
-                }
-            }
+            return;
         }
 
         if let Some(url) = fallback_url.filter(|url| WebUrl::try_from(url.as_str()).is_ok()) {

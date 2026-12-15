@@ -25,12 +25,14 @@ mod aux_window;
 mod avatars;
 mod backdrop;
 mod bell;
+mod bots;
 mod browser;
 mod bundled;
 mod caffeine;
 mod capacity;
 mod caption;
 mod caret;
+mod changelog;
 mod changes_panel;
 mod chat;
 mod cli;
@@ -101,6 +103,7 @@ mod i18n;
 mod icon_font_notice;
 mod icons;
 mod input;
+mod instance;
 mod integrations;
 #[cfg(windows)]
 mod jump_list;
@@ -140,6 +143,7 @@ mod navigation;
 mod network_quality;
 mod notification_mutes;
 mod notifications;
+mod opening;
 mod orchestrator;
 mod osc52;
 mod overview;
@@ -148,7 +152,10 @@ mod palette;
 mod pane_menu;
 mod pane_move;
 mod panel_resize;
+#[cfg(test)]
+mod path_extent;
 mod plugin_values;
+mod pods;
 mod port_forward;
 mod preferences;
 mod presentation;
@@ -170,6 +177,7 @@ mod review;
 #[cfg(feature = "reviews")]
 mod reviews;
 mod scrollback;
+mod scrollbar;
 mod search_input;
 mod security;
 mod session_model;
@@ -234,6 +242,9 @@ mod test_executable;
 #[allow(unsafe_code)]
 #[path = "../../test-support/process.rs"]
 mod test_process;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/system_path.rs"]
+mod test_system_path;
 
 pub use error::{Error, Result};
 

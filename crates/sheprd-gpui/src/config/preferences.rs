@@ -22,6 +22,8 @@ pub(crate) enum Preference {
     ChatCodeLineNumbers(bool),
     /// `[chat] code_stripes`: whether code blocks alternate line backgrounds.
     ChatCodeStripes(bool),
+    /// `[chat] link_previews`: whether shared links' social cards are fetched.
+    ChatLinkPreviews(bool),
     /// `[chat] glide`: whether chats scroll smoothly to new output.
     ChatGlide(bool),
     /// `[chat] global_modals`: whether urgent agent modals float over all apps.
@@ -88,6 +90,7 @@ pub(crate) enum Preference {
     ShowRepositoryIcons(bool),
     ShowMenuBar(bool),
     ShowWindowControls(bool),
+    UseXwayland(bool),
     /// `status_icons`: the set agent status is drawn with.
     StatusIcons(StatusIcons),
     /// `[tab_labels] agent_title`: unnamed tabs show their agent's title.
@@ -124,6 +127,8 @@ pub(crate) enum Preference {
     ClipboardPosition(Option<ClipboardToastPosition>),
     /// `[terminal] padding_x` or `padding_y`: both sides of one axis.
     TerminalPadding(Axis, Sides),
+    SoundEnabled(bool),
+    SoundTheme(SoundTheme),
     /// `[sound] volume`, in percent.
     SoundVolume(u8),
     StatusBar(status_bar::Edit),
@@ -155,9 +160,9 @@ pub(crate) enum Preference {
     /// `[sidebar] auto_workspace_groups`: whether open folders group the Git
     /// projects open beneath them without being listed.
     SidebarAutoWorkspaceGroups(bool),
-    /// `[sidebar] merge_hosts`: whether workspaces group by unique project
-    /// across all visible hosts and backends.
-    SidebarMergeHosts(bool),
+    /// `[sidebar] merge_hosts`: how workspaces from multiple hosts are grouped
+    /// (`by-host` / `false`, `merged` / `true`, or `hide-host`).
+    SidebarMergeHosts(MergeHosts),
     /// `[sidebar] device_footer`: when the sidebar draws its device footer.
     SidebarDeviceFooter(DeviceFooter),
     SidebarAgentTabNames(bool),
@@ -258,6 +263,9 @@ impl Config {
                 }
                 Preference::ChatCodeStripes(value) => {
                     (Some("chat"), "code_stripes", Some(value.into()))
+                }
+                Preference::ChatLinkPreviews(value) => {
+                    (Some("chat"), "link_previews", Some(value.into()))
                 }
                 Preference::ChatGlobalModals(value) => {
                     (Some("chat"), "global_modals", Some(value.into()))
@@ -379,6 +387,7 @@ impl Config {
                 Preference::ShowWindowControls(value) => {
                     (None, "show_window_controls", Some(value.into()))
                 }
+                Preference::UseXwayland(value) => (None, "use_xwayland", Some(value.into())),
                 Preference::SmoothScroll(value) => (None, "smooth_scroll", Some(value.into())),
                 Preference::StatusIcons(value) => {
                     (None, "status_icons", Some(value.as_str().into()))
@@ -491,9 +500,15 @@ impl Config {
                 Preference::SidebarAutoWorkspaceGroups(value) => {
                     (Some("sidebar"), "auto_workspace_groups", Some(value.into()))
                 }
-                Preference::SidebarMergeHosts(value) => {
-                    (Some("sidebar"), "merge_hosts", Some(value.into()))
-                }
+                Preference::SidebarMergeHosts(mode) => (
+                    Some("sidebar"),
+                    "merge_hosts",
+                    Some(match mode {
+                        MergeHosts::ByHost => toml_edit::Value::from(false),
+                        MergeHosts::Merged => toml_edit::Value::from(true),
+                        MergeHosts::HideHost => toml_edit::Value::from("hide-host"),
+                    }),
+                ),
                 Preference::SidebarDeviceFooter(footer) => (
                     Some("sidebar"),
                     "device_footer",
@@ -549,6 +564,12 @@ impl Config {
                 Preference::Remote(edit) => {
                     let (key, value) = edit.entry()?;
                     (Some("remote"), key, Some(value))
+                }
+                Preference::SoundEnabled(enabled) => {
+                    (Some("sound"), "enabled", Some(enabled.into()))
+                }
+                Preference::SoundTheme(theme) => {
+                    (Some("sound"), "theme", Some(theme.as_str().into()))
                 }
                 Preference::SoundVolume(value) => {
                     if value > SoundConfig::MAX_VOLUME {

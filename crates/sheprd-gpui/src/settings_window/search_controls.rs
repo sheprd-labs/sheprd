@@ -148,6 +148,7 @@ impl SettingsWindow {
             "chat-wrap-code" => c.chat.wrap_code != d.chat.wrap_code,
             "chat-code-line-numbers" => c.chat.code_line_numbers != d.chat.code_line_numbers,
             "chat-code-stripes" => c.chat.code_stripes != d.chat.code_stripes,
+            "chat-link-previews" => c.chat.link_previews != d.chat.link_previews,
             "chat-render-html" => c.chat.render_html != d.chat.render_html,
             "code-mode" => c.code.mode != d.code.mode || c.code.url != d.code.url,
             "notif-delivery" => {
@@ -160,6 +161,8 @@ impl SettingsWindow {
             "notif-delay" => c.notification_overrides.delay_seconds().is_some(),
             "notif-position" => c.notification_overrides.position().is_some(),
             "notif-sound" => shared.is_some_and(|s| !s.sound_enabled),
+            "sound-enabled" => c.sound.enabled != d.sound.enabled,
+            "sound-theme" => c.sound.theme != d.sound.theme,
             "notif-volume" => c.sound.volume != d.sound.volume,
             "remote-enabled" => c.remote.enabled != d.remote.enabled,
             "remote-keep-running" => c.remote.keep_running != d.remote.keep_running,
@@ -193,6 +196,12 @@ impl SettingsWindow {
         }
         let c = &self.config;
         let toggle = match id {
+            "sound-enabled" => self.preference_toggle(
+                control_id,
+                c.sound.enabled,
+                Preference::SoundEnabled(!c.sound.enabled),
+                cx,
+            ),
             "theme-contrast" => {
                 let high = c.contrast == Contrast::High;
                 ui::toggle(&self.theme, control_id, high, true).on_click(cx.listener(
@@ -385,6 +394,10 @@ impl SettingsWindow {
                     "chat-code-stripes" => (
                         c.chat.code_stripes,
                         Preference::ChatCodeStripes(!c.chat.code_stripes),
+                    ),
+                    "chat-link-previews" => (
+                        c.chat.link_previews,
+                        Preference::ChatLinkPreviews(!c.chat.link_previews),
                     ),
                     "notif-finished" => (
                         c.notifications.finished,

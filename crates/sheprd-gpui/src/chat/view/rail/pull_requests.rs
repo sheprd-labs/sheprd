@@ -36,7 +36,7 @@ pub(super) fn state_tone(state: &str) -> Option<Tone> {
 
 impl SheprdWindow {
     /// The endpoint index and workspace id the chat's pane belongs to.
-    pub(crate) fn chat_workspace(&self, chat: &ChatPane) -> Option<(usize, String)> {
+    pub(crate) fn chat_workspace_id(&self, chat: &ChatPane) -> Option<(usize, String)> {
         let route = matches!(chat.target.surface, Surface::Herdr)
             .then(|| self.selected_chat_route())
             .flatten();
@@ -51,7 +51,7 @@ impl SheprdWindow {
         crate::chat::discovery::route(&endpoint.connection.target, &self.live)
     }
 
-    /// [`Self::chat_workspace`], given the selected host's route so a walk
+    /// [`Self::chat_workspace_id`], given the selected host's route so a walk
     /// over many chats works it out once, and borrowing the workspace id.
     pub(crate) fn chat_workspace_via(
         &self,
@@ -94,7 +94,7 @@ impl SheprdWindow {
     /// The pull request of the branch the chat's workspace has out, as its
     /// sidebar row knows it, whether or not the agent touched it.
     pub(crate) fn chat_own_pull_request(&self, chat: &ChatPane) -> Option<PullRequest> {
-        let (index, id) = self.chat_workspace(chat)?;
+        let (index, id) = self.chat_workspace_id(chat)?;
         self.workspace_own_pull_request(index, &id)
     }
 
@@ -153,7 +153,6 @@ impl SheprdWindow {
     pub(super) fn render_chat_rail_pull_requests(
         &self,
         chat: &ChatPane,
-        busy: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let own = self.chat_own_pull_request(chat);
@@ -254,8 +253,10 @@ impl SheprdWindow {
                                 })),
                         );
                     }
-                    // Only the branch's own pull request has details, and its CI.
+                    // Only the branch's own pull request has details, its CI,
+                    // and, once it is ready, a button to merge it.
                     col.children(self.render_chat_rail_checks(chat, pr, index, cx))
+                        .children(self.render_chat_rail_merge_now(chat, pr, cx))
                 });
 
                 div()
@@ -285,9 +286,9 @@ impl SheprdWindow {
         Some(self.render_chat_rail_section(
             chat,
             RailSection::PullRequests,
-            busy,
             Heading {
                 badge_color: rgb(theme.muted),
+                action: None,
                 below_header: None,
                 full: chat_section_rows(count) * LINE * 2.5,
                 step: None,

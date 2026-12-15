@@ -119,6 +119,8 @@ pub(crate) struct MenuState {
     pub(crate) remote_host_ask: Option<crate::remote::links::ask::HostAsk>,
     /// The open read-only session sharing dialog.
     pub(crate) remote_share: Option<crate::remote::ShareDialog>,
+    /// The open sheet continuing a shared session.
+    pub(crate) continue_share: Option<crate::remote::continue_share::ContinueShare>,
     /// Whether to borrow another computer's virtual Mac. Dropping it
     /// unanswered declines.
     pub(crate) machine_borrow: Option<crate::machine::borrow::Ask>,
@@ -186,6 +188,8 @@ pub(crate) struct MenuState {
     pub(crate) history: Option<crate::window::history::HistoryMenu>,
     pub(crate) host: Option<super::devices::HostMenu>,
     pub(crate) pane: Option<crate::pane_menu::PaneMenu>,
+    /// The standalone window owns this draft. Resetting a popup leaves it alone.
+    pub(super) draft: Option<Box<crate::menu::worktree_draft::Draft>>,
     /// The new worktree dialog's tabs and the GitHub listing behind them.
     pub(crate) worktree: Option<super::WorktreeSource>,
     /// The host a new worktree or workspace goes to, when another one could.
@@ -244,7 +248,7 @@ pub(super) struct Deletion {
     /// Whether the checkout has an archive script to run first.
     pub(super) archive: crate::worktree_scripts::ArchiveCheck,
     /// The merged pull request that opened this dialog without being asked.
-    pub(super) merged: Option<u64>,
+    pub(super) merged: Option<crate::merged_cleanup::Suggestion>,
 }
 
 impl Deletion {
@@ -301,6 +305,35 @@ impl Removal {
             && self.endpoint == endpoint
             && self.boot_id == boot_id
             && self.workspace == workspace
+    }
+}
+
+/// A kept linked checkout's removal, retained after the delete dialog closes.
+/// It drives sidebar progress, prevents duplicate submissions if the dialog
+/// reopens, and remembers a dirty refusal so reopening offers force removal.
+pub(crate) struct KeptRemoval {
+    pub(super) scope: crate::browser::Scope,
+    pub(super) workspace: String,
+    /// The request id while Git runs, or `None` once a dirty refusal is kept
+    /// for a force confirmation.
+    pub(super) pending: Option<String>,
+    /// Set once Git refused the checkout as dirty.
+    pub(super) force: bool,
+    /// When the removal started, for the dialog's elapsed time if reopened.
+    pub(super) started: std::time::Instant,
+}
+
+impl KeptRemoval {
+    pub(crate) fn matches(&self, scope: &crate::browser::Scope, workspace: &str) -> bool {
+        self.scope == *scope && self.workspace == workspace
+    }
+
+    pub(crate) fn pending_for(&self, scope: &crate::browser::Scope, workspace: &str) -> bool {
+        self.pending.is_some() && self.matches(scope, workspace)
+    }
+
+    pub(crate) fn elapsed(&self) -> std::time::Duration {
+        self.started.elapsed()
     }
 }
 
@@ -431,6 +464,7 @@ impl MenuState {
             remote_revoke: None,
             remote_host_ask: None,
             remote_share: None,
+            continue_share: None,
             machine_borrow: None,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             machine_settings_request: None,
@@ -503,6 +537,7 @@ impl MenuState {
             history: None,
             host: None,
             pane: None,
+            draft: None,
             worktree: None,
             dispatch: None,
             landing: None,
@@ -537,6 +572,7 @@ impl MenuState {
         self.remote_revoke = None;
         self.remote_host_ask = None;
         self.remote_share = None;
+        self.continue_share = None;
         // Closing the borrow dialog declines it. Other menus leave the pending notice alone.
         if self.page == Some(Page::BorrowMachine) {
             self.machine_borrow = None;

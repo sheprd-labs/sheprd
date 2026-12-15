@@ -24,9 +24,11 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for texture in self.chats.take_released() {
+        let released = self.chats.take_released();
+        for texture in released.textures {
             cx.drop_image(texture, Some(window));
         }
+        self.forget_viewer_thumbs(released.thumbs, cx);
         for page in self.chats.take_closed_pages() {
             self.close_chat_page(page);
         }
@@ -54,7 +56,7 @@ impl SheprdWindow {
 
     /// The chat panes on screen: the window's terminal group's, then those
     /// of the herdr-core tabs shown. A popup covers the terminal's.
-    fn visible_chat_panes(&self, cx: &App) -> Vec<String> {
+    pub(in crate::chat) fn visible_chat_panes(&self, cx: &App) -> Vec<String> {
         let mut visible = self.on_screen_chat_panes(cx);
         visible.retain(|pane| self.chats.shown(pane));
         visible

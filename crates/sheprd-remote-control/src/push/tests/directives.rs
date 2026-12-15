@@ -108,6 +108,7 @@ fn ended_after(entries: Vec<EntryKind>, privacy: Privacy) -> Notification {
         entry: Entry {
             id: EntryId(100),
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 ended_ms: None,
                 duration_ms: 1_000,
                 end: TurnEnd::Done,
@@ -135,6 +136,7 @@ fn an_earlier_turns_wizz_does_not_nudge_again() {
         Privacy::Excerpt,
     );
     assert!(!later.wizz);
+    assert_eq!(later.title, "plan", "never reuse an earlier reply");
     assert_eq!(later.urgency, Urgency::Normal);
 }
 
@@ -154,13 +156,9 @@ fn a_turn_ending_in_a_wizz_is_urgent_whatever_the_privacy() {
 #[test]
 fn a_finished_turns_excerpt_leaves_out_its_directives() {
     let wizz = ended(":::slam\nCome look\n:::\n::wizz", Privacy::Excerpt);
-    assert!(wizz.body.starts_with("Come look\n"), "{}", wizz.body);
+    assert_eq!(wizz.title, "Come look");
     let sized = ended(":big[All clean.] On `main`\n::confetti", Privacy::Excerpt);
-    assert!(
-        sized.body.starts_with("All clean. On main\n"),
-        "{}",
-        sized.body
-    );
+    assert_eq!(sized.title, "All clean.");
 }
 
 #[test]
@@ -227,6 +225,7 @@ fn a_next_line_never_reaches_a_notifications_text() {
         "```\n::next Commit\n```"
     );
     let ended = ended("All done.\n::next Commit and open a PR", Privacy::Excerpt);
+    assert!(!ended.title.contains("Commit"));
     assert!(!ended.body.contains("Commit"), "{}", ended.body);
     assert!(!ended.message(0).body.contains("Commit"));
 }
@@ -298,11 +297,13 @@ fn the_web_app_draws_rows_of_openable_buttons() {
             Segment::Buttons(vec![
                 ActionButton {
                     label: "A",
-                    url: "https://a.test"
+                    url: "https://a.test",
+                    expires: None,
                 },
                 ActionButton {
                     label: "B",
-                    url: "https://b.test"
+                    url: "https://b.test",
+                    expires: None,
                 },
             ]),
             Segment::Markdown(
