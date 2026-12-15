@@ -1,4 +1,27 @@
-# Настройки текстовых сокращений: недопустимое значение и сбой.
-
-settings-text-shortcuts-value = Недопустимое значение текстового сокращения: { $value }
-settings-text-shortcuts-failed = Не удалось сохранить текстовое сокращение: { $error }
+settings-text-shortcuts-section = Текстовые сокращения
+settings-text-shortcuts-lead = Запросы, которые вы часто отправляете. Закрепите избранные, чтобы они оставались наверху, а остальные упорядочивайте автоматически по частоте использования или вручную. В чате введите / или используйте кнопку сокращений рядом с +: одно отправляется сразу, если сообщение пустое, или добавляется к тому, что вы пишете. Каждый компьютер хранит их для всех устройств, поэтому телефон и все подключённые компьютеры используют один список.
+settings-text-shortcuts-add = Добавить сокращение
+settings-text-shortcuts-add-description = Текст, который часто отправляете, например просьба продолжить.
+settings-text-shortcuts-add-button = Добавить
+settings-text-shortcuts-sort = Порядок
+settings-text-shortcuts-sort-description = Закреплённые сокращения всегда остаются наверху.
+settings-text-shortcuts-sort-most-used = Чаще всего используемые
+settings-text-shortcuts-sort-manual = Вручную
+settings-text-shortcuts-full = Список вмещает не более {$count} сокращений.
+settings-text-shortcuts-list = Сокращения
+settings-text-shortcuts-empty = Сокращений пока нет.
+settings-text-shortcuts-title = Заголовок
+settings-text-shortcuts-title-placeholder = Показывается в меню; пустое поле показывает начало текста
+settings-text-shortcuts-text = Текст
+settings-text-shortcuts-text-placeholder = Отправляется агенту
+# $count is how many characters the text has; $limit is the most a shortcut keeps.
+settings-text-shortcuts-length = { $count } из { $limit } символов
+settings-text-shortcuts-pinned = Закреплено
+settings-text-shortcuts-pin = Закрепить
+settings-text-shortcuts-unpin = Открепить
+settings-text-shortcuts-up = Вверх
+settings-text-shortcuts-down = Вниз
+settings-text-shortcuts-edit = Редактировать
+settings-text-shortcuts-delete = Удалить
+settings-text-shortcuts-cancel = Отмена
+settings-text-shortcuts-save = Сохранить

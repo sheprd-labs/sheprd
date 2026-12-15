@@ -4,12 +4,14 @@
 
 # It never saw the conversation and was handed it.
 chat-handoff-fresh = Продолжено в { $agent }: { $kept ->
-    [one] передана 1 запись
+    [one] передана { $kept } запись
+    [few] переданы { $kept } записи
    *[other] передано { $kept } записей
 }
 # It went back to its own earlier session and was handed what it missed.
 chat-handoff-resumed = Возврат к { $agent }: { $kept ->
-    [one] передана 1 новая запись
+    [one] передана { $kept } новая запись
+    [few] переданы { $kept } новые записи
    *[other] передано { $kept } новых записей
 }
 # Added after either line when entries did not fit.

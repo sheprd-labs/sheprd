@@ -1,5 +1,3 @@
-# Элементы репозитория: недопустимый путь, отсутствующий элемент и сбой.
-
-repo-items-path = Недопустимый путь репозитория: { $path }
-repo-items-missing = Элемент репозитория не найден: { $item }
-repo-items-failed = Сбой элементов репозитория: { $error }
+# Checking out a pull request or issue on another device over SSH. Shown
+# after "git prepare the remote pull request or issue checkout failed:".
+repo-items-remote-failed = Команда SSH завершилась ошибкой. Проверьте доступ к репозиторию на хосте и учётные данные Git.

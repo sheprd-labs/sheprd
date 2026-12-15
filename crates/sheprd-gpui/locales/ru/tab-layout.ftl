@@ -1,4 +1,15 @@
-# Раскладка вкладок: недопустимое значение и сбой.
+# How tab strips draw their tabs (View > Tab Layout, Settings > Tabs & panes).
 
-tab-layout-value = Недопустимое значение раскладки вкладок: { $value }
-tab-layout-failed = Не удалось сохранить раскладку вкладок: { $error }
+tab-layout-classic = Классический
+tab-layout-pills = Таблетки
+tab-layout-outline = Контур
+tab-layout-underline = Подчёркивание
+tab-layout-cards = Карточки
+tab-layout-curved = Скруглённый
+tab-layout-compact = Компактный
+
+# The tooltip standing in for a tab's title when the tab face hides it;
+# $label is the tab's name.
+tab-layout-muted-hint = { $label } (уведомления отключены)
+# The close button on a tab, for screen readers.
+tab-layout-close = Закрыть вкладку

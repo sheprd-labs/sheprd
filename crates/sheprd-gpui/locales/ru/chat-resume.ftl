@@ -15,6 +15,7 @@ chat-resume-open = Открыть
 # $count is how many messages the session holds.
 chat-resume-messages = { $count ->
     [one] { $count } сообщение
+    [few] { $count } сообщения
    *[other] { $count } сообщений
 }
 # The palette's "Resume a Chat in This Project…" with no chat focused.

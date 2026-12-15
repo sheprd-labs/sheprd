@@ -18,7 +18,8 @@ azure-devops-menu-from-cli = из Azure CLI (az)
 # Показывается как $projects в строках ниже.
 azure-devops-menu-projects =
     { $count ->
-        [one] 1 проект
+        [one] { $count } проект
+        [few] { $count } проекта
        *[other] { $count } проектов
     }
 # Проектов больше, чем читает страница: $count — нижняя граница.

@@ -4,11 +4,13 @@ chat-history-load = Загрузить более ранние сообщени�
 # $count: the prompts sent before the first message loaded.
 chat-history-load-count = { $count ->
     [one] Загрузить более ранние сообщения · { $count } более ранний запрос
+    [few] Загрузить более ранние сообщения · { $count } более ранних запроса
    *[other] Загрузить более ранние сообщения · { $count } более ранних запросов
 }
 chat-history-loading = Загрузка более ранних сообщений…
 chat-history-loading-count = { $count ->
     [one] Загрузка более ранних сообщений… остался { $count } запрос
+    [few] Загрузка более ранних сообщений… осталось { $count } запроса
    *[other] Загрузка более ранних сообщений… осталось { $count } запросов
 }
 chat-history-trimmed = Более ранние сообщения были обрезаны
@@ -17,6 +19,7 @@ chat-history-trimmed = Более ранние сообщения были об�
 # $count: how many prompts.
 chat-history-hidden = { $count ->
     [one] { $count } запрос не показан
+    [few] { $count } запроса не показано
    *[other] { $count } запросов не показано
 }
 chat-history-hidden-some = Некоторые запросы не показаны

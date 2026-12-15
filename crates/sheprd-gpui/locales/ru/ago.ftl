@@ -6,5 +6,6 @@ ago-hours = { $count } ч назад
 ago-days = { $count ->
     [1] вчера
     [one] { $count } день назад
+    [few] { $count } дня назад
    *[other] { $count } дней назад
 }

@@ -7,7 +7,8 @@ chat-activity-answer-below = Ответьте в терминале ниже
 chat-activity-answer-terminal = Ответьте в терминале агента
 
 chat-activity-tools-count = { $count ->
-    [one] 1 вызов инструмента
+    [one] { $count } вызов инструмента
+    [few] { $count } вызова инструмента
    *[other] { $count } вызовов инструментов
     }
 chat-activity-tools-grouped = По инструменту

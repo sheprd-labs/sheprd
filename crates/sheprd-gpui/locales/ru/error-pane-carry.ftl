@@ -1,6 +1,5 @@
-# Сбои переноса панели: недопустимое направление, отсутствующая цель и
-# превышение лимита.
+# Why panes cannot move to another device right now.
 
-error-pane-carry-direction = Недопустимое направление переноса: { $direction }
-error-pane-carry-target = Цель переноса не найдена
-error-pane-carry-limit = Превышен лимит переноса панелей
+error-pane-carry-busy = Агент работает. Переместите его после завершения.
+error-pane-carry-underway = Другое перемещение на устройство ещё выполняется.
+
