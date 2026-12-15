@@ -298,6 +298,19 @@ impl SearchInput {
         if matches!(key, "up" | "down" | "enter" | "escape") {
             return;
         }
+        if let Some(redo) = actions::undo_key(key, modifiers) {
+            let changed = if redo {
+                self.edit.redo()
+            } else {
+                self.edit.undo()
+            };
+            if changed {
+                self.did_edit(true, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.control_key(key, modifiers, window, cx) {
             cx.stop_propagation();
             window.prevent_default();
@@ -324,7 +337,7 @@ impl SearchInput {
                         } else {
                             self.edit.text.len()
                         };
-                        self.edit.select_to(offset, true);
+                        self.edit.select_for_delete(offset);
                     }
                     self.replace_text_in_range(None, "", window, cx);
                 }
@@ -343,12 +356,14 @@ impl SearchInput {
                             cx,
                         );
                         if key == "x" {
+                            self.edit.own_step();
                             self.replace_text_in_range(None, "", window, cx);
                         }
                     }
                 }
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        self.edit.own_step();
                         self.replace_text_in_range(None, &text, window, cx);
                     }
                 }
@@ -363,7 +378,7 @@ impl SearchInput {
                         } else {
                             self.edit.next()
                         };
-                        self.edit.select_to(offset, true);
+                        self.edit.select_for_delete(offset);
                     }
                     self.replace_text_in_range(None, "", window, cx);
                 }
@@ -404,7 +419,7 @@ impl SearchInput {
                 self.edit.select_to(offset, modifiers.shift);
             } else {
                 if selection.is_empty() {
-                    self.edit.select_to(offset, true);
+                    self.edit.select_for_delete(offset);
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }
@@ -460,7 +475,7 @@ impl EntityInputHandler for SearchInput {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.edit.marked = None;
+        self.edit.unmark();
         cx.notify();
     }
 

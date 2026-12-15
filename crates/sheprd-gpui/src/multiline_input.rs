@@ -62,6 +62,8 @@ pub struct MultilineInput {
     /// The field fills the height its owner gives it instead of growing
     /// with its rows, as the chat's long-form editor does.
     fill: bool,
+    /// Cmd-Z and Cmd-Shift-Z go to the owner, which keeps its own history.
+    owner_undo: bool,
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
@@ -336,6 +338,7 @@ impl MultilineInput {
             goal_x: None,
             killed: String::new(),
             fill: false,
+            owner_undo: false,
         }
     }
 
@@ -347,6 +350,12 @@ impl MultilineInput {
             self.reveal_caret = true;
             cx.notify();
         }
+    }
+
+    /// Leaves undo and redo keys to the owner, as for an editor that keeps
+    /// its own revisions.
+    pub(crate) fn set_owner_undo(&mut self, owner_undo: bool) {
+        self.owner_undo = owner_undo;
     }
 
     /// The selected byte range, empty at the caret.

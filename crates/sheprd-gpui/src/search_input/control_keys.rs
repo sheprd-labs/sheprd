@@ -44,7 +44,7 @@ impl SearchInput {
                     } else {
                         self.edit.next()
                     };
-                    self.edit.select_to(offset, true);
+                    self.edit.select_for_delete(offset);
                 }
                 self.replace_text_in_range(None, "", window, cx);
             }
@@ -61,6 +61,7 @@ impl SearchInput {
                     }
                     self.edit.anchor = cut.start;
                     self.edit.cursor = cut.end;
+                    self.edit.own_step();
                     self.replace_text_in_range(None, "", window, cx);
                 }
             }
@@ -69,6 +70,7 @@ impl SearchInput {
             "y" if self.killed.is_empty() => {}
             "y" => {
                 let killed = self.killed.clone();
+                self.edit.own_step();
                 self.replace_text_in_range(None, &killed, window, cx);
             }
             _ => return false,

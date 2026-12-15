@@ -52,7 +52,7 @@ impl EntityInputHandler for MultilineInput {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.edit.marked = None;
+        self.edit.unmark();
         cx.notify();
     }
 
