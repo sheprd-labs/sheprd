@@ -2,6 +2,8 @@
 
 features-acp-chats = ACP chats
 features-acp-chats-description = Show sheprd-acp chats as native chat views and offer new chats with the agents installed on the host. Off, chat panes keep their terminal and nothing looks for sheprd-acp or agents.
+features-bedside = Read from bedside
+features-bedside-description = Read CPU, memory, GPU, disk, load, uptime, and listening ports from the bedside daemon on this computer and on SSH hosts that run one (over `ssh HOST bedside connect --stdio`), and fill missed capacity history from it, instead of running tools there every few seconds. Hosts without bedside are read as before, and asked again every ten minutes.
 features-chat-diagrams = Chat diagrams
 features-chat-diagrams-description = Draw Mermaid and Graphviz code blocks in chats as diagrams in your theme, with a switch to their source. Off, they show as code.
 features-cloud-azure = Azure devices

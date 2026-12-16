@@ -1,6 +1,6 @@
 //! Many hosts, each sampling on its own clock, draw the window together.
 
-use super::super::{Error, GPU, INTERVAL, Monitor, Reading, SystemLoad, gpu_wanted};
+use super::super::{Error, GPU, Monitor, Reading, SystemLoad, Taken, cadence, gpu_wanted};
 use super::Sample;
 use crate::{
     host_feed::{Feed, Pool},
@@ -14,7 +14,7 @@ use std::{
 const FRAME: Duration = Duration::from_millis(16);
 
 /// `count` remote hosts whose answers the test publishes itself.
-fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Sample>>>) {
+fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Taken>>>) {
     let pool = Pool::default();
     let mut load = SystemLoad::default();
     let mut hosts = Vec::new();
@@ -37,10 +37,15 @@ fn hosts(count: usize) -> (SystemLoad, Vec<Host>, Vec<Arc<Feed<Sample>>>) {
     (load, hosts, feeds)
 }
 
-fn sample(cpu: f32) -> crate::Result<Sample> {
-    Ok(Sample {
-        cpu: Some(cpu),
-        ..Sample::default()
+fn sample(cpu: f32) -> crate::Result<Taken> {
+    Ok(Taken {
+        sample: Sample {
+            cpu: Some(cpu),
+            ..Sample::default()
+        },
+        bedside: false,
+        trend: super::super::history::Trend::default(),
+        interval: Some(cadence::DEFAULT),
     })
 }
 
@@ -72,11 +77,11 @@ fn newer_samples_of_many_hosts_draw_once_per_interval() {
         "but are taken meanwhile"
     );
     assert!(
-        load.poll_at(hosts.clone(), false, start + INTERVAL),
+        load.poll_at(hosts.clone(), false, start + cadence::DEFAULT),
         "all are drawn together"
     );
     assert!(
-        !load.poll_at(hosts, false, start + INTERVAL + FRAME),
+        !load.poll_at(hosts, false, start + cadence::DEFAULT + FRAME),
         "nothing is left to draw"
     );
 }
@@ -114,4 +119,24 @@ fn a_window_asking_for_the_gpu_is_not_overruled_by_one_that_does_not() {
         !GPU.lock().unwrap().contains_key(&id),
         "a closed window asks for nothing"
     );
+}
+
+/// A host read every second redraws every second; the others' samples
+/// join those redraws.
+#[test]
+fn a_host_sampled_every_second_redraws_every_second() {
+    let (mut load, hosts, feeds) = hosts(2);
+    let start = Instant::now();
+    let every = |seconds| {
+        Ok(Taken {
+            interval: Some(Duration::from_secs(seconds)),
+            ..Taken::default()
+        })
+    };
+    assert!(feeds[0].publish(every(1)));
+    assert!(feeds[1].publish(every(2)));
+    assert!(load.poll_at(hosts.clone(), false, start));
+    assert!(feeds[0].publish(every(1)));
+    assert!(!load.poll_at(hosts.clone(), false, start + FRAME));
+    assert!(load.poll_at(hosts, false, start + Duration::from_secs(1)));
 }

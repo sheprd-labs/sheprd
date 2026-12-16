@@ -1,7 +1,7 @@
 //! This Windows machine's ports, read in process: the answer written from
 //! its listener tables and processes, read as any host's.
 use super::*;
-use crate::listening_ports::native::{Process, Socket, answer, display_name, owners};
+use crate::listening_ports::native::{Platform, Process, Socket, answer, display_name, owners};
 use std::{collections::HashMap, net::SocketAddr};
 
 fn socket(pid: u32, address: &str) -> Socket {
@@ -78,7 +78,7 @@ fn a_native_answer_reads_like_a_windows_hosts() {
             ),
         ),
     ]);
-    let scan = parse(&answer(&sockets, &processes)).unwrap();
+    let scan = parse(&answer(&sockets, &processes, Platform::Windows)).unwrap();
     assert_eq!(
         of(&scan, "w1"),
         [
@@ -117,7 +117,7 @@ fn a_value_cannot_add_an_answer_line() {
             &["HERDR_WORKSPACE_ID=w1\nE 4 wZ z"],
         ),
     )]);
-    let text = answer(&sockets, &processes);
+    let text = answer(&sockets, &processes, Platform::Windows);
     assert_eq!(text.lines().count(), 3, "{text}");
     let scan = parse(&text).unwrap();
     assert_eq!(scan.pids.len(), 1, "{scan:?}");

@@ -61,6 +61,7 @@ mod sprites;
 pub(crate) mod ssh_hosts;
 pub(crate) mod status_bar;
 mod status_icons;
+pub(crate) mod system_load;
 mod tab_labels;
 pub(crate) mod tab_layout;
 #[cfg(any(
@@ -175,6 +176,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+pub use system_load::SystemLoadConfig;
 pub use tab_labels::TabLabels;
 pub use tab_layout::TabLayoutMode;
 pub use theme::Theme;
@@ -373,6 +375,8 @@ pub struct Config {
     pub status_icons: StatusIcons,
     /// Which suggestions the app offers outside any prompt.
     pub suggestions: crate::suggestions::SuggestionsConfig,
+    /// How often hosts' CPU, memory, GPU and disk are read.
+    pub system_load: SystemLoadConfig,
     /// What a tab with no name of its own is called.
     pub tab_labels: TabLabels,
     /// How tab strips draw their tabs, from View > Tab Layout.
@@ -578,6 +582,7 @@ impl Default for Config {
             status_bar: StatusBar::default(),
             status_icons: StatusIcons::default(),
             suggestions: crate::suggestions::SuggestionsConfig::default(),
+            system_load: SystemLoadConfig::default(),
             tab_labels: TabLabels::default(),
             tab_layout: TabLayoutMode::default(),
             // Tabs are terminal chrome, so they read in the monospace face the
@@ -651,58 +656,6 @@ impl Config {
             opensandbox: config.opensandbox,
             sprites: config.sprites,
         })
-    }
-
-    pub fn path() -> Result<PathBuf> {
-        Ok(config_dir()?.join("config-gpui.toml"))
-    }
-
-    /// Where mods live, one folder each (`docs/mods-plan.md`). Kept under
-    /// `gpui-mods` so it does not collide with Moonframe's `mods/` folder.
-    pub fn mods_dir() -> Result<PathBuf> {
-        Ok(config_dir()?.join("gpui-mods"))
-    }
-
-    pub fn local_path() -> Result<PathBuf> {
-        Ok(Self::path()?.with_extension("local.toml"))
-    }
-
-    pub fn load() -> Result<Self> {
-        Self::load_path(
-            &Self::path()?,
-            &daemon_config_path(sheprd_client::local_var),
-        )
-    }
-
-    /// First-frame settings only: no lock, migration, writes, or fsync. The
-    /// background load performs maintenance after the window has appeared.
-    pub(crate) fn load_startup() -> Result<Self> {
-        Self::load_startup_path(
-            &Self::path()?,
-            &daemon_config_path(sheprd_client::local_var),
-        )
-    }
-
-    fn load_startup_path(path: &Path, daemon: &Path) -> Result<Self> {
-        let (text, source) = Self::overrides_text(path)?;
-        Self::parse_layers([DEFAULT_CONFIG, &text], &daemon_settings(daemon))
-            .map_err(|error| error.at_path(&source))
-            .map(|config| config.with_desktop_defaults(&text).with_code_token())
-    }
-
-    /// `daemon` is the herdr config whose settings this GUI also honors. It is
-    /// read for those keys alone and never written; a missing one is normal.
-    fn load_path(path: &Path, daemon: &Path) -> Result<Self> {
-        let base = daemon_settings(daemon);
-        let (_lock, local) = Self::prepare_files(path)?;
-        let text = fs::read_to_string(&local)
-            .map_err(|error| crate::Error::from(error).at_path(&local))?;
-        // Validate the override independently so bad types/unknown keys cannot
-        // disappear inside the merge. Empty arrays explicitly replace defaults.
-        Self::parse_over(&text, &base).map_err(|error| error.at_path(&local))?;
-        Self::parse_layers([DEFAULT_CONFIG, &text], &base)
-            .map_err(|error| error.at_path(&local))
-            .map(|config| config.with_desktop_defaults(&text).with_code_token())
     }
 
     fn with_code_token(mut self) -> Self {
@@ -940,6 +893,7 @@ impl Config {
         config.mods = settings.mods;
         config.status_bar = settings.status_bar;
         config.suggestions = settings.suggestions;
+        config.system_load = settings.system_load;
         config.tab_labels = settings.tab_labels;
         config.tab_layout = settings.tab_layout;
         settings.ssh.check()?;

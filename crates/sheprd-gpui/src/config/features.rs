@@ -89,6 +89,13 @@ features! {
     // keep-sorted start
     acp_chats: AcpChats = true, "features-acp-chats",
         "features-acp-chats-description";
+    // CPU, memory, GPU, disk, load, uptime, listening ports and missed
+    // capacity history from each host's bedside daemon when it runs one
+    // (`system_load::bedside`), else as before. Read before each sample,
+    // so it applies at once.
+    #[cfg(feature = "bedside")]
+    bedside: Bedside = true, "features-bedside",
+        "features-bedside-description";
     // Mermaid and DOT fences in chats drawn as diagrams (`chat::diagram`).
     // Off, each shows its source as a code block.
     #[cfg(feature = "diagram")]

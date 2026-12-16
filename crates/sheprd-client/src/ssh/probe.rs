@@ -153,6 +153,8 @@ pub fn probe_terminals(
     validate_target(target)?;
     session_socket(Path::new(""), session)?;
     mux::clear_failure(target, keys);
+    // Asked explicitly, perhaps after an install: look again.
+    super::absent::forget(target);
     let script = selected_probe_script(session, tmux);
     let started = Instant::now();
     let deadline = started + PROBE_TIMEOUT;

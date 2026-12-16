@@ -16,6 +16,8 @@ fn load(gpu_count: Option<u32>, gpu_percent: Option<f32>, memory: Option<(u64, u
             gpu_percent,
             gpu_memory_used: memory.map(|(used, _)| used),
             gpu_memory_total: memory.map(|(_, total)| total),
+            bedside: false,
+            interval_seconds: None,
         })),
         note: None,
     }

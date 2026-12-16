@@ -150,8 +150,8 @@ impl Master {
 pub(crate) struct Registry {
     hosts: Mutex<HashMap<Key, Host>>,
     identities: identity::Cache,
-    /// Each target and session a bridge has connected to; bounded by the
-    /// saved devices.
+    /// Each target and session a bridge has connected to since its last
+    /// reconnect; bounded by the saved devices.
     bridges: Mutex<HashSet<(String, String)>>,
     changed: Condvar,
     /// How long a master may sit with no channels before it is stopped.
@@ -544,23 +544,37 @@ impl Registry {
     /// See `super::bridge_connecting`. True when it is a reconnect, which
     /// retired the host's masters. Clears failure backoff so the explicit
     /// connect tries at once.
+    ///
+    /// Only a bridge that came up since the last reconnect makes one: the
+    /// mark is taken here, so attempts that keep failing (a host without
+    /// Herdr 1, say) never retire the masters other work is using.
     pub(crate) fn bridge_connecting(&self, target: &str, session: &str) -> bool {
-        let first = self
+        let reconnect = self
             .bridges
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert((target.to_owned(), session.to_owned()));
-        if !first {
+            .remove(&(target.to_owned(), session.to_owned()));
+        if reconnect {
             self.retire(target);
         }
         self.clear_failure_for_target(target);
-        !first
+        reconnect
     }
 
     /// A bridge to `target` authenticated and connected, proving SSH works
     /// now. Clear any start backoff (unless the user's own master was found).
     pub(crate) fn bridge_connected(&self, target: &str) {
         self.clear_failure_for_target(target);
+    }
+
+    /// [`Self::bridge_connected`] for a bridge to `session`, whose next
+    /// connect is then a reconnect.
+    pub(crate) fn session_connected(&self, target: &str, session: &str) {
+        self.bridges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((target.to_owned(), session.to_owned()));
+        self.bridge_connected(target);
     }
 
     /// Clears failure backoff for `(target, host_keys)` ahead of an explicit

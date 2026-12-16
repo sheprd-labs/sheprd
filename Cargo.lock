@@ -986,6 +986,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bedside-client"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "789575a7bb8bdd227b4c95c4eb8cd9d416d2b93c6b7efb270c5d26ff743e8fae"
+dependencies = [
+ "bedside-proto",
+ "libc",
+]
+
+[[package]]
+name = "bedside-proto"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96b36d407ccdaae8e3f7bed70dd77466dc7f5753faaa7ed5fc6d68d127d23d99"
+
+[[package]]
 name = "bincode"
 version = "1.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12501,6 +12517,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.23.1",
+ "bedside-client",
  "block2 0.6.2",
  "chrono",
  "clipboard-win",
@@ -13756,7 +13773,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.40.0",
+ "skrifa 0.44.0",
  "yazi",
  "zeno",
 ]

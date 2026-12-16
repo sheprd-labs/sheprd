@@ -31,7 +31,10 @@ mod worker;
 mod tests;
 
 pub(crate) use error::Error;
+// The workspace chips' scan of this machine lists the same sockets.
 pub(crate) use filter::{Category, LocalPortsSearch, PortKey, Scope, clean_directory};
+#[cfg(unix)]
+pub(crate) use scan::read as listening_sockets;
 
 /// Terminal ANSI palette slots used for status dots, badges, and resource bars.
 pub(super) const RED: usize = 1;

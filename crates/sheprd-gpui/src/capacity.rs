@@ -8,6 +8,8 @@
 //! half hour ends and when the app quits. Hours the app was not running, or
 //! a host was not reached, stay empty rather than read as idle.
 
+#[cfg(feature = "bedside")]
+mod bedside;
 mod judge;
 mod track;
 
@@ -18,6 +20,11 @@ pub(crate) use crate::control::protocol::hosts::{
     CapacityMetric as Metric, CapacityRange as Range, CapacityReason as Reason,
     CapacityVerdict as Verdict,
 };
+// A bedside host's empty half hours are filled from its daemon's store.
+#[cfg(feature = "bedside")]
+pub(crate) use bedside::fill as fill_from_bedside;
+#[cfg(all(feature = "bedside", test))]
+pub(crate) use bedside::peaks as bedside_peaks;
 pub(crate) use judge::{FULL, Judgement, Layout, Page, Series, TIGHT, busy, judge};
 pub(crate) use track::{SLOT_SECONDS, Track};
 
@@ -83,9 +90,16 @@ static STORE: OnceLock<Mutex<Capacity>> = OnceLock::new();
 /// Hosts can still be sampled for the status bar or Devices with it off.
 static RECORDING: AtomicBool = AtomicBool::new(true);
 
-/// Turns recording on or off; samples taken while off are dropped.
+/// Turns recording on or off; samples taken while off are dropped. Turning it
+/// back on resumes bedside capacity backfill for already-connected hosts.
 pub(crate) fn set_recording(on: bool) {
-    RECORDING.store(on, Ordering::Relaxed);
+    let was = RECORDING.swap(on, Ordering::Relaxed);
+    #[cfg(feature = "bedside")]
+    if on && !was {
+        bedside::resume_all();
+    }
+    #[cfg(not(feature = "bedside"))]
+    let _ = was;
 }
 
 /// The store, once installed; tests and fixtures have none, and record
@@ -179,6 +193,8 @@ impl Capacity {
         if STORE.set(Mutex::new(self)).is_err() {
             return;
         }
+        #[cfg(feature = "bedside")]
+        bedside::resume_all();
         cx.on_app_quit(|cx| {
             let writer = store().and_then(|mut store| {
                 store.quitting = true;
@@ -206,10 +222,7 @@ impl Capacity {
         now: SystemTime,
     ) {
         let slot = slot(now);
-        let track = match self.saved.hosts.get_mut(key) {
-            Some(track) => track,
-            None => self.saved.hosts.entry(key.to_owned()).or_default(),
-        };
+        let track = self.saved.hosts.entry(key.to_owned()).or_default();
         self.dirty |= track.record(slot, cpu, memory);
         let seconds = now
             .duration_since(UNIX_EPOCH)
@@ -217,6 +230,31 @@ impl Capacity {
         if self.dirty && seconds.saturating_sub(self.saved_at) >= SAVE_EVERY {
             self.save(Some(seconds));
         }
+    }
+
+    /// Closes any persisted open slot older than `current` on `key`'s track
+    /// and returns how far its bedside daemon was previously asked.
+    #[cfg(feature = "bedside")]
+    fn advance_for_bedside(&mut self, key: &str, current: u64) -> Option<u64> {
+        let track = self.saved.hosts.get_mut(key)?;
+        self.dirty |= track.advance(current);
+        track.asked()
+    }
+
+    /// Fills `key`'s empty closed half hours with `peaks`, and records
+    /// that its bedside daemon was asked up to `asked`.
+    #[cfg(feature = "bedside")]
+    fn fill(
+        &mut self,
+        key: &str,
+        peaks: &std::collections::BTreeMap<u64, bedside::Peak>,
+        asked: u64,
+    ) {
+        let track = self.saved.hosts.entry(key.to_owned()).or_default();
+        for (slot, (cpu, memory)) in peaks {
+            self.dirty |= track.fill(*slot, *cpu, *memory);
+        }
+        track.set_asked(asked);
     }
 
     /// Hands a copy to the writer, dropping hosts not seen for 90 days.

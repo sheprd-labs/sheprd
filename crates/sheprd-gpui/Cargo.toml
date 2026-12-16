@@ -46,6 +46,8 @@ sheprd-github.workspace         = true
 sheprd-review = { optional = true, workspace = true }
 sheprd-i18n.workspace           = true
 sheprd-mcp = { optional = true, features = ["gateway"], workspace = true }
+# `bedside`: a host's bedside daemon as its load source.
+bedside-client                  = { optional = true, workspace = true }
 sheprd-library.workspace        = true
 sheprd-machine-protocol.workspace = true
 sheprd-memory.workspace         = true
@@ -116,6 +118,8 @@ fluent-syntax.workspace = true
 winresource.workspace = true
 
 [dev-dependencies]
+# The fake daemon (`testing::FakeDaemon`) the bedside tests talk to.
+bedside-client = { features = ["testing"], workspace = true }
 gpui = { features = ["test-support"], workspace = true }
 sheprd-client = { features = ["test-support"], workspace = true }
 sheprd-commands = { features = ["test-support"], workspace = true }
@@ -141,7 +145,7 @@ tmux = ["dep:sheprd-tmux", "sheprd-commands/tmux", "sheprd-remote/tmux"]
 rex = ["dep:sheprd-rex"]
 # Native Greptile and Greptile Security HTTP API integration (no CLI).
 reviews = ["dep:sheprd-review"]
-default = ["azure", "boat", "boxd", "coder", "container", "daytona", "diagram", "mcp", "moonframe", "opensandbox", "railway", "reviews", "sprites", "tmux"]
+default = ["azure", "bedside", "boat", "boxd", "coder", "container", "daytona", "diagram", "mcp", "moonframe", "opensandbox", "railway", "reviews", "sprites", "tmux"]
 # Machines from cloud providers as devices: the shared device list, background
 # jobs, and connector. Turned on by each provider below; not useful alone.
 cloud = ["sheprd-client/cloud", "sheprd-remote/cloud", "sheprd-usage/cloud", "sheprd-vcs/cloud"]
@@ -170,6 +174,11 @@ diagram = ["dep:gpui-component", "dep:moonframe-diagram"]
 # The Mac App Store build (`docs/mac-app-store.md`): no self-update and no
 # private API. Off by default; the Developer ID release never sets it.
 mas = ["sheprd-updater/mas"]
+# This computer's and SSH hosts' load from their bedside daemons
+# (`ssh HOST bedside connect --stdio` for a remote one), behind the
+# `[features] bedside` switch, which is off until the user turns it on.
+# Without it the switch and its Settings row do not exist.
+bedside = ["dep:bedside-client"]
 # `sheprd mcp`: a Model Context Protocol server over stdio that MCP clients
 # start, behind the `[features] mcp` switch, which is off until the user turns
 # it on (`docs/mcp-plan.md`). Without this feature the command, the switch, and

@@ -49,6 +49,10 @@ ratex-types          = "=0.1.16"
 # User-written link-handler patterns; already in the lockfile through other crates.
 regex                = "1.13"
 base64               = "0.23.1"
+# A host's bedside daemon as its load source (`sheprd-gpui`'s `bedside`):
+# local socket and child-process transports only, no TCP or tokens.
+# Protocol 4 (bedside 0.4.2).
+bedside-client       = { default-features = false, version = "0.4.2" }
 async-channel        = "2"
 bincode              = { default-features = false, features = ["serde", "std"], version = "2" }
 # Reads the Windows clipboard off the UI thread, sized before it is copied.

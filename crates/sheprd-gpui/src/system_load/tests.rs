@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::{
-    Error, HISTORY, Reading, Source, Stop, SystemLoad,
+    Error, HISTORY, Reading, Source, Stop, SystemLoad, Taken,
     render::gigabytes,
     sample::{Memory, Os, Sample, parse},
 };
@@ -214,7 +214,7 @@ fn two_windows_sample_this_machine_with_one_worker() {
     let (mut first, mut second) = (SystemLoad::default(), SystemLoad::default());
     first.poll([Host::Local], false);
     second.poll([Host::Local], false);
-    fn worker(load: &SystemLoad) -> &crate::host_feed::Reader<Sample> {
+    fn worker(load: &SystemLoad) -> &crate::host_feed::Reader<Taken> {
         load.monitors[&Host::Local].worker.as_ref().unwrap()
     }
     assert!(worker(&first).shares(worker(&second)));
@@ -264,11 +264,23 @@ fn a_remote_shell_is_sampled_with_the_host_command() {
     assert!(sample.cores.is_some());
 }
 
+#[cfg(feature = "bedside")]
+mod bedside;
+#[cfg(feature = "bedside")]
+mod bedside_events;
+#[cfg(feature = "bedside")]
+mod bedside_history;
+#[cfg(feature = "bedside")]
+mod bedside_link;
+#[cfg(feature = "bedside")]
+mod bedside_live_link;
+mod cost;
 mod disk_uptime;
 mod en_xa;
 mod gpu;
 #[cfg(unix)]
 mod gpu_tool;
+mod history;
 mod hosted;
 mod hosted_disk;
 mod hosted_gpu;

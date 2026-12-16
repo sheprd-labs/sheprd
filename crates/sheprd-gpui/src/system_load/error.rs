@@ -3,6 +3,19 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     // keep-sorted start
+    /// The host's bedside daemon could not be reached or read.
+    #[cfg(feature = "bedside")]
+    #[error("Could not read this host's bedside daemon.")]
+    Bedside(#[source] bedside_client::ConnError),
+    /// The daemon's protocol version (its hello's or its info's `proto`), if
+    /// it said, when it is not this Sheprd's.
+    #[cfg(feature = "bedside")]
+    #[error("This host's bedside speaks protocol {0:?}, not this Sheprd's.")]
+    BedsideProtocol(Option<u32>),
+    /// A kind of host no bedside is asked on (WSL, cloud, demo).
+    #[cfg(feature = "bedside")]
+    #[error("This host is not read through bedside.")]
+    BedsideUnsupported,
     #[error("CPU and memory output was not understood.")]
     Output,
     #[error("Could not read CPU and memory on this host.")]

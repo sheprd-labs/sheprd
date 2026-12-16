@@ -603,8 +603,28 @@ fn only_a_reconnecting_bridge_retires_the_masters() {
     assert!(!registry.bridge_connecting("devbox", "work"));
     assert_eq!(open_shared(&registry, Lane::Quick).socket, first.socket);
     // A reconnect may take another network path.
+    registry.session_connected("devbox", "default");
     assert!(registry.bridge_connecting("devbox", "default"));
     assert_ne!(open_shared(&registry, Lane::Quick).socket, first.socket);
+    assert_eq!(fixture.starts(), 2);
+}
+
+#[test]
+fn a_bridge_that_never_came_up_retires_nothing_when_retried() {
+    let (registry, fixture) = fake("bridge-failing", READY);
+    let first = open_shared(&registry, Lane::Quick);
+    // A host without Herdr 1 refuses every attempt; its masters stay.
+    for _ in 0..5 {
+        assert!(!registry.bridge_connecting("devbox", "default"));
+    }
+    assert_eq!(open_shared(&registry, Lane::Quick).socket, first.socket);
+    // One that came up and dropped retires them once, not on every retry.
+    registry.session_connected("devbox", "default");
+    assert!(registry.bridge_connecting("devbox", "default"));
+    let second = open_shared(&registry, Lane::Quick);
+    assert_ne!(second.socket, first.socket);
+    assert!(!registry.bridge_connecting("devbox", "default"));
+    assert_eq!(open_shared(&registry, Lane::Quick).socket, second.socket);
     assert_eq!(fixture.starts(), 2);
 }
 

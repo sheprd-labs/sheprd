@@ -1,17 +1,19 @@
-//! This Windows machine's listening ports, read inside this process: the TCP
-//! listener tables from `GetExtendedTcpTable`, and each listener's name,
-//! command line, and environment through `sysinfo`. A scan starts no other
-//! program. The script a Windows SSH host runs (`windows`) starts
-//! `powershell.exe -EncodedCommand` and compiles a reader of other
-//! processes' memory; started every few seconds on this machine, endpoint
-//! protection such as Symantec's SONAR took that PowerShell for a
-//! compromised one, blocked it, and the scanner started it again (#1830).
-//!
-//! The answer is written in the lines [`super::parse`] reads from every host,
-//! so this machine's listeners are bounded, checked, and given workspaces as
-//! any host's are. As there, a process's environment can be read only when
-//! it is this user's, so other users' listeners name no workspace and are
+//! A host's listening ports read inside this process rather than by a
+//! script, written in the lines [`super::parse`] reads from every host, so
+//! these listeners are bounded, checked, and given workspaces as any
+//! host's are. As there, a process's environment can be read only when it
+//! is this user's, so other users' listeners name no workspace and are
 //! dropped.
+//!
+//! This Windows machine is read here: the TCP listener tables from
+//! `GetExtendedTcpTable`, and each listener's name, command line, and
+//! environment through `sysinfo`. A scan starts no other program. The
+//! script a Windows SSH host runs (`windows`) starts `powershell.exe
+//! -EncodedCommand` and compiles a reader of other processes' memory;
+//! started every few seconds on this machine, endpoint protection such as
+//! Symantec's SONAR took that PowerShell for a compromised one, blocked it,
+//! and the scanner started it again (#1830). This Unix machine is read the
+//! same way (`local`), and so are the listeners a bedside daemon lists.
 
 use std::{collections::HashMap, fmt::Write as _, net::SocketAddr};
 
@@ -20,7 +22,7 @@ use std::{collections::HashMap, fmt::Write as _, net::SocketAddr};
 const MAX_SOCKETS: usize = 1024;
 /// Processes whose environment and command line are read per scan, as on
 /// other hosts.
-const MAX_PROCESSES: usize = 128;
+pub(super) const MAX_PROCESSES: usize = 128;
 /// Command-line characters written per process, as on other hosts.
 const MAX_COMMAND: usize = 1024;
 
@@ -31,10 +33,21 @@ pub(super) struct Socket {
     pub address: SocketAddr,
 }
 
+/// How a host writes command lines and compares variable names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Platform {
+    /// `A` lines, arguments separated by spaces; names compared exactly.
+    Posix,
+    /// `W` lines, quoted by Windows' rules; names compared without case.
+    #[cfg(any(windows, test))]
+    Windows,
+}
+
 /// What is read of a listening process.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Process {
-    /// Its image name without `.exe`, as a Windows host's answer names it.
+    /// Its image name without `.exe`, as a Windows host's answer names it;
+    /// unused where the socket names its process.
     pub name: String,
     /// Its arguments, the program first; empty unless it is one of
     /// [`owners`].
@@ -53,11 +66,13 @@ pub(super) fn owners(sockets: &[Socket]) -> Vec<u32> {
     pids
 }
 
-/// The answer a Windows host's script would print for `sockets`, with
-/// `processes` read for them: `L` per socket, then `E` or `C` and `W` for
-/// each of the [`owners`] whose environment names a Herdr workspace or a
-/// herdr-core terminal.
-pub(super) fn answer(sockets: &[Socket], processes: &HashMap<u32, Process>) -> String {
+/// The answer a host's script would print for `sockets`, with `processes`
+/// read for them: `L` per socket, then the [`owner_lines`] of `platform`.
+pub(super) fn answer(
+    sockets: &[Socket],
+    processes: &HashMap<u32, Process>,
+    platform: Platform,
+) -> String {
     let mut out = String::new();
     for socket in sockets.iter().take(MAX_SOCKETS) {
         let name = processes
@@ -71,35 +86,59 @@ pub(super) fn answer(sockets: &[Socket], processes: &HashMap<u32, Process>) -> S
             one_line(name)
         );
     }
-    for pid in owners(sockets) {
+    out.push_str(&owner_lines(owners(sockets), processes, platform));
+    out
+}
+
+/// `E` or `C`, then the command line, for each of `pids` whose
+/// environment in `processes` names a Herdr workspace or a herdr-core
+/// terminal; nothing for the others.
+pub(super) fn owner_lines(
+    pids: impl IntoIterator<Item = u32>,
+    processes: &HashMap<u32, Process>,
+    platform: Platform,
+) -> String {
+    let mut out = String::new();
+    for pid in pids {
         let Some(process) = processes.get(&pid) else {
             continue;
         };
-        let variable = |name: &str| variable(&process.environment, name);
+        let variable = |name: &str| variable(&process.environment, name, platform);
         if let Some(workspace) = variable("HERDR_WORKSPACE_ID") {
             let socket = variable("HERDR_SOCKET_PATH").unwrap_or_default();
             let _ = writeln!(out, "E {pid} {} {}", one_line(workspace), one_line(socket));
         } else if let Some(terminal) = variable("HC_TERMINAL_ID") {
             let socket = variable("HC_TERMINAL_SOCKET").unwrap_or_default();
             let _ = writeln!(out, "C {pid} {} {}", one_line(terminal), one_line(socket));
+        } else if let Some(terminal) = variable("SHEPRD_TERMINAL_ID") {
+            let _ = writeln!(out, "C {pid} {}", one_line(terminal));
         } else {
             continue;
         }
-        let line = one_line(&super::command_line::windows_line(&process.args));
-        let line: String = line.chars().take(MAX_COMMAND).collect();
-        let _ = writeln!(out, "W {pid} {line}");
+        let (tag, line) = match platform {
+            #[cfg(any(windows, test))]
+            Platform::Windows => ('W', super::command_line::windows_line(&process.args)),
+            Platform::Posix => ('A', process.args.join(" ")),
+        };
+        let line: String = one_line(&line).chars().take(MAX_COMMAND).collect();
+        let _ = writeln!(out, "{tag} {pid} {line}");
     }
     out
 }
 
-/// The first non-empty value of `name` in `environment`, whose names Windows
-/// compares without case.
-fn variable<'a>(environment: &'a [String], name: &str) -> Option<&'a str> {
+/// The first non-empty value of `name` in `environment`; Windows compares
+/// names without case.
+fn variable<'a>(environment: &'a [String], name: &str, platform: Platform) -> Option<&'a str> {
     environment
         .iter()
         .find_map(|entry| {
             let (key, value) = entry.split_once('=')?;
-            key.eq_ignore_ascii_case(name).then_some(value)
+            let same = match platform {
+                #[cfg(any(windows, test))]
+                Platform::Windows => key.eq_ignore_ascii_case(name),
+                Platform::Posix => key == name,
+            };
+            same.then_some(value)
         })
         .filter(|value| !value.is_empty())
 }
@@ -113,6 +152,7 @@ fn one_line(text: &str) -> String {
 
 /// The image name a Windows host's answer gives a process: `node`, not
 /// `node.exe`.
+#[cfg(any(windows, test))]
 pub(super) fn display_name(image: &str) -> &str {
     image
         .len()
@@ -171,7 +211,7 @@ pub(super) fn sample() -> crate::Result<String> {
             )
         })
         .collect();
-    Ok(answer(&sockets, &processes))
+    Ok(answer(&sockets, &processes, Platform::Windows))
 }
 
 /// The TCP listener tables, read through the IP Helper API.

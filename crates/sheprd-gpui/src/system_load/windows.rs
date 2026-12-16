@@ -1,7 +1,7 @@
 //! What a Windows SSH host prints for its load, through
 //! [`crate::windows_host`], in the lines [`super::sample::parse`] reads.
 
-use super::INTERVAL;
+use std::time::Duration;
 
 /// Once: whether to probe the GPU, the volume holding the user's profile, and
 /// `nvidia-smi` if installed.
@@ -30,9 +30,16 @@ const BODY: &str = r#"    $herdrOs = Get-CimInstance Win32_OperatingSystem
         & $herdrNvidia.Source --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>$null | ForEach-Object { [void]$herdrOut.AppendLine('gpu-nvidia ' + $_) }
     }"#;
 
-/// The load script, with the GPU probed or not; answers come every
-/// [`INTERVAL`], as the worker samples.
-pub(super) fn script(gpu: bool) -> String {
+/// How long PowerShell sleeps between answers for `every`, rounded up to
+/// whole seconds so answers never pile up unread.
+pub(super) fn sleep(every: Duration) -> Duration {
+    Duration::from_secs(every.as_secs_f64().ceil() as u64)
+}
+
+/// The load script, with the GPU probed or not; answers come `every` so
+/// long, as the worker samples, rounded up to whole seconds (PowerShell
+/// sleeps in them here) so that answers never pile up unread.
+pub(super) fn script(gpu: bool, every: Duration) -> String {
     let setup = SETUP.replace("__GPU__", if gpu { "$true" } else { "$false" });
-    crate::windows_host::script(&setup, BODY, INTERVAL)
+    crate::windows_host::script(&setup, BODY, sleep(every))
 }

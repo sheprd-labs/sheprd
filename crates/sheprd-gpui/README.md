@@ -1394,7 +1394,7 @@ directory, and uptime in its tooltip. With more than one host, each
 host row in the sidebar shows its own: right-aligned gauges after the name in
 compact layouts, and the sparkline and meter on a second line otherwise. This
 machine is read in process; each connected Linux or macOS remote host is read
-every two seconds over its own SSH shell, kept open while the host is connected
+every two seconds (see `[system_load] interval` below) over its own SSH shell, kept open while the host is connected
 (`/proc` on Linux; `vm_stat` and a one-second `iostat` on macOS; `df -Pk
 "$HOME"` on both, with `/proc/uptime` on Linux and `kern.boottime` on macOS).
 A Windows SSH host, whose login shell is `cmd.exe` or PowerShell (or Git
@@ -1407,6 +1407,54 @@ session does. Other remote systems show it as unavailable. Set top-level `show_s
 and memory** in Settings, to hide it. Sampling then stops while no
 [Devices overview](#devices-overview) is open, unless `record_capacity`
 keeps it going for the [capacity history](#capacity-history).
+
+With **Read from bedside** on in Settings > Labs (`[features] bedside`; on
+by default), this machine and SSH hosts that run a
+[bedside](https://github.com/theontho/bedside) daemon are read from it
+instead: CPU, memory, cores, load averages, uptime, the disk holding home
+directories, and each GPU's usage and video memory (NVIDIA, AMD, Apple, and
+Raspberry Pi), from the daemon's live samples, with no tool started on the host
+for each one. This machine's daemon is reached on its default socket (named
+pipe on Windows); an SSH host's through `ssh HOST bedside connect --stdio` on
+the host's shared SSH connection, which needs a bedside that has that
+command (protocol 3) in a directory a noninteractive shell finds (`PATH`, `~/.local/bin`,
+`~/.cargo/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`) and no TCP
+listener or token. A host without bedside, whose daemon is not running, or
+that speaks another protocol is read as above and asked again after ten
+minutes (this machine after one); one that could not be reached at all (SSH
+or the network failing, no answer in time) is asked again at its next try.
+The disk is the filesystem the daemon says holds its user's home; a daemon of
+bedside 0.3.0 or older does not say, and the filesystem holding `/home`
+(`/Users` on macOS, this machine's own home here) is shown instead. Each GPU
+is read by the series its daemon names for it, so a kind of card bedside adds
+later is shown without a change here; Apple and Raspberry Pi GPUs, which
+share system memory, show only how busy they are. The load tooltip says **From bedside** while a host is read this way,
+and `sheprd system --json` adds `"bedside": true`. Windows SSH hosts keep
+their PowerShell reading.
+
+A host's bedside connection is its only one: listening ports and the
+capacity history send their requests on it, between its samples, rather
+than opening connections or SSH channels of their own.
+
+A host read through bedside is read as often as its daemon samples (its
+`interval`, a second by default) rather than every two seconds, and its
+graphs start full: on connecting, and again after a reconnect, Sheprd reads
+the last 32 seconds of CPU (and each GPU's usage, when it is shown) from the
+daemon's stored history, in one request bounded to three seconds; a daemon
+that cannot answer leaves the graphs to fill from live samples. Each
+sparkline bar covers two seconds, the mean of the readings in it, so the
+graphs span the same 32 seconds at one sample a second as at one every two;
+a host read less often gets a bar per reading.
+
+`[system_load] interval` sets how often hosts are read: `"bedside"` (the
+default) follows each bedside daemon and reads every other host every two
+seconds; a number of seconds (`interval = 5`, `interval = 1.5`) reads every
+host that often, bedside or not. No host is read more than once a second,
+even from a daemon that samples faster, nor less than once a minute; the
+windows redraw for newer readings at most as often as the most often read
+host. `sheprd config set system_load.interval 5` changes it while Sheprd
+runs, and `sheprd system` prints the selected host's interval (`Every   1 s`,
+`"interval_seconds"` with `--json`).
 
 GPU and video memory are off by default, with a setting each for the status
 bar and the sidebar. Top-level `show_gpu_load = true`, or **GPU and video
@@ -1452,10 +1500,25 @@ a workspace when its process inherited the `HERDR_WORKSPACE_ID` Herdr sets in
 every pane, so system services and servers started outside Herdr never show,
 and its `HERDR_SOCKET_PATH` names the same daemon, so two sessions on one
 machine never claim each other's servers.
-Every five seconds each host runs `ss -ltnp` (Linux) or `lsof -iTCP
--sTCP:LISTEN` (macOS) in its own shell, this machine's locally, a connected
-remote host's over SSH, and a WSL distribution's through `wsl.exe` (see
-[WSL distributions](#wsl-distributions)), listing only your own processes.
+Every five seconds each host is scanned, listing only your own processes.
+This machine is read inside Sheprd, starting no program: its socket tables
+through libproc (macOS) or `/proc` (Linux), as the activity bar's **Ports**
+reads them, and each listener's environment and command line through the
+OS. A connected remote host runs `ss -ltnp` (Linux) or `lsof -iTCP
+-sTCP:LISTEN` (macOS) in its own shell over SSH, and a WSL distribution
+through `wsl.exe` (see [WSL distributions](#wsl-distributions)), then one
+more step that reads every listener's environment and command line at
+once (one `grep` over `/proc` on Linux, two `ps` on macOS), rather than a
+dozen short programs per listener. With **Read from bedside** on
+(`[features] bedside`), this machine and SSH hosts whose
+[bedside](https://github.com/theontho/bedside) daemon lists listening
+sockets (bedside after 0.3.0) are read from it instead, on the connection
+their CPU and memory are read on: the daemon gives each socket's process,
+parent and command line, so no `ss` or `lsof` runs, and only the
+environment step does (in Sheprd for this machine). A daemon that tells of
+sockets opening and closing as they happen is asked again only then, or
+after a quiet minute, rather than every 5 seconds. A host whose daemon
+does not list them, or whose load is not being read, is scanned as above.
 Windows has neither tool: a Windows SSH host runs `Get-NetTCPConnection` in
 a PowerShell kept open over SSH, and this machine on a Windows client reads
 its TCP listener table and its processes inside Sheprd, starting no
@@ -2938,10 +3001,18 @@ restart an agent already waiting on you counts as new once.
 To tell when a machine needs replacing, Sheprd keeps 90 days of each host's
 CPU and memory in `capacity.json` in its state directory. Every half hour
 keeps its busy peak: the level the host stayed under for all but the
-busiest 5% of the samples taken every two seconds. A short spike does not
+busiest 5% of the samples taken in it (every two seconds, or as
+`[system_load] interval` says). A short spike does not
 count, a long afternoon at full load does. Memory is the share of the total
 in use. Hours Sheprd was not running, or a host was not connected, stay
-empty rather than read as idle.
+empty rather than read as idle, except on a host read through bedside
+(**Read from bedside**): when it connects, its empty half hours of the last
+90 days are filled from the daemon's stored minute averages, a day per
+request, asking only for the time since it was last asked. Such a half
+hour is the 95th percentile of its 30 minutes, all but the busiest minute;
+a minute's average already smooths shorter spikes, so a filled half hour
+of bursty load reads a little lower than one Sheprd sampled, and a steady
+load reads the same. A half hour Sheprd recorded itself is never replaced.
 
 The Usage section's **Machines** page (the switch beside its title, next to
 **Plans**) draws the history three ways, picked at its top right with the

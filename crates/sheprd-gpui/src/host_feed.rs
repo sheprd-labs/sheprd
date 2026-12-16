@@ -136,6 +136,11 @@ impl<T> Feed<T> {
         !readers.senders.is_empty()
     }
 
+    /// Whether the last reader is gone and the worker should end.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.stopped()
+    }
+
     /// Waits until `due`; false once the last reader is gone.
     pub(crate) fn wait(&self, due: Instant) -> bool {
         self.stop.wait(due)

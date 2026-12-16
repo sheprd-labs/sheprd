@@ -1,7 +1,8 @@
 //! A Windows SSH host: its PowerShell answer, how answers are split out of
 //! the stream, and, on Windows, the script run by a real PowerShell.
 use super::*;
-use crate::system_load::{sample::Disk, windows::script};
+use crate::system_load::{STEP_TIMEOUT, sample::Disk, windows::script, windows_sample_timeout};
+use std::time::Duration;
 
 /// Two answers as [`SCRIPT`] prints them, two seconds apart, with CRLF line
 /// endings: 24 cores, 64 GiB of memory, one NVIDIA card.
@@ -75,12 +76,23 @@ fn the_script_carries_the_gpu_choice_and_the_interval() {
         (true, "$herdrGpu = $true\n"),
         (false, "$herdrGpu = $false\n"),
     ] {
-        let script = script(gpu);
+        let script = script(gpu, Duration::from_secs(2));
         assert!(script.contains(line), "{gpu}");
         assert!(script.contains("cpu-idle"));
         assert!(script.contains("Start-Sleep -Seconds 2\n"));
         assert!(!script.contains("__"), "every placeholder is filled");
     }
+    // A setting of a second and a half waits two, so answers never pile up.
+    let slower = script(false, Duration::from_millis(1500));
+    assert!(slower.contains("Start-Sleep -Seconds 2\n"));
+    assert_eq!(
+        windows_sample_timeout(Duration::from_millis(1500)),
+        Duration::from_secs(2) + STEP_TIMEOUT
+    );
+    assert_eq!(
+        windows_sample_timeout(Duration::from_secs(60)),
+        Duration::from_secs(60) + STEP_TIMEOUT
+    );
 }
 
 /// The load script run by this machine's own PowerShell: answers keep coming
@@ -88,7 +100,8 @@ fn the_script_carries_the_gpu_choice_and_the_interval() {
 #[cfg(windows)]
 #[test]
 fn windows_powershell_reports_load_every_interval() {
-    let mut session = crate::windows_host::Session::local(&script(true)).unwrap();
+    let mut session =
+        crate::windows_host::Session::local(&script(true, Duration::from_secs(2))).unwrap();
     let limit = Duration::from_secs(60);
     let first = parse(&session.sample(limit).unwrap(), None).unwrap();
     assert!(first.ticks.is_some());
@@ -138,7 +151,10 @@ fn a_windows_ssh_host_is_sampled_through_powershell() {
 #[test]
 fn the_load_script_fits_the_command_line() {
     for gpu in [false, true] {
-        let length = crate::windows_host::tests::remote_command_length(&script(gpu));
+        let length = crate::windows_host::tests::remote_command_length(&script(
+            gpu,
+            Duration::from_secs(60),
+        ));
         assert!(length < crate::windows_host::COMMAND_LIMIT, "{length}");
     }
 }

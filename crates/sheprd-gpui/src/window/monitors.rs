@@ -54,6 +54,9 @@ impl SheprdWindow {
     /// overview is open, or a host picker ranks hosts by them.
     pub(super) fn update_system_load(&mut self) -> bool {
         crate::capacity::set_recording(self.config.record_capacity);
+        #[cfg(feature = "bedside")]
+        crate::system_load::set_bedside(self.config.features.bedside);
+        crate::system_load::set_interval(self.config.system_load.interval);
         if !self.config.show_system_load
             && !self.config.record_capacity
             && !self.config.gpu_sampled()

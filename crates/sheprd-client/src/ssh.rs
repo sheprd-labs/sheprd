@@ -23,6 +23,7 @@ use std::{
 
 // Crate-visible so a failure built from a banner can be named outside `ssh`;
 // `ssh` itself is private to the crate.
+mod absent;
 pub(crate) mod check;
 mod error;
 mod failure;
@@ -486,15 +487,40 @@ pub(crate) fn shared_bridge_command(
     )
 }
 
+/// The Herdr 1 bridge to `session` on `target`. A host found without Herdr 1
+/// is refused the same way, without starting `ssh`, until its backoff ends
+/// (see [`forget_missing_herdr`]).
 pub(crate) fn connect(target: &str, session: &str, stop: &AtomicBool) -> Result<Bridge> {
     validate_target(target)?;
     session_socket(Path::new(""), session)?;
+    if absent::waiting(target) {
+        return Err(Error::Refused(SshFailure::HerdrMissing).into());
+    }
+    let result = connect_bridge(target, session, stop);
+    match &result {
+        Ok(_) => absent::forget(target),
+        Err(crate::Error::Ssh(Error::Refused(SshFailure::HerdrMissing))) => {
+            absent::missing(target);
+        }
+        Err(_) => {}
+    }
+    result
+}
+
+/// The user asks to connect to `target` again, perhaps after installing
+/// Herdr 1 there: an earlier finding that it has none no longer holds the
+/// next attempt back.
+pub fn forget_missing_herdr(target: &str) {
+    absent::forget(target);
+}
+
+fn connect_bridge(target: &str, session: &str, stop: &AtomicBool) -> Result<Bridge> {
     mux::bridge_connecting(target, session);
     let closed = {
         let (cmd, channel) = shared_bridge_command(target, &bridge_command(session), stop)?;
         match start_bridge(cmd, stop, handshake)? {
             Ok((stream, child)) => {
-                mux::bridge_connected(target);
+                mux::bridge_session_connected(target, session);
                 return Ok(Bridge {
                     stream,
                     child,
@@ -559,6 +585,7 @@ fn connect_powershell(
         await_ready(stream, stop, Instant::now()).map(drop)
     })?
     .map_err(|closed| crate::Error::from(Error::Refused(closed.failure)))?;
+    mux::bridge_session_connected(target, session);
     Ok(Bridge {
         stream,
         child,
