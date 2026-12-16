@@ -297,4 +297,10 @@ impl OrchestratorView {
     pub(crate) fn open_detail_key(&self) -> Option<&str> {
         self.detail.as_ref().map(|detail| detail.key.as_str())
     }
+
+    /// Whether Merge's methods were asked for; they draw only while the open
+    /// pull request is mergeable.
+    pub(crate) fn merge_methods_asked(&self) -> bool {
+        self.merge_open
+    }
 }

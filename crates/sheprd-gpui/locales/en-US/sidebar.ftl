@@ -190,6 +190,11 @@ sidebar-pull-request-spoken-plain = Pull request { $number }, { $title }
 # The row's check mark, which opens the pull request's checks: its spoken
 # name. $state is what the checks add up to, such as Checks passed.
 sidebar-pull-request-checks = Open the checks of pull request { $number }: { $state }
+# The merge button on a row that GitHub would merge now: approved, checks
+# passed, no conflicts. It opens the merge methods of the pull request on the
+# Pull requests page, where a second click confirms. Its spoken name and
+# tooltip.
+sidebar-pull-request-merge = Merge pull request { $number }
 
 # The row ending a repository's group that folds its worktrees left alone
 # for a week; clicking it lists them again.

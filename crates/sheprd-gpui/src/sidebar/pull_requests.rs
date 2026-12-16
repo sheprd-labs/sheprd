@@ -17,6 +17,7 @@ use crate::{
 use gpui::App;
 use gpui::Context;
 use sheprd_chat_protocol::PullRequest;
+use sheprd_github::pull_request::MergeState;
 use std::{
     collections::{HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
@@ -79,6 +80,11 @@ pub(super) struct Row {
     pub(super) reviewers_more: usize,
     /// The Pull requests page's key for it, when that page lists it.
     pub(super) item: Option<String>,
+    /// Whether the row offers its merge button: the Pull requests page
+    /// lists it, it is approved, and GitHub would merge it now (checks
+    /// passed, no conflicts). The page checks a stack's lower layers
+    /// before it shows the merge methods.
+    pub(super) mergeable: bool,
 }
 
 /// The pull requests of every chat, once each, by repository then number.
@@ -130,6 +136,14 @@ fn standing(state: &str, status: Option<&PrStatus>) -> Standing {
     }
 }
 
+/// Whether a listed pull request may offer a merge from its row: approved,
+/// and GitHub says it would merge it now. `Clean` also means that its checks
+/// passed and that it has no conflicts. An open draft, a merged or a closed
+/// one has another standing, so it never qualifies.
+fn mergeable(standing: Standing, status: Option<&PrStatus>) -> bool {
+    standing == Standing::Approved && status.is_some_and(|status| status.merge == MergeState::Clean)
+}
+
 fn reviewer(who: &ReviewerStatus) -> Reviewer {
     let (name, team) = match who.name.strip_prefix("team/") {
         Some(slug) => (slug, true),
@@ -173,13 +187,16 @@ pub(super) fn row(
         reviewers: Vec::new(),
         reviewers_more: 0,
         item: None,
+        mergeable: false,
     };
     if let Some((item, status)) = listed {
         let reviewers: Vec<ReviewerStatus> = status.map(PrStatus::reviewers).unwrap_or_default();
+        let standing = standing(&item.state, status);
         return Row {
             title: Some(safe_text(&item.title, MAX_TITLE)).filter(|title| !title.is_empty()),
-            standing: standing(&item.state, status),
+            standing,
             checks: status.and_then(checks),
+            mergeable: mergeable(standing, status),
             reviewers_more: reviewers.len().saturating_sub(MAX_REVIEWERS),
             reviewers: reviewers.iter().take(MAX_REVIEWERS).map(reviewer).collect(),
             item: Some(item.key.canonical()),

@@ -223,3 +223,55 @@ fn the_check_mark_is_named_by_its_result() {
     let running = render::checks_label(102, checks(CheckState::Pending, 0), &theme);
     assert!(running.to_lowercase().contains("running"), "{running}");
 }
+
+#[test]
+fn only_an_approved_pull_request_github_would_merge_offers_the_button() {
+    let status = |review, merge| PrStatus {
+        review: Some(review),
+        merge,
+        ..PrStatus::default()
+    };
+    let offers = |state: &str, status: Option<&PrStatus>| {
+        let item = item(state, "Paging");
+        row(&pull("acme/app", 102), Some((&item, status)), None).mergeable
+    };
+    let ready = status(Review::Approved, MergeState::Clean);
+    assert!(offers("open", Some(&ready)));
+    // Approved, but GitHub holds it back: checks need attention, conflicts,
+    // a rule blocks it, or GitHub has not said yet.
+    for merge in [
+        MergeState::Unstable,
+        MergeState::Dirty,
+        MergeState::Blocked,
+        MergeState::Behind,
+        MergeState::Unknown,
+    ] {
+        assert!(
+            !offers("open", Some(&status(Review::Approved, merge))),
+            "{merge:?}"
+        );
+    }
+    // GitHub would merge it, but nobody approved it, or changes are asked.
+    assert!(!offers(
+        "open",
+        Some(&status(Review::Required, MergeState::Clean))
+    ));
+    assert!(!offers(
+        "open",
+        Some(&status(Review::ChangesRequested, MergeState::Clean))
+    ));
+    // A draft, a merged and a closed pull request never offer it.
+    for state in ["draft", "merged", "closed"] {
+        assert!(!offers(state, Some(&ready)), "{state}");
+    }
+    // Without a status, or unlisted, there is nothing to go on.
+    assert!(!offers("open", None));
+    assert!(
+        !row(
+            &pull("acme/app", 102),
+            None,
+            Some(("Paging".into(), Tone::Ready))
+        )
+        .mergeable
+    );
+}

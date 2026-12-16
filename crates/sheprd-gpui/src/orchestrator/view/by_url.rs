@@ -115,6 +115,20 @@ impl OrchestratorView {
         true
     }
 
+    /// Opens the merge methods of the open pull request `key`, as its Merge
+    /// button does, for the sidebar's merge button, which opened its page
+    /// first. They show once the page reads the pull request and finds it
+    /// mergeable, stack included; until then the page itself is the
+    /// feedback. Returns false when another item is open.
+    pub(crate) fn offer_merge(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.detail.as_ref().is_none_or(|detail| detail.key != key) {
+            return false;
+        }
+        self.merge_open = true;
+        cx.notify();
+        true
+    }
+
     /// Opens the item named by `key` on its list (Pull requests, Tasks, or
     /// Issues) with its row revealed, selected, and scrolled to, whatever the
     /// search and filters would hide; `None` when the section has no such item.

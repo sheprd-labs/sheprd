@@ -723,3 +723,4 @@ fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext)
 }
 
 mod follow;
+mod merge;

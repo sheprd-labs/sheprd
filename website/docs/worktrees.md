@@ -28,6 +28,7 @@ When the chats of the workspace in front work on pull requests, a **pull request
 - Each row shows a status icon (approved, changes requested, review pending, merged, draft, or closed), the number, the title, and a check mark for the checks (passing, failing, or running). A pull request Sheprd has no status for shows its number and repository only.
 - A second line names each reviewer or team with an icon for approved, changes requested, or still asked. A team shows its short name in italics.
 - Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks.
+- A row that can merge now has a merge button: the pull request is approved, its checks passed, and GitHub reports no conflicts. Click it to open the pull request in the Pull requests page with its merge methods shown. Pick a method, then confirm. For a stacked pull request, the methods show only when every layer below it is ready, and the confirmation names each pull request that lands. With the activity bar off, the button opens the pull request in your browser.
 - The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count. The fold lasts until you quit, as a host's fold does.
 
 Statuses come from the GitHub sign-in, so a repository it cannot read shows no icons.

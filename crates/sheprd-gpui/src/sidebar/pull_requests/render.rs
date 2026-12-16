@@ -236,6 +236,75 @@ impl SheprdWindow {
         )
     }
 
+    /// The merge button of a row that can merge. A click opens the pull
+    /// request's page with its merge methods open; picking one asks for the
+    /// confirmation, so this click alone never merges.
+    fn pull_request_merge_button(
+        &self,
+        index: usize,
+        row: &Row,
+        item: String,
+        size: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let label = fl!("sidebar-pull-request-merge", number = row.number);
+        let url = row.url.clone();
+        let (foreground, surface) = (theme.foreground, theme.surface);
+        let words = label.clone();
+        let color = tone_color(Tone::Merged, theme);
+        div()
+            .id(("pull-request-merge", index))
+            .debug_selector(move || format!("pull-request-merge-{index}"))
+            .role(Role::Button)
+            .aria_label(label)
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::usage::Hint {
+                    text: words.clone().into(),
+                    foreground,
+                    surface,
+                })
+                .into()
+            })
+            .flex_none()
+            .p(px(2.))
+            .rounded(px(3.))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme.active)))
+            .active(|style| style.opacity(0.6))
+            .child(
+                svg()
+                    .path("icons/git-merge.svg")
+                    .size(size)
+                    .text_color(rgb(color)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_pull_request_merge(&item, &url, window, cx);
+            }))
+    }
+
+    /// Opens the pull request `item` on the Pull requests page with its
+    /// merge methods open. Without that page, such as with the activity bar
+    /// off, it opens `url` in the browser, as a row click does.
+    pub(in crate::sidebar) fn open_pull_request_merge(
+        &mut self,
+        item: &str,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = OriginTarget::OrchestratorItem {
+            key: item.to_owned(),
+            url: Some(url.to_owned()),
+        };
+        self.open_origin_target(&target, None, window, cx);
+        if let Some(view) = self.section_view() {
+            view.update(cx, |view, cx| view.offer_merge(item, cx));
+        }
+    }
+
     fn pull_request_row(
         &self,
         index: usize,
@@ -304,6 +373,11 @@ impl SheprdWindow {
                     this.open_origin_target(&target, Some(DetailTab::Checks), window, cx);
                 }))
         });
+        let merge = row
+            .item
+            .clone()
+            .filter(|_| row.mergeable)
+            .map(|item| self.pull_request_merge_button(index, row, item, mark_size, cx));
         let first = div()
             .row()
             .items_center()
@@ -329,7 +403,8 @@ impl SheprdWindow {
                     .truncate()
                     .child(label_text(&title)),
             )
-            .children(check);
+            .children(check)
+            .children(merge);
         let second = (!row.reviewers.is_empty()).then(|| {
             let small = px(font.size * 0.85);
             div()
