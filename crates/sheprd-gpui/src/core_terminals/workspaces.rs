@@ -395,6 +395,7 @@ impl SheprdWindow {
             backend: wanted.backend,
             outcome: receive,
             notify: wanted.notify,
+            tab_name: wanted.tab_name,
         });
         self.place_started_core_terminal(window, cx);
     }

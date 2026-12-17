@@ -293,7 +293,7 @@ impl SheprdWindow {
     ) {
         match self.group_pick(group) {
             Some(Pick::Herdr(tab)) => self.open_tab_close(&tab, window, cx),
-            Some(Pick::Page(id)) => self.close_browser_tab(id, window, cx),
+            Some(Pick::Page(id)) => self.close_tab_with_undo(id, window, cx),
             None => {}
         }
     }

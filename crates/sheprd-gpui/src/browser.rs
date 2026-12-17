@@ -13,6 +13,7 @@ mod annotate_view;
 #[cfg(windows)]
 mod building;
 mod chat_pages;
+mod close_tab;
 mod closed;
 mod code;
 mod code_group;
@@ -85,7 +86,9 @@ mod zoom;
 
 pub(crate) use annotate_view::Annotations;
 pub(crate) use chat_pages::{ChatPagePost, chat_page_visible};
-pub(crate) use closed::ClosedHerdrTab;
+#[cfg(test)]
+pub(crate) use closed::ClosedTab;
+pub(crate) use closed::{ClosedCoreTab, ClosedHerdrTab};
 pub(crate) use editor::Editor;
 pub(crate) use feedback::{Batch, Feedback, FeedbackKey, FeedbackLease};
 pub(crate) use feedback::{TAKE_BUDGET, json_size};

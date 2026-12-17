@@ -473,6 +473,7 @@ impl CoreTerminals {
             fallback_shell,
             outcome: receive,
             notify: None,
+            tab_name: None,
         });
     }
 
