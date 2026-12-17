@@ -1,425 +1,426 @@
-# Agent chats: the layouts they draw in, where the new-chat launcher sits,
-# and everything a chat pane shows.
+# Чаты агентов: макеты, в которых они рисуются, место запуска нового чата
+# и всё, что показывает панель чата.
 
-chat-layout-timeline = Timeline
-chat-layout-bubbles = Bubbles
-chat-layout-terminal = Terminal
-chat-layout-document = Document
-chat-layout-cards = Cards
+chat-layout-timeline = Хронология
+chat-layout-bubbles = Пузыри
+chat-layout-terminal = Терминал
+chat-layout-document = Документ
+chat-layout-cards = Карточки
 chat-layout-imessage = iMessage
 chat-layout-ia = iA
 chat-layout-opencode = OpenCode
-chat-status-commands = commands
-chat-launcher-agent = Agent button
-chat-launcher-plus = On + hover
-chat-launcher-beside = After +
-chat-launcher-leading = Before tabs
-chat-launcher-trailing = Right end
-chat-launcher-button = One button
-chat-launcher-off = Off
+chat-status-commands = команды
+chat-launcher-agent = Кнопка агента
+chat-launcher-plus = При наведении на +
+chat-launcher-beside = После +
+chat-launcher-leading = Перед вкладками
+chat-launcher-trailing = Справа
+chat-launcher-button = Одна кнопка
+chat-launcher-off = Выключено
 
-# How an agent's HTML block starts out (Settings > Chat).
-# The looks of the views agents show in a chat.
-chat-component-look-auto = Auto
-chat-component-look-quiet = Quiet
-chat-component-look-card = Card
-chat-component-look-tiles = Tiles
-chat-component-look-instrument = Instrument
-chat-html-render-always = Always
-chat-html-render-never = Never
-chat-html-render-default = On click
+# Как выглядит HTML-блок агента в начале (Настройки > Чат).
+# Вид представлений, которые агенты показывают в чате.
+chat-component-look-auto = Авто
+chat-component-look-quiet = Сдержанный
+chat-component-look-card = Карточка
+chat-component-look-tiles = Плитки
+chat-component-look-instrument = Инструмент
+chat-html-render-always = Всегда
+chat-html-render-never = Никогда
+chat-html-render-default = По нажатию
 
-# A chat pane's header: the agent's state, the clients watching it, and the
-# button back to the chat from the agent's own terminal.
-chat-status-starting = Starting
-chat-status-idle = Idle
-chat-status-working = Working
-chat-status-failed = Failed
-chat-status-exited = Exited
-# $status is one of the states above; $elapsed how long the turn has
-# taken, such as "12s".
+# Заголовок панели чата: состояние агента, клиенты, которые на него смотрят,
+# и кнопка возврата в чат из собственного терминала агента.
+chat-status-starting = Запуск
+chat-status-idle = Ожидает
+chat-status-working = Работает
+chat-status-failed = Ошибка
+chat-status-exited = Завершён
+# $status — одно из состояний выше; $elapsed — сколько длился ход,
+# например "12s".
 chat-status-elapsed = { $status } { $elapsed }
-chat-needs-input = Needs input
-# $count is how many windows show this chat.
-chat-watching = { $count } watching
-chat-reconnecting = Reconnecting…
-# Shown in the header while a rested or cached transcript catches up to live.
-chat-syncing = Syncing…
-chat-share = Share
-chat-sharing = Sharing
-chat-sharing-watching = Sharing · { $count } watching
-chat-vm-live = Live
-# $kb is the size of the latest compressed frame in kilobytes.
-chat-vm-live-size = Live · { $kb } KB
-chat-vm-idle = Live · idle
-chat-vm-slow = Eco
-chat-vm-slow-size = Eco · { $kb } KB
-chat-vm-paused = Paused
-chat-vm-starting = Starting…
-chat-vm-stopped = Stopped
-chat-vm-mode-live = Live
-chat-vm-mode-slow = Eco
-chat-vm-pause = Pause
-chat-vm-resume = Resume
-chat-vm-expand = Expand
-chat-vm-compact = Compact
-# $kb is the size of the latest compressed frame in kilobytes.
+chat-needs-input = Нужен ввод
+# $count — сколько окон показывает этот чат.
+chat-watching = смотрят: { $count }
+chat-reconnecting = Переподключение…
+# Показывается в заголовке, пока сохранённая или кэшированная расшифровка
+# догоняет живой поток.
+chat-syncing = Синхронизация…
+chat-share = Поделиться
+chat-sharing = Общий доступ
+chat-sharing-watching = Общий доступ · смотрят: { $count }
+chat-vm-live = Вживую
+# $kb — размер последнего сжатого кадра в килобайтах.
+chat-vm-live-size = Вживую · { $kb } KB
+chat-vm-idle = Вживую · простой
+chat-vm-slow = Эко
+chat-vm-slow-size = Эко · { $kb } KB
+chat-vm-paused = Приостановлено
+chat-vm-starting = Запуск…
+chat-vm-stopped = Остановлено
+chat-vm-mode-live = Вживую
+chat-vm-mode-slow = Эко
+chat-vm-pause = Пауза
+chat-vm-resume = Продолжить
+chat-vm-expand = Развернуть
+chat-vm-compact = Свернуть
+# $kb — размер последнего сжатого кадра в килобайтах.
 chat-vm-frame-size = { $kb } KB
-chat-vm-open-tab = Open Tab
-# $name is the virtual machine's name.
-chat-vm-connecting = Connecting to { $name }…
-chat-display-offline = { $name } is offline
-chat-display-unauthorized = Tap Allow USB Debugging on { $name }
-chat-display-update-acp = Update sheprd-acp on this host to stream displays
-chat-show-chat = Chat
-chat-jump-to-end = Scroll to the latest message
-chat-jump-waiting = New output below
-chat-pinned-prompt = Go to this prompt
+chat-vm-open-tab = Открыть вкладку
+# $name — имя виртуальной машины.
+chat-vm-connecting = Подключение к { $name }…
+chat-display-offline = { $name } не в сети
+chat-display-unauthorized = Нажмите «Разрешить отладку по USB» на { $name }
+chat-display-update-acp = Обновите sheprd-acp на этом хосте, чтобы транслировать экраны
+chat-show-chat = Чат
+chat-jump-to-end = Перейти к последнему сообщению
+chat-jump-waiting = Новый вывод ниже
+chat-pinned-prompt = Перейти к этому запросу
 
-# The center of a connected chat before its first message arrives.
-chat-empty-starting-title = Starting your agent
-chat-empty-starting-hint = Your agent is getting ready. Its replies will appear here.
-chat-empty-working-title = Your agent is working
-chat-empty-working-hint = Its first reply will appear here.
-chat-empty-ended-title = No conversation yet
-chat-empty-ended-hint = The agent stopped before the conversation began.
-chat-empty-title = Start a conversation
-chat-empty-prompt-hint = Ask a question or describe a task in the composer below.
-chat-empty-terminal-hint = Type in the agent's terminal to begin a conversation.
-chat-empty-read-only-hint = This chat cannot take prompts; its conversation will appear here.
+# Центр подключённого чата до первого сообщения.
+chat-empty-starting-title = Запуск агента
+chat-empty-starting-hint = Агент готовится. Его ответы появятся здесь.
+chat-empty-working-title = Агент работает
+chat-empty-working-hint = Его первый ответ появится здесь.
+chat-empty-ended-title = Разговора ещё нет
+chat-empty-ended-hint = Агент остановился до начала разговора.
+chat-empty-title = Начните разговор
+chat-empty-prompt-hint = Задайте вопрос или опишите задачу в поле ввода ниже.
+chat-empty-terminal-hint = Введите текст в терминале агента, чтобы начать разговор.
+chat-empty-read-only-hint = Этот чат не принимает запросы; его разговор появится здесь.
 
-# The composer.
-chat-composer-placeholder = Message the agent — / for commands, Shift-Enter for a new line
-chat-composer-closed = The agent cannot take prompts
-chat-composer-restart = { $agent } exited — send a prompt to start it again
-chat-read-only-hint = Continue this conversation in its terminal.
-chat-reply-in-terminal = Reply in terminal
-# The agent's suggested next messages, as chips above the composer.
-chat-next-label = Next
-chat-next-hint = ⌥-click to edit
-# Offered after another agent took over the chat, which is handed the
-# conversation only with a prompt, or after the person stopped a turn:
-# sent as that prompt.
-chat-next-continue = Continue where you left off
-# Files copying to an SSH host before the prompt is sent. $host is its name.
+# Поле ввода.
+chat-composer-placeholder = Сообщение агенту: / для команд, Shift-Enter для новой строки
+chat-composer-closed = Агент не принимает запросы
+chat-composer-restart = { $agent } завершился: отправьте запрос, чтобы запустить его снова
+chat-read-only-hint = Продолжите этот разговор в его терминале.
+chat-reply-in-terminal = Ответить в терминале
+# Предложенные агентом следующие сообщения в виде чипов над полем ввода.
+chat-next-label = Далее
+chat-next-hint = ⌥-клик для изменения
+# Предлагается, когда чат перехватил другой агент, а разговор передаётся ему
+# только вместе с запросом, или когда человек остановил ход: отправляется
+# как этот запрос.
+chat-next-continue = Продолжите с того места, где остановились
+# Файлы, копируемые на SSH-хост перед отправкой запроса. $host — его имя.
 chat-copying-files = { $count ->
-    [one] Copying a file to { $host }…
-   *[other] Copying { $count } files to { $host }…
+    [one] Копирование файла на { $host }…
+   *[other] Копирование файлов на { $host }: { $count }…
 }
 chat-preparing-pictures = { $count ->
-    [one] Preparing a picture…
-   *[other] Preparing { $count } pictures…
+    [one] Подготовка картинки…
+   *[other] Подготовка картинок: { $count }…
 }
-# The file picker's button.
-chat-files-attach = Attach
-# $error says why, in the system's or the app's words.
-chat-files-not-attached = Files not attached: { $error }
-chat-image-not-attached = Image not attached: { $error }
-chat-text-not-attached = Pasted text not attached: { $error }
-chat-files-too-many = A prompt takes at most { $count } files
-chat-files-copying = Files are still being copied; send once they are attached
-chat-prompt-too-long = The prompt is longer than the agent accepts
-chat-select-less = Select less text to copy
-# $error is why the chat could not start.
-chat-start-failed = The chat did not start: { $error }
-# $error is why the terminal agent did not move into a chat.
-chat-convert-failed = The agent did not move into a chat: { $error }
+# Кнопка выбора файлов.
+chat-files-attach = Прикрепить
+# $error объясняет причину словами системы или приложения.
+chat-files-not-attached = Файлы не прикреплены: { $error }
+chat-image-not-attached = Изображение не прикреплено: { $error }
+chat-text-not-attached = Вставленный текст не прикреплён: { $error }
+chat-files-too-many = Запрос принимает не больше файлов: { $count }
+chat-files-copying = Файлы ещё копируются; отправьте, когда они прикрепятся
+chat-prompt-too-long = Запрос длиннее, чем принимает агент
+chat-select-less = Выделите меньше текста для копирования
+# $error — почему чат не запустился.
+chat-start-failed = Чат не запустился: { $error }
+# $error — почему агент терминала не перешёл в чат.
+chat-convert-failed = Агент не перешёл в чат: { $error }
 
-# The agent's terminal input under a chat that is shown in its terminal.
-chat-input-awaiting-fit = Activate to fit agent input
-chat-input-blocked = Question or approval pending · original agent input
-chat-input-ready = Agent input · same session
-chat-input-fit = Fit input
-chat-input-compact = Compact input
-chat-input-expand = Expand input
+# Ввод в терминал агента под чатом, показанным в его терминале.
+chat-input-awaiting-fit = Активируйте, чтобы подогнать ввод агента
+chat-input-blocked = Ожидается вопрос или подтверждение · исходный ввод агента
+chat-input-ready = Ввод агента · та же сессия
+chat-input-fit = Подогнать ввод
+chat-input-compact = Свернуть ввод
+chat-input-expand = Развернуть ввод
 
-# Who said what, and what the agent is doing.
-chat-you = You
-chat-delivered = Delivered
-chat-typing = typing…
-chat-queued = Queued
-chat-steering = Steering
-chat-held = Held
-chat-send-now = Send now
-chat-steer-hint = Steer the current turn with this message
-chat-working = Working
-chat-working-writing = Writing
-chat-working-thinking = Thinking
-chat-working-waiting = Waiting for background work
-# What the agent is doing now: one of the words above, or the step it runs.
+# Кто что сказал и что делает агент.
+chat-you = Вы
+chat-delivered = Доставлено
+chat-typing = печатает…
+chat-queued = В очереди
+chat-steering = Направление
+chat-held = Удержано
+chat-send-now = Отправить сейчас
+chat-steer-hint = Направить текущий ход этим сообщением
+chat-working = Работает
+chat-working-writing = Пишет
+chat-working-thinking = Думает
+chat-working-waiting = Ждёт фоновой работы
+# Что агент делает сейчас: одно из слов выше или выполняемый шаг.
 chat-working-doing = { $doing }…
-# What a running step works on, when it names a file.
-chat-working-deleting = Deleting { $target }
-chat-working-editing = Editing { $target }
-chat-working-moving = Moving { $target }
-chat-working-reading = Reading { $target }
-chat-working-searching = Searching { $target }
-# Steps running beside the one the working row names.
-chat-working-more = +{ $count } more
-# Steps running that the open list of them has no room for.
+# Над чем работает выполняемый шаг, когда он называет файл.
+chat-working-deleting = Удаляет { $target }
+chat-working-editing = Изменяет { $target }
+chat-working-moving = Перемещает { $target }
+chat-working-reading = Читает { $target }
+chat-working-searching = Ищет { $target }
+# Шаги, выполняемые кроме того, что назван в строке работы.
+chat-working-more = ещё +{ $count }
+# Выполняемые шаги, для которых нет места в открытом списке.
 chat-working-hidden = { $count ->
-    [one] { $count } more step not shown
-   *[other] { $count } more steps not shown
+    [one] ещё { $count } шаг не показан
+   *[other] ещё шагов не показано: { $count }
 }
-# A step that waits on something by checking it again and again, such as a
-# loop that sleeps between runs of `gh pr checks`, says what it waits for.
-chat-poll-checks = Waiting for CI checks on #{ $number }
-chat-poll-checks-any = Waiting for CI checks
-# $run is a CI run's number.
-chat-poll-run = Waiting for CI run { $run }
-chat-poll-run-any = Waiting for a CI run
-chat-poll-pull = Waiting on pull request #{ $number }
-# $address is a server's host and path, such as localhost:8080/health.
-chat-poll-address = Waiting for { $address }
-chat-poll-path = Waiting for { $path }
-# $command is the check the agent repeats, in its own words.
-chat-poll-command = Waiting on { $command }
-# Nothing says what for: the step only pauses.
-chat-poll-pause = Waiting
-# How often it checks, as "every 1m".
-chat-poll-every = every { $interval }
-# How long it has waited of the most the command lets it, as "8m 25s of 9m".
-chat-poll-progress = { $elapsed } of { $limit }
+# Шаг, который чего-то ждёт, проверяя это снова и снова, например цикл со
+# сном между запусками `gh pr checks`, говорит, чего он ждёт.
+chat-poll-checks = Ожидание проверок CI для #{ $number }
+chat-poll-checks-any = Ожидание проверок CI
+# $run — номер запуска CI.
+chat-poll-run = Ожидание запуска CI { $run }
+chat-poll-run-any = Ожидание запуска CI
+chat-poll-pull = Ожидание pull request #{ $number }
+# $address — хост и путь сервера, например localhost:8080/health.
+chat-poll-address = Ожидание { $address }
+chat-poll-path = Ожидание { $path }
+# $command — проверка, которую агент повторяет, его же словами.
+chat-poll-command = Ожидание { $command }
+# Ничего не сказано, чего именно: шаг просто приостановлен.
+chat-poll-pause = Ожидание
+# Как часто проверяется, в виде "каждые 1m".
+chat-poll-every = каждые { $interval }
+# Сколько уже ждёт из максимального, которое позволяет команда, в виде "8m 25s из 9m".
+chat-poll-progress = { $elapsed } из { $limit }
 chat-poll-minutes = { $minutes }m
 chat-poll-hours = { $hours }h
-chat-answer-cut = The rest of this answer is too long to show here; Copy takes all of it.
+chat-answer-cut = Остаток этого ответа слишком длинный, чтобы показать его здесь; «Копировать» берёт его целиком.
 
-# Copy buttons and what their flash says.
-chat-copy = Copy
-chat-copy-message-done = Copied the message
-chat-copy-answers-label = Copy answers
-chat-copy-answers-done = Copied the answers
-chat-copy-code-label = Copy code
-# A code block's button that wraps its long lines, or stops wrapping them.
-chat-code-wrap = Wrap
-chat-code-unwrap = Unwrap
-# An HTML block's buttons that switch between its source and its page.
-chat-page-show-code = Show code
-chat-page-render = Render webpage
-chat-copy-code-done = Copied the code
-chat-copy-diff-label = Copy diff
-chat-copy-diff-done = Copied the diff
-chat-copy-original-label = Copy original
-chat-copy-original-done = Copied the original source
-chat-copy-latex-label = Copy LaTeX
-chat-copy-latex-done = Copied the LaTeX
+# Кнопки копирования и то, что сообщает их вспышка.
+chat-copy = Копировать
+chat-copy-message-done = Сообщение скопировано
+chat-copy-answers-label = Копировать ответы
+chat-copy-answers-done = Ответы скопированы
+chat-copy-code-label = Копировать код
+# Кнопка блока кода, которая переносит его длинные строки или перестаёт это делать.
+chat-code-wrap = Переносить
+chat-code-unwrap = Не переносить
+# Кнопки HTML-блока, переключающие его исходник и страницу.
+chat-page-show-code = Показать код
+chat-page-render = Отрисовать страницу
+chat-copy-code-done = Код скопирован
+chat-copy-diff-label = Копировать diff
+chat-copy-diff-done = Diff скопирован
+chat-copy-original-label = Копировать исходник
+chat-copy-original-done = Исходный текст скопирован
+chat-copy-latex-label = Копировать LaTeX
+chat-copy-latex-done = LaTeX скопирован
 
-# A tool call's card: its kind, where it stands, and its output.
-chat-tool-read = Read
-chat-tool-edit = Edit
-chat-tool-delete = Delete
-chat-tool-move = Move
-chat-tool-search = Search
-chat-tool-run = Run
-chat-tool-think = Think
-chat-tool-subagent = Sub-agent
-chat-tool-fetch = Fetch
-chat-tool-mode = Mode
-chat-tool-other = Tool
-chat-tool-state-pending = pending
-chat-tool-state-running = running
-chat-tool-state-done = done
-chat-tool-state-failed = failed
-chat-tool-state-stopped = stopped
-# A sub-agent's steps.
+# Карточка вызова инструмента: его вид, состояние и вывод.
+chat-tool-read = Чтение
+chat-tool-edit = Правка
+chat-tool-delete = Удаление
+chat-tool-move = Перемещение
+chat-tool-search = Поиск
+chat-tool-run = Запуск
+chat-tool-think = Размышление
+chat-tool-subagent = Субагент
+chat-tool-fetch = Загрузка
+chat-tool-mode = Режим
+chat-tool-other = Инструмент
+chat-tool-state-pending = в ожидании
+chat-tool-state-running = выполняется
+chat-tool-state-done = готово
+chat-tool-state-failed = ошибка
+chat-tool-state-stopped = остановлено
+# Шаги субагента.
 chat-tool-steps = { $count ->
-    [one] { $count } step
-   *[other] { $count } steps
+    [one] { $count } шаг
+   *[other] шагов: { $count }
 }
-# A tool that asks the user questions.
-chat-tool-ask-user = Ask user
+# Инструмент, который задаёт вопросы пользователю.
+chat-tool-ask-user = Спросить пользователя
 chat-tool-more-lines = { $count ->
-    [one] { $count } more line
-   *[other] { $count } more lines
+    [one] ещё { $count } строка
+   *[other] ещё строк: { $count }
 }
-chat-tool-terminal-elsewhere = Terminal output shows in the program's own view
-# $id is the terminal's identifier.
-chat-tool-terminal = Terminal { $id }: output is available in the program's terminal view.
-# Labels on their own lines around a file's text before and after a change.
-chat-diff-before = Before:
-chat-diff-after = After:
-chat-diff-written-content = Written content (previous content unavailable):
-# Items past the ones listed.
-chat-more = and { $count } more
+chat-tool-terminal-elsewhere = Вывод терминала показывается в собственном представлении программы
+# $id — идентификатор терминала.
+chat-tool-terminal = Терминал { $id }: вывод доступен в терминальном представлении программы.
+# Метки на отдельных строках вокруг текста файла до и после изменения.
+chat-diff-before = До:
+chat-diff-after = После:
+chat-diff-written-content = Записанное содержимое (предыдущее недоступно):
+# Элементы сверх перечисленных.
+chat-more = и ещё { $count }
 
-# The agent's answers to questions it asked, as Markdown.
-chat-answers-preparing = Preparing answers…
-chat-answers-record = Original record
-# $number counts the questions from 1.
-chat-question-number = Question { $number }
-chat-question-answer = Answer
-chat-question-truncated = … (answers truncated)
+# Ответы агента на заданные им вопросы в виде Markdown.
+chat-answers-preparing = Подготовка ответов…
+chat-answers-record = Исходная запись
+# $number нумерует вопросы с 1.
+chat-question-number = Вопрос { $number }
+chat-question-answer = Ответ
+chat-question-truncated = … (ответы обрезаны)
 
-# Pages and pictures in a message.
-chat-page-show = Show page
-chat-page-open-in-browser = Open in browser
-chat-page-hide = Hide
-chat-page-html = HTML page
+# Страницы и картинки в сообщении.
+chat-page-show = Показать страницу
+chat-page-open-in-browser = Открыть в браузере
+chat-page-hide = Скрыть
+chat-page-html = HTML-страница
 chat-page-html-lines = { $count ->
-    [one] HTML page · { $count } line
-   *[other] HTML page · { $count } lines
+    [one] HTML-страница · { $count } строка
+   *[other] HTML-страница · строк: { $count }
 }
-# An HTML page the agent is still writing in its reply.
+# HTML-страница, которую агент ещё пишет в своём ответе.
 chat-page-html-writing = { $count ->
-    [one] Writing HTML page · { $count } line
-   *[other] Writing HTML page · { $count } lines
+    [one] Запись HTML-страницы · { $count } строка
+   *[other] Запись HTML-страницы · строк: { $count }
 }
-chat-page-opening = Opening the page…
-chat-page-opened = Opened the page in your browser
-# $host is an SSH host's name.
-chat-page-remote = That page is on { $host }; open it there to see it
-chat-page-failed = The page could not be shown: { $error }
-chat-page-add-result = Add result to message
-chat-result-added = Added a result to your message; send it when ready
-chat-result-no-composer = A result came in, but this chat has no message box to put it in
-chat-luau-title = Luau component
-chat-luau-run = Run component
-chat-luau-starting = Starting…
-chat-luau-paused = Paused to make room for other components
-chat-luau-restart = Run again
-chat-luau-failed = The component stopped: { $error }
-chat-picture = Picture
-chat-picture-web = A picture on the web
-# $host is the web server the picture comes from.
-chat-picture-web-warning = Loading it tells { $host } this machine's address
-chat-picture-load = Load from { $host }
-chat-visual-loading = Loading image…
-# The two halves of a Mermaid or Graphviz diagram's switch: the drawn
-# diagram, and the text it was drawn from.
-chat-diagram-show-diagram = Diagram
-chat-diagram-show-source = Source
-chat-visual-image-failed = [image] { $error }
-# A code block with no language named.
-chat-code = Code
+chat-page-opening = Открытие страницы…
+chat-page-opened = Страница открыта в браузере
+# $host — имя SSH-хоста.
+chat-page-remote = Эта страница находится на { $host }; откройте её там, чтобы увидеть
+chat-page-failed = Не удалось показать страницу: { $error }
+chat-page-add-result = Добавить результат в сообщение
+chat-result-added = Результат добавлен в ваше сообщение; отправьте его, когда будете готовы
+chat-result-no-composer = Результат пришёл, но в этом чате нет поля сообщения, куда его вставить
+chat-luau-title = Компонент Luau
+chat-luau-run = Запустить компонент
+chat-luau-starting = Запуск…
+chat-luau-paused = Приостановлен, чтобы освободить место другим компонентам
+chat-luau-restart = Запустить снова
+chat-luau-failed = Компонент остановился: { $error }
+chat-picture = Картинка
+chat-picture-web = Картинка из интернета
+# $host — веб-сервер, с которого приходит картинка.
+chat-picture-web-warning = При загрузке { $host } узнает адрес этой машины
+chat-picture-load = Загрузить с { $host }
+chat-visual-loading = Загрузка изображения…
+# Две половины переключателя диаграммы Mermaid или Graphviz: нарисованная
+# диаграмма и текст, из которого она нарисована.
+chat-diagram-show-diagram = Диаграмма
+chat-diagram-show-source = Исходник
+chat-visual-image-failed = [изображение] { $error }
+# Блок кода без указанного языка.
+chat-code = Код
 chat-diff = Diff
-# $lines and $characters are the limits, already formatted.
-chat-code-truncated = Preview limited to { $lines } lines and { $characters } characters per line; Copy code includes the full block.
-chat-math-unavailable = Equation preview unavailable; original LaTeX is shown below.
-chat-summary = Context summary
-chat-summary-show = Show
-chat-summary-hide = Hide
+# $lines и $characters — ограничения, уже отформатированные.
+chat-code-truncated = Предпросмотр ограничен { $lines } строками и { $characters } символами на строку; «Копировать код» берёт блок целиком.
+chat-math-unavailable = Предпросмотр формулы недоступен; исходный LaTeX показан ниже.
+chat-summary = Сводка контекста
+chat-summary-show = Показать
+chat-summary-hide = Скрыть
 
-# The side rail: the agent's plan, the files it changed, and the pull
-# requests it worked on.
-chat-rail-mode-luau = Session (Luau)
-chat-rail-mode-classic = Classic
-chat-rail-plan = Plan
-chat-rail-changed = Changed
-chat-rail-pull-requests = Pull requests
-chat-rail-subagents = Sub-agents
-chat-rail-shells = Shells
-chat-rail-tasks = Tasks
-chat-rail-monitors = Monitors
-chat-rail-running = { $count } running
-chat-rail-ended = { $count } ended
-chat-rail-status-working = working
-chat-rail-status-running = running
-chat-rail-status-watching = watching
-chat-rail-status-done = done
-chat-rail-stop = Stop { $what }
+# Боковой рейл: план агента, изменённые им файлы и pull request,
+# над которыми он работал.
+chat-rail-mode-luau = Сессия (Luau)
+chat-rail-mode-classic = Классический
+chat-rail-plan = План
+chat-rail-changed = Изменено
+chat-rail-pull-requests = Pull request
+chat-rail-subagents = Субагенты
+chat-rail-shells = Оболочки
+chat-rail-tasks = Задачи
+chat-rail-monitors = Мониторы
+chat-rail-running = выполняется: { $count }
+chat-rail-ended = завершено: { $count }
+chat-rail-status-working = работает
+chat-rail-status-running = выполняется
+chat-rail-status-watching = наблюдает
+chat-rail-status-done = готово
+chat-rail-stop = Остановить { $what }
 chat-rail-files = { $count ->
-    [one] { $count } file
-   *[other] { $count } files
+    [one] { $count } файл
+   *[other] файлов: { $count }
 }
-# $done of $total steps of the agent's plan are done.
-chat-plan-progress = Plan { $done }/{ $total }
+# Выполнено $done из $total шагов плана агента.
+chat-plan-progress = План { $done }/{ $total }
 
-# What still runs after a turn: sub-agents, background shells, and tasks.
+# Что ещё выполняется после хода: субагенты, фоновые оболочки и задачи.
 chat-running-subagents = { $count ->
-    [one] { $count } sub-agent
-   *[other] { $count } sub-agents
+    [one] { $count } субагент
+   *[other] субагентов: { $count }
 }
 chat-running-shells = { $count ->
-    [one] { $count } shell
-   *[other] { $count } shells
+    [one] { $count } оболочка
+   *[other] оболочек: { $count }
 }
 chat-running-monitors = { $count ->
-    [one] { $count } monitor
-   *[other] { $count } monitors
+    [one] { $count } монитор
+   *[other] мониторов: { $count }
 }
 chat-running-tasks = { $count ->
-    [one] { $count } task
-   *[other] { $count } tasks
+    [one] { $count } задача
+   *[other] задач: { $count }
 }
-# $summary lists what runs, such as "2 sub-agents · 1 task".
-chat-running-still = { $summary } still running
-chat-running-what = What
-chat-running-time = Time
-chat-running-status = Status
-chat-running-running = Running
-chat-running-done = Done
-chat-running-failed = Failed
-chat-running-stopped = Stopped
+# $summary перечисляет выполняющееся, например "2 sub-agents · 1 task".
+chat-running-still = { $summary } всё ещё выполняется
+chat-running-what = Что
+chat-running-time = Время
+chat-running-status = Статус
+chat-running-running = Выполняется
+chat-running-done = Готово
+chat-running-failed = Ошибка
+chat-running-stopped = Остановлено
 
-# The agent's settings menu in the chat header.
-chat-settings-search = Search…
+# Меню настроек агента в заголовке чата.
+chat-settings-search = Поиск…
 chat-settings-hint = { $name }: { $value }
-chat-settings-mode = Mode
-chat-settings-agent = Agent
-chat-settings-auto-accept = Auto-accept
-chat-settings-auto-accept-on = Auto-accepting
-chat-settings-auto-accept-off = Asks first
-chat-settings-no-match = No match
+chat-settings-mode = Режим
+chat-settings-agent = Агент
+chat-settings-auto-accept = Автопринятие
+chat-settings-auto-accept-on = Принимает автоматически
+chat-settings-auto-accept-off = Спрашивает сначала
+chat-settings-no-match = Нет совпадений
 
-# Cards and forms an agent's answer shows. $title is the action's own
-# label, and $caption what pressing it does.
+# Карточки и формы, которые показывает ответ агента. $title — собственная
+# подпись действия, $caption — что произойдёт при нажатии.
 chat-form-action = { $title } · { $caption }
-chat-form-draft = Add to message
-chat-form-send = Send to agent
-chat-form-read-only = Read-only transcript
-# The range a slider takes.
-chat-form-range = { $min } to { $max }
-chat-form-not-ready = The agent is not ready to receive this form
-chat-form-busy = Finish your current message before sending this form
+chat-form-draft = Добавить в сообщение
+chat-form-send = Отправить агенту
+chat-form-read-only = Расшифровка только для чтения
+# Диапазон, который принимает ползунок.
+chat-form-range = от { $min } до { $max }
+chat-form-not-ready = Агент не готов принять эту форму
+chat-form-busy = Завершите текущее сообщение, прежде чем отправить эту форму
 
-chat-file-open = Open
-# Selects the attachment in Finder (macOS) or its folder elsewhere.
-chat-file-reveal = Show in Finder
-chat-file-reveal-folder = Show in Folder
-chat-file-download = Download
-chat-file-copy = Copy
-chat-file-copied = File copied
-chat-file-on-host = File on the agent’s computer
+chat-file-open = Открыть
+# Выбирает вложение в Finder (macOS) или его папку в других системах.
+chat-file-reveal = Показать в Finder
+chat-file-reveal-folder = Показать в папке
+chat-file-download = Скачать
+chat-file-copy = Копировать
+chat-file-copied = Файл скопирован
+chat-file-on-host = Файл на компьютере агента
 
-chat-viewer-previous = Previous
-chat-viewer-next = Next
-chat-viewer-copy = Copy
-chat-viewer-download = Download
-chat-viewer-copied = Image copied
+chat-viewer-previous = Предыдущее
+chat-viewer-next = Следующее
+chat-viewer-copy = Копировать
+chat-viewer-download = Скачать
+chat-viewer-copied = Изображение скопировано
 chat-viewer-position = { $index } / { $total }
-chat-asset-saved = Saved { $name }
-chat-asset-save-failed = Could not save file: { $error }
-chat-asset-no-save-dialog = Could not open the save dialog
-chat-asset-copy-failed = Could not copy to the clipboard
+chat-asset-saved = Сохранено: { $name }
+chat-asset-save-failed = Не удалось сохранить файл: { $error }
+chat-asset-no-save-dialog = Не удалось открыть диалог сохранения
+chat-asset-copy-failed = Не удалось скопировать в буфер обмена
 
-chat-open-message-text = Open full message as a text file
-chat-message-file-error = Could not save the message as a text file: { $error }
-# A long message shown as a file: its line count, the toggle that unfolds
-# its excerpt in place, and the lines only opening the file shows.
+chat-open-message-text = Открыть сообщение целиком как текстовый файл
+chat-message-file-error = Не удалось сохранить сообщение как текстовый файл: { $error }
+# Длинное сообщение, показанное как файл: число строк, переключатель, который
+# разворачивает фрагмент на месте, и строки, которые видны только при открытии файла.
 chat-message-lines = { $count ->
-    [one] { $count } line
-   *[other] { $count } lines
+    [one] { $count } строка
+   *[other] строк: { $count }
 }
-chat-message-show-more = Show more
-chat-message-show-less = Show less
+chat-message-show-more = Показать больше
+chat-message-show-less = Показать меньше
 chat-message-more-lines = { $count ->
-    [one] { $count } more line in the file
-   *[other] { $count } more lines in the file
+    [one] ещё { $count } строка в файле
+   *[other] ещё строк в файле: { $count }
 }
 
-## The sign-in card over the composer when a chat's agent needs signing in.
-chat-sign-in-title = Sign in to { $agent }
-chat-sign-in-progress = Signing in to { $agent }…
-chat-sign-in-failed = Signing in to { $agent } failed
-chat-sign-in-open = Open sign-in page
-chat-sign-in-cancel = Cancel
-chat-sign-in-copy = Copy code
-chat-sign-in-code = Code
-chat-sign-in-untrusted = The sign-in page is not on the agent's own sites, so it was not opened: { $url }
-chat-sign-in-cleared = The sign-in stopped waiting, so what you pasted for it was cleared from the message box.
-chat-sign-in-paste = Paste the { $label } in the message box and press Enter.
+## Карточка входа над полем ввода, когда агенту чата нужно войти в систему.
+chat-sign-in-title = Вход в { $agent }
+chat-sign-in-progress = Вход в { $agent }…
+chat-sign-in-failed = Не удалось войти в { $agent }
+chat-sign-in-open = Открыть страницу входа
+chat-sign-in-cancel = Отмена
+chat-sign-in-copy = Копировать код
+chat-sign-in-code = Код
+chat-sign-in-untrusted = Страница входа находится не на сайтах самого агента, поэтому не открыта: { $url }
+chat-sign-in-cleared = Вход перестал ждать, поэтому вставленный для него текст удалён из поля сообщения.
+chat-sign-in-paste = Вставьте { $label } в поле сообщения и нажмите Enter.
 
-# An action button whose link has expired, read by screen readers.
-chat-button-expired = { $label }, expired
-# The tooltip of an action button whose link has expired.
-chat-button-expired-hint = This link has expired
+# Кнопка действия, у которой истекла ссылка, для чтения экранным диктором.
+chat-button-expired = { $label }, истекло
+# Подсказка кнопки действия, у которой истекла ссылка.
+chat-button-expired-hint = Срок действия этой ссылки истёк
