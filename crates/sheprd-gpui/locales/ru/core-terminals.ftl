@@ -1,92 +1,93 @@
-# Terminals that herdr-core (Herdr 2) runs, drawn by the app in tabs.
+# Терминалы, которые запускает herdr-core (Herdr 2), отрисовываются приложением во вкладках.
 
-core-terminals-open-workspace = Open a workspace first
-# The app keeps Herdr 2 workspaces for this computer only.
-core-terminals-workspaces-need-core = herdr-core is not installed on this host, so it keeps no Herdr 2 workspaces. Choose Install Herdr 2 in the host's menu to add it
-# A new tab on an SSH host, cloud machine, or WSL distribution without
-# herdr-core runs in the host's Herdr instead.
-core-terminals-host-without-core = herdr-core is not installed on this host, so the tab runs in its Herdr. Choose Install Herdr 2 in the host's menu to add it
-core-terminals-too-many-tabs = Too many tabs are open
-# A change to a kept Herdr 2 workspace or tab that the host's shared copy,
-# which every computer and phone showing the host reads, refused. $reason is
-# the error, in English or from herdr-core.
-core-terminals-shared-refused = The host's other clients will not see this change: { $reason }
-# A new tab or split in one of the Herdr desktop app's spaces, which that app
-# owns and Sheprd only shows.
-core-terminals-herdr-app-read-only = This space belongs to the Herdr app. Open new tabs and splits there, or in a Sheprd workspace
-# A rename, mirror, or pane close in one of the Herdr desktop app's tabs, which
-# that app owns. Closing the whole tab hides it here.
-core-terminals-herdr-app-owned = This tab belongs to the Herdr app, so change it there. Closing it only hides it here
-# An automation's agent runs in this computer's Herdr 2, not on the host shown.
-core-terminals-this-computer = This agent runs on this computer; show it to open the agent
-core-terminals-connecting = Connecting to herdr-core...
-# $reason is the error, in English or from herdr-core.
-core-terminals-unavailable = herdr-core is unavailable: { $reason }
-core-terminals-start-failed = Could not start a terminal: { $reason }
-# herdr-core (Herdr 2) was updated or rebuilt while it ran, so it starts no
-# new terminals until it restarts. Each body is followed, on its own line, by
-# the command that restarts it, the same in every language.
-core-terminals-stale-title = Herdr 2 needs a restart
-core-terminals-stale-body = It was updated or rebuilt while it ran and cannot start new terminals. Run this on its computer, then try again; running programs keep running.
-# $reason is why the app's own restart failed, in English or from herdr-core.
-core-terminals-stale-restart-failed = It was updated or rebuilt while it ran, and Sheprd could not restart it: { $reason }. Run this, then try again; running programs keep running.
-core-terminals-exited = Exited with code { $code }
-core-terminals-ended = Ended
-# Shown over a terminal's last frame while the app reconnects to herdr-core.
-core-terminals-reconnecting = Reconnecting...
-core-terminals-input-dropped = Not connected to herdr-core: input not sent
-core-terminals-pane-own-tab = Another window split this tab while it was full, so its new pane opened in a tab of its own
-# What an agent in a split pane reports, beside its title.
-core-terminals-state-blocked = blocked
-core-terminals-state-done = done
-core-terminals-state-idle = idle
-core-terminals-state-working = working
-core-terminals-mirror-needs-pane = Click a Herdr 2 pane to mirror first
-# The pane menu's row that opens a watch-only view of the pane in a new tab.
-core-terminals-menu-mirror = Mirror in New Tab
-# Rename Pane or Move Pane on a watch-only mirror of a Herdr 2 pane.
-core-terminals-mirror-only-watches = A mirror only watches: rename or move the pane where it types
-# Move Pane on a Herdr 2 pane, or Move to Workspace on a tab, with no other
-# tab or workspace to go to.
-core-terminals-nowhere-to-move = No other tab or workspace to move this to
-# Shown on a watch-only view of a terminal another view types into.
-core-terminals-watching = Watching
-core-terminals-edit-failed = Could not open the history in an editor
-# Editing scrollback saves it on this computer, so it is refused for a pane
-# running on another machine's Herdr 2.
-core-terminals-edit-remote = Editing scrollback works only for panes on this computer
-# Installing herdr-core (Herdr 2) on a saved device, from its menu.
-# $device is the device's name; $version is herdr-core's version.
-core-terminals-install-started = Installing Herdr 2 on { $device }...
-core-terminals-install-installed = Herdr 2 (herdr-core { $version }) is installed on { $device }
-core-terminals-install-present = { $device } already has Herdr 2
-core-terminals-install-running = Herdr 2 is already being installed on { $device }
-# $reason is why, in English or from the device.
-core-terminals-install-failed = Could not install Herdr 2 on { $device }: { $reason }
-core-terminals-install-local = this computer runs the herdr-core bundled with Sheprd
-core-terminals-install-demo = this demo host's herdr-core is made up, so nothing is installed
-core-terminals-tmux-disabled = This build does not include tmux support.
-# An OSC 9 / 777 notification emitted by a program inside a terminal pane.
-# Always prefixed so terminal output cannot impersonate app UI messages.
-core-terminals-osc-notification = Terminal: { $message }
-core-terminals-osc-notification-source = Terminal ({ $source }): { $message }
+core-terminals-open-workspace = Сначала откройте рабочее пространство
+# Приложение хранит рабочие пространства Herdr 2 только для этого компьютера.
+core-terminals-workspaces-need-core = herdr-core не установлен на этом хосте, поэтому он не хранит рабочих пространств Herdr 2. Выберите «Установить Herdr 2» в меню хоста, чтобы добавить его
+# Новая вкладка на SSH-хосте, облачной машине или WSL-дистрибутиве без
+# herdr-core запускается в Herdr хоста.
+core-terminals-host-without-core = herdr-core не установлен на этом хосте, поэтому вкладка запускается в его Herdr. Выберите «Установить Herdr 2» в меню хоста, чтобы добавить его
+core-terminals-too-many-tabs = Открыто слишком много вкладок
+# Изменение сохранённого рабочего пространства или вкладки Herdr 2, которое
+# отклонила общая копия хоста, доступная каждому компьютеру и телефону,
+# показывающему этот хост. $reason — ошибка, на английском или от herdr-core.
+core-terminals-shared-refused = Другие клиенты хоста не увидят это изменение: { $reason }
+# Новая вкладка или разделение в пространстве приложения Herdr для настольных
+# систем, которым владеет то приложение, а Sheprd только показывает его.
+core-terminals-herdr-app-read-only = Это пространство принадлежит приложению Herdr. Открывайте новые вкладки и разделения там или в рабочем пространстве Sheprd
+# Переименование, зеркалирование или закрытие панели во вкладке приложения
+# Herdr для настольных систем, которым оно владеет. Закрытие всей вкладки лишь
+# скрывает её здесь.
+core-terminals-herdr-app-owned = Эта вкладка принадлежит приложению Herdr, поэтому меняйте её там. Закрытие только скрывает её здесь
+# Агент автоматизации работает в Herdr 2 этого компьютера, а не на показанном хосте.
+core-terminals-this-computer = Этот агент работает на этом компьютере; покажите его, чтобы открыть агента
+core-terminals-connecting = Подключение к herdr-core...
+# $reason — ошибка, на английском или от herdr-core.
+core-terminals-unavailable = herdr-core недоступен: { $reason }
+core-terminals-start-failed = Не удалось запустить терминал: { $reason }
+# herdr-core (Herdr 2) был обновлён или пересобран во время работы, поэтому не
+# запускает новых терминалов до перезапуска. После каждого текста отдельной
+# строкой идёт команда перезапуска, одинаковая на всех языках.
+core-terminals-stale-title = Herdr 2 требует перезапуска
+core-terminals-stale-body = Он был обновлён или пересобран во время работы и не может запускать новые терминалы. Выполните это на его компьютере и попробуйте снова; запущенные программы продолжат работу.
+# $reason — почему не удался собственный перезапуск приложения, на английском или от herdr-core.
+core-terminals-stale-restart-failed = Он был обновлён или пересобран во время работы, и Sheprd не смог перезапустить его: { $reason }. Выполните это и попробуйте снова; запущенные программы продолжат работу.
+core-terminals-exited = Завершился с кодом { $code }
+core-terminals-ended = Завершён
+# Показывается поверх последнего кадра терминала, пока приложение переподключается к herdr-core.
+core-terminals-reconnecting = Переподключение...
+core-terminals-input-dropped = Нет подключения к herdr-core: ввод не отправлен
+core-terminals-pane-own-tab = Другое окно разделило эту вкладку, пока она была на весь экран, поэтому её новая панель открылась в отдельной вкладке
+# Что сообщает агент в разделённой панели рядом со своим заголовком.
+core-terminals-state-blocked = заблокирован
+core-terminals-state-done = готово
+core-terminals-state-idle = простаивает
+core-terminals-state-working = работает
+core-terminals-mirror-needs-pane = Сначала щёлкните панель Herdr 2, которую нужно зеркалировать
+# Строка меню панели, открывающая вид панели только для наблюдения в новой вкладке.
+core-terminals-menu-mirror = Зеркалировать в новой вкладке
+# «Переименовать панель» или «Переместить панель» для зеркала Herdr 2 только для наблюдения.
+core-terminals-mirror-only-watches = Зеркало только наблюдает: переименуйте или переместите панель там, где в неё вводят
+# «Переместить панель» для панели Herdr 2 или «Переместить в рабочее
+# пространство» для вкладки, когда идти некуда.
+core-terminals-nowhere-to-move = Нет другой вкладки или рабочего пространства, куда это переместить
+# Показывается в виде терминала только для наблюдения, в который вводит другой вид.
+core-terminals-watching = Наблюдение
+core-terminals-edit-failed = Не удалось открыть историю в редакторе
+# Редактирование scrollback сохраняет его на этом компьютере, поэтому для
+# панели, работающей в Herdr 2 другой машины, это запрещено.
+core-terminals-edit-remote = Редактирование scrollback работает только для панелей на этом компьютере
+# Установка herdr-core (Herdr 2) на сохранённое устройство из его меню.
+# $device — имя устройства; $version — версия herdr-core.
+core-terminals-install-started = Установка Herdr 2 на { $device }...
+core-terminals-install-installed = Herdr 2 (herdr-core { $version }) установлен на { $device }
+core-terminals-install-present = На { $device } уже есть Herdr 2
+core-terminals-install-running = Herdr 2 уже устанавливается на { $device }
+# $reason объясняет причину, на английском или от устройства.
+core-terminals-install-failed = Не удалось установить Herdr 2 на { $device }: { $reason }
+core-terminals-install-local = этот компьютер использует herdr-core, поставляемый вместе с Sheprd
+core-terminals-install-demo = herdr-core этого демо-хоста вымышлен, поэтому ничего не устанавливается
+core-terminals-tmux-disabled = Эта сборка не включает поддержку tmux.
+# Уведомление OSC 9 / 777 от программы внутри панели терминала. Всегда с
+# префиксом, чтобы вывод терминала не мог выдать себя за сообщения интерфейса.
+core-terminals-osc-notification = Терминал: { $message }
+core-terminals-osc-notification-source = Терминал ({ $source }): { $message }
 core-terminals-t3-imported = { $threads ->
-        [one] Imported 1 thread
-       *[other] Imported { $threads } threads
-    } from T3 Code, in { $projects ->
-        [one] 1 project
-       *[other] { $projects } projects
+        [one] Импортирован 1 тред
+       *[other] Импортировано тредов: { $threads }
+    } из T3 Code, в { $projects ->
+        [one] 1 проекте
+       *[other] проектах: { $projects }
     }
-core-terminals-t3-failed = Couldn't connect to T3 Code
-core-terminals-t3-failed-no-command = T3 Code is running, but Sheprd couldn't find the t3 command to sign in with. Put t3 on your PATH, then try again.
-core-terminals-t3-failed-detail = Signing in with t3 auth pairing create failed. Try again, or run it in a terminal to see why.
-core-terminals-t3-signed-out = T3 Code signed Sheprd out
-core-terminals-t3-signed-out-detail = Reconnect to show its projects and threads again.
-core-terminals-t3-retry = Try again
-core-terminals-t3-reconnect = Reconnect
-core-terminals-t3-connecting = Connecting…
-core-terminals-t3-not-now = Not now
-core-terminals-t3-opening = Opening { $title }…
-core-terminals-t3-open-failed = Could not open the T3 Code thread
-core-terminals-t3-read-only = This workspace is a T3 Code project. Start threads in T3 Code, or open a Sheprd workspace
-core-terminals-t3-owned = This tab follows a T3 Code thread. Closing it only hides it here
+core-terminals-t3-failed = Не удалось подключиться к T3 Code
+core-terminals-t3-failed-no-command = T3 Code запущен, но Sheprd не нашёл команду t3 для входа. Добавьте t3 в PATH и попробуйте снова.
+core-terminals-t3-failed-detail = Вход через t3 auth pairing create не удался. Попробуйте снова или выполните её в терминале, чтобы увидеть причину.
+core-terminals-t3-signed-out = T3 Code выполнил выход Sheprd
+core-terminals-t3-signed-out-detail = Переподключитесь, чтобы снова показать его проекты и треды.
+core-terminals-t3-retry = Повторить
+core-terminals-t3-reconnect = Переподключиться
+core-terminals-t3-connecting = Подключение…
+core-terminals-t3-not-now = Не сейчас
+core-terminals-t3-opening = Открываю { $title }…
+core-terminals-t3-open-failed = Не удалось открыть тред T3 Code
+core-terminals-t3-read-only = Это рабочее пространство — проект T3 Code. Начинайте треды в T3 Code или откройте рабочее пространство Sheprd
+core-terminals-t3-owned = Эта вкладка следует за тредом T3 Code. Закрытие только скрывает её здесь
