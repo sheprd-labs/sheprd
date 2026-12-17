@@ -52,10 +52,10 @@ github-menu-too-many-accounts = Можно добавить не более { $c
 github-menu-main-account = Основной аккаунт
 github-menu-new-account = Новый аккаунт
 github-menu-add-account-chip = + Добавить аккаунт (A)
-github-menu-account-note = Войдите в аккаунт, который видит репозитории, недоступные вашему основному аккаунту, например Enterprise Managed User. Он читает репозитории, принадлежащие его логину и организациям; остальные остаются на основном аккаунте. Enterprise Managed User не может установить GitHub App Sheprd, поэтому для него используйте personal access token.
+github-menu-account-note = Войдите в аккаунт, который видит репозитории, недоступные вашему основному аккаунту, например Enterprise Managed User. Он читает репозитории, принадлежащие его логину и организациям; остальные остаются на основном аккаунте. Enterprise Managed User не может установить GitHub App Sheprd, поэтому для него используйте токен доступа (personal access token).
 # $owners — владельцы GitHub, перечисленные через запятую.
 github-menu-account-owners = Читает репозитории, принадлежащие { $owners }. Всё остальное использует ваш основной аккаунт. Добавьте владельцев в [github] accounts.
-github-menu-token-label = Personal access token
+github-menu-token-label = Токен доступа (personal access token)
 github-menu-token-help = Создайте его на github.com/settings/tokens от имени этого аккаунта: classic token с repo и read:org или fine-grained token с доступом на чтение Contents, Issues и Pull requests. Он будет проверен в GitHub, а затем сохранён как вход через браузер.
 
 # Аккаунты GitHub Enterprise Server. GitHub Enterprise Server — название продукта.
@@ -65,7 +65,7 @@ github-menu-server-placeholder = github.example.com
 github-menu-server-help = Имя хоста сервера, с HTTPS-портом, если он не 443. Tab переводит к токену.
 github-menu-server-invalid = Введите имя хоста, например github.example.com, с необязательным портом. Аккаунты GitHub.com добавляются через «Добавить аккаунт».
 github-menu-add-enterprise-submit = Добавить аккаунт (Enter)
-github-menu-enterprise-sign-in = Войдите с помощью personal access token вашего аккаунта на этом сервере.
+github-menu-enterprise-sign-in = Войдите с помощью токена доступа вашего аккаунта на этом сервере.
 # $server — хост GitHub Enterprise Server.
 github-menu-enterprise-note = Читает репозитории на { $server }. Репозитории там никогда не читаются аккаунтом GitHub.com.
 # $server — хост GitHub Enterprise Server.

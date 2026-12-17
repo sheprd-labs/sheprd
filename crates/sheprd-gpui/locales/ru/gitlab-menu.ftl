@@ -26,7 +26,7 @@ gitlab-menu-environment-refused = GitLab отклонил GITLAB_TOKEN. Изме
 gitlab-menu-envrc-refused = GitLab отклонил токен { $from }. Измените его там: он используется первым.
 gitlab-menu-failed = { $error }. Токен: { $from }.
 gitlab-menu-record-failed = { $error }. Сохранение или удаление токена заменяет их.
-gitlab-menu-paste-first = Сначала вставьте personal access token.
+gitlab-menu-paste-first = Сначала вставьте токен доступа.
 gitlab-menu-saved = Сохранено. GitLab на { $host } определяет этот токен как { $user }.
 gitlab-menu-removed = Удалён сохранённый вход GitLab для { $host }.
 gitlab-menu-connected = Подключено. GitLab на { $host } входит как { $user }.
@@ -53,8 +53,8 @@ gitlab-menu-welcome-body = Orchestrator читает issues с { $host }. Пуб
 gitlab-menu-welcome-body-for = Orchestrator читает issues с { $host } для { $checkout }. Публичные проекты отображаются без аккаунта; подключитесь для приватных.
 # $hosts — другие экземпляры, перечисленные через запятую.
 gitlab-menu-also-read = Также читаются: { $hosts }
-gitlab-menu-use-token-instead = Использовать personal access token вместо этого
-gitlab-menu-paste-token = Вставить personal access token
+gitlab-menu-use-token-instead = Использовать токен доступа вместо этого
+gitlab-menu-paste-token = Вставить токен доступа
 gitlab-menu-already-set-up = Уже настроено? GITLAB_TOKEN в .envrc проекта или в оболочке, а также glab подхватываются автоматически.
 
 # Подключение через подтверждение устройства GitLab.

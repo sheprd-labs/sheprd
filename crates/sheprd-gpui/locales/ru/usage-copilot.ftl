@@ -4,7 +4,7 @@
 ## настроек, переменные окружения, URL, имена cookie и заголовков, а также
 ## собственные пути меню сервиса оставлены как есть.
 
-usage-copilot-setting-token = Токен GitHub аккаунта с Copilot, например fine-grained personal access token с https://github.com/settings/personal-access-tokens без дополнительных прав или вывод команды `gh auth token`. Не нужен, если на хосте выполнен вход в плагине редактора Copilot.
+usage-copilot-setting-token = Токен аккаунта GitHub с Copilot, например fine-grained personal access token с https://github.com/settings/personal-access-tokens без дополнительных прав или вывод команды `gh auth token`. Не нужен, если на хосте выполнен вход в плагине редактора Copilot.
 usage-copilot-setting-enterprise-host = Для GitHub Enterprise Cloud с резидентностью данных: хост, например octocorp.ghe.com. В этом случае использование читается из api.<host>.
 
 ## Отчёт: квоты premium-запросов и чата, а также использованные кредиты.
