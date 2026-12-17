@@ -4,6 +4,8 @@ use crate::protocol::{Call, Caller, Request, Response};
 
 mod closed;
 mod kept;
+mod space_close;
+mod space_create;
 
 #[test]
 fn work_requests_have_a_stable_wire_form() {

@@ -20,8 +20,13 @@ verifiable on its own. Read `AGENTS.md` first; its rules apply throughout.
 - **Phase 2 (implemented)**: Embedded WebKitGTK pages on X11 and XWayland
   (`browser/linux.rs`, `crates/sheprd-gpui/Cargo.toml`, `scripts/install-linux-deps.sh`).
   `browser::embedded()` is a runtime check driven by `browser::linux`:
-  - On X11/XWayland (`WAYLAND_DISPLAY` unset/empty and `DISPLAY` non-empty,
-    confirmed via `HasWindowHandle` in `window/construct.rs`), Sheprd forces
+  - On Wayland desktops, **Settings → General → Browser tabs on Wayland**
+    (`use_xwayland = true`) opts into XWayland on the next launch. If
+    GTK can open `DISPLAY`, Sheprd passes GPUI a `GraphicalEnvironment`
+    with only the Wayland display cleared. The process environment is
+    unchanged. A missing or failed X11 display keeps native Wayland.
+  - On X11/XWayland (confirmed via `HasWindowHandle` in
+    `window/construct.rs`), Sheprd forces
     `gdk::set_allowed_backends("x11")`, initializes GTK once on the main
     thread, adapts GPUI's `RawWindowHandle::Xcb` to `RawWindowHandle::Xlib`
     for `lb-wry 0.53.3`, pumps GTK events in bounded slices (up to 64 events
@@ -30,13 +35,15 @@ verifiable on its own. Read `AGENTS.md` first; its rules apply throughout.
     `browser/annotate_view*`, `browser/view/present.rs` (including overlay
     cover hiding under menus, toasts, notice cards, file transfers, and status
     bar tooltips), `browser/chat_pages.rs`, reload, zoom, history, text
-    extraction, VS Code, and `px0`.
+    extraction, page and annotation screenshots (`browser/snapshot/linux.rs`
+    via `webkit2gtk::WebViewExt::snapshot`), popup adoption and `window.close()`
+    handling (`browser/popup/linux.rs` via `with_related_view` and
+    `connect_close`/`connect_destroy`), VS Code, and `px0`.
   - On Wayland (`RawWindowHandle::Wayland`), `browser::embedded()` stays
     `false`, routing cleanly to Phase 1 in the same binary.
-- macOS only: popups adopted as tabs (`browser/popup.rs`), WebKit snapshots
-  for note screenshots (`browser/snapshot.rs`), page keys
-  (`browser/page_keys.rs`), and pages beneath the window's drawing
-  (`browser/stacking.rs`). Windows and Linux X11 do without these.
+- macOS only: page keys (`browser/page_keys.rs`) and pages beneath the
+  window's drawing (`browser/stacking.rs`). Windows and Linux X11 do without
+  these.
 - What already worked on Linux and stays working: tab strips, editor groups
   and splits, the control socket, `browser feedback`, notes sent from
   mockups, and the agent skill.

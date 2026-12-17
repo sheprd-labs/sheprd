@@ -55,6 +55,7 @@ pub(super) struct Invitations {
 
 #[derive(Debug)]
 struct Held {
+    source: std::net::IpAddr,
     expires: Instant,
     generation: u64,
     route: RouteId,
@@ -65,6 +66,10 @@ impl Invitations {
     /// Lets go of `route`'s items, as its listener stops.
     pub(super) fn remove_route(&mut self, route: &RouteId) {
         self.retain(|held| held.route != *route);
+    }
+
+    pub(super) fn has(&self, id: &InvitationId, now: Instant) -> bool {
+        self.held.get(id).is_some_and(|held| held.expires > now)
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&Held) -> bool) {
@@ -102,18 +107,31 @@ impl Hub {
         lifetime: Duration,
     ) -> bool {
         let mut state = self.state();
-        if state
+        let Some(listener) = state
             .listeners
             .get(&route)
-            .is_none_or(|listener| listener.generation != generation)
-        {
+            .filter(|l| l.generation == generation)
+        else {
+            return false;
+        };
+        let source = crate::bucket::source_key(listener.address);
+        let (per_listener, budget) = kind.limits();
+        let now = Instant::now();
+        if kind == Kind::Card && state.snapshots.has_card(&id, now) {
             return false;
         }
-        let (per_listener, budget) = kind.limits();
         let store = state.store(kind);
-        let now = Instant::now();
         store.retain(|held| held.expires > now);
         let mine = |held: &Held| held.route == route && held.generation == generation;
+        let used: usize = store
+            .held
+            .iter()
+            .filter(|(key, item)| **key != id && item.source == source)
+            .map(|(_, item)| item.bytes.len())
+            .sum();
+        if used + bytes.len() > budget / 16 {
+            return false;
+        }
         match store.held.get(&id) {
             Some(held) if mine(held) => {
                 store.bytes -= held.bytes.len();
@@ -130,6 +148,7 @@ impl Hub {
         store.held.insert(
             id,
             Held {
+                source,
                 expires: now + lifetime,
                 generation,
                 route,
@@ -158,10 +177,12 @@ impl Hub {
         self.published(Kind::Invitation, id)
     }
 
-    /// The card held under `id`, on the same terms as an invitation.
+    /// The card held under `id`, from either a live listener or an unexpired
+    /// static snapshot.
     #[must_use]
     pub fn card(&self, id: &InvitationId) -> Option<Arc<[u8]>> {
         self.published(Kind::Card, id)
+            .or_else(|| self.state().snapshots.card(id, Instant::now()))
     }
 
     /// The budget large listener messages are read within.

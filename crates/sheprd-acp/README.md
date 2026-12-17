@@ -16,6 +16,15 @@ sheprd-acp restore ENDPOINT  # recover the chat in its kept Herdr 2 shell
 
 `sheprd-acp --help` lists every option and key.
 
+## Virtual pods
+
+Virtual pods are off by default. Enable **Settings → Labs → Virtual pods**
+on desktop to group attached chats in a checkout and detect matching work
+in other worktrees and clones, including on connected hosts. Send `/pod` for a summary, `/pod off` to withdraw or `/pod on` to resume. The host exposes
+`sheprd-acp pod status`, `pod groups`, `pod plan PATH [SYMBOL]` and `pod staged`.
+See [virtual pods](../../docs/cli.md#virtual-pods) for scope,
+privacy and the limits of attribution.
+
 ## Scripted chats for recordings
 
 From the repository root, start a scripted chat in a terminal pane:
@@ -284,11 +293,15 @@ through Herdr's JSON API:
 - each prompt the agent received, on one line and cut to 80 characters, as
   the pane's `title`, which Sheprd's sidebar and the phone's chat list
   show; a report or rename Herdr fails is tried again a few times;
-- `tab.rename` of its tab to the agent and that prompt (`Claude: fix the…`,
+- `tab.rename` of its tab to that prompt (`fix the…`,
   at most 40 characters), only while the chat is the tab's one pane and the
   tab still has the agent's name, a number, or the label the chat gave it, so
   a name the user typed stays (Herdr has no conditional rename, so a name
   saved in the instant between reading the label and renaming is replaced);
+- `workspace.rename` of its workspace once on the first prompt when the
+  workspace still holds a generated worktree placeholder name
+  (`worktree-green-meadow-54ab`); main checkouts and user-named workspaces are
+  left alone, and closing keeps the workspace name;
 - on exit, the token and title are cleared, the tab gets the agent's name
   back unless the user renamed it, and the agent is released.
 
@@ -341,8 +354,10 @@ not the entire inherited process environment. See
 for environment policy, supported launches, history limitations and remaining
 automatic-recovery work.
 
-It also writes OSC 7501 program status to the terminal, for terminals that read
-it; terminals that do not ignore it.
+It also writes OSC 7501 program status and OSC 2 terminal titles (the latest
+prompt, or the agent's name before any prompt) to the terminal, for terminals
+and backends (such as Herdr 2 and tmux) that read them; terminals that do not
+ignore them.
 
 In a terminal that sets `OSC7577_TOKEN`, a chat of a built-in agent also
 reports how to resume it with the
@@ -380,7 +395,7 @@ terminals that do not resume programs.
 | `kimi` | `kimi acp` |
 | `muse` | `muse acp` (sign in with `muse login`) |
 | `opencode` | `opencode acp` |
-| `pi` | `pi --mode rpc` (see below); with `--acp`, `pi-acp`, else `npx -y pi-acp` |
+| `pi` | a pi-family program `--mode rpc`: the one `SHEPRD_PI_PROGRAM` names (Sheprd's **Settings > Chat > Pi program** picks it, default `pi`), else the first of `pi`, `pi-bolt`, `pig` installed (see below); with `--acp`, `pi-acp`, else `npx -y pi-acp` |
 
 Arguments after `--` go to the agent. Each agent signs in its own way; when it
 reports that it needs authentication, the chat says how.
@@ -443,11 +458,23 @@ The same holds for two more agents, each through a translator of its own
   extension and Python SDK drive; OpenAI marks it experimental. Its modes are
   Codex's approval presets (Read Only, Auto, Full Access), its models and
   reasoning efforts come from `model/list` and go with each turn, and command,
-  file-change, and extra-access approvals become permission requests. A
-  configured model the account does not offer gives way to Codex's default.
+  file-change, extra-access and MCP tool approvals become permission requests.
+  For MCP tools the bridge handles Codex's empty `mcp_tool_call` confirmation
+  forms. Only an explicit **Allow once** approves a call. Dismissing the
+  question cancels it. Forms that request data or a sign-in URL remain
+  unsupported. A configured model the account does not offer gives way to
+  Codex's default.
+  For new threads, Sheprd sets the Codex sidebar title from the first
+  accepted prompt, up to 80 characters. An attachment alone uses its display
+  name. Resumed and forked threads keep their existing names.
   `--load` shows earlier messages from Codex's own rollout log, as for Claude.
-- **pi** (`@earendil-works/pi-coding-agent`) runs as `pi --mode rpc`, the JSON
-  lines its `docs/rpc.md` documents. pi asks no tool approvals of its own; an
+- **pi** (`@earendil-works/pi-coding-agent`) runs as `--mode rpc`, the JSON
+  lines pi's `docs/rpc.md` documents. Which pi-family program starts is the
+  `SHEPRD_PI_PROGRAM` choice — **Settings > Chat > Pi program** offers `pi`,
+  the default, plus Pi-Bolt and pig, builds of pi under their own names —
+  and the first of that choice and the others found on the search path
+  starts, so a chat still opens when one is missing. pi asks no tool
+  approvals of its own; an
   extension's `select` and `confirm` dialogs become permission requests, and
   its models and thinking levels are the session's settings. `--load` passes
   pi's `--session`; earlier messages are not shown again. A turn ends when pi
@@ -515,6 +542,11 @@ change from **Ctrl+O** here and from the header's buttons in Sheprd; the
 agent's slash commands complete after `/`, and Up and Down step through the
 session's earlier prompts, whichever client sent them. PgUp/PgDn and the mouse
 wheel scroll back through the transcript without changing the prompt.
+
+A [single-chat move](../../docs/chat-continuation.md) locks the original
+thread across restarts. Only an incoming thread with local move state can
+start with `--thread` without `--load`. Its first ordinary message carries
+the reviewed text through the existing quoted handoff mechanism.
 
 ## Choosing the agent
 

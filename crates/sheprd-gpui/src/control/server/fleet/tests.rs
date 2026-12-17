@@ -34,7 +34,10 @@ fn view() -> View {
         equivocating: Vec::new(),
         suspended: Vec::new(),
         pending: 0,
+        tunneled: Vec::new(),
+        online: Vec::new(),
         heads: Vec::new(),
+        locators: Vec::new(),
         hosted: None,
     }
 }

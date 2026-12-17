@@ -84,6 +84,8 @@ pub enum Error {
     Daemon(#[from] crate::daemon::Error),
     #[error("Checkout lookup failed. Dismiss and reopen the menu.")]
     DeletionLookup,
+    #[error(transparent)]
+    Demo(#[from] crate::demo::Error),
     #[error("HEAD is detached. Check a branch out first.")]
     DetachedHead,
     #[error(transparent)]
@@ -110,6 +112,9 @@ pub enum Error {
         "[github] {0} must not be in the config. Sign in from the app, or use GH_TOKEN / GITHUB_TOKEN."
     )]
     GitHubSecretInConfig(&'static str),
+    #[cfg(feature = "reviews")]
+    #[error(transparent)]
+    Greptile(#[from] sheprd_review::Error),
     #[error("Oversized GIF, WebP, and animated PNG images cannot be resized safely.")]
     ImageAnimationResize,
     #[error("Could not decode the oversized image.")]
@@ -172,7 +177,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Keymap(#[from] crate::keymap::Error),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[error(transparent)]
     LaunchAtLogin(#[from] crate::launch_at_login::Error),
     #[error("File not found: {}", path.display())]
@@ -263,7 +268,7 @@ pub enum Error {
         #[source]
         source: Box<Error>,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[error("The page that opened a popup is no longer in a window")]
     PopupOpener,
     #[error(transparent)]

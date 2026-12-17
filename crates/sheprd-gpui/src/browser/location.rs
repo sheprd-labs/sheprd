@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 /// The private scheme local pages load through. On Windows, WebView2 spells
 /// it `http://herdr-preview.localhost/`.
 pub(crate) const PREVIEW_SCHEME: &str = "herdr-preview";
-const PREVIEW_ORIGINS: [&str; 3] = [
+pub(super) const PREVIEW_ORIGINS: [&str; 3] = [
     "herdr-preview://localhost/",
     "http://herdr-preview.localhost/",
     "https://herdr-preview.localhost/",
@@ -28,10 +28,18 @@ pub(crate) enum PostedFrom {
 
 impl PostedFrom {
     pub(crate) fn of(frame_url: &str) -> Self {
-        if PREVIEW_ORIGINS
-            .iter()
-            .any(|origin| frame_url.starts_with(origin))
-        {
+        let Ok(parsed) = url::Url::parse(frame_url) else {
+            return Self::Elsewhere;
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
+            return Self::Elsewhere;
+        }
+        let is_preview = match parsed.scheme() {
+            PREVIEW_SCHEME => parsed.host_str() == Some("localhost"),
+            "http" | "https" => parsed.host_str() == Some("herdr-preview.localhost"),
+            _ => false,
+        };
+        if is_preview {
             Self::Preview
         } else {
             Self::Elsewhere
@@ -40,7 +48,7 @@ impl PostedFrom {
 }
 
 /// Everything but unreserved characters is escaped in a path segment.
-const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+pub(super) const SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -54,6 +62,10 @@ pub(crate) enum Location {
     },
     Local {
         file: LocalFile,
+    },
+    /// A file an agent wrote on another host, fetched from its folder there.
+    HostFile {
+        file: super::host_file::HostFile,
     },
     /// A review of a checkout's changes, drawn by the app, never a page.
     Review {
@@ -70,6 +82,8 @@ pub(crate) enum Location {
     },
     /// Every device this window connects to, drawn by the app, never a page.
     Devices,
+    /// The live Demo Journal inside the demo app, drawn by the app, never a page.
+    DemoJournal,
     /// herdr-core (Herdr 2) terminals, emulated and drawn by the app, split
     /// into panes. Tabs saved before splits named one `terminal`.
     CoreTerminal {
@@ -245,11 +259,13 @@ impl Location {
         match self {
             Self::Web { url } => url.as_str().to_owned(),
             Self::Local { file } => file.page_url(),
+            Self::HostFile { file } => file.page_url(),
             // Never loaded: a review is drawn by the app.
             Self::Review { .. }
             | Self::Code { .. }
             | Self::Orchestrator { .. }
             | Self::Devices
+            | Self::DemoJournal
             | Self::CoreTerminal { .. }
             | Self::Machine { .. }
             | Self::RemoteMachine { .. } => "about:blank".to_owned(),
@@ -264,6 +280,7 @@ impl Location {
                 | Self::Code { .. }
                 | Self::Orchestrator { .. }
                 | Self::Devices
+                | Self::DemoJournal
                 | Self::CoreTerminal { .. }
                 | Self::Machine { .. }
                 | Self::RemoteMachine { .. }
@@ -275,20 +292,24 @@ impl Location {
         match self {
             Self::Web { url } => url.as_str().to_owned(),
             Self::Local { file } => file.path().display().to_string(),
+            Self::HostFile { file } => file.path(),
             // i18n: data
             Self::Review { checkout } => format!("Review of {}", checkout.branch),
             Self::Code { file } => file.path.clone(),
             // i18n: data
             Self::Orchestrator { repo } => format!("Orchestrator of {}", repo.name()),
             Self::Devices => "Devices overview".to_owned(), // i18n: data
+            Self::DemoJournal => "Demo journal".to_owned(), // i18n: data
             Self::CoreTerminal { panes, .. } => {
                 let terminals: Vec<String> =
                     panes.terminals().iter().map(ToString::to_string).collect();
                 format!("herdr-core terminal {}", terminals.join(", ")) // i18n: data
             }
-            Self::Machine { name } => format!("Virtual Mac {name}"), // i18n: data
-            // i18n: data
-            Self::RemoteMachine { endpoint, name } => format!("Virtual Mac {name} on {endpoint}"),
+            Self::Machine { name } => format!("Virtual machine {name}"), // i18n: data
+            Self::RemoteMachine { endpoint, name } => {
+                // i18n: data
+                format!("Virtual machine {name} on {endpoint}")
+            }
         }
     }
 
@@ -299,11 +320,13 @@ impl Location {
         match self {
             Self::Web { url } => url.host().to_owned(),
             Self::Local { file } => file.entry.rsplit('/').next().unwrap_or_default().to_owned(),
+            Self::HostFile { file } => file.name().to_owned(),
             Self::Review { checkout } => format!("Review \u{00b7} {}", checkout.branch), // i18n: data
             Self::Code { file } => file.name().to_owned(),
             // i18n: data
             Self::Orchestrator { repo } => format!("Orchestrator \u{00b7} {}", repo.name()),
             Self::Devices => "Devices".to_owned(), // i18n: data
+            Self::DemoJournal => "Demo Journal".to_owned(), // i18n: data
             Self::CoreTerminal { .. } => "Terminal".to_owned(), // i18n: data
             Self::Machine { name } | Self::RemoteMachine { name, .. } => name.to_string(),
         }
@@ -320,11 +343,14 @@ impl Location {
                 Some(fl!("browser-tab-orchestrator", repo = repo.name()))
             }
             Self::Devices => Some(fl!("browser-tab-devices")),
+            Self::DemoJournal => Some(fl!("browser-tab-demo-journal")),
             Self::CoreTerminal { .. } => Some(fl!("browser-tab-terminal")),
             Self::Machine { name } | Self::RemoteMachine { name, .. } => {
                 Some(fl!("browser-tab-machine", name = name.as_str()))
             }
-            Self::Web { .. } | Self::Local { .. } | Self::Code { .. } => None,
+            Self::Web { .. } | Self::Local { .. } | Self::HostFile { .. } | Self::Code { .. } => {
+                None
+            }
         }
     }
 
@@ -335,6 +361,9 @@ impl Location {
             .iter()
             .find_map(|origin| reported.strip_prefix(origin))
         {
+            if let Self::HostFile { file } = self {
+                return file.sibling(entry).map(|file| Self::HostFile { file });
+            }
             let Self::Local { file } = self else {
                 return None;
             };
@@ -343,6 +372,8 @@ impl Location {
             return Some(Self::Local {
                 file: LocalFile {
                     root: file.root.clone(),
+                    offline: file.offline,
+                    attachment: file.attachment.clone().filter(|_| entry == file.entry),
                     entry,
                 },
             });
@@ -357,12 +388,22 @@ impl Location {
 #[serde(try_from = "SavedLocalFile")]
 pub(crate) struct LocalFile {
     root: PathBuf,
+    /// Restored previews retain their network restrictions, independently
+    /// of whether the original is available for external opening.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    offline: bool,
+    /// Only a click in this app can associate an isolated copy with its
+    /// original. A restored tab must never supply an external-open target.
+    #[serde(skip)]
+    attachment: Option<PathBuf>,
     /// Relative to `root`, `/`-separated.
     entry: String,
 }
 
 #[derive(Deserialize)]
 struct SavedLocalFile {
+    #[serde(default)]
+    offline: bool,
     root: PathBuf,
     entry: String,
 }
@@ -373,6 +414,8 @@ impl TryFrom<SavedLocalFile> for LocalFile {
     fn try_from(saved: SavedLocalFile) -> crate::Result<Self> {
         let file = Self {
             root: saved.root,
+            offline: saved.offline,
+            attachment: None,
             entry: saved.entry,
         };
         let home = crate::config::home().ok();
@@ -382,14 +425,14 @@ impl TryFrom<SavedLocalFile> for LocalFile {
 }
 
 /// Plain names only: no `..`, no hidden files or folders, nothing empty.
-fn plain_component(name: &str) -> bool {
+pub(super) fn plain_component(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0'])
         && !name.chars().any(char::is_control)
 }
 
-fn decode_entry(encoded: &str) -> Option<String> {
+pub(super) fn decode_entry(encoded: &str) -> Option<String> {
     let mut parts = Vec::new();
     for part in encoded.split('/') {
         let part = percent_encoding::percent_decode_str(part)
@@ -414,10 +457,35 @@ impl LocalFile {
         };
         let file = Self {
             root: root.to_owned(),
+            offline: false,
+            attachment: None,
             entry: name.to_owned(),
         };
         file.check(home)?;
         Ok(file)
+    }
+
+    pub(crate) fn from_attachment(
+        copy: &Path,
+        original: PathBuf,
+        home: Option<&Path>,
+    ) -> crate::Result<Self> {
+        let mut file = Self::new(copy, home)?;
+        file.attachment = Some(original);
+        Ok(file.into_offline())
+    }
+
+    pub(super) fn into_offline(mut self) -> Self {
+        self.offline = true;
+        self
+    }
+
+    pub(crate) fn offline(&self) -> bool {
+        self.offline
+    }
+
+    pub(crate) fn attachment(&self) -> Option<&Path> {
+        self.attachment.as_deref()
     }
 
     fn check(&self, home: Option<&Path>) -> crate::Result<()> {

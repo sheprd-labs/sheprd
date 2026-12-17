@@ -21,7 +21,12 @@ impl SheprdWindow {
             Ok(outcome) => outcome,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.core_terminals.starting = None;
+                if let Some(starting) = self.core_terminals.starting.take()
+                    && let Some(tx) = starting.notify
+                {
+                    let _ = tx.send(Err("Terminal start was interrupted".into()));
+                    self.forget_unstarted_space(&starting.purpose, window, cx);
+                }
                 return;
             }
         };
@@ -29,6 +34,7 @@ impl SheprdWindow {
             purpose,
             host,
             fallback_shell,
+            notify,
             ..
         }) = self.core_terminals.starting.take()
         else {
@@ -46,11 +52,27 @@ impl SheprdWindow {
         let info = match outcome {
             // Known at once, so a chat it labels attaches without waiting
             // for the next list.
-            Ok(info) => match self.core_terminals.infos_of_mut(&host) {
-                Some(infos) => infos.insert(info),
-                None => info,
-            },
+            Ok(info) => {
+                if info.id.is_tmux() {
+                    self.core_terminals.record_tmux_state(&host, true);
+                }
+                match self.core_terminals.infos_of_mut(&host) {
+                    Some(infos) => infos.insert(info),
+                    None => info,
+                }
+            }
             Err(error) => {
+                #[cfg(feature = "tmux")]
+                if matches!(
+                    error,
+                    Error::Tmux(sheprd_tmux::Error::Command(_) | sheprd_tmux::Error::Io(_))
+                ) {
+                    self.core_terminals.record_tmux_state(&host, false);
+                }
+                if let Some(tx) = notify {
+                    let _ = tx.send(Err(error.to_string()));
+                    self.forget_unstarted_space(&purpose, window, cx);
+                }
                 self.show_start_failure(&error, cx);
                 if !matches!(error, Error::StaleCore(_) | Error::StaleCoreRestart(_))
                     && let Some((backend, cwd)) = fallback_shell
@@ -91,6 +113,9 @@ impl SheprdWindow {
                 scope, workspace, ..
             } if self.kept_workspace_gone(&scope, &workspace, cx) => {
                 self.end_core_terminal(&host, info.id);
+                if let Some(tx) = notify {
+                    let _ = tx.send(Err("The space closed before its terminal started".into()));
+                }
             }
             Purpose::Tab {
                 focus,
@@ -99,17 +124,62 @@ impl SheprdWindow {
                 group,
             } => {
                 let terminal = info.id.clone();
+                let keeps_output = super::tabs::keeps_output(&info.labels);
+                let setup = info
+                    .labels
+                    .contains_key(crate::worktree_scripts::SETUP_LABEL);
                 let location = Location::core_terminal(Panes::single(info.id), false);
                 let Some(id) = Store::update(cx, |store| {
-                    store.open(scope, &workspace, Some(location), None)
+                    store.open(scope.clone(), &workspace, Some(location), None)
                 }) else {
                     self.end_core_terminal(&host, terminal);
                     self.show_flash(Flash::warning(fl!("core-terminals-too-many-tabs")), cx);
+                    if let Some(tx) = notify {
+                        let _ = tx.send(Err("Too many open tabs".into()));
+                        let purpose = Purpose::Tab {
+                            focus,
+                            scope,
+                            workspace,
+                            group,
+                        };
+                        self.forget_unstarted_space(&purpose, window, cx);
+                    }
                     return;
                 };
                 self.sync_core_views(cx);
+                // Tabs opened in an unfocused workspace are skipped by
+                // `sync_core_views`, which only loads the shown workspace;
+                // load this tab without changing focus so background chats
+                // attach and receive their prompt.
+                self.load_core_tab(id, cx);
+                // Known now, before a script that fails at once is listed
+                // as finished, and no longer listed at all.
+                if keeps_output && let Some(shown) = self.core_terminals.tabs.get_mut(&id) {
+                    shown.keeps_output.insert(terminal.clone());
+                }
+                // An unfocused setup needs a live view to collect its exit.
+                if setup
+                    && !self
+                        .core_terminals
+                        .views
+                        .contains_key(&(id, terminal.clone()))
+                {
+                    self.attach_core_views(
+                        vec![(
+                            id,
+                            terminal.clone(),
+                            sheprd_backend::Role::Active,
+                            host.clone(),
+                        )],
+                        cx,
+                    );
+                }
                 if focus {
                     self.show_browser_tab_in(group, id, window, cx);
+                }
+                if let Some(tx) = notify {
+                    let pane = crate::chat::core_pane::key_on(&host, &terminal);
+                    let _ = tx.send(Ok(pane));
                 }
             }
             Purpose::Split { tab, at, axis } => {
@@ -117,6 +187,25 @@ impl SheprdWindow {
             }
         }
         cx.notify();
+    }
+
+    /// A start someone waits on (`space create`, `chat new --new-space`)
+    /// gets no fallback shell, so its failure must not leave the space it
+    /// was made for behind empty. Done here, not by the waiter, because the
+    /// caller may have hung up or timed out before the start failed.
+    fn forget_unstarted_space(
+        &mut self,
+        purpose: &Purpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Purpose::Tab {
+            scope, workspace, ..
+        } = purpose
+            && crate::browser::is_kept_id(workspace)
+        {
+            self.forget_empty_kept_workspace(scope, workspace, window, cx);
+        }
     }
 
     fn kept_workspace_has_no_tabs(&self, scope: &Scope, workspace: &str, cx: &App) -> bool {

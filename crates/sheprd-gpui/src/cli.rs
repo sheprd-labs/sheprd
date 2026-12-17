@@ -98,6 +98,8 @@ pub enum CliError {
         family: &'static str,
         command: OsString,
     },
+    #[error("the panel is not valid: {0}")]
+    RailPanel(#[source] sheprd_chat_protocol::RailError),
     #[error("arguments must be UTF-8")]
     InvalidEncoding(OsString),
     #[error("invalid link: {0}")]
@@ -119,8 +121,13 @@ pub enum CliError {
     #[cfg(feature = "integration-test")]
     #[error("--integration-test requires an explicit --socket")]
     MissingIntegrationSocket,
-    #[cfg(all(feature = "integration-test", not(any(target_os = "macos", windows))))]
-    #[error("--performance-test currently requires macOS or Windows native event delivery")]
+    #[cfg(all(
+        feature = "integration-test",
+        not(any(target_os = "macos", windows, target_os = "linux"))
+    ))]
+    #[error(
+        "--performance-test currently requires macOS, Windows, or Linux (X11/XWayland) native event delivery"
+    )]
     UnsupportedPerformancePlatform,
 }
 
@@ -244,6 +251,8 @@ impl LaunchOptions {
                 // one, which only a launch without arguments opens; it
                 // changes nothing else, so builds without that window take it too.
                 Some("--classic") => {}
+                // Read by `instance::wants_new` before the launch gets here.
+                Some(crate::instance::NEW_INSTANCE) => {}
                 #[cfg(feature = "integration-test")]
                 Some(flag @ ("--integration-test" | "--sidebar-test" | "--performance-test")) => {
                     let next = match flag {
@@ -274,7 +283,7 @@ impl LaunchOptions {
             if mode == LaunchMode::Integration && socket.is_none() {
                 return Err(CliError::MissingIntegrationSocket);
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
             if mode == LaunchMode::Performance {
                 return Err(CliError::UnsupportedPerformancePlatform);
             }

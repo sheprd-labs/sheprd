@@ -60,6 +60,48 @@ fn party(scalar: [u8; 32]) -> Value {
     })
 }
 
+#[test]
+fn sharing_vectors() {
+    let id = [1; 16];
+    let card_id = [2; 16];
+    let delete_token = [3; 32];
+    let delete_hash = wire::static_delete_hash(&delete_token);
+    let publish = Request::PublishStatic {
+        id,
+        seconds: 60,
+        delete_hash,
+        payload_len: 3,
+        card_id,
+        card_len: 2,
+        token: vec![],
+    };
+    let delete = Request::DeleteStatic {
+        id,
+        delete_token,
+        token: vec![],
+    };
+    let invitation = Message::Invitation {
+        id,
+        seconds: 60,
+        sealed: vec![1, 2, 3],
+    };
+    let card = Message::Card {
+        id: card_id,
+        seconds: 60,
+        png: vec![4, 5],
+    };
+    let install = crate::route::install_dial_key(&PAIRING_SECRET);
+    check(
+        "sharing",
+        &json!({
+            "install_secret": hex(&PAIRING_SECRET), "install_public_key": hex(&public(&install)),
+            "delete_token": hex(&delete_token), "delete_hash": hex(&delete_hash),
+            "publish_header": hex(&publish.encode().unwrap()), "delete": hex(&delete.encode().unwrap()),
+            "invitation": hex(&invitation.encode().unwrap()), "card": hex(&card.encode().unwrap()),
+        }),
+    );
+}
+
 fn check(name: &str, value: &Value) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("vectors")
@@ -289,6 +331,47 @@ fn messages() {
                 "shutdown": wire::code::SHUTDOWN,
                 "revoked": wire::code::REVOKED,
                 "banned": wire::code::BANNED,
+            },
+        }),
+    );
+}
+
+#[test]
+fn web_shares() {
+    use crate::web_share::{self, AcmeValue, HostLabel, Zone};
+    let route = RouteId::of(key(LISTENER).verifying_key());
+    let host = HostLabel::of(&route);
+    let zone = Zone::parse("fra1.sheprd-relay.dev").unwrap();
+    let value = "LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0";
+    let acme = Message::AcmeTxt(AcmeValue::parse(value));
+    let visitor: std::net::SocketAddr = "203.0.113.7:51000".parse().unwrap();
+    let incoming = [
+        &[web_share::INCOMING_WEB][..],
+        &web_share::encode_visitor(visitor),
+    ]
+    .concat();
+    check(
+        "web_share",
+        &json!({
+            "comment": "web shares: the host label is the first 80 bits of SHA-256(host_context || route) in lowercase base32 (RFC 4648 alphabet, no padding)",
+            "host_context": hex(web_share::HOST_CONTEXT),
+            "listener": party(LISTENER),
+            "host_label": host.to_string(),
+            "zone": zone.to_string(),
+            "share_name": zone.share_name("k7q2m9xw", &host),
+            "wildcard": zone.wildcard(&host),
+            "acme_name": zone.acme_name(&host),
+            "web_on_message": hex(&Message::Web(true).encode().unwrap()),
+            "web_off_message": hex(&Message::Web(false).encode().unwrap()),
+            "acme_txt_message": hex(&acme.encode().unwrap()),
+            "acme_clear_message": hex(&Message::AcmeTxt(None).encode().unwrap()),
+            "visitor": visitor.to_string(),
+            "incoming_web_header": hex(&incoming),
+            "json": {
+                "web": text(&FromListener::Web { id: None, on: true }),
+                "acme_txt": text(&FromListener::AcmeTxt { id: Some(Id::Number(3)), value: Some(value.into()) }),
+                "acme_clear": text(&FromListener::AcmeTxt { id: None, value: None }),
+                "incoming_web": text(&ToPeer::IncomingWeb { session: "AAAAAAAAAAAAAAAAAAAAAA".into(), visitor: visitor.to_string() }),
             },
         }),
     );

@@ -5,8 +5,8 @@
 #
 # It downloads the zip for this machine from GitHub Releases, checks it against
 # the release's published SHA-256, and installs sheprd.exe, sheprd-launcher.exe,
-# sheprd-acp.exe, sheprd-remote-control.exe, sheprd-automate.exe, sheprd-nearby.exe,
-# and upstream herdr-core.exe, with legacy executable aliases. The directory
+# sheprd-acp.exe, sheprd-remote-control.exe, sheprd-automate.exe, sheprd-notify.exe,
+# sheprd-nearby.exe, and upstream herdr-core.exe, with legacy executable aliases. The directory
 # %LOCALAPPDATA%\Programs\Herdr UI and AppUserModelID so.pen.herdr-gpui remain
 # unchanged for compatibility. It adds the directory to the user PATH and a
 # Sheprd Start menu shortcut. It never starts or stops terminal daemons, changes
@@ -72,6 +72,23 @@
     return $stopped
   }
 
+  # sheprd-notify posts notifications while the app is closed, from a logon
+  # task the app sets up, and holds nothing worth a clean shutdown: end the
+  # task and the installed copy (by its exact path), and say whether it was
+  # running so an update can start it again.
+  $notify = Join-Path $dest 'sheprd-notify.exe'
+  $notifyTask = 'Sheprd Notifications'
+  $stopNotify = {
+    $running = { Get-Process -Name 'sheprd-notify' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $notify } }
+    if (-not (& $running)) { return $false }
+    schtasks.exe /End /TN $notifyTask 2>$null | Out-Null
+    & $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((& $running) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    if (& $running) { throw "The notification service at $notify is still running. Sign out and back in, then retry." }
+    return $true
+  }
+
   # "Open in Sheprd" on a folder, and on the background inside one: the
   # launcher runs `sheprd open`, which opens the folder as Open Project
   # does and starts the app first when it is not running. Windows 11 lists it
@@ -93,6 +110,9 @@
 
   if ($Uninstall) {
     & $stopAutomate | Out-Null
+    # Its logon task would otherwise start a removed program at sign-in.
+    if (Test-Path -LiteralPath $notify) { & $notify uninstall-service | Out-Null }
+    & $stopNotify | Out-Null
     & $assertNotRunning
     # Over a Setup.exe installation its own uninstaller removes everything,
     # including its entry in Settings.
@@ -123,11 +143,22 @@
   }
 
   $repo = 'sheprd-labs/sheprd'
-  $os = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-  $arch = switch ($os) {
+  # Windows PowerShell 5.1 can resolve unqualified RuntimeInformation::OSArchitecture
+  # to $null without assembly qualification, and under x86/x64 emulation on ARM64 .NET Framework
+  # can report the emulated architecture instead of the host OS. The Machine registry value
+  # reports the host OS architecture (AMD64, ARM64, x86) directly.
+  $os = try { [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITECTURE', 'Machine') } catch { $null }
+  if (-not $os) {
+    $os = try { [System.Runtime.InteropServices.RuntimeInformation, mscorlib]::OSArchitecture.ToString() } catch { $null }
+  }
+  if (-not $os) {
+    $os = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+  }
+  $arch = switch ("$os".Trim()) {
+    'AMD64' { 'x86_64' }
     'X64' { 'x86_64' }
-    'Arm64' { 'aarch64' }
-    default { throw "Sheprd has no Windows build for $os" }
+    'ARM64' { 'aarch64' }
+    default { throw "Sheprd has no Windows build for $(if ($os) { $os } else { 'unknown architecture' })" }
   }
 
   # The latest release is always the newest stable one; betas are prereleases.
@@ -156,11 +187,18 @@
     }
     & $assertNotRunning
     $restartAutomate = & $stopAutomate
+    $restartNotify = & $stopNotify
     & $assertNotRunning
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Copy-Item -Recurse -Force -Path (Join-Path $tmp "$name\*") -Destination $dest
   } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+  }
+
+  # Start the new notification service when the old one was running.
+  if ($restartNotify) {
+    schtasks.exe /Run /TN $notifyTask 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not start the notification service again; Sheprd starts it when it next opens.' }
   }
 
   # Restart only the new copy when an installed automation daemon was running.

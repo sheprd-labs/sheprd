@@ -43,8 +43,20 @@ sealed class LiveRequest {
 
     data class AgentControl(val allowed: Boolean) : LiveRequest()
 
+    /**
+     * The answer to the [LiveEvent.Drive] of [id]: [outcome] is
+     * `control::phone::Outcome` there, its fields beside `type` and `id`.
+     */
+    data class Driven(val id: Long, val outcome: JsonObject) : LiveRequest()
+
     fun toJsonObject(): JsonObject = buildJsonObject {
         when (this@LiveRequest) {
+            is Driven -> {
+                put("type", "driven")
+                put("id", id)
+                for ((key, value) in outcome) put(key, value)
+            }
+
             is Subscribe -> {
                 put("type", "subscribe")
                 putView(view)
@@ -61,6 +73,7 @@ sealed class LiveRequest {
                     })
                 }
                 if (background) put("background", true)
+                if (view is LiveView.Chat) put("auth", true)
                 // After the first `home`, only what changed; [LiveHome]
                 // reads each back as a whole home.
                 if (view is LiveView.Home) put("changes", true)
@@ -192,6 +205,26 @@ sealed class LiveEvent {
     @Serializable
     data class Bye(val reason: String) : LiveEvent()
 
+    /**
+     * An agent on the computer drives this app (`sheprd phone`); answered
+     * with `driven` and the same [id]. Only the fields the app acts on.
+     */
+    @Serializable
+    data class Drive(
+        val id: Long,
+        val command: String,
+        val computer: String? = null,
+        val to: JsonObject? = null,
+        /** A note's or guide's words. */
+        val text: String? = null,
+        /** A guide's settings row, as [AgentHighlight] names it. */
+        val highlight: String? = null,
+        /** The row a `highlight` points at. */
+        val target: String? = null,
+        /** The asking agent's chat or terminal, as an [AgentScreen]. */
+        val from: JsonObject? = null,
+    ) : LiveEvent()
+
     object Serializer : JsonContentPolymorphicSerializer<LiveEvent>(LiveEvent::class) {
         override fun selectDeserializer(element: JsonElement) =
             when (val t = element.jsonObject["type"]?.jsonPrimitive?.content) {
@@ -204,6 +237,7 @@ sealed class LiveEvent {
                 "reload" -> Reload.serializer()
                 "error" -> ErrorEvent.serializer()
                 "bye" -> Bye.serializer()
+                "drive" -> Drive.serializer()
                 else -> throw IllegalArgumentException("Unknown live event type: $t")
             }
     }
@@ -219,18 +253,37 @@ sealed class LiveEvent {
 
 /** Commands sent via `POST /api/chat/{pane}/command`. */
 sealed class ChatCommand {
-    data class Prompt(val text: String, val attachments: List<String> = emptyList()) : ChatCommand()
+    /** [shortcuts]: the person's text shortcuts an agent may suggest by id ([TextShortcuts.hints]). */
+    data class Prompt(
+        val text: String,
+        val attachments: List<String> = emptyList(),
+        val shortcuts: List<ShortcutHint> = emptyList(),
+    ) : ChatCommand()
     data object Cancel : ChatCommand()
     data class Answer(val permission: Long, val option: String) : ChatCommand()
     data class AnswerQuestion(val permission: Long, val answers: List<String>) : ChatCommand()
     data class SetMode(val id: String) : ChatCommand()
     data class SetOptionChoice(val id: String, val choiceId: String) : ChatCommand()
     data class SetOptionToggle(val id: String, val value: Boolean) : ChatCommand()
+    data class EditQueued(
+        val id: String, val token: String, val text: String, val keep: List<Int>, val uploads: List<String>,
+    ) : ChatCommand()
+    data class AnswerWithFile(
+        val permission: Long, val token: String, val text: String, val upload: String,
+    ) : ChatCommand()
     data class Unqueue(val id: String) : ChatCommand()
     data class SendNow(val id: String) : ChatCommand()
     data class SetAutoAccept(val on: Boolean) : ChatCommand()
     data class StopActivity(val callId: String) : ChatCommand()
     data class SetAgent(val agent: String) : ChatCommand()
+    /** Hands the chat to [agent] once the running turn ends, for the next prompt. */
+    data class SwitchAgentWhenIdle(val agent: String) : ChatCommand()
+    data class StartAuth(val methodId: String) : ChatCommand()
+    data class SubmitAuthCode(val value: String) : ChatCommand()
+    data object CancelAuth : ChatCommand()
+
+    /** Starts a failed agent again; only for a chat whose status says it restarts. */
+    data object Restart : ChatCommand()
 
     fun toJsonObject(): JsonObject = buildJsonObject {
         when (this@ChatCommand) {
@@ -241,12 +294,42 @@ sealed class ChatCommand {
                     for (id in attachments) add(buildJsonObject { put("path", id) })
                 })
                 // The daemon sets the device and connection itself; `suggests` says this app
-                // shows an agent's `::next` suggestion as a button.
+                // shows an agent's `::next` suggestion as a button, and `shortcuts` which of the
+                // person's text shortcuts it may suggest as `::next shortcut:ID`.
                 put("origin", buildJsonObject {
                     put("device", "phone_app")
                     put("via", "other")
                     put("suggests", true)
+                    if (shortcuts.isNotEmpty()) {
+                        put("shortcuts", buildJsonArray {
+                            for (hint in shortcuts.take(ShortcutHint.MAX_HINTS)) {
+                                add(buildJsonObject {
+                                    put("id", hint.id)
+                                    put("title", hint.title)
+                                })
+                            }
+                        })
+                    }
                 })
+            }
+
+            is EditQueued -> {
+                put("command", "edit_queued")
+                put("id", id)
+                put("edit_token", token)
+                put("text", text)
+                put("keep", JsonArray(keep.map { JsonPrimitive(it) }))
+                put("attachments", buildJsonArray {
+                    for (upload in uploads) add(buildJsonObject { put("path", upload) })
+                })
+            }
+
+            is AnswerWithFile -> {
+                put("command", "answer_with_file")
+                put("permission", permission)
+                put("file_token", token)
+                put("text", text)
+                put("attachment", buildJsonObject { put("path", upload) })
             }
 
             is Cancel -> put("command", "cancel")
@@ -309,6 +392,25 @@ sealed class ChatCommand {
                 put("command", "set_agent")
                 put("agent", agent)
             }
+
+            is SwitchAgentWhenIdle -> {
+                put("command", "switch_agent")
+                put("agent", agent)
+                put("when_idle", true)
+            }
+
+            is StartAuth -> {
+                put("command", "start_auth")
+                put("method_id", methodId)
+            }
+
+            is SubmitAuthCode -> {
+                put("command", "submit_auth_code")
+                put("value", value)
+            }
+
+            is CancelAuth -> put("command", "cancel_auth")
+            is Restart -> put("command", "restart")
         }
     }
 }

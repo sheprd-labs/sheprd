@@ -34,6 +34,17 @@ pub(super) fn serve(
         ));
         return;
     }
+    #[cfg(target_os = "macos")]
+    if let TabOp::Focus { id } | TabOp::Close { id } = &call.op
+        && let Ok(tab) = find(*id, cx)
+        && crate::browser::live::controlled(tab.id, cx)
+    {
+        incoming.respond(Response::error(
+            ErrorCode::Busy,
+            "A phone is controlling this tab",
+        ));
+        return;
+    }
     match call.op {
         TabOp::List {
             pages,
@@ -88,7 +99,12 @@ pub(super) fn serve(
             machine_claims::serve(caller, op, incoming, cx);
         }
         TabOp::MachineList => machines::list(incoming, cx),
-        TabOp::MachineNew { name, image } => machines::new(&caller, name, image, incoming, cx),
+        TabOp::MachineNew {
+            name,
+            image,
+            os,
+            iso,
+        } => machines::new(&caller, name, image, os, iso, incoming, cx),
         TabOp::MachineSet {
             name,
             cpus,
@@ -127,11 +143,12 @@ fn kind(tab: &Tab) -> TabKind {
     match &tab.location {
         None => TabKind::Blank,
         Some(Location::Web { .. }) => TabKind::Web,
-        Some(Location::Local { .. }) => TabKind::File,
+        Some(Location::Local { .. } | Location::HostFile { .. }) => TabKind::File,
         Some(Location::Review { .. }) => TabKind::Review,
         Some(Location::Orchestrator { .. }) => TabKind::Orchestrator,
         Some(Location::Code { .. }) => TabKind::Code,
         Some(Location::Devices) => TabKind::Devices,
+        Some(Location::DemoJournal) => TabKind::DemoJournal,
         Some(Location::CoreTerminal { .. }) => TabKind::CoreTerminal,
         Some(Location::Machine { .. } | Location::RemoteMachine { .. }) => TabKind::Machine,
     }
@@ -146,6 +163,7 @@ fn location(tab: &Tab) -> Option<String> {
     Some(match tab.location.as_ref()? {
         Location::Web { url } => url.as_str().to_owned(),
         Location::Local { file } => file.path().display().to_string(),
+        Location::HostFile { file } => file.path(),
         Location::Review { checkout } => checkout
             .checkout
             .clone()
@@ -161,7 +179,7 @@ fn location(tab: &Tab) -> Option<String> {
             .join(","),
         Location::Machine { name } => name.to_string(),
         Location::RemoteMachine { endpoint, name } => format!("{endpoint}:{name}"),
-        Location::Devices => return None,
+        Location::Devices | Location::DemoJournal => return None,
     })
 }
 
@@ -176,9 +194,15 @@ fn info(tab: &Tab) -> TabInfo {
         opened_by: tab.origin.clone(),
         caller: false,
         mirror: false,
+        phone_controlled: false,
         panes: Vec::new(),
         close_finished: None,
     }
+}
+
+fn with_phone(mut info: TabInfo, tab: &Tab, cx: &App) -> TabInfo {
+    info.phone_controlled = crate::browser::phone_controlled(tab.id, cx);
+    info
 }
 
 fn list(pages: bool, cx: &App) -> Response {
@@ -187,7 +211,7 @@ fn list(pages: bool, cx: &App) -> Response {
         .map(|store| {
             store
                 .tabs()
-                .map(info)
+                .map(|tab| with_phone(info(tab), tab, cx))
                 .filter(|tab| !pages || tab.kind.is_page())
                 .collect()
         })

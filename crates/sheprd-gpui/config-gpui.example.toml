@@ -49,7 +49,8 @@ link_plugins = []
 # more. Terminal output always keeps its program's colors.
 contrast = "standard"
 # The app's own accent (the current tab, selected rows): "theme" takes it from
-# the theme, "system" from Windows Settings > Personalization > Colors.
+# the theme, "system" from Windows Settings > Personalization > Colors or
+# Linux's Freedesktop Settings portal (org.freedesktop.appearance accent-color).
 # Other platforms keep the theme's. Terminal colors never change with it.
 accent = "theme"
 # The language of the app's own text: "system" follows the OS's preferred
@@ -73,6 +74,13 @@ confirm_close_workspace = true
 # checkout has no uncommitted or untracked files and sits at the merged head
 # commit. The focused workspace asks first. The branch is kept.
 remove_merged_worktrees = false
+# Periodically fetch remotes and fast-forward the main branch and all other
+# local branches with a configured upstream in open local repositories. Only
+# fast-forwards clean, idle worktrees (and non-checked-out local branches);
+# dirty checkouts, diverged branches, and workspaces with a busy agent are left
+# alone. Applies commits pushed by anyone with write access to those remotes
+# without asking. Also under Settings > General.
+auto_pull = false
 # Show the Agents section below Spaces in the sidebar.
 show_agents = true
 # Show the Agents title row, with the sort toggle on its right. Hidden, the
@@ -160,12 +168,24 @@ show_network_quality = false
 # and momentum; false scrolls by whole rows. Applications reading the mouse
 # always get whole rows. Also under Settings > General.
 smooth_scroll = true
+# Resting width of vertical scrollbar thumbs in logical pixels (2–12).
+# On hover or drag, 6 expands to 11. Other widths double up to 12. Config only.
+scrollbar_width = 6
+# Hover and grab area for vertical scrollbars in logical pixels (8–48).
+# Always fits the hover thumb plus its 2 px inset. Excludes terminal panes.
+scrollbar_grab_width = 16
 # Linux only: draw minimize, maximize, and close buttons at the right end of the
-# menu bar. When true the window needs no title bar from the window manager;
-# disable server-side decorations in your compositor or window manager settings.
+# menu bar. Defaults to false on Omarchy, which adds its own controls to
+# floating windows, and true elsewhere on Linux.
 # On Wayland without server-side decorations (GNOME), buttons are always shown
 # regardless of this setting.
 # show_window_controls = true
+
+# Linux: run Sheprd through XWayland on a Wayland desktop to embed browser
+# tabs. Restart Sheprd to apply. Other apps on the same X11 display may
+# see all Sheprd windows and record keystrokes, including terminal passwords.
+use_xwayland = false
+
 # Linux and Windows: the row of menus at the top of the window, also under
 # Settings > General. false opens windows without it; Terminal > Toggle Menu
 # Bar, or a `toggle_menu_bar` binding, hides or shows it for the session. While
@@ -235,12 +255,18 @@ herdr_2_scrollback = 10000
 # Settings > Indicators: the focused agent's perimeter light in Moonframe.
 [edge_light]
 # Draw the perimeter light, interaction cues included.
-enabled = true
+enabled = false
 # Follow the agent status, or use a fixed sRGB color such as "#32D5FF".
 color = "auto"
 # Stroke width in logical pixels (1–12) and trail length in percent of the perimeter (5–50).
 width = 5
 trail = 16
+
+[power]
+# When working spinners, pulses and the edge light stand still, as under the
+# system's Reduce Motion, to save power: "auto" on battery or in macOS Low
+# Power Mode, "always", or "never".
+still_motion = "auto"
 
 [palette]
 # Two short Shift taps open the unified palette in the focused GUI window.
@@ -254,18 +280,21 @@ double_shift = true
 project_roots = []
 # Example override: project_roots = ["~/Code", "$HOME/Projects"]
 
-# Inherit shared [ui.toast] delivery, delay_seconds, and herdr.position.
-# Only delivery = "herdr" enables in-app toasts; "off", "terminal", and "system"
-# do not. QA previews bypass delivery policy. In config-gpui.local.toml, each
-# explicit key overrides the shared setting independently, including false.
+# Agent notifications are Sheprd's own; Herdr's shared [ui.toast] delivery is
+# not read. QA previews bypass delivery policy. The sheprd-notify service
+# reads this table too, while Sheprd is closed.
 # [notifications]
-# enabled = false
+# system posts OS notifications, app shows in-app toasts, off shows neither.
+# delivery = "system"
+# With system delivery, keep posting while Sheprd is closed (sheprd-notify).
+# when_closed = true
 # Inclusive 0..3600. Custom notifications are immediate.
 # delay_seconds = 1
-# top-left, top-right, bottom-left, bottom-right. Explicit wire corners win.
+# Where in-app toasts appear: top-left, top-right, bottom-left, bottom-right.
+# Explicit wire corners win.
 # position = "bottom-right"
-# GUI-only: false posts no "finished" toasts or OS notifications. "Needs
-# attention" and custom notifications (herdr notification show) still appear.
+# false posts no "finished" toasts or OS notifications. "Needs attention" and
+# custom notifications (herdr notification show) still appear.
 # finished = true
 
 # The "copied to clipboard" flash shown after a terminal selection is copied.
@@ -279,11 +308,14 @@ project_roots = []
 # The position also places the note saying why New Worktree opened no dialog.
 # position = "bottom-center"
 
-# How loud this app plays agent sounds (done and request), as a percentage of
-# the sound file's own level, inclusive 0..100. Herdr's [ui.sound] chooses
-# whether and which sounds play; it has no volume, so this is this app's own.
-# Also under Settings > Notifications > Volume.
+# Settings > Sound. These preferences apply only to Sheprd.
 # [sound]
+# Play agent sounds and chat cues automatically. Explicit previews still work.
+# enabled = true
+# Notification theme: classic (Herdr MP3s or original chimes), orc (Warcraft-style
+# foreman), duck (rubber duck), or arcade (8-bit).
+# theme = "classic"
+# How loud this app plays agent sounds and previews, from 0 (silent) to 100.
 # volume = 50
 
 # What a pane's terminal bell (BEL) does. Herdr has no bell setting of its own:
@@ -294,13 +326,14 @@ project_roots = []
 # Play the system alert sound.
 # sound = false
 
-# How and which releases the in-app updater installs. With auto_update = true,
-# Sheprd downloads, installs, and restarts on its own once a new release is
-# published (terminals and agents keep running). "beta" also installs
-# prereleases, which are promoted to stable once they prove out; Homebrew only
-# sees stable.
+# Sheprd checks for updates in the background. Click "Update available" in
+# the status bar to update when you're ready. Set auto_update = true to
+# download, install, and restart Sheprd automatically.
+# auto_update_clis independently keeps installed coding agent CLIs up to date.
+# The "beta" channel also offers prereleases. Homebrew only sees stable.
 # [updates]
-# auto_update = true
+# auto_update = false
+# auto_update_clis = true
 # channel = "stable"
 
 # Where the managed agent skill may go on its own, over the answer saved when
@@ -436,16 +469,20 @@ project_roots = []
 # Whether other open folders group themselves once two Git projects (or two
 # `<folder>_` names) are open beneath them. Default: true.
 # auto_workspace_groups = false
-# Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
+# Font family. Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
 # missing), "DejaVu Sans Mono" on Linux (or an installed monospace family such
 # as JetBrains Mono when DejaVu is missing).
 # family = "DejaVu Sans Mono"
+# Sidebar font size in logical pixels (8 to 48).
 size = 12
+# Sidebar fallback fonts, in order of preference. An empty list disables fallback.
 # fallback = ["Symbols Nerd Font Mono"]
 # Spacing written over the layout chosen above, in logical pixels. Each key
 # left out keeps the layout's own value. The indent is how far each nesting
 # level steps in: workspaces under their host, worktrees under their
-# repository. Bands: indent 0..=48, row_padding 0..=16, gap 0..=32,
+# repository. Left out, it narrows with the sidebar below 440 pixels wide,
+# so a narrow sidebar keeps room for names; set, it holds at every width.
+# Bands: indent 0..=48, row_padding 0..=16, gap 0..=32,
 # host_gap 0..=48. The superset and orca layouts copy another app's rows,
 # so row_padding does not reach them: superset spaces its rows by gap, and
 # orca keeps its own gap and padding. Both take indent and host_gap.
@@ -531,19 +568,23 @@ agent_title = false
 backend = false
 
 [tabs]
-# Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
+# Font family. Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
 # missing), "DejaVu Sans Mono" on Linux (or an installed monospace family such
 # as JetBrains Mono when DejaVu is missing).
 # family = "DejaVu Sans Mono"
+# Tab font size in logical pixels (8 to 48).
 size = 12
+# Tab fallback fonts, in order of preference. An empty list disables fallback.
 # fallback = ["Symbols Nerd Font Mono"]
 
 [terminal]
-# Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
+# Font family. Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
 # missing), "DejaVu Sans Mono" on Linux (or an installed monospace family such
 # as JetBrains Mono when DejaVu is missing).
 # family = "DejaVu Sans Mono"
+# Terminal font size in logical pixels (8 to 48).
 size = 14
+# Terminal fallback fonts, in order of preference. An empty list disables fallback.
 # fallback = ["Symbols Nerd Font Mono"]
 # Row height as a multiple of size, 1 to 2. Default 20/14 (about 1.43), which
 # is 20 logical pixels at size 14. Lower it for tighter rows. Only [terminal]
@@ -565,10 +606,12 @@ size = 14
 # padding_y = [4, 8]
 
 [ui]
-# Default: ".SystemUIFont" on macOS and Windows, "DejaVu Sans" on Linux (or an installed
+# Font family. Default: ".SystemUIFont" on macOS and Windows, "DejaVu Sans" on Linux (or an installed
 # sans family such as Noto Sans when DejaVu is missing).
 # family = "DejaVu Sans"
+# Interface font size in logical pixels (8 to 48).
 size = 12
+# Interface fallback fonts, in order of preference. An empty list disables fallback.
 # fallback = ["Symbols Nerd Font Mono"]
 
 # VS Code as a tab of a space's editor groups (macOS and Windows only),
@@ -612,6 +655,13 @@ size = 12
 # "opencode" (tinted blocks, finished tools on one line, like OpenCode).
 # The button in a chat's header steps through them.
 [chat]
+# layout = "timeline"
+# Wrap long lines in code blocks.
+# wrap_code = false
+# Number the lines in code blocks.
+# code_line_numbers = false
+# Alternate the background color of lines in code blocks.
+# code_stripes = false
 # Play bubble and screen effects in agent replies. Settings > Chat edits this.
 message_effects = true
 # How far a chat shakes when an agent's reply asks for attention with
@@ -621,15 +671,26 @@ message_effects = true
 # Opt in to auto-accept permission requests when writable chats attach (default off).
 # Applied once per session in this window; later manual toggles win. Read-only chats are skipped.
 # auto_accept = false
-# layout = "timeline"
+# Automatically rename unnamed spaces in the background after an agent turn once
+# there is enough context (retrying up to 3 round trips if the agent replies NONE).
+# Customize the prompt in ~/.config/sheprd/chat-prompts/space-name.md. Settings > Chat edits this.
+# auto_rename_spaces = false
 # Maximum reading-column width in logical pixels: 320–4000, or 0 for full width.
 # Settings > General offers a width slider and Full-width chat switch.
 # Command line: sheprd config set chat.max_width 0
 # max_width = 800
 #
+# Open the right-hand pane beside each new chat when it has something to show.
+# false keeps it closed until you click the panel button in the chat's header.
+# rail_starts_open = true
+#
 # Scroll smoothly to a streaming reply's new text, rather than jumping to it
 # as each chunk lands. Settings > General edits this while ACP chats are on.
 # glide = false
+#
+# How the cards agents show in chats look: "auto" lets the agent pick, or pin
+# "quiet" (no frame), "card", "tiles", or "instrument" (dense, monospaced).
+# component_look = "auto"
 #
 # Move each terminal agent that starts after the window connected (by you,
 # `herdr agent start`, or another tool) into a chat once it has been idle for
@@ -807,6 +868,7 @@ message_effects = true
 # The image new containers start from, pinned to its digest when created. It
 # needs curl to install Herdr and git for checkouts.
 # image = "buildpack-deps:bookworm"
+# Limits on CPU cores, memory and process count for each new container.
 # cpus = 4
 # memory = "8g"
 # pids_limit = 4096
@@ -863,6 +925,7 @@ message_effects = true
 # setup = """
 # git config --global pull.rebase true
 # """
+# Override the list of agents installed on new Coder workspaces.
 # [cloud.coder]
 # agents = []
 
@@ -902,6 +965,9 @@ message_effects = true
 # "detailed" draws a disk meter with the share and free space; "compact" drops
 # the meter.
 # disk_detail = "detailed"
+# Whether paired phones have your device tags ("Tags synced · 2 phones"),
+# once something is tagged and a phone is paired.
+# device_tags = true
 # The cup that keeps the machine awake; it stays while holding, so it can stop.
 # keep_awake = true
 # What the cup keeps awake: "display" holds the display and the system, so the
@@ -912,8 +978,8 @@ message_effects = true
 # Start an indefinite keep-awake hold automatically when Sheprd launches.
 # keep_awake_on_launch = false
 # Buttons: "label" for icon and name, "icon" for the icon alone, or "hidden".
-# theme = "label"
-# shortcuts = "label"
+# theme = "hidden"
+# shortcuts = "hidden"
 # report_issue = "label"
 # When the items no longer fit on one row: "shelf" moves the least important
 # ones (Report issue first, then Shortcuts, Theme, ...) behind a "+N" button
@@ -980,6 +1046,10 @@ message_effects = true
 # holding Option as Sheprd starts opens the other window once.
 # moonframe_window = false
 #
+# Show the guided welcome tour on first run and add Take the Tour to the Help
+# menu and command palette. Off by default in beta; also under Settings > Labs.
+# onboarding_tour = false
+#
 # Open a space's menu when the pointer rests on its sidebar row, without a
 # right click. Moving the pointer anywhere but into that menu closes it again.
 # sidebar_hover_menu = false
@@ -989,7 +1059,7 @@ message_effects = true
 # (read over SSH for a remote host, and never copied off it), or a key or
 # cookie set below on this machine.
 # [usage]
-# Also under Settings > Status bar.
+# Show plan usage in the status bar. Also under Settings > Status bar.
 # show = true
 # Daemon toolbar segments, including plugin usage percentages; independent of show.
 # topbar = true

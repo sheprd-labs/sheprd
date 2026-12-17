@@ -12,7 +12,7 @@ worktree-popover-teleport = 迁移…
 worktree-popover-teleport-back = 迁回原主机
 worktree-popover-close = 关闭
 worktree-popover-close-group = 关闭分组
-worktree-popover-checkpoints = 检查点…
+worktree-popover-checkpoints = 工作树历史记录…
 worktree-popover-note = 笔记…
 worktree-popover-orchestrator = 议题和拉取请求
 worktree-popover-open-worktree = 打开工作树…
@@ -23,14 +23,11 @@ worktree-popover-expand-group = 展开分组
 worktree-popover-collapse-group = 折叠分组
 worktree-popover-delete-worktree = 删除本地工作树
 
-worktree-popover-tile-new-worktree = 新建工作树
-worktree-popover-tile-fan-out = 并行分发
-worktree-popover-tile-comparison = 比较
+worktree-popover-tile-new-worktree = 新建
+worktree-popover-tile-delete-worktree = 删除
+worktree-popover-copy-branch = 复制分支名
+worktree-popover-copied = 已复制分支名
 worktree-popover-tile-rename = 重命名
-worktree-popover-tile-go-to-teleported = 跳转到副本
-worktree-popover-tile-clear-teleported = 清除标记
-worktree-popover-tile-teleport = 迁移
-worktree-popover-tile-teleport-back = 迁回
 worktree-popover-tile-close = 关闭
 worktree-popover-tile-close-group = 关闭分组
 

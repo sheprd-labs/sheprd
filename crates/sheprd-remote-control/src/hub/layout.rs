@@ -44,13 +44,29 @@ pub(crate) struct Workspace {
 /// The group of tmux chats no workspace holds.
 pub(super) const TMUX_UNLISTED: &str = "tmux:chats";
 
+/// The group of native Sheprd daemon terminals/chats no workspace holds.
+pub(super) const SHEPRD_UNLISTED: &str = "sheprd:chats";
+
 impl Workspace {
+    /// A workspace id can survive a change of checkout or branch.
+    pub(crate) fn matches_pull(
+        &self,
+        entry: &crate::control::pull_requests::WorkspacePullRequest,
+    ) -> bool {
+        entry.workspace_id == self.id
+            && entry.cwd == self.cwd
+            && self.branch.as_deref() == Some(entry.branch.as_str())
+    }
+
     /// The unlisted core and tmux groups take their cwd from one terminal
     /// and can span checkouts.
     pub(crate) fn checkout_folder(&self) -> Option<&str> {
         let (_, id) = super::sessions::split_id(&self.id);
-        (id != super::core::UNLISTED && id != TMUX_UNLISTED && !self.cwd.is_empty())
-            .then_some(self.cwd.as_str())
+        (id != super::core::UNLISTED
+            && id != TMUX_UNLISTED
+            && id != SHEPRD_UNLISTED
+            && !self.cwd.is_empty())
+        .then_some(self.cwd.as_str())
     }
 }
 

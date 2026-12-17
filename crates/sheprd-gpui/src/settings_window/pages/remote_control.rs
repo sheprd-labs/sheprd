@@ -27,6 +27,7 @@ use std::path::PathBuf;
 mod push_relay;
 mod relays;
 mod test_push;
+mod web_share;
 
 #[cfg(test)]
 pub(in crate::settings_window) use push_relay::{
@@ -34,10 +35,14 @@ pub(in crate::settings_window) use push_relay::{
 };
 pub(in crate::settings_window) use relays::Offered;
 #[cfg(test)]
+pub(in crate::settings_window) use relays::share_line;
+#[cfg(test)]
 pub(in crate::settings_window) use relays::{Standing, public_title, relay_line};
 pub(in crate::settings_window) use test_push::TestPushState;
 #[cfg(test)]
 pub(in crate::settings_window) use test_push::{answered, test_push_lines};
+#[cfg(test)]
+pub(in crate::settings_window) use web_share::web_share_line;
 
 /// The page's state while it shows.
 #[derive(Default)]
@@ -63,27 +68,25 @@ pub(in crate::settings_window) struct RemoteSettings {
     pub(in crate::settings_window) pins_pending: bool,
     /// A private relay's listen token being asked for or linked.
     pub(in crate::settings_window) token: relays::TokenPrompt,
+    /// Follows relay sharing while the page shows.
+    sharing: Option<Subscription>,
     /// The push relay's explanation, asked before it turns on.
     pub(in crate::settings_window) push_relay: push_relay::Ask,
     /// The last Send Test Push.
     pub(in crate::settings_window) test_push: TestPushState,
+    /// Full DigitalOcean Sheprd server + relay deployment state.
+    pub(in crate::settings_window) server_deploy: super::server_deploy::ServerDeployState,
 }
 
 /// Opens Settings at Remote control, as the status bar's phone does.
 pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(|cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        |view, window, cx| {
             view.select_section(Section::RemoteControl, window, cx);
-        });
-    });
+        },
+        cx,
+    );
 }
 
 /// Opens Settings at Remote control offering `relay` and its listen token
@@ -95,16 +98,10 @@ pub(crate) fn offer_linked_relay(
     cx: &mut App,
 ) {
     open(source, cx);
-    // Queued after `open`'s own, so the page shows by now.
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, _, cx| view.offer_linked_relay(relay, token, cx));
-    });
+    crate::settings_window::open::once_open(
+        move |view, _, cx| view.offer_linked_relay(relay, token, cx),
+        cx,
+    );
 }
 
 /// "All interfaces", then each address the daemon serves on, then the
@@ -172,6 +169,7 @@ impl SettingsWindow {
         if self.remote.lease.is_none() {
             self.remote.lease = Supervisor::lease(cx);
         }
+        self.watch_relay_sharing(cx);
         let (cert, key) = match &self.config.remote.certificate {
             Certificate::Files { cert, key } => {
                 (cert.display().to_string(), key.display().to_string())
@@ -210,6 +208,7 @@ impl SettingsWindow {
     /// The page went away.
     pub(in crate::settings_window) fn close_remote_control(&mut self) {
         self.remote.lease = None;
+        self.remote.sharing = None;
         self.remote.revoking = None;
         self.remote.relay_invalid = false;
         self.remote.push_relay = push_relay::Ask::default();
@@ -227,7 +226,7 @@ impl SettingsWindow {
         }
     }
 
-    fn save_remote(&mut self, edit: Edit, cx: &mut Context<Self>) {
+    pub(super) fn save_remote(&mut self, edit: Edit, cx: &mut Context<Self>) {
         self.save_preference(Preference::Remote(edit), cx);
     }
 
@@ -415,7 +414,6 @@ impl SettingsWindow {
             .child(
                 ui::row(theme, "remote-fleet", fl!("settings-remote-fleet"))
                     .description(fl!("settings-remote-fleet-note"))
-                    .last()
                     .control(
                         ui::button(
                             theme,
@@ -427,6 +425,26 @@ impl SettingsWindow {
                             this.select_section(Section::Fleet, window, cx);
                         })),
                     ),
+            )
+            .child(
+                ui::row(
+                    theme,
+                    "remote-server-deploy",
+                    fl!("server-deploy-remote-row"),
+                )
+                .description(fl!("server-deploy-remote-row-note"))
+                .last()
+                .control(
+                    ui::button(
+                        theme,
+                        "remote-server-deploy-open",
+                        fl!("server-deploy-open-button"),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.select_section(Section::ServerDeploy, window, cx);
+                    })),
+                ),
             );
         let connection_card = ui::card(theme)
             .child(self.remote_number_row(
@@ -563,6 +581,7 @@ impl SettingsWindow {
             .child(connection_card)
             .when(files, |page| page.child(self.remote_files(cx)))
             .child(self.remote_relays(&health, cx))
+            .child(self.remote_web_share(&health, cx))
             .child(ui::section(
                 theme,
                 &fl!("settings-remote-section-notifications"),

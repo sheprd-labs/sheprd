@@ -1,5 +1,5 @@
 //! Superset's single-line rows: one icon slot that reports the row's state,
-//! the name, and the pull request's change counts on the right. The focused
+//! the name, and the pull request number and change counts on the right. The focused
 //! row is filled and marked with a stripe down its leading edge. Rows Herdr's
 //! sidebar config defines replace the name with its lines; the slot keeps its
 //! dot only when those lines lead with the status.
@@ -8,7 +8,7 @@ use super::{
     super::{
         agents::{icon_mark, status_style},
         cell::{AgentRow, RowContext, RowLayout, RowState, WorkspaceRow},
-        line_height,
+        line_height, monitors,
         row::{
             Elbow, RowIcon, RowKind, RowLift, RowTree, TokenLook, configured_status_style, guide,
             leading_status, removing_dot, token_column, workspace_name_color,
@@ -129,6 +129,21 @@ fn slot(
     // A configured weight has nothing to thicken on a badge.
     let dot = dot.filter(|_| tile.is_none()).map(|(color, _bold)| {
         let icons = cx.indicators.icons;
+        if let Some(mark) = cx.indicators.chat_mark() {
+            let diameter = (m.icon * 0.55).round();
+            return div()
+                .debug_selector(|| format!("dot-{key}"))
+                .absolute()
+                .top_0()
+                .inset_e(px(0.))
+                .size(px(diameter))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(rgb(theme.sidebar_background()))
+                .child(mark.draw(diameter - 2., color));
+        }
         if icons != StatusIcons::Dots {
             let diameter = (m.icon * 0.55).round();
             return div()
@@ -229,11 +244,18 @@ fn text_color(state: RowState, theme: &Theme) -> u32 {
     }
 }
 
+/// Change-count colors stay inked on every row, selected or not, so pull
+/// request and local diff stats read the same across the sidebar.
+fn count_colors(theme: &Theme) -> (u32, u32) {
+    (theme.ink(theme.palette[2]), theme.ink(theme.palette[1]))
+}
+
 impl RowLayout for Superset {
     fn workspace(&self, row: WorkspaceRow<'_>, state: RowState, cx: &RowContext<'_>) -> Div {
         let (status, upstream) = (row.status(), row.upstream());
         let WorkspaceRow {
             label,
+            inline_host,
             tree,
             icon,
             fold,
@@ -243,6 +265,7 @@ impl RowLayout for Superset {
             dormant,
             lines,
             progress,
+            monitors,
             ..
         } = row;
         let theme = cx.theme;
@@ -264,6 +287,7 @@ impl RowLayout for Superset {
         let dirty = badge.as_ref().is_some_and(|badge| badge.dirty);
         let teleported = badge.as_ref().is_some_and(|badge| badge.teleported);
         let muted = badge.as_ref().is_some_and(|badge| badge.muted);
+        let shared = badge.as_ref().and_then(|badge| badge.shared.as_ref());
         let read_only = badge.as_ref().is_some_and(|badge| badge.read_only);
         let dirty_size = (line_height(cx.font) * 0.75).round();
         let size = m.icon * GLYPH;
@@ -315,6 +339,14 @@ impl RowLayout for Superset {
                 &m,
                 cx,
             )
+        } else if monitors > 0
+            && progress.is_none()
+            && (lines.is_empty() || leading_status(&lines).is_some())
+        {
+            // The pulse takes the dot's corner, where the config shows one.
+            let diameter = (m.icon * 0.55).round();
+            slot(label, glyph, (status, None), &m, cx)
+                .child(monitors::corner(label, monitors, diameter, theme))
         } else {
             slot(label, glyph, slot_dot, &m, cx)
         };
@@ -325,12 +357,9 @@ impl RowLayout for Superset {
             }
             None => slot,
         };
-        let counts = if state.selected {
-            (theme.ink(theme.palette[2]), theme.ink(theme.palette[1]))
-        } else {
-            (theme.muted, theme.muted)
-        };
-        let line = Line::new(cx.look.content_width(cx.width) - indent, m.gap).fixed(m.icon, slot);
+        let counts = count_colors(theme);
+        let line_width = cx.look.content_width(cx.width) - indent;
+        let line = Line::new(line_width, m.gap).fixed(m.icon, slot);
         let line = if lines.is_empty() {
             line.fill(
                 div()
@@ -345,6 +374,14 @@ impl RowLayout for Superset {
                     ))),
                 label,
             )
+            .when_some(inline_host, |line, host| {
+                line.label(
+                    div().text_size(px(m.small)).text_color(rgb(theme.muted)),
+                    host,
+                    m.glyph,
+                    0.3,
+                )
+            })
             // Configured rows show the counts only through `git_status`.
             .when_some(upstream, |line, upstream| {
                 let glyph = glyph_at(cx.font, cx.font.size);
@@ -372,6 +409,9 @@ impl RowLayout for Superset {
             .when(read_only, |line| {
                 line.fixed(dirty_size, parts::read_only(label, dirty_size, theme))
             })
+            .when_some(shared, |line, shared| {
+                line.fixed(dirty_size, shared.element(label, dirty_size, theme))
+            })
             .when(muted, |line| {
                 line.fixed(dirty_size, parts::muted(label, dirty_size, theme))
             })
@@ -383,13 +423,49 @@ impl RowLayout for Superset {
                 dirty && !changes.is_some_and(|changes| changes.local),
                 |line| line.fixed(dirty_size, parts::dirty(label, dirty_size, theme)),
             )
-            // The amount takes the change counts' place while work runs.
+            // The amount takes the pull request's place while work runs.
             .when_some(progress, |line, progress| {
                 let size = (cx.font, m.small);
                 let width = super::super::progress::amount_width(progress.state, cx.font, m.small);
                 let amount =
                     super::super::progress::amount_text(label, progress.state, size, theme);
                 line.fixed(width, amount)
+            })
+            // Kept, not shrunk: a long name ellipsizes before the pull request
+            // number gives way.
+            .when_some(pr.filter(|_| progress.is_none()), |line, pr| {
+                if closed && let Some(url) = pr.url.clone() {
+                    let width = (super::super::row::visible_chars(&pr.label) as f32 * m.glyph)
+                        .ceil()
+                        .min(0.4 * line_width);
+                    let id = format!("pr-link-{label}-{url}");
+                    let badge = div().debug_selector(|| format!("pr-{label}")).child(
+                        div()
+                            .id(SharedString::from(id))
+                            .debug_selector(|| format!("pr-link-{label}"))
+                            .text_size(px(m.small))
+                            .text_color(rgb(pr.color))
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.open_url(&url);
+                            })
+                            .child(super::super::label_text(&pr.label)),
+                    );
+                    line.shrink(width, badge)
+                } else {
+                    line.keep(
+                        div()
+                            .debug_selector(|| format!("pr-{label}"))
+                            .text_size(px(m.small))
+                            .text_color(rgb(pr.color)),
+                        pr.label.as_str(),
+                        m.glyph,
+                        0.4,
+                    )
+                }
             })
             .when_some(changes.filter(|_| progress.is_none()), |line, changes| {
                 if changes.local {
@@ -490,7 +566,7 @@ impl RowLayout for Superset {
                     div()
                         .debug_selector(|| format!("status-{key}"))
                         .text_size(px(m.small))
-                        .text_color(rgb(cx.indicators.color(agent.status))),
+                        .text_color(rgb(cx.indicators.word_color(agent.status))),
                     text,
                     m.glyph,
                     0.3,

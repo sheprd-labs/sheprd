@@ -478,12 +478,21 @@ impl Builder {
                 // text. A range across it must never reveal the hidden payload.
                 Part::Diagram { .. }
                 | Part::Html { .. }
+                | Part::Luau { .. }
                 | Part::Widget(_)
                 | Part::Screen(_)
                 | Part::Interaction(_)
                 | Part::Cue(_) => {}
-                Part::Picture { alt } | Part::Remote { alt, .. } => {
-                    self.plain(region, Cell::default(), alt.clone())
+                Part::BrowserComplete(label)
+                | Part::Picture { alt: label }
+                | Part::Remote { alt: label, .. } => {
+                    self.plain(region, Cell::default(), label.clone())
+                }
+                // A row of buttons copies as the links a client without
+                // buttons shows, so their destinations are kept.
+                Part::Buttons(row) => {
+                    let links: Vec<_> = row.iter().map(|button| button.markdown()).collect();
+                    self.plain(region, Cell::default(), links.join("\n"))
                 }
             }
             if let Some(segment) = self.segments.get_mut(first) {

@@ -23,8 +23,27 @@ use std::{
 mod error;
 pub use error::Error;
 
+/// Run in the shell about to exec the core. On macOS, launchd and SSH can
+/// both start us with just 256 descriptors. Older cores use three per live
+/// terminal in one holder, which keeps its limits even across core restarts.
+/// Raise only this child's soft limit, respecting both ceilings. Stay silent
+/// and keep launching if the host cannot report or change its limits.
+pub const CORE_FILE_LIMIT: &str = r#"if [ -x /usr/bin/sw_vers ] &&
+    core_max=$(/usr/sbin/sysctl -n kern.maxfilesperproc 2>/dev/null) &&
+    core_soft=$(ulimit -Sn 2>/dev/null) &&
+    core_hard=$(ulimit -Hn 2>/dev/null); then
+    if [ "$core_hard" != unlimited ] && [ "$core_hard" -lt "$core_max" ]; then
+        core_max=$core_hard
+    fi
+    if [ "$core_soft" != unlimited ] && [ "$core_soft" -lt "$core_max" ]; then
+        ulimit -Sn "$core_max" 2>/dev/null || :
+    fi
+fi"#;
+
 /// The core's install locations, searched the way the Herdr 1 bridge searches
-/// for `herdr`: PATH first, then the known roots. Paths stay in shell
+/// for `herdr`: PATH first, then the known roots, then the core bundled in a
+/// Sheprd app on macOS, which is the only core a computer added as a nearby
+/// Sheprd has and the one its app runs. Paths stay in shell
 /// variables; nothing discovered is eval'd. It opens a `for path in ...; do`
 /// loop, which the script using it closes, so an installer checks the same
 /// places the bridge runs from.
@@ -32,7 +51,7 @@ pub const CANDIDATES: &str = r#"candidate=$(command -v herdr-core 2>/dev/null ||
 case "$candidate" in /*) ;; *) candidate=;; esac
 linuxbrew=
 case "$(PATH=/usr/bin:/bin uname -s)" in Linux) linuxbrew=/home/linuxbrew/.linuxbrew/bin/herdr-core;; esac
-for path in "$candidate" "$HOME/.local/bin/herdr-core" /opt/homebrew/bin/herdr-core /usr/local/bin/herdr-core "$linuxbrew" "$HOME/.nix-profile/bin/herdr-core" "/etc/profiles/per-user/$USER/bin/herdr-core" /nix/var/nix/profiles/default/bin/herdr-core /run/current-system/sw/bin/herdr-core; do"#;
+for path in "$candidate" "$HOME/.local/bin/herdr-core" /opt/homebrew/bin/herdr-core /usr/local/bin/herdr-core "$linuxbrew" "$HOME/.nix-profile/bin/herdr-core" "/etc/profiles/per-user/$USER/bin/herdr-core" /nix/var/nix/profiles/default/bin/herdr-core /run/current-system/sw/bin/herdr-core "$HOME/Applications/Sheprd.app/Contents/MacOS/herdr-core" /Applications/Sheprd.app/Contents/MacOS/herdr-core; do"#;
 
 /// Sets `herdr_core` to the first installed core, searched as the bridge
 /// searches, or leaves it empty; for scripts that run the core's CLI.
@@ -55,6 +74,7 @@ pub(crate) fn script() -> String {
     format!(
         r#"{CANDIDATES}
     if [ -n "$path" ] && [ -x "$path" ]; then
+        {CORE_FILE_LIMIT}
         printf '\n%s\n' '{ready}'
         exec "$path" connect
     fi

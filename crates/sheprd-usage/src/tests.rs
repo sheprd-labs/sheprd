@@ -21,6 +21,7 @@ mod claude_keychain;
 mod cloud_load;
 mod keychain_access;
 mod labels;
+mod linux_cookies;
 #[cfg(unix)]
 mod linuxbrew_path;
 #[cfg(unix)]
@@ -35,6 +36,7 @@ mod rejected_backoff;
 #[cfg(unix)]
 mod remote_hosts;
 mod shown_providers;
+mod snapshot;
 mod wsl_hosts;
 
 fn at(seconds: u64) -> SystemTime {

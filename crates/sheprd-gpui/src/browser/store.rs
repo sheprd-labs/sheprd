@@ -8,18 +8,30 @@ use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use sheprd_session::SavedWorkspace;
 use std::collections::VecDeque;
-use std::path::PathBuf;
 
 mod closed_projects;
 mod herdr_app;
 mod kept;
+mod load;
+mod mixed;
 pub(crate) mod spaces;
 
-pub(crate) use herdr_app::{HerdrSpace, HerdrSpaces, HerdrTab, herdr_app_id, is_herdr_app};
-pub(crate) use kept::{WorkspacePromotion, is_kept_id};
+#[cfg(feature = "rex")]
+pub(crate) use herdr_app::rex_space_id;
+pub(crate) use herdr_app::{
+    HerdrSpace, HerdrSpaces, HerdrTab, herdr_app_id, is_herdr_app, is_t3, t3_id,
+};
+pub(crate) use kept::{
+    MAX_HOST_WORKSPACES, MAX_WORKSPACES, Refused, WorkspacePromotion, is_kept_id,
+};
+use load::own;
+#[cfg(test)]
+use load::parse;
 
 const MAX_TABS: usize = 256;
-const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// As large as any reader of the saved tabs reads, so the workspaces the
+/// app's caps allow always read back after a restart.
+const MAX_FILE_BYTES: u64 = sheprd_session::MAX_SAVED_BYTES as u64;
 const MAX_TITLE_CHARS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -219,6 +231,9 @@ struct Saved {
     /// What each core's shared document held when last read, by scope.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     synced: std::collections::BTreeMap<String, spaces::Synced>,
+    /// The order rows of both keepers were mixed in, by scope (`mixed.rs`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    mixed: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// A project path retained in Spaces after Herdr 1 closes its last tab.
@@ -321,6 +336,8 @@ pub(crate) struct Store {
     pub(super) dropped: VecDeque<TabId>,
     /// What each core's shared document held when last read (`spaces.rs`).
     pub(super) synced: std::collections::BTreeMap<String, spaces::Synced>,
+    /// The order rows of both keepers were mixed in, by scope (`mixed.rs`).
+    pub(super) mixed: std::collections::BTreeMap<String, Vec<String>>,
     pub(super) closed: super::closed::ClosedTabs,
     writer: Option<state_file::Writer<Saved>>,
     /// Held from before the tabs are read until the app quits, so the
@@ -361,113 +378,14 @@ fn clean_title(title: &str) -> String {
         .to_owned()
 }
 
-fn parse(bytes: &[u8]) -> crate::Result<Saved> {
-    let mut saved: Saved = serde_json::from_slice(bytes)?;
-    if saved.tabs.len() > MAX_TABS || !saved.tabs.iter().all(Tab::valid) {
-        return Err(crate::Error::InvalidBrowserTabs);
-    }
-    // A damaged workspace costs only itself: its tabs stay with their id.
-    saved.workspaces.retain(SavedWorkspace::valid);
-    saved.workspaces.truncate(kept::MAX_WORKSPACES);
-    Ok(saved)
-}
-
-/// How long the app waits at launch for the remote control daemon to finish
-/// an edit of the saved tabs it made while the app was closed.
-const OWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Takes ownership before reading or starting a writer. A slow phone split
-/// can outlast the startup budget; failing to acquire must never fall through
-/// to unlocked reads/writes that could erase its eventual commit.
-fn own(path: &std::path::Path, wait: std::time::Duration) -> std::io::Result<std::fs::File> {
-    let lock = sheprd_session::saved::lock_path(path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock)?;
-    let started = std::time::Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() < wait => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    // i18n: data
-                    "Saved tabs are being changed by another client; try opening Sheprd again shortly",
-                ));
-            }
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-        }
-    }
-}
-
 impl Store {
-    pub(crate) fn path() -> Option<PathBuf> {
-        crate::preferences::state_dir().map(|dir| dir.join("browser-tabs.json"))
-    }
-
-    /// Called before starting GPUI, like the window state. A missing or
-    /// damaged file starts with no tabs.
-    pub(crate) fn load() -> std::io::Result<Self> {
-        Self::load_at(Self::path(), OWN_WAIT)
-    }
-
-    fn load_at(path: Option<PathBuf>, wait: std::time::Duration) -> std::io::Result<Self> {
-        let owner = path.as_deref().map(|path| own(path, wait)).transpose()?;
-        let saved = path
-            .as_deref()
-            .map(|path| {
-                state_file::read(path, MAX_FILE_BYTES).and_then(|bytes| {
-                    bytes.as_deref().map_or(
-                        Ok(Saved {
-                            tabs: Vec::new(),
-                            workspaces: Vec::new(),
-                            synced: Default::default(),
-                        }),
-                        parse,
-                    )
-                })
-            })
-            .transpose()
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "Cannot restore browser tabs");
-                None
-            });
-        let (tabs, workspaces, synced) = saved.map_or_else(Default::default, |saved| {
-            (saved.tabs, saved.workspaces, saved.synced)
-        });
-        let (projects, project_writer, project_owner) =
-            closed_projects::load(path.as_deref(), OWN_WAIT);
-        let writer = path.and_then(
-            |path| match state_file::Writer::start("browser-tabs", path) {
-                Ok(writer) => Some(writer),
-                Err(error) => {
-                    tracing::warn!(%error, "Cannot start browser-tab worker");
-                    None
-                }
-            },
-        );
-        let mut store = Self::with_tabs(tabs, writer);
-        store.workspaces = workspaces;
-        store.synced = synced;
-        store.closed_projects = projects;
-        store.closed_project_writer = project_writer;
-        store._closed_project_owner = project_owner;
-        store._owner = owner;
-        Ok(store)
-    }
-
     fn with_tabs(mut tabs: Vec<Tab>, writer: Option<state_file::Writer<Saved>>) -> Self {
         // Earlier builds hosted the orchestrator in a tab; its sections now
         // own it, so such tabs are dropped rather than restored.
-        tabs.retain(|tab| !matches!(tab.location, Some(Location::Orchestrator { .. })));
+        tabs.retain(|tab| {
+            !matches!(tab.location, Some(Location::Orchestrator { .. }))
+                && (crate::demo::active() || !matches!(tab.location, Some(Location::DemoJournal)))
+        });
         let next = tabs.iter().map(|tab| tab.id.0 + 1).max().unwrap_or(0);
         Self {
             _owner: None,
@@ -480,6 +398,7 @@ impl Store {
             next,
             dropped: Default::default(),
             synced: Default::default(),
+            mixed: Default::default(),
             closed: Default::default(),
             writer,
             quitting: false,
@@ -541,6 +460,7 @@ impl Store {
                 .cloned()
                 .collect(),
             synced: self.synced.clone(),
+            mixed: self.mixed.clone(),
         }
     }
 
@@ -776,9 +696,17 @@ impl Store {
     /// another tab of the same core still types into, as one a pane moved
     /// to.
     pub(crate) fn take_ending(&mut self) -> Vec<Ending> {
+        let ending = self.pending_ending();
+        self.ending.clear();
+        ending
+    }
+
+    /// What [`Self::take_ending`] would take, read without writing: every
+    /// write to the store redraws each window.
+    pub(crate) fn pending_ending(&self) -> Vec<Ending> {
         let mut ending: Vec<Ending> = Vec::new();
-        for queued in std::mem::take(&mut self.ending) {
-            let (host, terminal) = &queued;
+        for queued in &self.ending {
+            let (host, terminal) = queued;
             let held = self.tabs.iter().any(|tab| {
                 matches!(
                     &tab.location,
@@ -786,11 +714,17 @@ impl Store {
                         if panes.contains(terminal) && Host::of(&tab.scope) == *host
                 )
             });
-            if !held && !ending.contains(&queued) {
-                ending.push(queued);
+            if !held && !ending.contains(queued) {
+                ending.push(queued.clone());
             }
         }
         ending
+    }
+
+    /// Whether [`Self::take_ending`] would drop part of the queue: a
+    /// terminal another tab still types into, or one queued twice.
+    pub(crate) fn ending_drops(&self) -> bool {
+        self.pending_ending().len() != self.ending.len()
     }
 
     /// Queues `terminals` of a tab already closed to end, as a layout split
@@ -862,6 +796,13 @@ impl Store {
             self.save();
         }
         changed
+    }
+
+    /// Whether [`Self::visited`] with `title` would change tab `id`'s title,
+    /// read without writing: every write to the store redraws each window.
+    pub(crate) fn retitles(&self, id: TabId, title: &str) -> bool {
+        let title = clean_title(title);
+        !title.is_empty() && self.get(id).is_some_and(|tab| tab.title != title)
     }
 
     /// Zooms a tab's page. Returns whether its zoom changed.

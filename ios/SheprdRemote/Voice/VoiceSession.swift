@@ -343,7 +343,15 @@ final class VoiceSession: Identifiable {
 
     private func route(to chat: VoiceCatalog.Chat) -> Route {
         let key = PaneKey(device: chat.device, pane: chat.pane)
-        return chat.terminal ? .term(key, title: chat.title) : .chat(key, title: chat.title)
+        if chat.terminal {
+            if let item = model.fleet.terminalItems.first(where: {
+                $0.computer.device == chat.device && $0.agent?.pane == chat.pane
+            }), let route = item.route {
+                return route
+            }
+            return .term(key, title: chat.title)
+        }
+        return .chat(key, title: chat.title)
     }
 
     private func waitingNow() -> [Waiting] {
@@ -456,7 +464,8 @@ final class VoiceSession: Identifiable {
 
     private func launch(_ plan: VoicePlan.Workspace) async throws -> Launch? {
         let start = plan.agent.flatMap { model.startChoice(for: $0.name).unattendedStart }
-        guard let computer = plan.computer, let agent = plan.agent, let request = plan.request(start: start) else { return nil }
+        guard let computer = plan.computer, let agent = plan.agent, let raw = plan.request(start: start) else { return nil }
+        let request = raw.withOrigin(.phoneApp(shortcuts: model.shortcuts.hints))
         let created = try await model.fleet.call(computer.id) { client, token in
             try await client.createWorkspace(request, bearer: token)
         }

@@ -66,12 +66,14 @@ fn shell(
 fn configured<'a>(
     key: &'a str,
     lines: &'a [Vec<ResolvedToken>],
-    (look, removing, closed): (TokenLook, bool, bool),
+    (look, removing, closed, monitors): (TokenLook, bool, bool, usize),
     line: Line<'a>,
     lead: impl FnOnce(Line<'a>) -> Line<'a>,
     cx: &'a RowContext<'a>,
 ) -> Line<'a> {
-    let line = match parts::configured_status(lines, look.status, removing, closed, cx) {
+    let mark =
+        parts::configured_status(lines, look.status, (removing, closed), (key, monitors), cx);
+    let line = match mark {
         Some(mark) => line.fixed(cx.indicators.width(cx.font), mark),
         None => line,
     };
@@ -118,6 +120,7 @@ impl RowLayout for Minimal {
         // its own. The pull request's number is all that shows of its badge.
         let teleported = row.badge.as_ref().is_some_and(|badge| badge.teleported);
         let muted = row.badge.as_ref().is_some_and(|badge| badge.muted);
+        let shared = row.badge.as_ref().and_then(|badge| badge.shared.as_ref());
         let read_only = row.badge.as_ref().is_some_and(|badge| badge.read_only);
         let pr = row.badge.as_ref().and_then(|badge| badge.pr.as_ref());
         let mark = (line_height(cx.font) * 0.75).round();
@@ -127,7 +130,13 @@ impl RowLayout for Minimal {
         let line = if row.lines.is_empty() {
             line.fixed(
                 cx.indicators.width(cx.font),
-                parts::status(status, row.removing, row.closed, cx),
+                parts::workspace_status(
+                    (row.label, row.monitors),
+                    status,
+                    row.removing,
+                    row.closed,
+                    cx,
+                ),
             )
             .when_some(worktree, |line, glyph| line.fixed(mark, glyph))
             .fill(
@@ -142,6 +151,14 @@ impl RowLayout for Minimal {
                 ),
                 row.label,
             )
+            .when_some(row.inline_host, |line, host| {
+                line.label(
+                    div().text_color(rgb(theme.muted)),
+                    host,
+                    parts::glyph_at(cx.font, cx.font.size),
+                    0.3,
+                )
+            })
         } else {
             configured(
                 row.label,
@@ -157,6 +174,7 @@ impl RowLayout for Minimal {
                     },
                     row.removing,
                     row.closed,
+                    row.monitors,
                 ),
                 line,
                 |line| match worktree {
@@ -171,6 +189,12 @@ impl RowLayout for Minimal {
                 line.fixed(
                     mark,
                     parts::first_line(mark, parts::read_only(row.label, mark, theme), cx),
+                )
+            })
+            .when_some(shared, |line, shared| {
+                line.fixed(
+                    mark,
+                    parts::first_line(mark, shared.element(row.label, mark, theme), cx),
                 )
             })
             .when(muted, |line| {
@@ -287,6 +311,7 @@ impl RowLayout for Minimal {
                     },
                     false,
                     false,
+                    0,
                 ),
                 line,
                 |line| line.fixed(size, icon),
@@ -320,7 +345,7 @@ impl RowLayout for Minimal {
                 line.keep(
                     div()
                         .debug_selector(|| format!("status-{}", agent.key))
-                        .text_color(rgb(cx.indicators.color(agent.status))),
+                        .text_color(rgb(cx.indicators.word_color(agent.status))),
                     text,
                     parts::glyph_at(font, font.size),
                     0.3,

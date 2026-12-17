@@ -7,7 +7,7 @@ use crate::config::{
     Axis, Config, Feature, Side, preferences::Preference, remote::Edit as RemoteEdit,
 };
 use crate::contrast::Contrast;
-use crate::herdr_settings::{TabBarPosition, ToastDelivery};
+use crate::herdr_settings::TabBarPosition;
 use gpui::{prelude::*, *};
 
 impl SettingsWindow {
@@ -95,6 +95,7 @@ impl SettingsWindow {
             }
             "status-network-quality" => c.show_network_quality != d.show_network_quality,
             "status-hosts" => c.status_bar.hosts != d.status_bar.hosts,
+            "status-device-tags" => c.status_bar.device_tags != d.status_bar.device_tags,
             "status-keep-awake" => {
                 c.status_bar.keep_awake != d.status_bar.keep_awake
                     || c.status_bar.keep_awake_scope != d.status_bar.keep_awake_scope
@@ -106,6 +107,7 @@ impl SettingsWindow {
             "status-shortcuts" => c.status_bar.shortcuts != d.status_bar.shortcuts,
             "status-report-issue" => c.status_bar.report_issue != d.status_bar.report_issue,
             "general-language" => c.language != d.language,
+            "browser-open-links" => c.open_links_in != d.open_links_in,
             "general-ports" => c.show_listening_ports != d.show_listening_ports,
             "general-checkpoints" => c.agent_checkpoints != d.agent_checkpoints,
             "general-smooth-scroll" => c.smooth_scroll != d.smooth_scroll,
@@ -113,7 +115,9 @@ impl SettingsWindow {
             "general-copied-toast" => c.clipboard_overrides.enabled().is_some(),
             "general-clipboard-position" => c.clipboard_overrides.position().is_some(),
             "general-merged-worktrees" => c.remove_merged_worktrees != d.remove_merged_worktrees,
+            "general-auto-pull" => c.auto_pull != d.auto_pull,
             "general-auto-update" => c.updates.auto_update != d.updates.auto_update,
+            "general-auto-update-clis" => c.updates.auto_update_clis != d.updates.auto_update_clis,
             "general-update-beta" => c.updates.channel != d.updates.channel,
             "tabs-layout" => c.tab_layout != d.tab_layout,
             "tabs-position" => {
@@ -135,26 +139,32 @@ impl SettingsWindow {
             "chat-agents" => c.chat.agents != d.chat.agents || !c.chat.host_agents.is_empty(),
             "chat-launcher" => c.chat.launcher != d.chat.launcher,
             "chat-auto-convert" => c.chat.auto_convert != d.chat.auto_convert,
+            "chat-auto-rename-spaces" => c.chat.auto_rename_spaces != d.chat.auto_rename_spaces,
             "chat-glide" => c.chat.glide != d.chat.glide,
             "chat-message-effects" => c.chat.message_effects != d.chat.message_effects,
             "chat-wizz-shake" => c.chat.wizz_shake != d.chat.wizz_shake,
+            "chat-component-look" => c.chat.component_look != d.chat.component_look,
             "chat-agent-modals" => c.chat.agent_modals != d.chat.agent_modals,
             "chat-global-modals" => c.chat.global_modals != d.chat.global_modals,
             "chat-progress-pill" => c.chat.progress_pill != d.chat.progress_pill,
             "chat-wrap-code" => c.chat.wrap_code != d.chat.wrap_code,
             "chat-code-line-numbers" => c.chat.code_line_numbers != d.chat.code_line_numbers,
             "chat-code-stripes" => c.chat.code_stripes != d.chat.code_stripes,
+            "chat-link-previews" => c.chat.link_previews != d.chat.link_previews,
             "chat-render-html" => c.chat.render_html != d.chat.render_html,
             "code-mode" => c.code.mode != d.code.mode || c.code.url != d.code.url,
             "notif-delivery" => {
-                shared.is_some_and(|s| s.toast_delivery != ToastDelivery::default())
+                c.notification_overrides.delivery()
+                    != crate::config::NotificationDelivery::default()
             }
+            "notif-when-closed" => !c.notification_overrides.when_closed(),
             "notif-finished" => c.notifications.finished != d.notifications.finished,
             "notif-quiet-hours" => c.notifications.quiet_hours != d.notifications.quiet_hours,
-            "notif-show" => c.notification_overrides.enabled().is_some(),
             "notif-delay" => c.notification_overrides.delay_seconds().is_some(),
             "notif-position" => c.notification_overrides.position().is_some(),
             "notif-sound" => shared.is_some_and(|s| !s.sound_enabled),
+            "sound-enabled" => c.sound.enabled != d.sound.enabled,
+            "sound-theme" => c.sound.theme != d.sound.theme,
             "notif-volume" => c.sound.volume != d.sound.volume,
             "remote-enabled" => c.remote.enabled != d.remote.enabled,
             "remote-keep-running" => c.remote.keep_running != d.remote.keep_running,
@@ -188,6 +198,12 @@ impl SettingsWindow {
         }
         let c = &self.config;
         let toggle = match id {
+            "sound-enabled" => self.preference_toggle(
+                control_id,
+                c.sound.enabled,
+                Preference::SoundEnabled(!c.sound.enabled),
+                cx,
+            ),
             "theme-contrast" => {
                 let high = c.contrast == Contrast::High;
                 ui::toggle(&self.theme, control_id, high, true).on_click(cx.listener(
@@ -234,9 +250,14 @@ impl SettingsWindow {
                         c.remove_merged_worktrees,
                         Preference::RemoveMergedWorktrees(!c.remove_merged_worktrees),
                     ),
+                    "general-auto-pull" => (c.auto_pull, Preference::AutoPull(!c.auto_pull)),
                     "general-auto-update" => (
                         c.updates.auto_update,
                         Preference::AutoUpdate(!c.updates.auto_update),
+                    ),
+                    "general-auto-update-clis" => (
+                        c.updates.auto_update_clis,
+                        Preference::AutoUpdateClis(!c.updates.auto_update_clis),
                     ),
                     "general-update-beta" => {
                         let beta = c.updates.channel == crate::config::UpdateChannel::Beta;
@@ -297,6 +318,12 @@ impl SettingsWindow {
                             !c.status_bar.hosts,
                         )),
                     ),
+                    "status-device-tags" => (
+                        c.status_bar.device_tags,
+                        Preference::StatusBar(crate::config::status_bar::Edit::DeviceTags(
+                            !c.status_bar.device_tags,
+                        )),
+                    ),
                     "status-keep-awake" => (
                         c.status_bar.keep_awake,
                         Preference::StatusBar(crate::config::status_bar::Edit::KeepAwake(
@@ -341,6 +368,10 @@ impl SettingsWindow {
                         c.chat.auto_convert,
                         Preference::ChatAutoConvert(!c.chat.auto_convert),
                     ),
+                    "chat-auto-rename-spaces" => (
+                        c.chat.auto_rename_spaces,
+                        Preference::ChatAutoRenameSpaces(!c.chat.auto_rename_spaces),
+                    ),
                     "chat-glide" => (c.chat.glide, Preference::ChatGlide(!c.chat.glide)),
                     "chat-message-effects" => (
                         c.chat.message_effects,
@@ -369,6 +400,10 @@ impl SettingsWindow {
                     "chat-code-stripes" => (
                         c.chat.code_stripes,
                         Preference::ChatCodeStripes(!c.chat.code_stripes),
+                    ),
+                    "chat-link-previews" => (
+                        c.chat.link_previews,
+                        Preference::ChatLinkPreviews(!c.chat.link_previews),
                     ),
                     "notif-finished" => (
                         c.notifications.finished,

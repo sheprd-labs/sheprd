@@ -26,20 +26,32 @@ mod group_motion;
 mod groups;
 mod groups_view;
 mod hidden;
+pub(crate) mod host_file;
 mod kit;
 mod layouts;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
+#[cfg(target_os = "macos")]
+pub(crate) mod live;
+#[cfg(target_os = "macos")]
+pub(crate) use live::controlled as phone_controlled;
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn phone_controlled(_: TabId, _: &gpui::App) -> bool {
+    false
+}
+
 mod local_files;
 mod location;
 #[cfg(any(not(any(target_os = "macos", windows)), test))]
 pub(crate) mod loopback;
 #[cfg(any(not(any(target_os = "macos", windows)), test))]
 mod loopback_confirm;
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+mod machine_display;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod machine_guide;
 mod machine_tab;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use machine_tab::open_in as open_machine_in;
 mod markdown;
 mod native;
@@ -48,13 +60,13 @@ mod page;
 mod page_keys;
 #[cfg(target_os = "macos")]
 mod parking;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod popup;
 mod preview;
 mod px0;
 mod remote_machine_tab;
 mod shown_pages;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod stacking;
@@ -72,7 +84,7 @@ mod view_tests;
 mod zoom;
 
 pub(crate) use annotate_view::Annotations;
-pub(crate) use chat_pages::chat_page_visible;
+pub(crate) use chat_pages::{ChatPagePost, chat_page_visible};
 pub(crate) use closed::ClosedHerdrTab;
 pub(crate) use editor::Editor;
 pub(crate) use feedback::{Batch, Feedback, FeedbackKey, FeedbackLease};
@@ -88,12 +100,14 @@ pub(crate) use native::Pages;
 #[cfg(target_os = "macos")]
 pub(crate) use page_keys::bind as bind_page_keys;
 /// A page screenshot as PNG, for `browser screenshot`.
-#[cfg(target_os = "macos")]
-pub(crate) use snapshot::png as page_png;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use snapshot::{Capture as PageCapture, png as page_png};
+#[cfg(feature = "rex")]
+pub(crate) use store::rex_space_id;
 pub(crate) use store::spaces as shared;
 pub(crate) use store::{
-    ClosedProject, Ending, HerdrSpace, HerdrSpaces, HerdrTab, Scope, Store, Tab, TabId,
-    herdr_app_id, is_herdr_app, is_kept_id,
+    ClosedProject, Ending, HerdrSpace, HerdrSpaces, HerdrTab, MAX_HOST_WORKSPACES, MAX_WORKSPACES,
+    Refused, Scope, Store, Tab, TabId, herdr_app_id, is_herdr_app, is_kept_id, is_t3, t3_id,
 };
 pub(crate) use tab_appear::{Leaving, Listed};
 pub(crate) use tab_scroll::{Thumb, ThumbDrag};

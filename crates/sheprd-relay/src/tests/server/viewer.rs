@@ -34,6 +34,7 @@ async fn crawler_only_receives_a_static_landing_page_on_a_websocket_relay() {
         for path in [
             "",
             "viewer.js",
+            "rich.js",
             "worker.js",
             "guest.js",
             "guest_bg.wasm",
@@ -60,6 +61,20 @@ async fn crawler_only_receives_a_static_landing_page_on_a_websocket_relay() {
                 let body = response.into_body().collect().await.unwrap().to_bytes();
                 assert_eq!(&body[..], include_bytes!("../../viewer/assets/index.html"));
             }
+        }
+        let bare = app
+            .clone()
+            .oneshot(Request::get("/share").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if !capable {
+            assert_eq!(bare.status(), 404);
+        } else {
+            assert_eq!(bare.status(), 307);
+            assert_eq!(bare.headers()["location"], "share/");
+            assert_eq!(bare.headers()["cache-control"], "no-store");
+            assert_eq!(bare.headers()["referrer-policy"], "no-referrer");
+            assert_eq!(bare.headers()["x-robots-tag"], "noindex, nofollow");
         }
         assert_eq!(hub.metrics.read(crate::metrics::Gauge::Listeners), 0);
     }
@@ -95,7 +110,19 @@ async fn invitations_are_served_while_their_listener_listens_and_within_budget()
     let listener = hub
         .register(RouteId::from_bytes([1; 32]), "127.0.0.2".parse().unwrap())
         .unwrap();
-    assert!(listener.add_invitation([5; 16], vec![1; 32], Duration::from_secs(60)));
+    assert_eq!(
+        crate::broker::apply(
+            &hub,
+            &listener,
+            crate::wire::Message::Invitation {
+                id: [5; 16],
+                sealed: vec![1; 32],
+                seconds: 60
+            }
+        ),
+        Status::Unsupported
+    );
+    assert!(hub.invitation(&[5; 16]).is_none());
     assert_eq!(get(plain, path(&[5; 16]), "same-origin").await.0, 404);
 
     let options = Options {
@@ -112,6 +139,18 @@ async fn invitations_are_served_while_their_listener_listens_and_within_budget()
     let listener = hub.register(RouteId::from_bytes([1; 32]), address).unwrap();
     let other = hub.register(RouteId::from_bytes([2; 32]), address).unwrap();
     assert!(listener.add_invitation([5; 16], b"sealed".to_vec(), Duration::from_secs(60)));
+    for n in 0..10 {
+        assert!(listener.add_card(
+            [n; 16],
+            vec![0; crate::wire::MAX_CARD],
+            Duration::from_secs(60)
+        ));
+    }
+    assert!(!other.add_card(
+        [11; 16],
+        vec![0; crate::wire::MAX_CARD],
+        Duration::from_secs(60)
+    ));
     // Another listener cannot take or replace it.
     assert!(!other.add_invitation([5; 16], b"forged".to_vec(), Duration::from_secs(60)));
 
@@ -198,7 +237,26 @@ async fn a_card_link_names_its_card_to_link_previewers_while_it_is_held() {
     let image = format!("https://relay.example/prefix/v1/card/{encoded}");
     assert!(page.contains(r#"content="summary_large_image""#));
     assert!(page.contains(&format!(r#"<meta property="og:image" content="{image}">"#)));
+    assert!(page.contains(&format!(
+        r#"<meta property="og:image:secure_url" content="{image}">"#
+    )));
+    assert!(page.contains(r#"<meta property="og:image:type" content="image/png">"#));
+    assert!(page.contains(r#"<meta property="og:image:alt""#));
+    assert!(page.contains(r#"<meta name="twitter:image:alt""#));
+    assert!(!page.contains("og:url"));
     assert!(page.contains(r#"<script src="viewer.js"></script>"#));
+
+    let head = app
+        .clone()
+        .oneshot(
+            Request::head(format!("/v1/card/{encoded}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()["content-type"], "image/png");
 
     let (status, headers, body) = get(format!("/v1/card/{encoded}")).await;
     assert_eq!(status, 200);

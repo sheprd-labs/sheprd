@@ -1,5 +1,6 @@
 package org.sheprd.remote.ui.chat
 
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -56,26 +57,52 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.sheprd.model.AgentInteraction
 import org.sheprd.model.AgentMessage
 import org.sheprd.model.BubbleEffect
+import org.sheprd.model.ComponentFence
+import org.sheprd.model.DiagramFence
+import org.sheprd.model.HtmlFence
+import org.sheprd.model.InlineMarkdown
 import org.sheprd.model.InlineTextSize
 import org.sheprd.model.InteractionPayload
 import org.sheprd.model.MarkdownBlock
 import org.sheprd.model.ScreenEffect
+import org.sheprd.remote.ui.chat.component.ChatComponents
+import org.sheprd.remote.ui.chat.component.ComponentFenceCard
+import org.sheprd.remote.ui.chat.component.ComponentKey
+import org.sheprd.remote.ui.theme.LocalCodeFontFamily
 import org.sheprd.remote.ui.theme.SheprdColors
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+
+private val agentMessageCache = object : LruCache<String, AgentMessage>(256) {}
+
+internal fun cachedAgentMessage(text: String): AgentMessage {
+    synchronized(agentMessageCache) {
+        agentMessageCache.get(text)?.let { return it }
+    }
+    val parsed = AgentMessage.parse(text)
+    synchronized(agentMessageCache) {
+        agentMessageCache.put(text, parsed)
+    }
+    return parsed
+}
 
 /** Renders a parsed [AgentMessage] with Markdown, `:big[...]` sizes, bubble effects, and interactive cards. */
 @Composable
@@ -83,15 +110,17 @@ fun AgentMessageView(
     text: String,
     onReplayScreenEffect: (ScreenEffect) -> Unit,
     onSendQuickReply: (String) -> Unit,
+    onOpenLink: (String) -> Unit = {},
 ) {
-    val parsed = remember(text) { AgentMessage.parse(text) }
+    val parsed = remember(text) { cachedAgentMessage(text) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         parsed.parts.forEach { part ->
             when (part) {
-                is AgentMessage.Part.Markdown -> MarkdownBlocksView(part.blocks)
-                is AgentMessage.Part.Bubble -> BubbleEffectView(part.effect, part.blocks)
+                is AgentMessage.Part.Markdown -> MarkdownBlocksView(part.blocks, onOpenLink)
+                is AgentMessage.Part.Bubble -> BubbleEffectView(part.effect, part.blocks, onOpenLink)
                 is AgentMessage.Part.Interaction -> AgentInteractionCard(part.interaction, onSendQuickReply)
+                is AgentMessage.Part.Buttons -> ActionButtonRow(part.buttons, onOpenLink)
                 is AgentMessage.Part.Cue -> {}
             }
         }
@@ -106,178 +135,211 @@ fun AgentMessageView(
 }
 
 @Composable
-fun MarkdownBlocksView(blocks: List<MarkdownBlock>) {
+fun MarkdownBlocksView(blocks: List<MarkdownBlock>, onOpenLink: (String) -> Unit = {}) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
-            when (block) {
-                is MarkdownBlock.Paragraph -> SizedInlineMarkdownText(block.text)
-                is MarkdownBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> MaterialTheme.typography.headlineSmall
-                        2 -> MaterialTheme.typography.titleLarge
-                        else -> MaterialTheme.typography.titleMedium
-                    }
-                    Text(
-                        InlineTextSize.plain(block.text),
-                        style = style.copy(fontWeight = FontWeight.Bold),
-                    )
-                }
+            MarkdownBlockItem(block, onOpenLink)
+        }
+    }
+}
 
-                is MarkdownBlock.Code -> {
-                    Surface(
-                        color = SheprdColors.TerminalBackground,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp)) {
-                            block.language?.let { lang ->
-                                Text(lang, style = MaterialTheme.typography.labelSmall, color = Color(0xFF8B949E))
-                                Spacer(Modifier.height(4.dp))
-                            }
-                            Text(
-                                text = block.text,
-                                color = SheprdColors.TerminalForeground,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+@Composable
+internal fun MarkdownBlockItem(block: MarkdownBlock, onOpenLink: (String) -> Unit = {}, component: ComponentKey? = null, settling: Boolean = false) {
+    when (block) {
+        is MarkdownBlock.Paragraph -> SizedInlineMarkdownText(block.text, onOpenLink)
+        is MarkdownBlock.Heading -> {
+            val style = when (block.level) {
+                1 -> MaterialTheme.typography.headlineSmall
+                2 -> MaterialTheme.typography.titleLarge
+                else -> MaterialTheme.typography.titleMedium
+            }
+            SizedInlineMarkdownText(
+                raw = block.text,
+                onOpenLink = onOpenLink,
+                textStyle = style.copy(fontWeight = FontWeight.Bold),
+            )
+        }
+
+        is MarkdownBlock.Code -> when {
+            HtmlFence.isHtml(block.language) -> HtmlFenceCard(block.text, onOpenLink)
+            DiagramFence.draws(block) -> DiagramFenceCard(block) { CodeBlock(block) }
+            component != null && ComponentFence.runs(block) ->
+                ComponentFenceCard(ChatComponents.store, component, block.text, onOpenLink, settling) { CodeBlock(block) }
+            else -> CodeBlock(block)
+        }
+
+        is MarkdownBlock.BulletList -> {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                block.items.forEachIndexed { idx, item ->
+                    Row(modifier = Modifier.padding(start = (item.depth * 14).dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val prefix = when {
+                            item.checked == true -> "☑"
+                            item.checked == false -> "☐"
+                            block.ordered -> "${block.start + idx}."
+                            else -> "•"
+                        }
+                        Text(prefix, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        SizedInlineMarkdownText(item.text, onOpenLink)
+                    }
+                }
+            }
+        }
+
+        is MarkdownBlock.Quote -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small)
+                    .padding(10.dp),
+            ) {
+                Box(Modifier.width(3.dp).height(20.dp).background(MaterialTheme.colorScheme.primary))
+                Spacer(Modifier.width(10.dp))
+                SizedInlineMarkdownText(block.text, onOpenLink)
+            }
+        }
+
+        is MarkdownBlock.Table -> {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            ) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        block.header.forEach { cell ->
+                            SizedInlineMarkdownText(
+                                raw = cell,
+                                onOpenLink = onOpenLink,
+                                textStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.width(100.dp),
                             )
                         }
                     }
-                }
-
-                is MarkdownBlock.BulletList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        block.items.forEachIndexed { idx, item ->
-                            Row(modifier = Modifier.padding(start = (item.depth * 14).dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val prefix = when {
-                                    item.checked == true -> "☑"
-                                    item.checked == false -> "☐"
-                                    block.ordered -> "${block.start + idx}."
-                                    else -> "•"
-                                }
-                                Text(prefix, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                                SizedInlineMarkdownText(item.text)
+                    HorizontalDivider()
+                    block.rows.forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            row.forEach { cell ->
+                                SizedInlineMarkdownText(
+                                    raw = cell,
+                                    onOpenLink = onOpenLink,
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.width(100.dp),
+                                )
                             }
                         }
                     }
                 }
-
-                is MarkdownBlock.Quote -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small)
-                            .padding(10.dp),
-                    ) {
-                        Box(Modifier.width(3.dp).height(20.dp).background(MaterialTheme.colorScheme.primary))
-                        Spacer(Modifier.width(10.dp))
-                        SizedInlineMarkdownText(block.text)
-                    }
-                }
-
-                is MarkdownBlock.Table -> {
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    ) {
-                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                block.header.forEach { cell ->
-                                    Text(cell, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(100.dp))
-                                }
-                            }
-                            HorizontalDivider()
-                            block.rows.forEach { row ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    row.forEach { cell ->
-                                        Text(cell, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(100.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                MarkdownBlock.Rule -> HorizontalDivider()
             }
+        }
+
+        MarkdownBlock.Rule -> HorizontalDivider()
+    }
+}
+
+@Composable
+internal fun CodeBlock(block: MarkdownBlock.Code) {
+    Surface(
+        color = SheprdColors.TerminalBackground,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            block.language?.let { lang ->
+                Text(lang, style = MaterialTheme.typography.labelSmall, color = Color(0xFF8B949E))
+                Spacer(Modifier.height(4.dp))
+            }
+            Text(
+                text = block.text,
+                color = SheprdColors.TerminalForeground,
+                fontFamily = LocalCodeFontFamily.current,
+                fontSize = 13.sp,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            )
         }
     }
 }
 
 @Composable
-fun SizedInlineMarkdownText(raw: String) {
-    val baseSize = MaterialTheme.typography.bodyMedium.fontSize
+fun SizedInlineMarkdownText(
+    raw: String,
+    onOpenLink: (String) -> Unit = {},
+    textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
+    modifier: Modifier = Modifier,
+) {
+    val baseSize = textStyle.fontSize
+    val baseBold = (textStyle.fontWeight?.weight ?: FontWeight.Normal.weight) >= FontWeight.Bold.weight
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
     val primary = MaterialTheme.colorScheme.primary
+    val codeFont = LocalCodeFontFamily.current
 
-    val annotated = remember(raw, codeBg, primary) {
+    val annotated = remember(raw, baseSize, baseBold, codeBg, primary, codeFont, onOpenLink) {
         buildAnnotatedString {
-            val spans = InlineTextSize.parseSpans(raw)
-            for (span in spans) {
-                val style = if (span.size != null) {
+            val sizedSpans = InlineTextSize.parseSpans(raw)
+            for (sized in sizedSpans) {
+                val sizeHeavy = sized.size?.heavy == true
+                val outerStyle = if (sized.size != null) {
                     SpanStyle(
-                        fontSize = (baseSize.value * span.size!!.scale).sp,
-                        fontWeight = if (span.size!!.heavy) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = (baseSize.value * sized.size!!.scale).sp,
+                        fontWeight = if (sizeHeavy) FontWeight.Bold else FontWeight.Normal,
                     )
                 } else SpanStyle()
 
-                withStyle(style) {
-                    appendInlineMarkdown(span.text, codeBg, primary)
+                withStyle(outerStyle) {
+                    for (run in InlineMarkdown.parse(sized.text)) {
+                        val isBold = baseBold || sizeHeavy || run.bold
+                        val decoration = when {
+                            run.strike && run.link != null -> TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
+                            run.strike -> TextDecoration.LineThrough
+                            run.link != null -> TextDecoration.Underline
+                            else -> null
+                        }
+                        val runStyle = SpanStyle(
+                            fontWeight = when {
+                                isBold -> FontWeight.Bold
+                                run.link != null -> FontWeight.Medium
+                                else -> null
+                            },
+                            fontStyle = if (run.italic) FontStyle.Italic else null,
+                            fontFamily = if (run.code) codeFont else null,
+                            background = if (run.code) codeBg else Color.Unspecified,
+                            textDecoration = decoration,
+                        )
+                        val shownText = if (run.code) " ${run.text} " else run.text
+                        val target = run.link
+                        if (target != null) {
+                            val linkStyles = TextLinkStyles(
+                                style = SpanStyle(
+                                    color = primary,
+                                    fontWeight = if (isBold) FontWeight.Bold else FontWeight.Medium,
+                                    textDecoration = decoration,
+                                ),
+                            )
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = target,
+                                    styles = linkStyles,
+                                    linkInteractionListener = { onOpenLink(target) },
+                                ),
+                            ) {
+                                withStyle(runStyle) { append(shownText) }
+                            }
+                        } else {
+                            withStyle(runStyle) { append(shownText) }
+                        }
+                    }
                 }
             }
         }
     }
-    Text(text = annotated, style = MaterialTheme.typography.bodyMedium)
-}
-
-private fun androidx.compose.ui.text.AnnotatedString.Builder.appendInlineMarkdown(
-    text: String,
-    codeBg: Color,
-    linkColor: Color,
-) {
-    var i = 0
-    while (i < text.length) {
-        when {
-            text.startsWith("**", i) -> {
-                val end = text.indexOf("**", i + 2)
-                if (end > i + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(text.substring(i + 2, end)) }
-                    i = end + 2
-                } else { append("**"); i += 2 }
-            }
-            text[i] == '`' -> {
-                val end = text.indexOf('`', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg)) {
-                        append(" ${text.substring(i + 1, end)} ")
-                    }
-                    i = end + 1
-                } else { append('`'); i++ }
-            }
-            text[i] == '*' && (i + 1 < text.length && text[i + 1] != '*') -> {
-                val end = text.indexOf('*', i + 1)
-                if (end > i + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(text.substring(i + 1, end)) }
-                    i = end + 1
-                } else { append('*'); i++ }
-            }
-            text[i] == '[' -> {
-                val mid = text.indexOf("](", i + 1)
-                val end = if (mid > i) text.indexOf(')', mid + 2) else -1
-                if (mid > i && end > mid) {
-                    val label = text.substring(i + 1, mid)
-                    withStyle(SpanStyle(color = linkColor, fontWeight = FontWeight.Medium)) { append(label) }
-                    i = end + 1
-                } else { append('['); i++ }
-            }
-            else -> { append(text[i]); i++ }
-        }
-    }
+    Text(text = annotated, style = textStyle, modifier = modifier)
 }
 
 @Composable
-private fun BubbleEffectView(effect: BubbleEffect, blocks: List<MarkdownBlock>) {
+internal fun BubbleEffectView(
+    effect: BubbleEffect,
+    blocks: List<MarkdownBlock>,
+    onOpenLink: (String) -> Unit = {},
+) {
     var replayCount by remember { mutableIntStateOf(0) }
     var revealed by remember { mutableStateOf(effect != BubbleEffect.INK) }
     val scale = remember { Animatable(1f) }
@@ -317,7 +379,7 @@ private fun BubbleEffectView(effect: BubbleEffect, blocks: List<MarkdownBlock>) 
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Box(modifier = if (!revealed) Modifier.blur(12.dp) else Modifier) {
-                MarkdownBlocksView(blocks)
+                MarkdownBlocksView(blocks, onOpenLink)
             }
             Spacer(Modifier.height(6.dp))
             Text(
@@ -331,10 +393,17 @@ private fun BubbleEffectView(effect: BubbleEffect, blocks: List<MarkdownBlock>) 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AgentInteractionCard(
+internal fun AgentInteractionCard(
     interaction: AgentInteraction,
     onQuickReply: (String) -> Unit,
+    secretCard: (@Composable (InteractionPayload.Secret) -> Unit)? = null,
 ) {
+    val payload = interaction.payload
+    // A `:::secret` block is answered from the phone where the chat knows its computer.
+    if (payload is InteractionPayload.Secret && secretCard != null) {
+        secretCard(payload)
+        return
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -388,6 +457,16 @@ private fun AgentInteractionCard(
                 is InteractionPayload.OAuth -> {
                     p.code?.let { Text("Code: $it", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold) }
                     if (p.url.isNotEmpty()) Text(p.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+
+                is InteractionPayload.Secret -> {
+                    if (p.key.isNotEmpty()) Text("Key: ${p.key}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    if (p.dest.isNotEmpty()) Text("Destination: ${p.dest}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Open this chat to answer from the vault.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 else -> {}

@@ -87,11 +87,18 @@ struct ComputerLoadHistorySection: View {
     }
 }
 
-/// One measure's bars, oldest on the left, with its busiest share.
-private struct LoadBars: View {
+enum LoadLayout: String, CaseIterable {
+    case bars = "Bars"
+    case lines = "Lines"
+    case heatmap = "Heatmap"
+}
+
+/// One measure, oldest first, with its busiest share.
+struct LoadBars: View {
     let label: String
     let values: [Int?]
     let history: LoadHistory
+    var layout: LoadLayout = .bars
 
     var body: some View {
         let peak = LoadHistory.peak(values)
@@ -105,23 +112,13 @@ private struct LoadBars: View {
                         .foregroundStyle(Self.color(peak))
                 }
             }
-            GeometryReader { geometry in
-                let gap: CGFloat = values.count > 40 ? 1 : 2
-                let width = max((geometry.size.width - gap * CGFloat(values.count - 1)) / CGFloat(max(values.count, 1)), 1)
-                HStack(alignment: .bottom, spacing: gap) {
-                    ForEach(Array(values.enumerated()), id: \.offset) { _, value in
-                        RoundedRectangle(cornerRadius: min(width / 2, 2))
-                            .fill(value.map { AnyShapeStyle(Self.color($0)) } ?? AnyShapeStyle(.quaternary))
-                            .frame(width: width, height: value.map { max(geometry.size.height * CGFloat($0) / 100, 2) } ?? 2)
-                    }
-                }
-                .frame(maxHeight: .infinity, alignment: .bottom)
-            }
-            .frame(height: 56)
+            LoadBarStrip(values: values, compact: false, layout: layout)
+                .frame(height: 56)
             HStack {
                 Text(Self.since(history.start, stepMinutes: history.stepMinutes))
                 Spacer()
-                Text("Now")
+                let end = Date(timeIntervalSince1970: TimeInterval(history.endMs) / 1000)
+                Text(end >= .now ? "Now" : Self.since(end, stepMinutes: history.stepMinutes))
             }
             .font(.caption2)
             .foregroundStyle(.secondary)
@@ -131,16 +128,115 @@ private struct LoadBars: View {
         .accessibilityLabel(peak.map { "\(label), busiest \($0) percent" } ?? "\(label), no samples")
     }
 
-    /// Calm under 80%, orange to 90%, red above, as the load gauges are.
+    /// Match the Machines heatmap thresholds in every layout.
     static func color(_ percent: Int) -> Color {
-        if percent >= 90 { return .red }
-        if percent >= 80 { return .orange }
-        return .accentColor
+        if percent >= 85 { return Tokens.Status.blocked }
+        if percent >= 65 { return Tokens.Status.working }
+        return Tokens.Status.done
     }
 
     private static func since(_ start: Date, stepMinutes: Int) -> String {
         stepMinutes < 1440
             ? start.formatted(.dateTime.weekday(.abbreviated).hour().minute())
             : start.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
+/// Compact historical CPU and memory bar strips for one computer's row in
+/// Settings > Computers, adapting to accessibility Dynamic Type sizes.
+struct CompactLoadHistory: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let history: LoadHistory
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                CompactLoadBars(label: "CPU", values: history.cpu)
+                CompactLoadBars(label: "MEM", values: history.memory)
+            }
+        } else {
+            HStack(spacing: 12) {
+                CompactLoadBars(label: "CPU", values: history.cpu)
+                CompactLoadBars(label: "MEM", values: history.memory)
+            }
+        }
+    }
+}
+
+private struct CompactLoadBars: View {
+    let label: String
+    let values: [Int?]
+
+    var body: some View {
+        let peak = LoadHistory.peak(values)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 2)
+                if let peak {
+                    Text("Peak \(peak)%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(LoadBars.color(peak))
+                }
+            }
+            LoadBarStrip(values: values, compact: true)
+                .frame(height: 22)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(peak.map { "\(label) history, busiest \($0) percent" } ?? "\(label) history, no samples")
+    }
+}
+
+/// Oldest first, with gaps for intervals where the computer had no samples.
+struct LoadBarStrip: View {
+    let values: [Int?]
+    var compact: Bool
+    var layout: LoadLayout = .bars
+
+    var body: some View {
+        Canvas { context, size in
+            guard !values.isEmpty else { return }
+            let rows = layout == .heatmap ? (values.count + 15) / 16 : 1
+            let columns = (values.count + rows - 1) / rows
+            let width = size.width / CGFloat(columns)
+            let height = size.height / CGFloat(rows)
+            let gap = min(compact ? 1 : 2, width / 3)
+            var previous: CGPoint?
+            for (index, reading) in values.enumerated() {
+                let x = CGFloat(index % columns) * width
+                let y = CGFloat(index / columns) * height
+                let fraction = CGFloat(min(max(reading ?? 0, 0), 100)) / 100
+                let color = reading.map { LoadBars.color($0) } ?? Color(uiColor: .tertiarySystemFill)
+                switch layout {
+                case .heatmap:
+                    let rect = CGRect(x: x, y: y, width: width - gap, height: height - gap)
+                    let tint = reading == nil ? color : color.opacity(0.38 + 0.62 * Double(fraction))
+                    context.fill(Path(roundedRect: rect, cornerRadius: gap), with: .color(tint))
+                case .bars:
+                    guard reading != nil else { continue }
+                    let bar = max(height * fraction, 2)
+                    let rect = CGRect(x: x, y: height - bar, width: width - gap, height: bar)
+                    context.fill(Path(roundedRect: rect, cornerRadius: gap), with: .color(color))
+                case .lines:
+                    guard reading != nil else {
+                        previous = nil
+                        continue
+                    }
+                    let point = CGPoint(x: x + width / 2, y: gap + (height - 2 * gap) * (1 - fraction))
+                    if let previous {
+                        var path = Path()
+                        path.move(to: previous)
+                        path.addLine(to: point)
+                        context.stroke(path, with: .color(color), lineWidth: gap)
+                    }
+                    let dot = CGRect(x: point.x - gap, y: point.y - gap, width: 2 * gap, height: 2 * gap)
+                    context.fill(Path(ellipseIn: dot), with: .color(color))
+                    previous = point
+                }
+            }
+        }
     }
 }

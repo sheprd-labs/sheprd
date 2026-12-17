@@ -161,6 +161,11 @@ pub(super) async fn close(
     act(&state, workspace, Action::Close).await
 }
 
+/// Closes `workspace` as a phone's close does, for the daemon's own work.
+pub(crate) async fn close_for_daemon(state: &Shared, workspace: String) -> Result<(), ApiError> {
+    act(state, workspace, Action::Close).await.map(drop)
+}
+
 /// The query of a deletion; a phone that predates it sends none.
 #[derive(serde::Deserialize, Default)]
 pub(super) struct Removal {
@@ -197,6 +202,9 @@ async fn act(state: &Shared, workspace: String, action: Action) -> Result<Json<V
         ));
     }
     if matches!(action, Action::RemoveWorktree { .. }) {
+        if state.demo {
+            return Err(ApiError::Invalid("demo mode does not remove worktrees"));
+        }
         if worktree.is_some_and(|tree| !tree.is_linked_worktree) {
             return Err(ApiError::Invalid("only a linked worktree can be deleted"));
         }
@@ -221,6 +229,16 @@ async fn act(state: &Shared, workspace: String, action: Action) -> Result<Json<V
             terminal: String::new(),
         };
         crate::native::changes::arrange(state, keeper, action.op(workspace)).await?;
+        return Ok(Json(json!({})));
+    }
+    if action == Action::Close && crate::hub::is_sheprd_workspace(&workspace) {
+        state
+            .hub
+            .call(
+                ApiMethod::WorkspaceClose,
+                json!({ "workspace_id": workspace, "close_group": false }),
+            )
+            .await?;
         return Ok(Json(json!({})));
     }
     // Only Herdr 2 or tmux terminals keep it listed, and Herdr 1, which

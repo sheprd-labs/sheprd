@@ -17,6 +17,7 @@ use crate::{
     hub::{Accepted, Hub, Registration, invitations::Reading},
     metrics::{Kind, Listen, Offense, Refused},
     splice::{Peer, splice},
+    web_share::{INCOMING_WEB, encode_visitor},
     wire::{
         self, EXPORTER_LABEL, EXPORTER_LEN, INCOMING, MAX_MESSAGE, MAX_REQUEST, MAX_SMALL_MESSAGE,
         Message, Parse, Request, Status,
@@ -29,6 +30,10 @@ use tokio::{sync::broadcast::error::RecvError, time::timeout};
 
 /// How long a new stream has to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long reading a static snapshot's sealed bytes (and optional card) may take.
+const STATIC_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// PNG file header validated on uploaded static link-preview cards.
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 pub use crate::pin::client_transport;
 use crate::pin::{IDLE, MAX_STREAMS};
 
@@ -104,8 +109,8 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
             let Ok(connection) = incoming.await else {
                 return;
             };
-            if hub.is_banned(connection.remote_address().ip()) {
-                close_banned(&connection, &hub);
+            if hub.is_banned(address) {
+                close_banned(&connection, &hub, address);
                 return;
             }
             // A ban that evicts ends the whole connection, not only its
@@ -115,7 +120,7 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
                 loop {
                     match notices.recv().await {
                         Ok(()) | Err(RecvError::Lagged(_)) => {
-                            if hub.is_evicted(connection.remote_address().ip()) {
+                            if hub.is_evicted(address) {
                                 return;
                             }
                         }
@@ -123,10 +128,10 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
                     }
                 }
             };
-            let window = Window::new(connection.clone());
+            let window = Window::new(connection.clone(), address);
             tokio::select! {
                 () = serve(connection.clone(), window, Arc::clone(&hub)) => {}
-                () = banned => close_banned(&connection, &hub),
+                () = banned => close_banned(&connection, &hub, address),
             }
             drop((permit, base));
         });
@@ -135,11 +140,8 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
 
 /// Closes a banned peer's connection, saying why and for how long
 /// ([`crate::ban`]).
-fn close_banned(connection: &Connection, hub: &Hub) {
-    let reason = hub
-        .ban(connection.remote_address().ip())
-        .map(|ban| ban.encode())
-        .unwrap_or_default();
+fn close_banned(connection: &Connection, hub: &Hub, address: std::net::IpAddr) {
+    let reason = hub.ban(address).map(|ban| ban.encode()).unwrap_or_default();
     connection.close(VarInt::from_u32(wire::code::BANNED), reason.as_bytes());
 }
 
@@ -166,11 +168,11 @@ async fn stream(
 ) {
     // Checked on every stream too, so nothing slips in between a ban and
     // its connection closing.
-    if hub.is_banned(connection.remote_address().ip()) {
+    let address = window.address;
+    if hub.is_banned(address) {
         let _ = send.reset(VarInt::from_u32(wire::code::BANNED));
         return;
     }
-    let address = connection.remote_address().ip();
     let request = match timeout(REQUEST_TIMEOUT, read_request(&mut recv)).await {
         Ok(Ok(request)) => request,
         // Bytes that are not a request: fishy.
@@ -180,9 +182,8 @@ async fn stream(
         }
         // The peer gave up on the stream, which a client may do.
         Ok(Err(Unread::Closed)) => return,
-        // A stream held open with no request: a slow probe.
+        // A slow network is not evidence of abuse.
         Err(_) => {
-            hub.offend(address, Offense::Probe);
             return reply_and_end(&mut send, Status::Malformed).await;
         }
     };
@@ -226,7 +227,134 @@ async fn stream(
                 Err(status) => reply_and_end(&mut send, status).await,
             }
         }
+        Request::PublishStatic {
+            id,
+            seconds,
+            delete_hash,
+            payload_len,
+            card_id,
+            card_len,
+            token,
+        } => {
+            publish_static(
+                (send, recv),
+                hub,
+                address,
+                id,
+                seconds,
+                delete_hash,
+                payload_len,
+                card_id,
+                card_len,
+                &token,
+            )
+            .await;
+        }
+        Request::DeleteStatic {
+            id,
+            delete_token,
+            token,
+        } => {
+            let status = broker::delete_static(&hub, address, &token, &id, &delete_token);
+            reply_and_end(&mut send, status).await;
+        }
     }
+}
+
+/// Releases a [`Reading`] reservation whenever a static upload finishes or
+/// cancels.
+struct ReadingGuard {
+    reading: Arc<Reading>,
+    bytes: usize,
+}
+
+impl Drop for ReadingGuard {
+    fn drop(&mut self) {
+        self.reading.release(self.bytes);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_static(
+    (mut send, mut recv): (SendStream, RecvStream),
+    hub: Arc<Hub>,
+    address: std::net::IpAddr,
+    id: wire::InvitationId,
+    seconds: u32,
+    delete_hash: [u8; 32],
+    payload_len: u32,
+    card_id: wire::InvitationId,
+    card_len: u32,
+    token: &[u8],
+) {
+    let payload_size = match usize::try_from(payload_len) {
+        Ok(size) => size,
+        Err(_) => return reply_and_end(&mut send, Status::Malformed).await,
+    };
+    let card_size = match usize::try_from(card_len) {
+        Ok(size) => size,
+        Err(_) => return reply_and_end(&mut send, Status::Malformed).await,
+    };
+    let opt_card_id = (card_size > 0).then_some(card_id);
+    let reservation = match broker::check_publish_static(
+        &hub,
+        address,
+        token,
+        id,
+        seconds,
+        payload_size,
+        opt_card_id,
+        card_size,
+    ) {
+        Ok(reservation) => reservation,
+        Err(status) => return reply_and_end(&mut send, status).await,
+    };
+    let total = payload_size.saturating_add(card_size);
+    let reading = Arc::clone(&hub.uploads);
+    if !reading.hold(total) {
+        return reply_and_end(&mut send, Status::Busy).await;
+    }
+    let _guard = ReadingGuard {
+        reading,
+        bytes: total,
+    };
+    // Header accepted: tell the publisher to send the sealed payload (and card).
+    if !reply(&mut send, Status::Ok).await {
+        return;
+    }
+    let read_body = async {
+        let mut payload = vec![0u8; payload_size];
+        recv.read_exact(&mut payload).await?;
+        let card = if card_size > 0 {
+            let mut png = vec![0u8; card_size];
+            recv.read_exact(&mut png).await?;
+            Some((card_id, png))
+        } else {
+            None
+        };
+        Ok::<_, quinn::ReadExactError>((payload, card))
+    };
+    let (payload, card) = match timeout(STATIC_READ_TIMEOUT, read_body).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return,
+        Err(_) => {
+            return reply_and_end(&mut send, Status::Timeout).await;
+        }
+    };
+    if let Some((_, ref png)) = card
+        && !png.starts_with(PNG_MAGIC)
+    {
+        hub.offend(address, Offense::Malformed);
+        return reply_and_end(&mut send, Status::Malformed).await;
+    }
+    let stored = reservation.commit(
+        payload,
+        card,
+        delete_hash,
+        Duration::from_secs(u64::from(seconds)),
+    );
+    let status = if stored { Status::Ok } else { Status::TooMany };
+    reply_and_end(&mut send, status).await;
 }
 
 /// The bytes this connection's proofs sign over.
@@ -275,6 +403,7 @@ pub(crate) struct Messages {
     bytes: Vec<u8>,
     budget: Option<Arc<Reading>>,
     held: usize,
+    skipping: usize,
 }
 
 impl Messages {
@@ -285,16 +414,32 @@ impl Messages {
             bytes: Vec::new(),
             budget: Some(budget),
             held: 0,
+            skipping: 0,
         }
     }
 
-    /// Adds `chunk`, then takes every whole message now buffered. `None`
-    /// when the bytes are not messages, more than one could hold, or a
-    /// large one finds the shared budget spent.
+    #[cfg(all(test, feature = "server"))]
     pub(crate) fn take(&mut self, chunk: &[u8]) -> Option<Vec<Message>> {
+        self.decode(chunk)?
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .ok()
+    }
+
+    /// Skip exactly a refused card's declared body, across arbitrary reads.
+    pub(crate) fn decode(&mut self, chunk: &[u8]) -> Option<Vec<Result<Message, Status>>> {
         let mut messages = Vec::new();
         let mut chunk = chunk;
         loop {
+            if self.skipping > 0 {
+                let n = self.skipping.min(chunk.len());
+                self.skipping -= n;
+                chunk = &chunk[n..];
+                if self.skipping != 0 {
+                    return Some(messages);
+                }
+                messages.push(Err(Status::Busy));
+            }
             // Never buffer past what the message being read needs, so a
             // large message's reservation bounds what is held.
             let wanted = match Message::parse(&self.bytes).ok()? {
@@ -306,7 +451,7 @@ impl Messages {
                         self.bytes.shrink_to(MAX_SMALL_MESSAGE);
                     }
                     self.release();
-                    messages.push(message);
+                    messages.push(Ok(message));
                     continue;
                 }
                 Parse::Need(total) if total <= MAX_MESSAGE => total,
@@ -314,8 +459,11 @@ impl Messages {
             };
             if wanted > MAX_SMALL_MESSAGE && self.held < wanted {
                 let more = wanted - self.held;
-                if !self.budget.as_ref().is_some_and(|budget| budget.hold(more)) {
-                    return None;
+                if !self.budget.as_ref()?.hold(more) {
+                    self.skipping = wanted - self.bytes.len();
+                    self.bytes.clear();
+                    self.release();
+                    continue;
                 }
                 self.held = wanted;
                 // Exactly what was held, never doubled by growth.
@@ -370,6 +518,7 @@ async fn listen(
     hub: Arc<Hub>,
     mut registration: Registration,
 ) {
+    registration.set_shared_streams(usize::try_from(MAX_STREAMS).unwrap_or(0));
     if !reply(&mut send, Status::Ok).await {
         return;
     }
@@ -378,14 +527,18 @@ async fn listen(
         tokio::select! {
             incoming = registration.incoming.recv() => {
                 let Some(incoming) = incoming else {
-                    hub.metrics.listen(Listen::Replaced);
-                    let _ = send.reset(VarInt::from_u32(wire::code::REPLACED));
+                    let code = match (&mut registration.removed).await {
+                        Ok(crate::hub::Removal::Banned) => wire::code::BANNED,
+                        Ok(crate::hub::Removal::Revoked) => wire::code::REVOKED,
+                        Err(_) => { hub.metrics.listen(Listen::Replaced); wire::code::REPLACED }
+                    };
+                    let _ = send.reset(VarInt::from_u32(code));
                     return;
                 };
                 let Some(accepted) = hub.accept(incoming.session) else {
                     continue;
                 };
-                // Out of buffer budget, the dial is left to time out.
+                // Dropping the acceptance sender reports Busy.
                 let Some(widened) = window.widen(&hub) else {
                     continue;
                 };
@@ -397,7 +550,12 @@ async fn listen(
                     // stream credit cannot pile up waiting tasks.
                     let open = async {
                         let (mut send, recv) = connection.open_bi().await.ok()?;
-                        let header = [&[INCOMING][..], &incoming.key].concat();
+                        let header = match incoming.visitor {
+                            Some(visitor) => {
+                                [&[INCOMING_WEB][..], &encode_visitor(visitor)].concat()
+                            }
+                            None => [&[INCOMING][..], &incoming.key].concat(),
+                        };
                         send.write_all(&header).await.ok()?;
                         Some((send, recv))
                     };
@@ -423,11 +581,16 @@ async fn listen(
                     return;
                 };
                 // Bytes that are not messages: stop listening.
-                let Some(taken) = messages.take(&chunk.bytes) else {
+                let Some(taken) = messages.decode(&chunk.bytes) else {
                     return;
                 };
                 for message in taken {
-                    if !reply(&mut send, broker::apply(&hub, &registration, message)).await {
+                    let status = match message {
+                        Ok(message) => broker::apply(&hub, &registration, message),
+                        Err(status) if registration.allow_message() => status,
+                        Err(_) => Status::Limited,
+                    };
+                    if !reply(&mut send, status).await {
                         return;
                     }
                 }

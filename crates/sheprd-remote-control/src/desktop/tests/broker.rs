@@ -48,10 +48,10 @@ async fn broker_reuses_one_warm_quic_connection_across_sessions() {
             let mut status = String::new();
             reader.read_line(&mut status).unwrap();
             assert_eq!(status, "OK\n");
+            stream.write_all(payload).unwrap();
             let mut banner = [0u8; 14];
             reader.read_exact(&mut banner).unwrap();
             assert_eq!(&banner, b"SSH-2.0-test\r\n");
-            stream.write_all(payload).unwrap();
             let mut echoed = vec![0u8; payload.len()];
             reader.read_exact(&mut echoed).unwrap();
             echoed
@@ -96,4 +96,33 @@ fn splice_io_returns_when_broker_closes_while_input_is_blocked() {
         .expect("splice_io hung waiting for blocked input");
     assert_eq!(received, b"goodbye");
     let _ = release_tx.send(());
+}
+
+#[test]
+fn splice_io_flushes_binary_frames_through_line_buffered_output() {
+    let (client, mut broker) = UnixStream::pair().unwrap();
+    let (mut ssh_read, ssh_write) = UnixStream::pair().unwrap();
+    let (ssh_in_read, ssh_in_write) = UnixStream::pair().unwrap();
+    ssh_read
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+
+    let from_broker = BufReader::new(client.try_clone().unwrap());
+    let output = std::io::LineWriter::new(ssh_write);
+    let handle = std::thread::spawn(move || {
+        splice_io(ssh_in_read, output, from_broker, client);
+    });
+
+    // Small binary SSH-like frame with no newline while the broker stays open.
+    let frame = b"\x00\x00\x00\x1c\x06encrypted-without-newline";
+    broker.write_all(frame).unwrap();
+    let mut got = vec![0u8; frame.len()];
+    ssh_read
+        .read_exact(&mut got)
+        .expect("line-buffered output deadlocked waiting for newline");
+    assert_eq!(got, frame);
+
+    drop(broker);
+    drop(ssh_in_write);
+    handle.join().unwrap();
 }

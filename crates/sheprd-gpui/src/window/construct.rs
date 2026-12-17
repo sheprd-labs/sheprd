@@ -54,6 +54,7 @@ impl SheprdWindow {
         super::main_window::MainWindow::register(window, cx);
         #[cfg(target_os = "linux")]
         crate::browser::linux::observe_window(window);
+        let update_window = crate::update_panel::Panel::new(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // Created by the first window; each later one shares its PR answers.
@@ -131,6 +132,9 @@ impl SheprdWindow {
                 // Checkouts removed while another app was in front.
                 this.recheck_removed_closed_projects(cx);
             } else {
+                if this.menu.application.is_some() {
+                    this.dismiss_menu(window, cx);
+                }
                 this.shift_taps.cancel();
                 this.recent_panes.finish();
                 this.disarm_prefix();
@@ -182,23 +186,29 @@ impl SheprdWindow {
             agent_read,
             agent_sort: preferences::AgentSort::default(),
             agent_sort_modified: false,
-            app_update_notes: Default::default(),
-            app_update_notes_scroll: ScrollHandle::new(),
+            announcement_scroll: ScrollHandle::default(),
             arrival: None,
+            auto_rename: Default::default(),
             automations: Default::default(),
             avatars: None,
             backdrop: Default::default(),
             bell: crate::bell::Bell::default(),
+            bots: Default::default(),
             bounds: Bounds::default(),
             browser,
             catalog,
             cell_width: 9.,
+            chat_button_expiry: Default::default(),
             chat_drafts,
+            chat_rail_folded: Vec::new(),
+            chat_rail_hidden: Vec::new(),
+            chat_rail_order: Vec::new(),
             chat_rail_width: crate::panel_resize::CHAT_RAIL,
             chat_turns: Default::default(),
             chats: Default::default(),
             checkpoints: Default::default(),
             chrome_region: None,
+            ci_steps: Default::default(),
             #[cfg(feature = "cloud")]
             cloud_jobs: Default::default(),
             #[cfg(feature = "cloud")]
@@ -216,6 +226,7 @@ impl SheprdWindow {
             creations: Default::default(),
             daemon_text: Default::default(),
             deliveries: Default::default(),
+            demo_journal: Default::default(),
             details_position: Default::default(),
             device_drag: None,
             device_filter: Default::default(),
@@ -241,6 +252,7 @@ impl SheprdWindow {
             file_transfer: None,
             find: None,
             find_memory: Default::default(),
+            finder_starting: false,
             flash: None,
             flash_motion: Default::default(),
             focus,
@@ -252,6 +264,10 @@ impl SheprdWindow {
             host_drops: sidebar::HostDrops::default(),
             hosted: false,
             hosted_full_header: None,
+            hosted_menu_bar: false,
+            hosted_menu_bar_seen: Default::default(),
+            hosted_panel: false,
+            hosted_panel_seen: Default::default(),
             hosts_popover: false,
             hover: None,
             hover_menu: None,
@@ -261,6 +277,7 @@ impl SheprdWindow {
             input_probe: smoke::InputProbe::default(),
             install_warning_shown: false,
             integrations: Default::default(),
+            kept_removals: Vec::new(),
             kept_scripts: Default::default(),
             kept_worktree_done: Vec::new(),
             key_layout: prefix::current_layout,
@@ -269,6 +286,7 @@ impl SheprdWindow {
             last_pointer: None,
             last_queued_options: None,
             last_typed: None,
+            library: Default::default(),
             link_complaint: None,
             links: Default::default(),
             listening_ports: Default::default(),
@@ -276,7 +294,9 @@ impl SheprdWindow {
             local_error: error,
             local_ports: Default::default(),
             local_ports_search,
+            luau_new_worktree: false,
             machines: Default::default(),
+            main_ci: Default::default(),
             mark_layer,
             marked: String::new(),
             marked_selection: None,
@@ -286,6 +306,7 @@ impl SheprdWindow {
             merged_cleanup: Default::default(),
             mod_panel_width: crate::panel_resize::MOD_PANEL,
             mods: Default::default(),
+            nav_history: Default::default(),
             #[cfg(feature = "integration-test")]
             navigations: Default::default(),
             network_quality_seen: 0,
@@ -297,7 +318,7 @@ impl SheprdWindow {
             orchestrator_live: Default::default(),
             orchestrator_sampling: false,
             orchestrators: Default::default(),
-            overview: Default::default(),
+            overview: crate::overview::Page::new(cx),
             painter: Default::default(),
             pane_carry: None,
             pending_images: Vec::new(),
@@ -312,6 +333,8 @@ impl SheprdWindow {
             presentation: Default::default(),
             pressed_terminal_link: None,
             project_activity: Default::default(),
+            rail_merge: Default::default(),
+            rail_pulls: Default::default(),
             recent_panes: Default::default(),
             regions: Vec::new(),
             remote_browser: Vec::new(),
@@ -320,6 +343,8 @@ impl SheprdWindow {
             removal: None,
             resize_mode: false,
             review_files_width: crate::panel_resize::REVIEW_FILES,
+            #[cfg(feature = "reviews")]
+            review_services: Default::default(),
             reviews: Default::default(),
             route_prober: Default::default(),
             #[cfg(feature = "cloud")]
@@ -342,6 +367,7 @@ impl SheprdWindow {
             sidebar_cull: Default::default(),
             sidebar_drag: None,
             sidebar_folded: Default::default(),
+            sidebar_link: Default::default(),
             sidebar_modified: false,
             sidebar_nested_reveal: Default::default(),
             sidebar_nested_tab_reorder: Default::default(),
@@ -364,6 +390,7 @@ impl SheprdWindow {
             status_bar_visible,
             status_overflow: Default::default(),
             strip_navigation_fits: true,
+            suggestions: Default::default(),
             surface_signal,
             system_load: Default::default(),
             tab_drag: None,
@@ -378,12 +405,16 @@ impl SheprdWindow {
             titlebar_width: 0.,
             toast_motion: Default::default(),
             toasts_hidden: false,
+            tour: crate::tour::Tour::new(cx.focus_handle()),
             traces: Default::default(),
             tunnels: Default::default(),
-            update_preview: None,
+            update_window,
             updater: updater::Updater::default(),
             usage: Default::default(),
+            usage_activity: Default::default(),
+            usage_you: Default::default(),
             version_notice_shown: false,
+            viewer: Default::default(),
             viewport_width: 0.,
             wake: endpoint::WakeClock::now(),
             wheel: WheelAccumulator::default(),

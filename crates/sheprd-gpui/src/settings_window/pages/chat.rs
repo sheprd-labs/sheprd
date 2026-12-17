@@ -4,11 +4,15 @@
 use super::{SettingsWindow, on_value, ui};
 use crate::settings_window::inputs::NumberField;
 use crate::{
-    config::{ChatLauncher, ChatLayoutMode, ChatRailMode, HtmlRender, preferences::Preference},
+    config::{
+        ChatLauncher, ChatLayoutMode, ChatRailMode, ComponentLook, HtmlRender,
+        preferences::Preference,
+    },
     i18n::fl,
 };
 use gpui::{prelude::*, *};
 
+mod agent_manage;
 mod agents;
 pub(in crate::settings_window) use agents::ChatAgentsState;
 #[cfg(test)]
@@ -18,25 +22,20 @@ impl SettingsWindow {
     pub(in crate::settings_window) fn render_chat(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let page = div().flex().flex_col();
-        let voice_drill = self.drill_row(
-            "chat-drill-voice",
-            super::super::Section::Voice,
-            None,
-            false,
-            cx,
-        );
-        let shortcuts_drill = self.drill_row(
-            "chat-drill-text-shortcuts",
-            super::super::Section::TextShortcuts,
-            None,
-            true,
-            cx,
-        );
         let drill_section = div()
             .flex()
             .flex_col()
             .child(ui::section(theme, &fl!("settings-drill-agents-more"), None))
-            .child(ui::card(theme).child(voice_drill).child(shortcuts_drill));
+            .child(self.drill_card(
+                &[
+                    ("chat-drill-voice", super::super::Section::Voice),
+                    (
+                        "chat-drill-text-shortcuts",
+                        super::super::Section::TextShortcuts,
+                    ),
+                ],
+                cx,
+            ));
         if !self.config.features.acp_chats {
             return page
                 .child(
@@ -55,6 +54,10 @@ impl SettingsWindow {
         let launchers: Vec<_> = ChatLauncher::ALL
             .iter()
             .map(|&launcher| (launcher, launcher.label()))
+            .collect();
+        let looks: Vec<_> = ComponentLook::ALL
+            .iter()
+            .map(|&look| (look, look.label()))
             .collect();
         let renders: Vec<_> = HtmlRender::ALL
             .iter()
@@ -143,6 +146,20 @@ impl SettingsWindow {
                 )),
             )
             .child(
+                ui::row(
+                    theme,
+                    "chat-auto-rename-spaces",
+                    fl!("settings-chat-auto-rename-spaces"),
+                )
+                .description(fl!("settings-chat-auto-rename-spaces-description"))
+                .switch(self.preference_toggle(
+                    "chat-auto-rename-spaces-toggle",
+                    chat.auto_rename_spaces,
+                    Preference::ChatAutoRenameSpaces(!chat.auto_rename_spaces),
+                    cx,
+                )),
+            )
+            .child(
                 ui::row(theme, "chat-glide", fl!("settings-chat-glide"))
                     .description(fl!("settings-chat-glide-description"))
                     .switch(self.preference_toggle(
@@ -169,6 +186,25 @@ impl SettingsWindow {
             .when(chat.message_effects, |card| {
                 card.child(self.wizz_shake_row(cx))
             })
+            .child(
+                ui::row(
+                    theme,
+                    "chat-component-look",
+                    fl!("settings-chat-component-look"),
+                )
+                .description(fl!("settings-chat-component-look-description"))
+                .stacked()
+                .control(ui::segmented(
+                    theme,
+                    "chat-component-look-control",
+                    &looks,
+                    Some(chat.component_look),
+                    enabled,
+                    on_value(cx, |this, look, _, cx| {
+                        this.save_preference(Preference::ChatComponentLook(look), cx)
+                    }),
+                )),
+            )
             .child(
                 ui::row(
                     theme,
@@ -249,6 +285,20 @@ impl SettingsWindow {
                     "chat-code-stripes-toggle",
                     chat.code_stripes,
                     Preference::ChatCodeStripes(!chat.code_stripes),
+                    cx,
+                )),
+            )
+            .child(
+                ui::row(
+                    theme,
+                    "chat-link-previews",
+                    fl!("settings-chat-link-previews"),
+                )
+                .description(fl!("settings-chat-link-previews-description"))
+                .switch(self.preference_toggle(
+                    "chat-link-previews-toggle",
+                    chat.link_previews,
+                    Preference::ChatLinkPreviews(!chat.link_previews),
                     cx,
                 )),
             )

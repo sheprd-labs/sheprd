@@ -1,13 +1,10 @@
 //! Notifications: delivery, in-app toasts, and sound.
 // i18n: migrated
-use super::{
-    SettingsWindow, TOAST_POSITIONS, on_off, on_off_choices, on_value, position_name,
-    position_names, ui,
-};
+use super::{SettingsWindow, TOAST_POSITIONS, on_value, position_name, position_names, ui};
 use crate::settings_window::inputs::{DropdownField, NumberField};
 use crate::{
-    config::{QuietHours, preferences::Preference},
-    herdr_settings::{Edit, ToastDelivery},
+    config::{NotificationDelivery, QuietHours, preferences::Preference},
+    herdr_settings::Edit,
     i18n::fl,
 };
 use gpui::{prelude::*, *};
@@ -18,53 +15,71 @@ impl SettingsWindow {
         let ready = self.controls_shared_ready();
         let shared = self.shared.as_ref();
         let overrides = self.config.notification_overrides;
-        let shared_enabled = shared.is_some_and(|s| s.toast_delivery == ToastDelivery::Herdr);
+        let delivery = overrides.delivery();
+        let when_closed = overrides.when_closed();
         let position = overrides
             .position()
             .and_then(|p| TOAST_POSITIONS.iter().position(|(c, _)| *c == p));
         let position_names = position_names(&TOAST_POSITIONS);
-        let base_position = shared.map_or(
-            crate::config::NotificationConfig::default().position,
-            |shared| shared.toast_position,
-        );
+        let base_position = crate::config::NotificationConfig::default().position;
         let base_position = position_name(&TOAST_POSITIONS, &base_position);
         let sound = shared.is_some_and(|shared| shared.sound_enabled);
         let finished = self.config.notifications.finished;
-        let source_alive = self.source.upgrade().is_some();
         let delivery_card = ui::card(theme)
             .child(
-                self.gate_shared(
-                    ui::row(theme, "notif-delivery", fl!("settings-notif-delivery"))
-                        .description(fl!("settings-notif-delivery-description"))
-                        .stacked(),
+                ui::row(theme, "notif-delivery", fl!("settings-notif-delivery"))
+                    .description(fl!("settings-notif-delivery-description"))
+                    .stacked()
+                    .control(ui::segmented(
+                        theme,
+                        "notif-delivery-control",
+                        &[
+                            (
+                                NotificationDelivery::Off,
+                                fl!("settings-notifications-delivery-off"),
+                            ),
+                            (
+                                NotificationDelivery::App,
+                                fl!("settings-notifications-delivery-herdr"),
+                            ),
+                            (
+                                NotificationDelivery::System,
+                                fl!("settings-notifications-delivery-system"),
+                            ),
+                        ],
+                        Some(delivery),
+                        true,
+                        on_value(cx, |this, mode, _, cx| {
+                            this.save_preference(Preference::NotificationDelivery(Some(mode)), cx)
+                        }),
+                    )),
+            )
+            .child(
+                self.when_closed_status(
+                    ui::row(
+                        theme,
+                        "notif-when-closed",
+                        fl!("settings-notif-when-closed"),
+                    ),
+                    delivery == NotificationDelivery::System && when_closed,
+                    cx,
                 )
-                .control(ui::segmented(
-                    theme,
-                    "notif-delivery-control",
-                    &[
-                        (
-                            ToastDelivery::Off,
-                            fl!("settings-notifications-delivery-off"),
-                        ),
-                        (
-                            ToastDelivery::Herdr,
-                            fl!("settings-notifications-delivery-herdr"),
-                        ),
-                        (
-                            ToastDelivery::Terminal,
-                            fl!("settings-notifications-delivery-terminal"),
-                        ),
-                        (
-                            ToastDelivery::System,
-                            fl!("settings-notifications-delivery-system"),
-                        ),
-                    ],
-                    shared.map(|shared| shared.toast_delivery),
-                    ready,
-                    on_value(cx, |this, mode, _, cx| {
-                        this.save_shared(Edit::Toasts(mode), cx)
+                .switch(
+                    ui::toggle(
+                        theme,
+                        "notif-when-closed-toggle",
+                        when_closed && delivery == NotificationDelivery::System,
+                        delivery == NotificationDelivery::System,
+                    )
+                    .when(delivery == NotificationDelivery::System, |toggle| {
+                        toggle.on_click(cx.listener(move |this, _, _, cx| {
+                            this.save_preference(
+                                Preference::NotificationWhenClosed(!when_closed),
+                                cx,
+                            )
+                        }))
                     }),
-                )),
+                ),
             )
             .child(
                 ui::row(theme, "notif-finished", fl!("settings-notif-finished"))
@@ -79,57 +94,37 @@ impl SettingsWindow {
             )
             .child(self.quiet_hours_row(cx).last());
 
-        let toasts_card = ui::card(theme)
-            .child(
-                ui::row(theme, "notif-show", fl!("settings-notif-show")).control(
-                    self.override_dropdown(
-                        DropdownField::ToastEnabled,
-                        &on_off(shared_enabled),
-                        &on_off_choices(),
-                        overrides.enabled().map(|on| usize::from(!on)),
-                        cx,
-                    ),
-                ),
-            )
-            .child(self.delay_row(cx))
-            .child(
-                ui::row(theme, "notif-position", fl!("settings-notif-position"))
-                    .description(fl!("settings-notifications-position-description"))
-                    .last()
-                    .control(self.override_dropdown(
-                        DropdownField::ToastPosition,
-                        &base_position,
-                        &position_names,
-                        position,
-                        cx,
-                    )),
-            );
+        let toasts_card = ui::card(theme).child(self.delay_row(cx)).child(
+            ui::row(theme, "notif-position", fl!("settings-notif-position"))
+                .description(fl!("settings-notifications-position-description"))
+                .last()
+                .control(self.override_dropdown(
+                    DropdownField::ToastPosition,
+                    &base_position,
+                    &position_names,
+                    position,
+                    cx,
+                )),
+        );
 
-        let sound_card = ui::card(theme)
-            .child(
+        let sound_card =
+            ui::card(theme).child(
                 self.gate_shared(
                     ui::row(theme, "notif-sound", fl!("settings-notif-sound"))
                         .tag(ui::Source::Herdr)
-                        .description(if source_alive {
-                            fl!("settings-notifications-sound-description")
-                        } else {
-                            fl!("settings-notifications-sound-description-no-window")
-                        }),
+                        .description(fl!("settings-notif-sound-description"))
+                        .last(),
                 )
                 .control(
                     ui::button(
                         theme,
-                        "notif-sound-test",
-                        fl!("settings-notifications-sound-test"),
-                        source_alive,
+                        "notif-open-sound",
+                        fl!("settings-section-sound"),
+                        true,
                     )
-                    .when(source_alive, |button| {
-                        button.on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(source) = this.source.upgrade() {
-                                source.read(cx).sound.preview();
-                            }
-                        }))
-                    }),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.select_section(crate::settings_window::Section::Sound, window, cx)
+                    })),
                 )
                 .switch(
                     ui::toggle(theme, "notif-sound-toggle", sound, ready).when(ready, |toggle| {
@@ -138,8 +133,7 @@ impl SettingsWindow {
                         }))
                     }),
                 ),
-            )
-            .child(self.volume_row(cx));
+            );
 
         div()
             .flex()
@@ -147,7 +141,7 @@ impl SettingsWindow {
             .child(ui::section(
                 theme,
                 &fl!("settings-notifications-section-delivery"),
-                Some(ui::Source::Herdr),
+                Some(ui::Source::Sheprd),
             ))
             .child(delivery_card)
             .child(ui::section(
@@ -162,6 +156,36 @@ impl SettingsWindow {
                 None,
             ))
             .child(sound_card)
+            .children(self.suggestions_settings(cx))
+    }
+
+    /// The "when closed" row's description, with what the service last
+    /// said while it should run, and a dot for how it is doing.
+    fn when_closed_status(&self, row: ui::Row, wanted: bool, cx: &Context<Self>) -> ui::Row {
+        use crate::window::system_notifications::{ServiceState, service_state};
+        let base = fl!("settings-notif-when-closed-description");
+        let state = wanted.then(|| service_state(cx)).flatten();
+        let (status, color) = match state {
+            None => return row.description(base),
+            Some(ServiceState::Running) => (
+                fl!("settings-notif-when-closed-running"),
+                self.theme.palette[2],
+            ),
+            Some(ServiceState::Stopped) => (
+                fl!("settings-notif-when-closed-stopped"),
+                self.theme.palette[3],
+            ),
+            Some(ServiceState::Missing) => (
+                fl!("settings-notif-when-closed-missing"),
+                self.theme.palette[3],
+            ),
+            Some(ServiceState::Failed(error)) => (
+                fl!("settings-notif-when-closed-failed", error = error),
+                self.theme.palette[1],
+            ),
+        };
+        row.description(format!("{base} {status}"))
+            .dot(self.theme.ink(color))
     }
 
     /// The quiet hours, from common windows. One set by hand in the config
@@ -183,39 +207,17 @@ impl SettingsWindow {
                 ))
             })
             .collect();
-        let current = options.get(selected).cloned().unwrap_or_default();
-        let view = cx.entity().downgrade();
-        let (opener, picker, dismisser) = (view.clone(), view.clone(), view);
-        ui::row(
-            &self.theme,
+        self.dropdown_row(
+            cx,
+            FIELD,
             "notif-quiet-hours",
             fl!("settings-notif-quiet-hours"),
+            fl!("settings-notif-quiet-hours-description"),
+            options,
+            selected,
+            true,
         )
         .tag(ui::Source::Sheprd)
-        .description(fl!("settings-notif-quiet-hours-description"))
-        .control(ui::dropdown(
-            &self.theme,
-            FIELD.selector(),
-            current,
-            false,
-            !self.quitting && self.closing.is_none(),
-            self.dropdown.as_ref().filter(|open| open.field == FIELD),
-            move |window, cx| {
-                let options = options.clone();
-                let _ = opener.update(cx, |this, cx| {
-                    this.open_dropdown(FIELD, options, selected, window, cx)
-                });
-            },
-            move |index, window, cx| {
-                let _ = picker.update(cx, |this, cx| {
-                    this.pick_dropdown(FIELD, index, cx);
-                    window.focus(&this.focus, cx);
-                });
-            },
-            move |window, cx| {
-                let _ = dismisser.update(cx, |this, cx| this.close_dropdown(window, cx));
-            },
-        ))
     }
 
     /// The delay in seconds: a typed field with steppers, and a reset when the
@@ -260,41 +262,6 @@ impl SettingsWindow {
                     })),
                 )
             })
-    }
-
-    /// The local sound volume: a slider and a typed percentage, editable
-    /// even where Herdr's shared sound settings are read-only, since it lives
-    /// in this app's own file.
-    fn volume_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let on_change = on_value(cx, |this, change, _, cx| {
-            this.commit_number(NumberField::SoundVolume, change, cx)
-        });
-        let value = self.number_value(
-            NumberField::SoundVolume,
-            f32::from(self.config.sound.volume),
-        );
-        let view = cx.entity().downgrade();
-        ui::row(&self.theme, "notif-volume", fl!("settings-notif-volume"))
-            .tag(ui::Source::Sheprd)
-            .description(fl!("settings-notif-volume-description"))
-            .control(ui::number(
-                &self.theme,
-                ui::Number {
-                    id: NumberField::SoundVolume.selector(),
-                    value,
-                    range: NumberField::SoundVolume.range(),
-                    unit: ui::Unit::Percent,
-                    look: ui::Look::Slider,
-                    enabled: true,
-                },
-                self.number_edit_for(NumberField::SoundVolume),
-                on_change,
-                move |window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.begin_number_edit(NumberField::SoundVolume, value, window, cx)
-                    });
-                },
-            ))
     }
 }
 

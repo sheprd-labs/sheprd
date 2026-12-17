@@ -45,3 +45,100 @@ fn forgets_say_what_they_did_or_would_do() {
         "{cut}"
     );
 }
+
+#[test]
+fn created_space_prints_tab_separated_columns() {
+    let kept = SpaceInfo {
+        host: "local".into(),
+        workspace: "core-1".into(),
+        backend: sheprd_backend::TerminalBackend::Core,
+        label: "api".into(),
+        path: Some("/work/api".into()),
+        pane: None,
+    };
+    assert_eq!(
+        created_line(&kept),
+        "local\tcore-1\therdr-core\tapi\t/work/api"
+    );
+
+    let herdr = SpaceInfo {
+        host: "local".into(),
+        workspace: "w9".into(),
+        backend: sheprd_backend::TerminalBackend::Herdr,
+        label: "api".into(),
+        path: None,
+        pane: Some("w9:p1".into()),
+    };
+    assert_eq!(created_line(&herdr), "local\tw9\therdr\tapi\t-\tw9:p1");
+
+    let hostile = SpaceInfo {
+        host: "local\u{1b}[31m".into(),
+        workspace: "w9\r\n".into(),
+        backend: sheprd_backend::TerminalBackend::Herdr,
+        label: "\u{1b}]52;c;Zm9v\u{7}api".into(),
+        path: Some("/work/\tapi".into()),
+        pane: Some("w9:p1\u{1b}[2J".into()),
+    };
+    let line = created_line(&hostile);
+    assert!(
+        !line.chars().any(|c| c != '\t' && c.is_control()),
+        "control characters must be stripped: {line:?}"
+    );
+}
+
+#[test]
+fn space_close_prints_one_line_per_id_with_busy_terminals() {
+    use crate::control::protocol::work::SpaceCloseOutcome;
+    let spaces = [
+        SpaceCloseInfo {
+            workspace: "space-1".into(),
+            label: Some("fix".into()),
+            outcome: SpaceCloseOutcome::Closed,
+            busy: Vec::new(),
+        },
+        SpaceCloseInfo {
+            workspace: "space-2".into(),
+            label: Some("agent\u{1b}[2J".into()),
+            outcome: SpaceCloseOutcome::Busy,
+            busy: vec!["t1".into(), "t2".into()],
+        },
+        SpaceCloseInfo {
+            workspace: "space-3".into(),
+            label: None,
+            outcome: SpaceCloseOutcome::NotFound,
+            busy: Vec::new(),
+        },
+    ];
+    assert_eq!(
+        close_lines(&spaces),
+        "space-1\tclosed\tfix\n\
+         space-2\tbusy\tagent[2J\tagents working or waiting in t1,t2; --force closes it\n\
+         space-3\tnot found\t-"
+    );
+}
+
+#[test]
+fn space_list_prints_every_kept_space_and_marks_the_callers() {
+    let spaces = [
+        KeptSpaceInfo {
+            workspace: "space-1".into(),
+            label: "notes\u{1b}[2J".into(),
+            path: "/tmp/notes".into(),
+            own: false,
+        },
+        KeptSpaceInfo {
+            workspace: "space-2".into(),
+            label: "fix".into(),
+            path: "/src/app".into(),
+            own: true,
+        },
+    ];
+    assert_eq!(
+        list_lines(&spaces, 0),
+        "space-1\tnotes[2J\t/tmp/notes\nspace-2\tfix\t/src/app\town"
+    );
+    assert_eq!(
+        list_lines(&spaces[..1], 2),
+        "space-1\tnotes[2J\t/tmp/notes\n... and 2 more not shown"
+    );
+}

@@ -2,14 +2,14 @@ use super::*;
 use crate::config::Layout;
 
 #[test]
-fn badge_preview_is_available_only_in_the_macos_qa_menu() {
+fn badge_preview_is_available_in_desktop_qa_menus() {
     let qa = qa_menu();
     for (label, enabled) in [("Enable badge", true), ("Disable badge preview", false)] {
         let action = qa.items.iter().find_map(|item| match item {
             MenuItem::Action { name, action, .. } if name.as_ref() == label => Some(action),
             _ => None,
         });
-        if cfg!(any(target_os = "macos", windows)) {
+        if cfg!(any(target_os = "macos", target_os = "linux", windows)) {
             assert!(
                 action
                     .unwrap()
@@ -122,11 +122,54 @@ fn qa_menu_shows_only_with_its_feature_flag() {
             .map(|menu| menu.name.to_string())
             .collect()
     };
-    let mut expected = vec!["Sheprd", "File", "Edit", "View", "Terminal", "Window"];
+    let mut expected = vec![
+        "Sheprd",
+        "File",
+        "Edit",
+        "View",
+        "Terminal",
+        "Workspace",
+        "Tab",
+        "Pane",
+        "Agent",
+        "Tools",
+        "Window",
+        "Help",
+    ];
     assert_eq!(names(&config), expected);
     config.features.qa_menu = true;
     expected.push("QA");
     assert_eq!(names(&config), expected);
+}
+
+#[test]
+fn help_and_dock_menus_offer_demo_presets() {
+    let menus = menus(&Config::default());
+    let help = menus
+        .iter()
+        .find(|menu| menu.name.as_ref() == "Help")
+        .unwrap();
+    for items in [&help.items, &dock_menu()] {
+        let submenu = items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu(menu) if menu.name.as_ref() == "Try the Demo" => Some(menu),
+                _ => None,
+            })
+            .unwrap();
+        let presets: Vec<_> = submenu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(presets.len(), sheprd_demo::Preset::ALL.len());
+        for (action, preset) in presets.into_iter().zip(sheprd_demo::Preset::ALL) {
+            assert!(action.partial_eq(&crate::actions::TryDemo { preset }));
+        }
+    }
 }
 
 #[test]
@@ -313,6 +356,10 @@ fn view_menu_carries_the_font_size_full_screen_and_zen_commands() {
         ("Devices Overview", Command::DevicesOverview),
         ("Toggle Full Screen", Command::ToggleFullScreen),
         ("Toggle Zen Mode", Command::ToggleZenMode),
+        ("Themes", Command::Themes),
+        ("Toggle Mod Panel", Command::ToggleModPanel),
+        ("Focus Next Region", Command::FocusNextRegion),
+        ("Focus Previous Region", Command::FocusPreviousRegion),
     ];
     assert_eq!(actions.len(), expected.len());
     for ((name, action), (label, command)) in actions.iter().zip(expected) {
@@ -437,3 +484,5 @@ mod en_xa;
 mod host_menus;
 mod pseudo_locales;
 mod slow_animations;
+
+mod catalog;

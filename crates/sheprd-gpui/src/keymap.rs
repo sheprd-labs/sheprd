@@ -16,9 +16,7 @@ mod sequences;
 pub(crate) use custom::Reach;
 pub(crate) use daemon::DaemonKeys;
 pub(crate) use error::Error;
-#[cfg(test)]
-pub(crate) use host::secondary_key;
-pub(crate) use host::{HOST_OS, parse_keystroke, secondary};
+pub(crate) use host::{HOST_OS, parse_keystroke, secondary, secondary_key};
 pub(crate) use sequences::{Sequence, SequenceTable, Step, resolve as resolve_sequences};
 
 use crate::{

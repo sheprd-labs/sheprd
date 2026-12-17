@@ -19,6 +19,24 @@ fn parse(arguments: &[&str], variables: &[(&str, &str)]) -> crate::Result<Option
 }
 
 #[test]
+fn flags_take_explicit_boolean_values() {
+    for value in ["1", "true", "on", "0", "false", "off"] {
+        let o = parse(
+            &[],
+            &[
+                ("RELAY_BEHIND_PROXY", value),
+                ("RELAY_WEB_ZONE_ISOLATED", value),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(o.behind_proxy, matches!(value, "1" | "true" | "on"));
+        assert_eq!(o.web_zone_isolated, o.behind_proxy);
+    }
+    assert!(parse(&[], &[("RELAY_BEHIND_PROXY", "disabled")]).is_err());
+}
+
+#[test]
 fn nothing_set_gives_safe_defaults() {
     let options = parse(&[], &[]).unwrap().unwrap();
     assert_eq!(options.listen.to_string(), "127.0.0.1:8080");
@@ -64,6 +82,26 @@ fn every_setting_is_read_from_its_variable() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("secret");
     std::fs::write(&file, "a secret of enough length\n").unwrap();
+    let path = file.to_str().unwrap();
+    let o = parse(
+        &[],
+        &[
+            ("RELAY_LISTEN_TOKEN_FILE", path),
+            ("RELAY_METRICS_TOKEN_FILE", path),
+            ("RELAY_LISTEN_TOKEN", ""),
+            ("RELAY_METRICS_TOKEN", "  "),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(o.metrics_token.is_some());
+    assert!(
+        crate::serve::app(&o, None)
+            .unwrap()
+            .1
+            .access
+            .requires_token()
+    );
     for (name, kind) in SETTINGS {
         let value = match kind {
             Kind::Address => "0.0.0.0:1",
@@ -74,9 +112,13 @@ fn every_setting_is_read_from_its_variable() {
             Kind::Flag => "1",
             Kind::Port => "443",
             Kind::Text => match *name {
-                "auto-ban" | "share-viewer" => "off",
+                "auto-ban" | "install-links" | "share-viewer" => "off",
+                "max-static-share-duration" => "2h",
                 "ban" => "203.0.113.0/24, 2001:db8::/32",
                 "client-ip-header" => "do-connecting-ip",
+                "web-address" => "203.0.113.5, 2001:db8::5",
+                "web-zone" => "fra1.sheprd-relay.dev",
+                "web-fallback" => "caddy:443",
                 _ => "operator",
             },
         };
@@ -98,6 +140,9 @@ fn bad_values_are_refused_with_their_name() {
         ("--max-frame", "10"),
         ("--listen", "nowhere"),
         ("--session-bandwidth", "4 parsecs"),
+        ("--web-zone", "dev"),
+        ("--web-address", "relay.example.org"),
+        ("--web-fallback", "caddy"),
     ] {
         let error = parse(&[flag, value], &[]).unwrap_err();
         assert!(
@@ -193,4 +238,48 @@ fn listener_silence_and_auto_ban_are_settings_for_tests_and_private_relays() {
     assert_eq!(options.limits.listener_silence, Duration::from_secs(120));
     assert!(!options.limits.auto_ban);
     assert!(parse(&["--listener-silence", "0s"], &[]).is_err());
+}
+
+#[test]
+fn every_relay_refuses_an_unisolated_web_zone_without_acknowledgement() {
+    use crate::serve::check_web_zone;
+
+    let open = parse(&["--web-zone", "fra1.sheprd-relay.dev"], &[])
+        .unwrap()
+        .unwrap();
+    let zone = open.web_zone.clone().unwrap();
+    assert!(matches!(
+        check_web_zone(&open, &zone),
+        Err(Error::UnisolatedWebZone { .. })
+    ));
+
+    let isolated = parse(
+        &["--web-zone", "fra1.sheprd-relay.dev", "--web-zone-isolated"],
+        &[],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(isolated.web_zone_isolated);
+    assert!(check_web_zone(&isolated, &zone).is_ok());
+
+    let private = parse(
+        &["--web-zone", "fra1.sheprd-relay.dev"],
+        &[("RELAY_LISTEN_TOKEN", "a-private-relay-listen-token")],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!private.web_zone_isolated);
+    assert!(matches!(
+        check_web_zone(&private, &zone),
+        Err(Error::UnisolatedWebZone { .. })
+    ));
+
+    let private_isolated = parse(
+        &["--web-zone", "fra1.sheprd-relay.dev", "--web-zone-isolated"],
+        &[("RELAY_LISTEN_TOKEN", "a-private-relay-listen-token")],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(private_isolated.web_zone_isolated);
+    assert!(check_web_zone(&private_isolated, &zone).is_ok());
 }

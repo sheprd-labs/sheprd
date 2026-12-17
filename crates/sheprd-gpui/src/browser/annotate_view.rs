@@ -281,7 +281,12 @@ impl SheprdWindow {
     ) {
         let local = super::view::store(cx)
             .and_then(|store| store.get(id))
-            .is_some_and(|tab| matches!(tab.location, Some(super::Location::Local { .. })));
+            .is_some_and(|tab| {
+                matches!(
+                    tab.location,
+                    Some(super::Location::Local { .. } | super::Location::HostFile { .. })
+                )
+            });
         if !local || from != PostedFrom::Preview {
             tracing::debug!("Ignored a result from a page that is not local");
             return;
@@ -354,21 +359,21 @@ impl SheprdWindow {
 
     /// A screenshot arrived from WebKit: bring the overlay back, turn the
     /// capture into a PNG off the UI thread, and give it to its draft or note.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn page_captured(
         &mut self,
         id: TabId,
         capture: u64,
-        tiff: Option<Vec<u8>>,
+        captured: Option<super::snapshot::Capture>,
         cx: &mut Context<Self>,
     ) {
         self.reveal_page(id);
-        let Some(tiff) = tiff else {
+        let Some(captured) = captured else {
             return;
         };
         let png = cx
             .background_executor()
-            .spawn(async move { super::snapshot::png(&tiff) });
+            .spawn(async move { super::snapshot::png(&captured) });
         cx.spawn(async move |this, cx| {
             let Some(png) = png.await else {
                 return;
@@ -383,7 +388,7 @@ impl SheprdWindow {
         .detach();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn attach_screenshot(&mut self, id: TabId, capture: u64, image: Arc<Image>) {
         let Some(tab) = self.browser.annotations.tabs.get_mut(&id) else {
             return;

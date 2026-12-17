@@ -3,6 +3,7 @@
 //! Every item dispatches the same action the palette and the keymap use.
 // i18n: migrated
 
+mod catalog;
 pub(crate) mod in_window;
 
 use crate::i18n::fl;
@@ -45,6 +46,12 @@ pub(crate) fn bar(cx: &App) -> Vec<Menu> {
         )
 }
 
+/// The macOS Dock (and Windows taskbar) menu: demo entry outside the demo,
+/// reset/exit inside it.
+pub(crate) fn dock_menu() -> Vec<MenuItem> {
+    crate::demo::ui::menu_items()
+}
+
 /// Installs the menu bar, checking the layout the latest config picked.
 pub(crate) fn install(cx: &mut App) {
     let menus = bar(cx);
@@ -54,11 +61,29 @@ pub(crate) fn install(cx: &mut App) {
             .map(|menu| (menu.name.clone(), menu.disabled))
             .collect(),
     ));
+    cx.set_dock_menu(dock_menu());
     if let Some(host) = cx.try_global::<HostMenus>().map(|host| host.0.clone()) {
         host(cx);
+        // The host may have inserted menus (e.g. Developer) before Window.
+        // Keep the painted headings in the same order as the installed actions.
+        if let Some(installed) = hosted_menus(cx) {
+            cx.set_global(Headings(
+                installed
+                    .into_iter()
+                    .map(|menu| (menu.name, menu.disabled))
+                    .collect(),
+            ));
+        }
         return;
     }
     cx.set_menus(menus);
+}
+
+fn hosted_menus(cx: &App) -> Option<Vec<gpui::OwnedMenu>> {
+    if IN_WINDOW && cx.has_global::<HostMenus>() {
+        return cx.get_menus().filter(|menus| !menus.is_empty());
+    }
+    None
 }
 
 /// View > Layout: Herdr's densities, their rounded versions, the layouts
@@ -99,6 +124,7 @@ pub(crate) fn changed(old: &Config, new: &Config) -> bool {
     old.layout.mode != new.layout.mode
         || old.tab_layout != new.tab_layout
         || old.chat.layout != new.chat.layout
+        || old.features.onboarding_tour != new.features.onboarding_tour
         || old.features.qa_menu != new.features.qa_menu
 }
 
@@ -227,7 +253,7 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                 MenuItem::os_action(fl!("menus-select-all"), SelectAll, OsAction::SelectAll),
             ],
         },
-        Menu {
+        catalog::view(Menu {
             name: fl!("menus-view").into(),
             disabled: false,
             items: vec![
@@ -274,8 +300,8 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                     },
                 ),
             ],
-        },
-        Menu {
+        }),
+        catalog::terminal(Menu {
             name: fl!("menus-terminal").into(),
             disabled: false,
             items: vec![
@@ -292,18 +318,6 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::separator(),
-                MenuItem::action(
-                    fl!("menus-next-tab"),
-                    RunCommand {
-                        command: Command::NextTab,
-                    },
-                ),
-                MenuItem::action(
-                    fl!("menus-previous-tab"),
-                    RunCommand {
-                        command: Command::PreviousTab,
-                    },
-                ),
                 MenuItem::action(
                     fl!("menus-back"),
                     RunCommand {
@@ -397,14 +411,11 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                     },
                 ),
                 MenuItem::separator(),
-                MenuItem::action(
-                    fl!("menus-reconnect"),
-                    RunCommand {
-                        command: Command::Reconnect,
-                    },
-                ),
             ],
-        },
+        }),
+    ];
+    menus.extend(catalog::desktop());
+    menus.extend([
         Menu {
             name: fl!("menus-window").into(),
             disabled: false,
@@ -437,7 +448,33 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                 MenuItem::action(fl!("menus-logs"), ShowLogs),
             ],
         },
-    ];
+        Menu {
+            name: fl!("menus-help").into(),
+            disabled: false,
+            items: config
+                .features
+                .onboarding_tour
+                .then(|| {
+                    MenuItem::action(
+                        fl!("menus-take-the-tour"),
+                        RunCommand {
+                            command: Command::TakeTour,
+                        },
+                    )
+                })
+                .into_iter()
+                .chain(crate::demo::ui::menu_items())
+                .collect(),
+        },
+    ]);
+    // Below About and its separator: the demo's own items in the demo,
+    // else the way into it, then a separator of their own.
+    if let Some(app) = menus.first_mut() {
+        let at = app.items.len().min(2);
+        let mut demo = crate::demo::ui::menu_items();
+        demo.push(MenuItem::separator());
+        app.items.splice(at..at, demo);
+    }
     if config.features.qa_menu {
         menus.push(qa_menu());
     }
@@ -473,12 +510,12 @@ fn qa_menu() -> Menu {
                 },
             )
             .checked(pseudo == Some(Pseudo::Bidi)),
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             MenuItem::action(
                 fl!("menus-qa-badge-enable"),
                 crate::actions::SetBadgePreview { enabled: true },
             ),
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             MenuItem::action(
                 fl!("menus-qa-badge-disable"),
                 crate::actions::SetBadgePreview { enabled: false },

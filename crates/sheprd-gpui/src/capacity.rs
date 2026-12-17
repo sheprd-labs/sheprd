@@ -50,6 +50,12 @@ pub(crate) struct View {
     pub layout: Layout,
     #[serde(default)]
     pub range: Range,
+    /// The span the Cost and Tokens pages cover.
+    #[serde(default)]
+    pub span: sheprd_traces::usage::summary::Range,
+    /// The span the You page covers.
+    #[serde(default)]
+    pub you_span: sheprd_traces::habits::Range,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -104,6 +110,7 @@ pub(crate) fn key(host: &Host) -> String {
         Host::Wsl(distro) => format!("wsl:{distro}"),
         #[cfg(feature = "azure")]
         Host::Azure { account, id } => format!("azure:{account}/{id}"),
+        Host::Demo => "demo".to_owned(),
     }
 }
 

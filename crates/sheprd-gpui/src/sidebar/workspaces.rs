@@ -271,7 +271,20 @@ fn workspace_entries_with(
             entries.extend(children.into_iter().map(|i| (i, true)));
         }
     }
-    entries
+    if !shared.has_linked_groups() {
+        return entries;
+    }
+    // Place every linked checkout at its first space. Keep the repository
+    // child flag here so a standalone checkout cannot claim unrelated rows.
+    let mut ordered = Vec::with_capacity(entries.len());
+    for (index, child) in entries {
+        if shared.is_later(index) && crate::worktree_identity::is_linked(&workspaces[index]) {
+            continue;
+        }
+        ordered.push((index, child));
+        ordered.extend(shared.linked_followers(index).iter().map(|&i| (i, child)));
+    }
+    ordered
 }
 
 /// Visible rows as `(index, child, group)`: `group` names the repository a
@@ -281,10 +294,10 @@ fn workspace_entries_with(
 /// Each parent's linked worktrees, in the order `workspace_entries` lays them
 /// out: a parent's rows follow it, so a hub that claims the parent claims
 /// these with it.
-fn linked_by_parent(workspaces: &[Workspace]) -> HashMap<usize, Vec<usize>> {
+fn linked_by_parent(entries: &[(usize, bool)]) -> HashMap<usize, Vec<usize>> {
     let mut linked = HashMap::<usize, Vec<usize>>::new();
     let mut parent = None;
-    for (index, child) in workspace_entries(workspaces) {
+    for &(index, child) in entries {
         if child {
             if let Some(parent) = parent {
                 linked.entry(parent).or_default().push(index);
@@ -308,9 +321,8 @@ pub(super) fn visible_workspace_entries(
 }
 
 /// [`visible_workspace_entries`] with each row's depth instead of whether it
-/// is a child: 0 for a top-level row, 1 for a child, and 2 for a linked
-/// worktree of a repository that is itself a folder hub's child, so it sits
-/// under its own checkout rather than beside it.
+/// is a child. A folder hub, repository, linked checkout and another space
+/// sharing that checkout can occupy up to four levels (depths 0 through 3).
 pub(super) fn visible_workspace_rows(
     workspaces: &[Workspace],
     collapsed: &HashSet<String>,
@@ -330,7 +342,8 @@ pub(super) fn visible_workspace_rows(
     };
     // Each parent's linked worktrees, in the order `workspace_entries` lays
     // them out, so a parent claimed by a folder keeps them under its row.
-    let linked = linked_by_parent(workspaces);
+    let ordered = workspace_entries_with(workspaces, &grouped, &shared);
+    let linked = linked_by_parent(&ordered);
     let folders = folder_groups(workspaces, workspace_groups);
     let folder_head = folders
         .iter()
@@ -375,7 +388,7 @@ pub(super) fn visible_workspace_rows(
             }
         }
     };
-    for (index, child) in workspace_entries(workspaces) {
+    for (index, child) in ordered {
         if placed.contains(&index)
             || hub_linked.contains(&index)
             || folder_child.contains_key(&index)
@@ -412,30 +425,14 @@ pub(super) fn visible_workspace_rows(
         let group = key.filter(|_| !child).map(str::to_owned);
         entries.push((index, u8::from(child), group));
     }
-    entries
-}
-
-fn workspace_git_input(workspace: &Workspace) -> Option<crate::pull_request::Input> {
-    let branch = workspace.branch.as_deref().filter(|branch| {
-        !branch.is_empty() && branch.len() <= 1024 && !branch.chars().any(char::is_control)
-    })?;
-    let worktree = workspace.worktree.as_ref().filter(|tree| {
-        tree.linked || !sheprd_github::checkout::left_checkout(&tree.key, &workspace.cwd)
-    });
-    if let Some(tree) = worktree {
-        return Some(crate::pull_request::Input {
-            checkout: None,
-            repo_key: Some(tree.key.clone()),
-            branch: branch.to_owned(),
-        });
+    if shared.has_linked_groups() {
+        for (index, depth, _) in &mut entries {
+            if shared.is_later(*index) && crate::worktree_identity::is_linked(&workspaces[*index]) {
+                *depth += 1;
+            }
+        }
     }
-    Path::new(&workspace.cwd)
-        .is_absolute()
-        .then(|| crate::pull_request::Input {
-            checkout: Some(workspace.cwd.clone()),
-            repo_key: None,
-            branch: branch.to_owned(),
-        })
+    entries
 }
 
 /// Cached pull request, change counts, dirty, note, and teleported marks for a worktree row, if
@@ -468,17 +465,19 @@ pub(super) fn workspace_badge_with_saved_pr(
     theme: &Theme,
 ) -> Option<RowBadge> {
     let read_only = crate::browser::is_herdr_app(&workspace.id);
-    let input = workspace_git_input(workspace);
+    let input = crate::pull_request::session_workspace_input(
+        workspace,
+        &crate::pull_request::Origin::Local,
+    );
     let tracked = git.0.and_then(|git| git.tracked());
     // The live status belongs to the tracked checkout. A row reads it only
     // when its own lookup key, or the folder it has instead of one, names
     // that checkout: each session has its own focused row, so focus alone
     // must never borrow another project's counts.
     let tracks_this_workspace = tracked.is_some_and(|tracked| {
-        input.as_ref().map_or_else(
-            || tracked.checkout.as_deref() == Some(workspace.cwd.as_str()),
-            |input| input == tracked,
-        )
+        input.as_ref() == Some(tracked)
+            || (!workspace.cwd.is_empty()
+                && tracked.checkout.as_deref() == Some(workspace.cwd.as_str()))
     });
     let focused_counts = tracks_this_workspace
         .then(|| {
@@ -505,61 +504,56 @@ pub(super) fn workspace_badge_with_saved_pr(
         .as_ref()
         .map(|tree| tree.key.as_str())
         .zip(workspace.branch.as_deref());
-    let Some((key, branch)) = checkout else {
-        let pr = saved_pr.map(crate::pull_request::SavedPullRequest::to_pull_request);
-        let counts = match git.1 {
-            ChangeCounts::PullRequest => pr
-                .as_ref()
-                .map(|pr| Counts::new(pr.additions, pr.deletions)),
-            ChangeCounts::Local => focused_counts
-                .or(cached_counts)
-                .filter(|status| status.additions > 0 || status.deletions > 0)
-                .map(|status| Counts::local(status.additions, status.deletions)),
-        };
-        return RowBadge::with_read_only(
-            RowBadge::new(
-                pr.map(|pr| PrBadge::new(&pr, theme)),
-                counts,
-                focused_dirty.or(cached_dirty).unwrap_or(false),
-                false,
-                false,
-                muted,
-            ),
-            read_only,
-        );
-    };
     let ((marks, endpoint), (git, counts)) = (marks, git);
-    // Kept SSH lookups include the checkout directory, unlike H1's
-    // repository-only metadata. Read exactly the key prefetch schedules.
-    let input = pr.and_then(|(_, view)| match workspace.keeper {
-        sheprd_session::Keeper::App => crate::pull_request::kept_input(
-            workspace,
-            view.origin != crate::pull_request::Origin::Local,
-        ),
-        sheprd_session::Keeper::Herdr1 => Some(crate::pull_request::Input {
-            checkout: None,
-            repo_key: Some(key.to_owned()),
-            branch: branch.to_owned(),
-        }),
+    let pr_input = pr.and_then(|(_, view)| {
+        crate::pull_request::session_workspace_input(workspace, &view.origin)
     });
-    let ahead = git.and_then(|git| git.ahead(key, branch));
+    let pr_fallback = pr.and_then(|(_, view)| {
+        crate::pull_request::session_workspace_fallback_input(
+            workspace,
+            &view.origin,
+            pr_input.as_ref(),
+        )
+    });
+    let ahead_for = |lookup: &crate::pull_request::Input| {
+        git.and_then(|git| {
+            git.ahead_for_input(lookup).or_else(|| {
+                lookup
+                    .repo_key
+                    .as_deref()
+                    .and_then(|key| git.ahead(key, &lookup.branch))
+            })
+        })
+    };
+    let status_for = |lookup: &crate::pull_request::Input| {
+        pr.and_then(|(cache, view)| {
+            crate::pull_request::checkout_status(
+                cache,
+                view,
+                lookup,
+                saved_pr.is_none().then(|| ahead_for(lookup)).flatten(),
+            )
+        })
+    };
     // Commits past a merged pull request need a new one, so its number and
     // counts give way rather than read as covering them.
-    let unopened = saved_pr.is_none()
-        && pr
-            .zip(ahead)
-            .zip(input.as_ref())
-            .is_some_and(|(((cache, view), ahead), input)| {
-                cache.unopened_input(view, input, &ahead.head)
-            });
-    let pr = pr
-        .filter(|_| !unopened)
-        .zip(input.as_ref())
-        .and_then(|((cache, view), input)| cache.peek_input(view, input).map(|pr| pr.clone()))
-        .or_else(|| saved_pr.map(crate::pull_request::SavedPullRequest::to_pull_request));
+    let (pr, unopened) = match pr_input
+        .as_ref()
+        .and_then(status_for)
+        .or_else(|| pr_fallback.as_ref().and_then(status_for))
+    {
+        Some(crate::pull_request::CheckoutStatus::PullRequest(pr)) => (Some(pr.clone()), false),
+        Some(crate::pull_request::CheckoutStatus::Unopened(_)) => (None, true),
+        None => (
+            saved_pr.map(crate::pull_request::SavedPullRequest::to_pull_request),
+            false,
+        ),
+    };
     let counts = match counts {
+        // A host's report may not say how much a pull request changes.
         ChangeCounts::PullRequest => pr
             .as_ref()
+            .filter(|pr| pr.has_details())
             .map(|pr| Counts::new(pr.additions, pr.deletions)),
         // Untracked files have no line counts; the dirty mark still shows them.
         ChangeCounts::Local => focused_counts
@@ -573,8 +567,8 @@ pub(super) fn workspace_badge_with_saved_pr(
                 .or_else(|| unopened.then(|| PrBadge::unopened(theme))),
             counts,
             focused_dirty.or(cached_dirty).unwrap_or(false),
-            marks.find(endpoint, key, branch).is_some(),
-            note.is_some(),
+            checkout.is_some_and(|(key, branch)| marks.find(endpoint, key, branch).is_some()),
+            checkout.is_some() && note.is_some(),
             muted,
         ),
         read_only,
@@ -643,7 +637,7 @@ impl FolderStatuses {
         let heads = if building {
             // A folded hub hides its children and the linked worktrees those
             // children keep, so the hub's row speaks for all of their work.
-            let linked = linked_by_parent(workspaces);
+            let linked = linked_by_parent(&workspace_entries(workspaces));
             folder_groups(workspaces, workspace_groups)
                 .into_iter()
                 .filter(|group| collapsed.contains(&group.key))

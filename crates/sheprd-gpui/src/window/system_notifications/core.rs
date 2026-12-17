@@ -1,59 +1,44 @@
 //! System notifications for Herdr 2 agents. herdr-core sends no
 //! notifications, so the window posts one itself for each change its
 //! attention service plays (`core_terminals::attention`): an agent that
-//! needs the user, or one whose turn ended out of view. The title names the
-//! agent, the body its task and place, as a Herdr 1 notice's does, and a
-//! click shows its pane in whichever window holds it.
+//! needs the user, or one whose turn ended out of view. A finished turn
+//! leads with its task; a chat that waits on the user shows its request,
+//! with buttons that answer it (`answers`). A click shows its pane in
+//! whichever window holds it.
 
-use super::{Posted, Registry, Target, body, deliver};
+use super::{
+    Posted, Registry, Target,
+    answers::{self, Pending},
+    deliver,
+};
+use crate::SheprdWindow;
 use crate::window::main_window::MainWindow;
-use crate::{SheprdWindow, i18n::fl};
 use gpui::{App, Context, SharedString, SystemNotification};
 use sheprd_backend::TerminalId;
-use sheprd_client::protocol::SemanticNotificationKind;
+use sheprd_notify::{News, text};
 use std::time::Instant;
 
-/// Untrusted titles and labels are cut here, as a Herdr 1 notice's are.
-const TEXT_LIMIT: usize = 160;
+/// The app's own messages, for the text the daemon writes too.
+pub(super) struct Messages;
 
-/// The tag of `terminal`'s notification: one per terminal, so a newer change
-/// replaces an older one where the platform supports it.
-fn tag(terminal: &TerminalId) -> String {
-    format!("herdr-core:{terminal}")
-}
-
-/// The title of `kind`'s notification about `agent`.
-pub(super) fn title(kind: SemanticNotificationKind, agent: &str) -> String {
-    match kind {
-        SemanticNotificationKind::NeedsAttention => {
-            fl!("core-notifications-needs-you", agent = agent)
-        }
-        _ => fl!("core-notifications-finished", agent = agent),
+impl text::Localize for Messages {
+    fn message(&self, id: &str, args: &[(&str, &str)]) -> String {
+        let args: Vec<(&str, crate::i18n::FluentValue<'_>)> = args
+            .iter()
+            .map(|(name, value)| (*name, crate::i18n::FluentValue::from(*value)))
+            .collect();
+        crate::i18n::message(id, &args)
     }
 }
 
-/// The body's lines: the terminal's own title, when it says more than the
-/// agent's name, over the agent's place.
-pub(super) fn text(task: Option<&str>, agent: &str, place: Option<&str>) -> Option<String> {
-    let task = task
-        .map(|task| crate::notifications::safe_text(task, TEXT_LIMIT))
-        .map(|task| task.trim().to_owned())
-        .filter(|task| !task.is_empty() && task != agent);
-    match (task, place) {
-        (Some(task), Some(place)) => Some(format!("{task}\n{place}")),
-        (Some(text), None) => Some(text),
-        (None, Some(place)) => Some(place.to_owned()),
-        (None, None) => None,
-    }
-}
-
-/// What a notification names: the agent, its terminal's title, and where
-/// it works.
+/// What a notification names: the agent, its terminal's title, where it
+/// works, and what its chat waits on.
 #[derive(Default)]
 struct Details {
     agent: Option<String>,
     task: Option<String>,
     place: Option<String>,
+    pending: Option<Pending>,
 }
 
 impl SheprdWindow {
@@ -65,13 +50,13 @@ impl SheprdWindow {
         &self,
         handle: MainWindow,
         terminal: &TerminalId,
-        kind: SemanticNotificationKind,
+        news: News,
         cx: &mut Context<Self>,
     ) {
         let config = self.config.notifications;
         if config.delivery() != crate::config::NotificationDelivery::System
             || config.quiet()
-            || (kind == SemanticNotificationKind::Finished && !config.finished)
+            || (news == News::Finished && !config.finished)
         {
             return;
         }
@@ -86,9 +71,16 @@ impl SheprdWindow {
                 .filter(|window| *window != handle)
                 .find_map(|window| window.read(cx).ok()?.core_agent_details(terminal, cx))
         });
-        let Details { agent, task, place } = details.unwrap_or_default();
-        let agent = agent.unwrap_or_else(|| fl!("core-notifications-agent"));
+        let Details {
+            agent,
+            task,
+            place,
+            pending,
+        } = details.unwrap_or_default();
+        let agent = agent.unwrap_or_else(|| text::unnamed_agent(&Messages));
         let task = task.as_deref();
+        // A request shows only on news that the agent needs the user.
+        let pending = pending.filter(|_| news == News::NeedsYou);
         // The host leads the place line once there is another host to tell
         // this computer from.
         let host = (self.endpoints.len() > 1)
@@ -96,21 +88,33 @@ impl SheprdWindow {
                 self.endpoints
                     .iter()
                     .find(|endpoint| !endpoint.connection.target.is_remote())
-                    .map(|endpoint| crate::notifications::safe_text(&endpoint.label, 80))
+                    .map(|endpoint| {
+                        crate::notifications::safe_text(&endpoint.label, text::HOST_LIMIT)
+                    })
             })
             .flatten();
-        let text = text(task, &agent, place.as_deref());
-        let tag = SharedString::from(tag(terminal));
+        let place = text::hosted(host.as_deref(), place.as_deref());
+        let text = text::compose(
+            news,
+            pending.as_ref().map(Pending::ask),
+            &agent,
+            task,
+            place.as_deref(),
+            &Messages,
+        );
+        let request = pending.and_then(|pending| pending.request);
+        let tag = SharedString::from(text::tag(terminal));
         let notification = SystemNotification {
             tag: tag.clone(),
-            title: title(kind, &agent).into(),
-            body: body(host.as_deref(), text.as_deref()),
-            actions: Vec::new(),
+            title: text.title.into(),
+            body: text.body.unwrap_or_default().into(),
+            actions: request.as_ref().map(answers::actions).unwrap_or_default(),
         };
         cx.global_mut::<Registry>().record(Posted {
             tag,
             window: handle,
             target: Target::Core(terminal.clone()),
+            request,
             at: Instant::now(),
             #[cfg(target_os = "linux")]
             bus_id: None,
@@ -125,11 +129,32 @@ impl SheprdWindow {
             return None;
         }
         let info = self.core_agent_info(terminal, cx);
+        let chat = self.core_chat_of(terminal);
+        // The chat names the agent it runs now, which may not be the one
+        // its command line started.
+        let agent = chat
+            .map(|pane| chat_agent_name(pane.session.agent()))
+            .or_else(|| info.and_then(sheprd_core_client::agent_name));
+        let pending = chat.and_then(|pane| {
+            Pending::of(
+                &pane.target.pane_id,
+                &pane.target,
+                pane.session.since().map(|cursor| cursor.epoch),
+                pane.session.transcript(),
+            )
+        });
         Some(Details {
-            agent: info.and_then(sheprd_core_client::agent_name),
+            agent,
             task: info.and_then(|info| info.title.clone()),
             place: self.core_agent_place(terminal, cx),
+            pending,
         })
+    }
+
+    /// The chat this window holds in `terminal`, if it runs one.
+    fn core_chat_of(&self, terminal: &TerminalId) -> Option<&crate::chat::chats::ChatPane> {
+        let tab = self.core_terminals.tab_of(terminal)?;
+        self.chats.pane(&self.core_chat_key(tab, terminal))
     }
 
     /// What the core last said of `terminal`: a pane of one of the window's
@@ -167,19 +192,17 @@ impl SheprdWindow {
                     .workspace(&shown.workspace_id)
                     .map(|workspace| workspace.label.clone())
             });
-        let tab_title = Some(shown.title.trim()).filter(|title| !title.is_empty());
-        let place = match (workspace, tab_title) {
-            (Some(workspace), Some(tab)) => format!("{workspace} · {tab}"),
-            (Some(workspace), None) => workspace,
-            (None, Some(tab)) => tab.to_owned(),
-            (None, None) => return None,
-        };
-        Some(crate::notifications::safe_text(&place, TEXT_LIMIT))
+        text::place(workspace.as_deref(), Some(&shown.title))
     }
 
     /// Whether this window shows `terminal`, in a tab or as the shell shown
     /// in place of Herdr 1.
-    fn holds_core_agent(&self, terminal: &TerminalId, cx: &App) -> bool {
+    /// Whether the window has listed this computer's agents yet.
+    pub(super) fn heard_core_agents(&self) -> bool {
+        self.core_terminals.core_listed()
+    }
+
+    pub(super) fn holds_core_agent(&self, terminal: &TerminalId, cx: &App) -> bool {
         self.core_terminals.tab_of(terminal).is_some()
             || self
                 .core_fallback_view()
@@ -205,6 +228,15 @@ impl SheprdWindow {
             window.focus(&view.read(cx).focus_handle().clone(), cx);
         }
     }
+}
+
+/// What a notification calls the agent a chat runs: its display name when
+/// it is one Sheprd starts by name, else the name the chat gives, cleaned.
+fn chat_agent_name(agent: &str) -> String {
+    agent
+        .parse::<sheprd_chat_protocol::Agent>()
+        .map(|agent| agent.display_name().to_owned())
+        .unwrap_or_else(|_| crate::notifications::safe_text(agent, 32))
 }
 
 /// Opens the agent a click on its notification names: in the window that

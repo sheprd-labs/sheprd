@@ -8,6 +8,8 @@ use std::sync::{
 
 mod activity_bar_windows;
 mod appearance_messages;
+mod auto_pull;
+mod browser_settings;
 mod chat_agents;
 #[cfg(feature = "cloud")]
 mod cloud_switches;
@@ -18,15 +20,18 @@ mod en_xa;
 mod fleet;
 mod fleet_cards;
 mod fleet_needs_remote;
+mod fleet_notice;
 mod fleet_plain;
 mod fleet_removal;
 mod fleet_unsaved;
 mod fleet_updates;
 mod gpu_settings;
 mod guidance;
+#[cfg(unix)]
+mod herdr_draft_contrast;
 mod language_picker;
 mod language_reload;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod launch_at_login;
 mod layout_drafts;
 mod load_save;
@@ -36,6 +41,7 @@ mod navigation_resize;
 mod navigation_scroll;
 mod page_messages;
 mod pages_behaviour;
+mod providers;
 mod quit_saves;
 mod remote_control;
 mod remote_github;
@@ -44,6 +50,7 @@ mod remote_push_hosts;
 mod remote_push_relay;
 mod remote_relay_deploy;
 mod remote_relay_labels;
+mod remote_relay_share;
 mod remote_relay_tokens;
 mod remote_relays;
 mod remote_test_push;

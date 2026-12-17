@@ -55,6 +55,7 @@ class LinuxDistroTests(unittest.TestCase):
         (self.work / "sheprd-acp").write_bytes(b"chat program")
         (self.work / "sheprd-remote-control").write_bytes(b"remote control daemon")
         (self.work / "sheprd-automate").write_bytes(b"automation daemon")
+        (self.work / "sheprd-notify").write_bytes(b"notification daemon")
         (self.work / "sheprd-nearby").write_bytes(b"bluetooth helper")
         (self.work / "herdr-core").write_bytes(b"herdr-core daemon")
         (self.work / "herdr-core-licenses.txt").write_bytes(b"herdr-core notices")
@@ -99,6 +100,12 @@ class LinuxDistroTests(unittest.TestCase):
                 self.assertEqual({entry["dst"] for entry in config["contents"]},
                                  {f"/usr/{relative}" for relative in expected})
                 modes = {entry["dst"]: entry["file_info"]["mode"] for entry in config["contents"]}
+                # Omarchy drops this daemon and its notices, then renames the
+                # license directory. The system herdr-core owns both commands.
+                self.assertEqual(set(modes) & {"/usr/bin/hc", "/usr/bin/herdr-core"},
+                                 {"/usr/bin/herdr-core"})
+                self.assertIn("/usr/share/licenses/herdr-gpui/HERDR-CORE-LICENSES.txt", modes)
+                self.assertIn("/usr/share/licenses/herdr-gpui/LICENSE", modes)
                 for path in [path for path in modes if path.startswith("/usr/bin/")]:
                     self.assertEqual(modes.pop(path), 0o755, path)
                 for entry in config["contents"]:

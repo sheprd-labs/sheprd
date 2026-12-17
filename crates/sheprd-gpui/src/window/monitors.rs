@@ -19,6 +19,16 @@ impl SheprdWindow {
             .then(|| self.endpoints.get(self.selected_endpoint))
             .flatten()
             .and_then(|endpoint| crate::usage::Host::of(&endpoint.connection.target));
+        let now = std::time::Instant::now();
+        let remote_refresh = crate::remote::Supervisor::take_usage_refresh(cx);
+        if remote_refresh && self.config.usage.show {
+            self.usage.refresh_host(crate::usage::Host::Local, now);
+        }
+        // A chat's turn ended or its model or thinking level changed: read
+        // this computer's plans for the credit ledger.
+        if crate::usage::ledger::take_boundary() && self.config.usage.show {
+            self.usage.snapshot(crate::usage::Host::Local, now);
+        }
         let granted = crate::usage::KeychainGrants::granted(cx);
         let changed = self.usage.poll(
             host,
@@ -26,13 +36,16 @@ impl SheprdWindow {
             &granted,
             self.config_load_revision,
             self.active,
-            std::time::Instant::now(),
+            now,
         );
         // A denied prompt takes the grant back, so a later launch does not
         // ask again in the background.
         for provider in self.usage.take_denied() {
             crate::usage::KeychainGrants::revoke(provider, cx);
         }
+        let fresh = self.usage.take_fresh();
+        crate::usage::ledger::write(crate::usage::ledger::rows(&fresh), cx);
+        crate::usage::credit::poll(cx);
         changed
     }
 
@@ -186,7 +199,9 @@ impl SheprdWindow {
         }
         self.checkpoints
             .retain_endpoints(|endpoint| watched.iter().any(|watched| watched == endpoint));
+        self.bind_chat_checkpoints();
         let (changed, restored) = self.checkpoints.poll();
+        let changed = self.refresh_chat_history() || changed;
         for restored in restored {
             let flash = match restored.result {
                 Ok(()) => Flash::success(fl!(

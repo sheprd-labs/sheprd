@@ -4,6 +4,10 @@
 //! workspace for each new checkout, whose first tab lands where the dialog
 //! said: its shell, or an agent started in one, on the originating host.
 
+mod remove;
+
+pub(crate) use remove::remove_kept_checkout_on;
+
 use crate::{
     SheprdWindow,
     i18n::{Localize, fl},
@@ -90,9 +94,13 @@ pub(crate) struct Landing {
     pub(super) label: Option<String>,
     /// The landing chosen; `None` lands in a shell.
     pub(super) chosen: Option<crate::worktree_landing::Landing>,
+    /// What the chosen agent is asked first.
+    pub(super) prompt: Option<String>,
     pub(super) backend: Option<crate::menu::worktree_backend::Backend>,
     /// The repository group the sidebar unfolds to show the checkout.
     pub(super) group: Option<String>,
+    /// The checkout's Git identity read off the UI thread, if resolved.
+    pub(super) identity: Option<sheprd_vcs::git::Identity>,
     /// The repository, whose dispatch ranking learns this computer's pick.
     pub(super) repo: Option<String>,
     /// The device the checkout was asked on, which that ranking names.
@@ -121,8 +129,10 @@ impl Landing {
         Self {
             label: label.map(str::to_owned),
             chosen: None,
+            prompt: None,
             backend: None,
             group: None,
+            identity: None,
             repo: None,
             endpoint: crate::endpoint::LOCAL.into(),
             target,
@@ -156,6 +166,12 @@ impl Landing {
             ..Self::shell(None, target)
         }
     }
+
+    pub(crate) fn in_repo(mut self, key: &str, repo: &str) -> Self {
+        self.group = Some(key.to_owned());
+        self.repo = Some(repo.to_owned());
+        self
+    }
 }
 
 /// A checkout to make or open in a kept workspace's repository, and where
@@ -172,6 +188,7 @@ pub(in crate::menu) struct CheckoutRequest {
 struct CarriedOut {
     ask: Ask,
     path: String,
+    identity: Option<sheprd_vcs::git::Identity>,
     pulled: Option<crate::Result<()>>,
 }
 
@@ -240,7 +257,24 @@ fn carry_out(
     } else {
         ask
     };
-    Ok(CarriedOut { ask, path, pulled })
+    let identity = if matches!(ask, Ask::Open { .. }) {
+        if target.is_remote() {
+            work::identity(&host, &path, &cancelled).ok()
+        } else {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            sheprd_vcs::git::identity(&path, deadline, &|| false)
+                .ok()
+                .flatten()
+        }
+    } else {
+        None
+    };
+    Ok(CarriedOut {
+        ask,
+        path,
+        identity,
+        pulled,
+    })
 }
 
 impl SheprdWindow {
@@ -291,8 +325,8 @@ impl SheprdWindow {
         });
         cx.spawn(async move |this, cx| {
             let result = listed.await;
-            let _ =
-                this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.with_worktree(|this| {
                     let open: Vec<_> = match &result {
                         Ok(checkouts) => checkouts
                             .iter()
@@ -326,7 +360,8 @@ impl SheprdWindow {
                     }
                     source.refresh();
                     cx.notify();
-                });
+                })
+            });
         })
         .detach();
     }
@@ -354,6 +389,9 @@ impl SheprdWindow {
         self.menu.creation = Some(request.clone());
         self.menu.error = None;
         let checkout = self.dialog_checkout_request(checkout, ask, cx);
+        if let Some(backend) = checkout.landing.backend {
+            self.remember_worktree_backend(backend, cx);
+        }
         self.start_kept_checkout(request, checkout, cx);
         cx.notify();
     }
@@ -361,25 +399,32 @@ impl SheprdWindow {
     /// What the dialog asks of `checkout`, and where it lands. Read now: the
     /// dialog may close before Git is done.
     fn dialog_checkout_request(&self, checkout: String, ask: Ask, cx: &App) -> CheckoutRequest {
+        // An explicit Open can start a fresh tab. A checkout found while
+        // recovering a failed Create must never receive the drafted prompt.
+        let launch = matches!(ask, Ask::Create { .. })
+            || (self
+                .menu
+                .worktree
+                .as_ref()
+                .is_some_and(|source| source.review.is_some())
+                && self.worktree_backend() != crate::menu::worktree_backend::Backend::HERDR);
+        let picker = self.menu.landing.as_ref().filter(|_| launch);
         let landing = Landing {
-            backend: matches!(ask, Ask::Create { .. }).then(|| self.worktree_backend()),
+            backend: launch.then(|| self.worktree_backend()),
             label: match &ask {
                 Ask::Create { label, .. } => label.clone().or_else(|| self.worktree_name(cx)),
+                Ask::Open { .. } if launch => self.worktree_name(cx),
                 Ask::Open { .. } => None,
             },
-            // An opened checkout keeps whatever it runs, so it lands in a shell.
-            chosen: self
-                .menu
-                .landing
-                .as_ref()
-                .filter(|_| matches!(ask, Ask::Create { .. }))
-                .map(|picker| picker.chosen),
+            chosen: picker.map(|picker| picker.chosen),
+            prompt: picker.and_then(|picker| picker.prompt.clone()),
             group: self
                 .menu
                 .target
                 .as_ref()
                 .and_then(|target| target.worktree.as_ref())
                 .map(|tree| tree.key.clone()),
+            identity: None,
             repo: self.menu.dispatch_repo(),
             endpoint: self.endpoints[self.selected_endpoint].id.clone(),
             target: self.endpoints[self.selected_endpoint]
@@ -436,6 +481,7 @@ impl SheprdWindow {
                     if let Some(pulled) = done.pulled {
                         landing.notice = Some(super::reuse::pull_notice(pulled));
                     }
+                    landing.identity = done.identity;
                     (done.ask, done.path)
                 });
                 this.kept_worktree_done.push(KeptDone::Checkout {
@@ -452,7 +498,12 @@ impl SheprdWindow {
     /// Lands Git work a kept workspace's dialog finished off the UI thread.
     pub(crate) fn poll_kept_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for done in std::mem::take(&mut self.kept_worktree_done) {
-            self.land_kept_done(done, window, cx);
+            if matches!(&done, KeptDone::Checkout { request, .. } if self.menu.worktree_request() == Some(request.as_str()))
+            {
+                self.with_worktree(|this| this.land_kept_done(done, window, cx));
+            } else {
+                self.land_kept_done(done, window, cx);
+            }
         }
     }
 
@@ -460,7 +511,7 @@ impl SheprdWindow {
         match done {
             KeptDone::Checkout {
                 request,
-                mut landing,
+                landing,
                 result,
             } => {
                 let current = self.menu.creation.as_deref() == Some(request.as_str());
@@ -468,7 +519,7 @@ impl SheprdWindow {
                     self.menu.creation = None;
                 }
                 // A command-line creation hears how it ended, and only it does.
-                if let Some(asked) = landing.answer.take() {
+                if let Some(asked) = landing.answer.clone() {
                     let endpoint = landing.endpoint.clone();
                     let made = result.map(|(ask, path)| {
                         self.land_kept_checkout(&ask, *landing, path.clone(), false, window, cx);
@@ -502,10 +553,17 @@ impl SheprdWindow {
                 result,
             } => {
                 self.finish_merged_kept_removal(&request, result.is_ok());
+                let tracked = self.take_kept_removal(&request);
                 if self.endpoints.iter().any(|endpoint| {
                     crate::browser::scope(endpoint) == scope && endpoint.connection.target == target
                 }) {
-                    self.finish_kept_removal(&request, &scope, &workspace, result, window, cx);
+                    self.finish_kept_removal(
+                        (&request, &scope, &workspace),
+                        tracked,
+                        result,
+                        window,
+                        cx,
+                    );
                 }
             }
         }
@@ -561,6 +619,24 @@ impl SheprdWindow {
             };
             Some(scope)
         };
+        let scope = background
+            .clone()
+            .unwrap_or_else(|| crate::browser::scope(&self.endpoints[self.selected_endpoint]));
+        let identity = landing.identity.or_else(|| {
+            let (key, Ask::Create { branch, .. }) = (landing.group.as_ref()?, ask) else {
+                return None;
+            };
+            Some(sheprd_vcs::git::Identity {
+                branch: Some(branch.clone()),
+                key: key.clone(),
+                label: landing.repo.clone().unwrap_or_default(),
+                linked: true,
+                root: path.clone(),
+            })
+        });
+        if let Some(identity) = identity {
+            self.remember_checkout(&scope, path.clone(), identity);
+        }
         if matches!(ask, Ask::Create { .. }) {
             if let Some(note) = landing.note {
                 self.write_note(Some(landing.endpoint.clone()), note, path.clone(), cx);
@@ -570,7 +646,11 @@ impl SheprdWindow {
                     path: path.clone(),
                     root: None,
                 });
-                self.queue_kept_setup(*setup);
+                if let Some(chat) = landing.answer.as_ref().filter(|asked| asked.for_chat()) {
+                    chat.hand_off_setup(*setup);
+                } else {
+                    self.queue_kept_setup(*setup);
+                }
             }
             if let Some(repo) = &landing.repo {
                 let endpoint = &landing.endpoint;
@@ -583,10 +663,30 @@ impl SheprdWindow {
         if let Some(group) = &landing.group {
             self.collapsed_repos_mut().remove(group);
         }
-        let chosen = matches!(ask, Ask::Create { .. })
-            .then_some(landing.chosen)
-            .flatten();
-        if let Some(backend) = landing.backend {
+        if landing
+            .answer
+            .as_ref()
+            .is_some_and(|asked| asked.for_chat())
+            && let Some(scope) = background.as_ref()
+        {
+            self.keep_workspace_in(scope, None, Some(Path::new(&path)), cx);
+            return;
+        }
+        let chosen = landing.chosen.filter(|_| landing.notice.is_none());
+        let asked = chosen
+            .filter(|chosen| *chosen != crate::worktree_landing::Landing::Terminal)
+            .zip(landing.prompt);
+        if let Some((chosen, prompt)) = asked {
+            let kept = crate::worktree_landing::Kept {
+                backend: landing.backend,
+                label: landing.label,
+                checkout: path.into(),
+                background,
+                endpoint: landing.endpoint,
+                target: landing.target,
+            };
+            self.land_kept_prompted(chosen, prompt, kept, window, cx);
+        } else if let Some(backend) = landing.backend {
             self.land_worktree_backend(
                 backend,
                 chosen,
@@ -667,233 +767,6 @@ impl SheprdWindow {
         launch.requested = false;
         Some(launch)
     }
-
-    /// Opens the delete dialog of a kept linked checkout: its folder is the
-    /// checkout, so only its archive script is left to read.
-    pub(in crate::menu) fn open_kept_deletion(&mut self, cx: &mut Context<Self>) {
-        let path = self
-            .menu
-            .target
-            .as_ref()
-            .filter(|target| target.can_delete())
-            .and(self.kept_checkout());
-        let mut deletion = crate::menu::state::Deletion::new(None, false);
-        deletion.path = path;
-        if deletion.path.is_none() {
-            self.menu.error = Some(fl!("menu-state-no-linked-checkout"));
-        }
-        self.menu.deletion = Some(deletion);
-        self.read_archive_script(cx);
-    }
-
-    /// Removes the kept linked checkout the delete dialog names off the UI
-    /// thread; the next tick closes its workspace, as Herdr 1 closes a
-    /// removed worktree's. A checkout with changes stays, and the dialog
-    /// offers to discard them.
-    pub(in crate::menu) fn remove_kept_worktree(&mut self, cx: &mut Context<Self>) {
-        let Some(deletion) = &mut self.menu.deletion else {
-            return;
-        };
-        if deletion.pending.is_some() {
-            return;
-        }
-        let (Some(path), Some(workspace)) = (
-            deletion.path.clone(),
-            self.menu.target.as_ref().map(|target| target.id.clone()),
-        ) else {
-            return;
-        };
-        let force = deletion.force;
-        let request = format!("kept-{}", uuid::Uuid::new_v4().simple());
-        deletion.pending = Some(request.clone());
-        self.menu.error = None;
-        self.remove_kept_checkout_for(request, workspace, path, force, None, cx);
-    }
-
-    /// Removes the kept linked checkout at `path` off the UI thread, as no
-    /// dialog asked, such as once its archive script succeeded or its pull
-    /// request merged; the next tick closes its kept `workspace`, or keeps
-    /// it and says why.
-    pub(crate) fn remove_kept_checkout(
-        &mut self,
-        workspace: String,
-        path: String,
-        force: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let request = format!("kept-{}", uuid::Uuid::new_v4().simple());
-        self.remove_kept_checkout_for(request, workspace, path, force, None, cx);
-    }
-
-    pub(crate) fn remove_archived_kept_checkout(
-        &mut self,
-        scope: &crate::browser::Scope,
-        target: &ConnectTarget,
-        workspace: String,
-        path: String,
-        force: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self.endpoints.iter().position(|endpoint| {
-            crate::browser::scope(endpoint) == *scope && endpoint.connection.target == *target
-        }) else {
-            return;
-        };
-        self.remove_kept_checkout_at(
-            (index, format!("kept-{}", uuid::Uuid::new_v4().simple())),
-            workspace,
-            path,
-            force,
-            None,
-            cx,
-        );
-    }
-
-    /// Removes a merged cleanup's kept checkout in the background; answers
-    /// the request ID its result comes back under.
-    pub(crate) fn remove_merged_kept_checkout(
-        &mut self,
-        workspace: String,
-        path: String,
-        candidate: crate::merged_cleanup::Candidate,
-        cx: &mut Context<Self>,
-    ) -> String {
-        let request = format!("kept-{}", uuid::Uuid::new_v4().simple());
-        self.remove_kept_checkout_for(request.clone(), workspace, path, false, Some(candidate), cx);
-        request
-    }
-
-    fn remove_kept_checkout_for(
-        &mut self,
-        request: String,
-        workspace: String,
-        path: String,
-        force: bool,
-        merged: Option<crate::merged_cleanup::Candidate>,
-        cx: &mut Context<Self>,
-    ) {
-        self.remove_kept_checkout_at(
-            (self.selected_endpoint, request),
-            workspace,
-            path,
-            force,
-            merged,
-            cx,
-        );
-    }
-
-    fn remove_kept_checkout_at(
-        &mut self,
-        request: (usize, String),
-        workspace: String,
-        path: String,
-        force: bool,
-        merged: Option<crate::merged_cleanup::Candidate>,
-        cx: &mut Context<Self>,
-    ) {
-        let (index, request) = request;
-        let scope = crate::browser::scope(&self.endpoints[index]);
-        let target = self.endpoints[index].connection.target.clone();
-        let expected = target.clone();
-        let identity = self.kept_checkout_identity(index, &workspace);
-        let removed = cx.background_executor().spawn(async move {
-            let cancelled = AtomicBool::new(false);
-            remove_kept_checkout_on(&target, identity, &path, force, merged.as_ref(), &cancelled)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = removed.await;
-            let _ = this.update(cx, |this, cx| {
-                this.kept_worktree_done.push(KeptDone::Removed {
-                    request,
-                    scope,
-                    target: expected,
-                    workspace,
-                    result,
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The repository and branch of the linked checkout of the kept
-    /// `workspace` on endpoint `index`, which a removal checks the folder
-    /// still is; `None` when it is not a linked checkout.
-    pub(crate) fn kept_checkout_identity(
-        &self,
-        index: usize,
-        workspace: &str,
-    ) -> Option<(String, Option<String>)> {
-        self.sessions(index).core.as_ref().and_then(|session| {
-            let workspace = session.workspace(workspace)?;
-            let tree = workspace.worktree.as_ref().filter(|tree| tree.linked)?;
-            Some((tree.key.clone(), workspace.branch.clone()))
-        })
-    }
-
-    /// Closes a removed checkout's workspace, or reports why it stayed in
-    /// the dialog that asked, offering force for one with changes.
-    fn finish_kept_removal(
-        &mut self,
-        request: &str,
-        scope: &crate::browser::Scope,
-        workspace: &str,
-        result: crate::Result<()>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let asked = self
-            .menu
-            .deletion
-            .as_mut()
-            .filter(|deletion| deletion.pending.as_deref() == Some(request));
-        if let Some(deletion) = asked {
-            deletion.pending = None;
-            if let Err(error) = &result {
-                deletion.force |= matches!(
-                    error,
-                    crate::Error::Remote(sheprd_remote::Error::Work(work::Error::Dirty))
-                );
-                self.menu.error = Some(error.localize());
-                cx.notify();
-                return;
-            }
-            self.dismiss_menu(window, cx);
-        }
-        match result {
-            Ok(()) => self.close_kept_workspace_in(scope, workspace, window, cx),
-            Err(error) => {
-                self.local_error = Some(error.localize());
-                cx.notify();
-            }
-        }
-    }
-}
-
-/// Removes the kept linked checkout at `path` on `target` when it is still
-/// the repository and branch `identity` says. Blocking: call only on the
-/// background executor.
-pub(crate) fn remove_kept_checkout_on(
-    target: &ConnectTarget,
-    identity: Option<(String, Option<String>)>,
-    path: &str,
-    force: bool,
-    merged: Option<&crate::merged_cleanup::Candidate>,
-    cancelled: &AtomicBool,
-) -> crate::Result<()> {
-    let host = work::host_for_kept(target)?;
-    // A directory can be replaced while a dialog or archive is open. Its
-    // old workspace never authorizes the replacement.
-    let (key, branch) = identity.ok_or(crate::Error::StaleWorkspace)?;
-    let current = work::identity(&host, path, cancelled)?;
-    if !current.linked || current.key != key || current.branch != branch {
-        return Err(crate::Error::StaleWorkspace);
-    }
-    if let Some(candidate) = merged {
-        crate::merged_cleanup::verify_kept_removal_on(target, candidate, path, cancelled)?;
-    }
-    work::remove(&host, path, force, cancelled).map_err(crate::Error::from)
 }
 
 impl From<work::Checkout> for Entry {
@@ -913,3 +786,6 @@ impl From<work::Checkout> for Entry {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
