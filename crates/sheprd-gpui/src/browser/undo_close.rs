@@ -168,8 +168,21 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let focused = self.core_terminals.tab_holds_focus(id, window, cx);
+        let group = (self.browser_key())
+            .and_then(|key| self.browser.layouts.get(&key))
+            .map(|layout| layout.owner(&Pick::Page(id)));
         if !self.defer_core_tab_close(id, cx) {
             self.close_browser_tab(id, window, cx);
+            return;
+        }
+        // The keyboard goes to the tab shown in its place, as it does when a
+        // tab closes at once, not to the hidden tab's pane.
+        if focused
+            && let Some(group) = group
+            && let Some(shown) = self.group_pick(group)
+        {
+            self.show_group_tab(group, shown, window, cx);
         }
     }
 
@@ -302,7 +315,9 @@ impl SheprdWindow {
                         let _ = handle.request(&boot, Method::TabClose, params);
                     }
                 }
-                Waiting::Core { id, .. } => self.flush_core_close(id, cx),
+                Waiting::Core { id, workspace } => {
+                    self.flush_core_close(&entry.scope, id, &workspace, cx);
+                }
             }
         }
     }
@@ -410,15 +425,30 @@ impl SheprdWindow {
         Outcome::Done
     }
 
-    /// Closes herdr-core tab `id` at once as the window goes, and asks its
-    /// terminals to end, as no later tick of this window will.
-    fn flush_core_close(&mut self, id: TabId, cx: &mut gpui::App) {
-        let host = self.core_terminals.host_of(id);
-        let terminals: Vec<_> = (self.core_terminals.tab_terminals(id).into_iter())
-            .cloned()
-            .collect();
-        Store::update(cx, |store| store.close(id));
-        for terminal in terminals {
+    /// Closes herdr-core tab `id` of `workspace` on `scope` at once as the
+    /// window goes, and asks its terminals to end, as no later tick of this
+    /// window will. A tab another window moved to another workspace is left
+    /// open there. Only the terminals the store's copy of the tab lists, and
+    /// no other tab holds, end: this window's copy may be stale.
+    fn flush_core_close(&mut self, scope: &Scope, id: TabId, workspace: &str, cx: &mut gpui::App) {
+        let ending = Store::update(cx, |store| {
+            let tab = store.get(id)?;
+            if tab.scope != *scope || tab.workspace_id != workspace {
+                return None;
+            }
+            let tab = store.close(id)?;
+            let Some(Location::CoreTerminal { panes, .. }) = &tab.location else {
+                return None;
+            };
+            let host = crate::core_terminals::Host::of(&tab.scope);
+            let unheld = store.pending_ending();
+            let ending: Vec<_> = (panes.terminals().into_iter())
+                .map(|terminal| (host.clone(), terminal.clone()))
+                .filter(|queued| unheld.contains(queued))
+                .collect();
+            Some(ending)
+        });
+        for (host, terminal) in ending.into_iter().flatten() {
             self.end_core_terminal(&host, terminal);
         }
     }

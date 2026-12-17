@@ -8,7 +8,7 @@ use crate::{
     SheprdWindow,
     browser::{ClosedCoreTab, ClosedTab, Location, Pick, Store, TabId},
     config::{TerminalBackend, UndoCloseTab},
-    core_terminals::{Host, Purpose},
+    core_terminals::{Host, Purpose, panes::Panes},
 };
 use gpui::{Entity, VisualTestContext};
 use sheprd_backend::{RunState, TerminalInfo};
@@ -190,4 +190,76 @@ fn with_undo_a_closed_tab_closes_once_its_window_passes(cx: &mut gpui::TestAppCo
         last_closed(&view, cx),
         Some(ClosedTab::Core(closed)) if closed.name.as_deref() == Some("api")
     ));
+}
+
+/// Closes `tab` with undo on, then lets the window go before it is due.
+fn close_then_flush(
+    view: &Entity<SheprdWindow>,
+    cx: &mut VisualTestContext,
+    tab: TabId,
+    meanwhile: impl FnOnce(&mut gpui::App),
+) -> Vec<(Host, sheprd_backend::TerminalId)> {
+    undo(view, cx, 10);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.close_tab_with_undo(tab, window, cx)));
+    assert!(hidden(view, cx, tab));
+    cx.update(|_, cx| meanwhile(cx));
+    cx.update(|_, cx| view.update(cx, |view, cx| view.flush_undo_close(cx)));
+    view.read_with(cx, |view, _| {
+        view.core_terminals.unended.lock().unwrap().clone()
+    })
+}
+
+#[gpui::test]
+fn with_undo_the_keyboard_leaves_a_hidden_tab(cx: &mut gpui::TestAppContext) {
+    let (view, cx, tab) = api_tab(cx);
+    undo(&view, cx, 10);
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .core_terminals
+                .tab_holds_focus(tab, window, cx)
+        );
+        view.update(cx, |view, cx| view.close_tab_with_undo(tab, window, cx));
+        assert!(
+            !view
+                .read(cx)
+                .core_terminals
+                .tab_holds_focus(tab, window, cx)
+        );
+    });
+    assert!(hidden(&view, cx, tab));
+}
+
+#[gpui::test]
+fn a_window_going_ends_its_waiting_tabs_terminals(cx: &mut gpui::TestAppContext) {
+    let (view, cx, tab) = api_tab(cx);
+    let ended = close_then_flush(&view, cx, tab, |_| {});
+    assert_eq!(ended, vec![(Host::Local, id("a"))]);
+    cx.update(|_, cx| assert!(cx.global::<Store>().get(tab).is_none()));
+}
+
+#[gpui::test]
+fn a_window_going_spares_a_terminal_another_tab_holds(cx: &mut gpui::TestAppContext) {
+    let (view, cx, tab) = api_tab(cx);
+    let (scope, workspace) = view.read_with(cx, |view, _| view.browser_key().unwrap());
+    let ended = close_then_flush(&view, cx, tab, |cx| {
+        // Another window moved the pane to a tab of its own meanwhile.
+        let location = Location::core_terminal(Panes::single(id("a")), false);
+        Store::update(cx, |store| {
+            store.open(scope, &workspace, Some(location), None)
+        });
+    });
+    assert_eq!(ended, Vec::new());
+    cx.update(|_, cx| assert!(cx.global::<Store>().get(tab).is_none()));
+}
+
+#[gpui::test]
+fn a_window_going_leaves_a_waiting_tab_moved_elsewhere_open(cx: &mut gpui::TestAppContext) {
+    let (view, cx, tab) = api_tab(cx);
+    let ended = close_then_flush(&view, cx, tab, |cx| {
+        // Another window moved the tab to another workspace meanwhile.
+        Store::update(cx, |store| store.move_to_workspace(tab, "elsewhere"));
+    });
+    assert_eq!(ended, Vec::new());
+    cx.update(|_, cx| assert!(cx.global::<Store>().get(tab).is_some()));
 }
