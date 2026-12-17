@@ -1,4 +1,14 @@
-# Использование Codex: недопустимое значение и сбой.
+# Использование плана Codex в панели использования.
 
-usage-codex-value = Недопустимое значение использования Codex: { $value }
-usage-codex-failed = Не удалось прочитать использование Codex: { $error }
+## Отчёт: лимит code review и кредиты аккаунта. Названия планов оставлены
+## как их отправляет ChatGPT.
+
+# Лимит на code review в Codex.
+usage-codex-code-review = Code review
+# Кредиты, которые досрочно сбрасывают достигнутый лимит; значение — сколько осталось.
+usage-codex-reset-credits = Кредиты сброса лимита
+usage-codex-available = Доступно
+usage-codex-credits = Кредиты
+usage-codex-balance = Баланс
+# Кредитный баланс без лимита.
+usage-codex-unlimited = Безлимитно
