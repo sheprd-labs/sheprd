@@ -95,7 +95,8 @@ settings-remote-idle-never = Никогда
 settings-remote-devices-none = Пока ни одно устройство не сопряжено.
 settings-remote-devices-count = { $count ->
         [one] { $count } устройство может управлять вашими чатами.
-       *[other] Устройств, которые могут управлять вашими чатами: { $count }.
+        [few] { $count } устройства могут управлять вашими чатами.
+       *[other] { $count } устройств могут управлять вашими чатами.
     }
 settings-remote-device-revoke-ask = Отозвать его? Его сессии сразу завершатся, а уведомления перестанут приходить — здесь и на машинах, с которыми оно было сопряжено отсюда.
 settings-remote-device-cancel = Отмена
@@ -107,7 +108,8 @@ settings-remote-pair-off = Включите удалённое управлен�
 settings-remote-pair-ready = Отсканируйте код камерой телефона, затем подтвердите телефон здесь.
 settings-remote-pair-connected = { $count ->
         [one] Подключён { $count } телефон.
-       *[other] Подключено телефонов: { $count }.
+        [few] Подключено { $count } телефона.
+       *[other] Подключено { $count } телефонов.
     } Отсканируйте код камерой другого телефона, чтобы добавить его.
 settings-remote-pair-button = Сопрячь устройство…
 settings-remote-pair-no-window = Откройте окно Sheprd, чтобы сопрячь устройство.

@@ -1,6 +1,7 @@
 locks-confirm-unlock-title = { $count ->
-    [one] Снять 1 блокировку файла?
-   *[other] Снять блокировки файлов: { $count }?
+    [one] Снять { $count } блокировку файла?
+    [few] Снять { $count } блокировки файлов?
+   *[other] Снять { $count } блокировок файлов?
 }
 locks-confirm-unlock-note = Эти пути удерживает другая вкладка. Снятие её блокировки позволит редактировать одновременно и может привести к конфликтующим изменениям.
 locks-confirm-unlock-row = { $path } — удерживает { $owner } ({ $provenance })
@@ -10,8 +11,9 @@ locks-confirm-unlock-confirm = Снять блокировку
 locks-badge-holding-aria = Удерживаются блокировки файлов — нажмите, чтобы управлять
 locks-badge-waiting-aria = Ожидание блокировки файла — нажмите, чтобы посмотреть
 locks-tooltip-holding-header = { $count ->
-    [one] Удерживается 1 блокировка файла:
-   *[other] Удерживаются блокировки файлов: { $count }:
+    [one] Удерживается { $count } блокировка файла:
+    [few] Удерживаются { $count } блокировки файлов:
+   *[other] Удерживаются { $count } блокировок файлов:
 }
 locks-tooltip-waiting-header = Ожидание блокировки файла:
 locks-tooltip-lock-line = { $path } ({ $provenance }, { $ttl })

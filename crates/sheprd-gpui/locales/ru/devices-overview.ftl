@@ -88,7 +88,8 @@ devices-overview-map-route-relay = Релеи
 devices-overview-map-route-wsl = WSL
 devices-overview-map-route-cloud = Облако
 devices-overview-map-route-count = { $count ->
-    [one] 1 устройство
-   *[other] устройств: { $count }
+    [one] { $count } устройство
+    [few] { $count } устройства
+   *[other] { $count } устройств
 }
 devices-overview-map-too-big = Слишком много устройств, чтобы нарисовать карту.

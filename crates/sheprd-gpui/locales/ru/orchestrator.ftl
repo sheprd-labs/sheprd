@@ -27,8 +27,9 @@ orchestrator-chat-picked = Запускается с { $settings } — посл�
 # Заголовок списка, фильтры и сортировка.
 orchestrator-no-repositories-yet = Репозиториев пока нет
 orchestrator-projects = { $count ->
-    [one] 1 проект
-   *[other] Проектов: { $count }
+    [one] { $count } проект
+    [few] { $count } проекта
+   *[other] { $count } проектов
 }
 orchestrator-no-github-remote = нет удалённого репозитория GitHub
 orchestrator-dispatch-agent = Запустить агента
@@ -70,6 +71,7 @@ orchestrator-banner-of = { $project }: { $text }
 # Метка проблем в заголовке, для чтения вслух, и список, который она открывает.
 orchestrator-problems = { $count ->
     [one] Проект требует внимания
+   [few] Проекта требуют внимания: { $count }
    *[other] Проектов требуют внимания: { $count }
 }
 orchestrator-problems-title = Проблемы синхронизации
@@ -77,7 +79,8 @@ orchestrator-problems-copy = Скопировать подробности
 # Баннер для проектов, которые синхронизировались, а потом остановились ($projects).
 orchestrator-problems-stopped = { $count ->
     [one] { $projects } перестал синхронизироваться
-   *[other] Проекты перестали синхронизироваться ({ $count }): { $projects }
+    [few] { $count } проекта перестали синхронизироваться: { $projects }
+   *[other] { $count } проектов перестали синхронизироваться: { $projects }
 }
 # Группа проблем в списке с именами проектов ($projects).
 orchestrator-problem-read-only = { $projects }: общие данные созданы более новым Sheprd, поэтому они доступны только для чтения, пока вы не обновитесь
@@ -88,7 +91,8 @@ orchestrator-problem-dolt = Сервер Beads Dolt не запущен для {
 orchestrator-problem-beads-missing = Beads не установлен на компьютере с { $projects }
 orchestrator-problem-unreachable = { $count ->
     [one] Не удалось связаться с компьютером, на котором находится { $projects }
-   *[other] Не удалось связаться с компьютерами, на которых находятся { $projects }
+    [few] Не удалось связаться с компьютерами ({ $count }), на которых находятся { $projects }
+   *[other] Не удалось связаться с компьютерами ({ $count }), на которых находятся { $projects }
 }
 orchestrator-problem-capped = Для { $projects } показаны только самые новые элементы
 # Первые несколько проектов ($names), затем сколько ещё.
@@ -272,7 +276,7 @@ orchestrator-opened-by = { $author } открыл(а) { $ago }
 orchestrator-opened = открыто { $ago }
 orchestrator-updated = обновлено { $ago }
 orchestrator-pull-request-size = +{ $additions } −{ $deletions } в { $files ->
-    [one] 1 файле
+    [one] { $files } файле
    *[other] файлах: { $files }
 }
 
@@ -301,35 +305,38 @@ orchestrator-no-description = Описание не указано.
 orchestrator-commented = прокомментировал(а)
 orchestrator-reviewed = { $count ->
     [0] проверил(а)
-    [one] проверил(а) · 1 комментарий
-   *[other] проверил(а) · комментариев: { $count }
+    [one] проверил(а) · { $count } комментарий
+    [few] проверил(а) · { $count } комментария
+   *[other] проверил(а) · { $count } комментариев
 }
 orchestrator-summary-approved = одобрили: { $count }
 orchestrator-summary-changes = запросили изменения: { $count }
 orchestrator-summary-open-threads = { $count ->
-    [one] 1 открытая ветка
-   *[other] открытых веток: { $count }
+    [one] { $count } открытая ветка
+    [few] { $count } открытых ветки
+   *[other] { $count } открытых веток
 }
 orchestrator-summary-resolved = решено: { $count }
 orchestrator-summary-comments = { $comments ->
-    [one] 1 комментарий
+    [one] { $comments } комментарий
    *[other] комментариев: { $comments }
 } от { $people ->
-    [one] 1 человека
+    [one] { $people } человека
    *[other] человек: { $people }
 }
 # Свёрнутая решённая ветка; «Показать» разворачивает её.
 orchestrator-thread-show = { $replies ->
     [0] Показать
-    [one] 1 ответ · Показать
+    [one] { $replies } ответ · Показать
    *[other] ответов: { $replies } · Показать
 }
 orchestrator-thread-resolved = Решено
 orchestrator-thread-state-resolved = решено
 orchestrator-thread-state-open = открыто
 orchestrator-replies = { $count ->
-    [one] 1 ответ
-   *[other] ответов: { $count }
+    [one] { $count } ответ
+    [few] { $count } ответа
+   *[other] { $count } ответов
 }
 orchestrator-comment = Комментировать
 # Отмечает автора, который является приложением, а не человеком.

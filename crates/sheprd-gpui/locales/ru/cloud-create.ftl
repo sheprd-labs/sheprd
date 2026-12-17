@@ -4,6 +4,15 @@
 
 cloud-create-title = { $count ->
         [one] Создать { $count } { $provider } { $kind }?
+        [few] Создать { $count } { $provider } { $kind ->
+            [machine] машины
+            [sandbox] песочницы
+            [workspace] рабочих пространства
+            [container] контейнера
+            [VM] виртуальные машины
+            [sprite] спрайта
+           *[other] { $kind }
+        }?
        *[other] Создать { $count } { $provider } { $kind ->
             [machine] машин
             [sandbox] песочниц
@@ -30,11 +39,13 @@ cloud-create-submit = Создать { $count }
 cloud-create-done-title = Облачные устройства созданы
 cloud-create-done = { $total ->
         [one] { $ready } из { $total } нового облачного устройства готово. Выберите его в списке устройств.
+        [few] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств.
        *[other] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств.
     }
 # $device — имя первого устройства с ошибкой.
 cloud-create-done-failed = { $total ->
         [one] { $ready } из { $total } нового облачного устройства готово. Выберите его в списке устройств. Не удалось: { $failed }. { $device }: { $error }
+        [few] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств. Не удалось: { $failed }. { $device }: { $error }
        *[other] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств. Не удалось: { $failed }. { $device }: { $error }
     }
 cloud-create-unknown-error = неизвестная ошибка

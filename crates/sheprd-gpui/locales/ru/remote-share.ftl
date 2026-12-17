@@ -52,12 +52,12 @@ remote-share-expiry-12h = 12 часов
 remote-share-expiry-custom = Свой срок
 remote-share-expiry-minutes = { $minutes } мин
 remote-share-expiry-hours = { $hours ->
-    [one] 1 час
+    [one] { $hours } час
    *[other] { $hours } ч
 }
 remote-share-expiry-hours-minutes = { $hours } ч { $minutes } мин
 remote-share-expiry-days = { $days ->
-    [one] 1 день
+    [one] { $days } день
    *[other] { $days } дн.
 }
 remote-share-expiry-hint = Вы можете прекратить общий доступ раньше в любой момент.
@@ -72,7 +72,8 @@ remote-share-preview-empty-from-now = Предыдущие сообщения н
 remote-share-preview-empty = Пока нет сообщений, которыми можно поделиться.
 remote-share-preview-count = { $count ->
     [one] Гостям видно { $count } сообщение
-   *[other] Гостям видно сообщений: { $count }
+    [few] Гостям видно { $count } сообщения
+   *[other] Гостям видно { $count } сообщений
 }
 remote-share-preview-warning = Выбранный текст передаётся как есть и не редактируется автоматически.
 remote-share-preview-role-user = Вы

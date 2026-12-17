@@ -5,6 +5,7 @@ settings-cloud-opensandbox-note = Создавайте песочницы на �
 settings-cloud-opensandbox-not-configured = Не настроено. Проверьте URL сервера, добавьте его API-ключ и сохраните.
 settings-cloud-opensandbox-sandboxes = { $count ->
         [one] Подключено. На сервере { $count } песочница, созданная здесь.
+       [few] Подключено. На сервере песочницы, созданные здесь: { $count }.
        *[other] Подключено. На сервере песочниц, созданных здесь: { $count }.
     }
 settings-cloud-opensandbox-unusable = Не удалось использовать сервер: { $error }

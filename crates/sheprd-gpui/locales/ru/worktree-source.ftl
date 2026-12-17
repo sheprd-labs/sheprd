@@ -25,18 +25,22 @@ worktree-source-name = Имя
 # Сколько строк показывает поиск из общего числа.
 worktree-source-count-existing = { $total ->
         [one] { $shown } из { $total } рабочей копии, не открытой в Sheprd
+        [few] { $shown } из { $total } рабочих копий, не открытых в Sheprd
        *[other] { $shown } из { $total } рабочих копий, не открытых в Sheprd
     }
 worktree-source-count-branches = { $total ->
         [one] { $shown } из { $total } локальной ветки без рабочей копии
+        [few] { $shown } из { $total } локальных веток без рабочей копии
        *[other] { $shown } из { $total } локальных веток без рабочей копии
     }
 worktree-source-count-pull-requests = { $total ->
         [one] { $shown } из { $total } открытого pull request
+        [few] { $shown } из { $total } открытых pull request'ов
        *[other] { $shown } из { $total } открытых pull request'ов
     }
 worktree-source-count-issues = { $total ->
         [one] { $shown } из { $total } открытой задачи
+        [few] { $shown } из { $total } открытых задач
        *[other] { $shown } из { $total } открытых задач
     }
 worktree-source-no-matching-checkouts = Подходящих рабочих копий нет.
@@ -68,6 +72,7 @@ worktree-source-no-checkout-path = Демон не сообщил путь но�
 worktree-source-search-worktrees = Поиск рабочих деревьев...
 worktree-source-count-worktrees = { $total ->
         [one] { $shown } из { $total } рабочего дерева
+        [few] { $shown } из { $total } рабочих деревьев
        *[other] { $shown } из { $total } рабочих деревьев
     }
 # Рядом с рабочей копией, которую уже открыло рабочее пространство Herdr.

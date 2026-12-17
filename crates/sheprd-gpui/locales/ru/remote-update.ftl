@@ -46,6 +46,7 @@ remote-update-item-this-computer-only = этот компьютер
 remote-update-skipped-heading = Пропущено
 remote-update-all-note = Каждая машина загрузит подписанный релиз, установит его и перезапустится. Терминалы и агенты продолжат работать.
 remote-update-all-confirm = { $count ->
-    [one] Обновить 1 компьютер
-   *[other] Обновить все: { $count }
+    [one] Обновить { $count } компьютер
+    [few] Обновить все { $count } компьютера
+   *[other] Обновить все { $count } компьютеров
 }

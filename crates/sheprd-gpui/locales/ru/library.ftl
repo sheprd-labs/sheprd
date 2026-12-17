@@ -59,7 +59,8 @@ library-sent = Отправлено
 library-shared = Использовалось
 library-shared-times = { $count ->
         [one] { $count } раз
-       *[other] раз: { $count }
+        [few] { $count } раза
+       *[other] { $count } раз
     }
 
 # В боковой панели чата.
@@ -77,7 +78,8 @@ library-purge-counting = Подсчёт на каждом компьютере�
 library-purge-nothing = Ничего настолько старого нет.
 library-purge-count = { $count ->
         [one] { $count } файл, { $size }
-       *[other] файлов: { $count }, { $size }
+        [few] { $count } файла, { $size }
+       *[other] { $count } файлов, { $size }
     }
 library-purge-silent = Не удалось связаться, поэтому без изменений: { $hosts }.
 library-purge-cancel = Отмена
@@ -85,6 +87,7 @@ library-purge-submit = Очистить файлы
 library-purging = Очистка старых файлов…
 library-purge-done = { $count ->
         [one] Очищен { $count } файл, { $size }.
-       *[other] Очищено файлов: { $count }, { $size }.
+        [few] Очищено { $count } файла, { $size }.
+       *[other] Очищено { $count } файлов, { $size }.
     }
 library-this-computer = этот компьютер

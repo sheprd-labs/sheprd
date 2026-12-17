@@ -85,13 +85,15 @@ fan-out-no-changes = Изменений пока нет
 fan-out-diff-files =
     { $count ->
         [one] { $count } файл
-       *[other] файлов: { $count }
+        [few] { $count } файла
+       *[other] { $count } файлов
     }
 fan-out-diff-untracked = неотслеживаемых: { $count }
 fan-out-diff-commits =
     { $count ->
         [one] { $count } коммит
-       *[other] коммитов: { $count }
+        [few] { $count } коммита
+       *[other] { $count } коммитов
     }
 fan-out-reading-changes = Чтение изменений...
 # $changes — последние изменения дорожки; $reason — почему их не удалось прочитать снова.
@@ -101,7 +103,8 @@ fan-out-changes-unread = Изменения не прочитаны: { $reason }
 fan-out-not-removed =
     { $count ->
         [one] Не удалось удалить { $count } рабочее дерево: { $error }
-       *[other] Не удалось удалить рабочие деревья ({ $count }): { $error }
+        [few] Не удалось удалить { $count } рабочих дерева: { $error }
+       *[other] Не удалось удалить { $count } рабочих деревьев: { $error }
     }
 
 # Короткие уведомления поверх терминала.
@@ -114,6 +117,7 @@ fan-out-interrupted =
 fan-out-prompted =
     { $total ->
         [one] Разветвление: промпт отправлен { $running } из { $total } агента. Сравните их из меню рабочего пространства.
-       *[other] Разветвление: промпт отправлен агентам: { $running } из { $total }. Сравните их из меню рабочего пространства.
+        [few] Разветвление: промпты отправлены { $running } из { $total } агентов. Сравните их из меню рабочего пространства.
+       *[other] Разветвление: промпты отправлены { $running } из { $total } агентов. Сравните их из меню рабочего пространства.
     }
 fan-out-kept = Одна дорожка оставлена; остальные удалены

@@ -20,7 +20,8 @@ window-input-refused = Ввод не отправлен
 window-input-discarded =
     { $count ->
         [one] { $reason } (отброшен { $count } удерживаемый ввод)
-       *[other] { $reason } (отброшено удерживаемых вводов: { $count })
+        [few] { $reason } (отброшено { $count } удерживаемых ввода)
+       *[other] { $reason } (отброшено { $count } удерживаемых вводов)
     }
 window-input-accessibility-failed = Ввод специальных возможностей не отправлен: { $error }
 
@@ -65,7 +66,8 @@ window-input-copy-file = Файл
 window-input-copy-files =
     { $count ->
         [one] { $count } файл
-       *[other] Файлов: { $count }
+        [few] { $count } файла
+       *[other] { $count } файлов
     }
 window-input-copying = Копирование...
 window-input-copy-finishing = Завершение копирования...

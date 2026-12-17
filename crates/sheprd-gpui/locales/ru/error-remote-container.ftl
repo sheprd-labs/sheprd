@@ -14,6 +14,7 @@ error-remote-container-name-taken = Контейнер или том с имен
 error-remote-container-not-ours = { $name } в движке не был создан Sheprd для этого устройства, поэтому его не тронули.
 # $count — лимит [container] max_containers.
 error-remote-container-limit = { $count ->
+   [few] Уже запущено { $count } контейнера — это максимум, разрешённый [container] max_containers. Сначала удалите один из них.
    *[other] Уже запущено { $count } контейнеров — это максимум, разрешённый [container] max_containers. Сначала удалите один из них.
 }
 error-remote-container-cancelled = Отменено.

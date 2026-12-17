@@ -22,6 +22,7 @@ window-notices-skill-installed-at = Навык браузера установл
 window-notices-skill-installed-places =
     { $count ->
         [one] Навык браузера установлен в { $count } месте
+        [few] Навык браузера установлен в { $count } местах
        *[other] Навык браузера установлен в { $count } местах
     }
 # Одноразовое предложение установить навыки агента.
@@ -73,5 +74,6 @@ window-notices-auto-pulled-branch = Ветка { $branch } обновлена и
 window-notices-auto-pulled-branches =
     { $count ->
         [one] Из remote обновлена { $count } ветка
+       [few] Из remote обновлено ветки: { $count }
        *[other] Из remote обновлено веток: { $count }
     }

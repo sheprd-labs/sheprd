@@ -5,6 +5,7 @@ settings-cloud-daytona-note = Создавайте песочницы Daytona и
 settings-cloud-daytona-not-configured = Не настроено. Проверьте URL API, добавьте API-ключ и сохраните.
 settings-cloud-daytona-sandboxes = { $count ->
         [one] Подключено. Ключ видит { $count } песочницу.
+       [few] Подключено. Ключ видит песочницы: { $count }.
        *[other] Подключено. Ключ видит песочниц: { $count }.
     }
 settings-cloud-daytona-key-environment = Задаётся переменной HERDR_DAYTONA_API_KEY, которая имеет приоритет.

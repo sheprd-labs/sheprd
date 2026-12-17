@@ -50,6 +50,7 @@ settings-cloud-setup-none = Собственного скрипта настро
 # Под первыми строками пользовательского скрипта: сколько строк ещё.
 settings-cloud-setup-more = { $count ->
         [one] … ещё { $count } строка
+       [few] … ещё строки: { $count }
        *[other] … ещё строк: { $count }
     }
 settings-cloud-setup-edit = Редактировать скрипт настройки в файле конфигурации

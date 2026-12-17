@@ -38,8 +38,9 @@ chat-rail-merge-blocked = Заблокировано
 chat-rail-merge-behind = Отстаёт
 chat-rail-checks-passed = пройдено { $passed } из { $total } проверок
 chat-rail-checks-all-passed = { $total ->
-    [one] ✓ 1 проверка пройдена
-   *[other] ✓ пройдено проверок: { $total }
+    [one] ✓ { $total } проверка пройдена
+    [few] ✓ { $total } проверки пройдены
+   *[other] ✓ { $total } проверок пройдено
 }
 chat-rail-checks-more = ещё { $count }
 chat-rail-check-failed = ошибка
@@ -64,12 +65,14 @@ chat-rail-merge-why-draft = Черновик
 chat-rail-merge-why-conflicts = Конфликты с { $base }
 chat-rail-merge-why-behind = Отстаёт от { $base }
 chat-rail-merge-why-failed = { $count ->
-    [one] 1 проверка с ошибкой
-   *[other] проверок с ошибкой: { $count }
+    [one] { $count } проверка с ошибкой
+    [few] { $count } проверки с ошибкой
+   *[other] { $count } проверок с ошибкой
 }
 chat-rail-merge-why-pending = { $count ->
-    [one] Ожидание 1 проверки
-   *[other] Ожидание проверок: { $count }
+    [one] Ожидание { $count } проверки
+    [few] Ожидание { $count } проверок
+   *[other] Ожидание { $count } проверок
 }
 chat-rail-merge-why-blocked = Заблокировано правилами ветки
 chat-rail-merge-why-unknown = Ожидание, пока GitHub проверит возможность слияния

@@ -36,16 +36,16 @@ settings-fleet-reason-compromised = Скомпрометировано
 settings-fleet-reason-retired = Выведено из эксплуатации
 settings-fleet-remove-only = Удалено везде; то, что оно добавило, остаётся.
 settings-fleet-remove-with = Удалено везде вместе с тем, что оно добавило: { $members ->
-    [one] 1 участник
+    [one] { $members } участник
    *[other] участников: { $members }
 } и { $hosts ->
-    [one] 1 хост
+    [one] { $hosts } хост
    *[other] хостов: { $hosts }
 }.
 
 settings-fleet-host-line = Добавил(а) { $member } · { $allowed ->
     [0] нет разрешённых компьютеров
-    [one] разрешён 1 компьютер
+    [one] разрешён { $allowed } компьютер
    *[other] разрешено компьютеров: { $allowed }
 }
 settings-fleet-host-held = Два участника добавили его с разными ключами: откройте его с компьютера, который может их проверить.
@@ -99,17 +99,18 @@ settings-fleet-scrub = Удалить доступ fleet
 settings-fleet-scrub-ask = Удалить все способы, которыми fleet получает доступ к этой учётной записи: его строки authorized_keys и записи relay agent. Ничего не подписывается; это только убирает доступ.
 settings-fleet-scrub-description = Последнее средство для машины, до которой не может добраться ни один участник: удаляет всё, что любой fleet записал на неё.
 settings-fleet-unsaved = { $count ->
-    [one] Не удалось добавить в «Устройства» 1 хост fleet
-   *[other] Не удалось добавить в «Устройства» хосты fleet: { $count }
+    [one] Не удалось добавить в «Устройства» { $count } хост fleet
+    [few] Не удалось добавить в «Устройства» { $count } хоста fleet
+   *[other] Не удалось добавить в «Устройства» { $count } хостов fleet
 }
 
 settings-fleet-join-card = У { $machine } уже есть fleet
 settings-fleet-join-card-description = { $members ->
-    [one] 1 участник
+    [one] { $members } участник
    *[other] Участников: { $members }
 } и { $hosts ->
     [0] нет хостов
-    [one] 1 хост
+    [one] { $hosts } хост
    *[other] хостов: { $hosts }
 }. Присоединение позволит им обращаться к этому компьютеру, а этому компьютеру — к ним. { $machine } допустит его сразу: этот Sheprd подключается к нему по SSH.
 settings-fleet-join-card-join = Присоединиться к fleet { $machine }
@@ -118,7 +119,8 @@ settings-fleet-join-card-create = Создать свой
 
 settings-fleet-invite-card = { $count ->
     [one] Компьютер, до которого вы можете добраться, не в вашем fleet
-   *[other] Компьютеры, до которых вы можете добраться, не в вашем fleet: { $count }
+    [few] Компьютера, до которых вы можете добраться, нет в вашем fleet: { $count }
+   *[other] Компьютеров, до которых вы можете добраться, нет в вашем fleet: { $count }
 }
 settings-fleet-invite-card-description = { $machines }. Приглашение { $count ->
     [one] позволит каждому участнику открывать на нём терминалы, а ему — на ваших.
@@ -126,13 +128,15 @@ settings-fleet-invite-card-description = { $machines }. Приглашение {
 }
 settings-fleet-invite-card-invite = { $count ->
     [one] Пригласить его
+    [few] Пригласить все: { $count }
    *[other] Пригласить все: { $count }
 }
 settings-fleet-invite-card-later = Не сейчас
 
 settings-fleet-share-plain-card = { $count ->
     [one] Обычный SSH-хост, до которого вы можете добраться, не в вашем fleet
-   *[other] Обычные SSH-хосты, до которых вы можете добраться, не в вашем fleet: { $count }
+    [few] Обычных SSH-хоста, до которых вы можете добраться, нет в вашем fleet: { $count }
+   *[other] Обычных SSH-хостов, до которых вы можете добраться, нет в вашем fleet: { $count }
 }
 settings-fleet-share-plain-card-description = { $machines }. Общий доступ установит sheprd-relay-agent на { $count ->
     [one] нём
@@ -143,6 +147,7 @@ settings-fleet-share-plain-card-description = { $machines }. Общий дост
 } по SSH.
 settings-fleet-share-plain-card-share = { $count ->
     [one] Поделиться им
+    [few] Поделиться всеми: { $count }
    *[other] Поделиться всеми: { $count }
 }
 
@@ -153,27 +158,32 @@ settings-fleet-admit = Допустить
 
 settings-fleet-update-card-title = { $count ->
     [one] В вашем fleet доступно обновление Sheprd
-   *[other] Обновления Sheprd доступны на компьютерах fleet: { $count }
+    [few] Обновления Sheprd доступны на { $count } компьютерах fleet
+   *[other] Обновления Sheprd доступны на { $count } компьютерах fleet
 }
 settings-fleet-update-card-description = { $machines }. Каждый загрузит подписанный релиз, установит его и перезапустится (этот компьютер — последним). Терминалы и агенты продолжат работать.
 settings-fleet-update-running-title = { $count ->
-    [one] Обновление Sheprd на 1 компьютере fleet
-   *[other] Обновление Sheprd на компьютерах fleet: { $count }
+    [one] Обновление Sheprd на { $count } компьютере fleet
+    [few] Обновление Sheprd на { $count } компьютерах fleet
+   *[other] Обновление Sheprd на { $count } компьютерах fleet
 }
 settings-fleet-update-running-description = Каждый компьютер загружает и устанавливает релиз, затем перезапускается. Терминалы и агенты продолжают работать.
 settings-fleet-update-failed-title = { $count ->
     [one] Обновление Sheprd в fleet не завершилось
+    [few] Обновления Sheprd в fleet не завершились: { $count }
    *[other] Обновления Sheprd в fleet не завершились: { $count }
 }
 settings-fleet-update-working = Обновление…
 settings-fleet-update-confirm = { $count ->
-    [one] Обновить 1 компьютер
-   *[other] Обновить все: { $count }
+    [one] Обновить { $count } компьютер
+    [few] Обновить все { $count } компьютера
+   *[other] Обновить все { $count } компьютеров
 }
 settings-fleet-update-row-title = Обновить Sheprd во всём fleet
 settings-fleet-update-row-description = { $count ->
-    [one] Проверить и обновить 1 доступный компьютер fleet за один шаг.
-   *[other] Проверить и обновить доступные компьютеры fleet за один шаг: { $count }.
+    [one] Проверить и обновить { $count } доступный компьютер fleet за один шаг.
+    [few] Проверить и обновить { $count } доступных компьютера fleet за один шаг.
+   *[other] Проверить и обновить { $count } доступных компьютеров fleet за один шаг.
 }
 settings-fleet-update-row-ask = Проверить и обновить { $machines }? Каждый загрузит подписанный релиз, установит его и перезапустится (этот компьютер — последним). Терминалы и агенты продолжат работать.
 settings-fleet-update-row-none = Сейчас ни один компьютер fleet нельзя обновить.

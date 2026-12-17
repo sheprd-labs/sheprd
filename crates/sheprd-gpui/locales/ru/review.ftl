@@ -37,6 +37,7 @@ review-changed-files = Изменённые файлы
 review-hide-viewed = Скрыть просмотренные
 review-files-changed = { $count ->
     [one] Изменён { $count } файл
+   [few] Изменено файла: { $count }
    *[other] Изменено файлов: { $count }
 }
 
@@ -54,6 +55,7 @@ review-load-diff = Загрузить diff
 review-try-again = Попробовать снова
 review-cut-short = { $count ->
     [one] Обрезано после { $count } строки
+    [few] Обрезано после { $count } строк
    *[other] Обрезано после { $count } строк
 }
 review-no-lines = Нет изменений для отображения
@@ -64,6 +66,7 @@ review-unreadable-too-large = Слишком большой для отобра�
 # Неизменённые строки, свёрнутые между двумя фрагментами.
 review-more-lines = { $count ->
     [one] ↕ ещё { $count } строка
+   [few] ↕ ещё строки: { $count }
    *[other] ↕ ещё строк: { $count }
 }
 

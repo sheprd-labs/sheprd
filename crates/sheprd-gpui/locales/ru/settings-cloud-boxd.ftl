@@ -5,6 +5,7 @@ settings-cloud-boxd-note = Создавайте машины boxd и испол�
 settings-cloud-boxd-not-configured = Не настроено. Проверьте URL API, добавьте API-ключ и сохраните.
 settings-cloud-boxd-count = { $count ->
         [one] Подключено. API-ключ видит { $count } машину, созданную здесь.
+       [few] Подключено. API-ключ видит машины, созданные здесь: { $count }.
        *[other] Подключено. API-ключ видит машин, созданных здесь: { $count }.
     }
 settings-cloud-boxd-api-url = URL API

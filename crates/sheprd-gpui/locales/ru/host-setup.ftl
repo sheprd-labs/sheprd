@@ -14,11 +14,11 @@ host-setup-reading-local = Чтение того, что есть на этом 
 host-setup-reading-hosts = Прочитано хостов: { $read } из { $total }…
 # $agents — названия продуктов агентов; $repos — количество репозиториев.
 host-setup-from-local = Как на этом компьютере: { $agents } и { $repos ->
-    [one] 1 репозиторий
+    [one] { $repos } репозиторий
    *[other] репозиториев: { $repos }
 }.
 host-setup-from-local-no-agents = Как на этом компьютере: { $repos ->
-    [one] 1 репозиторий
+    [one] { $repos } репозиторий
    *[other] репозиториев: { $repos }
 }. На нём нет агента кодинга, которого это окно устанавливает.
 host-setup-no-hosts = Нет других хостов для настройки. Сначала добавьте или включите устройство.
@@ -55,8 +55,9 @@ host-setup-progress-done = Установлено
 
 # $count — сколько элементов отмечено по всем хостам.
 host-setup-install = { $count ->
-    [one] Установить 1 элемент
-   *[other] Установить элементов: { $count }
+    [one] Установить { $count } элемент
+    [few] Установить { $count } элемента
+   *[other] Установить { $count } элементов
 }
 host-setup-continue = Продолжить
 host-setup-cancel = Отмена
@@ -81,10 +82,10 @@ host-setup-sign-in-not-opened = Не удалось открыть вход на
 
 # $installed, $failed, $signed и $skipped — количество элементов и входов.
 host-setup-done-body = { $installed ->
-    [one] Установлен 1 элемент
+    [one] Установлен { $installed } элемент
    *[other] Установлено элементов: { $installed }
 }, ошибок: { $failed }. { $signed ->
-    [one] Выполнен 1 вход
+    [one] Выполнен { $signed } вход
    *[other] Выполнено входов: { $signed }
 }, пропущено: { $skipped }.
 # $item — что не удалось установить; $error — почему.

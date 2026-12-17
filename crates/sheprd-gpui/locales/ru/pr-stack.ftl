@@ -15,8 +15,9 @@ pr-stack-open = Открыть #{ $number }
 # Вердикт о слиянии на этом уровне; он также включает открытые слои ниже.
 pr-stack-cant-merge = Пока нельзя слить
 pr-stack-ready = { $count ->
-    [one] Готов к слиянию
-   *[other] Готово к слиянию pull request'ов: { $count }
+    [one] Готов к слиянию { $count } pull request
+    [few] Готово к слиянию { $count } pull request'а
+   *[other] Готово к слиянию { $count } pull request'ов
 }
 pr-stack-ready-detail = { $count ->
     [one] Ниже больше нет открытых.
@@ -75,8 +76,9 @@ pr-stack-queue-remove = Убрать из очереди
 # pull request'ы, например "#1361, #1362"; $head — начало увиденного head-коммита;
 # $action — подпись кнопки способа слияния.
 pr-stack-confirm-merge-title = { $count ->
-    [one] Слить 1 pull request?
-   *[other] Слить pull request'ы: { $count }?
+    [one] Слить { $count } pull request?
+    [few] Слить { $count } pull request'а?
+   *[other] Слить { $count } pull request'ов?
 }
 pr-stack-confirm-merge-body = { $action } затронет { $numbers }, снизу вверх, на head-коммите { $head } для #{ $number }. GitHub отклонит действие, если ветка сдвинулась с тех пор.
 pr-stack-confirm-merge = Слить стек

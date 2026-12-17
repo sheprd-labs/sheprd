@@ -6,6 +6,7 @@ theme-picker-search = Поиск тем...
 # Сколько тем соответствует поиску, из общего числа.
 theme-picker-count = { $total ->
     [one] { $shown } из { $total } темы
+    [few] { $shown } из { $total } тем
    *[other] { $shown } из { $total } тем
 }
 theme-picker-empty = Подходящих тем не найдено. Попробуйте более короткий запрос.

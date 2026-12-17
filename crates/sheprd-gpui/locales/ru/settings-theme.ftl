@@ -23,11 +23,13 @@ settings-theme-search-placeholder = Поиск тем…
 settings-theme-count =
     { $total ->
         [one] { $shown } из { $total } темы
+        [few] { $shown } из { $total } тем
        *[other] { $shown } из { $total } тем
     }
 settings-theme-count-discovering =
     { $total ->
         [one] { $shown } из { $total } темы / поиск установленных тем…
+        [few] { $shown } из { $total } тем / поиск установленных тем…
        *[other] { $shown } из { $total } тем / поиск установленных тем…
     }
 settings-theme-empty = Подходящих тем нет. Попробуйте более короткий поиск.

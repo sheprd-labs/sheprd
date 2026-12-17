@@ -8,7 +8,8 @@ devices-discover-searching = Поиск: { $sources }…
 devices-discover-found = { $count ->
         [0] Поиск завершён. Устройства не найдены.
         [one] Поиск завершён. Найдено { $count } устройство.
-       *[other] Поиск завершён. Найдено устройств: { $count }.
+        [few] Поиск завершён. Найдено { $count } устройства.
+       *[other] Поиск завершён. Найдено { $count } устройств.
     }
 devices-discover-again = Искать снова
 # Где найден хост: пользовательский ~/.ssh/config. Tailscale и Bonjour

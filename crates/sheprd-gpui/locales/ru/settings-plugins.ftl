@@ -17,6 +17,7 @@ settings-plugins-detail-missing = { $scope } · не сообщается
 settings-plugins-status-labels = Метки статуса
 settings-plugins-status-labels-detail = { $count ->
         [one] Агенты · { $count } называет свой статус сам, например «{ $sample }»
+        [few] Агенты · { $count } называют свой статус сами, например «{ $sample }»
        *[other] Агенты · { $count } называют свой статус сами, например «{ $sample }»
     }
 settings-plugins-none = Ни один плагин или hook пока не сообщает пользовательские значения на подключённом хосте.

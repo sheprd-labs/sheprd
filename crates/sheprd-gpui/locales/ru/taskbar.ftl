@@ -3,5 +3,6 @@
 taskbar-attention =
     { $count ->
         [one] { $count } агент ждёт внимания
-       *[other] Агентов ждут внимания: { $count }
+        [few] { $count } агента ждут внимания
+       *[other] { $count } агентов ждут внимания
     }

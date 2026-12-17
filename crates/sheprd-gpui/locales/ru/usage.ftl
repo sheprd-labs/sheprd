@@ -83,11 +83,13 @@ usage-balance-of = { $amount } из { $total }
 # $count — то же число для выбора формы.
 usage-amount-credits = { $count ->
         [one] { $amount } кредит
+       [few] { $amount } кредита
        *[other] { $amount } кредитов
     }
 # Баланс в поинтах сервиса; как usage-amount-credits.
 usage-amount-points = { $count ->
         [one] { $amount } поинт
+       [few] { $amount } поинта
        *[other] { $amount } поинтов
     }
 # Баланс в code review; как usage-amount-credits.

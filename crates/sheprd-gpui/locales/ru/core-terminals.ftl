@@ -72,11 +72,13 @@ core-terminals-tmux-disabled = Эта сборка не включает под�
 core-terminals-osc-notification = Терминал: { $message }
 core-terminals-osc-notification-source = Терминал ({ $source }): { $message }
 core-terminals-t3-imported = { $threads ->
-        [one] Импортирован 1 тред
-       *[other] Импортировано тредов: { $threads }
+        [one] Импортирован { $threads } тред
+        [few] Импортировано { $threads } треда
+       *[other] Импортировано { $threads } тредов
     } из T3 Code, в { $projects ->
-        [one] 1 проекте
-       *[other] проектах: { $projects }
+        [one] { $projects } проекте
+        [few] { $projects } проектах
+       *[other] { $projects } проектах
     }
 core-terminals-t3-failed = Не удалось подключиться к T3 Code
 core-terminals-t3-failed-no-command = T3 Code запущен, но Sheprd не нашёл команду t3 для входа. Добавьте t3 в PATH и попробуйте снова.

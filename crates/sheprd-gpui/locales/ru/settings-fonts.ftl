@@ -48,6 +48,7 @@ settings-fonts-loading = Загрузка установленных шрифт�
 settings-fonts-count =
     { $total ->
         [one] { $shown } из { $total } установленного семейства
+        [few] { $shown } из { $total } установленных семейств
        *[other] { $shown } из { $total } установленных семейств
     }
 settings-fonts-no-match = Подходящих шрифтов нет.

@@ -29,6 +29,7 @@ dispatch-created-unopened = Создано { $path } на { $host }, но наз
 dispatch-cores-free =
     { $count ->
         [one] свободно { $count } ядро
+       [few] свободно ядра: { $count }
        *[other] свободно ядер: { $count }
     }
 dispatch-measuring = измерение...
@@ -36,7 +37,8 @@ dispatch-agents-working =
     { $count ->
         [0] агенты не работают
         [one] работает { $count } агент
-       *[other] работают агенты: { $count }
+        [few] работают { $count } агента
+       *[other] работают { $count } агентов
     }
 # Сведения строки хоста: $free свободных ядер (или ?) и $working работающих агентов.
 dispatch-row-detail = свободно { $free } · работает { $working }
@@ -53,6 +55,7 @@ dispatch-other = Другие
 dispatch-more-hosts =
     { $count ->
         [one] ещё { $count } хост
+       [few] ещё хоста: { $count }
        *[other] ещё хостов: { $count }
     }
 

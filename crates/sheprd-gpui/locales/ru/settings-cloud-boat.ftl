@@ -5,6 +5,7 @@ settings-cloud-boat-note = Создавайте песочницы Boat и ис�
 settings-cloud-boat-not-configured = Не настроено. Проверьте URL API, добавьте API-ключ и сохраните.
 settings-cloud-boat-sandboxes = { $count ->
         [one] Подключено. Ключ видит { $count } песочницу.
+       [few] Подключено. Ключ видит песочницы: { $count }.
        *[other] Подключено. Ключ видит песочниц: { $count }.
     }
 settings-cloud-boat-sandboxes-at-least = Подключено. Ключ видит не меньше { $count } песочниц.

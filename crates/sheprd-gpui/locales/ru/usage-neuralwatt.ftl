@@ -24,6 +24,7 @@ usage-neuralwatt-this-month = В этом месяце
 # запросов, например 1,234, а $count — то же число числом.
 usage-neuralwatt-month-requests = { $count ->
         [one] { $cost } · { $requests } запрос
+       [few] { $cost } · { $requests } запроса
        *[other] { $cost } · { $requests } запросов
     }
 usage-neuralwatt-credits-used = Использовано кредитов

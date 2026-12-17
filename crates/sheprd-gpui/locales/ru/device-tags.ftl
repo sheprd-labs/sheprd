@@ -13,11 +13,13 @@ device-tags-resume-group = Возобновить все в {$group}
 device-tags-new = Новая группа…
 device-tags-remove-section = Без группы
 device-tags-synced = Теги синхронизированы · { $count ->
-    [one] 1 телефон
-   *[other] {$count} телефонов
+    [one] { $count } телефон
+    [few] { $count } телефона
+   *[other] { $count } телефонов
 }
 device-tags-waiting = { $count ->
-    [one] 1 устройство ждёт тегов
-   *[other] {$count} устройств ждут тегов
+    [one] { $count } устройство ждёт тегов
+    [few] { $count } устройства ждут тегов
+   *[other] { $count } устройств ждут тегов
 }
 device-tags-page = Теги устройств

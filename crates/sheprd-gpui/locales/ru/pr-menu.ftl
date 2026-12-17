@@ -4,7 +4,8 @@
 pr-menu-heading = Pull request
 pr-menu-files = { $count ->
         [one] { $count } файл
-       *[other] Файлов: { $count }
+        [few] { $count } файла
+       *[other] { $count } файлов
     }
 pr-menu-checking = Проверка GitHub...
 # Показанный pull request получен из предыдущего ответа; $message объясняет,

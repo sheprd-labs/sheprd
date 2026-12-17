@@ -16,9 +16,11 @@ usage-helmcode-prepaid-balance = Предоплаченный баланс
 # Использованные токены модели из её лимита: $used и $cap — количества токенов
 # как есть, например 250,000 и 1,000,000; $count — лимит, для формы множественного числа.
 usage-helmcode-tokens = { $count ->
+       [few] { $used } / { $cap } токена
        *[other] { $used } / { $cap } токенов
     }
 # То же, с токенами, оплаченными из предоплаченного кредита ($credit, например 5,000).
 usage-helmcode-tokens-credit = { $count ->
+       [few] { $used } / { $cap } токена · из кредита { $credit }
        *[other] { $used } / { $cap } токенов · из кредита { $credit }
     }

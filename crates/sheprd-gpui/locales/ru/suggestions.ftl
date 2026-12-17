@@ -22,25 +22,30 @@ suggestions-panel-no-bar = { $panel } отображается на панели
 suggestions-panel-hidden = { $panel } выключен; включите его в «Настройки > Боковая панель»
 suggestions-welcome-title = С возвращением
 suggestions-welcome-away = { $hours ->
-    [one] Вас не было час.
+    [one] Вас не было { $hours } час.
+    [few] Вас не было { $hours } часа.
    *[other] Вас не было { $hours } ч.
 } { $count ->
-    [one] Есть одна вещь, на которую стоит взглянуть.
-   *[other] Вещей, на которые стоит взглянуть: { $count }.
+    [one] Есть { $count } вещь, на которую стоит взглянуть.
+    [few] Есть { $count } вещи, на которые стоит взглянуть.
+   *[other] Есть { $count } вещей, на которые стоит взглянуть.
 }
 suggestions-welcome-waiting = { $count ->
     [one] Ждёт одно предложение.
+   [few] Ждут предложения: { $count }.
    *[other] Предложений ждёт: { $count }.
 }
 suggestions-welcome-more = { $count ->
-    [one] Ещё одно ждёт в строке состояния.
-   *[other] Ещё ждут в строке состояния: { $count }.
+    [one] Ещё { $count } ждёт в строке состояния.
+    [few] Ещё { $count } ждут в строке состояния.
+   *[other] Ещё { $count } ждут в строке состояния.
 }
 suggestions-welcome-kept = Если закрыть, они останутся в строке состояния.
 suggestions-welcome-kept-hidden = Если закрыть, они появятся в следующий раз, когда вы вернётесь.
 suggestions-not-now = Не сейчас
 suggestions-chip = { $count ->
     [one] Одно предложение
+   [few] Предложения: { $count }
    *[other] Предложений: { $count }
 }
 suggestions-list-title = Предложения

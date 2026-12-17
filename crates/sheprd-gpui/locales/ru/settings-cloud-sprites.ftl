@@ -5,6 +5,7 @@ settings-cloud-sprites-note = Создавайте sprite в Fly и исполь
 settings-cloud-sprites-not-configured = Не настроено. Проверьте URL API, добавьте токен и сохраните.
 settings-cloud-sprites-count = { $count ->
         [one] Подключено. Токен видит { $count } sprite, созданный здесь.
+       [few] Подключено. Токен видит sprite, созданные здесь: { $count }.
        *[other] Подключено. Токен видит sprite, созданных здесь: { $count }.
     }
 settings-cloud-sprites-api-url = URL API

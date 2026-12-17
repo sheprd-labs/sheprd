@@ -104,12 +104,14 @@ chat-next-hint = ⌥-клик для изменения
 chat-next-continue = Продолжите с того места, где остановились
 # Файлы, копируемые на SSH-хост перед отправкой запроса. $host — его имя.
 chat-copying-files = { $count ->
-    [one] Копирование файла на { $host }…
-   *[other] Копирование файлов на { $host }: { $count }…
+    [one] Копирование { $count } файла на { $host }…
+    [few] Копирование { $count } файлов на { $host }…
+   *[other] Копирование { $count } файлов на { $host }…
 }
 chat-preparing-pictures = { $count ->
-    [one] Подготовка картинки…
-   *[other] Подготовка картинок: { $count }…
+    [one] Подготовка { $count } картинки…
+    [few] Подготовка { $count } картинок…
+   *[other] Подготовка { $count } картинок…
 }
 # Кнопка выбора файлов.
 chat-files-attach = Прикрепить
@@ -160,7 +162,8 @@ chat-working-more = ещё +{ $count }
 # Выполняемые шаги, для которых нет места в открытом списке.
 chat-working-hidden = { $count ->
     [one] ещё { $count } шаг не показан
-   *[other] ещё шагов не показано: { $count }
+    [few] ещё { $count } шага не показано
+   *[other] ещё { $count } шагов не показано
 }
 # Шаг, который чего-то ждёт, проверяя это снова и снова, например цикл со
 # сном между запусками `gh pr checks`, говорит, чего он ждёт.
@@ -225,13 +228,15 @@ chat-tool-state-stopped = остановлено
 # Шаги субагента.
 chat-tool-steps = { $count ->
     [one] { $count } шаг
-   *[other] шагов: { $count }
+    [few] { $count } шага
+   *[other] { $count } шагов
 }
 # Инструмент, который задаёт вопросы пользователю.
 chat-tool-ask-user = Спросить пользователя
 chat-tool-more-lines = { $count ->
     [one] ещё { $count } строка
-   *[other] ещё строк: { $count }
+    [few] ещё { $count } строки
+   *[other] ещё { $count } строк
 }
 chat-tool-terminal-elsewhere = Вывод терминала показывается в собственном представлении программы
 # $id — идентификатор терминала.
@@ -258,12 +263,14 @@ chat-page-hide = Скрыть
 chat-page-html = HTML-страница
 chat-page-html-lines = { $count ->
     [one] HTML-страница · { $count } строка
-   *[other] HTML-страница · строк: { $count }
+    [few] HTML-страница · { $count } строки
+   *[other] HTML-страница · { $count } строк
 }
 # HTML-страница, которую агент ещё пишет в своём ответе.
 chat-page-html-writing = { $count ->
     [one] Запись HTML-страницы · { $count } строка
-   *[other] Запись HTML-страницы · строк: { $count }
+    [few] Запись HTML-страницы · { $count } строки
+   *[other] Запись HTML-страницы · { $count } строк
 }
 chat-page-opening = Открытие страницы…
 chat-page-opened = Страница открыта в браузере
@@ -320,7 +327,8 @@ chat-rail-status-done = готово
 chat-rail-stop = Остановить { $what }
 chat-rail-files = { $count ->
     [one] { $count } файл
-   *[other] файлов: { $count }
+    [few] { $count } файла
+   *[other] { $count } файлов
 }
 # Выполнено $done из $total шагов плана агента.
 chat-plan-progress = План { $done }/{ $total }
@@ -328,19 +336,23 @@ chat-plan-progress = План { $done }/{ $total }
 # Что ещё выполняется после хода: субагенты, фоновые оболочки и задачи.
 chat-running-subagents = { $count ->
     [one] { $count } субагент
-   *[other] субагентов: { $count }
+    [few] { $count } субагента
+   *[other] { $count } субагентов
 }
 chat-running-shells = { $count ->
     [one] { $count } оболочка
-   *[other] оболочек: { $count }
+    [few] { $count } оболочки
+   *[other] { $count } оболочек
 }
 chat-running-monitors = { $count ->
     [one] { $count } монитор
-   *[other] мониторов: { $count }
+    [few] { $count } монитора
+   *[other] { $count } мониторов
 }
 chat-running-tasks = { $count ->
     [one] { $count } задача
-   *[other] задач: { $count }
+    [few] { $count } задачи
+   *[other] { $count } задач
 }
 # $summary перечисляет выполняющееся, например "2 sub-agents · 1 task".
 chat-running-still = { $summary } всё ещё выполняется
@@ -399,13 +411,15 @@ chat-message-file-error = Не удалось сохранить сообщен�
 # разворачивает фрагмент на месте, и строки, которые видны только при открытии файла.
 chat-message-lines = { $count ->
     [one] { $count } строка
-   *[other] строк: { $count }
+    [few] { $count } строки
+   *[other] { $count } строк
 }
 chat-message-show-more = Показать больше
 chat-message-show-less = Показать меньше
 chat-message-more-lines = { $count ->
     [one] ещё { $count } строка в файле
-   *[other] ещё строк в файле: { $count }
+    [few] ещё { $count } строки в файле
+   *[other] ещё { $count } строк в файле
 }
 
 ## Карточка входа над полем ввода, когда агенту чата нужно войти в систему.

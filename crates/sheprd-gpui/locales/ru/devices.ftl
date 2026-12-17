@@ -15,7 +15,8 @@ devices-picker-connected = Устройства: { $device }, подключен
 devices-picker-disconnected = Устройства: { $device }, не подключено
 devices-hosts = { $count ->
         [one] { $count } хост
-       *[other] хостов: { $count }
+        [few] { $count } хоста
+       *[other] { $count } хостов
     }
 # Заголовок списка.
 devices-heading = УСТРОЙСТВА И СЕССИИ
@@ -23,7 +24,8 @@ devices-multi-select-macos = ⌘-клик для нескольких
 devices-multi-select = Ctrl-клик для нескольких
 devices-all-detail = { $count ->
         [one] { $count } устройство · подключено { $connected }
-       *[other] устройств: { $count } · подключено { $connected }
+        [few] { $count } устройства · подключено { $connected }
+       *[other] { $count } устройств · подключено { $connected }
     }
 devices-this-device = Это устройство
 # Сведения в строке устройства: где оно, затем состояние, например online.

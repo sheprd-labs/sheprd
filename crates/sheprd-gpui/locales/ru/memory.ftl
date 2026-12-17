@@ -32,8 +32,9 @@ memory-kind-handoff = Передача
 memory-entry-id = #{ $id }
 memory-entry-details-badge = +подробности
 memory-entry-uses = { $count ->
-    [one] 1 использование
-   *[other] использований: { $count }
+    [one] { $count } использование
+    [few] { $count } использования
+   *[other] { $count } использований
 }
 memory-entry-used = использовано { $ago }
 memory-entry-updated = обновлено { $ago }
@@ -76,14 +77,16 @@ memory-index-budget = Показано { $shown } из { $total } · { $chars } 
 
 # Очистка передач слитых веток и toast отмены
 memory-prune-banner = { $count ->
-    [one] 1 передача ветки относится к удалённой или слитой ветке.
-   *[other] Передач веток относятся к удалённым или слитым веткам: { $count }.
+    [one] { $count } передача ветки относится к удалённой или слитой ветке.
+    [few] { $count } передачи веток относятся к удалённым или слитым веткам.
+   *[other] { $count } передач веток относятся к удалённым или слитым веткам.
 }
 memory-prune-action = Очистить передачи слитых веток
 memory-undo-forgot-one = Забыта #{ $id }
 memory-undo-forgot-many = { $count ->
-    [one] Забыта 1 передача слитой ветки
-   *[other] Забыто передач слитых веток: { $count }
+    [one] Забыта { $count } передача слитой ветки
+    [few] Забыто { $count } передачи слитой ветки
+   *[other] Забыто { $count } передач слитых веток
 }
 memory-undo = Отменить
 

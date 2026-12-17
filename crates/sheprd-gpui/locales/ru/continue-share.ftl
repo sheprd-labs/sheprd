@@ -7,7 +7,8 @@ continue-share-title = Продолжить общую сессию
 # $count — сколько сообщений в беседе.
 continue-share-subline = { $agent } · поделился через { $relay } · { $count ->
     [one] { $count } сообщение
-   *[other] сообщений: { $count }
+    [few] { $count } сообщения
+   *[other] { $count } сообщений
 }
 # Пока сессия читается: $relay — имя хоста релея.
 continue-share-subline-relay = Поделился через { $relay }

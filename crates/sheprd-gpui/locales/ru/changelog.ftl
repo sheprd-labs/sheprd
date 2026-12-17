@@ -17,8 +17,9 @@ changelog-stable = Стабильная, { $when }
 # двух сообщений ниже.
 changelog-summary = { $count ->
     [0] { $when } · изменений в приложении нет
-    [one] { $when } · 1 изменение
-   *[other] { $when } · изменений: { $count }
+    [one] { $when } · { $count } изменение
+    [few] { $when } · { $count } изменения
+   *[other] { $when } · { $count } изменений
 }
 # Версия, которая сейчас запущена.
 changelog-running = Запущена сейчас
@@ -28,8 +29,9 @@ changelog-had = Была у вас
 # Показывается для релиза, все изменения которого вне настольного приложения.
 changelog-nothing = В настольном приложении ничего не изменилось. В этом релизе только работа над телефоном, сборкой или документацией.
 changelog-omitted = { $count ->
-    [one] Ещё 1 изменение на GitHub.
-   *[other] Ещё изменений на GitHub: { $count }.
+    [one] Ещё { $count } изменение на GitHub.
+    [few] Ещё { $count } изменения на GitHub.
+   *[other] Ещё { $count } изменений на GitHub.
 }
 changelog-loading = Загрузка изменений...
 changelog-failed = Не удалось загрузить изменения: { $error }

@@ -19,6 +19,7 @@ usage-gitkraken-your-share = Ваше использование из общег
 # Кредиты общего пула, использованные другими участниками.
 usage-gitkraken-rest = Остальная часть организации
 usage-gitkraken-credits = { $count ->
+       [few] { $amount } кредита
        *[other] { $amount } кредитов
     }
 # Использованные кредиты из недельного лимита; $count — размер лимита.

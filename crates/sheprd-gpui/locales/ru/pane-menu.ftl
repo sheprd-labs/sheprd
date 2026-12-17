@@ -46,7 +46,8 @@ pane-menu-carry-moved = Перемещено в { $destination }
 # $first — первое предупреждение из teleport.ftl (teleport-warning-*).
 pane-menu-carry-moved-warnings = { $count ->
         [one] Перемещено в { $destination } с предупреждением: { $first }
-       *[other] Перемещено в { $destination }, предупреждений: { $count }: { $first }
+        [few] Перемещено в { $destination } с { $count } предупреждениями: { $first }
+       *[other] Перемещено в { $destination } с { $count } предупреждениями: { $first }
     }
 pane-menu-carry-title = Переместить панель в { $destination }
 pane-menu-carry-reviewing = Проверка места назначения и программы панели…
@@ -93,24 +94,28 @@ pane-menu-processes-ending = Завершение процессов…
 pane-menu-processes-end = { $count ->
         [0] Завершить процесс…
         [one] Завершить { $count } процесс…
-       *[other] Завершить процессы: { $count }…
+        [few] Завершить { $count } процесса…
+       *[other] Завершить { $count } процессов…
     }
 pane-menu-processes-confirm-title = { $count ->
         [one] Завершить { $count } процесс?
-       *[other] Завершить процессы: { $count }?
+        [few] Завершить { $count } процесса?
+       *[other] Завершить { $count } процессов?
     }
 pane-menu-processes-pid = pid { $pid }
 pane-menu-processes-confirm-note = Каждому будет предложено завершиться (SIGTERM), и они могут потерять несохранённую работу. Процессы, которые они запустили, продолжат работать, если их тоже не выбрать.
 pane-menu-processes-cancel = Отмена
 pane-menu-processes-confirm = { $count ->
         [one] Завершить процесс
-       *[other] Завершить процессы: { $count }
+        [few] Завершить { $count } процесса
+       *[other] Завершить { $count } процессов
     }
 # Что произошло с процессами, которые пользователь выбрал для завершения;
 # каждое предложение показывается только когда его количество больше нуля.
 pane-menu-processes-signalled = { $count ->
         [one] Процессу ({ $count }) отправлен запрос на завершение.
-       *[other] Процессам отправлен запрос на завершение: { $count }.
+        [few] Процессам ({ $count }) отправлен запрос на завершение.
+       *[other] Процессам ({ $count }) отправлен запрос на завершение.
     }
 pane-menu-processes-exited = Уже завершились: { $count }.
 pane-menu-processes-moved = Больше не под этой панелью, оставлены работать: { $count }.

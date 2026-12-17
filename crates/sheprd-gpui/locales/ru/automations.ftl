@@ -120,15 +120,16 @@ automations-result = { $when } { $mark } { $took }
 automations-result-running = { $when } { $mark }
 # Факты завершённого запуска, соединённые через " · ".
 automations-agents = { $count ->
-    [one] 1 агент
-   *[other] агентов: { $count }
+    [one] { $count } агент
+    [few] { $count } агента
+   *[other] { $count } агентов
 }
 # $tokens — краткое число, например 340k.
 automations-tokens = { $tokens } токенов
 automations-interrupted = прервано
 # Лимиты скрипта. $tokens — краткое число; $time — длительность, например 1h 00m.
 automations-caps = Лимиты: { $agents ->
-    [one] 1 агент
+    [one] { $agents } агент
    *[other] агентов: { $agents }
 } на запуск · { $tokens } токенов в день · { $time } на запуск
 
@@ -152,8 +153,9 @@ automations-group-this-week = На этой неделе
 automations-group-older = Ранее
 automations-all-hosts = Все хосты
 automations-recent-count = { $count ->
-    [one] 1 недавний запуск
-   *[other] недавних запусков: { $count }
+    [one] { $count } недавний запуск
+    [few] { $count } недавних запуска
+   *[other] { $count } недавних запусков
 }
 automations-timeline-empty = Ничего не выполнялось, и ничего не запланировано.
 automations-older-runs = Каждый хост хранит последние { $count } запусков; более старые доступны в `sheprd-automate runs` на хосте.
@@ -165,8 +167,9 @@ automations-review = Проверить
 automations-page-gone = Этого скрипта нет в последнем прочитанном состоянии хоста.
 automations-run-number = Запуск #{ $run }
 automations-earlier-lines = { $count ->
-    [one] … 1 предыдущая строка
-   *[other] … предыдущих строк: { $count }
+    [one] … { $count } предыдущая строка
+    [few] … { $count } предыдущих строки
+   *[other] … { $count } предыдущих строк
 }
 automations-plan = План
 automations-no-plan = Хост не смог спланировать этот скрипт.
@@ -273,8 +276,9 @@ automations-enabled-said = { $host }: { $message }
 # Межхостовая личная синхронизация, подтверждение на нескольких хостах и droplets.
 automations-sync-to-hosts = Синхронизировать на хосты
 automations-sync-done = { $name } синхронизирован на { $count ->
-    [one] 1 удалённый хост
-   *[other] удалённых хостов: { $count }
+    [one] { $count } удалённый хост
+    [few] { $count } удалённых хоста
+   *[other] { $count } удалённых хостов
 }.
 automations-sync-partial = { $name } синхронизирован на { $ok } хост(ов); не удалось: { $failed }.
 automations-sync-none = Ни на одном подключённом удалённом хосте sheprd-automate не готов.
@@ -289,8 +293,9 @@ automations-droplets-release-to-run = Отпустите, чтобы запус�
 automations-droplets-drop-to-run = Перетащите, чтобы запустить в { $target }
 automations-droplets-pick-one = Перетащите на одну из перечисленных автоматизаций.
 automations-droplets-files = { $count ->
-    [one] 1 файл
-   *[other] файлов: { $count }
+    [one] { $count } файл
+    [few] { $count } файла
+   *[other] { $count } файлов
 }
 automations-palette-prefix = Автоматизация: { $name }
 automations-menu-section = Автоматизации
