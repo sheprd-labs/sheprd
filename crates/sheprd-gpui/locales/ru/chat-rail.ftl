@@ -3,15 +3,15 @@ chat-rail-sections = Разделы
 # Pull request, над которыми агент работал или которые читал, кроме PR ветки
 # checkout чата.
 chat-rail-mentioned = Упомянуто
-chat-rail-worktree-panels = Панели worktree
+chat-rail-worktree-panels = Панели рабочего дерева
 chat-rail-automations = Автоматизации
 chat-rail-automations-attached-heading = В этой вкладке
 chat-rail-automations-scheduled-heading = По расписанию
 chat-rail-automations-this-tab = эта вкладка
-chat-rail-automations-this-worktree = этот worktree
+chat-rail-automations-this-worktree = это рабочее дерево
 chat-rail-automations-all-prs = все PR
 chat-rail-automations-scope-agent = агент
-chat-rail-automations-scope-worktree = worktree
+chat-rail-automations-scope-worktree = рабочее дерево
 chat-rail-automations-scope-pr = PR
 chat-rail-automations-scope-global = глобально
 chat-rail-automations-running = выполняется: { $count }
@@ -24,7 +24,7 @@ chat-rail-automations-failed = ошибка
 chat-rail-automations-step = { $current }/{ $total }
 chat-rail-agent-panels = Панели агентов
 chat-rail-source-agent = агент
-chat-rail-source-worktree = worktree
+chat-rail-source-worktree = рабочее дерево
 chat-rail-source-automation = автоматизация
 chat-rail-drag-hint = Перетаскивайте заголовки, чтобы менять порядок
 chat-rail-reset-order = Сбросить порядок

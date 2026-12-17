@@ -64,5 +64,5 @@ dispatch-step = На { $host }: { $step }...
 # Краткие уведомления над терминалом. $error объясняет причину.
 dispatch-created = Создано на { $host }
 dispatch-not-created = Не создано на { $host }: { $error }
-dispatch-setup-gave-up = Скрипт настройки нового worktree не запустился: его хост не был показан
+dispatch-setup-gave-up = Скрипт настройки нового рабочего дерева не запустился: его хост не был показан
 dispatch-setup-not-started = Скрипт настройки не запустился: { $error }

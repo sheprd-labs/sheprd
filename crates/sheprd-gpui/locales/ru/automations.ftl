@@ -194,7 +194,7 @@ automations-step = { $summary } · { $took }
 automations-step-exit = { $summary } · { $took } · код выхода { $code }
 automations-open-pane = Открыть панель
 # $worktree — путь checkout на хосте.
-automations-worktree = Worktree { $worktree }
+automations-worktree = Рабочее дерево { $worktree }
 automations-reading-log = Чтение журнала…
 automations-log-truncated = Конец длинного журнала; остальное хост хранит.
 # Факты запуска, соединённые через " · ". $when — время или дата.

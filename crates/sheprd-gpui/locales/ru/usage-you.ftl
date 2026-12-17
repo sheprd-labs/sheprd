@@ -21,7 +21,7 @@ usage-you-prompts-note = { $sessions ->
         [one] В одной сессии
        *[other] В { $sessions } сессиях
     }
-usage-you-worktrees = Новые worktree
+usage-you-worktrees = Новые рабочие деревья
 usage-you-worktrees-note = Впервые использованы за этот период
 usage-you-streak = Серия
 usage-you-streak-value = { $days ->

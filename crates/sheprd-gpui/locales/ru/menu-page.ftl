@@ -74,7 +74,7 @@ menu-page-themes = Темы
 menu-page-version-mismatch = Несовпадение версий
 menu-page-welcome-back = С возвращением
 menu-page-workspace = Рабочее пространство
-menu-page-trust-worktree-script = Доверять скрипту worktree
+menu-page-trust-worktree-script = Доверять скрипту рабочего дерева
 # $provider — AI-сервис, например Claude или Codex.
 menu-page-usage = Использование { $provider }
 menu-page-borrow-machine = Взять виртуальную машину
