@@ -36,7 +36,7 @@ library-today = Сегодня
 library-yesterday = Вчера
 
 library-video = Видео
-library-live-page = HTML
+library-live-page = HTML-страница
 library-untitled-picture = Картинка
 library-untitled-page = HTML-страница
 
