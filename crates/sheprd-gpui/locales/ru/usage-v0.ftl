@@ -16,7 +16,7 @@ usage-v0-billing-remaining = Остаток биллинга
 usage-v0-on-demand-balance = Баланс on-demand
 usage-v0-rate-limit-remaining = Остаток лимита скорости
 usage-v0-billing-type = Тип биллинга
-usage-v0-scope = Scope
+usage-v0-scope = Область
 # Сколько осталось от лимита; $remaining и $limit — числа с разделителями,
 # например 750 и 1,000.
 usage-v0-remaining-of = { $remaining } из { $limit }

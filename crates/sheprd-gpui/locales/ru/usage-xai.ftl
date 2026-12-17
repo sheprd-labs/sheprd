@@ -11,7 +11,7 @@ usage-xai-setting-team-id = ID команды xAI, по которой счит�
 
 usage-xai-prepaid-balance = Предоплаченный баланс
 # Строка плана: отчёт получен через Management API xAI.
-usage-xai-management-api = Management API
+usage-xai-management-api = Management API xAI
 usage-xai-spend = Расход
 usage-xai-today = Сегодня
 usage-xai-last-30-days = Последние 30 дней

@@ -61,7 +61,7 @@ add-device-ask-restart = Перезапустить сервер Herdr на { $t
 add-device-ask-key-user = { $target } не принял ни одного из ваших SSH-ключей для пользователя { $user }. Если вы входите туда под другим именем, измените цель на { $example } и нажмите Enter для проверки. Иначе установить ваш ключ для { $user }? Настройка установит ваш SSH-ключ, запросит пароль здесь, затем проверит хост снова.
 add-device-ask-key = { $target } не принял ни одного из ваших SSH-ключей. Установить ваш ключ там? Настройка установит ваш SSH-ключ, запросит пароль здесь, затем проверит хост снова.
 # Подставной логин в $example выше.
-add-device-example-user = name
+add-device-example-user = имя
 add-device-install = Установить herdr-core
 add-device-open-terminal = Продолжить настройку
 add-device-set-up-key = Настроить вход по ключу

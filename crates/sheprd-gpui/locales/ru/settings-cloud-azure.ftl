@@ -25,9 +25,9 @@ settings-cloud-azure-sandbox-region = Регион песочницы
 settings-cloud-azure-sandbox-region-placeholder = По умолчанию: как «Расположение»
 settings-cloud-azure-sandbox-image = Образ песочницы
 settings-cloud-azure-sandbox-image-placeholder = Публичный образ диска. По умолчанию: ubuntu
-settings-cloud-azure-client-id = Client ID
+settings-cloud-azure-client-id = ID клиента
 settings-cloud-azure-client-id-placeholder = Необязательно: UUID приложения Service Principal
-settings-cloud-azure-secret = Client Secret
+settings-cloud-azure-secret = Секрет клиента
 settings-cloud-azure-secret-placeholder = Client secret (скрыт)
 
 ## Как выполняется вход в аккаунт.

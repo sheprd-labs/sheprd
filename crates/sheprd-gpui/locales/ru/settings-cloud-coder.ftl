@@ -15,16 +15,16 @@ settings-cloud-coder-sign-out = Выйти
 ## Поля развёртывания: подпись и placeholder.
 
 settings-cloud-coder-url = URL развёртывания
-settings-cloud-coder-client-id = OAuth client ID
+settings-cloud-coder-client-id = ID клиента OAuth
 settings-cloud-coder-client-id-placeholder = client ID OAuth2-приложения
-settings-cloud-coder-redirect = Redirect URI
+settings-cloud-coder-redirect = URI перенаправления
 settings-cloud-coder-organization = Организация
 settings-cloud-coder-organization-placeholder = Необязательно; если пусто — ваша организация по умолчанию
 settings-cloud-coder-prefix = Префикс имени рабочего пространства
 settings-cloud-coder-prefix-placeholder = Необязательно; если пусто — herdr
 settings-cloud-coder-cli = coder CLI
 settings-cloud-coder-cli-placeholder = Необязательно; если пусто — ищется в PATH
-settings-cloud-coder-secret = OAuth client secret
+settings-cloud-coder-secret = Секрет клиента OAuth
 settings-cloud-coder-secret-environment = Задаётся переменной HERDR_CODER_OAUTH_CLIENT_SECRET, которая имеет приоритет.
 settings-cloud-coder-secret-config = Задаётся параметром [coder] oauth_client_secret в файле конфигурации, который имеет приоритет.
 settings-cloud-coder-secret-saved = Сохранён. Введите новый secret, чтобы заменить его.

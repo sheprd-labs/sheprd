@@ -63,7 +63,7 @@ remote-share-expiry-days = { $days ->
 remote-share-expiry-hint = Вы можете прекратить общий доступ раньше в любой момент.
 remote-share-expiry-static-hint = Этот relay хранит снимки до { $max }. Пока есть связь, вы можете удалить его раньше.
 
-remote-share-relay-label = Relay
+remote-share-relay-label = Релей
 remote-share-relay-none = Relay не слушает. Настройте relay в «Настройки > Удалённое управление», чтобы создать ссылку.
 
 remote-share-preview-label = Предпросмотр для гостя

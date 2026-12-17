@@ -177,7 +177,7 @@ orchestrator-row-label = { $identifier } { $title }, { $state }
 orchestrator-start-agent = Запустить агента
 orchestrator-badge-blocked = заблокировано
 orchestrator-badge-draft = черновик
-orchestrator-badge-fork = fork
+orchestrator-badge-fork = форк
 orchestrator-standing-abandoned = заброшено
 orchestrator-standing-attention = требует внимания
 orchestrator-standing-behind = отстаёт
@@ -238,9 +238,9 @@ orchestrator-details-key = Ключ
 orchestrator-details-identifier = Идентификатор
 orchestrator-details-state = Состояние
 orchestrator-details-url = URL
-orchestrator-details-base = Base
-orchestrator-details-head = Head
-orchestrator-details-head-repository = Репозиторий head
+orchestrator-details-base = База
+orchestrator-details-head = Вершина
+orchestrator-details-head-repository = Репозиторий вершины
 orchestrator-details-comments = Комментарии
 orchestrator-details-review-comments = Комментарии к обзору
 orchestrator-details-commits = Коммиты
@@ -335,8 +335,8 @@ orchestrator-comment = Комментировать
 # Отмечает автора, который является приложением, а не человеком.
 orchestrator-bot = бот
 # Заглушки для медиа в описании или комментарии.
-orchestrator-markdown-image = [image]
-orchestrator-markdown-video = [video]
+orchestrator-markdown-image = [изображение]
+orchestrator-markdown-video = [видео]
 
 # Запуск агента.
 orchestrator-on-host = на { $host }

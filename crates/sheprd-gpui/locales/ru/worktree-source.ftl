@@ -52,7 +52,7 @@ worktree-source-creating = Создание рабочей копии для { $
 worktree-source-existing-note = При открытии рабочая копия добавляется в Sheprd; ничего не создаётся.
 worktree-source-branch-note = Рабочая копия использует локальную ветку как есть.
 # Метки рядом с заголовком строки.
-worktree-source-detached = detached
+worktree-source-detached = без ветки
 worktree-source-draft = черновик
 # Pull request, чья head-ветка находится в форке.
 worktree-source-from-fork = из форка

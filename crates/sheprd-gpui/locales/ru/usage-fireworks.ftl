@@ -16,4 +16,4 @@ usage-fireworks-rated-spend = Тарифицированный расход
 usage-fireworks-none = Нет
 usage-fireworks-account = Аккаунт
 # Короткое имя аккаунта в URL Fireworks, например acme.
-usage-fireworks-slug = Slug
+usage-fireworks-slug = Идентификатор

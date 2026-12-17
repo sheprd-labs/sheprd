@@ -13,7 +13,7 @@ usage-gemini-setting-client-secret = Соответствующий OAUTH_CLIENT
 
 # Строка плана для тарифов Code Assist.
 usage-gemini-paid = Платный
-usage-gemini-workspace = Workspace
+usage-gemini-workspace = Рабочее пространство
 usage-gemini-free = Бесплатный
 usage-gemini-legacy = Устаревший
 usage-gemini-models = Модели
