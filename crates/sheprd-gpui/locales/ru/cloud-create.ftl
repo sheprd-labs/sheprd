@@ -1,40 +1,40 @@
-# Asking before creating the cloud machines a command asked for.
-# $provider is a cloud provider, such as Coder; $kind is what it calls one
-# machine, in English: machine, sandbox, workspace, container, VM, or sprite.
+# Подтверждение перед созданием облачных машин, которые запросила команда.
+# $provider — облачный провайдер, например Coder; $kind — как он называет одну
+# машину по-английски: machine, sandbox, workspace, container, VM или sprite.
 
 cloud-create-title = { $count ->
-        [one] Create { $count } { $provider } { $kind }?
-       *[other] Create { $count } { $provider } { $kind ->
-            [machine] machines
-            [sandbox] sandboxes
-            [workspace] workspaces
-            [container] containers
-            [VM] VMs
-            [sprite] sprites
-           *[other] { $kind }s
+        [one] Создать { $count } { $provider } { $kind }?
+       *[other] Создать { $count } { $provider } { $kind ->
+            [machine] машин
+            [sandbox] песочниц
+            [workspace] рабочих пространств
+            [container] контейнеров
+            [VM] виртуальных машин
+            [sprite] спрайтов
+           *[other] { $kind }
         }?
     }
-# A Coder workspace's template and preset, each named or the default.
-cloud-create-template-preset = From template { $template }, with preset { $preset }.
-cloud-create-template-default-preset = From template { $template }, with its default preset.
-cloud-create-only-template-preset = From the deployment's only template, with preset { $preset }.
-cloud-create-only-template-default-preset = From the deployment's only template, with its default preset.
-cloud-create-install = Herdr is installed on each one that lacks it.
-cloud-create-no-install = Herdr is not installed; one that lacks it fails.
-cloud-create-setup = The [cloud] setup script runs on each before it is ready.
-cloud-create-no-setup = No setup script runs.
-cloud-create-cost = A command asked for this. { $provider } bills each one until it is destroyed.
-cloud-create-cancel = Cancel
-cloud-create-submit = Create { $count }
-# The notification once the batch ends.
-cloud-create-done-title = Cloud devices created
+# Шаблон и пресет рабочего пространства Coder, каждый назван или по умолчанию.
+cloud-create-template-preset = Из шаблона { $template }, с пресетом { $preset }.
+cloud-create-template-default-preset = Из шаблона { $template }, с его пресетом по умолчанию.
+cloud-create-only-template-preset = Из единственного шаблона развёртывания, с пресетом { $preset }.
+cloud-create-only-template-default-preset = Из единственного шаблона развёртывания, с его пресетом по умолчанию.
+cloud-create-install = Herdr устанавливается на каждую машину, где его нет.
+cloud-create-no-install = Herdr не устанавливается; машина без него завершится ошибкой.
+cloud-create-setup = Перед готовностью на каждой выполнится скрипт настройки из [cloud].
+cloud-create-no-setup = Скрипт настройки не выполняется.
+cloud-create-cost = Это запросила команда. { $provider } тарифицирует каждую машину, пока её не удалят.
+cloud-create-cancel = Отмена
+cloud-create-submit = Создать { $count }
+# Уведомление после завершения пакетного создания.
+cloud-create-done-title = Облачные устройства созданы
 cloud-create-done = { $total ->
-        [one] { $ready } of { $total } new cloud device is ready. Choose one in the device picker.
-       *[other] { $ready } of { $total } new cloud devices are ready. Choose one in the device picker.
+        [one] { $ready } из { $total } нового облачного устройства готово. Выберите его в списке устройств.
+       *[other] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств.
     }
-# $device is the first failed device's name.
+# $device — имя первого устройства с ошибкой.
 cloud-create-done-failed = { $total ->
-        [one] { $ready } of { $total } new cloud device is ready. Choose one in the device picker. { $failed } failed. { $device }: { $error }
-       *[other] { $ready } of { $total } new cloud devices are ready. Choose one in the device picker. { $failed } failed. { $device }: { $error }
+        [one] { $ready } из { $total } нового облачного устройства готово. Выберите его в списке устройств. Не удалось: { $failed }. { $device }: { $error }
+       *[other] { $ready } из { $total } новых облачных устройств готовы. Выберите нужное в списке устройств. Не удалось: { $failed }. { $device }: { $error }
     }
-cloud-create-unknown-error = unknown error
+cloud-create-unknown-error = неизвестная ошибка

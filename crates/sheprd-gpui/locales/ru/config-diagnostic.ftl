@@ -1,39 +1,40 @@
-# The text of the app's own config diagnostic cards, one line each: what
-# this build ignored in config-gpui.local.toml, and fonts it could not use.
-# File names and config keys stay as written.
+# Тексты собственных диагностических карточек конфигурации приложения, по одной
+# строке: что эта сборка проигнорировала в config-gpui.local.toml и какие шрифты
+# не удалось использовать. Имена файлов и ключи конфигурации оставлены как есть.
 
-# $keys lists unknown config keys, separated by
-# commas; $more counts the keys left out of the list.
+# $keys перечисляет неизвестные ключи конфигурации через
+# запятую; $more считает ключи, не попавшие в список.
 config-diagnostic-unknown-keys =
     { $more ->
-        [0] config-gpui.local.toml: ignoring unknown keys { $keys }
-       *[other] config-gpui.local.toml: ignoring unknown keys { $keys } and { $more } more
+        [0] config-gpui.local.toml: неизвестные ключи { $keys } проигнорированы
+       *[other] config-gpui.local.toml: неизвестные ключи { $keys } и ещё { $more } проигнорированы
     }
-config-diagnostic-sidebar-gap = config-gpui.local.toml: layout.sidebar_gap is deprecated; use terminal.padding_x
-# $fonts lists configured font families, each in quotes, separated by
-# commas; $more counts those left out of the list.
+config-diagnostic-sidebar-gap = config-gpui.local.toml: layout.sidebar_gap устарел; используйте terminal.padding_x
+# $fonts перечисляет настроенные семейства шрифтов, каждое в кавычках, через
+# запятую; $more считает те, что не попали в список.
 config-diagnostic-missing-fonts =
     { $more ->
-        [0] Configured fonts not installed: { $fonts }
-       *[other] Configured fonts not installed: { $fonts } and { $more } more
+        [0] Настроенные шрифты не установлены: { $fonts }
+       *[other] Настроенные шрифты не установлены: { $fonts } и ещё { $more }
     }
-# $family is a font family; $weight its configured weight as the config
-# names it, such as "medium (500)" or "450".
-config-diagnostic-missing-weight = "{ $family }" has no { $weight } face; using its nearest weight
+# $family — семейство шрифтов; $weight — его настроенная насыщенность так, как её
+# называет конфигурация, например "medium (500)" или "450".
+config-diagnostic-missing-weight = У "{ $family }" нет начертания { $weight }; используется ближайшая насыщенность
 
-# The notice shown once a prompt draws an icon no installed font has.
-# Fonts are never bundled; the notice names how to install one.
-config-diagnostic-icon-font = Prompt icons need a Nerd Font, and none is installed.
-# On macOS, above the Homebrew command the card shows and copies.
-config-diagnostic-icon-font-homebrew = Install one with Homebrew, then restart Sheprd:
-# Elsewhere. "Symbols Nerd Font Mono" is the font's name.
-config-diagnostic-icon-font-download = Install Symbols Nerd Font Mono from nerdfonts.com, then restart Sheprd.
+# Уведомление, которое показывается, когда промпт рисует иконку, которой нет ни
+# в одном установленном шрифте. Шрифты никогда не поставляются вместе с
+# приложением; уведомление говорит, как установить нужный.
+config-diagnostic-icon-font = Для иконок промпта нужен Nerd Font, а он не установлен.
+# На macOS, над командой Homebrew, которую показывает и копирует карточка.
+config-diagnostic-icon-font-homebrew = Установите его через Homebrew и перезапустите Sheprd:
+# В остальных случаях. "Symbols Nerd Font Mono" — название шрифта.
+config-diagnostic-icon-font-download = Установите Symbols Nerd Font Mono с nerdfonts.com и перезапустите Sheprd.
 
-# [code] token_file, the file holding the VS Code server's connection token.
-# "mode", "start", "url", "token_file", and "?tkn=" stay as written.
-config-diagnostic-code-token-start = config-gpui.local.toml: [code] token_file is ignored with mode = "start", where Sheprd makes its own token
-config-diagnostic-code-token-replaced = config-gpui.local.toml: [code] url carries ?tkn=, which token_file replaces
-# $path is the token file; $reason why reading it failed, as the system says.
-config-diagnostic-code-token-unreadable = config-gpui.local.toml: [code] token_file { $path } cannot be read: { $reason }
-# $path is the token file.
-config-diagnostic-code-token-invalid = config-gpui.local.toml: [code] token_file { $path } holds no connection token
+# [code] token_file, файл с токеном подключения сервера VS Code.
+# "mode", "start", "url", "token_file" и "?tkn=" оставлены как есть.
+config-diagnostic-code-token-start = config-gpui.local.toml: [code] token_file игнорируется при mode = "start", где Sheprd создаёт токен сам
+config-diagnostic-code-token-replaced = config-gpui.local.toml: [code] url содержит ?tkn=, который заменяет token_file
+# $path — файл токена; $reason — почему чтение не удалось, словами системы.
+config-diagnostic-code-token-unreadable = config-gpui.local.toml: [code] token_file { $path } не читается: { $reason }
+# $path — файл токена.
+config-diagnostic-code-token-invalid = config-gpui.local.toml: [code] token_file { $path } не содержит токена подключения

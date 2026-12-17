@@ -1,30 +1,32 @@
-# The notice shown when the local daemon's socket fails the checks the app
-# makes before it reads local Git and pull request details. Each body says
-# what failed, then how to fix it; "the GUI" is this app. When $command is
-# "yes", a chmod command line follows the body on its own line.
+# Уведомление, показываемое, когда сокет локального демона не проходит проверки,
+# которые приложение выполняет перед чтением локального Git и данных pull request.
+# Каждый текст говорит, что не прошло проверку, и как это исправить; «GUI» — это
+# данное приложение. Если $command равно "yes", после текста отдельной строкой
+# идёт команда chmod.
 
-daemon-warning-title = Local Git and PR details unavailable
-daemon-warning-peer-user = The daemon's user could not be verified as your user. Run the local daemon as your user, then reconnect the GUI.
-daemon-warning-not-socket = The standard local endpoint is missing or is not a socket. Connect to the standard local session to enable Git and PR details.
-daemon-warning-other-socket = This is not the standard local session socket. Connect to the standard local session to enable Git and PR details.
+daemon-warning-title = Локальный Git и данные PR недоступны
+daemon-warning-peer-user = Не удалось подтвердить, что демон запущен от вашего пользователя. Запустите локальный демон от своего пользователя и переподключите GUI.
+daemon-warning-not-socket = Стандартная локальная точка подключения отсутствует или не является сокетом. Подключитесь к стандартной локальной сессии, чтобы включить Git и данные PR.
+daemon-warning-other-socket = Это не сокет стандартной локальной сессии. Подключитесь к стандартной локальной сессии, чтобы включить Git и данные PR.
 daemon-warning-socket-permissions =
     { $command ->
-        [yes] The daemon socket has untrusted ownership or write permissions. Check ownership and remove group/other write access, then reconnect the GUI.
-       *[no] The daemon socket has untrusted ownership or write permissions. Make it owned by your user, remove group/other write access, then reconnect the GUI.
+        [yes] У сокета демона недоверенный владелец или права на запись. Проверьте владельца и снимите права на запись для группы и остальных, затем переподключите GUI.
+       *[no] У сокета демона недоверенный владелец или права на запись. Сделайте его владельцем вашего пользователя, снимите права на запись для группы и остальных, затем переподключите GUI.
     }
 daemon-warning-directory-permissions =
     { $command ->
-        [yes] The daemon socket directory must be owned by your user and not world-writable. Check ownership and remove world-write access, then reconnect the GUI.
-       *[no] The daemon socket directory must be owned by your user and not world-writable. Make it owned by your user, remove world-write access, then reconnect the GUI.
+        [yes] Каталог сокета демона должен принадлежать вашему пользователю и не быть доступным на запись всем. Проверьте владельца и снимите права на запись для всех, затем переподключите GUI.
+       *[no] Каталог сокета демона должен принадлежать вашему пользователю и не быть доступным на запись всем. Сделайте его владельцем вашего пользователя, снимите права на запись для всех, затем переподключите GUI.
     }
 
-# macOS only. The local Herdr server was started by an earlier run of this
-# app that has quit (after an update or a relaunch), so macOS no longer applies
-# this app's privacy access to programs in its panes. When $command is "yes",
-# the stop command follows on its own line. Keep "Terminal > Reconnect" as written.
-daemon-warning-privacy-title = Panes may lack privacy access
+# Только для macOS. Локальный сервер Herdr был запущен предыдущим экземпляром
+# этого приложения, который уже завершился (после обновления или перезапуска),
+# поэтому macOS больше не применяет к программам в его панелях разрешения,
+# выданные этому приложению. Если $command равно "yes", ниже отдельной строкой
+# идёт команда остановки. Оставьте «Terminal > Reconnect» как есть.
+daemon-warning-privacy-title = Панелям может не хватать доступа к приватным данным
 daemon-warning-privacy-body =
     { $command ->
-        [yes] This Herdr server was started by an earlier run of Sheprd, so macOS no longer gives programs in its panes the access you granted Sheprd, such as Files & Folders or Local Network, and denies them without asking. To fix it, run the command below in a terminal, then Terminal > Reconnect. Stopping the server ends the programs running in its panes.
-       *[no] This Herdr server was started by an earlier run of Sheprd, so macOS no longer gives programs in its panes the access you granted Sheprd, such as Files & Folders or Local Network, and denies them without asking. To fix it, stop this session's Herdr server, then Terminal > Reconnect. Stopping the server ends the programs running in its panes.
+        [yes] Этот сервер Herdr был запущен предыдущим экземпляром Sheprd, поэтому macOS больше не даёт программам в его панелях доступ, который вы выдали Sheprd, например к «Файлы и папки» или локальной сети, и отказывает им без запроса. Чтобы исправить это, выполните команду ниже в терминале, затем Terminal > Reconnect. Остановка сервера завершит программы, работающие в его панелях.
+       *[no] Этот сервер Herdr был запущен предыдущим экземпляром Sheprd, поэтому macOS больше не даёт программам в его панелях доступ, который вы выдали Sheprd, например к «Файлы и папки» или локальной сети, и отказывает им без запроса. Чтобы исправить это, остановите сервер Herdr этой сессии, затем Terminal > Reconnect. Остановка сервера завершит программы, работающие в его панелях.
     }

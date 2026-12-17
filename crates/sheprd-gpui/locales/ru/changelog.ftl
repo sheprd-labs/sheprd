@@ -1,40 +1,40 @@
-# What each release changed, in App Updates. Versions and the changes
-# themselves come from GitHub and stay as written.
+# Что изменилось в каждом релизе, в «Обновлениях приложения». Версии и сами
+# изменения приходят с GitHub и оставлены как есть.
 
-# A change's kind, in a narrow column beside it.
-changelog-added = New
-changelog-changed = Changed
-changelog-fixed = Fixed
-changelog-security = Security
+# Вид изменения в узкой колонке рядом.
+changelog-added = Новое
+changelog-changed = Изменено
+changelog-fixed = Исправлено
+changelog-security = Безопасность
 
-# One entry for all beta builds since the last stable release.
-changelog-recent = Recent
-# $when is how long ago the release came out ("2 hours ago").
-changelog-beta = Beta, { $when }
-changelog-stable = Stable, { $when }
+# Одна запись для всех бета-сборок с последнего стабильного релиза.
+changelog-recent = Недавние
+# $when — сколько времени прошло с релиза ("2 hours ago").
+changelog-beta = Бета, { $when }
+changelog-stable = Стабильная, { $when }
 
-# Under a version in the list. $when is how long ago it came out, or one of
-# the two messages below.
+# Под версией в списке. $when — сколько времени прошло с релиза или одно из
+# двух сообщений ниже.
 changelog-summary = { $count ->
-    [0] { $when } · no app changes
-    [one] { $when } · 1 change
-   *[other] { $when } · { $count } changes
+    [0] { $when } · изменений в приложении нет
+    [one] { $when } · 1 изменение
+   *[other] { $when } · изменений: { $count }
 }
-# The version that is running.
-changelog-running = Running now
-# The version that ran when this dialog was last opened.
-changelog-had = You had this
+# Версия, которая сейчас запущена.
+changelog-running = Запущена сейчас
+# Версия, которая работала при последнем открытии этого диалога.
+changelog-had = Была у вас
 
-# Shown for a release whose changes are all outside the desktop app.
-changelog-nothing = Nothing changed in the desktop app. This release only has phone, build, or documentation work.
+# Показывается для релиза, все изменения которого вне настольного приложения.
+changelog-nothing = В настольном приложении ничего не изменилось. В этом релизе только работа над телефоном, сборкой или документацией.
 changelog-omitted = { $count ->
-    [one] 1 more change is on GitHub.
-   *[other] { $count } more changes are on GitHub.
+    [one] Ещё 1 изменение на GitHub.
+   *[other] Ещё изменений на GitHub: { $count }.
 }
-changelog-loading = Loading what changed...
-changelog-failed = What changed could not be loaded: { $error }
-changelog-retry = Try Again
-changelog-github = Open on GitHub
-changelog-all = All releases
-# Names the list of versions for screen readers.
-changelog-releases = Releases
+changelog-loading = Загрузка изменений...
+changelog-failed = Не удалось загрузить изменения: { $error }
+changelog-retry = Повторить
+changelog-github = Открыть на GitHub
+changelog-all = Все релизы
+# Называет список версий для экранных дикторов.
+changelog-releases = Релизы
