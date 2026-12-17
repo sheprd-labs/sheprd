@@ -88,7 +88,7 @@ pub(crate) use annotate_view::Annotations;
 pub(crate) use chat_pages::{ChatPagePost, chat_page_visible};
 #[cfg(test)]
 pub(crate) use closed::ClosedTab;
-pub(crate) use closed::{ClosedCoreTab, ClosedHerdrTab};
+pub(crate) use closed::{ClosedChatTab, ClosedCoreTab, ClosedHerdrTab};
 pub(crate) use editor::Editor;
 pub(crate) use feedback::{Batch, Feedback, FeedbackKey, FeedbackLease};
 pub(crate) use feedback::{TAKE_BUDGET, json_size};

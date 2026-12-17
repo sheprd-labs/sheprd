@@ -6,15 +6,21 @@
 //! [`super::closed`]). A mirror only stopped watching and one of the Herdr
 //! desktop app's tabs was only hidden, so neither is recorded, nor is a tab
 //! a move emptied, whose terminal runs on in another tab. A chat tab is
-//! left to the chat, which knows how to continue its conversation.
+//! recorded as its chat instead, which reopens with its conversation where
+//! the agent can load it (`crate::chat::resume`).
 
 use super::{
     ClosedCoreTab, Location, Scope, Tab, TabId,
+    closed::ClosedTab,
     groups::{GroupId, Pick},
     groups_view::neighbour,
     view::store,
 };
-use crate::{SheprdWindow, config::TerminalBackend, core_terminals::Purpose};
+use crate::{
+    SheprdWindow,
+    config::TerminalBackend,
+    core_terminals::{Host, Purpose},
+};
 use gpui::{Context, Window};
 use sheprd_backend::Spawn;
 
@@ -68,7 +74,7 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Option<GroupId> {
         self.keep_core_workspace_folders(&tab.scope, cx);
-        let closed = self.closed_core_tab(tab);
+        let closed = self.closed_entry(tab);
         let key = (tab.scope.clone(), tab.workspace_id.clone());
         let focused = self.browser_key().as_ref() == Some(&key);
         let pick = Pick::Page(tab.id);
@@ -76,8 +82,14 @@ impl SheprdWindow {
         let id = tab.id;
         super::Store::update(cx, |store| {
             store.close(id);
-            if let Some(closed) = closed {
-                store.record_closed_core_tab(key.0.clone(), closed);
+            match closed {
+                Some(ClosedTab::Core(closed)) => {
+                    store.record_closed_core_tab(key.0.clone(), closed)
+                }
+                Some(ClosedTab::Chat(closed)) => {
+                    store.record_closed_chat_tab(key.0.clone(), closed)
+                }
+                Some(ClosedTab::Page(_) | ClosedTab::Herdr(_)) | None => {}
             }
         });
         self.browser.hidden.show(&key, &pick);
@@ -89,8 +101,9 @@ impl SheprdWindow {
     }
 
     /// What Reopen Closed Tab needs of `tab`, when it is a herdr-core tab
-    /// whose terminals end as it closes and not a chat's.
-    fn closed_core_tab(&self, tab: &Tab) -> Option<ClosedCoreTab> {
+    /// whose terminals end as it closes: its chat when a pane holds one,
+    /// the one in use first, else where its shell stood.
+    fn closed_entry(&self, tab: &Tab) -> Option<ClosedTab> {
         let Some(Location::CoreTerminal { observe: false, .. }) = &tab.location else {
             return None;
         };
@@ -101,24 +114,27 @@ impl SheprdWindow {
         if !self.core_terminals.types_into(tab.id) {
             return None;
         }
-        let terminals = self.core_terminals.tab_terminals(tab.id);
-        if terminals.iter().any(|terminal| {
-            let key = self.core_chat_key(tab.id, terminal);
-            self.chats.pane(&key).is_some()
-        }) {
-            return None;
-        }
         let active = self.core_terminals.active_terminal(tab.id)?;
-        let cwd = std::iter::once(active)
-            .chain(terminals)
-            .find_map(|terminal| self.core_terminals.info(tab.id, terminal)?.cwd.clone());
-        Some(ClosedCoreTab {
+        let terminals = self.core_terminals.tab_terminals(tab.id);
+        let folder = |terminal| self.core_terminals.info(tab.id, terminal)?.cwd.clone();
+        let chat = std::iter::once(active)
+            .chain(terminals.iter().copied())
+            .map(|terminal| (terminal, self.core_chat_key(tab.id, terminal)))
+            .find(|(_, key)| self.chats.pane(key).is_some());
+        if let Some((terminal, key)) = chat {
+            let local = self.core_terminals.host_of(tab.id) == Host::Local;
+            return self
+                .closed_chat_tab(&key, &tab.workspace_id, local, folder(terminal))
+                .map(ClosedTab::Chat);
+        }
+        let cwd = std::iter::once(active).chain(terminals).find_map(folder);
+        Some(ClosedTab::Core(ClosedCoreTab {
             workspace_id: tab.workspace_id.clone(),
             cwd,
             // The window's copy, which holds a rename not saved yet.
             name: self.core_terminals.tab_name(tab.id),
             backend: TerminalBackend::owner(active),
-        })
+        }))
     }
 
     /// Opens a new shell tab in `scope` where `closed` stood, focused, as

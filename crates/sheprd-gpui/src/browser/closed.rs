@@ -1,11 +1,14 @@
-//! Recently closed tabs of each workspace, browser pages and Herdr 1 and
-//! herdr-core terminal tabs, in the order they were closed, so Reopen Closed
-//! Tab (`Cmd-Shift-T` / `Ctrl-Alt-Shift-T`) brings back the most recent one.
+//! Recently closed tabs of each workspace, browser pages, Herdr 1 and
+//! herdr-core terminal tabs, and chat tabs, in the order they were closed, so
+//! Reopen Closed Tab (`Cmd-Shift-T` / `Ctrl-Alt-Shift-T`) brings back the
+//! most recent one.
 //!
 //! Browser tabs keep their address, title, origin pane, and kind in the
 //! [`Store`]; terminal tabs keep their workspace, custom label, and working
 //! directory so a fresh shell opens where the closed one stood: Herdr 1's
 //! through `tab.create`, herdr-core's as a new tab of the same backend.
+//! Chat tabs keep their agent, folder, and the agent's session id, so a new
+//! chat continues the conversation where the agent can load it.
 //! With `[undo_close_tab]` on, a terminal tab still in its undo window comes
 //! back first, as it was (see [`super::undo_close`]).
 
@@ -106,11 +109,26 @@ pub(crate) struct ClosedCoreTab {
     pub(crate) backend: crate::config::TerminalBackend,
 }
 
+/// What a closed herdr-core chat tab needs to open its chat again: its
+/// program ended with it, but the agent keeps the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClosedChatTab {
+    pub(crate) workspace_id: String,
+    pub(crate) agent: sheprd_chat_protocol::Agent,
+    /// The session's folder, else the chat terminal's.
+    pub(crate) cwd: Option<std::path::PathBuf>,
+    /// The agent's session id, which the new chat continues with
+    /// `--resume`; none when the agent cannot load it, and the new chat
+    /// starts afresh in the same folder.
+    pub(crate) session: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClosedTab {
     Page(Tab),
     Herdr(ClosedHerdrTab),
     Core(ClosedCoreTab),
+    Chat(ClosedChatTab),
 }
 
 const MAX_RECORDED_HERDR: usize = 256;
@@ -165,7 +183,7 @@ impl ClosedTabs {
             ClosedTab::Page(earlier) => {
                 earlier.id != tab.id && (!tab.place.is_editor() || earlier.place != tab.place)
             }
-            ClosedTab::Herdr(_) | ClosedTab::Core(_) => true,
+            ClosedTab::Herdr(_) | ClosedTab::Core(_) | ClosedTab::Chat(_) => true,
         });
         if entries.len() >= MAX_CLOSED_TABS {
             entries.remove(0);
@@ -201,14 +219,15 @@ impl ClosedTabs {
         self.push_herdr_entry(key, tab);
     }
 
-    /// Records a closed herdr-core tab, or puts back one whose reopen could
-    /// not be queued. Each close is its own entry: a new shell has a new tab.
-    pub(super) fn push_core(&mut self, scope: Scope, tab: ClosedCoreTab) {
-        let entries = self.workspace_mut((scope, tab.workspace_id.clone()));
+    /// Records a closed herdr-core or chat tab of `workspace`, or puts back
+    /// one whose reopen failed. Each close is its own entry: what reopens
+    /// is a new tab.
+    fn push_new(&mut self, scope: Scope, workspace: String, entry: ClosedTab) {
+        let entries = self.workspace_mut((scope, workspace));
         if entries.len() >= MAX_CLOSED_TABS {
             entries.remove(0);
         }
-        entries.push(ClosedTab::Core(tab));
+        entries.push(entry);
     }
 
     fn push_herdr_entry(&mut self, key: (Scope, String), tab: ClosedHerdrTab) {
@@ -279,6 +298,10 @@ impl ClosedTabs {
                     tab.workspace_id = to.to_owned();
                     Some(ClosedTab::Core(tab))
                 }
+                ClosedTab::Chat(mut tab) => {
+                    tab.workspace_id = to.to_owned();
+                    Some(ClosedTab::Chat(tab))
+                }
                 ClosedTab::Herdr(_) => None,
             })
             .collect();
@@ -314,7 +337,13 @@ impl Store {
     }
 
     pub(crate) fn record_closed_core_tab(&mut self, scope: Scope, tab: ClosedCoreTab) {
-        self.closed.push_core(scope, tab);
+        let workspace = tab.workspace_id.clone();
+        self.closed.push_new(scope, workspace, ClosedTab::Core(tab));
+    }
+
+    pub(crate) fn record_closed_chat_tab(&mut self, scope: Scope, tab: ClosedChatTab) {
+        let workspace = tab.workspace_id.clone();
+        self.closed.push_new(scope, workspace, ClosedTab::Chat(tab));
     }
 
     pub(crate) fn peek_closed(&self, scope: &Scope, workspace_id: &str) -> Option<&ClosedTab> {
@@ -446,7 +475,7 @@ impl SheprdWindow {
     }
 
     /// Reopens the most recently closed tab of the focused workspace, whether
-    /// it was a browser tab, a Herdr 1 tab, or a herdr-core tab.
+    /// it was a browser tab, a Herdr 1 tab, a herdr-core tab, or a chat tab.
     pub(crate) fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A tab still in its undo window comes back as it was.
         if self.undo_tab_close(window, cx) {
@@ -536,6 +565,16 @@ impl SheprdWindow {
                 };
                 if !self.reopen_core_tab(&scope, &tab, cx) {
                     Store::update(cx, |store| store.record_closed_core_tab(scope, tab));
+                }
+            }
+            ClosedTab::Chat(_) => {
+                let Some(ClosedTab::Chat(tab)) =
+                    Store::update(cx, |store| store.pop_closed(&scope, &workspace))
+                else {
+                    return;
+                };
+                if !self.reopen_closed_chat(&scope, &tab, window, cx) {
+                    Store::update(cx, |store| store.record_closed_chat_tab(scope, tab));
                 }
             }
         }

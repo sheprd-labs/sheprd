@@ -1246,7 +1246,12 @@ brings back the focused workspace's most recently closed tab. A terminal tab
 comes back as a new shell in the folder the closed one was in, with the name
 you gave it, since Herdr ends a tab's programs as it closes it. This holds for
 Herdr 1 and herdr-core (Herdr 2) tabs alike; a herdr-core tab's new shell runs
-on the backend the closed one ran on. Turn on **Settings > Tabs & panes >
+on the backend the closed one ran on. A herdr-core chat tab comes back as a
+chat that continues its conversation (`--resume`), when the chat ran on this
+computer, had a prompt sent, and its agent can resume a session (Claude,
+Codex, Copilot, or OpenCode). Otherwise a new chat with the same agent opens
+in its folder. A session another chat already runs is shown instead of
+started twice. Turn on **Settings > Tabs & panes >
 Undo closing a tab**, or set `enabled = true` under `[undo_close_tab]`, to
 bring back the same tab instead: a closed terminal tab then stays open in
 Herdr, hidden in this window, for `seconds` (10 by default, 1 to 60) before
