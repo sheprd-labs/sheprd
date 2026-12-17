@@ -213,7 +213,7 @@ impl SheprdWindow {
         match self.chat_running_anywhere(&row.session, window, cx) {
             Some(running) => {
                 if running.window.is_some() || running.pane_id != pane_id {
-                    self.show_running_chat(running, cx);
+                    self.show_running_chat(running, window, cx);
                 }
             }
             None => {
@@ -232,16 +232,45 @@ impl SheprdWindow {
     }
 
     /// Shows the chat that runs a session, in this window or another.
-    fn show_running_chat(&mut self, running: Running, cx: &mut Context<Self>) {
-        let Running { window, pane_id } = running;
-        match window {
-            None => self.focus_chat_pane_by_id(&pane_id, cx),
-            Some(other) => cx.defer(move |cx| {
-                let _ = other.update(cx, |view, window, cx| {
-                    window.activate_window();
-                    view.focus_chat_pane_by_id(&pane_id, cx);
-                });
-            }),
+    /// False when this window has nothing to show it in.
+    fn show_running_chat(
+        &mut self,
+        running: Running,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Running {
+            window: other,
+            pane_id,
+        } = running;
+        let Some(other) = other else {
+            return self.reveal_chat_pane(&pane_id, window, cx);
+        };
+        cx.defer(move |cx| {
+            let _ = other.update(cx, |view, window, cx| {
+                window.activate_window();
+                view.reveal_chat_pane(&pane_id, window, cx);
+            });
+        });
+        true
+    }
+
+    /// Shows the chat on pane `pane_id`: a herdr-core chat's tab in its
+    /// workspace, which Herdr 1 knows nothing of, else Herdr 1's pane.
+    /// Whether anything showed.
+    fn reveal_chat_pane(
+        &mut self,
+        pane_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::core_terminals::Host;
+        match crate::chat::core_pane::parse_key(pane_id) {
+            Some((Host::Local, terminal)) => self.show_local_core_terminal(&terminal, window, cx),
+            Some((Host::Remote(scope), terminal)) => (self.endpoints.iter())
+                .position(|endpoint| crate::browser::scope(endpoint) == scope)
+                .is_some_and(|index| self.show_core_terminal_on(index, &terminal, window, cx)),
+            None => self.navigate(crate::NavigationTarget::Pane(pane_id), cx),
         }
     }
 
@@ -287,8 +316,7 @@ impl SheprdWindow {
         if let Some(running) = (closed.session.as_deref())
             .and_then(|session| self.chat_running_anywhere(session, window, cx))
         {
-            self.show_running_chat(running, cx);
-            return true;
+            return self.show_running_chat(running, window, cx);
         }
         let purpose = crate::core_terminals::Purpose::Tab {
             focus: true,

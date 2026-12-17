@@ -70,17 +70,14 @@ fn closed(session: Option<&str>) -> ClosedChatTab {
     }
 }
 
-#[gpui::test]
-fn closing_a_chat_tab_records_its_agent_folder_and_session(cx: &mut TestAppContext) {
-    let (view, mut stream, program, cx) = attached(cx);
-    with_session(&view, &mut stream, &program, cx);
+/// Puts the fixture's chat tab in the store, under the id it gets there.
+fn in_store(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> TabId {
     let (scope, workspace) = view.read_with(cx, |view, _| view.browser_key().unwrap());
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         if cx.try_global::<Store>().is_none() {
             Store::default().install(cx);
         }
         view.update(cx, |view, cx| {
-            // The fixture's chat tab, put in the store under the id it gets.
             let panes = view.core_terminals.tab_terminals(TabId::test(DRIVEN));
             let mut layout = Panes::single(panes[0].clone());
             for pair in panes.windows(2) {
@@ -89,13 +86,22 @@ fn closing_a_chat_tab_records_its_agent_folder_and_session(cx: &mut TestAppConte
             }
             let location = Location::core_terminal(layout, false);
             let tab = Store::update(cx, |store| {
-                store.open(scope.clone(), &workspace, Some(location), None)
+                store.open(scope, &workspace, Some(location), None)
             })
             .unwrap();
             view.core_terminals.retab_for_test(TabId::test(DRIVEN), tab);
-            view.close_browser_tab(tab, window, cx);
-        });
-    });
+            tab
+        })
+    })
+}
+
+#[gpui::test]
+fn closing_a_chat_tab_records_its_agent_folder_and_session(cx: &mut TestAppContext) {
+    let (view, mut stream, program, cx) = attached(cx);
+    with_session(&view, &mut stream, &program, cx);
+    let (scope, workspace) = view.read_with(cx, |view, _| view.browser_key().unwrap());
+    let tab = in_store(&view, cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.close_browser_tab(tab, window, cx)));
     let recorded = cx.update(|_, cx| {
         cx.global::<Store>()
             .peek_closed(&scope, &workspace)
@@ -106,6 +112,31 @@ fn closing_a_chat_tab_records_its_agent_folder_and_session(cx: &mut TestAppConte
         ..closed(Some(SESSION))
     };
     assert_eq!(recorded, Some(ClosedTab::Chat(expected)));
+}
+
+#[gpui::test]
+fn reopening_a_chat_whose_session_runs_shows_its_tab(cx: &mut TestAppContext) {
+    let (view, mut stream, program, cx) = attached(cx);
+    with_session(&view, &mut stream, &program, cx);
+    let (scope, workspace) = view.read_with(cx, |view, _| view.browser_key().unwrap());
+    let tab = in_store(&view, cx);
+    let pick = crate::browser::Pick::Page(tab);
+    assert!(!view.read_with(cx, |view, _| view.group_shows(&pick)));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.core_terminals.pause_spawns_for_test();
+            let closed = ClosedChatTab {
+                workspace_id: workspace,
+                ..closed(Some(SESSION))
+            };
+            assert!(view.reopen_closed_chat(&scope, &closed, window, cx));
+            assert!(
+                view.core_terminals.last_wanted_for_test().is_none(),
+                "no second chat"
+            );
+        })
+    });
+    assert!(view.read_with(cx, |view, _| view.group_shows(&pick)));
 }
 
 #[gpui::test]
