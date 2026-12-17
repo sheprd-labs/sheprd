@@ -105,6 +105,7 @@ fn the_daemon_runs_with_every_setting_as_an_argument() {
         enabled: true,
         github_cli: false,
         github_hosts: Vec::new(),
+        github_publish: false,
         keep_running: false,
         live_activities: Default::default(),
         notifications: Privacy::Excerpt,
@@ -124,6 +125,7 @@ fn the_daemon_runs_with_every_setting_as_an_argument() {
                 pin: Some([7; 32]),
             },
         ]),
+        web_share: true,
     };
     assert_eq!(
         words(&custom.args()),
@@ -143,6 +145,7 @@ fn the_daemon_runs_with_every_setting_as_an_argument() {
             "excerpt",
             "--device-idle-days",
             "9",
+            "--web-share",
             "--relay",
             "https://relay.example.org",
             "--relay",
@@ -359,6 +362,7 @@ fn status(version: &str) -> Response {
         address_details: Default::default(),
         version: version.into(),
         port: 7443,
+        port_held_by: None,
         addresses: Vec::new(),
         fingerprint: String::new(),
         computer: String::new(),
@@ -369,6 +373,7 @@ fn status(version: &str) -> Response {
         github_asks: 0,
         voice_asks: 0,
         shares: Default::default(),
+        web: None,
         relays: Default::default(),
     })
 }

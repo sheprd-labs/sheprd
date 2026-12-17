@@ -9,6 +9,13 @@ import SwiftUI
 final class AgentScopeStore {
     private static let key = "agentScope"
 
+    /// A tapped label is a temporary filter, separate from saved computer tags.
+    var label: String?
+
+    func toggleLabel(_ name: String) {
+        label = label?.lowercased() == name.lowercased() ? nil : name
+    }
+
     var scope: AgentScope? {
         didSet { UserDefaults.standard.set(scope.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.key) }
     }
@@ -30,11 +37,13 @@ extension AppModel {
     /// Whether the agent lists show what runs in `workspace` on `computer`:
     /// a computer the tag filter leaves, in the chosen repository or
     /// workspace. Read once per list, not per row.
-    func agentListFilter() -> (Computer, Home.Workspace) -> Bool {
+    func agentListFilter() -> (Computer, Home.Workspace, [String]?) -> Bool {
         let shown = tagFilter.shown(among: shownComputers)
         let scope = agentScope
-        return { computer, workspace in
+        let label = agentScopeStore.label
+        return { computer, workspace, labels in
             shown.contains(computer.device) && scope?.contains(workspace, on: computer.device) != false
+                && workspace.matchesAgentLabel(label, agent: labels)
         }
     }
 
@@ -57,6 +66,7 @@ extension AppModel {
 /// `StableMenu`, replaced only when what it offers changes, so an open menu
 /// stays where it was scrolled.
 struct AgentFilterMenu: View {
+    var inbox: ((ChatInbox.Folder) -> Void)?
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -64,7 +74,7 @@ struct AgentFilterMenu: View {
         StableMenu(
             systemImage: choices.filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
             accessibilityLabel: choices.filtered ? "Filter agents, filtered" : "Filter agents",
-            isDisabled: !choices.filtered && choices.tags.isEmpty && choices.hosts.count < 2 && choices.repositories.isEmpty,
+            isDisabled: inbox == nil && !choices.filtered && choices.tags.isEmpty && choices.hosts.count < 2 && choices.repositories.isEmpty,
             entries: entries(choices)
         )
     }
@@ -85,9 +95,19 @@ struct AgentFilterMenu: View {
                     model.tagFilter.tag = nil
                     model.tagFilter.device = nil
                     model.agentScopeStore.scope = nil
+                    model.agentScopeStore.label = nil
                 }
             },
         ]
+        if let inbox {
+            let listed = model.agentListFilter()
+            let chats = model.fleet.chatItems.filter { listed($0.computer, $0.workspace, $0.chat.labels) }
+            entries.append(.section("Inbox", ChatInbox.Folder.allCases.map { folder in
+                let count = chats.count { $0.inboxFolder == folder }
+                let name = folder == .active ? folder.rawValue : "\(folder.rawValue) (\(count))"
+                return .button(name) { inbox(folder) }
+            }))
+        }
         if !choices.tags.isEmpty {
             entries.append(.section("Tags", choices.tags.map { name in
                 toggle(name, on: name == tag) { model.tagFilter.choose(tag: $0 ? name : nil, among: model.shownComputers) }
@@ -113,27 +133,46 @@ struct AgentFilterMenu: View {
     private var choices: AgentFilterChoices {
         let computers = model.shownComputers
         let tag = ComputerTags.active(model.tagFilter.tag, among: computers)
+        let shownDevices = model.tagFilter.shown(among: computers)
+        let workspaces = model.fleet.signals.filterWorkspaces.filter { shownDevices.contains($0.device) }
+        let activeScope: AgentScope? = if let chosen = model.agentScopeStore.scope {
+            workspaces.contains { ws in
+                switch chosen {
+                case let .repository(name): ws.repositoryName == name
+                case let .workspace(device, id): ws.device == device && ws.id == id
+                }
+            } ? chosen : nil
+        } else {
+            nil
+        }
+        var grouped: [String: [FleetSignals.FilterWorkspace]] = [:]
+        for ws in workspaces where ws.runsAgent {
+            grouped[ws.repositoryName, default: []].append(ws)
+        }
+        let repos: [AgentFilterChoices.Repository] = grouped
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { repoName, places in
+                let multiDevice = Set(places.map(\.device)).count > 1
+                let items = places.map { ws -> AgentFilterChoices.Place in
+                    let base = ws.label == repoName ? (ws.branch ?? ws.label) : ws.label
+                    let title: String = if multiDevice, let comp = computers.first(where: { $0.device == ws.device }) {
+                        "\(base) · \(model.displayName(comp))"
+                    } else {
+                        base
+                    }
+                    return .init(title: title, scope: .workspace(device: ws.device, id: ws.id))
+                }
+                return .init(name: repoName, scope: .repository(repoName), places: items)
+            }
         return AgentFilterChoices(
             tags: ComputerTags.all(in: computers),
             tag: tag,
             hosts: computers.filter { $0.matches(tag: tag) }.map { .init(device: $0.device, name: model.displayName($0)) },
             device: ComputerTags.active(device: model.tagFilter.device, tag: tag, among: computers),
-            scope: model.agentScope,
-            repositories: AgentScope.choices(among: model.shownHomes).map { choice in
-                .init(name: choice.name, scope: choice.scope, places: choice.places.map { .init(title: label($0, in: choice), scope: $0.scope) })
-            }
+            scope: activeScope,
+            label: model.agentScopeStore.label,
+            repositories: repos
         )
-    }
-
-    /// The workspace's branch when it is the repository's own checkout, as
-    /// the Workspaces tab shows it, and its computer when the repository is
-    /// on more than one.
-    private func label(_ place: AgentScope.Place, in choice: AgentScope.Choice) -> String {
-        let workspace = place.workspace
-        let name = workspace.label == choice.name ? workspace.branch ?? workspace.label : workspace.label
-        guard Set(choice.places.map(\.device)).count > 1,
-              let computer = model.shownComputers.first(where: { $0.device == place.device }) else { return name }
-        return "\(name) · \(model.displayName(computer))"
     }
 }
 
@@ -160,7 +199,30 @@ private struct AgentFilterChoices: Equatable {
     var hosts: [Host]
     var device: String?
     var scope: AgentScope?
+    var label: String?
     var repositories: [Repository]
 
-    var filtered: Bool { tag != nil || device != nil || scope != nil }
+    var filtered: Bool { tag != nil || device != nil || scope != nil || label != nil }
+}
+
+/// Give the active label a visible way out even when the last match closes.
+struct ActiveAgentLabel: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let label = model.agentScopeStore.label {
+            Button {
+                model.agentScopeStore.label = nil
+            } label: {
+                TagPill(tag: label, selected: true, symbol: "xmark")
+                    .frame(minHeight: Tokens.Size.tapTargetIOS)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Clear label filter, \(label)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Tokens.Space.xxl)
+            .background(.bar)
+        }
+    }
 }

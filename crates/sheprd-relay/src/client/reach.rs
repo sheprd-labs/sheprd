@@ -48,10 +48,21 @@ pub async fn reach_listen(
     expected: Option<Pin>,
     has_token: bool,
 ) -> Result<Connection> {
+    Ok(reach_listen_info(endpoint, expected, has_token).await?.0)
+}
+
+/// [`reach_listen`], with what the relay said of itself in `/v1/info`,
+/// such as whether it serves install links ([`Info::install_links`]).
+pub async fn reach_listen_info(
+    endpoint: &Endpoint,
+    expected: Option<Pin>,
+    has_token: bool,
+) -> Result<(Connection, Info)> {
     let (addresses, reported, info) = quic(endpoint, false).await?;
     let pin = trusted(reported, expected)?;
     check_listen_token(&info, has_token)?;
-    first_reachable(&addresses, ATTEMPT, |address| connect(address, pin)).await
+    let connection = first_reachable(&addresses, ATTEMPT, |address| connect(address, pin)).await?;
+    Ok((connection, info))
 }
 
 /// Refuses before dialing QUIC when `/v1/info` reports that the relay requires
@@ -66,11 +77,32 @@ fn check_listen_token(info: &Info, has_token: bool) -> Result<()> {
 /// Connect an owner only when the selected HTTPS relay also hosts the browser
 /// guest, with what the relay said of itself: whether it holds sealed
 /// invitations ([`Info::invitations`]), so the owner's link can be short,
-/// and link-preview cards ([`Info::cards`]).
+/// link-preview cards ([`Info::cards`]), and static snapshots
+/// ([`Info::static_share_max_secs`]).
 pub async fn reach_share(endpoint: &Endpoint, expected: Option<Pin>) -> Result<(Connection, Info)> {
     connect_endpoint(endpoint, expected, true).await
 }
 
+/// [`reach_pinned`], and what the relay's `/v1/info` said, read once: a
+/// listener learns there whether the relay offers web shares
+/// ([`Info::web`]) before it sends anything about them.
+pub async fn reach_with_info(
+    endpoint: &Endpoint,
+    expected: Option<Pin>,
+) -> Result<(Connection, Info)> {
+    let (addresses, reported, info) = quic(endpoint, false).await?;
+    let pin = trusted(reported, expected)?;
+    let connection = first_reachable(&addresses, ATTEMPT, |address| connect(address, pin)).await?;
+    Ok((connection, info))
+}
+
+/// Reads a relay's `/v1/info` without opening a QUIC connection.
+pub async fn fetch_info(endpoint: &Endpoint) -> Result<Info> {
+    let url = endpoint.info().to_string();
+    tokio::task::spawn_blocking(move || info(&url))
+        .await
+        .map_err(|_| Error::InfoFormat)?
+}
 async fn connect_endpoint(
     endpoint: &Endpoint,
     expected: Option<Pin>,

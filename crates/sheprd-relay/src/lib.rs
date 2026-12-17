@@ -14,7 +14,8 @@
 //!   stream, and the two are spliced.
 //! - Every resource is bounded: connections in total and per address,
 //!   listeners, sessions, frame sizes, and bandwidth per session and in
-//!   total ([`Limits`]). Nothing is stored and nothing survives a restart.
+//!   total ([`Limits`]). Sessions and optional encrypted snapshots live only
+//!   in memory. A relay may persist its QUIC identity across restarts.
 //! - Logs carry no addresses, routes, or payloads. The dashboard shows only
 //!   the start of a route.
 //!
@@ -27,6 +28,8 @@
 //! - [`socket`]: the WebSocket protocol's messages and close codes.
 //! - [`wire`]: the QUIC protocol's binary requests and statuses.
 //! - [`framing`]: the optional message layer inside a session.
+//! - [`web_share`]: host labels, share names, and the ClientHello reader
+//!   for web shares, which publish a listener's own HTTPS server.
 //!
 //! Behind features:
 //!
@@ -40,6 +43,9 @@
 //!   (rate limits and throttles), [`metrics`], and [`web`] (the HTTP
 //!   routes).
 //! - `quic-server`: [`quic`], the QUIC transport beside it.
+//! - [`install`]: install links, which serve an iOS app a computer shares
+//!   over the air; with `websocket-server`, their routes, when the operator
+//!   turns them on.
 //! - `ops` ([`ops`]): rate limits, secrets, Prometheus text, and a
 //!   dashboard kit, for this relay and other services; [`secret`].
 //! - `dashboard` ([`dashboard`]): the operator's read-only page.
@@ -65,6 +71,7 @@ pub mod framing;
 pub mod guard;
 #[cfg(feature = "websocket-server")]
 pub mod hub;
+pub mod install;
 #[cfg(feature = "websocket-server")]
 pub mod limits;
 #[cfg(feature = "websocket-server")]
@@ -91,6 +98,7 @@ pub mod testing;
 mod viewer;
 #[cfg(feature = "websocket-server")]
 pub mod web;
+pub mod web_share;
 pub mod wire;
 
 pub use commit::commit;

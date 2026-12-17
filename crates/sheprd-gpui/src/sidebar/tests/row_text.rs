@@ -172,6 +172,7 @@ fn cells_hand_their_state_and_data_to_the_layout() {
         RowData::Workspace(Box::new(WorkspaceRow {
             workspace: &snapshot.workspaces[0],
             label: "herdr",
+            inline_host: None,
             tree: RowTree::None,
             icon: RowIcon::None,
             repository: None,
@@ -184,6 +185,7 @@ fn cells_hand_their_state_and_data_to_the_layout() {
             status: snapshot.workspaces[0].status,
             lines: vec![],
             progress: None,
+            monitors: 0,
         }))
     };
     let _ = Cell::new(&recorder, workspace(), &cx).row();

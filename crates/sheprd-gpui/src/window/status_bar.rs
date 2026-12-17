@@ -192,6 +192,11 @@ impl SheprdWindow {
         );
         push(
             Slot::Fixed,
+            self.render_suggestions_chip(window, cx)
+                .map(IntoElement::into_any_element),
+        );
+        push(
+            Slot::Fixed,
             Some(self.render_version(cx).into_any_element()),
         );
 
@@ -507,12 +512,12 @@ impl SheprdWindow {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn machines_status(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         self.render_machines_status(cx)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     fn machines_status(&self, _: &mut Context<Self>) -> Option<Stateful<Div>> {
         None
     }

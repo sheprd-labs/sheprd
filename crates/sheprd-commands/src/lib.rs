@@ -58,6 +58,9 @@ pub enum Command {
     /// Collapses every host in the sidebar, or expands them all when they
     /// all are.
     ToggleAllHosts,
+    /// Pauses every saved remote host (leaving Local connected), or resumes
+    /// them all when every one of them is already paused.
+    TogglePauseRemoteHosts,
     /// Moves keyboard focus to the next of the terminal, the title bar, the
     /// sidebar, and the status bar, where Tab moves between controls.
     FocusNextRegion,
@@ -102,6 +105,8 @@ pub enum Command {
     Quit,
     Logs,
     About,
+    /// The welcome tour, from its first chapter.
+    TakeTour,
     OpenNotificationTarget,
     NewBrowserTab,
     /// The focused workspace's repository's issues, pull requests, and runs.
@@ -159,6 +164,10 @@ pub enum Command {
     NextAgent,
     AgentNumber(u8),
     ReloadConfig,
+    /// Open the interactive demo app in a private profile.
+    TryDemo,
+    /// Open the live Demo Journal tab inside the demo app.
+    DemoJournal,
 }
 
 impl Command {
@@ -642,6 +651,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         message: "commands-toggle-all-hosts",
     },
     CommandInfo {
+        command: Command::TogglePauseRemoteHosts,
+        name: "toggle_pause_remote_hosts",
+        message: "commands-toggle-pause-remote-hosts",
+    },
+    CommandInfo {
         command: Command::FocusNextRegion,
         name: "focus_next_region",
         message: "commands-focus-next-region",
@@ -783,6 +797,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         message: "commands-about",
     },
     CommandInfo {
+        command: Command::TakeTour,
+        name: "take_tour",
+        message: "commands-take-tour",
+    },
+    CommandInfo {
         command: Command::NewBrowserTab,
         name: "new_browser_tab",
         message: "commands-new-browser-tab",
@@ -856,6 +875,16 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::CloseWindow,
         name: "close_window",
         message: "commands-close-window",
+    },
+    CommandInfo {
+        command: Command::TryDemo,
+        name: "try_demo",
+        message: "commands-try-demo",
+    },
+    CommandInfo {
+        command: Command::DemoJournal,
+        name: "demo_journal",
+        message: "commands-demo-journal",
     },
 ];
 

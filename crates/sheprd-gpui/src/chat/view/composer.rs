@@ -12,8 +12,57 @@ use crate::{SheprdWindow, config::corners, notifications::safe_text};
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::Command;
 
+fn extra_draft_height(chat: &ChatPane, cx: &App) -> Pixels {
+    chat.composer
+        .as_ref()
+        .filter(|_| !chat.long_form.open)
+        .map_or(px(0.), |input| {
+            let input = input.read(cx);
+            let line = px(input.line_height());
+            let measured = input.rendered_height().unwrap_or(line);
+            let lines = input.text().split('\n').count().clamp(1, 8) as f32;
+            measured.max(line * lines).max(line) - line
+        })
+}
+
+/// Maximum height for a composer popover. When `below` is true (welcome view),
+/// the footer overlay's `max_h_full` constrains the frame to the exact space
+/// remaining below the composer regardless of draft growth, so only `cap` is
+/// applied here. Above a docked composer, subtract any extra multiline draft
+/// height so the popover stays beneath the chat header.
+pub(super) fn popover_max_height(
+    chat: &ChatPane,
+    below: bool,
+    height: Pixels,
+    cap: Pixels,
+    cx: &App,
+) -> Pixels {
+    if below {
+        return cap;
+    }
+    let available = (height - px(160.) - extra_draft_height(chat, cx)).max(px(96.));
+    available.min(cap)
+}
+
+/// Maximum height for a deferred submenu that paints outside the welcome footer
+/// overlay and therefore cannot inherit its `max_h_full` constraint.
+pub(super) fn submenu_max_height(
+    chat: &ChatPane,
+    below: bool,
+    height: Pixels,
+    cap: Pixels,
+    cx: &App,
+) -> Pixels {
+    let spare = height - px(160.) - extra_draft_height(chat, cx);
+    let available = if below {
+        (spare * 0.5).max(px(96.))
+    } else {
+        spare.max(px(96.))
+    };
+    available.min(cap)
+}
 impl SheprdWindow {
-    /// The two icon-only actions beside the composer settings.
+    /// An icon-only action beside the composer settings.
     pub(in crate::chat) fn chat_composer_action(
         &self,
         id: &'static str,
@@ -67,7 +116,14 @@ impl SheprdWindow {
         }
     }
 
-    pub(super) fn render_chat_composer(&self, chat: &ChatPane, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_chat_composer(
+        &self,
+        chat: &ChatPane,
+        docking: Option<f32>,
+        height: Pixels,
+        long_form_shown: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = &self.theme;
         let hues = Hues::of(theme);
         let transcript = chat.session.transcript();
@@ -131,9 +187,13 @@ impl SheprdWindow {
         let attach = {
             let pane_id = pane_id.clone();
             self.chat_composer_action("chat-attach", "icons/plus.svg", theme.subtext())
+                .aria_label(fl!("chat-shortcuts-palette-tools"))
+                .when(chat.shortcuts.is_open(), |button| {
+                    button.bg(rgb(theme.active))
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    this.browse_chat_files(&pane_id, window, cx);
+                    this.toggle_chat_shortcuts(&pane_id, window, cx);
                 }))
         };
         // On this machine only a pasted picture or text is ever pending.
@@ -280,10 +340,10 @@ impl SheprdWindow {
                             .size(px(12.))
                             .text_color(rgb(if on { theme.text_on(fill) } else { theme.muted })),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         if on {
-                            this.send_chat_composer(&pane_id, cx);
+                            this.submit_chat_draft(&pane_id, window, cx);
                         }
                     }))
             }
@@ -295,15 +355,23 @@ impl SheprdWindow {
             .flex()
             .items_center()
             .gap(px(4.))
+            .child(self.render_chat_long_form_button(chat, cx))
             .when(transcript.status.accepts_prompts(), |row| {
                 row.child(self.render_chat_voice_button(chat, cx))
             })
             .child(send);
+        let long_form = long_form_shown > 0.;
         let draft = div()
+            .relative()
             .debug_selector(|| "chat-composer".into())
             .min_h(px(self.chat_text_size() * 1.6))
             .flex()
             .items_center()
+            .when(!long_form, |draft| {
+                draft.child(super::long_form::measure_height(
+                    chat.long_form.collapsed_field_height(),
+                ))
+            })
             .children(chat.composer.clone());
         let settings = self
             .render_chat_settings_buttons(chat, cx)
@@ -314,17 +382,11 @@ impl SheprdWindow {
                     .then(|| self.render_chat_auto_accept(chat, cx).into_any_element()),
             )
             .collect();
-        let shortcuts = div()
-            .id("chat-composer-tools")
-            .flex()
-            .items_center()
-            .child(self.render_chat_shortcuts_button(chat, cx))
-            .children(self.render_chat_automations_button(chat, cx));
         let parts = ComposerParts {
             chips,
             draft,
             attach,
-            shortcuts,
+            drafts: self.render_chat_drafts_button(chat, cx),
             settings,
             usage: self.render_chat_usage(chat),
             send,
@@ -349,16 +411,37 @@ impl SheprdWindow {
                         .child(fl!("chat-status-commands"))
                 }),
         };
-        let card = layout_for(self.config.chat.layout).composer(parts, &self.chat_look());
+        let position = if chat.shows_home() {
+            0.
+        } else {
+            docking.unwrap_or(1.)
+        };
+        let card = if long_form {
+            self.render_chat_long_form(chat, parts, long_form_shown, cx)
+        } else {
+            layout_for(self.config.chat.layout).composer(parts, &self.chat_look())
+        };
         div()
             .relative()
             .flex_none()
+            // The long-form editor takes the height the transcript gives up.
+            .when(long_form, |composer| composer.flex_1().min_h_0())
             .flex()
             .flex_col()
             .gap(px(6.))
             .px(px(12.))
             .pt(px(8.))
-            .pb(px(16.))
+            .pb(px(4. + 12. * position))
+            .when(!long_form, |composer| {
+                composer.child(super::long_form::measure_height(
+                    chat.long_form.collapsed_height(),
+                ))
+            })
+            .when(long_form_shown >= 1., |composer| {
+                composer.child(super::long_form::measure_height(
+                    chat.long_form.expanded_height(),
+                ))
+            })
             .children(problem.map(|problem| {
                 div()
                     .debug_selector(|| "chat-problem".into())
@@ -367,23 +450,45 @@ impl SheprdWindow {
                     .child(problem)
             }))
             .children(self.render_chat_agent_advice(chat, small, cx))
+            .children(self.render_chat_model_advice(chat, small, cx))
             .children(self.render_chat_automation_strip(chat, cx))
+            .children(self.render_chat_next_steps(chat, cx))
             .child(card)
-            .children(
-                chat.menu
-                    .clone()
-                    .filter(|menu| {
-                        !matches!(
-                            menu,
-                            super::super::chats::Menu::Shortcuts
-                                | super::super::chats::Menu::Automations
-                                | super::super::chats::Menu::Resume
-                        )
-                    })
-                    .map(|menu| self.render_chat_menu(chat, &menu, cx)),
+            .children(self.render_chat_credit(chat, cx))
+            .when(!(chat.shows_home() && !long_form), |composer| {
+                composer.children(self.render_chat_composer_popovers(chat, false, height, cx))
+            })
+    }
+
+    /// Popovers anchored to the composer: above it once the conversation
+    /// begins (or in long-form editing), and beneath it in the welcome footer's
+    /// overlay layer so they paint above the footer without moving the input.
+    pub(super) fn render_chat_composer_popovers(
+        &self,
+        chat: &ChatPane,
+        below: bool,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut popovers = Vec::new();
+        if let Some(menu) = chat.menu.clone().filter(|menu| {
+            !matches!(
+                menu,
+                super::super::chats::Menu::HomeHosts
+                    | super::super::chats::Menu::HomeModes
+                    | super::super::chats::Menu::Shortcuts
+                    | super::super::chats::Menu::Drafts
+                    | super::super::chats::Menu::Automations
+                    | super::super::chats::Menu::Resume
+                    | super::super::chats::Menu::Suggestions(_)
             )
-            .children(self.render_chat_shortcuts(chat, cx))
-            .children(self.render_chat_resume(chat, cx))
-            .children(self.render_chat_automations(chat, cx))
+        }) {
+            popovers.push(self.render_chat_menu(chat, &menu, below, height, cx));
+        }
+        popovers.extend(self.render_chat_palette(chat, below, height, cx));
+        popovers.extend(self.render_chat_drafts(chat, below, height, cx));
+        popovers.extend(self.render_chat_picker(chat, below, height, cx));
+        popovers.extend(self.render_chat_automations(chat, below, height, cx));
+        popovers
     }
 }

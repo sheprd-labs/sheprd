@@ -14,6 +14,7 @@ impl Localize for Error {
             #[cfg(feature = "azure")]
             Self::CloudHostUnsupported => fl!("error-vcs-cloud-host-unsupported"),
             Self::CodeIndex(error) => error.localize(),
+            Self::DemoHost => fl!("error-vcs-demo-host"),
             Self::Git(error) => error.localize(),
             Self::GitHub(error) => error.localize(),
             // keep-sorted end
@@ -28,11 +29,13 @@ impl Localize for checkpoint::Error {
             Self::Branch => fl!("error-vcs-checkpoint-branch"),
             Self::Busy => fl!("error-vcs-checkpoint-busy"),
             Self::Checkout => fl!("error-vcs-checkpoint-checkout"),
+            Self::Claimed => fl!("error-vcs-checkpoint-claimed"),
             Self::Missing => fl!("error-vcs-checkpoint-missing"),
             Self::Output => fl!("error-vcs-checkpoint-output"),
             Self::Script(_) => fl!("error-vcs-checkpoint-script"),
             Self::Thread(_) => fl!("error-vcs-checkpoint-thread"),
             Self::Unborn => fl!("error-vcs-checkpoint-unborn"),
+            Self::Unclaimable => fl!("error-vcs-checkpoint-unclaimable"),
             Self::Worker => fl!("error-vcs-checkpoint-worker"),
             // keep-sorted end
         }
@@ -61,7 +64,11 @@ impl Localize for git::Error {
                 details = details.as_str()
             ),
             Self::NoCheckout => fl!("error-vcs-git-no-checkout"),
+            Self::NotCheckout => fl!("error-vcs-git-not-checkout"),
             Self::NothingToCommit => fl!("error-vcs-git-nothing-to-commit"),
+            Self::OtherBranch { branch } => {
+                fl!("error-vcs-git-other-branch", branch = branch.as_str())
+            }
             Self::Process { operation, .. } => fl!(
                 "error-vcs-git-process",
                 kind = match *operation {

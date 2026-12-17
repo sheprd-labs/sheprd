@@ -154,28 +154,22 @@ impl SettingsWindow {
         let theme = &self.theme;
         let ready = !self.quitting && self.closing.is_none();
         let preview = self.render_mini_preview();
-        let drill_card = ui::card(theme)
-            .child(self.drill_row(
-                "workspace-drill-tabs",
-                super::super::Section::Tabs,
-                None,
-                false,
+        let drill_card = self
+            .drill_card(
+                &[
+                    ("workspace-drill-tabs", super::super::Section::Tabs),
+                    (
+                        "workspace-drill-status-bar",
+                        super::super::Section::StatusBar,
+                    ),
+                    (
+                        "workspace-drill-indicators",
+                        super::super::Section::Indicators,
+                    ),
+                ],
                 cx,
-            ))
-            .child(self.drill_row(
-                "workspace-drill-status-bar",
-                super::super::Section::StatusBar,
-                None,
-                false,
-                cx,
-            ))
-            .child(self.drill_row(
-                "workspace-drill-indicators",
-                super::super::Section::Indicators,
-                None,
-                true,
-                cx,
-            ));
+            )
+            .debug_selector(|| "workspace-drill-card".into());
         let layout_card = ui::card(theme)
             .child(
                 ui::row(theme, "sidebar-layout", fl!("settings-sidebar-layout"))
@@ -319,6 +313,41 @@ impl SettingsWindow {
                     }),
                 )),
             )
+            .when(self.config.features.moonframe_layouts, |card| {
+                card.child(
+                    ui::row(
+                        theme,
+                        "sidebar-merge-hosts",
+                        fl!("settings-sidebar-merge-hosts-title"),
+                    )
+                    .description(fl!("settings-sidebar-merge-hosts-hint"))
+                    .control(ui::segmented(
+                        theme,
+                        "sidebar-merge-hosts-control",
+                        &[
+                            (
+                                crate::config::MergeHosts::ByHost,
+                                fl!("sidebar-merge-hosts-by-host"),
+                            ),
+                            (
+                                crate::config::MergeHosts::Merged,
+                                fl!("sidebar-merge-hosts-merged"),
+                            ),
+                            (
+                                crate::config::MergeHosts::HideHost,
+                                fl!("sidebar-merge-hosts-hide-host"),
+                            ),
+                        ],
+                        Some(self.config.sidebar_style.merge_hosts),
+                        ready,
+                        on_value(cx, |this, mode, _, cx| {
+                            let mut intent = SidebarIntent::of(&this.config);
+                            intent.style.merge_hosts = mode;
+                            this.commit_sidebar(intent, cx);
+                        }),
+                    )),
+                )
+            })
             .child(
                 ui::row(
                     theme,

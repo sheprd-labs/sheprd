@@ -4,8 +4,79 @@ import Testing
 
 /// The new workspace and new chat answers, from the daemon's own types.
 @Suite struct CreateTests {
+    @Test func backendSegmentsFollowTheDestinationInDisplayOrder() {
+        var options = NewOptions(agents: [], recent: [], roots: [])
+        options.backends = ["tmux", "herdr-core", "future", "herdr", "tmux", "t3code"]
+        #expect(options.offeredBackends == [.core, .t3, .tmux])
+        #expect(options.backend(preferring: nil) == .core)
+        #expect(options.offeredBackends.map(\.label) == ["Herdr", "T3 Code", "tmux"])
+        #expect(options.backend(preferring: "herdr") == .core)
+        #expect(options.backend(preferring: "herdr")?.availabilityHint == nil)
+        options.backends = ["tmux", "herdr"]
+        #expect(options.offeredBackends == [.herdr, .tmux])
+        #expect(options.backend(preferring: "herdr-core") == .herdr)
+        #expect(options.backend(preferring: nil)?.label == "Herdr")
+        #expect(options.backend(preferring: nil)?.availabilityHint == "Using Herdr 1 because Herdr 2 is unavailable on this computer.")
+        #expect(options.backend(preferring: "tmux")?.availabilityHint == nil)
+        options.backends = ["tmux", "t3code"]
+        #expect(options.offeredBackends == [.t3, .tmux])
+        #expect(options.backend(preferring: "herdr") == .t3)
+        options.backends = ["future"]
+        #expect(options.backend(preferring: nil) == nil)
+    }
+
+    @Test func backendDefaultsAndWorkspaceRequest() throws {
+        var options = NewOptions(agents: [], recent: [], roots: [])
+        #expect(options.backend(preferring: "tmux") == nil)
+        options.backends = ["future", "herdr", "herdr-core", "tmux", "t3code"]
+        #expect(options.backend(preferring: nil) == .core)
+        #expect(options.backend(preferring: "future") == .core)
+        #expect(options.backend(preferring: "tmux") == .tmux)
+        #expect(options.backend(preferring: "t3code") == .t3)
+        options.backends = ["herdr"]
+        #expect(options.backend(preferring: "tmux") == .herdr)
+        let commit = String(repeating: "a", count: 40)
+        let request = NewWorkspaceRequest(cwd: "/a", branch: "fix", agent: "codex", opens: .shell,
+                                          backend: .core, base: commit, terminal: "claude")
+        let body = try JSONEncoder().encode(request)
+        let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: String])
+        #expect(object["backend"] == "herdr-core")
+        #expect(object["base"] == commit)
+        #expect(object["terminal"] == "claude")
+    }
+
+    @Test func terminalPromptWaitComesAfterCheckoutAndLeavesTimeToPollTheResult() {
+        var request = NewWorkspaceRequest(cwd: "/a", agent: "codex", prompt: "hello")
+        #expect(request.shareCreationTimeout == .seconds(90))
+        request.opens = .shell
+        request.backend = .core
+        request.terminal = "claude"
+        #expect(request.shareCreationTimeout == .seconds(210))
+        request.prompt = " "
+        #expect(request.shareCreationTimeout == .seconds(90))
+    }
+
+    @Test func shareUsesTerminalOnlyForHerdr2Text() {
+        var options = NewOptions(agents: [], recent: [], roots: [])
+        options.terminals = ["codex", "claude"]
+        #expect(options.shareTerminals(backend: .core, hasPictures: false) == ["codex", "claude"])
+        #expect(options.shareTerminals(backend: .core, hasPictures: true).isEmpty)
+        for backend: WorktreeBackend? in [nil, .t3, .tmux, .herdr] {
+            #expect(options.shareTerminals(backend: backend, hasPictures: false).isEmpty)
+        }
+    }
+
+    @Test func shareAndWorkspaceProposeTheSameBranch() {
+        #expect(NewWorkspaceRequest.branch(title: " Fix UI! ", proposal: "fallback") == "worktree/fix-ui")
+        #expect(NewWorkspaceRequest.branch(title: "   ", proposal: "fallback") == "fallback")
+        #expect(NewWorkspaceRequest.branchText("/Fix//.ui login") == "Fix/ui-login")
+        #expect(!NewWorkspaceRequest.plausibleBranch("feature/"))
+        #expect(!NewWorkspaceRequest.plausibleBranch("feature.lock"))
+    }
+
     @Test func newOptionsListAgentsAndOfferedFolders() throws {
         let options = try JSONDecoder().decode(NewOptions.self, from: WireTests.fixture("new"))
+        #expect(options.issueTasks == true)
         #expect(options.agents.first == AgentChoice(id: "antigravity", name: "Antigravity"))
         #expect(options.agents.contains(AgentChoice(id: "muse", name: "Muse Code")))
         #expect(options.roots.first?.path == "/Users/me/code")
@@ -85,19 +156,15 @@ import Testing
         #expect(try JSONDecoder().decode(NewWorkspaceRequest.Source.self, from: JSONEncoder().encode(round)) == round)
     }
 
-    /// The values `generated_branches_are_namespaced_and_reproducible`
-    /// pins on the desktop, so the two clients keep proposing alike.
     @Test func proposedBranchesMatchTheDesktop() {
-        #expect(NewWorkspaceRequest.proposedBranch(seed: 0) == "worktree/brave-river-0000")
-        #expect(NewWorkspaceRequest.proposedBranch(seed: 9) == "worktree/calm-cloud-0009")
-        #expect(NewWorkspaceRequest.proposedBranch(seed: .max) == "worktree/silver-valley-ffff")
-    }
-
-    @Test func clockProposalsAreSeededInMicroseconds() {
-        let date = Date(timeIntervalSince1970: 1)
-        #expect(NewWorkspaceRequest.proposedBranch(at: date) == NewWorkspaceRequest.proposedBranch(seed: 1_000_000))
-        // A clock before 1970 still proposes a branch rather than trapping.
-        #expect(NewWorkspaceRequest.proposedBranch(at: Date(timeIntervalSince1970: -1)) == "worktree/brave-river-0000")
+        #expect(NewWorkspaceRequest.proposedBranch(seed: 0) == "worktree/able-acorn-0000")
+        #expect(NewWorkspaceRequest.proposedBranch(seed: 0x0081_0009) == "worktree/agile-arch-0009")
+        #expect(NewWorkspaceRequest.proposedBranch(seed: .max) == "worktree/wise-zebra-ffff")
+        let branches = (0..<(128 * 128)).map { pair in
+            NewWorkspaceRequest.proposedBranch(seed: (UInt64(pair) << 16) | 0xcafe)
+        }
+        #expect(branches.allSatisfy { $0.hasSuffix("-cafe") })
+        #expect(Set(branches).count == 128 * 128)
     }
 
     @Test func creationStatusFollowsEachStep() throws {
@@ -109,5 +176,147 @@ import Testing
         // A step a newer computer adds still reads.
         let newer = try JSONDecoder().decode(CreationStatus.self, from: Data(#"{"step":"indexing","elapsed_ms":1}"#.utf8))
         #expect(newer.step == .working)
+    }
+    @Test func agentPreferencePicksCurrentThenRecentThenFallback() {
+        let options = NewOptions(
+            agents: [
+                AgentChoice(id: "antigravity", name: "Antigravity"),
+                AgentChoice(id: "claude", name: "Claude"),
+                AgentChoice(id: "codex", name: "Codex"),
+            ],
+            home: nil,
+            recent: [],
+            roots: []
+        )
+        // Initial form load with an empty selection uses the recent ACP agent.
+        #expect(options.agent(preferring: ["", "codex", "claude"])?.id == "codex")
+        // Missing recent agent falls back to Claude, not the first agent.
+        #expect(options.agent(preferring: ["", "opencode", "claude"])?.id == "claude")
+        #expect(options.agent(preferring: ["", nil, "claude"])?.id == "claude")
+        // An explicit in-form pick stays when switching computers if available.
+        #expect(options.agent(preferring: ["antigravity", "codex", "claude"])?.id == "antigravity")
+        // If the in-form pick is missing on another computer, recent wins over Claude.
+        #expect(options.agent(preferring: ["opencode", "codex", "claude"])?.id == "codex")
+        // Empty agent list returns nil.
+        let empty = NewOptions(agents: [], home: nil, recent: [], roots: [])
+        #expect(empty.agent(preferring: ["", "codex", "claude"]) == nil)
+    }
+
+    @Test func agentChoiceReadsModelsThoughtLevelsAndModes() throws {
+        let json = Data("""
+        {
+          "id": "claude",
+          "name": "Claude",
+          "models": [{"id": "opus", "name": "Claude Opus", "description": "Deep"}],
+          "model_option": "model",
+          "default_model": "opus",
+          "thought_levels": [{"id": "high", "name": "High"}],
+          "thought_option": "effort",
+          "default_thought": "high",
+          "modes": [{"id": "plan", "name": "Plan"}],
+          "mode_option": "mode",
+          "default_mode": "plan"
+        }
+        """.utf8)
+        let choice = try JSONDecoder().decode(AgentChoice.self, from: json)
+        #expect(choice.models.map(\.id) == ["opus"])
+        #expect(choice.modelOption == "model")
+        #expect(choice.defaultModel == "opus")
+        #expect(choice.thoughtLevels.map(\.id) == ["high"])
+        #expect(choice.thoughtOption == "effort")
+        #expect(choice.defaultThought == "high")
+        #expect(choice.modes.map(\.id) == ["plan"])
+        #expect(choice.modeOption == "mode")
+        #expect(choice.defaultMode == "plan")
+
+        // Older computers omit model/thought/mode fields.
+        let legacy = try JSONDecoder().decode(AgentChoice.self, from: Data(#"{"id":"codex","name":"Codex"}"#.utf8))
+        #expect(legacy.models.isEmpty)
+        #expect(legacy.thoughtLevels.isEmpty)
+        #expect(legacy.modes.isEmpty)
+    }
+
+    @Test func newWorkspaceRequestEncodesModelThoughtAndAttachments() throws {
+        let req = NewWorkspaceRequest(
+            cwd: "/Users/me/code/app",
+            branch: "worktree/fix-ui",
+            agent: "claude",
+            prompt: "Fix button alignment",
+            attachments: ["up1", "up2"],
+            start: ChatStart(
+                mode: "default",
+                option: "mode",
+                autoAccept: false,
+                model: "opus",
+                modelOption: "model",
+                thoughtLevel: "high",
+                thoughtOption: "effort"
+            )
+        )
+        let encoded = try JSONEncoder().encode(req)
+        let decoded = try JSONDecoder().decode(NewWorkspaceRequest.self, from: encoded)
+        #expect(decoded == req)
+        #expect(decoded.attachments == ["up1", "up2"])
+        #expect(decoded.start?.model == "opus")
+        #expect(decoded.start?.thoughtLevel == "high")
+    }
+
+    @Test func creationRequestsEncodePromptOriginWithSuggestionsAndShortcuts() throws {
+        let hint = try #require(ShortcutHint(id: "commit-1", title: "Commit"))
+        let ws = NewWorkspaceRequest(cwd: "/repo", agent: "antigravity", prompt: "Fix it")
+            .withOrigin(.phoneApp(shortcuts: [hint]))
+        let wsBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ws)) as? [String: Any]
+        let wsOrigin = try #require(wsBody?["origin"] as? [String: Any])
+        #expect(wsOrigin["device"] as? String == "phone_app")
+        #expect(wsOrigin["via"] as? String == "other")
+        #expect(wsOrigin["suggests"] as? Bool == true)
+        #expect(wsOrigin["spoken"] == nil)
+        let shortcuts = try #require(wsOrigin["shortcuts"] as? [[String: String]])
+        #expect(shortcuts == [["id": "commit-1", "title": "Commit"]])
+        // An existing origin is preserved by withOrigin.
+        #expect(ws.withOrigin(.phoneApp()).origin == ws.origin)
+
+        let chat = NewChatRequest(agent: "antigravity", prompt: "Fix it").withOrigin(.phoneApp())
+        let chatBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as? [String: Any]
+        let chatOrigin = try #require(chatBody?["origin"] as? [String: Any])
+        #expect(chatOrigin["device"] as? String == "phone_app")
+        #expect(chatOrigin["via"] as? String == "other")
+        #expect(chatOrigin["suggests"] as? Bool == true)
+        #expect(chatOrigin["shortcuts"] == nil)
+    }
+
+    @Test func worktreeSearchMatchesPrNumbersBranchesAndMultiTokens() {
+        let matches: (String) -> Bool = { query in
+            ShareWorktreeSearch.matches(
+                query: query,
+                label: "Share sheets",
+                branch: "feat/share-sheets",
+                repoLabel: "sheprd",
+                cwd: "/Users/me/code/sheprd-wt",
+                labels: ["mobile", "ios"],
+                prNumber: 2048
+            )
+        }
+        #expect(matches(""))
+        #expect(matches("   "))
+        #expect(matches("2048"))
+        #expect(matches("#2048"))
+        #expect(matches("PR#2048"))
+        #expect(matches("pr 2048"))
+        #expect(matches("204"))
+        #expect(matches("sheprd #2048"))
+        #expect(matches("feat/share mobile"))
+        #expect(matches("SHARE SHEETS"))
+        #expect(!matches("2049"))
+        #expect(!matches("#999"))
+        #expect(!matches("sheprd 2049"))
+        #expect(!ShareWorktreeSearch.matches(
+            query: "#2048",
+            label: "Main",
+            branch: "main",
+            repoLabel: "sheprd",
+            cwd: "/Users/me/code/sheprd",
+            prNumber: nil
+        ))
     }
 }

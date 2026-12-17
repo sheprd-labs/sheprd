@@ -94,7 +94,7 @@ pub(crate) struct Browser {
     /// open, was closed and can be reopened.
     pub(super) herdr_tabs: Option<(Scope, String, u64, Vec<super::ClosedHerdrTab>)>,
     pub(super) annotations: Annotations,
-    /// Pending `herdr.send` result from a local page opened in the system
+    /// Pending `sheprd.send` result from a local page opened in the system
     /// browser, mirrored from [`super::loopback::Loopback`] so `notice_shown`
     /// can inspect it without `App`.
     #[cfg(any(not(any(target_os = "macos", windows)), test))]
@@ -170,9 +170,8 @@ impl Browser {
         }
     }
 
-    /// Where each page drew in the frame being drawn, which the window's
-    /// backgrounds leave unpainted.
-    #[cfg(target_os = "macos")]
+    /// Where each page drew, used to present chat pages and to leave their
+    /// bounds unpainted on macOS.
     pub(crate) fn drawn_pages(&self) -> super::page::Drawn {
         self.pages.drawn()
     }
@@ -282,6 +281,14 @@ impl SheprdWindow {
         }
     }
 
+    fn xwayland_hint(&self, _cx: &App) -> Option<SharedString> {
+        #[cfg(target_os = "linux")]
+        if !self.config.use_xwayland && super::linux::offers_xwayland(_cx) {
+            return Some(fl!("browser-xwayland-hint").into());
+        }
+        None
+    }
+
     /// Opens a tab in the focused workspace, or tells the user why not.
     pub(crate) fn open_browser_tab(
         &mut self,
@@ -292,7 +299,12 @@ impl SheprdWindow {
         if !super::embedded() {
             match url {
                 Some(url) => cx.open_url(url.as_str()),
-                None => self.show_flash(Flash::warning(fl!("browser-unsupported")), cx),
+                None => {
+                    let message = self
+                        .xwayland_hint(cx)
+                        .unwrap_or_else(|| fl!("browser-unsupported").into());
+                    self.show_flash(Flash::warning(message), cx);
+                }
             }
             return;
         }
@@ -363,6 +375,9 @@ impl SheprdWindow {
         #[cfg(any(not(any(target_os = "macos", windows)), test))]
         self.poll_loopback(window, cx);
         self.forget_favicons(window, cx);
+        super::remote_machine_tab::forget_closed(cx);
+        #[cfg(target_os = "linux")]
+        super::machine_display::forget_closed(cx);
         if let Some(store) = store(cx) {
             let gone: HashSet<TabId> = self
                 .browser
@@ -429,12 +444,18 @@ impl SheprdWindow {
                     self.page_loaded(id);
                     self.browser.pages.script(id, &super::favicon::script());
                 }
+                // A chat's page has no tab to show an icon on or notes.
+                Event::Posted(id, body, from) if id.is_panel() => {
+                    self.chat_page_posted(id, &body, from, cx);
+                }
                 Event::Posted(id, body, from) => match super::favicon::Favicon::parse(&body) {
                     Some(favicon) => self.page_favicon(id, favicon, window, cx),
                     None => self.page_posted(id, &body, from, window, cx),
                 },
-                #[cfg(target_os = "macos")]
-                Event::Captured(id, capture, tiff) => self.page_captured(id, capture, tiff, cx),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                Event::Captured(id, capture, captured) => {
+                    self.page_captured(id, capture, captured, cx);
+                }
                 Event::NewWindow(id, url) => {
                     if let Ok(url) = WebUrl::try_from(url.as_str())
                         && let Some((Some(group), opened)) = self.open_beside(id, url, cx)
@@ -442,7 +463,7 @@ impl SheprdWindow {
                         self.show_browser_tab_in(Some(group), opened, window, cx);
                     }
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Event::Opened(id, url, source, popup) => {
                     // Without a tab the popup is dropped, and with it the
                     // opener's link to it.
@@ -459,7 +480,7 @@ impl SheprdWindow {
                         }
                     }
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Event::Closed(id) => self.close_browser_tab(id, window, cx),
             }
         }

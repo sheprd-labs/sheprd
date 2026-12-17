@@ -59,6 +59,9 @@ pub struct MultilineInput {
     /// What Ctrl-K last cut, which Ctrl-Y puts back, kept apart from the
     /// clipboard as in a native macOS field.
     killed: String,
+    /// The field fills the height its owner gives it instead of growing
+    /// with its rows, as the chat's long-form editor does.
+    fill: bool,
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
@@ -267,13 +270,19 @@ fn shape_lines(
 
 /// How many visual rows the text wraps to at `wrap_width`, for sizing the
 /// canvas before its laid-out bounds come back.
-fn visual_rows(text: &str, font_size: f32, wrap_width: Pixels, window: &Window) -> usize {
+fn visual_rows(
+    text: &str,
+    font: gpui::Font,
+    font_size: f32,
+    wrap_width: Pixels,
+    window: &Window,
+) -> usize {
     if text.is_empty() {
         return 1;
     }
     let run = TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font,
         color: rgb(0xffffff).into(),
         background_color: None,
         underline: None,
@@ -332,11 +341,80 @@ impl MultilineInput {
             completion: None,
             goal_x: None,
             killed: String::new(),
+            fill: false,
         }
+    }
+
+    /// Whether the field fills its owner's height rather than growing with
+    /// its rows up to [`MAX_VISIBLE`].
+    pub(crate) fn set_fill(&mut self, fill: bool, cx: &mut Context<Self>) {
+        if self.fill != fill {
+            self.fill = fill;
+            self.reveal_caret = true;
+            cx.notify();
+        }
+    }
+
+    /// Height of one visual row in this field.
+    pub(crate) fn single_line_height(&self) -> f32 {
+        self.font.line_height()
+    }
+
+    /// Natural height of the field when not filling its container: its wrapped
+    /// rows at the current width, clamped to `[1, MAX_VISIBLE]`.
+    pub(crate) fn natural_height(&self, window: &Window) -> f32 {
+        let rows = visual_rows(
+            &self.edit.text,
+            self.font.font(),
+            self.font.size,
+            self.wrap_width.unwrap_or(px(FALLBACK_WRAP_WIDTH)),
+            window,
+        );
+        self.font.line_height() * rows.clamp(1, MAX_VISIBLE) as f32
+    }
+
+    /// The selected byte range, empty at the caret.
+    pub(crate) fn selection(&self) -> Range<usize> {
+        self.edit.selection()
+    }
+
+    /// Replaces the whole text and selects `selected` in it, as an edit the
+    /// person made: owners that rewrite the text around the selection, such
+    /// as Markdown formatting, use it. Offsets snap to character boundaries.
+    pub(crate) fn rewrite(&mut self, text: &str, selected: Range<usize>, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        let text = normalize(text, Newlines::Keep);
+        let snap = |mut offset: usize| {
+            offset = offset.min(text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            offset
+        };
+        let (anchor, cursor) = (snap(selected.start), snap(selected.end));
+        let changed = self.edit.text != text;
+        self.edit = Editing {
+            anchor,
+            cursor,
+            text,
+            ..Editing::default()
+        };
+        self.selecting = false;
+        self.did_edit(changed, cx);
     }
 
     pub fn text(&self) -> &str {
         &self.edit.text
+    }
+
+    pub(crate) fn line_height(&self) -> f32 {
+        self.font.line_height()
+    }
+
+    pub(crate) fn rendered_height(&self) -> Option<Pixels> {
+        self.bounds.map(|bounds| bounds.size.height)
     }
 
     /// `text` with `cursor` at its byte offset, for restoring a draft. The
@@ -545,25 +623,8 @@ impl Render for MultilineInput {
         let font_size = self.font.size;
         // The height follows the wrapped rows; until the first paint reports
         // the real width, assume a reasonable one.
-        // Measure with the same face the field applies below, rather than
-        // inheriting the surrounding layout's (possibly monospace) font.
-        let font = self.font.font();
-        let rows = window.with_text_style(
-            Some(gpui::TextStyleRefinement {
-                font_family: Some(font.family),
-                font_fallbacks: font.fallbacks,
-                ..Default::default()
-            }),
-            |window| {
-                visual_rows(
-                    &self.edit.text,
-                    font_size,
-                    self.wrap_width.unwrap_or(px(FALLBACK_WRAP_WIDTH)),
-                    window,
-                )
-            },
-        );
-        let height = px(line_height_f * rows.clamp(1, MAX_VISIBLE) as f32);
+        let height = px(self.natural_height(window));
+        let fills = self.fill;
         div()
             .id("multiline-input")
             .debug_selector(|| "chat-field".into())
@@ -574,6 +635,7 @@ impl Render for MultilineInput {
                 field.aria_placeholder(SharedString::from(self.placeholder.clone()))
             })
             .w_full()
+            .when(fills, |field| field.h_full())
             .text_color(rgb(self.theme.foreground))
             .text_font(&self.font)
             .text_size(px(font_size))
@@ -624,7 +686,13 @@ impl Render for MultilineInput {
                     },
                 )
                 .w_full()
-                .h(height),
+                .map(|canvas| {
+                    if fills {
+                        canvas.h_full()
+                    } else {
+                        canvas.h(height)
+                    }
+                }),
             )
     }
 }

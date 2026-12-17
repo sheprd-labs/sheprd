@@ -14,6 +14,7 @@ const CHAT: Chat<'static> = Chat {
 fn seen(status: AgentStatus) -> SeenAgent<'static> {
     SeenAgent {
         chat: CHAT,
+        observable: false,
         status,
         task: Some("Fix the flaky test"),
     }
@@ -137,9 +138,9 @@ fn waiting_for_the_user_asks_and_opens_the_terminal() {
     )
     .unwrap();
     assert_eq!(alert.kind, Kind::TerminalAsking);
-    assert_eq!(alert.title, "Claude needs an answer");
-    assert_eq!(alert.body, "Fix the flaky test");
-    assert_eq!(alert.subtitle, "herdr-gpui \u{b7} server");
+    assert_eq!(alert.title, "Fix the flaky test");
+    assert_eq!(alert.body, "herdr-gpui · Needs an answer");
+    assert_eq!(alert.subtitle, "");
     assert_eq!(alert.urgency, Urgency::High);
     let message = alert.message(1);
     assert_eq!(message.url, "/term/w1-p3");
@@ -232,4 +233,46 @@ fn a_new_task_on_the_way_to_another_status_rides_with_it() {
     let moved = agents.step([titled(Blocked, "two")], 100 + SETTLE_MS);
     assert_eq!(moved.len(), 1);
     assert_eq!((moved[0].from, moved[0].to), (Working, Some(Blocked)));
+}
+
+#[test]
+fn observable_terminal_agents_mark_alerts_as_transcript() {
+    use AgentStatus::{Blocked, Done, Working};
+    let asking = Moved {
+        pane: CHAT.pane.to_owned(),
+        from: Working,
+        to: Some(Blocked),
+        started_ms: None,
+    };
+    let done = Moved {
+        pane: CHAT.pane.to_owned(),
+        from: Working,
+        to: Some(Done),
+        started_ms: None,
+    };
+    let plain_asking = decide_terminal(&seen(Blocked), &asking, Privacy::Excerpt).unwrap();
+    let plain_done = decide_terminal(&seen(Done), &done, Privacy::Excerpt).unwrap();
+    assert!(!plain_asking.transcript);
+    assert!(!plain_done.transcript);
+
+    let obs_asking = decide_terminal(
+        &SeenAgent {
+            observable: true,
+            ..seen(Blocked)
+        },
+        &asking,
+        Privacy::Excerpt,
+    )
+    .unwrap();
+    let obs_done = decide_terminal(
+        &SeenAgent {
+            observable: true,
+            ..seen(Done)
+        },
+        &done,
+        Privacy::Excerpt,
+    )
+    .unwrap();
+    assert!(obs_asking.transcript);
+    assert!(obs_done.transcript);
 }

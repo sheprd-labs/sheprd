@@ -5,13 +5,18 @@
 //! agents = ["pi"] # offer only these installed agents locally; left out, all of them
 //! auto_accept = false # opt in to allow permission requests in attached chats
 //! auto_convert = false
+//! auto_rename_spaces = false
 //! glide = true
 //! launcher = "plus"
 //! layout = "cards"
 //! max_width = 800 # logical pixels; 0 uses the full available width
+//! rail_starts_open = true # false keeps the right-hand pane closed until opened
+//! pi_program = "pi" # the pi-family program a Pi chat starts: "pi", "pi-bolt", or "pig"
 //! code_line_numbers = false
 //! code_stripes = false
-//! render_html = "default" # "always", "never", or "default"
+//! link_previews = true # fetch the social card of links an agent shares, for the rail
+//! component_look = "auto" # or "quiet", "card", "tiles", "instrument" for every agent card
+//! render_html = "always" # "always", "never", or "default" (a card)
 //! wrap_code = false
 //! wizz_shake = 30 # percent; 0 holds the chat still when an agent asks for attention
 //! long_paste_as_file = true
@@ -38,12 +43,16 @@
 //! scrolls smoothly to a streaming reply's new text; off, the default, the
 //! view jumps to it as each chunk lands.
 //!
+//! `pi_program` picks which pi-family program a Pi chat starts: `pi` itself,
+//! Pi-Bolt, or pig. The choice rides in each chat's environment, and a chat
+//! falls back to the other programs when one is not installed.
+//!
 //! The code keys set how every code block starts out; each block's own
 //! buttons still change that block alone. `wrap_code` wraps long lines,
 //! `code_line_numbers` numbers them, and `code_stripes` alternates their
 //! background. `render_html` picks how an agent's HTML fence starts:
-//! `default` as a card that loads the page on a click, `always` with the
-//! page loaded, `never` as code.
+//! `always` with the page loaded, `default` as a card that loads the page
+//! on a click, `never` as code.
 //!
 //! `wizz_shake` sets how far a chat shakes when an agent's reply asks for
 //! attention with `::wizz`, as a percentage of the widest shake. Zero keeps
@@ -57,6 +66,7 @@
 mod agents;
 mod html;
 mod launcher;
+mod look;
 mod rail;
 
 use std::collections::BTreeMap;
@@ -67,7 +77,9 @@ pub use agents::ChatAgents;
 pub(crate) use agents::{host_key, route_host_key};
 pub use html::HtmlRender;
 pub use launcher::ChatLauncher;
+pub use look::ComponentLook;
 pub use rail::ChatRailMode;
+pub use sheprd_chat_protocol::PiProgram;
 
 /// Variables kept, and the bytes their names and values take together, so
 /// a `tab.create` request stays small.
@@ -84,7 +96,10 @@ pub(crate) const MAX_WIZZ_SHAKE: u8 = 100;
 /// A nudge that reads at a glance without throwing the text around.
 pub(crate) const DEFAULT_WIZZ_SHAKE: u8 = 30;
 /// Names the app sets itself, which the table may not replace.
-const RESERVED: [&str; 1] = [crate::chat::PROGRAM_ENV];
+const RESERVED: [&str; 2] = [
+    crate::chat::PROGRAM_ENV,
+    sheprd_chat_protocol::PI_PROGRAM_ENV,
+];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -99,10 +114,18 @@ pub struct ChatConfig {
     pub auto_accept: bool,
     /// Newly started terminal agents move into chats once settled.
     pub auto_convert: bool,
+    /// Automatically rename unnamed spaces in the background after an agent round trip
+    /// (waiting up to 3 round trips when context is not yet sufficient).
+    pub auto_rename_spaces: bool,
     /// Code blocks number their lines unless a block's own button says otherwise.
     pub code_line_numbers: bool,
     /// Code blocks alternate their lines' background.
     pub code_stripes: bool,
+    /// The rail's Shared here fetches the social card (`og:image`) of the
+    /// links a chat shares, from public sites only.
+    pub link_previews: bool,
+    /// Which look the cards agents draw in messages take.
+    pub component_look: ComponentLook,
     pub env: BTreeMap<String, String>,
     pub glide: bool,
     /// Allow urgent agent alerts (such as YubiKey prompts) to float above all apps and Spaces.
@@ -116,10 +139,15 @@ pub struct ChatConfig {
     pub max_width: u16,
     /// Explicit transcript sidecars. Never starts or replaces the pane's agent.
     pub mirrors: Vec<TranscriptMirror>,
+    /// Which pi-family program a Pi chat starts; `pi`, Pi-Bolt, or pig.
+    pub pi_program: PiProgram,
     /// Show the floating always-on-top Dynamic Progress Pill during long agent runs.
     pub progress_pill: bool,
     /// What draws the right-hand pane beside a native ACP chat (`"luau"`, `"classic"`, or a mod name).
     pub rail: ChatRailMode,
+    /// Whether a chat's right-hand pane starts open; false keeps it closed
+    /// until its header button opens it.
+    pub rail_starts_open: bool,
     /// Show running Codex/Claude conversations over their existing terminal.
     /// Discovery is opt-in and never starts or resumes an agent.
     pub render_existing: bool,
@@ -170,8 +198,11 @@ impl Default for ChatConfig {
             host_agents: BTreeMap::new(),
             auto_accept: false,
             auto_convert: false,
+            auto_rename_spaces: false,
             code_line_numbers: false,
             code_stripes: false,
+            link_previews: true,
+            component_look: ComponentLook::default(),
             env: BTreeMap::new(),
             glide: false,
             global_modals: true,
@@ -180,8 +211,10 @@ impl Default for ChatConfig {
             layout: ChatLayoutMode::default(),
             max_width: DEFAULT_MAX_WIDTH,
             mirrors: Vec::new(),
+            pi_program: PiProgram::default(),
             progress_pill: true,
             rail: ChatRailMode::default(),
+            rail_starts_open: true,
             render_existing: false,
             render_html: HtmlRender::default(),
             wrap_code: false,

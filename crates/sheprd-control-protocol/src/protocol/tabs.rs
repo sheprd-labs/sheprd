@@ -7,7 +7,11 @@ pub use finished::{
     AgentStatus, CloseFinishedSummary, ClosedTab, MAX_CLOSE_FINISHED_IDS, PaneLifecycle,
     SkipReason, SkippedTab, TabCloseEligibility, TabPaneInfo,
 };
-pub use machine::{AgentCapabilities, GuestArch, GuestOs, MachineCapabilities};
+pub use machine::{GuestArch, GuestOs, MachineCapabilities};
+pub use sheprd_machine_protocol::{
+    AgentCapabilities, MACHINE_TYPE_GAP_MS, MACHINE_TYPE_SECONDS, MAX_MACHINE_TYPE_CHARS,
+    MachineButton, MachineModifier,
+};
 
 use super::cloud::ExecInfo;
 use serde::{Deserialize, Serialize};
@@ -17,14 +21,6 @@ pub const PAGE_WAIT_SECONDS: u64 = 15;
 /// How long the window may take to switch to the caller's workspace before
 /// opening a tab there.
 pub const ARRIVE_WAIT_SECONDS: u64 = 5;
-/// The most text `machine type` posts at once.
-pub const MAX_MACHINE_TYPE_CHARS: usize = 4096;
-/// The pause Sheprd Agent takes after each character it types, so apps see
-/// them in order.
-pub const MACHINE_TYPE_GAP_MS: u64 = 8;
-/// How long the longest `machine type` takes in the guest.
-pub const MACHINE_TYPE_SECONDS: u64 =
-    (MAX_MACHINE_TYPE_CHARS as u64 * MACHINE_TYPE_GAP_MS).div_ceil(1000);
 /// How long Sheprd Agent inside a virtual Mac may take to take a picture or
 /// post input. Input waits for any typing already under way, as the agent
 /// posts one request's input at a time.
@@ -179,14 +175,19 @@ pub enum TabOp {
     MachineRelease {
         name: String,
     },
-    /// Make the virtual Mac called `name` from image `image`. Without an
-    /// image, open Settings > Virtual Macs, where the user confirms making
-    /// one from Apple's macOS (named `name`, if given).
+    /// Make the virtual machine called `name` from image `image`, or start
+    /// provisioning a new `os` guest (`linux`, `windows`, `custom`, `macos`)
+    /// optionally using local installer `iso`. Without enough parameters,
+    /// opens Settings > Virtual Machines where the user confirms creation.
     MachineNew {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
         image: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<GuestOs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iso: Option<String>,
     },
     /// Show the virtual Mac called `name` with its setup guide beside it:
     /// the steps that make it ready for agents, which Sheprd checks.
@@ -336,42 +337,6 @@ impl TabOp {
     }
 }
 
-/// Which mouse button a click in a virtual Mac presses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineButton {
-    #[default]
-    Left,
-    Right,
-}
-
-/// A key held while `machine key` presses another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineModifier {
-    // keep-sorted start
-    Cmd,
-    Control,
-    Fn,
-    Option,
-    Shift,
-    // keep-sorted end
-}
-
-impl MachineModifier {
-    /// The modifier as a key combination spells it: `cmd` in `cmd+q`.
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "cmd" | "command" => Self::Cmd,
-            "control" | "ctrl" => Self::Control,
-            "fn" => Self::Fn,
-            "option" | "alt" | "opt" => Self::Option,
-            "shift" => Self::Shift,
-            _ => return None,
-        })
-    }
-}
-
 /// A step in or out, back to 100%, or a zoom of its own, in percent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
@@ -393,6 +358,7 @@ impl TabKind {
             Self::Review => "review",
             Self::Orchestrator => "orchestrator",
             Self::Devices => "devices",
+            Self::DemoJournal => "demo_journal",
             Self::CoreTerminal => "core_terminal",
             Self::Machine => "machine",
             Self::Editor => "editor",
@@ -415,6 +381,8 @@ pub enum TabKind {
     Review,
     Orchestrator,
     Devices,
+    /// The live journal of recorded effects inside the demo app.
+    DemoJournal,
     /// A herdr-core (Herdr 2) terminal the app draws.
     CoreTerminal,
     /// The workspace's VS Code tab.
@@ -445,6 +413,9 @@ pub struct TabInfo {
     /// Whether this tab is a read-only mirror rather than driving its terminals.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror: bool,
+    /// An approved paired phone has exclusive control of this page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_controlled: bool,
     /// Authoritative per-pane agent and lifecycle info for Herdr 2 terminal tabs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<TabPaneInfo>,
@@ -571,19 +542,31 @@ pub struct MachineCapacity {
 
 impl MachineCapacity {
     pub fn new(in_use: u32) -> Self {
+        Self::new_with_limit(in_use, MAX_ACTIVE_MACHINES)
+    }
+
+    /// Capacity against an explicit host/backend `limit` (e.g. resource-based
+    /// limit on Linux KVM, where Apple's 2-VM cap does not apply).
+    pub fn new_with_limit(in_use: u32, limit: u32) -> Self {
         Self {
             in_use,
-            limit: MAX_ACTIVE_MACHINES,
-            available: MAX_ACTIVE_MACHINES.saturating_sub(in_use),
+            limit,
+            available: limit.saturating_sub(in_use),
             others: 0,
         }
     }
 
     /// `sheprd` slots of Sheprd's own and `others` of other programs.
     pub fn with_others(sheprd: u32, others: u32) -> Self {
+        Self::with_limit(sheprd, others, MAX_ACTIVE_MACHINES)
+    }
+
+    /// `sheprd` slots of Sheprd's own and `others` of other programs against
+    /// an explicit `limit`.
+    pub fn with_limit(sheprd: u32, others: u32, limit: u32) -> Self {
         Self {
             others,
-            ..Self::new(sheprd.saturating_add(others))
+            ..Self::new_with_limit(sheprd.saturating_add(others), limit)
         }
     }
 }

@@ -381,7 +381,10 @@ impl SheprdWindow {
             .and_then(|shown| shown.names.get(terminal))
             .cloned()
             .or_else(|| view.and_then(|view| view.title()).map(str::to_owned))
-            .or_else(|| info.and_then(|info| info.title.clone()))
+            .or_else(|| {
+                info.and_then(|info| info.title.clone())
+                    .filter(|title| !title.is_empty())
+            })
             .or_else(|| info.and_then(|info| info.name.clone()))
             .or_else(|| {
                 info.and_then(|info| info.cwd.as_ref())

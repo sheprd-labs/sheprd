@@ -1,9 +1,16 @@
 //! Global always-on-top floating HUD and Dynamic Progress Pill window.
-//! On macOS, configures the underlying `NSWindow` at `NSFloatingWindowLevel`
-//! so it stays above other apps without stealing keyboard focus. It stays on
-//! the Space it opened on unless the shown item asks for every Space
-//! ([`HudSpaces::All`], the default for urgent blockers such as a YubiKey
-//! touch), which adds `CanJoinAllSpaces`.
+//!
+//! - **macOS**: configures the underlying `NSWindow` at `NSFloatingWindowLevel`
+//!   so it stays above other apps without stealing keyboard focus. It stays on
+//!   the Space it opened on unless the shown item asks for every Space
+//!   ([`HudSpaces::All`], the default for urgent blockers such as a YubiKey
+//!   touch), which adds `CanJoinAllSpaces`.
+//! - **Linux (X11 / XWayland)**: applies EWMH `_NET_WM_STATE_ABOVE`,
+//!   `_NET_WM_STATE_SKIP_TASKBAR`, and `_NET_WM_STATE_SKIP_PAGER`, and toggles
+//!   `_NET_WM_STATE_STICKY` / `_NET_WM_DESKTOP` for [`HudSpaces::All`] vs
+//!   [`HudSpaces::Current`].
+//! - **Linux (Wayland)**: clean no-op, since `xdg_toplevel` does not allow
+//!   clients to unilaterally set global always-on-top or all-workspaces hints.
 
 use super::{ActiveInteraction, InteractionStore, Payload};
 use crate::window::main_window::MainWindow;
@@ -61,14 +68,21 @@ pub(crate) fn open(store: Entity<InteractionStore>, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
-        configure_platform_window(window);
-        cx.new(|cx| GlobalHud::new(store.clone(), window, cx))
-    });
-    if let Err(error) = opened {
-        tracing::warn!(%error, "Cannot open global agent HUD window");
-        store.update(cx, |s, _| s.hud_open = false);
-    }
+    let shown = store.clone();
+    crate::opening::window(
+        options,
+        move |window, cx| {
+            configure_platform_window(window);
+            cx.new(|cx| GlobalHud::new(shown, window, cx))
+        },
+        move |opened, cx| {
+            if let Err(error) = opened {
+                tracing::warn!(%error, "Cannot open global agent HUD window");
+                store.update(cx, |s, _| s.hud_open = false);
+            }
+        },
+        cx,
+    );
 }
 
 fn hud_bounds(cx: &App) -> Bounds<Pixels> {
@@ -126,10 +140,20 @@ fn apply_spaces(window: &Window, spaces: HudSpaces) {
     ns_win.setCollectionBehavior(spaces | Behavior::FullScreenAuxiliary);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn configure_platform_window(window: &Window) {
+    super::hud_linux::configure_platform_window(window);
+}
+
+#[cfg(target_os = "linux")]
+fn apply_spaces(window: &Window, spaces: HudSpaces) {
+    super::hud_linux::apply_spaces(window, spaces);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn configure_platform_window(_window: &Window) {}
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn apply_spaces(_window: &Window, _spaces: HudSpaces) {}
 
 impl GlobalHud {

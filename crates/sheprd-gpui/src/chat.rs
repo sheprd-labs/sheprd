@@ -15,14 +15,18 @@
 //! be reached shows its terminal cells as before.
 // i18n: migrated
 
+pub(crate) mod audio;
 mod auto_convert;
+mod background;
 pub(crate) mod brief;
+pub(crate) mod cache;
 pub(crate) mod chats;
+pub(crate) mod ci_steps;
 pub(crate) mod code_block;
 mod code_choices;
 mod convert;
 pub(crate) mod core_pane;
-mod diagram;
+pub(crate) mod diagram;
 mod discovery;
 pub(crate) mod drafts;
 mod earlier;
@@ -30,30 +34,45 @@ pub(crate) mod effects;
 mod existing;
 mod glide;
 mod harnesses;
+mod home;
 mod link;
 mod list;
+mod long_form;
+pub(crate) mod main_ci;
 pub(crate) mod modes;
+pub(crate) mod next_steps;
 #[cfg(feature = "mockup")]
 pub(crate) mod notes;
+mod outline;
 pub(crate) mod page;
 pub(crate) mod pasted;
+pub(crate) mod pending_draft;
 mod pick;
 pub(crate) mod prepared;
 #[cfg(feature = "integration-test")]
 pub(crate) mod preview;
 pub(crate) mod pull_requests;
+pub(crate) mod rail_cli;
 pub(crate) mod rail_folds;
+pub(crate) mod rail_merge;
+pub(crate) mod rail_pulls;
+pub(crate) mod rail_run;
+pub(crate) mod rail_state;
+pub(crate) mod rail_target;
 mod reader;
-mod remote_route;
+mod recommendations;
+pub(crate) mod remote_route;
 mod restore;
+mod results;
 pub(crate) mod resume;
 mod rich;
 pub(crate) mod screen_link;
 mod selection;
 mod session;
 mod shortcuts;
-mod start;
+pub(crate) mod start;
 mod summary;
+pub(crate) mod switch;
 mod talk;
 mod terminal;
 mod text;
@@ -68,8 +87,13 @@ pub(crate) mod widgets;
 mod window;
 
 pub(crate) use auto_convert::Typed;
-pub(crate) use chats::{ChatInput, Chats, LauncherDeck, Toward};
+// The host map draws its diagram as chat answers do.
+pub(crate) use chats::{ChatInput, Chats, LauncherDeck, RowPreview, Toward};
+#[cfg(feature = "diagram")]
+pub(crate) use diagram::Chart;
 pub(crate) use text::duration as format_duration;
+#[cfg(feature = "diagram")]
+pub(crate) use view::diagram::picture::{Palette as DiagramPalette, picture as diagram_picture};
 
 /// The wall clock in milliseconds since the Unix epoch, which the program
 /// on this machine stamps a running turn with.
@@ -87,10 +111,7 @@ pub(super) fn millis_since(since: std::time::Instant) -> u64 {
 }
 pub(crate) use convert::Error as ConvertError;
 pub(crate) use pick::short_text;
-pub(crate) use start::{
-    AgentChoice, Error as StartError, PROGRAM_ENV, Program, locate as start_program, shell_words,
-    takes_briefs,
-};
+pub(crate) use start::{AgentChoice, Error as StartError, PROGRAM_ENV, Program, shell_words};
 
 use sheprd_chat_protocol::{ByeReason, EndpointId};
 use std::io;
@@ -246,15 +267,21 @@ impl Target {
     }
 
     /// Where a prompt typed here comes from, as the chat's program sees it:
-    /// this app, on its machine or reaching it from another.
-    pub(crate) fn origin(&self) -> sheprd_chat_protocol::Origin {
+    /// this app, on its machine or reaching it from another, with the
+    /// person's text shortcuts its chips show a suggestion of.
+    pub(crate) fn origin(&self, cx: &gpui::App) -> sheprd_chat_protocol::Origin {
         use sheprd_chat_protocol::{Device, Origin, Via};
         let via = if self.is_local() {
             Via::Local
         } else {
             Via::Remote
         };
-        Origin::new(Device::Desktop, via)
+        // The chat offers the agent's `::next` suggestions as chips.
+        Origin {
+            suggests: true,
+            shortcuts: crate::text_shortcuts::Store::current(cx).hints(),
+            ..Origin::new(Device::Desktop, via)
+        }
     }
 }
 
@@ -356,6 +383,27 @@ fn remote_program_script_with(args: &str, missing: &str) -> String {
 /// subshells.
 pub(crate) fn remote_program_script(args: &str) -> String {
     remote_program_script_with(args, "exit 127")
+}
+
+/// Read-only `/bin/sh` snippet that sets `sheprd_acp` to the first executable
+/// `sheprd-acp` found in the managed install path, standard user/bundle paths,
+/// or `PATH`, without executing it or starting any daemon.
+pub(crate) fn remote_sheprd_acp_locate_script() -> String {
+    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
+    let sheprd_dirs: String = REMOTE_PROGRAM_DIRS
+        .iter()
+        .map(|dir| format!("\"{dir}/sheprd-acp\" "))
+        .collect();
+    format!(
+        // i18n: data
+        "sheprd_acp=\"\"; \
+         for p in {installed} {sheprd_dirs}; do \
+           if [ -x \"$p\" ]; then sheprd_acp=\"$p\"; break; fi; \
+         done; \
+         if [ -z \"$sheprd_acp\" ]; then \
+           p=\"$(command -v sheprd-acp 2>/dev/null)\" && [ -x \"$p\" ] && sheprd_acp=\"$p\"; \
+         fi"
+    )
 }
 
 /// [`remote_program_script`] for an interactive terminal tab (Herdr 2 or tmux)

@@ -1,16 +1,17 @@
-//! The Git checkout of each workspace the app keeps for Herdr 2: its branch,
-//! its repository, and whether it is a linked worktree, which Herdr 1
-//! reports for its own workspaces and herdr-core does not. Asked on a worker
-//! thread, one batch at a time, and again every so often, as a branch
-//! changes under a running shell.
+//! Host-local Git identities for kept workspaces and missing or stale
+//! Herdr 1 metadata. A worker refreshes one batch at a time as branches
+//! change and checkouts move under running shells.
 
 mod cache;
 mod lookup;
+mod renamed;
 
 pub(crate) use cache::CachedCheckouts;
 
+use crate::session_model::FolderCheckout;
 use cache::{CachedCheckout, PersistedCheckout};
 use lookup::Lookup;
+use sheprd_client::protocol::ClientShellSnapshot;
 use sheprd_vcs::git::Identity;
 use std::{
     collections::HashMap,
@@ -24,6 +25,8 @@ use std::{
 
 /// How often the folders are asked again.
 const REFRESH: Duration = Duration::from_secs(10);
+/// How long an unprobed creation hint stays valid if its workspace never opens.
+const HINT_TTL: Duration = Duration::from_secs(60);
 /// How long one folder's answer may take.
 const DEADLINE: Duration = Duration::from_secs(5);
 /// Bounded worker threads for parallel checkout probes across many worktrees.
@@ -36,6 +39,7 @@ struct Answer {
 }
 
 struct Answers {
+    recovered: HashMap<String, FolderCheckout>,
     folders: Vec<Answer>,
     home: Option<String>,
 }
@@ -46,10 +50,22 @@ struct SaveOutcome {
     saved_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+struct Hint {
+    identity: Identity,
+    added: Instant,
+    /// Set after a probe returns `Lookup::Unavailable` so `poll_on` waits for
+    /// `REFRESH` instead of immediately re-probing every tick.
+    attempted: bool,
+}
+
 /// What the folders last answered, and the batch being asked.
 #[derive(Default)]
 pub(super) struct Checkouts {
+    recovered: HashMap<String, FolderCheckout>,
     known: HashMap<String, Option<Identity>>,
+    /// Identities known when a worktree is created or opened, before its first
+    /// background probe answers. Cleared once probed or expired.
+    hinted: HashMap<String, Hint>,
     home: Option<String>,
     upstream: HashMap<String, (usize, usize)>,
     /// Entries confirmed on disk in `cache.sqlite3`, tracked independently from
@@ -101,10 +117,46 @@ impl Checkouts {
         }
     }
 
-    /// What `cwd` last answered: `None` while it has not, or when it is no
-    /// Git checkout.
+    /// Records a newly created or opened checkout's Git identity so the first
+    /// frame groups it under its repository before the background probe runs.
+    pub(super) fn remember(&mut self, cwd: String, identity: Identity, now: Instant) {
+        self.known.remove(&cwd);
+        self.hinted
+            .retain(|_, hint| now.saturating_duration_since(hint.added) < HINT_TTL);
+        self.hinted.insert(
+            cwd,
+            Hint {
+                identity,
+                added: now,
+                attempted: false,
+            },
+        );
+    }
+
+    /// What `cwd` last answered, or its creation hint while the first probe is
+    /// still out: `None` while unknown or outside Git.
     pub(super) fn get(&self, cwd: &str) -> Option<&Identity> {
-        self.known.get(cwd)?.as_ref()
+        if let Some(known) = self.known.get(cwd) {
+            return known.as_ref();
+        }
+        self.hinted.get(cwd).map(|hint| &hint.identity)
+    }
+
+    /// Recovery is for grouping only. Never persist it as a successful Git
+    /// probe or use it to launch commands in a broken checkout.
+    pub(super) fn group(&self, cwd: &str) -> Option<FolderCheckout> {
+        if let Some(answer) = self.recovered.get(cwd) {
+            return Some(answer.clone());
+        }
+        let tree = self.get(cwd)?;
+        Some(FolderCheckout {
+            replaces: None,
+            tree: sheprd_session::Worktree {
+                key: tree.key.clone(),
+                label: tree.label.clone(),
+                linked: tree.linked,
+            },
+        })
     }
 
     /// Whether Git answered for `cwd`, a checkout or none: until then a
@@ -121,23 +173,27 @@ impl Checkouts {
         self.upstream.get(cwd).copied()
     }
 
-    /// Takes a finished batch and starts the next one when `folders` holds
-    /// one never asked or the last answers are old. Whether answers changed.
+    #[cfg(test)]
     pub(super) fn poll(&mut self, folders: Vec<String>, now: Instant) -> bool {
-        self.poll_on(folders, now, sheprd_client::ConnectTarget::Local)
+        self.poll_on(folders, now, sheprd_client::ConnectTarget::Local, None)
     }
 
+    /// Takes a finished batch and starts the next one when `folders` holds
+    /// one never asked or the last answers are old. Whether answers changed.
     pub(super) fn poll_on(
         &mut self,
         folders: Vec<String>,
         now: Instant,
         target: sheprd_client::ConnectTarget,
+        snapshot: Option<std::sync::Arc<ClientShellSnapshot>>,
     ) -> bool {
         self.drain_saving();
         let mut changed = false;
         if let Some(asking) = &self.asking {
             match asking.try_recv() {
                 Ok(answers) => {
+                    changed |= self.recovered != answers.recovered;
+                    self.recovered = answers.recovered;
                     if let Some(home) = answers.home {
                         changed |= self.home.as_ref() != Some(&home);
                         self.home = Some(home);
@@ -152,8 +208,12 @@ impl Checkouts {
                             Lookup::Ready(identity) => identity,
                             Lookup::Unavailable => {
                                 // Remember the attempt to retain the normal retry interval,
-                                // but never replace a previous successful answer.
-                                self.known.entry(cwd).or_insert(None);
+                                // without replacing a previous answer or a creation hint.
+                                if let Some(hint) = self.hinted.get_mut(&cwd) {
+                                    hint.attempted = true;
+                                } else {
+                                    self.known.entry(cwd).or_insert(None);
+                                }
                                 continue;
                             }
                         };
@@ -164,6 +224,7 @@ impl Checkouts {
                             self.upstream.remove(&cwd);
                         }
                         changed |= self.known.get(&cwd) != Some(&identity);
+                        self.hinted.remove(&cwd);
                         self.known.insert(cwd, identity);
                     }
                     self.asking = None;
@@ -173,10 +234,17 @@ impl Checkouts {
             }
         }
         let before = self.known.len();
+        self.recovered.retain(|cwd, _| folders.contains(cwd));
         self.known.retain(|cwd, _| folders.contains(cwd));
+        self.hinted.retain(|cwd, hint| {
+            folders.contains(cwd) || now.saturating_duration_since(hint.added) < HINT_TTL
+        });
         self.upstream.retain(|cwd, _| folders.contains(cwd));
         changed |= self.known.len() != before;
-        let unasked = folders.iter().any(|cwd| !self.known.contains_key(cwd));
+        let unasked = folders.iter().any(|cwd| {
+            !self.known.contains_key(cwd)
+                && !self.hinted.get(cwd).is_some_and(|hint| hint.attempted)
+        });
         let stale = self.asked.is_none_or(|asked| now >= asked + REFRESH);
         if folders.is_empty() || !(unasked || stale) {
             return changed;
@@ -208,6 +276,7 @@ impl Checkouts {
             .spawn(move || {
                 let home = home.or_else(|| home_on(&target));
                 let folders = probe_folders(&target, folders);
+                let recovered = renamed::resolve(&target, &folders, snapshot.as_deref());
                 let now_utc = chrono::Utc::now();
                 let updates: Vec<(String, CachedCheckout)> =
                     if let Some((_, persisted, _, _)) = &save_job {
@@ -230,7 +299,11 @@ impl Checkouts {
                     };
                 // Deliver live branch and upstream updates to the UI before touching SQLite
                 // so cache lock contention never delays branch updates.
-                let _ = send.send(Answers { folders, home });
+                let _ = send.send(Answers {
+                    folders,
+                    home,
+                    recovered,
+                });
                 if let Some((path, _, removed, save_send)) = save_job
                     && (!updates.is_empty() || !removed.is_empty())
                 {
@@ -259,6 +332,7 @@ impl Checkouts {
     pub(crate) fn seed(&mut self, cwd: &str, identity: Option<Identity>) {
         // An older real worker must not overwrite the fixture's answer.
         self.asking = None;
+        self.hinted.remove(cwd);
         self.known.insert(cwd.to_owned(), identity);
         self.asked = Some(Instant::now());
     }
@@ -339,6 +413,20 @@ fn home_on(target: &sheprd_client::ConnectTarget) -> Option<String> {
     String::from_utf8(output)
         .ok()
         .filter(|home| home.starts_with('/') && !home.chars().any(char::is_control))
+}
+
+impl super::CoreTerminals {
+    /// Whether `cwd` on `scope`'s host is known to be a linked Git worktree.
+    pub(crate) fn is_linked_worktree(&self, scope: &crate::browser::Scope, cwd: &str) -> bool {
+        let checkouts = if scope.is_local() {
+            Some(&self.checkouts)
+        } else {
+            self.remote.get(scope).map(|remote| &remote.checkouts)
+        };
+        checkouts
+            .and_then(|checkouts| checkouts.get(cwd))
+            .is_some_and(|checkout| checkout.linked)
+    }
 }
 
 #[cfg(test)]

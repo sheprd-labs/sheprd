@@ -1,11 +1,14 @@
-//! Draws mod trees with the app's theme and spacing. Rendering reads the
-//! last tree a worker left, never Lua; a click becomes a catalog command or
-//! a message queued for the mod's `update`.
+//! Draws mod trees with the app's theme and spacing, and those of the Luau
+//! components agents draw in chat messages. Rendering reads the last tree a
+//! worker left, never Lua; a click becomes a catalog command or a message
+//! queued for the mod's or component's `update`.
+
+mod kit;
 
 use crate::{SheprdWindow, config::Theme, menu::accent, window::chrome_focus::Region};
 use gpui::{prelude::*, *};
 use sheprd_mods::{
-    Action, Align, Container, Data, Gap, IconSource, Node, Place, Size, Tone, Weight,
+    Action, Align, Container, Data, Gap, IconSource, Look, Node, Place, Size, Tone, Weight,
 };
 
 /// The widest one mod's status bar item gets.
@@ -18,7 +21,7 @@ const STATUS_AREA_WIDTH: f32 = 360.;
 const SIDEBAR_SHARE: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Axis {
+pub(crate) enum Axis {
     Row,
     Column,
 }
@@ -35,9 +38,12 @@ impl SheprdWindow {
                 continue;
             };
             let painter = Painter {
+                view: self,
+                look: Look::Quiet,
                 theme: &self.theme,
                 name,
                 pane: None,
+                component: None,
                 size: self.config.ui.size,
                 ring: self.mod_ring(Region::StatusBar),
             };
@@ -86,9 +92,12 @@ impl SheprdWindow {
                 continue;
             };
             let painter = Painter {
+                view: self,
+                look: Look::Quiet,
                 theme: &self.theme,
                 name,
                 pane: None,
+                component: None,
                 size: self.config.ui.size,
                 ring: self.mod_ring(Region::Sidebar),
             };
@@ -144,13 +153,35 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let painter = Painter {
+            view: self,
+            look: Look::Quiet,
             theme: &self.theme,
             name: CHAT_RAIL_TARGET,
             pane: Some(pane_id),
+            component: None,
             size: self.config.ui.size,
             ring: None,
         };
         painter.node(tree, &format!("chat-rail-{pane_id}"), Axis::Column, cx)
+    }
+
+    /// Runs what a control a painter drew asks for: for a chat component,
+    /// only a message to its own `update`, since the component is the
+    /// agent's; otherwise as [`Self::mod_action`].
+    fn painted_action(
+        &mut self,
+        (name, pane, component): (&str, Option<&str>, Option<ComponentKey>),
+        action: &Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (component, pane, action) {
+            (Some(key), Some(pane), Action::Message(msg)) => {
+                self.send_to_component(pane, key, msg.clone(), cx);
+            }
+            (Some(_), _, _) => {}
+            (None, _, action) => self.mod_action(name, pane, action, window, cx),
+        }
     }
 
     /// Runs what a mod's control asks for: a catalog command, a chat action,
@@ -191,6 +222,51 @@ impl SheprdWindow {
                 }
             }
             Action::OpenUrl(url) => self.open_mod_external_url(url, cx),
+            Action::ChatDraftReview(finding_id) => {
+                #[cfg(feature = "reviews")]
+                {
+                    let target = pane
+                        .map(str::to_owned)
+                        .or_else(|| self.focused_chat_pane_id(window, cx));
+                    if let Some(pane_id) = target {
+                        self.draft_review_fix_by_id(&pane_id, finding_id, cx);
+                        cx.notify();
+                    }
+                }
+                #[cfg(not(feature = "reviews"))]
+                let _ = finding_id;
+            }
+            Action::ChatDraftAllReviews => {
+                #[cfg(feature = "reviews")]
+                if let Some(pane_id) = pane
+                    .map(str::to_owned)
+                    .or_else(|| self.focused_chat_pane_id(window, cx))
+                {
+                    self.draft_all_review_fixes(&pane_id, window, cx);
+                }
+            }
+            Action::ChatRefreshReviews => {
+                #[cfg(feature = "reviews")]
+                {
+                    let target = pane
+                        .map(str::to_owned)
+                        .or_else(|| self.focused_chat_pane_id(window, cx));
+                    if let Some(pane_id) = target {
+                        self.refresh_chat_reviews(&pane_id, cx);
+                    }
+                }
+            }
+            Action::ChatTriggerReview => {
+                #[cfg(feature = "reviews")]
+                {
+                    let target = pane
+                        .map(str::to_owned)
+                        .or_else(|| self.focused_chat_pane_id(window, cx));
+                    if let Some(pane_id) = target {
+                        self.trigger_chat_review(&pane_id, cx);
+                    }
+                }
+            }
         }
     }
 
@@ -204,6 +280,18 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) {
         self.leave_mod_app(window, cx);
+        // A workspace Sheprd keeps has no Herdr 1 panes: a pane command with
+        // none of its own panes to act on would do nothing, so say so. A
+        // focused review still takes a find, as `command` lets it.
+        if self.kept_in_front().is_some()
+            && crate::core_terminals::acts_on_panes(command)
+            && self.core_command_pane(window, cx).is_none()
+            && !self.searches_review(command, window, cx)
+        {
+            let message = crate::i18n::fl!("error-mods-command-unavailable");
+            self.show_flash(crate::window::Flash::warning(message), cx);
+            return;
+        }
         self.command(command, window, cx);
     }
 
@@ -228,15 +316,26 @@ impl SheprdWindow {
 }
 
 const CHAT_RAIL_TARGET: &str = "\0chat-rail";
+/// The name a chat component's painter reports under; its clicks go to
+/// the component instead (`Painter::component`).
+pub(crate) const CHAT_COMPONENT_TARGET: &str = "\0chat-component";
 
-pub(super) struct Painter<'a> {
-    pub(super) theme: &'a Theme,
-    pub(super) name: &'a str,
-    pub(super) pane: Option<&'a str>,
-    pub(super) size: f32,
+type ComponentKey = crate::chat::widgets::luau::Key;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Painter<'a> {
+    pub(crate) view: &'a SheprdWindow,
+    /// How the larger elements draw, set by the card around them.
+    pub(crate) look: Look,
+    pub(crate) theme: &'a Theme,
+    pub(crate) name: &'a str,
+    pub(crate) pane: Option<&'a str>,
+    /// The chat component in `pane` whose tree this is, if it is one.
+    pub(crate) component: Option<ComponentKey>,
+    pub(crate) size: f32,
     /// The focus ring's color while the place's region holds the keyboard;
     /// controls are tab stops then, and Enter or Space uses one.
-    pub(super) ring: Option<Rgba>,
+    pub(crate) ring: Option<Rgba>,
 }
 
 impl Painter<'_> {
@@ -257,7 +356,7 @@ impl Painter<'_> {
         })
     }
 
-    pub(super) fn node(
+    pub(crate) fn node(
         &self,
         node: &Node,
         id: &str,
@@ -311,7 +410,16 @@ impl Painter<'_> {
                     .into_any_element()
             }
             Node::Button(button) => {
-                let color = tone(theme, button.tone);
+                let fill = match (button.filled, button.disabled) {
+                    (false, _) => None,
+                    (true, true) => Some(rgb(theme.active)),
+                    (true, false) if button.tone == Tone::Normal => Some(accent(theme)),
+                    (true, false) => Some(tone(theme, button.tone)),
+                };
+                let color = match fill {
+                    Some(fill) => rgb(theme.text_on(u32::from(fill) >> 8)),
+                    None => tone(theme, button.tone),
+                };
                 let icon_only = button.label.is_none();
                 let mut element = div()
                     .id(SharedString::from(
@@ -328,6 +436,18 @@ impl Painter<'_> {
                     .px(px(if icon_only { 3. } else { 6. }))
                     .when(icon_only, |el| el.py(px(2.)))
                     .rounded(px(crate::config::corners::SMALL))
+                    .when_some(fill, |el, fill| {
+                        el.h(px(self.size * 2.2))
+                            .px(px(12.))
+                            .rounded(px(if self.look == Look::Instrument {
+                                0.
+                            } else {
+                                crate::config::corners::CONTROL
+                            }))
+                            .bg(fill)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                    })
                     .text_color(if button.disabled {
                         rgb(theme.muted)
                     } else {
@@ -339,19 +459,24 @@ impl Painter<'_> {
                     element = element.aria_label(SharedString::from(label.clone()));
                 }
                 if !button.disabled {
-                    let (name, pane, action) = (
+                    let (name, pane, component, action) = (
                         self.name.to_owned(),
                         self.pane.map(str::to_owned),
+                        self.component,
                         button.action.clone(),
                     );
                     element = self
                         .stop(element)
                         .cursor_pointer()
-                        .hover(|style| style.bg(rgb(theme.active)))
+                        .hover(move |style| match fill {
+                            Some(fill) => style.bg(fill.opacity(0.88)),
+                            None => style.bg(rgb(theme.active)),
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            this.mod_action(&name, pane.as_deref(), &action, window, cx);
+                            let target = (name.as_str(), pane.as_deref(), component);
+                            this.painted_action(target, &action, window, cx);
                         }));
                 }
                 element.into_any_element()
@@ -396,9 +521,10 @@ impl Painter<'_> {
                 .into_any_element()
             }
             Node::Toggle(toggle) => {
-                let (name, pane, msg) = (
+                let (name, pane, component, msg) = (
                     self.name.to_owned(),
                     self.pane.map(str::to_owned),
+                    self.component,
                     toggle.msg.clone(),
                 );
                 let on = toggle.on;
@@ -420,7 +546,9 @@ impl Painter<'_> {
                 .gap(px(6.))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if name == CHAT_RAIL_TARGET
+                    if let (Some(key), Some(pane_id)) = (component, pane.as_deref()) {
+                        this.send_to_component(pane_id, key, msg.clone(), cx);
+                    } else if name == CHAT_RAIL_TARGET
                         && let Some(pane_id) = pane.as_deref()
                     {
                         this.send_to_chat_rail(pane_id, msg.clone(), cx);
@@ -458,6 +586,16 @@ impl Painter<'_> {
                     .child(self.node(&tooltip.child, &format!("{id}-0"), axis, cx))
                     .into_any_element()
             }
+            Node::Card(card) => self.card(card, id, cx),
+            Node::Chart(chart) => self.chart(chart),
+            Node::Code(code) => self.code(code, id, cx),
+            Node::Diagram(diagram) => self.diagram(diagram, id, cx),
+            Node::Input(input) => self.input(input, cx),
+            Node::Metric(metric) => self.metric(metric),
+            Node::Select(choice) => self.select(choice, cx),
+            Node::Slider(slider) => self.slider(slider, cx),
+            Node::Table(table) => self.table(table, id, cx),
+            Node::Tabs(choice) => self.tabs(choice, cx),
             Node::Spacer => div().flex_1().into_any_element(),
             Node::Divider => match axis {
                 Axis::Row => div().w(px(1.)).h(px(self.size)).bg(rgb(theme.active)),
@@ -491,7 +629,12 @@ impl Painter<'_> {
                 // spacers, give way.
                 let yields = matches!(child, Node::Spacer)
                     || matches!(child, Node::Text(text) if text.truncate);
-                if axis == Axis::Row && !yields {
+                let grows = kit::grows(child)
+                    && !matches!(child, Node::Meter(_) | Node::Progress(_))
+                    || self.look == Look::Tiles && matches!(child, Node::Metric(_));
+                if axis == Axis::Row && grows {
+                    div().flex_1().min_w_0().child(element).into_any_element()
+                } else if axis == Axis::Row && !yields {
                     div().flex_none().child(element).into_any_element()
                 } else {
                     element
@@ -519,13 +662,15 @@ impl Painter<'_> {
         };
         let name = self.name.to_owned();
         let pane = self.pane.map(str::to_owned);
+        let component = self.component;
         let element_id = container
             .id
             .clone()
             .unwrap_or_else(|| format!("{id}-action"));
         let invoke =
             move |this: &mut SheprdWindow, window: &mut Window, cx: &mut Context<SheprdWindow>| {
-                this.mod_action(&name, pane.as_deref(), &action, window, cx);
+                let target = (name.as_str(), pane.as_deref(), component);
+                this.painted_action(target, &action, window, cx);
             };
         let mut interactive = self.stop(base.id(SharedString::from(element_id)));
         if let Some(expanded) = container.expanded {

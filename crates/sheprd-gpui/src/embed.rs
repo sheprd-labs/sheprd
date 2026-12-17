@@ -10,7 +10,7 @@
 //! (see [`log_layer`]).
 
 pub use crate::{
-    sidebar::hosted::{Action, Drag, HostedState, Menu, Palette, Stamp},
+    sidebar::hosted::{Action, Drag, HostedState, Menu, NewWorktreeEdit, Palette, Stamp},
     window::host_regions::{Region, Sizes},
 };
 
@@ -18,10 +18,11 @@ use crate::{
     SheprdWindow,
     app::{InitialAppearance, StartupAppearance, Stores, light_appearance, shared_sound},
     config::Config,
+    mark_layer::Marks,
 };
 use gpui::{
-    AnyView, App, AppContext as _, Context, Empty, Entity, IntoElement, Render, Subscription,
-    WeakEntity, Window,
+    AnyView, App, AppContext as _, Context, Empty, Entity, EntityId, IntoElement, Render,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
 };
 #[cfg(feature = "integration-test")]
 use gpui::{
@@ -29,6 +30,7 @@ use gpui::{
     ScrollDelta, ScrollEvent, point, px,
 };
 use sheprd_client::ConnectTarget;
+use std::rc::Rc;
 #[cfg(feature = "integration-test")]
 use std::time::Duration;
 
@@ -95,7 +97,7 @@ pub fn menus(cx: &App) -> Vec<gpui::Menu> {
 /// again (a layout picked, the language changed), `refresh` runs instead, and
 /// the host builds its bar with [`menus`].
 pub fn keep_menus(refresh: impl Fn(&mut App) + 'static, cx: &mut App) {
-    cx.set_global(crate::menus::HostMenus(std::rc::Rc::new(refresh)));
+    cx.set_global(crate::menus::HostMenus(Rc::new(refresh)));
 }
 
 /// The menu bar's actions the window handles. In a host's window the focus
@@ -181,8 +183,12 @@ impl Host {
         let window_handle = window.window_handle();
         // The first host installs the app, and its view checks for updates
         // as the app's first window does.
+        // A secondary app leaves updating to the primary (`instance.rs`).
         let updater = startup.map(|startup| {
             install(startup, cx);
+            if crate::instance::is_secondary() {
+                return crate::updater::Updater::default();
+            }
             let updates = cx.global::<InitialAppearance>().config.updates;
             let mut updater = crate::updater::Updater::start(updates.channel);
             updater.set_auto_update(updates.auto_update);
@@ -201,6 +207,7 @@ impl Host {
             view.use_sound(sound);
             if let Some(updater) = updater {
                 view.updater = updater;
+                view.note_secondary(cx);
             }
             view
         });
@@ -225,13 +232,72 @@ impl Host {
         self.main()
     }
 
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn theme<'a>(&self, cx: &'a App) -> &'a crate::config::Theme {
+        &self.window.read(cx).theme
+    }
+
     /// What holds the keyboard for the terminals and pages.
     pub fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
         self.window.read(cx).focus.clone()
     }
 
+    /// What holds the keyboard while a native menu or dialog is open.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn menu_focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.window.read(cx).menu.focus.clone()
+    }
+
+    /// What takes the keyboard when focus rests on nothing or the host window:
+    /// an open native menu or dialog keeps it, otherwise the terminal.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn idle_focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        let view = self.window.read(cx);
+        if (view.menu.page.is_some() && !view.hosted_picker_open())
+            || view.menu.application.is_some()
+        {
+            view.menu.focus.clone()
+        } else {
+            view.focus.clone()
+        }
+    }
+
+    #[cfg(all(test, feature = "moonframe"))]
+    pub(crate) fn from_window(window: Entity<SheprdWindow>) -> Self {
+        Self { window }
+    }
+
     pub fn region(&self, region: Region, cx: &mut App) -> AnyView {
+        if region == Region::MenuBar {
+            self.window
+                .update(cx, |view, cx| view.note_hosted_menu_bar(cx));
+        }
         let window = self.window.clone();
+        if region.cached() {
+            let sidebar = window.read(cx).sidebar_view.clone();
+            let body = cx.new(|cx: &mut Context<RegionBody>| {
+                // Notified with the window, as the classic sidebar view is,
+                // and when only the sidebar is (a slide, a host dragged over).
+                let observing = [
+                    cx.observe(&window, |_, _, cx| cx.notify()),
+                    cx.observe(&sidebar, |_, _, cx| cx.notify()),
+                ];
+                cx.on_release(|body: &mut RegionBody, _| {
+                    if let Some(marks) = body.marks.take() {
+                        marks.end_host(body.id);
+                    }
+                })
+                .detach();
+                RegionBody {
+                    _observing: observing,
+                    id: cx.entity_id(),
+                    marks: None,
+                    region,
+                    window: window.downgrade(),
+                }
+            });
+            return cx.new(|_| CachedRegion { body }).into();
+        }
         cx.new(|cx: &mut Context<RegionView>| {
             // Regions show the window's state, so they redraw with it.
             let observing = cx.observe(&window, |_, _, cx| cx.notify());
@@ -252,6 +318,15 @@ impl Host {
     /// Equal stamps say [`Self::state`] has nothing new from the window.
     pub fn stamp(&self, cx: &App) -> Stamp {
         self.window.read(cx).hosted_stamp()
+    }
+
+    /// Has the layout draw the new worktree dialog's form itself, from
+    /// `HostedState::new_worktree`, rather than the window drawing it.
+    pub fn draw_new_worktree(&self, layout: bool, cx: &mut App) {
+        self.window.update(cx, |view, cx| {
+            view.luau_new_worktree = layout;
+            cx.notify();
+        });
     }
 
     /// Does what a layout of mods asked.
@@ -276,6 +351,11 @@ impl Host {
             changed(this, sizes, cx);
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(window: Entity<SheprdWindow>) -> Self {
+        Self { window }
+    }
 }
 
 /// A [`Region`] drawn through the main window, as `SidebarView` is.
@@ -293,6 +373,63 @@ impl Render for RegionView {
             .unwrap_or_else(|_| Empty.into_any_element())
     }
 }
+
+/// A sidebar [`Region`], drawn through the main window as a cached view.
+///
+/// Moonframe draws every region again on each frame of the window (see
+/// `moonframe::hosted::layers`), which terminal output and any moving mark
+/// ask for many times a second. Rebuilding every worktree and agent row each
+/// time kept the UI thread busy; as in the classic window (`sidebar::view`),
+/// the rows are now reused until the window or the sidebar is notified, and
+/// their moving marks draw in the window's mark layer, so a spinner's frame
+/// does not rebuild them either.
+struct CachedRegion {
+    body: Entity<RegionBody>,
+}
+
+impl Render for CachedRegion {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Its body's marks show only while Moonframe places this region.
+        if let Some(marks) = Marks::of(window, cx) {
+            marks.note_drawn(self.body.entity_id());
+        }
+        AnyView::from(self.body.clone()).cached(StyleRefinement::default().size_full())
+    }
+}
+
+struct RegionBody {
+    _observing: [Subscription; 2],
+    id: EntityId,
+    marks: Option<Rc<Marks>>,
+    region: Region,
+    window: WeakEntity<SheprdWindow>,
+}
+
+impl Render for RegionBody {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            cx.default_global::<RegionRenders>().0 += 1;
+        }
+        // Its moving marks are reserved again as it renders.
+        if let Some(marks) = Marks::of(window, cx) {
+            marks.begin_host(self.id);
+            self.marks = Some(marks);
+        }
+        let region = self.region;
+        self.window
+            .update(cx, |view, cx| view.render_region(region, window, cx))
+            .unwrap_or_else(|_| Empty.into_any_element())
+    }
+}
+
+/// How many times cached regions rendered, for tests.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct RegionRenders(pub(crate) usize);
+
+#[cfg(test)]
+impl gpui::Global for RegionRenders {}
 
 /// What [`drive`] does to the hosted view, in window coordinates.
 #[cfg(feature = "integration-test")]
@@ -451,3 +588,6 @@ pub fn drive(view: AnyView, input: Drive, delay: Duration, window: &Window, cx: 
         })
         .detach();
 }
+
+#[cfg(test)]
+mod tests;

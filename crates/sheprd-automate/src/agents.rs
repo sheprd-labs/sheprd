@@ -1,7 +1,11 @@
 //! Open-agent discovery, native chat / terminal agent launching, multi-turn
 //! prompting, and the `prompt_agent`, `pr_agents`, and `issue_agents` steps.
 
+pub(crate) mod bound;
 mod discovery;
+mod read_only;
+mod reuse;
+mod space;
 
 pub use discovery::{discover_open_agents, expand_issue_prompt, expand_pr_prompt};
 pub(crate) use discovery::{find_agent_for_pr, git_branch, git_common_dir, git_default_branch};
@@ -10,7 +14,7 @@ use crate::{
     chat,
     drive::Drive,
     github::{self, Issue},
-    herdr_core::AgentStart,
+    herdr_core::{AgentStart, HerdrCore},
     process,
     runner::start_of_day,
     steps::{Error, Outcome, StepContext, StepResult, note},
@@ -55,6 +59,10 @@ pub struct LaunchAgent<'a> {
     /// An existing directory to start the agent in instead of a new worktree.
     pub cwd: Option<&'a str>,
     pub wait: Option<Duration>,
+    /// Prompt the agent this script started there before, if still open.
+    pub reuse: bool,
+    /// Start the chat unable to change anything; see [`read_only`].
+    pub read_only: bool,
 }
 
 /// Parameters for `pr_agents`.
@@ -93,14 +101,25 @@ pub fn execute_agent(
     step: &LaunchAgent<'_>,
     until: Until<'_>,
 ) -> Outcome {
+    if step.reuse
+        && let Some(reused) = reuse::prompt_reused(context, log, step, until)
+    {
+        return reused;
+    }
     let space = step.space.filter(|space| !space.is_empty());
     let cwd = step.cwd.filter(|cwd| !cwd.is_empty());
+    let agent_args = if step.read_only {
+        read_only::chat_args(step.harness, cwd.map(Path::new))?
+    } else {
+        Vec::new()
+    };
     let launched = match (space, cwd) {
-        (Some(_), _) | (None, Some(_)) => launch_in_space(
+        (Some(_), _) | (None, Some(_)) => space::launch_in_space(
             context,
             space,
             cwd,
             step.harness,
+            &agent_args,
             step.mode,
             step.position,
             until,
@@ -145,6 +164,14 @@ pub fn execute_agent(
             run_id: Some(launched.pane),
             ..StepResult::default()
         });
+    }
+    if step.read_only {
+        read_only::remember(
+            context.store,
+            context.script_path,
+            &launched.pane,
+            (context.now)(),
+        );
     }
     let kind_word = match step.mode {
         AgentMode::Chat => "chat",
@@ -227,6 +254,13 @@ pub fn execute_prompt_agent(
                 Drive::HerdrCore(core) => {
                     core.prompt_existing(target, prompt, idle_only, wait.is_some(), until)?;
                     ("agent".to_owned(), None)
+                }
+                // A tmux or sheprd chat would have been found above.
+                Drive::Tmux(_) => {
+                    return Err(crate::tmux::Error::NotChat(target.to_owned()).into());
+                }
+                Drive::Sheprd(_) => {
+                    return Err(crate::sheprd::Error::NotChat(target.to_owned()).into());
                 }
             };
             (target.to_owned(), harness, String::new(), baseline)
@@ -599,7 +633,7 @@ struct Launched {
     chat_endpoint: Option<EndpointId>,
 }
 
-fn synthetic_position(step_position: u32, index: u32) -> u32 {
+pub(crate) fn synthetic_position(step_position: u32, index: u32) -> u32 {
     if index == 0 {
         step_position
     } else {
@@ -626,7 +660,7 @@ fn snapshot_pane_tokens(
 ) -> Option<Tokens> {
     let session = match drive {
         Drive::Herdr(herdr) => herdr.pane_agent(pane).ok().and_then(|a| a.agent_session),
-        Drive::HerdrCore(_) => None,
+        Drive::HerdrCore(_) | Drive::Tmux(_) | Drive::Sheprd(_) => None,
     };
     usage::tokens(
         harness,
@@ -690,117 +724,6 @@ fn record_existing_agent(
     Ok(())
 }
 
-/// Opens a tab in an existing space (Herdr 1 workspace) or starts an agent
-/// directly in an existing checkout directory (`cwd`, including Herdr 2 spaces).
-#[allow(clippy::too_many_arguments)]
-fn launch_in_space(
-    context: &StepContext<'_>,
-    space: Option<&str>,
-    cwd: Option<&str>,
-    harness: &str,
-    mode: AgentMode,
-    agent_position: u32,
-    until: Until<'_>,
-) -> Result<Launched, Error> {
-    let acp = match mode {
-        AgentMode::Chat => {
-            Some(chat::find_program().ok_or(Error::Chat(chat::Error::ProgramMissing))?)
-        }
-        AgentMode::Terminal => None,
-    };
-    let label = format!("{}-{}", context.script_name, context.run);
-    match context.drive {
-        Drive::Herdr(herdr) => {
-            herdr.ensure_server()?;
-            let open = herdr.list_workspaces().unwrap_or_default();
-            let resolved_space = space
-                .map(str::to_owned)
-                .or_else(|| {
-                    let target = cwd?;
-                    let target_canon =
-                        std::fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
-                    open.iter()
-                        .find(|ws| {
-                            ws.path.as_deref().is_some_and(|p| {
-                                std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p))
-                                    == target_canon
-                            })
-                        })
-                        .map(|ws| ws.id.clone())
-                })
-                .ok_or(Error::SpacesNeedHerdr)?;
-            let pane = herdr.create_tab(&resolved_space, &label)?;
-            let chat_endpoint = match acp {
-                None => {
-                    herdr.start_agent(&label, harness, &pane)?;
-                    None
-                }
-                Some(acp) => {
-                    let endpoint = EndpointId::random();
-                    herdr.start_chat_in_pane(&pane, &acp, harness, &endpoint)?;
-                    Some(endpoint)
-                }
-            };
-            let resolved_cwd = cwd
-                .map(str::to_owned)
-                .or_else(|| {
-                    open.into_iter()
-                        .find(|workspace| workspace.id == resolved_space)
-                        .and_then(|workspace| workspace.path)
-                })
-                .unwrap_or_default();
-            record_tracked_agent(context, agent_position, harness, &pane, &resolved_cwd)?;
-            Ok(Launched {
-                pane,
-                cwd: resolved_cwd,
-                chat_endpoint,
-            })
-        }
-        Drive::HerdrCore(core) => {
-            let dir = cwd
-                .map(PathBuf::from)
-                .or_else(|| space.map(PathBuf::from).filter(|p| p.is_dir()))
-                .ok_or(Error::SpacesNeedHerdr)?;
-            let dir_name = dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned());
-            let (started, chat_endpoint) = match acp {
-                None => (
-                    core.start_agent_in_dir(&dir, harness, &label, space, until)?,
-                    None,
-                ),
-                Some(acp) => {
-                    let endpoint = EndpointId::random();
-                    let started = core.start_chat_in_dir(
-                        &dir,
-                        harness,
-                        &label,
-                        space,
-                        dir_name.as_deref(),
-                        &acp,
-                        &endpoint,
-                        until,
-                    )?;
-                    (started, Some(endpoint))
-                }
-            };
-            let cwd_text = started.checkout.to_string_lossy().into_owned();
-            record_tracked_agent(
-                context,
-                agent_position,
-                harness,
-                &started.terminal,
-                &cwd_text,
-            )?;
-            Ok(Launched {
-                pane: started.terminal,
-                cwd: cwd_text,
-                chat_endpoint,
-            })
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn launch_one(
     context: &StepContext<'_>,
@@ -838,6 +761,10 @@ fn launch_one(
                     None,
                 )
             }
+            // Refused before a checkout is made for an agent that cannot
+            // be prompted.
+            Drive::Tmux(_) => return Err(crate::tmux::Error::TerminalAgent.into()),
+            Drive::Sheprd(_) => return Err(crate::sheprd::Error::TerminalAgent.into()),
         },
         AgentMode::Chat => {
             let acp = chat::find_program().ok_or(Error::Chat(chat::Error::ProgramMissing))?;
@@ -846,7 +773,7 @@ fn launch_one(
                 Drive::Herdr(herdr) => {
                     herdr.ensure_server()?;
                     let created = herdr.create_worktree(repo, branch, base)?;
-                    herdr.start_chat_in_pane(&created.pane, &acp, harness, &endpoint)?;
+                    herdr.start_chat_in_pane(&created.pane, &acp, harness, &[], &endpoint)?;
                     (created.pane, created.path, Some(endpoint))
                 }
                 Drive::HerdrCore(core) => {
@@ -865,6 +792,40 @@ fn launch_one(
                     (
                         started.terminal,
                         started.checkout.to_string_lossy().into_owned(),
+                        Some(endpoint),
+                    )
+                }
+                Drive::Tmux(tmux) => {
+                    let checkout = HerdrCore::create_worktree(repo, branch, base, until)?;
+                    let terminal = tmux.start_chat_in_dir(
+                        &checkout,
+                        harness,
+                        &[],
+                        &label,
+                        None,
+                        &acp,
+                        &endpoint,
+                    )?;
+                    (
+                        terminal,
+                        checkout.to_string_lossy().into_owned(),
+                        Some(endpoint),
+                    )
+                }
+                Drive::Sheprd(sheprd) => {
+                    let checkout = HerdrCore::create_worktree(repo, branch, base, until)?;
+                    let terminal = sheprd.start_chat_in_dir(
+                        &checkout,
+                        harness,
+                        &[],
+                        &label,
+                        None,
+                        &acp,
+                        &endpoint,
+                    )?;
+                    (
+                        terminal,
+                        checkout.to_string_lossy().into_owned(),
                         Some(endpoint),
                     )
                 }
@@ -942,6 +903,8 @@ fn deliver_turns_tracking_first(
         match drive {
             Drive::Herdr(herdr) => herdr.prompt(pane, prompt, wait_duration)?,
             Drive::HerdrCore(core) => core.prompt(pane, prompt, wait_duration.is_some(), until)?,
+            Drive::Tmux(_) => return Err(crate::tmux::Error::NotChat(pane.to_owned()).into()),
+            Drive::Sheprd(_) => return Err(crate::sheprd::Error::NotChat(pane.to_owned()).into()),
         }
     }
     Ok(true)

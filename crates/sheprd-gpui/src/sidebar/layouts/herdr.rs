@@ -39,6 +39,7 @@ impl RowLayout for Herdr {
             .unwrap_or(branch);
         let WorkspaceRow {
             label,
+            inline_host,
             tree,
             icon,
             fold,
@@ -48,6 +49,7 @@ impl RowLayout for Herdr {
             closed,
             dormant,
             lines,
+            monitors,
             ..
         } = row;
         let arrow = fold.map(|fold| {
@@ -56,15 +58,22 @@ impl RowLayout for Herdr {
                 .h(px(line_height(cx.font) * text_lines as f32))
                 .text_size(px(scaled(cx.font, 16.)))
         });
+        let name_with_host = [(label, true), (inline_host.unwrap_or(""), false)];
+        let name: &[(&str, bool)] = if inline_host.is_some() {
+            &name_with_host
+        } else {
+            &name_with_host[..1]
+        };
         super::super::row::row(
             label,
-            &[(label, true)],
+            name,
             detail,
             RowKind::Workspace,
             status,
             cx.indicators,
             removing,
             closed,
+            monitors,
             dormant,
             state,
             tree,
@@ -95,6 +104,7 @@ impl RowLayout for Herdr {
             cx.indicators,
             false,
             false,
+            0,
             false,
             state,
             RowTree::None,

@@ -78,6 +78,28 @@ impl Drop for Permit {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Removal {
+    Banned,
+    Revoked,
+}
+
+impl Hub {
+    pub(super) fn remove_listeners(
+        &self,
+        state: &mut super::State,
+        routes: Vec<RouteId>,
+        reason: Removal,
+    ) {
+        for route in routes {
+            if let Some(listener) = state.remove_listener(&route) {
+                let _ = listener.removed.send(reason);
+                self.metrics.lower(Gauge::Listeners);
+            }
+        }
+    }
+}
+
 /// A route's listener, until dropped or replaced.
 #[derive(Debug)]
 pub struct Registration {
@@ -87,6 +109,7 @@ pub struct Registration {
     hub: Arc<Hub>,
     /// Dials for this listener; ends when another replaces it.
     pub incoming: mpsc::Receiver<Incoming>,
+    pub(crate) removed: oneshot::Receiver<Removal>,
     /// Its messages about who may dial, limited.
     messages: Mutex<(Limiter<()>, Instant)>,
     pub route: RouteId,
@@ -96,7 +119,7 @@ impl Registration {
     pub(super) fn new(
         hub: Arc<Hub>,
         (generation, address): (u64, IpAddr),
-        incoming: mpsc::Receiver<Incoming>,
+        (incoming, removed): (mpsc::Receiver<Incoming>, oneshot::Receiver<Removal>),
         route: RouteId,
     ) -> Self {
         Self {
@@ -104,6 +127,7 @@ impl Registration {
             generation,
             hub,
             incoming,
+            removed,
             messages: Mutex::new((Limiter::bounded(MESSAGES, 1), Instant::now())),
             route,
         }
@@ -129,7 +153,6 @@ impl Registration {
         self.hub
             .add_pairing_key(self.route, self.generation, key, lifetime)
     }
-
     /// Holds a sealed invitation under `id` for `lifetime`, or says a
     /// budget is spent or the id is another listener's.
     pub fn add_invitation(&self, id: InvitationId, sealed: Vec<u8>, lifetime: Duration) -> bool {
@@ -152,6 +175,24 @@ impl Registration {
             png,
             lifetime,
         )
+    }
+
+    /// Turns this listener's web shares on or off.
+    pub fn set_web(&self, on: bool) -> crate::wire::Status {
+        self.hub.set_web(self.route, self.generation, on)
+    }
+
+    /// Sets or clears the DNS-01 value served for this listener's host.
+    pub fn set_acme(&self, value: Option<crate::web_share::AcmeValue>) -> crate::wire::Status {
+        self.hub.set_acme(self.route, self.generation, value)
+    }
+
+    /// Records a shared multiplexed stream limit (such as QUIC's) for this
+    /// listener, so web visitors always leave room for paired devices.
+    #[cfg(any(feature = "quic-server", test))]
+    pub(crate) fn set_shared_streams(&self, streams: usize) {
+        self.hub
+            .set_shared_streams(self.route, self.generation, streams);
     }
 }
 
@@ -182,6 +223,8 @@ pub struct Slot {
     pub(super) key: Key,
     pub(super) pairing: bool,
     pub(super) route: RouteId,
+    /// A web visitor's: counted against the route's web room, with no key.
+    pub(super) web: bool,
 }
 
 impl Slot {
@@ -199,7 +242,15 @@ impl Slot {
             key,
             pairing,
             route,
+            web: false,
         }
+    }
+
+    /// A web visitor's slot on `route`.
+    pub(super) fn web(hub: Arc<Hub>, route: RouteId, (dialer, listener): (IpAddr, IpAddr)) -> Self {
+        let mut slot = Self::new(hub, route, super::NO_KEY, false, (dialer, listener));
+        slot.web = true;
+        slot
     }
 }
 
@@ -208,6 +259,10 @@ impl Drop for Slot {
         let mut state = self.hub.state();
         state.slots = state.slots.saturating_sub(1);
         state.dialers.remove(self.dialer);
+        if self.web {
+            state.web_on_route.remove(&self.route);
+            return;
+        }
         state.keys.remove(&self.key);
         if let Some(held) = state.routes.get_mut(&self.route) {
             *held = held.saturating_sub(1);

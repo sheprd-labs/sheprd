@@ -1,5 +1,21 @@
-use super::{Action, Bridge, Data, Feed, Menu, action};
+use crate::luau_window::{Action, Bridge, Data, Feed, Menu, action};
 use async_channel::bounded;
+
+fn data(value: &serde_json::Value) -> Data {
+    match value {
+        serde_json::Value::Null => Data::Nil,
+        serde_json::Value::Bool(flag) => Data::Bool(*flag),
+        serde_json::Value::Number(number) => number.as_i64().map_or_else(
+            || Data::Number(number.as_f64().unwrap_or(0.)),
+            Data::Integer,
+        ),
+        serde_json::Value::String(text) => Data::String(text.clone()),
+        serde_json::Value::Array(items) => Data::List(items.iter().map(data).collect()),
+        serde_json::Value::Object(map) => {
+            Data::map(map.iter().map(|(key, value)| (key.clone(), data(value))))
+        }
+    }
+}
 
 #[test]
 fn each_message_becomes_its_action() {
@@ -57,6 +73,22 @@ fn a_row_on_another_device_names_it() {
     assert_eq!(
         action(&Data::map([("fold_all", true.into())])),
         Some(Action::FoldAll(true))
+    );
+    assert_eq!(
+        action(&Data::map([("set_merge_hosts", "by_host".into())])),
+        Some(Action::SetMergeHosts(crate::config::MergeHosts::ByHost))
+    );
+    assert_eq!(
+        action(&Data::map([("set_merge_hosts", "merged".into())])),
+        Some(Action::SetMergeHosts(crate::config::MergeHosts::Merged))
+    );
+    assert_eq!(
+        action(&Data::map([("set_merge_hosts", "hide_host".into())])),
+        Some(Action::SetMergeHosts(crate::config::MergeHosts::HideHost))
+    );
+    assert_eq!(
+        action(&Data::map([("set_merge_hosts", "unknown".into())])),
+        None
     );
     // A device's menu needs the device.
     assert_eq!(action(&Data::map([("menu", "device".into())])), None);
@@ -150,6 +182,12 @@ fn a_plain_launch_opens_the_luau_window_and_commands_stay_the_apps() {
     assert!(super::wanted(&args(&[]), kept));
     assert!(super::wanted(&args(&["--check"]), kept));
     assert!(!super::wanted(&args(&["--classic"]), kept));
+    assert!(super::wanted(&args(&["--new-instance"]), kept));
+    assert!(!super::wanted(&args(&["--new-instance"]), || false));
+    assert!(!super::wanted(
+        &args(&["--classic", "--new-instance"]),
+        kept
+    ));
     assert!(!super::wanted(&args(&["browser", "open", "x.html"]), kept));
     assert!(!super::wanted(&args(&["--socket", "/tmp/c.sock"]), kept));
     assert!(!super::wanted(&args(&["--session", "work"]), kept));
@@ -254,10 +292,35 @@ fn anchored_overlay_hugs_the_inset_frame_from_inside_a_nested_region(
     assert_eq!(cx.debug_bounds("visible-frame"), Some(expected));
     assert_eq!(cx.debug_bounds("edge-light-overlay"), Some(expected));
 }
-
+mod agent_cards;
 mod details;
 mod devices;
+mod fleet_table;
+mod focus;
+mod host_scope;
 mod keys;
+mod layouts;
+#[cfg(feature = "moondata")]
+mod moondata;
+mod new_worktree;
 mod pages;
 mod stock_chrome;
+mod three_pane;
 mod turns;
+
+#[test]
+fn a_ci_click_opens_its_runs_or_a_check() {
+    let open = |check: Option<Data>| {
+        let mut pairs = vec![("open_main_ci", Data::from(true))];
+        pairs.extend(check.map(|check| ("check", check)));
+        action(&Data::map(pairs))
+    };
+    assert_eq!(open(None), Some(Action::OpenMainCi(None)));
+    // Luau counts from 1; the host from 0.
+    assert_eq!(
+        open(Some(Data::from(2.0))),
+        Some(Action::OpenMainCi(Some(1)))
+    );
+    assert_eq!(open(Some(Data::from(0.0))), None);
+    assert_eq!(open(Some(Data::from(1.5))), None);
+}

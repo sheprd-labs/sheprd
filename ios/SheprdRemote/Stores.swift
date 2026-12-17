@@ -15,13 +15,24 @@ struct PaneKey: Codable, Hashable, Sendable {
 @Observable
 final class ChatStore {
     let key: PaneKey
+    /// One line of the unsent composer, never included in a review prompt.
+    var draftPreview = ""
     private(set) var transcript: Transcript?
+    private(set) var history = ChatHistory()
+
+    var displayedTranscript: Transcript? {
+        guard var live = transcript, !history.entries.isEmpty else { return transcript }
+        live.entries = history.entries + live.entries
+        return live
+    }
+
     private(set) var cursor: Cursor?
     private(set) var connected = false
     /// The transcript came from the cache and nothing newer arrived yet.
     private(set) var stale = true
     /// Set when a change did not fit; the fleet fetches a snapshot.
     private(set) var diverged = false
+    var resumeCursor: Cursor? { diverged ? nil : cursor }
     /// Prompts this phone sent that the transcript does not show yet.
     private(set) var outgoing: [Outgoing] = []
     /// Why the computer would not show the chat, while nothing came.
@@ -37,6 +48,8 @@ final class ChatStore {
     /// The message effects of this chat: a transcript from the cache or a
     /// snapshot only notes them, and live changes play the new ones.
     let effects = ChatEffectsModel()
+    /// The Luau components its messages show.
+    @ObservationIgnored let components = ChatComponents()
     /// Caches flattened `LazyVStack` rows and parsed agent replies across
     /// scroll and filter updates.
     @ObservationIgnored let rowCache = ChatRowCache()
@@ -73,15 +86,38 @@ final class ChatStore {
         #endif
     }
 
+    func loadHistory(using fleet: Fleet, reveal: @escaping () -> Void) {
+        guard let transcript, let epoch = cursor?.epoch,
+              let request = history.begin(transcript, epoch: epoch) else { return }
+        Task { [key] in
+            do {
+                let page: ChatHistory.Page = try await fleet.call(key.device) { client, token in
+                    let path = "/api/v2/chat/\(RemoteClient.segment(key.pane))/history"
+                    return try await client.send(
+                        "GET", path + "?epoch=\(request.epoch.uuidString)&before=\(request.before.value)",
+                        bearer: token, timeout: 30
+                    )
+                }
+                if history.receive(page, for: request) { reveal() }
+            } catch RemoteError.status(404, _) {
+                history.fail(request, message: "Update Sheprd on the computer to load older messages.")
+            } catch {
+                history.fail(request, message: error.localizedDescription)
+            }
+        }
+    }
+
     /// A screen shows the chat, or stopped showing it. Shown, the effects
     /// of a reply that came while it was not play now.
     func shown(_ onScreen: Bool) {
+        if !onScreen { history = ChatHistory() }
         effects.onScreen = onScreen
         if let transcript { effects.catchUp(transcript) }
     }
 
     /// Marks the transcript stale after its link drops or the app backgrounds.
     func markStale() {
+        problem = nil
         stale = true
     }
 
@@ -99,7 +135,9 @@ final class ChatStore {
     func apply(_ event: LiveEvent) {
         switch event {
         case let .chatSnapshot(snapshot):
+            problem = nil
             let previous = transcript
+            history.update(from: previous, epoch: cursor?.epoch, to: snapshot.transcript, epoch: snapshot.cursor?.epoch)
             transcript = snapshot.transcript
             effects.history(snapshot.transcript, epoch: snapshot.cursor?.epoch, mark: effects.ledger.mark)
             effects.catchUp(snapshot.transcript)
@@ -109,21 +147,33 @@ final class ChatStore {
             diverged = false
             pushed.applySnapshot(previous: previous, snapshot: snapshot.transcript, cursor: snapshot.cursor)
         case let .chatResumed(_, cursor, connected):
-            self.cursor = cursor
+            // A late acknowledgement for a previous subscription cannot
+            // make a different (or absent) transcript safe to send against.
+            guard transcript != nil, self.cursor == cursor, !diverged else {
+                stale = true
+                diverged = true
+                return
+            }
+            problem = nil
             self.connected = connected
             stale = false
             pushed.applyResumed(cursor: cursor)
         case let .chatChanges(_, changes):
             // After a change that did not fit, wait for the snapshot.
             guard !diverged, var current = transcript else { return }
+            let previousEpoch = cursor?.epoch
             for item in changes {
                 do {
                     try current.apply(item.change)
                 } catch {
+                    stale = true
                     diverged = true
                     return
                 }
-                cursor = item.cursor
+            }
+            if let last = changes.last { cursor = last.cursor }
+            if previousEpoch != cursor?.epoch || transcript?.entries.first?.id != current.entries.first?.id {
+                history.update(from: transcript, epoch: previousEpoch, to: current, epoch: cursor?.epoch)
             }
             transcript = current
             pushed.applyChanges(changes)
@@ -366,6 +416,7 @@ final class ShortcutStore {
     private static let legacyKey = "textShortcuts"
 
     private(set) var shortcuts: [TextShortcut]
+    private(set) var sort: ShortcutSort
     @ObservationIgnored private var sync: ShortcutSync
     /// Fetches from and offers to the computers; the app model sets it.
     @ObservationIgnored var perform: (([ShortcutSync.Action]) -> Void)?
@@ -377,33 +428,109 @@ final class ShortcutStore {
         )
         sync = ShortcutSync(local: saved)
         shortcuts = saved.shortcuts
+        sort = saved.sort
         if migrated { persist() }
     }
 
-    /// No more fit: computers keep at most `TextShortcuts.maxCount`.
+    /// No more fit: computers keep at most `TextShortcuts.maxCount`,
+    /// reserved entries included.
     var isFull: Bool { shortcuts.count >= TextShortcuts.maxCount }
 
-    /// Adds the shortcut, or replaces the one with its id.
+    /// The shortcuts the composer and the shortcut settings show: all but
+    /// reserved entries such as the issue prompt template.
+    var visible: [TextShortcut] { TextShortcuts.visible(shortcuts) }
+
+    /// The shortcuts the composer offers, and a suggested next message
+    /// (`::next shortcut:ID`) may name: the visible ones worth sending.
+    var offered: [TextShortcut] { visible.filter(\.isUsable) }
+
+    /// What a prompt tells the agent of the shortcuts it may suggest.
+    var hints: [ShortcutHint] { ShortcutHint.hints(for: offered) }
+
+    /// The issue prompt template the person set, or `nil` for the default.
+    var customIssuePrompt: String? { TextShortcuts.customIssuePrompt(in: shortcuts) }
+
+    /// The issue prompt template in use.
+    var issuePromptTemplate: String { TextShortcuts.issuePromptTemplate(in: shortcuts) }
+
+    /// An issue prompt the person changed but that could not be saved yet,
+    /// such as while every shortcut place is taken. Kept in memory only, so
+    /// leaving and reopening its settings page does not lose it.
+    var unsavedIssuePrompt: String?
+
+    /// Whether saving `template` needs a shortcut place none is free for: a
+    /// custom template takes one, the default (or blank) none.
+    func issuePromptNeedsPlace(_ template: String) -> Bool {
+        let text = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        return customIssuePrompt == nil && isFull
+            && !text.isEmpty && text != IssuePrompt.defaultTemplate
+    }
+
+    /// Sets the issue prompt template, synced like any edit; `nil` (or the
+    /// default text) goes back to the default.
+    func setIssuePrompt(_ template: String?) {
+        edit(TextShortcuts.settingIssuePrompt(template, in: shortcuts))
+    }
+
+    /// Adds the shortcut, or replaces the one with its id (keeping its use
+    /// count).
     func save(_ shortcut: TextShortcut) {
+        guard !shortcut.isReserved else { return }
         var edited = shortcuts
         if let index = edited.firstIndex(where: { $0.id == shortcut.id }) {
-            edited[index] = shortcut
+            var updated = shortcut
+            updated.uses = max(edited[index].uses, shortcut.uses)
+            edited[index] = updated
         } else {
             edited.append(shortcut)
         }
         edit(edited)
     }
 
-    func delete(at offsets: IndexSet) {
-        var edited = shortcuts
-        edited.remove(atOffsets: offsets)
+    /// Switches how shortcuts are ordered below pinned items.
+    func setSort(_ next: ShortcutSort) {
+        run { $0.edit(shortcuts, sort: next, now: Self.nowMs) }
+    }
+
+    /// Records that the shortcut with `id` was used, raising its count and
+    /// (under `.mostUsed`) moving it ahead of shortcuts in the same pin group
+    /// used no more often.
+    func recordUse(_ id: String) {
+        guard let edited = TextShortcuts.recordingUse(of: id, in: shortcuts, sort: sort) else { return }
         edit(edited)
     }
 
-    func move(from offsets: IndexSet, to destination: Int) {
-        var edited = shortcuts
-        edited.move(fromOffsets: offsets, toOffset: destination)
+    /// Pins or unpins the shortcut with `id`, keeping pinned shortcuts at the
+    /// top whatever the sort order.
+    func togglePin(_ id: String) {
+        guard let edited = TextShortcuts.togglingPin(of: id, in: shortcuts, sort: sort) else { return }
         edit(edited)
+    }
+
+    /// Deletes at `offsets` among the visible pinned or unpinned shortcuts,
+    /// as the settings list shows them; reserved entries stay.
+    func delete(pinned: Bool, at offsets: IndexSet) {
+        var pinnedItems = visible.filter(\.pinned)
+        var unpinnedItems = visible.filter { !$0.pinned }
+        if pinned {
+            pinnedItems.remove(atOffsets: offsets)
+        } else {
+            unpinnedItems.remove(atOffsets: offsets)
+        }
+        edit(TextShortcuts.keepingReserved(pinnedItems + unpinnedItems, from: shortcuts))
+    }
+
+    /// Moves among the visible pinned or unpinned shortcuts, as the
+    /// settings list shows them; reserved entries stay.
+    func move(pinned: Bool, from offsets: IndexSet, to destination: Int) {
+        var pinnedItems = visible.filter(\.pinned)
+        var unpinnedItems = visible.filter { !$0.pinned }
+        if pinned {
+            pinnedItems.move(fromOffsets: offsets, toOffset: destination)
+        } else {
+            unpinnedItems.move(fromOffsets: offsets, toOffset: destination)
+        }
+        edit(TextShortcuts.keepingReserved(pinnedItems + unpinnedItems, from: shortcuts))
     }
 
     /// A computer's home reported when its copy was edited.
@@ -439,6 +566,7 @@ final class ShortcutStore {
         let actions = step(&sync)
         if sync.local != before {
             if shortcuts != sync.local.shortcuts { shortcuts = sync.local.shortcuts }
+            if sort != sync.local.sort { sort = sync.local.sort }
             persist()
         }
         if !actions.isEmpty { perform?(actions) }

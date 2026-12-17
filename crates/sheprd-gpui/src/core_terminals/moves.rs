@@ -74,6 +74,7 @@ impl SheprdWindow {
                 place: fl!("pane-menu-new-workspace"),
             });
         }
+        let moving_sheprd = terminal.is_sheprd();
         moves.extend(
             store
                 .in_workspace(&scope, &workspace)
@@ -83,6 +84,10 @@ impl SheprdWindow {
                         &other.location,
                         Some(Location::CoreTerminal { panes, observe: false, .. })
                             if panes.count() < super::panes::MAX_PANES
+                                && panes
+                                    .terminals()
+                                    .into_iter()
+                                    .all(|pane| pane.is_sheprd() == moving_sheprd)
                     )
                 })
                 .map(|other| Move {
@@ -322,7 +327,7 @@ impl SheprdWindow {
 
     /// Reads `tab` from its saved layout when the window holds none for it,
     /// as for a tab of a workspace it has not shown.
-    fn load_core_tab(&mut self, tab: TabId, cx: &App) {
+    pub(crate) fn load_core_tab(&mut self, tab: TabId, cx: &App) {
         if self.core_terminals.tabs.contains_key(&tab) {
             return;
         }
@@ -336,6 +341,7 @@ impl SheprdWindow {
             return;
         };
         restored.saved = Some(location.clone());
+        restored.workspace = Some((stored.scope.clone(), stored.workspace_id.clone()));
         self.core_terminals.tabs.insert(tab, restored);
     }
 

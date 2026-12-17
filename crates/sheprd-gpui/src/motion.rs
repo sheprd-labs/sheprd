@@ -2,6 +2,7 @@
 //! notes panel, notes. Each is a function of when it started and the time
 //! now, so a frame never depends on the one before it, and a view keeps
 //! drawing frames only while something is still moving.
+mod power;
 mod slow;
 mod system;
 
@@ -15,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+pub(crate) use power::set_system;
+pub(crate) use power::{Still, set_policy as set_power_policy, still_reason};
 pub(crate) use slow::{duration, is_slow, now, set_slow};
 pub(crate) use system::follow as follow_system;
 

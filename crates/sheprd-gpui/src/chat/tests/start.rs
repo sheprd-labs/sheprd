@@ -15,7 +15,7 @@ use crate::{
     worktree_scripts::tests::connect,
 };
 use serde_json::json;
-use sheprd_chat_protocol::Agent;
+use sheprd_chat_protocol::{Agent, PiProgram};
 use sheprd_client::protocol::{ClientMessage as DaemonMessage, ClientPaneInputEvent};
 use std::path::Path;
 
@@ -164,8 +164,8 @@ fn the_chat_environment_goes_with_every_chat_tab() {
 
 #[test]
 fn a_remote_line_finds_the_hosts_own_program() {
-    let line = start::remote_command_line(Agent::Opencode);
-    assert!(line.starts_with(" sh -c '"));
+    let line = start::remote_command_line(Agent::Opencode, None, PiProgram::PiBolt);
+    assert!(line.starts_with(" env SHEPRD_PI_PROGRAM=pi-bolt sh -c '"));
     assert!(line.ends_with("exit 127'"));
     assert!(line.contains("$HOME/.herdr/bin/herdr-acp"));
     assert!(line.contains("exec \"$p\" opencode"));
@@ -188,6 +188,90 @@ pub(super) fn local_window(
     view.live.local_daemon_peer = true;
     view.endpoints[0].live = view.live.clone();
     view.chats.program = Program::Found(PathBuf::from("/opt/herdr-acp"));
+    view.chats.program_briefs = true;
+}
+
+#[gpui::test]
+fn worktree_chat_uses_the_clicked_checkout_not_an_inactive_shell(cx: &mut gpui::TestAppContext) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            let id = view.endpoints[0].id.clone();
+            view.chats.agents.record(&id, vec![Agent::Claude]);
+            let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
+            let mut checkout = crate::sidebar::layout_tests::snapshot(5)
+                .workspaces
+                .remove(4);
+            checkout.active_tab_id = "active".into();
+            snapshot.workspaces.push(checkout);
+            for (tab, cwd) in [
+                ("active", "/trees/sidebar-child/src"),
+                ("inactive", "/other-repo"),
+            ] {
+                let mut pane = snapshot.panes[0].clone();
+                pane.workspace_id = "w4".into();
+                pane.pane_id = format!("w4:{tab}");
+                pane.tab_id = tab.into();
+                pane.focused = false;
+                pane.foreground_cwd = Some(cwd.into());
+                snapshot.panes.push(pane);
+            }
+            view.open_workspace_menu("w4", Default::default(), window, cx);
+        });
+        full_draw(window, cx).clear(cx);
+    });
+    let chat = cx.debug_bounds("workspace-menu-New Chat").unwrap();
+    cx.simulate_click(chat.center(), Default::default());
+    let tab = peer.request();
+    assert_eq!(tab["params"]["workspace_id"], "w4");
+    assert_eq!(tab["params"]["cwd"], "/trees/sidebar-child");
+}
+
+#[gpui::test]
+fn a_chat_carries_the_configured_pi_program_in_its_environment(cx: &mut gpui::TestAppContext) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = status_bar_fixture(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            view.config.chat.pi_program = PiProgram::PiBolt;
+            view.start_chat(Agent::Claude, None, None).unwrap();
+        })
+    });
+    let tab = peer.request();
+    assert_eq!(tab["params"]["env"]["SHEPRD_PI_PROGRAM"], json!("pi-bolt"));
+}
+
+#[gpui::test]
+fn a_dispatched_chat_carries_the_pi_program_choice(cx: &mut gpui::TestAppContext) {
+    let peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = status_bar_fixture(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            // The orchestrator's Run-in-Chat dispatch starts its chats from
+            // the same environment every other launch path carries.
+            let chats = view.orchestrator_chats().unwrap();
+            assert_eq!(
+                chats
+                    .env
+                    .get(sheprd_chat_protocol::PI_PROGRAM_ENV)
+                    .map(String::as_str),
+                Some("pi")
+            );
+            view.config.chat.pi_program = PiProgram::Pig;
+            let chats = view.orchestrator_chats().unwrap();
+            assert_eq!(
+                chats
+                    .env
+                    .get(sheprd_chat_protocol::PI_PROGRAM_ENV)
+                    .map(String::as_str),
+                Some("pig")
+            );
+        })
+    });
 }
 
 #[gpui::test]
@@ -218,7 +302,7 @@ fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext
     assert_eq!(
         tab["params"],
         json!({"workspace_id": "w1", "label": "Claude", "focus": true, "cwd": "/repo",
-            "env": {"HERDR_ACP": "/opt/herdr-acp"}})
+            "env": {"HERDR_ACP": "/opt/herdr-acp", "SHEPRD_PI_PROGRAM": "pi"}})
     );
     let created = json!({"result":{"type":"tab_created",
         "tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}});

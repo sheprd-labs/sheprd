@@ -65,8 +65,13 @@ pub enum Action {
     /// Opens the window's own menu at the pointer, as a right click on its
     /// row does.
     Menu(Menu),
+    /// An edit to the open new worktree dialog a layout draws itself.
+    NewWorktree(NewWorktreeEdit),
     /// Opens the pull request the build's worktree is for.
     OpenBuildPullRequest,
+    /// Opens the Details pane's default-branch CI on GitHub: its runs, or
+    /// the listed check at this index.
+    OpenMainCi(Option<usize>),
     /// Moves a workspace of the selected device before `target`, or after it
     /// with `after`, as dropping its row there does.
     MoveWorkspace {
@@ -76,6 +81,16 @@ pub enum Action {
     },
     /// Shows the activity panel with this id, as its button does.
     Panel(String),
+    /// Highlights and scrolls a workspace row into view in the native Spaces
+    /// sidebar (e.g. while hovering an agent card in 3-Pane), or clears it.
+    RevealWorkspace {
+        endpoint: Option<String>,
+        workspace: Option<String>,
+    },
+    /// Tells the native sidebar whether the Moonframe window is currently in
+    /// the 3-Pane layout (which adds clickable project headers with extracted
+    /// `main` rows inside the native worktree listing).
+    SetThreePane(bool),
     /// Selects a device, as a click on its header does.
     SelectDevice(String),
     /// Resizes the sidebar as its edge is dragged: `dx` pixels from where the
@@ -83,6 +98,10 @@ pub enum Action {
     SidebarWidth { phase: Drag, dx: f32 },
     /// Switches the agents list between grouped and by priority.
     ToggleAgentSort,
+    /// Toggles `[sidebar] merge_hosts` across Classic and Moonframe layouts.
+    ToggleMergeHosts,
+    /// Sets `[sidebar] merge_hosts` directly to a chosen grouping mode.
+    SetMergeHosts(crate::config::MergeHosts),
     /// Opens the usage panel of the provider with this id, as a click on
     /// its status bar segment does.
     Usage(String),
@@ -95,6 +114,38 @@ pub enum Action {
         endpoint: Option<String>,
         key: String,
     },
+}
+
+/// What a layout's own new worktree dialog changed or asked for. Each
+/// applies to the window's open dialog, so creating runs as from its own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewWorktreeEdit {
+    /// The optional workspace name as typed.
+    Name(String),
+    /// The branch as typed; the window formats it as its own field would.
+    Branch(String),
+    /// What the agent is asked first.
+    Prompt(String),
+    /// Chooses the host with this endpoint id.
+    Host(String),
+    /// Chooses a new machine from the listed sandbox provider at this index.
+    Sandbox(usize),
+    /// Shows or hides the hosts not listed on their own.
+    MoreHosts,
+    /// Opens or closes the base's list.
+    BaseList,
+    /// Chooses the base at this row: `HEAD`, then each branch.
+    Base(usize),
+    /// Chooses the backend by its key, as `[worktree] backend` names it.
+    Backend(String),
+    /// Chooses where the checkout lands, by the key the state lists.
+    Landing(String),
+    /// Moves to another tab of the dialog, which the window draws itself.
+    Tab(String),
+    /// Creates, as the dialog's button does.
+    Submit,
+    /// Closes the dialog.
+    Cancel,
 }
 
 /// Where a drag of the sidebar's edge is.
@@ -169,6 +220,7 @@ impl SheprdWindow {
             Action::DevicePickerDismiss => self.hosted_picker_dismiss(window, cx),
             Action::DevicePickerKey(key) => self.hosted_picker_key(&key, window, cx),
             Action::DevicesOverview => self.open_devices_overview(window, cx),
+            Action::NewWorktree(edit) => self.hosted_new_worktree_edit(edit, window, cx),
             #[cfg(feature = "moonframe")]
             Action::CreateProjectGroup(name) => self.create_project_group(&name, cx),
             #[cfg(feature = "moonframe")]
@@ -224,6 +276,11 @@ impl SheprdWindow {
                     cx.open_url(&crate::worktree_banner::pull_request_url(pr));
                 }
             }
+            Action::OpenMainCi(check) => {
+                if let Some(url) = self.main_ci.wanted_url(check) {
+                    cx.open_url(&url);
+                }
+            }
             Action::Panel(id) => {
                 let panel = ActivityPanel::ALL
                     .iter()
@@ -231,6 +288,38 @@ impl SheprdWindow {
                     .find(|panel| panel_id(*panel) == id);
                 if let Some(panel) = panel {
                     self.select_activity_panel(panel, window, cx);
+                }
+            }
+            Action::RevealWorkspace {
+                endpoint,
+                workspace,
+            } => {
+                let next = self
+                    .config
+                    .features
+                    .moonframe_layouts
+                    .then_some(workspace)
+                    .flatten()
+                    .and_then(|workspace| {
+                        let endpoint = self.hosted_endpoint(endpoint)?;
+                        Some((endpoint, workspace))
+                    });
+                if self.sidebar_link.hovered != next {
+                    self.sidebar_link.hovered = next;
+                    if self.sidebar_link.hovered.is_some() {
+                        self.sidebar_revealed[0].set(None);
+                    }
+                    cx.notify();
+                }
+            }
+            Action::SetThreePane(active) => {
+                let active = active && self.config.features.moonframe_layouts;
+                if self.sidebar_link.three_pane != active {
+                    self.sidebar_link.three_pane = active;
+                    if !active {
+                        self.sidebar_link.hovered = None;
+                    }
+                    cx.notify();
                 }
             }
             Action::SelectDevice(id) => {
@@ -244,6 +333,16 @@ impl SheprdWindow {
                 self.save_chrome();
                 cx.notify();
             }
+            Action::ToggleMergeHosts => {
+                if self.config.features.moonframe_layouts {
+                    self.toggle_merge_hosts(cx);
+                }
+            }
+            Action::SetMergeHosts(mode) => {
+                if self.config.features.moonframe_layouts {
+                    self.set_merge_hosts(mode, cx);
+                }
+            }
             Action::ToggleDevice(id) => self.toggle_device(&id, cx),
             Action::Usage(id) => self.open_hosted_usage(&id, pointer.x, window, cx),
             Action::UsageRefresh => self.refresh_hosted_usage(cx),
@@ -253,6 +352,21 @@ impl SheprdWindow {
                 }
             }
         }
+    }
+
+    /// Resolves the listed agent target for `id` on `endpoint`: either a Herdr 1
+    /// pane or a herdr-core terminal in its tab.
+    fn listed_agent_target(&self, endpoint: &str, id: &str) -> Option<crate::sidebar::AgentTarget> {
+        self.panel_agents()
+            .into_iter()
+            .find(|(index, agent)| {
+                agent.id() == id
+                    && self
+                        .endpoints
+                        .get(*index)
+                        .is_some_and(|listed| listed.id == endpoint)
+            })
+            .map(|(_, agent)| agent.target())
     }
 
     /// Shows the agent the agents list lists as `id` on `endpoint`, as a click
@@ -265,18 +379,7 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self
-            .panel_agents()
-            .into_iter()
-            .find(|(index, agent)| {
-                agent.id() == id
-                    && self
-                        .endpoints
-                        .get(*index)
-                        .is_some_and(|listed| listed.id == endpoint)
-            })
-            .map(|(_, agent)| agent.target());
-        match target {
+        match self.listed_agent_target(endpoint, id) {
             Some(target) => self.open_listed_agent(endpoint, &target, window, cx),
             None => {
                 self.navigate_endpoint(endpoint, NavigationTarget::Pane(id), cx);
@@ -297,7 +400,14 @@ impl SheprdWindow {
         match menu {
             Menu::Agent { endpoint, pane } => {
                 if let Some(endpoint) = self.hosted_endpoint(endpoint) {
-                    self.open_agent_menu(&endpoint, &pane, anchor, window, cx);
+                    match self.listed_agent_target(&endpoint, &pane) {
+                        Some(target @ crate::sidebar::AgentTarget::Core { .. }) => {
+                            self.open_core_agent_menu(&endpoint, &target, anchor, window, cx);
+                            self.menu.opening_right_click =
+                                self.menu.page == Some(crate::menu::Page::CoreMenu);
+                        }
+                        _ => self.open_agent_menu(&endpoint, &pane, anchor, window, cx),
+                    }
                 }
             }
             Menu::Device(id) => self.open_host_menu(&id, anchor, window, cx),

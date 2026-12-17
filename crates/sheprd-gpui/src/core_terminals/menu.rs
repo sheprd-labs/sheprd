@@ -295,7 +295,7 @@ impl SheprdWindow {
             self.menu.page = Some(Page::RenameCore);
             // A tab is named for what its panes hold; a pane keeps its own.
             if matches!(target, Target::Tab(_)) {
-                self.offer_naming(crate::naming::Field::CoreTab);
+                self.offer_naming(crate::naming::Field::CoreTab, cx);
             }
             cx.notify();
             return;
@@ -392,7 +392,13 @@ impl SheprdWindow {
                 && self
                     .core_terminals
                     .reported(&shown.host, terminal)
-                    .is_some_and(|info| sheprd_core_client::convert::movable(info).is_ok())
+                    .is_some_and(|info| {
+                        if terminal.is_tmux() {
+                            sheprd_core_client::convert::movable_in_tmux(info).is_ok()
+                        } else {
+                            sheprd_core_client::convert::movable(info).is_ok()
+                        }
+                    })
         };
         if agent(&shown.active) {
             return Some(shown.active.clone());
@@ -543,7 +549,7 @@ impl SheprdWindow {
     }
 
     /// Names the menu's tab or pane what was typed, or clears the name.
-    fn submit_core_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_core_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu.core else {
             return;
         };

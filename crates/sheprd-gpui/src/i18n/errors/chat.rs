@@ -69,6 +69,8 @@ impl Localize for ConvertError {
             Self::Program(error) => error.localize(),
             Self::Remote(error) => fl!("error-chat-convert-core", error = error.to_string()),
             Self::Stale => fl!("error-chat-convert-stale"),
+            #[cfg(feature = "tmux")]
+            Self::Tmux(error) => fl!("error-chat-convert-tmux", error = error.to_string()),
             Self::Type(error) => error.localize(),
             Self::Worker(_) => fl!("error-chat-convert-worker"),
             // keep-sorted end
@@ -135,8 +137,10 @@ impl Localize for StartError {
                     agent = agent.display_name()
                 )
             }
-            Self::BriefRemote => fl!("error-chat-start-brief-remote"),
+            Self::BriefHost(_) => fl!("error-chat-start-brief-host"),
+            Self::BriefUnsupported => fl!("error-chat-start-brief-unsupported"),
             Self::Disabled => fl!("error-chat-start-disabled"),
+            Self::FindUnsupported => fl!("error-chat-start-find-unsupported"),
             Self::Line => fl!("error-chat-start-line"),
             Self::NotConnected => fl!("error-chat-start-not-connected"),
             Self::NotLocal => fl!("error-chat-start-not-local"),
@@ -190,6 +194,8 @@ impl Localize for visual::Error {
             Self::Math(reason) => fl!("error-chat-visual-math", reason = reason.as_str()),
             Self::MathLimit => fl!("error-chat-visual-math-limit"),
             Self::MathParse(_) => fl!("error-chat-visual-math-parse"),
+            Self::MediaMismatch => fl!("error-chat-visual-media-mismatch"),
+            Self::MediaUnavailable => fl!("error-chat-visual-media-unavailable"),
             Self::NotAnImage => fl!("error-chat-visual-not-an-image"),
             Self::Panicked => fl!("error-chat-visual-panicked"),
             Self::Thumbnail(_) => fl!("error-chat-visual-thumbnail"),
@@ -203,6 +209,7 @@ impl Localize for sheprd_chat_protocol::Rejection {
         match self {
             Self::EmptyPrompt => fl!("error-chat-rejection-empty-prompt"),
             Self::PromptTooLong => fl!("error-chat-rejection-prompt-too-long"),
+            Self::WatchBusy => fl!("error-chat-rejection-watch-busy"),
             Self::NotReady => fl!("error-chat-rejection-not-ready"),
             Self::NotWorking => fl!("error-chat-rejection-not-working"),
             Self::UnknownPermission => fl!("error-chat-rejection-unknown-permission"),
@@ -219,6 +226,11 @@ impl Localize for sheprd_chat_protocol::Rejection {
             Self::TooManyPullRequests => fl!(
                 "error-chat-rejection-too-many-pull-requests",
                 count = sheprd_chat_protocol::MAX_PULL_REQUESTS
+            ),
+            Self::InvalidRailPanel => fl!("error-chat-rejection-invalid-rail-panel"),
+            Self::TooManyRailPanels => fl!(
+                "error-chat-rejection-too-many-rail-panels",
+                count = sheprd_chat_protocol::MAX_RAIL_PANELS
             ),
             Self::TooManyAttachments => fl!(
                 "error-chat-rejection-too-many-attachments",

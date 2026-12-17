@@ -14,6 +14,8 @@ struct IPadRoot: View {
     @Binding var pairing: Bool
     @Binding var selection: Route?
     @State private var query = ""
+    /// The chats' search field is in use, with or without words in it.
+    @State private var searching = false
     @State private var tab = SidebarTab.chats
     @State private var workspacesPath: [WorkspaceKey] = []
     @AppStorage(HomeRow.sortKey) private var sort = AgentSort.priority
@@ -49,7 +51,7 @@ struct IPadRoot: View {
     /// inside it, hiding their search and buttons.
     var body: some View {
         Group {
-            if model.hasComputers {
+            if model.hasComputers || model.serverDeploy.hasWorkspaceEntry {
                 columns
             } else {
                 // Nothing to list yet: the offer to install, pair, or
@@ -62,14 +64,25 @@ struct IPadRoot: View {
         .sheet(isPresented: $pairing) { PairView().environment(model) }
         .onChange(of: model.pendingTab) { _, wanted in
             guard let wanted else { return }
+            if wanted == .home, model.agentScopeStore.label != nil {
+                query = ""
+                searching = false
+                sidebarShown = true
+            }
             // An agent's open shows the tab itself, not a page beside it.
+            // A computer's page opens in the tab, under any workspace sheet.
+            if model.pendingComputer != nil {
+                workspaceSheet = nil
+                sidebarShown = true
+            }
             if model.pendingTabRoot {
                 workspaceSheet = nil
                 selection = nil
                 model.pendingTabRoot = false
             }
             tab = switch wanted {
-            case .home: .chats
+            // The sidebar's Chats tab holds the iPad's search.
+            case .home, .search: .chats
             case .workspaces: .workspaces
             case .pullRequests: .pullRequests
             case .settings: .settings
@@ -107,6 +120,7 @@ struct IPadRoot: View {
             // Forms it opens, such as a new tab with a first prompt, and the
             // nearby card, go over it rather than behind it.
             .sheet(item: Bindable(model).creating) { CreatingSheet(creating: $0).environment(model) }
+            .signingSheet(model, when: true)
             .environment(model)
             .nearbyCard(window)
             .onAppear { window?.panelOpen = true }
@@ -166,6 +180,8 @@ struct IPadRoot: View {
             NavigationStack { ChangesScreen(key: key).withRoutes() }.id(key)
         case let .browser(key, title)?:
             NavigationStack { ServedBrowserScreen(key: key, title: title) }.id(key)
+        case let .library(query)?:
+            NavigationStack { LibraryScreen(query: query).withRoutes() }.id(query)
         case nil:
             ContentUnavailableView("Pick a chat", systemImage: "bubble.left.and.text.bubble.right",
                                    description: Text("What needs you is at the top of the list."))
@@ -178,7 +194,7 @@ struct IPadRoot: View {
                 NavigationStack { chats.makesRoomForConnectionToast() }
                     .connectionToast(pairing: $pairing)
             }
-            .badge(model.fleet.waiting)
+            .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: SidebarTab.workspaces) {
                 NavigationStack(path: $workspacesPath) { WorkspacesTab(query: $query).toolbar { hideSidebar }.makesRoomForConnectionToast() }
                     .connectionToast(pairing: $pairing)
@@ -229,6 +245,8 @@ struct IPadRoot: View {
                             .transition(.opacity)
                     }
                 }
+                // The usual notice host is clipped with the sidebar.
+                .creationNoticesAbove(when: !sidebarShown)
         }
     }
 
@@ -242,11 +260,21 @@ struct IPadRoot: View {
     private var chats: some View {
         Group {
             // The offer to pair shows whatever search was left behind.
-            if query.isEmpty || !model.hasComputers { AttentionList(selection: $selection) } else { SearchResults(query: query) }
+            if query.isEmpty, searching, model.hasComputers {
+                LibraryFind()
+            } else if query.isEmpty || !model.hasComputers {
+                AttentionList(selection: $selection)
+                    .safeAreaInset(edge: .top, spacing: 0) { ActiveAgentLabel() }
+            } else {
+                SearchResults(query: query)
+            }
         }
-        .searchable($query, when: model.hasComputers)
+        .searchable($query, presented: $searching, when: model.hasComputers)
         .onChange(of: model.hasComputers) { _, has in
-            if !has { query = "" }
+            if !has {
+                query = ""
+                searching = false
+            }
         }
         .navigationDestination(for: WorkspaceKey.self) { WorkspaceScreen(key: $0).makesRoomForConnectionToast() }
         .nearbyBanner()
@@ -262,18 +290,18 @@ struct IPadRoot: View {
         ToolbarItem(placement: .topBarLeading) { AgentFilterMenu() }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Talk to Sheprd", systemImage: "waveform") { model.talk() }
-                .disabled(model.fleet.machines.isEmpty)
+                .disabled(!model.hasComputers)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("New Workspace", systemImage: "plus") { model.creating = .workspace(device: nil) }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(model.fleet.machines.isEmpty)
+                .disabled(!model.hasComputers)
         }
     }
 }
 
 /// The sidebar: the agents in the order the person chose, then terminals,
-/// narrowed as Home on a phone is (`AgentFilterMenu`).
+/// narrowed as Home on a phone is (`AgentFilterMenu`), backed by UIKit `UITableView`.
 private struct AttentionList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -281,59 +309,42 @@ private struct AttentionList: View {
     @Binding var selection: Route?
 
     var body: some View {
-        let listed = model.agentListFilter()
-        let chats = model.fleet.chatItems.filter { listed($0.computer, $0.workspace) }
-        let terminals = model.fleet.terminalItems.filter { listed($0.computer, $0.workspace) }
-        // Tabs with an agent list with the chats; the rest under Terminals.
-        let agents = terminals.filter { $0.agent != nil }
-        let shells = terminals.filter { $0.agent == nil }
-        List(selection: $selection) {
-            ForEach(HomeRow.sections(sort, chats: chats, agents: agents)) { section in
-                Section(section.title) { ForEach(section.items) { row($0) } }
-            }
-            if !shells.isEmpty {
-                Section("Terminals") {
-                    ForEach(shells) { item in
-                        if let pane = item.terminal.firstPane {
-                            let route = Route.term(PaneKey(device: item.computer.device, pane: pane.pane), title: item.terminal.label)
-                            Label("\(item.terminal.label) · \(item.workspace.label)", systemImage: "apple.terminal")
-                                .lineLimit(1)
-                                .tag(route)
-                                .contextMenu { windowButton(route) }
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .refreshable { model.fleet.networkChanged() }
+        IPadSidebarTable(
+            model: model,
+            sort: sort,
+            selection: selection,
+            actions: IPadSidebarController.Actions(
+                select: { selection = $0 },
+                openWindow: { openWindow(value: $0) },
+                refresh: { model.fleet.networkChanged() }
+            )
+        )
+        .equatable()
+        .ignoresSafeArea()
+    }
+}
+
+private struct IPadSidebarTable: UIViewControllerRepresentable, Equatable {
+    let model: AppModel
+    let sort: AgentSort
+    let selection: Route?
+    let actions: IPadSidebarController.Actions
+
+    nonisolated static func == (lhs: IPadSidebarTable, rhs: IPadSidebarTable) -> Bool {
+        lhs.sort == rhs.sort && lhs.selection == rhs.selection
     }
 
-    @ViewBuilder
-    private func row(_ row: HomeRow) -> some View {
-        switch row {
-        case let .chat(item):
-            let route = Route.chat(item.key, title: item.chat.title)
-            ChatRowLabel(item: item).tag(route).contextMenu {
-                windowButton(route)
-                if let read = row.readTarget { ReadMenuButton(target: read) }
-                if let favorite = row.favoriteTarget { FavoriteMenuButton(target: favorite) }
-            }
-        case let .agent(item):
-            if let route = item.route {
-                AgentTerminalRowLabel(item: item).tag(route).contextMenu {
-                    windowButton(route)
-                    if let read = row.readTarget { ReadMenuButton(target: read) }
-                    if let favorite = row.favoriteTarget { FavoriteMenuButton(target: favorite) }
-                }
-            }
-        }
+    func makeUIViewController(context: Context) -> IPadSidebarController {
+        let controller = IPadSidebarController(model: model)
+        controller.actions = actions
+        controller.configure(sort: sort, selection: selection)
+        controller.loadViewIfNeeded()
+        return controller
     }
 
-    private func windowButton(_ route: Route) -> some View {
-        Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-            openWindow(value: route)
-        }
+    func updateUIViewController(_ controller: IPadSidebarController, context: Context) {
+        controller.actions = actions
+        controller.configure(sort: sort, selection: selection)
     }
 }
 
@@ -364,7 +375,7 @@ private struct ChatKeys: View {
         // Only the chats the sidebar lists, so a filter hides them from
         // the shortcuts too.
         let listed = model.agentListFilter()
-        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace) }
+        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace, $0.chat.labels) }
         let ordered = items.filter(\.needsYou) + items.filter(\.working) + items.filter { !$0.needsYou && !$0.working }
         let routes = ordered.map { Route.chat($0.key, title: $0.chat.title) }
         guard !routes.isEmpty else { return }

@@ -6,6 +6,7 @@ use std::{
 
 mod auto_merge;
 mod join;
+mod pace;
 mod pairing_error;
 mod restart;
 mod scrub;
@@ -22,8 +23,10 @@ fn link(standing: Standing, ago: Duration, synced: &[&str]) -> (Link, Instant) {
         running: false,
         retry_merge: false,
         host: None,
+        pull_resume: None,
         standing,
         offer: None,
+        failures: 0,
     };
     (link, now)
 }
@@ -32,26 +35,34 @@ fn link(standing: Standing, ago: Duration, synced: &[&str]) -> (Link, Instant) {
 fn a_member_syncs_when_this_computer_moved_or_now_and_then() {
     let mine = vec!["h2".to_owned()];
     let (fresh, now) = link(Standing::Member, Duration::from_secs(5), &["h2"]);
-    assert!(!fresh.due(&mine, now));
+    assert!(!fresh.due("m", &mine, now).is_some());
     let (moved, now) = link(Standing::Member, Duration::from_secs(5), &["h1"]);
-    assert!(moved.due(&mine, now));
-    let (stale, now) = link(Standing::Member, REFRESH, &["h2"]);
-    assert!(stale.due(&mine, now));
+    assert!(moved.due("m", &mine, now).is_some());
+    let (stale, now) = link(
+        Standing::Member,
+        crate::fleet::pace::REFRESH * 5 / 4,
+        &["h2"],
+    );
+    assert!(stale.due("m", &mine, now).is_some());
 }
 
 #[test]
 fn machines_outside_the_fleet_are_asked_rarely() {
     let mine = vec!["h1".to_owned()];
     let (outside, now) = link(Standing::Outside, Duration::from_secs(600), &[]);
-    assert!(!outside.due(&mine, now));
+    assert!(!outside.due("m", &mine, now).is_some());
     let (outside, now) = link(Standing::Outside, OUTSIDE, &[]);
-    assert!(outside.due(&mine, now));
-    let (failed, now) = link(Standing::Failed, RETRY, &[]);
-    assert!(failed.due(&mine, now));
+    assert!(outside.due("m", &mine, now).is_some());
+    let (failed, now) = link(
+        Standing::Failed,
+        crate::fleet::pace::RETRY_FIRST * 5 / 4,
+        &[],
+    );
+    assert!(failed.due("m", &mine, now).is_some());
     let (mut running, now) = link(Standing::Unknown, OUTSIDE, &[]);
     running.running = true;
-    assert!(!running.due(&mine, now));
-    assert!(Link::default().due(&mine, now));
+    assert!(!running.due("m", &mine, now).is_some());
+    assert!(Link::default().due("m", &mine, now).is_some());
 }
 
 #[test]
@@ -139,6 +150,8 @@ fn an_approval_at_pairing_is_used_once_and_expires() {
 
 fn fleet_view(heads: &[&str]) -> View {
     View {
+        tunneled: Vec::new(),
+        online: Vec::new(),
         fleet: "f".repeat(64),
         me: "a".into(),
         members: Vec::new(),
@@ -148,6 +161,7 @@ fn fleet_view(heads: &[&str]) -> View {
         suspended: Vec::new(),
         pending: 0,
         heads: heads.iter().map(|head| (*head).to_owned()).collect(),
+        locators: Vec::new(),
         hosted: None,
     }
 }
@@ -330,7 +344,7 @@ fn the_first_answer_of_no_fleet_counts_as_a_change() {
 fn a_removed_host_that_holds_its_removal_is_never_synced_again() {
     let mine = vec!["h1".to_owned()];
     let (removed, now) = link(Standing::Removed, OUTSIDE * 100, &[]);
-    assert!(!removed.due(&mine, now));
+    assert!(!removed.due("m", &mine, now).is_some());
 }
 
 #[test]
@@ -352,7 +366,7 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
         .push(sheprd_remote_control::control::fleet::HostView {
             id: "host-1".into(),
             name: "build-01".into(),
-            kind: sheprd_remote_control::control::fleet::HostKind::Sheprd,
+            kind: HostKind::Sheprd,
             user: "me".into(),
             added_by: "a".into(),
             grants: Vec::new(),
@@ -374,7 +388,7 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
     fleet.reads = 3;
     fleet.answered(3, Ok(Some(other)));
     assert_eq!(fleet.links["m2"].standing, Standing::Unknown);
-    assert!(Link::default().due(&[], Instant::now()));
+    assert!(Link::default().due("m", &[], Instant::now()).is_some());
 }
 
 #[test]
@@ -388,4 +402,133 @@ fn a_successful_read_clears_an_earlier_failure() {
     fleet.reads = 2;
     fleet.answered(2, Ok(None));
     assert_eq!(fleet.error, None);
+}
+
+#[test]
+fn fleet_plan_drops_already_missing_saved_profiles_without_forgetting_them() {
+    let before = BTreeSet::from([
+        "already-gone".to_owned(),
+        "covered-gone".to_owned(),
+        "still-here".to_owned(),
+    ]);
+    let saved_now = [
+        host("ts-1", "studio.example.ts.net"),
+        host("still-here", "penso@r-1111111111111111.sheprd.invalid"),
+    ];
+    let saved_identities = HashMap::from([(
+        "ts-1".to_owned(),
+        saved_identity(Some("penso"), &["ssh-ed25519 AAAAkey1"]),
+    )]);
+    let wanted = [
+        wanted_host(
+            "covered-gone",
+            "penso@r-2222222222222222.sheprd.invalid",
+            "penso",
+            &["ssh-ed25519 AAAAkey1"],
+        ),
+        wanted_host(
+            "still-here",
+            "penso@r-1111111111111111.sheprd.invalid",
+            "penso",
+            &["ssh-ed25519 AAAAkey2"],
+        ),
+    ];
+    let plan = saved::plan(&before, &saved_now, &saved_identities, &wanted);
+    assert!(
+        plan.forget.is_empty(),
+        "profiles already absent from saved must not be passed to forget: {:?}",
+        plan.forget
+    );
+    assert_eq!(plan.kept, BTreeSet::from(["still-here".to_owned()]));
+    // The host a person's own device stands for is named, so relay sharing
+    // offers it once, under that device.
+    assert_eq!(
+        plan.covered,
+        BTreeMap::from([("covered-gone".to_owned(), "ts-1".to_owned())])
+    );
+}
+
+#[test]
+fn a_held_host_a_person_saved_is_matched_by_user_and_host_key() {
+    let saved_identities = HashMap::from([
+        (
+            "studio".to_owned(),
+            saved_identity(Some("penso"), &["ssh-ed25519 AAAAkey1"]),
+        ),
+        (
+            "other".to_owned(),
+            saved_identity(Some("root"), &["ssh-ed25519 AAAAkey2"]),
+        ),
+    ]);
+    let held = |id: &str, user: &str, key: &str| saved::HeldHost {
+        id: id.to_owned(),
+        user: Some(user.to_owned()),
+        ssh_host_keys: vec![key.to_owned()],
+    };
+    let covers = saved::held_covers(
+        &saved_identities,
+        &[
+            held("a", "penso", "ssh-ed25519 AAAAkey1"),
+            // Same keys, another account: not the same device.
+            held("b", "penso", "ssh-ed25519 AAAAkey2"),
+            held("c", "penso", "ssh-ed25519 AAAAkey3"),
+        ],
+    );
+    assert_eq!(
+        covers,
+        BTreeMap::from([("a".to_owned(), "studio".to_owned())])
+    );
+}
+
+#[test]
+fn mid_sync_remote_errors_do_not_downgrade_a_proven_member_to_outside() {
+    use flows::{Asked, follow_up_asked};
+
+    assert!(matches!(
+        follow_up_asked(Err(Error::NoProgram), "host-a"),
+        Err(Error::NoProgram)
+    ));
+    assert!(matches!(
+        follow_up_asked(Ok(Asked::Unproven), "host-a"),
+        Err(Error::Unexpected)
+    ));
+    assert!(matches!(
+        follow_up_asked(Ok(Asked::Fleet(Box::default(), "host-a".into())), "host-a"),
+        Ok(Ok(_))
+    ));
+    assert!(matches!(
+        follow_up_asked(Ok(Asked::Fleet(Box::default(), "host-b".into())), "host-a"),
+        Ok(Err(Standing::Outside))
+    ));
+    assert!(matches!(
+        follow_up_asked(Err(Error::NotInFleet), "host-a"),
+        Ok(Err(Standing::Outside))
+    ));
+    assert!(matches!(
+        follow_up_asked(Err(Error::OtherFleet), "host-a"),
+        Ok(Err(Standing::Elsewhere))
+    ));
+    assert!(matches!(
+        follow_up_asked(Ok(Asked::Removed("host-a".into())), "host-a"),
+        Ok(Err(Standing::Removed))
+    ));
+}
+
+#[test]
+fn link_clears_pull_resume_on_settle_and_restart() {
+    let mut machine = Link {
+        pull_resume: Some(("host-a".into(), vec!["a".repeat(64)])),
+        ..Link::default()
+    };
+    machine.settle(
+        Standing::Member,
+        vec!["b".repeat(64)],
+        vec!["c".repeat(64)],
+        Some("host-a".into()),
+    );
+    assert!(machine.pull_resume.is_none());
+
+    machine.pull_resume = Some(("host-a".into(), vec!["d".repeat(64)]));
+    machine.restart();
+    assert!(machine.pull_resume.is_none());
 }

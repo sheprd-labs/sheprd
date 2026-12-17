@@ -81,10 +81,12 @@ impl SettingsWindow {
                         (TerminalBackend::Core, fl!("settings-tabs-backend-core")),
                         #[cfg(feature = "tmux")]
                         (TerminalBackend::Tmux, fl!("settings-tabs-backend-tmux")),
+                        (TerminalBackend::Sheprd, fl!("settings-tabs-backend-sheprd")),
                     ],
                     Some(self.config.terminal_backend),
                     open,
                     on_value(cx, |this, choice, _, cx| {
+                        crate::worktree_landing::Remembered::record_space_backend(choice, cx);
                         this.save_preference(Preference::TerminalBackend(choice), cx)
                     }),
                 )),

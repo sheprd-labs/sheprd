@@ -35,25 +35,71 @@ pub(crate) enum NotMade {
 /// Where a command-line creation reports how it ended, once Git and the
 /// landing are done: what it made, or why it did not.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Answer(Rc<RefCell<Option<Result<Created, NotMade>>>>);
+pub(crate) struct Answer {
+    result: Rc<RefCell<Option<Result<Created, NotMade>>>>,
+    for_chat: bool,
+    setup: Rc<RefCell<Option<crate::worktree_scripts::Launch>>>,
+}
 
 impl Answer {
-    /// How the creation ended, once it has; taken, so it is told once.
-    pub(crate) fn take(&self) -> Option<Result<Created, NotMade>> {
-        self.0.borrow_mut().take()
+    /// The caller will start a tracked chat as the workspace's first tab.
+    pub(crate) fn for_chat() -> Self {
+        Self {
+            for_chat: true,
+            ..Self::default()
+        }
     }
 
-    fn tell(&self, result: Result<Created, NotMade>) {
-        *self.0.borrow_mut() = Some(result);
+    pub(crate) fn take_setup(&self) -> Option<crate::worktree_scripts::Launch> {
+        self.setup.borrow_mut().take()
+    }
+
+    /// How the creation ended, once it has; taken, so it is told once.
+    pub(crate) fn take(&self) -> Option<Result<Created, NotMade>> {
+        self.result.borrow_mut().take()
+    }
+
+    pub(crate) fn tell(&self, result: Result<Created, NotMade>) {
+        *self.result.borrow_mut() = Some(result);
     }
 }
 
 /// A command-line creation in flight: who hears how it ended, and the
 /// branch it asked for, which an existing checkout of it keeps.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::menu) struct Asked {
     answer: Answer,
     branch: String,
+}
+
+impl Asked {
+    pub(super) fn for_chat(&self) -> bool {
+        self.answer.for_chat
+    }
+
+    pub(super) fn hand_off_setup(&self, launch: crate::worktree_scripts::Launch) {
+        *self.answer.setup.borrow_mut() = Some(launch);
+    }
+
+    pub(in crate::menu) fn for_branch(answer: Answer, branch: String) -> Self {
+        Self { answer, branch }
+    }
+
+    /// Tells the command line the checkout at `path` is workspace
+    /// `workspace` on host `host`.
+    pub(in crate::menu) fn made(self, host: &str, workspace: &str, path: &str) {
+        self.answer.tell(Ok(Created {
+            host: host.to_owned(),
+            workspace: workspace.to_owned(),
+            path: path.to_owned(),
+            branch: self.branch,
+        }));
+    }
+
+    /// Tells the command line nothing was made, in `reason`'s words.
+    pub(in crate::menu) fn refused(self, reason: String) {
+        self.answer.tell(Err(NotMade::Refused(reason)));
+    }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -66,15 +112,23 @@ impl Asked {
     }
 }
 
-/// What a command-line creation asks Git for: `branch` from `base`, a local
-/// branch or `HEAD`, or without one from where the dialog would start.
-fn cli_ask(target: &WorkspaceTarget, branch: String, base: Option<&str>) -> crate::Result<Ask> {
+/// What a command-line creation asks Git for: `branch` from `base`, or
+/// without one from where the dialog would start. `base` is `HEAD`, a local
+/// branch by its name or full ref, or a commit's full id, as
+/// [`sheprd_remote::work::resolve_base`] reads a remote branch or tag.
+pub(super) fn cli_ask(
+    target: &WorkspaceTarget,
+    branch: String,
+    base: Option<&str>,
+) -> crate::Result<Ask> {
     crate::worktree::validate_branch(&branch)?;
     let base = match base {
         Some("HEAD") => "HEAD".to_owned(),
+        Some(base) if is_commit_id(base) => base.to_owned(),
         Some(base) => {
-            crate::worktree::validate_branch(base)?;
-            format!("refs/heads/{base}")
+            let name = base.strip_prefix("refs/heads/").unwrap_or(base);
+            crate::worktree::validate_branch(name)?;
+            format!("refs/heads/{name}")
         }
         None => target.base_ref()?,
     };
@@ -83,6 +137,14 @@ fn cli_ask(target: &WorkspaceTarget, branch: String, base: Option<&str>) -> crat
         base,
         label: None,
     })
+}
+
+/// A full SHA-1 or SHA-256 commit id, as Git prints one.
+fn is_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64)
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 impl SheprdWindow {
@@ -99,13 +161,21 @@ impl SheprdWindow {
         answer: Answer,
         cx: &mut Context<Self>,
     ) -> crate::Result<()> {
+        // A Herdr 1 workspace's checkout is branched the same way: Git makes
+        // it, and the app keeps the new workspace for the chosen backend.
         let workspace = self
             .sessions(self.selected_endpoint)
-            .core
-            .as_ref()
-            .and_then(|core| core.workspace(id))
+            .workspace(id)
             .cloned()
             .ok_or(crate::Error::StaleWorkspace)?;
+        // A Herdr 1 workspace's folder is the daemon's word: on this
+        // computer, Git runs there only for the daemon it trusts.
+        if workspace.keeper == sheprd_session::Keeper::Herdr1
+            && !self.selected_is_remote()
+            && !self.live.local_daemon_peer
+        {
+            return Err(sheprd_github::pull_request::Error::UntrustedEndpoint.into());
+        }
         let target = WorkspaceTarget::kept(&workspace);
         let Source::Directory(checkout) = &target.source else {
             return Err(crate::Error::StaleWorkspace);
@@ -117,8 +187,10 @@ impl SheprdWindow {
         let landing = Landing {
             label: None,
             chosen: None,
+            prompt: None,
             backend: Some(backend.unwrap_or_else(|| self.kept_worktree_backend())),
             group: target.worktree.as_ref().map(|tree| tree.key.clone()),
+            identity: None,
             repo: target.worktree.as_ref().map(|tree| tree.label.clone()),
             endpoint: endpoint.id.clone(),
             target: endpoint.connection.target.clone(),

@@ -16,6 +16,7 @@ fn terminal_label(backend: TerminalBackend) -> String {
         TerminalBackend::Herdr => fl!("settings-tabs-backend-herdr"),
         TerminalBackend::Core => fl!("settings-tabs-backend-core"),
         TerminalBackend::Tmux => fl!("settings-tabs-backend-tmux"),
+        TerminalBackend::Sheprd => fl!("settings-tabs-backend-sheprd"),
     }
 }
 
@@ -33,6 +34,16 @@ impl WorkspaceBackend {
         }
     }
 
+    pub(crate) const fn short_label(self) -> &'static str {
+        match self {
+            Self::Single(TerminalBackend::Herdr) => "H1",
+            Self::Single(TerminalBackend::Core) => "H2",
+            Self::Single(TerminalBackend::Tmux) => "tmux",
+            Self::Single(TerminalBackend::Sheprd) => "sheprd",
+            Self::Mixed => "mixed",
+        }
+    }
+
     pub(crate) fn label(self) -> String {
         match self {
             Self::Single(backend) => terminal_label(backend),
@@ -41,6 +52,7 @@ impl WorkspaceBackend {
     }
 }
 
+#[cfg(test)]
 fn owners<'a>(mut terminals: impl Iterator<Item = &'a TerminalId>) -> Option<WorkspaceBackend> {
     let first = TerminalBackend::owner(terminals.next()?);
     Some(if terminals.any(|id| TerminalBackend::owner(id) != first) {
@@ -61,8 +73,42 @@ impl SheprdWindow {
         if keeper == Keeper::Herdr1 {
             return Some(WorkspaceBackend::Single(TerminalBackend::Herdr));
         }
+        let (core, tmux, sheprd) = self.kept_workspace_terminal_counts(index, id, cx);
+        match (core > 0, tmux > 0, sheprd > 0) {
+            (false, false, false) => None,
+            (true, false, false) => Some(WorkspaceBackend::Single(TerminalBackend::Core)),
+            (false, true, false) => Some(WorkspaceBackend::Single(TerminalBackend::Tmux)),
+            (false, false, true) => Some(WorkspaceBackend::Single(TerminalBackend::Sheprd)),
+            _ => Some(WorkspaceBackend::Mixed),
+        }
+    }
+
+    /// The single terminal backend of a workspace, or `None` when it has none
+    /// or mixes backends.
+    pub(crate) fn workspace_single_backend(
+        &self,
+        index: usize,
+        keeper: Keeper,
+        id: &str,
+        cx: &App,
+    ) -> Option<TerminalBackend> {
+        match self.workspace_backend(index, keeper, id, cx)? {
+            WorkspaceBackend::Single(backend) => Some(backend),
+            WorkspaceBackend::Mixed => None,
+        }
+    }
+
+    /// How many driven herdr-core, tmux, and Sheprd daemon terminals a kept workspace holds.
+    pub(crate) fn kept_workspace_terminal_counts(
+        &self,
+        index: usize,
+        id: &str,
+        cx: &App,
+    ) -> (usize, usize, usize) {
         let scope = scope(&self.endpoints[index]);
-        let store = cx.try_global::<Store>()?;
+        let Some(store) = cx.try_global::<Store>() else {
+            return (0, 0, 0);
+        };
         let saved = store
             .in_workspace(&scope, id)
             .filter_map(|tab| match &tab.location {
@@ -79,7 +125,17 @@ impl SheprdWindow {
         let fallback = (Some(index) == self.core_host() && id == sheprd_session::DEFAULT_WORKSPACE)
             .then(|| self.core_terminals.fallback_terminal())
             .flatten();
-        owners(saved.chain(fallback))
+        let mut core = 0;
+        let mut tmux = 0;
+        let mut sheprd = 0;
+        for terminal in saved.chain(fallback) {
+            match TerminalBackend::owner(terminal) {
+                TerminalBackend::Tmux => tmux += 1,
+                TerminalBackend::Sheprd => sheprd += 1,
+                TerminalBackend::Core | TerminalBackend::Herdr => core += 1,
+            }
+        }
+        (core, tmux, sheprd)
     }
 
     fn pane_label(&self, backend: TerminalBackend, chat: Option<&str>) -> String {
@@ -227,6 +283,7 @@ mod tests {
     fn workspace_backend_uses_its_actual_terminals() {
         let core = TerminalId::new("t1").unwrap();
         let tmux = TerminalId::new("tmux-00000000-0000-4000-8000-000000000001").unwrap();
+        let sheprd = TerminalId::new("sheprd-0123456789abcdef").unwrap();
         assert_eq!(owners(std::iter::empty()), None);
         assert_eq!(
             owners([&core].into_iter()),
@@ -237,7 +294,15 @@ mod tests {
             Some(WorkspaceBackend::Single(TerminalBackend::Tmux))
         );
         assert_eq!(
+            owners([&sheprd].into_iter()),
+            Some(WorkspaceBackend::Single(TerminalBackend::Sheprd))
+        );
+        assert_eq!(
             owners([&tmux, &core].into_iter()),
+            Some(WorkspaceBackend::Mixed)
+        );
+        assert_eq!(
+            owners([&sheprd, &core].into_iter()),
             Some(WorkspaceBackend::Mixed)
         );
     }

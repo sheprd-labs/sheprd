@@ -3,8 +3,9 @@
 // i18n: migrated
 
 use super::super::{SettingsWindow, on_value, ui};
+use crate::settings_window::inputs::DropdownField;
 use crate::{
-    config::{ChatAgents, chat::host_key, preferences::Preference},
+    config::{ChatAgents, PiProgram, chat::host_key, preferences::Preference},
     i18n::fl,
 };
 use gpui::{prelude::*, *};
@@ -16,6 +17,7 @@ const MAX_PREVIEW_NAMES: usize = 4;
 #[derive(Default, PartialEq, Eq)]
 struct ChatAgentsSnapshot {
     revision: u64,
+    cli_update_revision: u64,
     active_host: Option<String>,
     hosts: Vec<(Option<String>, String, bool)>,
 }
@@ -31,6 +33,8 @@ pub(in crate::settings_window) struct ChatAgentsState {
     /// Last main-window state observed by Settings > Chat > Agents so host
     /// switches, endpoint changes, and probe updates all trigger a redraw.
     seen: Option<ChatAgentsSnapshot>,
+    /// Per-host missing-agent installer and inline sign-in panel state.
+    pub(super) manage: super::agent_manage::AgentManageState,
 }
 
 struct ChatHost {
@@ -112,7 +116,7 @@ fn offline_host_label(key: &str) -> String {
 }
 
 impl SettingsWindow {
-    fn chat_agents_snapshot(source: &crate::SheprdWindow) -> ChatAgentsSnapshot {
+    fn chat_agents_snapshot(source: &crate::SheprdWindow, cx: &App) -> ChatAgentsSnapshot {
         let active_host = source
             .endpoints
             .get(source.selected_endpoint)
@@ -128,6 +132,7 @@ impl SettingsWindow {
         }
         ChatAgentsSnapshot {
             revision: source.chats.agents.revision(),
+            cli_update_revision: crate::cli_updater::CliUpdater::revision(cx),
             active_host,
             hosts,
         }
@@ -146,18 +151,18 @@ impl SettingsWindow {
                     window.probe_chat_agents_for(&endpoint_id, false, cx);
                 });
             }
-            self.chat_agents.seen = Some(Self::chat_agents_snapshot(source.read(cx)));
+            self.chat_agents.seen = Some(Self::chat_agents_snapshot(source.read(cx), cx));
         }
     }
 
     /// Redraws Settings > Chat whenever the main window's active host, host
-    /// list, or `sheprd-acp` probe state changes.
+    /// list, `sheprd-acp` probe state, or local CLI updater state changes.
     pub(in crate::settings_window) fn sync_chat_agents(
         &mut self,
         source: &Entity<crate::SheprdWindow>,
         cx: &mut Context<Self>,
     ) {
-        let snapshot = Self::chat_agents_snapshot(source.read(cx));
+        let snapshot = Self::chat_agents_snapshot(source.read(cx), cx);
         if self.chat_agents.seen.as_ref() != Some(&snapshot) {
             self.chat_agents.seen = Some(snapshot);
             cx.notify();
@@ -299,20 +304,43 @@ impl SettingsWindow {
 
         let mut header = ui::row(theme, "chat-agents", fl!("settings-chat-agents"))
             .description(fl!("settings-chat-agents-description"));
-        if let Some(endpoint_id) = selected.endpoint_id.clone() {
-            let can_refresh = enabled && !selected.probing;
-            let label = if selected.probing {
-                fl!("settings-chat-agents-refreshing")
-            } else {
-                fl!("settings-chat-agents-refresh")
-            };
-            let mut button = ui::button(theme, "chat-agents-refresh", label, can_refresh);
-            if can_refresh {
-                button = button.on_click(cx.listener(move |this, _, _, cx| {
-                    this.refresh_chat_agents_host(endpoint_id.clone(), cx);
-                }));
+        let show_local_update_all =
+            selected.key.is_none() && crate::cli_updater::CliUpdater::snapshot(cx).installed;
+        if selected.endpoint_id.is_some() || show_local_update_all {
+            let mut controls = div().flex().items_center().gap(px(8.));
+            if show_local_update_all {
+                let updating_all = crate::cli_updater::CliUpdater::is_running(cx);
+                let can_update = enabled && !updating_all;
+                let update_label = if updating_all {
+                    fl!("settings-chat-agents-updating-all")
+                } else {
+                    fl!("settings-chat-agents-update-all")
+                };
+                let mut update_button =
+                    ui::button(theme, "chat-agents-update-all", update_label, can_update);
+                if can_update {
+                    update_button = update_button.on_click(cx.listener(|this, _, _, cx| {
+                        this.update_all_local_chat_agents(cx);
+                    }));
+                }
+                controls = controls.child(update_button);
             }
-            header = header.control(button);
+            if let Some(endpoint_id) = selected.endpoint_id.clone() {
+                let can_refresh = enabled && !selected.probing;
+                let label = if selected.probing {
+                    fl!("settings-chat-agents-refreshing")
+                } else {
+                    fl!("settings-chat-agents-refresh")
+                };
+                let mut button = ui::button(theme, "chat-agents-refresh", label, can_refresh);
+                if can_refresh {
+                    button = button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.refresh_chat_agents_host(endpoint_id.clone(), cx);
+                    }));
+                }
+                controls = controls.child(button);
+            }
+            header = header.control(controls);
         }
 
         let mut card = ui::card(theme).child(header);
@@ -356,25 +384,40 @@ impl SettingsWindow {
             );
         }
 
+        let mut installed_for_missing: Option<Vec<Agent>> = None;
         match &selected.inventory {
             Some(inventory) if !inventory.agents.is_empty() => {
                 let installed: Vec<Agent> = inventory.agent_list();
                 let count = inventory.agents.len();
                 for (index, info) in inventory.agents.iter().enumerate() {
+                    let last = index + 1 == count;
+                    let pi = info.agent == Agent::Pi;
                     let row = self.chat_agent_row(
                         info.agent,
                         Some(agent_summary(info)),
                         &installed,
                         allowed,
                         selected.key.clone(),
+                        selected.label.clone(),
+                        selected.endpoint_id.clone(),
                         enabled,
-                        index + 1 == count,
+                        last && !pi,
                         cx,
                     );
                     card = card.child(row);
+                    if pi {
+                        card = card.child(self.chat_pi_program_row(
+                            enabled,
+                            allowed.allows(Agent::Pi),
+                            last,
+                            cx,
+                        ));
+                    }
                 }
+                installed_for_missing = Some(installed);
             }
             Some(_) => {
+                installed_for_missing = Some(Vec::new());
                 card = card.child(
                     ui::row(
                         theme,
@@ -416,28 +459,59 @@ impl SettingsWindow {
             None => {
                 let count = Agent::ALL.len();
                 for (index, &agent) in Agent::ALL.iter().enumerate() {
+                    let last = index + 1 == count;
                     let row = self.chat_agent_row(
                         agent,
                         None,
                         Agent::ALL,
                         allowed,
                         selected.key.clone(),
+                        selected.label.clone(),
+                        selected.endpoint_id.clone(),
                         enabled,
-                        index + 1 == count,
+                        last && agent != Agent::Pi,
                         cx,
                     );
                     card = card.child(row);
+                    if agent == Agent::Pi {
+                        card = card.child(self.chat_pi_program_row(
+                            enabled,
+                            allowed.allows(Agent::Pi),
+                            last,
+                            cx,
+                        ));
+                    }
                 }
             }
         }
 
-        div()
+        let mut container = div()
             .child(ui::section(
                 theme,
                 &fl!("settings-chat-section-agents"),
                 None,
             ))
-            .child(card)
+            .child(card);
+
+        if let Some(auth_panel) = self.render_chat_agent_auth_panel(selected.key.as_deref(), cx) {
+            container = container.child(auth_panel);
+        }
+
+        if let (Some(installed), Some(endpoint_id)) = (
+            installed_for_missing.as_deref(),
+            selected.endpoint_id.as_deref(),
+        ) && let Some(missing_card) = self.render_missing_chat_agents_card(
+            selected.key.clone(),
+            &selected.label,
+            endpoint_id,
+            installed,
+            enabled,
+            cx,
+        ) {
+            container = container.child(missing_card);
+        }
+
+        container
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -448,6 +522,8 @@ impl SettingsWindow {
         universe: &[Agent],
         allowed: &ChatAgents,
         host_key: Option<String>,
+        host_label: String,
+        endpoint_id: Option<String>,
         enabled: bool,
         last: bool,
         cx: &mut Context<Self>,
@@ -463,7 +539,7 @@ impl SettingsWindow {
             can,
         );
         if can {
-            let preference = match host_key {
+            let preference = match host_key.clone() {
                 None => Preference::ChatAgents(next),
                 Some(host) => Preference::ChatHostAgents { host, agents: next },
             };
@@ -471,17 +547,132 @@ impl SettingsWindow {
                 cx.listener(move |this, _, _, cx| this.save_preference(preference.clone(), cx)),
             );
         }
+        let (update_note, is_updating, update_failed) =
+            self.chat_agent_update_status(host_key.as_deref(), agent, cx);
+        let full_description = match (description, update_note) {
+            (Some(base), Some(note)) => Some(format!("{base} · {note}")),
+            (Some(base), None) => Some(base),
+            (None, Some(note)) => Some(note),
+            (None, None) => None,
+        };
         let mut row = ui::row(
             theme,
             format!("chat-agents-{}", agent.name()),
             agent.display_name(),
         );
-        if let Some(description) = description {
+        if let Some(description) = full_description {
             row = row.description(description);
         }
         if last {
             row = row.last();
         }
+        if let Some(endpoint_id) = endpoint_id {
+            let mut controls = div().flex().items_center().gap(px(8.));
+            let local_updater_available =
+                host_key.is_some() || crate::cli_updater::CliUpdater::snapshot(cx).installed;
+            if local_updater_available {
+                let local_busy =
+                    host_key.is_none() && crate::cli_updater::CliUpdater::is_running(cx);
+                let can_update = enabled && !is_updating && !local_busy;
+                let update_label = if is_updating {
+                    fl!("settings-chat-agent-updating")
+                } else if update_failed {
+                    fl!("settings-chat-agent-retry")
+                } else {
+                    fl!("settings-chat-agent-update")
+                };
+                let mut update_btn = ui::button(
+                    theme,
+                    format!("chat-agents-{}-update", agent.name()),
+                    update_label,
+                    can_update,
+                );
+                if can_update {
+                    let hk = host_key.clone();
+                    let ep = endpoint_id.clone();
+                    update_btn = update_btn.on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_chat_agent(hk.clone(), ep.clone(), agent, cx);
+                    }));
+                }
+                controls = controls.child(update_btn);
+            }
+            if !sheprd_client::agent_manage::auth::methods_for(agent).is_empty() {
+                let mut sign_in = ui::button(
+                    theme,
+                    format!("chat-agents-{}-sign-in", agent.name()),
+                    fl!("settings-chat-agent-sign-in"),
+                    enabled,
+                );
+                if enabled {
+                    let hk = host_key;
+                    let hl = host_label;
+                    sign_in = sign_in.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_chat_agent_auth(
+                            hk.clone(),
+                            hl.clone(),
+                            endpoint_id.clone(),
+                            agent,
+                            cx,
+                        );
+                    }));
+                }
+                controls = controls.child(sign_in);
+            }
+            return row.control(controls.child(switch));
+        }
         row.switch(switch)
+    }
+
+    /// Whether the Pi program picker's row is on: the Pi agent must be
+    /// allowed for the host the Agents section shows. A pick re-checks this
+    /// before saving, because an open list can outlive the row a toggle
+    /// disables or removes.
+    pub(in crate::settings_window) fn chat_pi_program_on(&self, cx: &App) -> bool {
+        let (hosts, selected_index) = self.chat_agent_hosts(cx);
+        hosts.get(selected_index).is_some_and(|host| {
+            self.config
+                .chat
+                .agents_for_host(host.key.as_deref())
+                .allows(Agent::Pi)
+        })
+    }
+
+    /// Which pi-family program Pi chats start, directly under the Pi
+    /// agent's switch: every chat this window starts carries the choice
+    /// in its environment, and the row dims while Pi itself is off.
+    fn chat_pi_program_row(
+        &self,
+        enabled: bool,
+        pi_on: bool,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> ui::Row {
+        const FIELD: DropdownField = DropdownField::PiProgram;
+        let choices = PiProgram::ALL;
+        let selected = choices
+            .iter()
+            .position(|choice| *choice == self.config.chat.pi_program)
+            .unwrap_or(0);
+        let options: Vec<SharedString> = choices
+            .iter()
+            .map(|choice| SharedString::from(choice.label()))
+            .collect();
+        let mut row = self.dropdown_row(
+            cx,
+            FIELD,
+            "chat-pi-program",
+            fl!("settings-chat-pi-program"),
+            fl!("settings-chat-pi-program-description"),
+            options,
+            selected,
+            enabled && pi_on,
+        );
+        if !pi_on {
+            row = row.disabled(fl!("settings-chat-pi-program-off"));
+        }
+        if last {
+            row = row.last();
+        }
+        row
     }
 }

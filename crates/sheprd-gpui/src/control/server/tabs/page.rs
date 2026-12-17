@@ -2,7 +2,7 @@
 //! address, go back or forward, zoom it, read its text, and picture it. Only
 //! builds that show pages have any; the rest answer that they cannot.
 use super::{find, kind};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use crate::control::server::{Watches, socket};
 use crate::{
     browser::{Location, Store, Tab, WebUrl},
@@ -14,7 +14,7 @@ use crate::{
 use gpui::App;
 
 mod embedded;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) use embedded::screenshot;
 pub(super) use embedded::{history, text};
 
@@ -32,6 +32,13 @@ fn no_pages() -> Response {
 /// The tab `id`, if it is a page: a web address or a local file.
 fn page_tab(id: u64, cx: &App) -> Result<Tab, Response> {
     let tab = find(id, cx)?;
+    #[cfg(target_os = "macos")]
+    if crate::browser::live::controlled(tab.id, cx) {
+        return Err(Response::error(
+            ErrorCode::Busy,
+            "A phone is controlling this tab",
+        ));
+    }
     if !kind(&tab).is_page() {
         return Err(Response::error(
             ErrorCode::InvalidRequest,
@@ -126,9 +133,9 @@ fn load_everywhere(tab: &Tab, location: &Location, cx: &mut App) {
     }
 }
 
-/// WebKit's snapshot is the one way to picture a page, and only macOS
+/// WebKit's snapshot is the one way to picture a page; macOS and Linux X11
 /// builds call it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(super) fn screenshot(
     _: Caller,
     _: u64,
@@ -139,7 +146,7 @@ pub(super) fn screenshot(
 ) {
     incoming.respond(Response::error(
         ErrorCode::Unsupported,
-        "Screenshots of pages need the macOS build",
+        "Screenshots of pages need macOS or Linux X11",
     ));
 }
 

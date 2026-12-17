@@ -33,15 +33,11 @@ pub(crate) use render::{
 };
 // The control socket reads samples too.
 pub(crate) use sample::Sample;
-// Tests elsewhere build samples with a GPU or disk.
-#[cfg(test)]
+// Settings' live preview and tests build samples with a GPU or disk.
 pub(crate) use gpu::Gpu;
-#[cfg(test)]
-pub(crate) use sample::Disk;
-#[cfg(not(test))]
-use sample::Disk;
-pub(crate) use sample::Memory;
+pub(crate) use sample::{Disk, Memory};
 use sample::{Os, Ticks};
+use sheprd_remote_control::disk::HomeDisk;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -79,6 +75,11 @@ enum Source {
         os: Os,
         ticks: Option<Ticks>,
     },
+    /// A demo host: made-up numbers that move, from no machine.
+    Demo {
+        /// Samples taken, which set where the numbers are.
+        count: u32,
+    },
     /// A Windows SSH host, through PowerShell.
     Windows {
         session: WindowsSession,
@@ -95,6 +96,9 @@ impl Source {
     /// host's script probes its cards.
     fn open(host: &Host, windows: bool, gpu: bool) -> Result<Self> {
         match host {
+            // The demo samples no machine, its own computer included.
+            Host::Demo => Ok(Self::Demo { count: 0 }),
+            Host::Local if crate::demo::active() => Ok(Self::Demo { count: 0 }),
             Host::Local => Ok(Self::Local {
                 system: Box::new(sysinfo::System::new()),
                 primed: false,
@@ -151,6 +155,10 @@ impl Source {
     /// `gpu` probes the host's cards too; without it no GPU tool runs.
     fn sample(&mut self, gpu: bool) -> Result<Sample> {
         match self {
+            Self::Demo { count } => {
+                *count = count.wrapping_add(1);
+                Ok(demo_sample(*count))
+            }
             Self::Local {
                 system,
                 primed,
@@ -210,46 +218,26 @@ impl Source {
     }
 }
 
-/// This machine's volume holding the home directory, found once: listing every
-/// mount on each sample would also touch slow network mounts.
-struct HomeDisk {
-    disks: sysinfo::Disks,
-    index: Option<usize>,
-}
-
-impl HomeDisk {
-    fn open() -> Self {
-        let disks = sysinfo::Disks::new_with_refreshed_list_specifics(
-            sysinfo::DiskRefreshKind::nothing().with_storage(),
-        );
-        let index = crate::config::home().ok().and_then(|home| {
-            home_volume(&home, disks.list().iter().map(sysinfo::Disk::mount_point))
-        });
-        Self { disks, index }
+/// A demo host's `count`th sample: busy, with CPU rising and falling as
+/// agents work, and plenty of memory and disk.
+fn demo_sample(count: u32) -> Sample {
+    const GIB: u64 = 1 << 30;
+    let wave = [38., 52., 71., 64., 47., 58., 83., 66.];
+    Sample {
+        cpu: Some(wave[count as usize % wave.len()]),
+        memory: Some(Memory {
+            used: 21 * GIB + u64::from(count % 5) * GIB / 2,
+            total: 64 * GIB,
+        }),
+        cores: Some(12),
+        load: Some([4.2, 3.8, 3.1]),
+        disk: Some(Disk {
+            available: 412 * GIB,
+            total: 1024 * GIB,
+        }),
+        uptime: Some(9 * 86_400 + 3_600),
+        gpu: None,
     }
-
-    fn sample(&mut self) -> Option<Disk> {
-        let disk = self.disks.list_mut().get_mut(self.index?)?;
-        disk.refresh_specifics(sysinfo::DiskRefreshKind::nothing().with_storage());
-        Some(Disk {
-            available: disk.available_space().min(disk.total_space()),
-            total: disk.total_space(),
-        })
-        .filter(|disk| disk.total > 0)
-    }
-}
-
-/// The index of the mount point holding `home`: the longest one it lies under.
-fn home_volume<'a>(
-    home: &std::path::Path,
-    mounts: impl IntoIterator<Item = &'a std::path::Path>,
-) -> Option<usize> {
-    mounts
-        .into_iter()
-        .enumerate()
-        .filter(|(_, mount)| home.starts_with(mount))
-        .max_by_key(|(_, mount)| mount.as_os_str().len())
-        .map(|(index, _)| index)
 }
 
 /// An Azure machine's `sh`, through the command its connection uses; see
@@ -381,6 +369,15 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
+    /// A reading that took `samples` in order, for drawing without a host.
+    pub fn sampled(samples: impl IntoIterator<Item = Sample>) -> Self {
+        let mut reading = Self::default();
+        for sample in samples {
+            reading.apply(&Ok(sample));
+        }
+        reading
+    }
+
     pub fn latest(&self) -> Option<&Sample> {
         self.latest.as_ref()
     }
@@ -480,7 +477,7 @@ impl SystemLoad {
 
     /// Records `sample` for `host` as if its worker had answered; no worker
     /// is started for it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "integration-test"))]
     pub fn record(&mut self, host: Host, sample: Sample) {
         self.monitors
             .entry(host)
