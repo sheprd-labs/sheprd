@@ -3,7 +3,7 @@
 
 overview-title = Обзор
 overview-pinned = Закреплённые
-overview-needs-you = Нуждаетесь вы
+overview-needs-you = Ждут вас
 overview-ready-for-review = Готово к проверке
 overview-working = Работает
 overview-idle = Бездействует
