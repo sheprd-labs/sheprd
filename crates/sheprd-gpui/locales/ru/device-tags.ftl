@@ -1,22 +1,23 @@
-device-tags-all = All
-device-tags-untagged = Untagged
-device-tags-move-to = Move to…
-device-tags-also-tagged = Also tagged…
-device-tags-move-title = Move {$device} to
-device-tags-also-title = Also tag {$device}
-device-tags-folded = {$group} (collapsed)
-# Tooltip and screen-reader label for the button on a tag group heading that
-# pauses every saved SSH or cloud device in the group, or resumes them all.
-device-tags-pause-group = Pause all in {$group}
-device-tags-resume-group = Resume all in {$group}
-device-tags-new = New group…
-device-tags-remove-section = No group
-device-tags-synced = Tags synced · { $count ->
-    [one] 1 phone
-   *[other] {$count} phones
+device-tags-all = Все
+device-tags-untagged = Без тегов
+device-tags-move-to = Переместить в…
+device-tags-also-tagged = Также с тегом…
+device-tags-move-title = Переместить {$device} в
+device-tags-also-title = Также пометить {$device}
+device-tags-folded = {$group} (свёрнуто)
+# Подсказка и подпись для экранного диктора у кнопки в заголовке группы тегов,
+# которая приостанавливает все сохранённые SSH- или облачные устройства группы
+# или возобновляет их.
+device-tags-pause-group = Приостановить все в {$group}
+device-tags-resume-group = Возобновить все в {$group}
+device-tags-new = Новая группа…
+device-tags-remove-section = Без группы
+device-tags-synced = Теги синхронизированы · { $count ->
+    [one] 1 телефон
+   *[other] {$count} телефонов
 }
 device-tags-waiting = { $count ->
-    [one] 1 device waiting for tags
-   *[other] {$count} devices waiting for tags
+    [one] 1 устройство ждёт тегов
+   *[other] {$count} устройств ждут тегов
 }
-device-tags-page = Device tags
+device-tags-page = Теги устройств

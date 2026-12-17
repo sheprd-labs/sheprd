@@ -1,19 +1,19 @@
-# What a provider's next cloud device installs and runs, under the switch
-# that runs the setup script. $agents lists agent names, which stay as they
-# are; $lines counts the lines of the user's own script.
+# Что установит и запустит следующее облачное устройство провайдера под
+# переключателем, который запускает скрипт настройки. $agents перечисляет имена
+# агентов, они остаются как есть; $lines считает строки вашего скрипта.
 
-cloud-setup-summary-nothing = Nothing to run.
+cloud-setup-summary-nothing = Нечего запускать.
 cloud-setup-summary-runs = { $lines ->
-        [one] Runs { $lines } line of your own.
-       *[other] Runs { $lines } lines of your own.
+        [one] Запустит { $lines } строку вашего скрипта.
+       *[other] Запустит { $lines } строк вашего скрипта.
     }
-cloud-setup-summary-installs = Installs { $agents }.
+cloud-setup-summary-installs = Установит { $agents }.
 cloud-setup-summary-installs-runs = { $lines ->
-        [one] Installs { $agents }, then runs { $lines } line of your own.
-       *[other] Installs { $agents }, then runs { $lines } lines of your own.
+        [one] Установит { $agents }, затем запустит { $lines } строку вашего скрипта.
+       *[other] Установит { $agents }, затем запустит { $lines } строк вашего скрипта.
     }
 
-# A new cloud device's setup script, which runs in a tab once the device
-# connects. $device is the device's name; $error says why.
-cloud-setup-not-started = The setup script for { $device } did not start: { $error }
-cloud-setup-gave-up = The setup script for { $device } did not run: the device was not opened. Run it from the device's menu.
+# Скрипт настройки нового облачного устройства, который выполняется во
+# вкладке после подключения устройства. $device — имя устройства; $error — причина.
+cloud-setup-not-started = Скрипт настройки для { $device } не запустился: { $error }
+cloud-setup-gave-up = Скрипт настройки для { $device } не выполнился: устройство не открылось. Запустите его из меню устройства.

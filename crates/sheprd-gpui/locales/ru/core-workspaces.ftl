@@ -1,12 +1,13 @@
-# Workspaces the app keeps for Herdr 2 terminals, which herdr-core has none of.
+# Рабочие пространства, которые приложение хранит для терминалов Herdr 2,
+# а herdr-core их не имеет.
 
-# The workspace a window with no Herdr 1 installed starts with: its first
-# terminal opens in the user's home folder.
-core-workspaces-default = Home
-# Why a new workspace was not kept. $host and $most are the most one host
-# keeps, $total and $most the most all hosts keep together.
-core-workspaces-too-many = Too many workspaces: a host keeps { $host } at most, and all hosts { $total }. Close one to make room.
-core-workspaces-host-full = This host has { $most } workspaces, the most it keeps. Close one to make room.
-core-workspaces-all-full = Your hosts have { $most } workspaces together, the most Sheprd keeps. Close one to make room.
-core-workspaces-folder-too-long = This folder's path is too long to keep as a workspace.
-core-workspaces-invalid = This workspace could not be kept.
+# Рабочее пространство, с которого начинается окно без установленного Herdr 1:
+# его первый терминал открывается в домашней папке пользователя.
+core-workspaces-default = Домашняя папка
+# Почему новое рабочее пространство не было сохранено. $host и $most — максимум
+# для одного хоста, $total и $most — максимум для всех хостов вместе.
+core-workspaces-too-many = Слишком много рабочих пространств: один хост хранит не больше { $host }, а все хосты — { $total }. Закройте одно, чтобы освободить место.
+core-workspaces-host-full = На этом хосте { $most } рабочих пространств — больше он не хранит. Закройте одно, чтобы освободить место.
+core-workspaces-all-full = На ваших хостах вместе { $most } рабочих пространств — больше Sheprd не хранит. Закройте одно, чтобы освободить место.
+core-workspaces-folder-too-long = Путь этой папки слишком длинный, чтобы сохранить его как рабочее пространство.
+core-workspaces-invalid = Это рабочее пространство не удалось сохранить.

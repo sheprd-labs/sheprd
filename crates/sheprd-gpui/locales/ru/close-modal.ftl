@@ -1,14 +1,14 @@
-# Asking before a pane or a tab closes.
+# Подтверждение перед закрытием панели или вкладки.
 
-# $agent is an agent's name, such as Claude.
-close-modal-agent-waiting = { $agent } is waiting on you.
-close-modal-agent-working = { $agent } is working.
-close-modal-agents-busy = { $count } agents are working or waiting on you.
-close-modal-pane-title = Close pane?
-close-modal-tab-title = Close tab?
-close-modal-pane-note = This terminates the pane and its running processes. This cannot be undone.
-close-modal-tab-note = This terminates every pane and running process in this tab. This cannot be undone.
-close-modal-do-not-ask = Do not ask again
-close-modal-cancel = Cancel
-close-modal-close-pane = Close pane
-close-modal-close-tab = Close tab
+# $agent — имя агента, например Claude.
+close-modal-agent-waiting = { $agent } ждёт вас.
+close-modal-agent-working = { $agent } работает.
+close-modal-agents-busy = Агентов, которые работают или ждут вас: { $count }.
+close-modal-pane-title = Закрыть панель?
+close-modal-tab-title = Закрыть вкладку?
+close-modal-pane-note = Это завершит панель и её запущенные процессы. Действие нельзя отменить.
+close-modal-tab-note = Это завершит все панели и запущенные процессы во вкладке. Действие нельзя отменить.
+close-modal-do-not-ask = Больше не спрашивать
+close-modal-cancel = Отмена
+close-modal-close-pane = Закрыть панель
+close-modal-close-tab = Закрыть вкладку

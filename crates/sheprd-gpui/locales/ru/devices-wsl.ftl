@@ -1,25 +1,25 @@
-# WSL distributions as devices: Add Device's WSL form, and removing one.
-# $distro is a distribution's name, such as Ubuntu.
+# WSL-дистрибутивы как устройства: форма WSL в «Добавить устройство» и
+# удаление одного из них. $distro — имя дистрибутива, например Ubuntu.
 
-devices-wsl-pick = Pick a distribution.
-devices-wsl-already-added = { $distro } is already a device.
-devices-wsl-looking = Looking for distributions…
-devices-wsl-list-failed = WSL did not list its distributions: { $error }
-devices-wsl-none = No WSL distributions are installed. Install one with `wsl --install`, then open this dialog again.
-# Marks a distribution that is already a device.
-devices-wsl-added = Added
-devices-wsl-intro = Herdr is checked inside the distribution: Herdr 1, whose server starts when needed, or herdr-core (Herdr 2) on its own. Install either there first if neither is.
-devices-wsl-session = Session (optional)
-devices-wsl-checking = Checking Herdr in { $distro }…
-devices-wsl-add = Add distribution
-devices-wsl-add-checking = Checking…
-devices-wsl-remove-failed = Remove { $distro }: { $error }
-devices-wsl-remove-title = Remove distribution
-devices-wsl-remove-note = Remove { $distro } from this computer's devices? Herdr keeps running inside it.
-devices-wsl-cancel = Cancel
-devices-wsl-remove = Remove
-devices-wsl-save-failed = Save { $distro }: { $error }
-devices-wsl-missing = Neither Herdr nor herdr-core was found in { $distro }. Install one inside the distribution, then add it again.
-devices-wsl-outdated = The Herdr in { $distro } is too old for this app. Update it inside the distribution, then add it again.
-devices-wsl-no-answer = { $distro } did not answer.
-devices-wsl-check-failed = Check { $distro }: { $error }
+devices-wsl-pick = Выберите дистрибутив.
+devices-wsl-already-added = { $distro } уже является устройством.
+devices-wsl-looking = Поиск дистрибутивов…
+devices-wsl-list-failed = WSL не вывел список дистрибутивов: { $error }
+devices-wsl-none = WSL-дистрибутивы не установлены. Установите один командой `wsl --install` и снова откройте этот диалог.
+# Отмечает дистрибутив, который уже является устройством.
+devices-wsl-added = Добавлено
+devices-wsl-intro = Herdr проверяется внутри дистрибутива: Herdr 1, чей сервер запускается по необходимости, или herdr-core (Herdr 2) отдельно. Сначала установите один из них там, если нет ни одного.
+devices-wsl-session = Сессия (необязательно)
+devices-wsl-checking = Проверка Herdr в { $distro }…
+devices-wsl-add = Добавить дистрибутив
+devices-wsl-add-checking = Проверка…
+devices-wsl-remove-failed = Удалить { $distro }: { $error }
+devices-wsl-remove-title = Удалить дистрибутив
+devices-wsl-remove-note = Удалить { $distro } из устройств этого компьютера? Herdr продолжит работать внутри него.
+devices-wsl-cancel = Отмена
+devices-wsl-remove = Удалить
+devices-wsl-save-failed = Сохранить { $distro }: { $error }
+devices-wsl-missing = В { $distro } не найден ни Herdr, ни herdr-core. Установите один из них внутри дистрибутива и добавьте его снова.
+devices-wsl-outdated = Herdr в { $distro } слишком старый для этого приложения. Обновите его внутри дистрибутива и добавьте дистрибутив снова.
+devices-wsl-no-answer = { $distro } не ответил.
+devices-wsl-check-failed = Проверить { $distro }: { $error }

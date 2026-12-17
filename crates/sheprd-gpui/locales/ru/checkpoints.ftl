@@ -1,24 +1,24 @@
-# The checkpoints dialog of a workspace row: the checkout's snapshots, and
-# restoring one.
+# Диалог контрольных точек строки рабочего пространства: снимки checkout и
+# восстановление одного из них.
 
-checkpoints-title = Checkpoints
-# The workspace and the checkout's branch, under the title.
+checkpoints-title = Контрольные точки
+# Рабочее пространство и ветка checkout под заголовком.
 checkpoints-subtitle = { $workspace } · { $branch }
-# $label is the checkpoint's name; $age says how long ago it was taken, such
-# as "3 min ago", in English for now.
-checkpoints-restore-title = Restore “{ $label }” from { $age }?
-checkpoints-restore-note = Files in this checkout go back to how they were then, and { $branch } moves back to the commit it was on. Files created since are removed; ignored files are left alone.
-checkpoints-undo-note = The current state is saved as a checkpoint first, so this can be undone.
-checkpoints-agent-working = An agent in this workspace is still working and may keep changing files.
-checkpoints-loading = Loading checkpoints...
-checkpoints-empty = No checkpoints yet. One is taken each time an agent here starts or finishes a turn.
-checkpoints-off = No checkpoints. Checkpoint agent turns is off in Settings > General.
-checkpoints-cancel = Cancel
-checkpoints-close = Close
-checkpoints-restore = Restore
-checkpoints-restoring = Restoring...
-# How many files a checkpoint changed, kept short beside +additions and
+# $label — имя контрольной точки; $age говорит, когда она была сделана,
+# например "3 min ago", пока по-английски.
+checkpoints-restore-title = Восстановить «{ $label }» на момент { $age }?
+checkpoints-restore-note = Файлы в этом checkout вернутся к тогдашнему состоянию, а { $branch } перейдёт на коммит, который был тогда. Файлы, созданные позже, будут удалены; игнорируемые файлы не затрагиваются.
+checkpoints-undo-note = Текущее состояние сначала сохраняется как контрольная точка, так что это можно отменить.
+checkpoints-agent-working = Агент в этом рабочем пространстве ещё работает и может продолжать менять файлы.
+checkpoints-loading = Загрузка контрольных точек...
+checkpoints-empty = Контрольных точек пока нет. Она создаётся каждый раз, когда агент здесь начинает или заканчивает ход.
+checkpoints-off = Контрольных точек нет. Параметр «Контрольные точки ходов агента» выключен в Настройки > Общие.
+checkpoints-cancel = Отмена
+checkpoints-close = Закрыть
+checkpoints-restore = Восстановить
+checkpoints-restoring = Восстановление...
+# Сколько файлов изменила контрольная точка, кратко рядом с +additions и
 # −deletions.
-checkpoints-files = { $count }f
-# The day heading over yesterday's checkpoints; $date is the month and day.
-checkpoints-yesterday = Yesterday, { $date }
+checkpoints-files = { $count }ф
+# Заголовок дня над вчерашними контрольными точками; $date — месяц и день.
+checkpoints-yesterday = Вчера, { $date }

@@ -1,29 +1,28 @@
-# A cloud machine being added: the notice when it is ready or failed.
-# $provider is the provider's name. $noun is a key naming what the provider
-# calls its machines; translate each variant, not the keys. $device is the
-# machine's name.
+# Добавление облачной машины: уведомление, когда она готова или не удалась.
+# $provider — имя провайдера. $noun — ключ, называющий то, как провайдер
+# называет свои машины; переводите варианты, а не ключи. $device — имя машины.
 
-cloud-jobs-ready = { $provider } { $noun ->
-        [VM] VM
-        [container] container
-        [sandbox] sandbox
-        [sprite] sprite
-        [workspace] workspace
-       *[machine] machine
-    } ready
-# $setup is "yes" when a setup script runs once it connects.
+cloud-jobs-ready = { $provider }: { $noun ->
+        [VM] виртуальная машина
+        [container] контейнер
+        [sandbox] песочница
+        [sprite] спрайт
+        [workspace] рабочее пространство
+       *[machine] машина
+    } готова
+# $setup равно "yes", когда после подключения запускается скрипт настройки.
 cloud-jobs-ready-detail =
     { $setup ->
-        [yes] { $device } is ready. Choose it in the device picker; its setup script runs in a new tab when it connects.
-       *[no] { $device } is ready. Choose it in the device picker to start working.
+        [yes] { $device } готова. Выберите её в списке устройств; её скрипт настройки выполнится в новой вкладке после подключения.
+       *[no] { $device } готова. Выберите её в списке устройств, чтобы начать работу.
     }
-cloud-jobs-failed = { $provider } { $noun ->
-        [VM] VM
-        [container] container
-        [sandbox] sandbox
-        [sprite] sprite
-        [workspace] workspace
-       *[machine] machine
-    } setup failed
-# $error says why.
+cloud-jobs-failed = { $provider }: { $noun ->
+        [VM] виртуальная машина
+        [container] контейнер
+        [sandbox] песочница
+        [sprite] спрайт
+        [workspace] рабочее пространство
+       *[machine] машина
+    } — настройка не удалась
+# $error объясняет причину.
 cloud-jobs-failed-detail = { $device }: { $error }

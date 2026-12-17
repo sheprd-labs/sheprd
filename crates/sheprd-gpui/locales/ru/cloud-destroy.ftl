@@ -1,22 +1,22 @@
-# Asking before destroying the saved cloud devices a command named.
-# $provider is a cloud provider, such as Azure; $machine is what it calls one
-# machine, such as VM or workspace; $leftovers is what else the provider
-# deletes with it, as the provider words it.
+# Подтверждение перед удалением сохранённых облачных устройств, которые
+# назвала команда. $provider — облачный провайдер, например Azure; $machine —
+# как он называет одну машину, например VM или workspace; $leftovers — что ещё
+# провайдер удалит вместе с ней, его словами.
 
-cloud-destroy-failed = Could not destroy { $failed } of { $total ->
-        [one] { $total } cloud device
-       *[other] { $total } cloud devices
+cloud-destroy-failed = Не удалось удалить { $failed } из { $total ->
+        [one] { $total } облачного устройства
+       *[other] { $total } облачных устройств
     }. { $device }: { $error }
-cloud-destroy-unknown-error = unknown error
+cloud-destroy-unknown-error = неизвестная ошибка
 cloud-destroy-title = { $count ->
-        [one] Destroy { $count } device?
-       *[other] Destroy { $count } devices?
+        [one] Удалить { $count } устройство?
+       *[other] Удалить устройств: { $count }?
     }
-cloud-destroy-note = A command asked for this. Their files are not kept, and this cannot be undone.
-cloud-destroy-cancel = Cancel
+cloud-destroy-note = Это запросила команда. Их файлы не сохраняются, и действие нельзя отменить.
+cloud-destroy-cancel = Отмена
 cloud-destroy-submit = { $count ->
-        [one] Destroy { $count } device
-       *[other] Destroy { $count } devices
+        [one] Удалить { $count } устройство
+       *[other] Удалить устройств: { $count }
     }
-cloud-destroy-delete = Delete the { $machine } at { $provider }{ $leftovers } and remove it from Sheprd
-cloud-destroy-forget = Remove it from Sheprd only; { $provider } cannot delete its { $machine } from here
+cloud-destroy-delete = Удалить { $machine } в { $provider }{ $leftovers } и убрать её из Sheprd
+cloud-destroy-forget = Убрать только из Sheprd; { $provider } не может удалить её { $machine } отсюда
