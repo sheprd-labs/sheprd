@@ -1,5 +1,14 @@
-# Меню PR: недопустимое действие, отсутствующий PR и сбой.
+# Раздел pull request во всплывающем меню рабочего пространства: карточка
+# pull request для ветки или строка с причиной, почему его нет.
 
-pr-menu-action = Недопустимое действие: { $action }
-pr-menu-missing = PR не найден: { $pr }
-pr-menu-failed = Действие меню PR не удалось: { $error }
+pr-menu-heading = Pull request
+pr-menu-files = { $count ->
+        [one] { $count } файл
+       *[other] Файлов: { $count }
+    }
+pr-menu-checking = Проверка GitHub...
+# Показанный pull request получен из предыдущего ответа; $message объясняет,
+# почему его не удалось обновить, на английском.
+pr-menu-stale = Устарело: { $message }
+pr-menu-none = Для этого origin и ветки PR не найден.
+pr-menu-workspace-changed = Рабочее пространство изменилось или отключено. Откройте меню снова.
