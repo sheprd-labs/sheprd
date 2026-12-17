@@ -1,46 +1,46 @@
-# The sidebar's device footer and the device picker it opens.
+# Подвал устройств в боковой панели и список устройств, который он открывает.
 
-# Shown where Add Device cannot open.
-devices-unavailable-socket = Device setup is unavailable with an explicit socket.
-devices-unavailable-development = Device setup is unavailable with a development catalog.
-# The footer's Settings button, with the key that opens Settings.
-devices-settings = Settings
-devices-settings-shortcut = Settings ({ $shortcut })
-devices-all = All Devices
-# How many devices the sidebar lists, when the user picked several.
-devices-picked = { $count } Devices
-# What a screen reader calls the picker button. $device is the picked
-# device's name, or "All Devices".
-devices-picker-connected = Devices: { $device }, connected
-devices-picker-disconnected = Devices: { $device }, disconnected
+# Показывается там, где «Добавить устройство» открыть нельзя.
+devices-unavailable-socket = Настройка устройств недоступна при явно указанном сокете.
+devices-unavailable-development = Настройка устройств недоступна с каталогом разработки.
+# Кнопка настроек в подвале и клавиша, которая открывает настройки.
+devices-settings = Настройки
+devices-settings-shortcut = Настройки ({ $shortcut })
+devices-all = Все устройства
+# Сколько устройств перечислено в боковой панели, когда выбрано несколько.
+devices-picked = Устройств: { $count }
+# Как экранный диктор называет кнопку списка. $device — имя выбранного
+# устройства или "All Devices".
+devices-picker-connected = Устройства: { $device }, подключено
+devices-picker-disconnected = Устройства: { $device }, не подключено
 devices-hosts = { $count ->
-        [one] { $count } host
-       *[other] { $count } hosts
+        [one] { $count } хост
+       *[other] хостов: { $count }
     }
-# The picker's heading.
-devices-heading = DEVICES & SESSIONS
-devices-multi-select-macos = ⌘-click for several
-devices-multi-select = Ctrl-click for several
+# Заголовок списка.
+devices-heading = УСТРОЙСТВА И СЕССИИ
+devices-multi-select-macos = ⌘-клик для нескольких
+devices-multi-select = Ctrl-клик для нескольких
 devices-all-detail = { $count ->
-        [one] { $count } device · { $connected } connected
-       *[other] { $count } devices · { $connected } connected
+        [one] { $count } устройство · подключено { $connected }
+       *[other] устройств: { $count } · подключено { $connected }
     }
-devices-this-device = This device
-# A device row's detail: where it is, then its state, such as online.
+devices-this-device = Это устройство
+# Сведения в строке устройства: где оно, затем состояние, например online.
 devices-row-detail = { $place } · { $state }
-devices-add = Add Device…
-# The word before the session's name on the chip that unfolds a device's sessions.
-devices-session-chip = Session
-# What the chip is called, and says on hover. $device is the device's name.
-devices-sessions-toggle = Sessions on { $device }
-# The same on the device this window is on, whose sessions $shortcut opens.
-devices-sessions-toggle-shortcut = Sessions on { $device } ({ $shortcut })
-# The heading over cloud machines still being created.
-devices-adding = ADDING
+devices-add = Добавить устройство…
+# Слово перед именем сессии на чипе, который разворачивает сессии устройства.
+devices-session-chip = Сессия
+# Как называется чип и что он говорит при наведении. $device — имя устройства.
+devices-sessions-toggle = Сессии на { $device }
+# То же для устройства, на котором открыто это окно, чьи сессии открывает $shortcut.
+devices-sessions-toggle-shortcut = Сессии на { $device } ({ $shortcut })
+# Заголовок над облачными машинами, которые ещё создаются.
+devices-adding = ДОБАВЛЕНИЕ
 
-# The activity card above the picker's list: agents over the last two hours.
-devices-activity-heading = AGENT ACTIVITY · 2 H
-# Opens the Devices overview.
-devices-activity-overview = Overview
-devices-activity-working = { $count } working
-devices-activity-blocked = { $count } blocked
+# Карточка активности над списком: агенты за последние два часа.
+devices-activity-heading = АКТИВНОСТЬ АГЕНТОВ · 2 Ч
+# Открывает обзор устройств.
+devices-activity-overview = Обзор
+devices-activity-working = работают: { $count }
+devices-activity-blocked = заблокировано: { $count }

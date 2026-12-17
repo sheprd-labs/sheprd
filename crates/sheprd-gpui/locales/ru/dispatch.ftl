@@ -1,69 +1,68 @@
-# Sending new work to another device: the host picker in the new workspace
-# dialog, and the notices while a checkout is made there.
+# Отправка новой работы на другое устройство: выбор хоста в диалоге нового
+# рабочего пространства и уведомления, пока там создаётся checkout.
 
-# A new cloud machine the provider makes first, used inside sentences such
-# as "Create in a new container". $noun is a key naming what the provider
-# calls its machines; translate each variant, not the keys.
-dispatch-new-machine = a new { $noun ->
-        [VM] VM
-        [container] container
-        [sandbox] sandbox
-        [sprite] sprite
-        [workspace] workspace
-       *[machine] machine
+# Новая облачная машина, которую провайдер создаёт первой; используется внутри
+# фраз вроде «Создать в новом контейнере». $noun — ключ, называющий то, как
+# провайдер называет свои машины; переводите варианты, а не ключи.
+dispatch-new-machine = новую { $noun ->
+        [VM] виртуальную машину
+        [container] контейнер
+        [sandbox] песочницу
+        [sprite] спрайт
+        [workspace] рабочее пространство
+       *[machine] машину
     }
-# A tile for such a machine.
-dispatch-new-sandbox = New { $noun ->
-        [VM] VM
-        [container] container
-        [sandbox] sandbox
-        [sprite] sprite
-        [workspace] workspace
-       *[machine] machine
+# Плитка для такой машины.
+dispatch-new-sandbox = { $noun ->
+        [VM] Новая виртуальная машина
+        [container] Новый контейнер
+        [sandbox] Новая песочница
+        [sprite] Новый спрайт
+        [workspace] Новое рабочее пространство
+       *[machine] Новая машина
     }
-dispatch-sandbox-own = Its own files and limits
-dispatch-sandbox-made = Made when you create
-dispatch-created-unopened = Created { $path } on { $host }, but the destination changed or could not be shown. The checkout remains on that host.
+dispatch-sandbox-own = Свои файлы и лимиты
+dispatch-sandbox-made = Создаётся при создании
+dispatch-created-unopened = Создано { $path } на { $host }, но назначение изменилось или не удалось показать. Checkout остаётся на этом хосте.
 
-# A host tile's facts.
+# Факты на плитке хоста.
 dispatch-cores-free =
     { $count ->
-        [one] { $count } core free
-       *[other] { $count } cores free
+        [one] свободно { $count } ядро
+       *[other] свободно ядер: { $count }
     }
-dispatch-measuring = measuring...
+dispatch-measuring = измерение...
 dispatch-agents-working =
     { $count ->
-        [0] no agents working
-        [one] { $count } agent working
-       *[other] { $count } agents working
+        [0] агенты не работают
+        [one] работает { $count } агент
+       *[other] работают агенты: { $count }
     }
-# A host row's facts: $free cores (or ?) and $working agents.
-dispatch-row-detail = { $free } free · { $working } working
-# The quiet word a host carries: why it ranks where it does, or what
-# choosing it costs.
-dispatch-tag-offline = offline
-dispatch-tag-best = Best fit
-dispatch-tag-current = current
-dispatch-tag-clone = will clone
-dispatch-tag-usual = usual pick
-# The repository is cloned there first.
-dispatch-clone = clone
-# The field listing the hosts not shown as tiles.
-dispatch-other = Other
+# Сведения строки хоста: $free свободных ядер (или ?) и $working работающих агентов.
+dispatch-row-detail = свободно { $free } · работает { $working }
+# Тихий ярлык хоста: почему он стоит там, где стоит, или чего стоит его выбор.
+dispatch-tag-offline = оффлайн
+dispatch-tag-best = Лучший вариант
+dispatch-tag-current = текущий
+dispatch-tag-clone = будет клонирован
+dispatch-tag-usual = обычный выбор
+# Сначала туда клонируется репозиторий.
+dispatch-clone = клонировать
+# Поле со списком хостов, не показанных плитками.
+dispatch-other = Другие
 dispatch-more-hosts =
     { $count ->
-        [one] { $count } more host
-       *[other] { $count } more hosts
+        [one] ещё { $count } хост
+       *[other] ещё хостов: { $count }
     }
 
-# The job's status line. $host is a device's name or a dispatch-new-machine
-# phrase; $step is what it is doing.
-dispatch-making = Making { $host }: { $step }
-dispatch-starting = Starting on { $host }...
-dispatch-step = On { $host }: { $step }...
-# Brief notices over the terminal. $error says why.
-dispatch-created = Created on { $host }
-dispatch-not-created = Not created on { $host }: { $error }
-dispatch-setup-gave-up = A new worktree's setup script did not start: its host was not shown
-dispatch-setup-not-started = The setup script did not start: { $error }
+# Строка состояния задачи. $host — имя устройства или фраза dispatch-new-machine;
+# $step — что сейчас делается.
+dispatch-making = Создание { $host }: { $step }
+dispatch-starting = Запуск на { $host }...
+dispatch-step = На { $host }: { $step }...
+# Краткие уведомления над терминалом. $error объясняет причину.
+dispatch-created = Создано на { $host }
+dispatch-not-created = Не создано на { $host }: { $error }
+dispatch-setup-gave-up = Скрипт настройки нового worktree не запустился: его хост не был показан
+dispatch-setup-not-started = Скрипт настройки не запустился: { $error }

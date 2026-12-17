@@ -1,55 +1,56 @@
-# Add Device > Nearby Sheprd: another computer running Sheprd within
-# Bluetooth range, on another network. $computer is the name that computer
-# gives itself.
+# «Добавить устройство» > «Sheprd рядом»: другой компьютер с запущенным Sheprd
+# в зоне действия Bluetooth или в другой сети. $computer — имя, которое этот
+# компьютер даёт себе сам.
 
-devices-nearby-intro = For a computer nearby that is on another network. On it, open Remote control > Pair device; it then shows up here, and Sheprd reaches it through its relays.
-devices-nearby-looking = Looking for computers showing Pair device…
-devices-nearby-pair = Pair
-devices-nearby-platform-unsupported = Finding computers over Bluetooth needs macOS, Linux, or Windows.
-devices-nearby-bluetooth-off = Turn on Bluetooth to find computers nearby.
-devices-nearby-bluetooth-allow = To find computers nearby, allow Sheprd in System Settings > Privacy & Security > Bluetooth.
-devices-nearby-bluetooth-unsupported = This computer has no Bluetooth to find computers nearby with.
-devices-nearby-unavailable = Bluetooth is not available in this window.
-devices-nearby-connecting = Connecting to { $computer }…
-# The six digits follow on their own line.
-devices-nearby-compare = Check that { $computer } shows this code:
-devices-nearby-claiming = Asking { $computer } through its relays…
-devices-nearby-waiting = Click Allow on { $computer } if the codes match.
-devices-nearby-saving = Checking Herdr on { $computer } through its relays…
-devices-nearby-cancel = Cancel
-# $error is the reason, in a sentence of its own.
-devices-nearby-failed = Pairing stopped: { $error }
-devices-nearby-lost = Lost { $computer } over Bluetooth before the codes were shown. Bring the two closer and try again.
-devices-nearby-no-herdr = { $computer } was paired, but Herdr does not answer there. Open Sheprd on it, then pair again.
-devices-nearby-no-answer = { $computer } was paired, but could not be reached through its relays. Check that Remote Login is on there and that its relays are listening.
-devices-nearby-save-failed = { $computer } was paired, but could not be saved: { $error }
+devices-nearby-intro = Для компьютера рядом, который находится в другой сети. На нём откройте «Удалённое управление» > «Сопряжение устройства»; после этого он появится здесь, и Sheprd достучится до него через его релеи.
+devices-nearby-looking = Поиск компьютеров, показывающих «Сопряжение устройства»…
+devices-nearby-pair = Сопряжение
+devices-nearby-platform-unsupported = Для поиска компьютеров по Bluetooth нужны macOS, Linux или Windows.
+devices-nearby-bluetooth-off = Включите Bluetooth, чтобы найти компьютеры рядом.
+devices-nearby-bluetooth-allow = Чтобы находить компьютеры рядом, разрешите Sheprd в «Системные настройки» > «Конфиденциальность и безопасность» > Bluetooth.
+devices-nearby-bluetooth-unsupported = У этого компьютера нет Bluetooth, чтобы искать компьютеры рядом.
+devices-nearby-unavailable = Bluetooth недоступен в этом окне.
+devices-nearby-connecting = Подключение к { $computer }…
+# Шесть цифр идут отдельной строкой.
+devices-nearby-compare = Проверьте, что { $computer } показывает этот код:
+devices-nearby-claiming = Запрос к { $computer } через его релеи…
+devices-nearby-waiting = Нажмите «Разрешить» на { $computer }, если коды совпадают.
+devices-nearby-saving = Проверка Herdr на { $computer } через его релеи…
+devices-nearby-cancel = Отмена
+# $error — причина отдельным предложением.
+devices-nearby-failed = Сопряжение остановлено: { $error }
+devices-nearby-lost = { $computer } потерян по Bluetooth до того, как были показаны коды. Поднесите устройства ближе и попробуйте снова.
+devices-nearby-no-herdr = { $computer } сопряжён, но Herdr на нём не отвечает. Откройте на нём Sheprd и сопрягите снова.
+devices-nearby-no-answer = { $computer } сопряжён, но до него не удалось достучаться через его релеи. Проверьте, что там включён удалённый вход и что его релеи слушают.
+devices-nearby-save-failed = { $computer } сопряжён, но не удалось сохранить: { $error }
 
-## A pairing link, for a computer on another network out of Bluetooth range.
+## Ссылка для сопряжения — для компьютера в другой сети вне зоны Bluetooth.
 
-devices-nearby-link-intro = Out of Bluetooth range? On the other computer, open Remote control > Pair device, click Copy link, and paste the link here.
-devices-nearby-link-placeholder = Pairing link
-devices-nearby-link-pair = Pair
+devices-nearby-link-intro = Вне зоны Bluetooth? На другом компьютере откройте «Удалённое управление» > «Сопряжение устройства», нажмите «Копировать ссылку» и вставьте ссылку здесь.
+devices-nearby-link-placeholder = Ссылка для сопряжения
+devices-nearby-link-pair = Сопряжение
 
-## Hosts discovered from other connected computers, added directly through relays.
+## Хосты, обнаруженные через другие подключённые компьютеры и добавленные
+## напрямую через релеи.
 
-devices-nearby-hosts-heading = From your other hosts
-devices-nearby-hosts-checking = Checking your other hosts…
-devices-nearby-host-via = on { $host }
-devices-nearby-host-add = Add
-devices-nearby-inspecting = Checking { $computer } via { $via }…
-devices-nearby-enrolling = Adding { $computer } via { $via }…
-devices-nearby-enroll-ssh = Could not reach { $computer } from { $via }: { $error }
-devices-nearby-enroll-outdated = Update Sheprd on { $computer } before adding it through { $via }.
-devices-nearby-enroll-no-relay = { $computer } is not listening on a relay. Turn on Remote control relays or run sheprd-relay-agent there.
-devices-nearby-enroll-peer-missing = { $via } does not have sheprd-remote-control installed to reach { $computer } through its relay.
-devices-nearby-enroll-mismatch = { $via } returned an unexpected identity for { $computer }. Refusing to add it.
-devices-nearby-enroll-empty = empty answer
-devices-nearby-enroll-missing-login = missing SSH login or host keys
-devices-nearby-desktop-keys-failed = desktop-keys failed
-devices-nearby-desktop-save-failed = desktop-save failed
-devices-nearby-enroll-failed = Could not add { $computer } via { $via }: { $error }
-devices-nearby-confirm-host-key = Enter { $computer }'s SSH host key fingerprint to verify it before adding via { $via }.
-devices-nearby-confirm-host-key-hint = Run ssh-keygen -lf { $host_file } on { $computer } and paste the SHA256 fingerprint below.
+devices-nearby-hosts-heading = С ваших других хостов
+devices-nearby-hosts-checking = Проверка ваших других хостов…
+devices-nearby-host-via = на { $host }
+devices-nearby-host-add = Добавить
+devices-nearby-inspecting = Проверка { $computer } через { $via }…
+devices-nearby-enrolling = Добавление { $computer } через { $via }…
+devices-nearby-enroll-ssh = Не удалось достучаться до { $computer } с { $via }: { $error }
+devices-nearby-enroll-outdated = Обновите Sheprd на { $computer }, прежде чем добавить его через { $via }.
+devices-nearby-enroll-no-relay = { $computer } не слушает релей. Включите релеи удалённого управления или запустите там sheprd-relay-agent.
+devices-nearby-enroll-peer-missing = На { $via } не установлен sheprd-remote-control, чтобы достучаться до { $computer } через его релей.
+devices-nearby-enroll-mismatch = { $via } вернул неожиданную идентичность для { $computer }. Добавление отклонено.
+devices-nearby-enroll-empty = пустой ответ
+devices-nearby-enroll-missing-login = нет SSH-логина или ключей хоста
+devices-nearby-desktop-keys-failed = не удалось выполнить desktop-keys
+devices-nearby-desktop-save-failed = не удалось выполнить desktop-save
+devices-nearby-enroll-failed = Не удалось добавить { $computer } через { $via }: { $error }
+devices-nearby-confirm-host-key = Введите отпечаток SSH-ключа хоста { $computer }, чтобы проверить его перед добавлением через { $via }.
+devices-nearby-confirm-host-key-hint = Выполните ssh-keygen -lf { $host_file } на { $computer } и вставьте ниже отпечаток SHA256.
 devices-nearby-confirm-host-key-placeholder = SHA256:…
-devices-nearby-confirm-host-key-mismatch = That fingerprint does not match { $computer }. Check the key on { $computer } and try again.
-devices-nearby-confirm-host-key-trust = Trust and add
+devices-nearby-confirm-host-key-mismatch = Этот отпечаток не совпадает с { $computer }. Проверьте ключ на { $computer } и попробуйте снова.
+devices-nearby-confirm-host-key-trust = Доверять и добавить
