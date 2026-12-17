@@ -5,7 +5,7 @@
 ## собственные пути меню сервиса оставлены как есть.
 
 usage-chutes-setting-api-key = API-ключ Chutes (cpk_…), созданный по инструкции на https://chutes.ai/docs/getting-started/authentication.
-usage-chutes-setting-base-url = Необязательно. HTTPS URL management API. По умолчанию https://api.chutes.ai.
+usage-chutes-setting-base-url = Необязательно. HTTPS URL API управления. По умолчанию https://api.chutes.ai.
 
 ## Отчёт: скользящие и месячные квоты подписки или поквотные лимиты
 ## аккаунта по chute. Названия планов, квот и единиц измерения оставлены

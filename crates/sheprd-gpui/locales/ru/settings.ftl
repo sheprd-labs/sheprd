@@ -271,7 +271,7 @@ settings-tabs-pane-history-description = Экспериментально. Herdr
 settings-chat-layout = Раскладка чата
 settings-chat-layout-description = Как представления чата рисуют сообщения и поле ввода: на временной шкале, пузырями как в приложении Claude, экраном терминала Claude Code, как документ, одной карточкой на ход, пузырями как в Messages или в одном спокойном столбце как в iA Writer. Кнопка в заголовке чата тоже переключает их по кругу.
 settings-chat-rail = Правая панель чата
-settings-chat-rail-description = Что рисует правую панель рядом с чатом: встроенную Luau session rail (с полосой прогресса TODO, цветными значками статуса и разделителями), классическую нативную панель или пользовательский Luau-мод, объявляющий places = ["chat_rail"] в вашей папке gpui-mods.
+settings-chat-rail-description = Что рисует правую панель рядом с чатом: встроенный Luau-рейл сессии (с полосой прогресса TODO, цветными значками статуса и разделителями), классический нативный рейл или пользовательский Luau-мод, объявляющий places = ["chat_rail"] в вашей папке gpui-mods.
 settings-chat-full-width = Чат на всю ширину
 settings-chat-full-width-description = Использовать всё доступное пространство для сообщений и поля ввода.
 settings-chat-width = Ширина чата

@@ -3,7 +3,7 @@
 # «push relay», никогда просто «relay»: host relay, через которые компьютеры
 # связываются друг с другом, — это другое, со своими настройками.
 
-settings-push-relay-title = Отправлять push через push relay Sheprd
+settings-push-relay-title = Отправлять push через релей Sheprd
 settings-push-relay-description = Live Activities и уведомления на сопряжённом iPhone, отправляемые через push.sheprd.org.
 settings-push-relay-note = Получайте Live Activities и уведомления, когда вы не за этим компьютером. Без push relay уведомления в приложении iPhone перестанут приходить; веб-уведомления доходят только до браузерного приложения, установленного и подписанного отдельно.
 
@@ -61,7 +61,7 @@ settings-push-relay-last-live = { $outcome ->
     [unsent] Последний push Live Activity { $ago }: не отправлен, так как его не удалось запечатать.
    *[other] Последний push Live Activity { $ago }: результат, который этот Sheprd не распознаёт.
 }
-settings-push-relay-last-live-none = С момента запуска демона push Live Activity не отправлялись.
+settings-push-relay-last-live-none = С момента запуска демона push-уведомлений Live Activity не было.
 
 # Отправить тестовый push: демон отправляет каждому сопряжённому iPhone одно тестовое уведомление.
 # $device — имя телефона при сопряжении; $status — код состояния HTTP, например 403;
