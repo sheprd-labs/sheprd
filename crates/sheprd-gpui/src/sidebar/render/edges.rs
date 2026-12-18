@@ -35,7 +35,8 @@ impl SheprdWindow {
                 };
                 // The pull requests section sits between the two and takes
                 // room from neither's share, so the split divides what is left.
-                let section = self.sidebar_pull_requests_height.get();
+                let section =
+                    self.sidebar_pull_requests_height.get() + self.pull_requests_folded_room();
                 let height = (f32::from(bounds.size.height) - 6. - footer - section).max(1.);
                 self.sidebar_split = Some(
                     ((f32::from(position.y - bounds.origin.y) - 3. - section) / height)

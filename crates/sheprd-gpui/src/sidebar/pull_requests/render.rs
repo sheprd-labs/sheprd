@@ -2,13 +2,13 @@
 //! same way, from the look its metrics give: its heading case, row padding,
 //! and highlight. Nothing here reads anything but the prepared rows.
 
-use super::{Checks, Row, Standing};
+use super::{Row, Standing};
 use crate::{
     SheprdWindow,
     config::Theme,
     direction::Logical,
     i18n::fl,
-    orchestrator::{CheckState, DetailTab, ReviewerState, check_slot, review_slot},
+    orchestrator::review_slot,
     pull_request::{Tone, tone_color},
     sidebar::{
         cell::RowState,
@@ -69,60 +69,6 @@ fn standing_word(standing: Standing) -> Option<String> {
     })
 }
 
-fn checks_mark(checks: Checks, theme: &Theme) -> (&'static str, u32, String) {
-    let color = check_slot(checks.state).map_or(theme.muted, |slot| slot_color(theme, slot));
-    match checks.state {
-        CheckState::Failed => (
-            "icons/error.svg",
-            color,
-            fl!(
-                "orchestrator-checks-failing",
-                failing = checks.failed,
-                total = checks.total
-            ),
-        ),
-        CheckState::Pending => (
-            "icons/refresh.svg",
-            color,
-            fl!("orchestrator-checks-running"),
-        ),
-        CheckState::Passed | CheckState::Skipped => {
-            ("icons/check.svg", color, fl!("orchestrator-checks-passed"))
-        }
-    }
-}
-
-/// What a screen reader says for the check mark, and its tooltip's first
-/// words: the checks' result.
-pub(super) fn checks_label(number: u64, checks: Checks, theme: &Theme) -> String {
-    let (_, _, words) = checks_mark(checks, theme);
-    fl!(
-        "sidebar-pull-request-checks",
-        number = number,
-        state = words
-    )
-}
-
-fn reviewer_mark(state: ReviewerState, theme: &Theme) -> (&'static str, u32) {
-    match state {
-        ReviewerState::Approved => (
-            "icons/check.svg",
-            slot_color(theme, review_slot(crate::orchestrator::Review::Approved)),
-        ),
-        ReviewerState::ChangesRequested => (
-            "icons/close.svg",
-            slot_color(
-                theme,
-                review_slot(crate::orchestrator::Review::ChangesRequested),
-            ),
-        ),
-        ReviewerState::Pending => (
-            "icons/pull-request.svg",
-            slot_color(theme, review_slot(crate::orchestrator::Review::Required)),
-        ),
-    }
-}
-
 fn glyph(folded: bool) -> &'static str {
     if folded {
         crate::direction::glyph("\u{25b8}")
@@ -141,10 +87,13 @@ impl SheprdWindow {
         let (rows, total) = self.pull_request_rows(cx);
         if total == 0 {
             self.sidebar_pull_requests_height.set(0.);
+            self.sidebar_pull_requests_open.set(0.);
             return None;
         }
         // Measured as laid out, for the split's drag; see `follow_sidebar_edge`.
         let height = self.sidebar_pull_requests_height.clone();
+        let open = self.sidebar_pull_requests_open.clone();
+        let heading_height = self.sidebar_pull_requests_heading.clone();
         let font = &self.config.sidebar;
         let theme = &self.theme;
         let look = layout::for_config(&self.config, self.fill());
@@ -182,7 +131,16 @@ impl SheprdWindow {
         .on_click(cx.listener(|this, _, _, cx| {
             this.sidebar_pull_requests_folded = !this.sidebar_pull_requests_folded;
             cx.notify();
-        }));
+        }))
+        .relative()
+        .child(
+            canvas(
+                move |bounds, _, _| heading_height.set(f32::from(bounds.size.height)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
         let mut list = div()
             .id("pull-requests-scroll")
             .debug_selector(|| "pull-requests-scroll".into())
@@ -227,13 +185,29 @@ impl SheprdWindow {
                 .when(!folded, |section| section.child(list))
                 .child(
                     canvas(
-                        move |bounds, _, _| height.set(f32::from(bounds.size.height)),
+                        move |bounds, _, _| {
+                            let laid_out = f32::from(bounds.size.height);
+                            height.set(laid_out);
+                            if !folded {
+                                open.set(laid_out);
+                            }
+                        },
                         |_, _, _, _| {},
                     )
                     .absolute()
                     .size_full(),
                 ),
         )
+    }
+
+    /// The room the list took before it was folded, which the section keeps
+    /// out of the spaces above while folded: the agents below take it, so
+    /// the heading stays under the pointer. Zero while unfolded or hidden.
+    pub(in crate::sidebar) fn pull_requests_folded_room(&self) -> f32 {
+        if !self.sidebar_pull_requests_folded || self.sidebar_pull_requests_height.get() <= 0. {
+            return 0.;
+        }
+        (self.sidebar_pull_requests_open.get() - self.sidebar_pull_requests_heading.get()).max(0.)
     }
 
     fn pull_request_row(
@@ -264,46 +238,6 @@ impl SheprdWindow {
         let url = row.url.clone();
         let line = line_height(font);
         let mark_size = px(font.size * 0.9);
-        let check = row.checks.map(|checks| {
-            let (path, color, words) = checks_mark(checks, theme);
-            let label = checks_label(row.number, checks, theme);
-            let (foreground, surface) = (theme.foreground, theme.surface);
-            // Its own click: the checks, not the pull request's page.
-            let target = match &row.item {
-                Some(item) => OriginTarget::OrchestratorItem {
-                    key: item.clone(),
-                    url: Some(format!("{}/checks", row.url)),
-                },
-                None => OriginTarget::ExternalItem {
-                    url: format!("{}/checks", row.url),
-                },
-            };
-            div()
-                .id(("pull-request-checks", index))
-                .debug_selector(move || format!("pull-request-checks-{index}"))
-                .role(Role::Button)
-                .aria_label(label)
-                .tooltip(move |_, cx| {
-                    cx.new(|_| crate::usage::Hint {
-                        text: words.clone().into(),
-                        foreground,
-                        surface,
-                    })
-                    .into()
-                })
-                .flex_none()
-                .p(px(2.))
-                .rounded(px(3.))
-                .cursor_pointer()
-                .hover(|style| style.bg(rgb(theme.active)))
-                .active(|style| style.opacity(0.6))
-                .child(svg().path(path).size(mark_size).text_color(rgb(color)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_origin_target(&target, Some(DetailTab::Checks), window, cx);
-                }))
-        });
         let first = div()
             .row()
             .items_center()
@@ -328,51 +262,7 @@ impl SheprdWindow {
                     .min_w_0()
                     .truncate()
                     .child(label_text(&title)),
-            )
-            .children(check);
-        let second = (!row.reviewers.is_empty()).then(|| {
-            let small = px(font.size * 0.85);
-            div()
-                .debug_selector(move || format!("pull-request-reviewers-{index}"))
-                .row()
-                .gap(px(6.))
-                .ps(px(font.size * 0.9 + look.density.gap().max(4.)))
-                .h(px(line * 0.9))
-                .items_center()
-                .overflow_hidden()
-                .text_size(small)
-                .text_color(rgb(theme.muted))
-                .children(row.reviewers.iter().map(|who| {
-                    let (path, color) = reviewer_mark(who.state, theme);
-                    div()
-                        .row()
-                        .items_center()
-                        .gap(px(2.))
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .child(
-                            svg()
-                                .flex_none()
-                                .path(path)
-                                .size(small)
-                                .text_color(rgb(color)),
-                        )
-                        // A team shows its short name, slanted, so it reads
-                        // apart from a person's login.
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(who.team, |name| name.italic())
-                                .child(label_text(&who.name)),
-                        )
-                }))
-                .children((row.reviewers_more > 0).then(|| {
-                    div()
-                        .flex_none()
-                        .child(label_text(&format!("+{}", row.reviewers_more)))
-                }))
-        });
+            );
         let target = OriginTarget::ExternalItem { url };
         look.hover_group(
             div()
@@ -394,7 +284,6 @@ impl SheprdWindow {
         .active(|style| style.opacity(0.7))
         .child(look.highlight(&key, RowState::default(), theme))
         .child(first)
-        .children(second)
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_origin_target(&target, None, window, cx);
         }))

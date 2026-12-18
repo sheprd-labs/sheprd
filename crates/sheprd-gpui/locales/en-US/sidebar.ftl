@@ -187,9 +187,6 @@ sidebar-pull-request-pending = review pending
 sidebar-pull-request-spoken = Pull request { $number }, { $title }, { $state }
 # The same for a pull request Sheprd has no status for.
 sidebar-pull-request-spoken-plain = Pull request { $number }, { $title }
-# The row's check mark, which opens the pull request's checks: its spoken
-# name. $state is what the checks add up to, such as Checks passed.
-sidebar-pull-request-checks = Open the checks of pull request { $number }: { $state }
 
 # The row ending a repository's group that folds its worktrees left alone
 # for a week; clicking it lists them again.
