@@ -722,7 +722,8 @@ background, or starts a monitor, the row above the composer says so after what
 the agent is doing, such as `Writing… 12s · 2 sub-agents · 1 shell`.
 A background shell outlives the turn that started it, so once the agent is idle
 the row keeps saying what still runs (`1 shell still running`) and
-clears when everything has ended.
+clears when everything has ended. Until then, the phone lists the chat with
+the working chats, not the idle ones, and counts it as working.
 
 The rail beside the conversation lists each one under **Sub-agents**,
 **Shells**, **Monitors**, or **Tasks**, running work first with how long it has run and

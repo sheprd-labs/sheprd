@@ -553,6 +553,18 @@ fn recommendations(
     (result.passed || !result.hints.is_empty()).then_some(result)
 }
 
+/// What a phone lists `row`'s chat as. A chat idle at its prompt while
+/// sub-agents or background shells it started still run lists as working,
+/// as the desktop's agents list counts it, since its work is not done.
+fn chat_status(row: &ChatRow, summary: Option<&Summary>) -> AgentStatus {
+    match row.status {
+        AgentStatus::Idle if summary.is_some_and(|summary| summary.running > 0) => {
+            AgentStatus::Working
+        }
+        status => status,
+    }
+}
+
 fn chat(
     row: &ChatRow,
     summaries: &mut HashMap<String, Summary>,
@@ -561,6 +573,7 @@ fn chat(
     unread: &BTreeSet<String>,
 ) -> Chat {
     let summary = summaries.remove(&row.pane);
+    let status = chat_status(row, summary.as_ref());
     // Herdr may know an ACP chat only as `acp`, without the display name
     // `herdr-acp` reported; the chat's own transcript names its agent.
     let agent = summary
@@ -584,7 +597,7 @@ fn chat(
         tab: row.tab.clone(),
         title,
         agent,
-        status: row.status,
+        status,
         favorite: favorites.contains(&row.pane),
         unread: unread.contains(&row.pane),
         backend: Some(hub::pane_backend(&row.pane)),
@@ -706,6 +719,8 @@ impl Home {
             version,
             waiting,
         } = sources;
+        // Chats the layout counts as idle that list as working.
+        let mut working = 0;
         let workspaces = layout
             .workspaces
             .iter()
@@ -741,6 +756,7 @@ impl Home {
                             .get(&row.pane)
                             .and_then(|summary| summary.failed_tests);
                         let mut item = chat(row, &mut summaries, favorites, labels, unread);
+                        working += usize::from(item.status != row.status);
                         item.recommendations =
                             recommendations(pull_requests, &layout.boot, workspace, row, tests);
                         item
@@ -764,7 +780,7 @@ impl Home {
             waiting,
             signatures: Vec::new(),
             load,
-            working: Some(layout.working),
+            working: Some(layout.working + working),
             tags: Some(tags),
             shortcuts_ms: Some(shortcuts_ms),
             recap_seen: pull_requests

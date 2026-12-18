@@ -53,6 +53,14 @@ fn only_the_current_desktop_can_suppress_a_phone_recap() {
 }
 
 fn project(summaries: HashMap<String, Summary>, pull_requests: &PullRequests) -> Home {
+    project_in(&layout(EndpointId::random()), summaries, pull_requests)
+}
+
+fn project_in(
+    layout: &Layout,
+    summaries: HashMap<String, Summary>,
+    pull_requests: &PullRequests,
+) -> Home {
     Home::project(Sources {
         labels: &Default::default(),
         checkouts: &Default::default(),
@@ -60,7 +68,7 @@ fn project(summaries: HashMap<String, Summary>, pull_requests: &PullRequests) ->
         computer: "Studio",
         favorites: &Default::default(),
         fingerprint: "FP",
-        layout: &layout(EndpointId::random()),
+        layout,
         load: None,
         summaries,
         pull_requests,
@@ -95,6 +103,42 @@ fn home_lists_chats_and_terminals_with_their_summaries() {
     assert_eq!(agent.status, AgentStatus::Done);
     assert_eq!(agent.pane.as_deref(), Some("p2"));
     assert_eq!(agent.title.as_deref(), Some("Fix the build"));
+}
+
+#[test]
+fn an_idle_chat_whose_sub_agent_still_runs_lists_as_working() {
+    let mut idle = layout(EndpointId::random());
+    idle.workspaces[0].chats[0].status = AgentStatus::Idle;
+    idle.working = 0;
+    let listed = |running: usize, status: AgentStatus| {
+        let mut chats = idle.clone();
+        chats.workspaces[0].chats[0].status = status;
+        let summary = Summary {
+            connected: true,
+            status: Status::Idle,
+            running,
+            ..Summary::default()
+        };
+        let home = project_in(
+            &chats,
+            [("p1".to_owned(), summary)].into(),
+            &PullRequests::default(),
+        );
+        (home.workspaces[0].chats[0].status, home.working)
+    };
+    // The turn ended, but the sub-agent it started runs on.
+    assert_eq!(
+        listed(1, AgentStatus::Idle),
+        (AgentStatus::Working, Some(1))
+    );
+    // Nothing runs: idle stays idle.
+    assert_eq!(listed(0, AgentStatus::Idle), (AgentStatus::Idle, Some(0)));
+    // A finished or blocked chat keeps its own status.
+    assert_eq!(listed(1, AgentStatus::Done), (AgentStatus::Done, Some(0)));
+    assert_eq!(
+        listed(1, AgentStatus::Blocked),
+        (AgentStatus::Blocked, Some(0))
+    );
 }
 
 #[test]
