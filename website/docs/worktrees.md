@@ -23,15 +23,15 @@ With several hosts listed, workspaces are grouped under a row per host, and that
 
 ### The pull requests section
 
-When the chats of the workspace in front work on pull requests, a **pull requests** section appears between the spaces and the agents. It lists every pull request those chats list in their right rail, plus the one for the checkout's branch, once each, sorted by repository and then number. Select another workspace and the list changes. With no pull request, the section is hidden.
+When the chats of the workspace in front work on open or draft pull requests, a **pull requests** section appears between the spaces and the agents. It lists the open and draft pull requests those chats list in their right rail, plus the one for the checkout's branch, once each, sorted by repository and then number. Merged and closed pull requests have no row. Select another workspace and the list changes. With no open or draft pull request, the section is hidden.
 
-- Each row shows a status icon (approved, changes requested, review pending, merged, draft, or closed), the number, the title, and a check mark for the checks (passing, failing, or running). A pull request Sheprd has no status for shows its number and repository only.
-- A second line names each reviewer or team with an icon for approved, changes requested, or still asked. A team shows its short name in italics.
-- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks.
+- Each row shows a status icon (approved, changes requested, review pending, or draft), the number, and the title.
+- Sheprd reads the title and state of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, a row shows the repository in place of the title.
+- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it.
 - A row that can merge now has a merge button: the pull request is approved, its checks passed, and GitHub reports no conflicts. Click it to open the pull request in the Pull requests page with its merge methods shown. Pick a method, then confirm. For a stacked pull request, the methods show only when every layer below it is ready, and the confirmation names each pull request that lands. With the activity bar off, the button opens the pull request in your browser.
-- The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count. The fold lasts until you quit, as a host's fold does.
+- The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count; the heading stays where it is, and the agents below take the room. The fold lasts until you quit, as a host's fold does.
 
-Statuses come from the GitHub sign-in, so a repository it cannot read shows no icons.
+Titles and states come from the GitHub sign-in, so a repository it cannot read shows its pull requests by number and repository only.
 
 ## Selecting several spaces
 

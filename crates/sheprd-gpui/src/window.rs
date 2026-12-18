@@ -498,12 +498,20 @@ pub(crate) struct SheprdWindow {
     /// Whether the pull requests section is folded to its heading, for this
     /// run like a host's fold.
     pub(crate) sidebar_pull_requests_folded: bool,
+    pub(crate) sidebar_pull_requests_heading: std::rc::Rc<std::cell::Cell<f32>>,
     /// The height the pull requests section took last frame, which the
     /// split between spaces and agents leaves out; zero while it is hidden.
     pub(crate) sidebar_pull_requests_height: std::rc::Rc<std::cell::Cell<f32>>,
     /// The pull requests section's ordered list, rebuilt only when what it
     /// comes from changes.
     pub(crate) sidebar_pull_requests_list: std::cell::RefCell<sidebar::PullRequestList>,
+    /// The height the section took the last frame it was unfolded, and its
+    /// heading's: folded, it keeps the difference out of the spaces above,
+    /// so its heading stays where it was clicked.
+    pub(crate) sidebar_pull_requests_open: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The sidebar section's reads of the pull requests it lists, for their
+    /// titles and whether they are still open.
+    pub(crate) sidebar_pulls: crate::chat::rail_pulls::RailPulls,
     /// The row each list has scrolled into view, so a new selection is revealed
     /// while the user's own scrolling of an unchanged one is left alone.
     pub(crate) sidebar_revealed: [std::cell::Cell<Option<usize>>; 2],
@@ -836,6 +844,8 @@ impl SheprdWindow {
         // A chat's update redraws only the terminal, so the section must
         // be followed on its own.
         self.follow_pull_requests(cx);
+        // Titles and states the section has no other source for.
+        self.poll_sidebar_pulls(cx);
         self.apply_pending_drafts(std::time::Instant::now(), window, cx);
         self.poll_auto_rename_spaces(cx);
         // The welcome tour comes before the other one-time offers, which

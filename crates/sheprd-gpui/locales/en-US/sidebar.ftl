@@ -187,9 +187,6 @@ sidebar-pull-request-pending = review pending
 sidebar-pull-request-spoken = Pull request { $number }, { $title }, { $state }
 # The same for a pull request Sheprd has no status for.
 sidebar-pull-request-spoken-plain = Pull request { $number }, { $title }
-# The row's check mark, which opens the pull request's checks: its spoken
-# name. $state is what the checks add up to, such as Checks passed.
-sidebar-pull-request-checks = Open the checks of pull request { $number }: { $state }
 # The merge button on a row that GitHub would merge now: approved, checks
 # passed, no conflicts. It opens the merge methods of the pull request on the
 # Pull requests page, where a second click confirms. Its spoken name and

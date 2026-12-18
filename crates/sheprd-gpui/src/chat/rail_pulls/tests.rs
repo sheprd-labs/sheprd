@@ -34,6 +34,20 @@ fn a_shown_pull_request_is_read_again_only_after_a_while() {
 }
 
 #[test]
+fn a_slower_reader_waits_its_own_while_and_never_reads_a_merged_one_again() {
+    let every = Duration::from_secs(300);
+    let mut pulls = RailPulls::every(every);
+    let now = Instant::now();
+    pulls.finish(URL, Some(fixture().unwrap()), now);
+    assert!(!pulls.due(URL, now + EVERY));
+    assert!(pulls.due(URL, now + every));
+    let mut merged = fixture().unwrap();
+    merged.state = State::Merged;
+    pulls.finish(URL, Some(merged), now);
+    assert!(!pulls.due(URL, now + every * 10));
+}
+
+#[test]
 fn reads_in_flight_and_kept_pull_requests_are_bounded() {
     let mut pulls = RailPulls::default();
     let now = Instant::now();

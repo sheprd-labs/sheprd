@@ -11,7 +11,7 @@ use gpui::{prelude::*, *};
 
 /// The palette slot a check's state takes; none for a skipped one, which is
 /// muted. The sidebar's check mark takes its color from here too.
-pub(crate) fn check_slot(state: CheckState) -> Option<usize> {
+fn check_slot(state: CheckState) -> Option<usize> {
     match state {
         CheckState::Failed => Some(RED),
         CheckState::Pending => Some(YELLOW),

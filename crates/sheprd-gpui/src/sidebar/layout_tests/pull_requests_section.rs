@@ -335,23 +335,33 @@ fn the_heading_folds_the_list_to_a_count_and_unfolds_it(cx: &mut TestAppContext)
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
-        (800., 900.),
-        vec![101, 102],
+        (800., 1400.),
+        (101..119).collect(),
         Vec::new(),
     );
     assert!(cx.debug_bounds("pull-requests-count").is_none());
+    // Drawn as the app draws: the cached sidebar redraws only when told.
+    let cached = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
     let heading = cx.debug_bounds("header-pull-requests").unwrap();
     cx.simulate_click(heading.center(), Modifiers::default());
-    draw(cx);
+    cached(cx);
     // Pressing it changed state at once, before anything else ran.
     view.read_with(cx, |view, _| assert!(view.sidebar_pull_requests_folded));
     assert_eq!(rows(cx), 0);
     assert!(cx.debug_bounds("pull-requests-count").is_some());
-    // The list gave its room back, so the heading moved.
-    let heading = cx.debug_bounds("header-pull-requests").unwrap();
+    // The heading stayed under the pointer: the agents took the room the
+    // list gave back, so a second click at the same place unfolds it.
+    let folded = cx.debug_bounds("header-pull-requests").unwrap();
+    assert!(
+        (folded.top() - heading.top()).abs() < px(1.),
+        "{folded:?} {heading:?}"
+    );
     cx.simulate_click(heading.center(), Modifiers::default());
-    draw(cx);
-    assert_eq!(rows(cx), 2);
+    cached(cx);
+    assert_eq!(rows(cx), 18);
     assert!(cx.debug_bounds("pull-requests-count").is_none());
 }
 
@@ -385,26 +395,28 @@ fn status() -> PrStatus {
 }
 
 #[gpui::test]
-fn a_listed_row_shows_its_marks_and_a_click_opens_the_detail_view(cx: &mut TestAppContext) {
+fn a_merged_one_has_no_row_and_a_click_opens_the_detail_view(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (1000., 900.),
-        vec![101, 102],
+        vec![100, 101, 102],
         Vec::new(),
     );
     seed_listed(
         &view,
         vec![
+            listed_item(100, "Old", "merged"),
             listed_item(101, "Base", "open"),
-            listed_item(102, "Paging", "open"),
+            listed_item(102, "Paging", "draft"),
         ],
-        HashMap::from([((REPO.to_owned(), 102), status())]),
+        HashMap::from([((REPO.to_owned(), 101), status())]),
         cx,
     );
+    // Only the number, the title and one status mark: no second line.
+    assert_eq!(rows(cx), 2);
     assert!(cx.debug_bounds("pull-request-checks-0").is_none());
-    assert!(cx.debug_bounds("pull-request-checks-1").is_some());
-    assert!(cx.debug_bounds("pull-request-reviewers-1").is_some());
+    assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
     let row = cx.debug_bounds("pull-request-1").unwrap();
     cx.simulate_click(row.origin + point(px(30.), px(6.)), Modifiers::default());
     cx.run_until_parked();
@@ -419,67 +431,6 @@ fn a_listed_row_shows_its_marks_and_a_click_opens_the_detail_view(cx: &mut TestA
             Some(DetailTab::Conversation)
         );
     });
-}
-
-#[gpui::test]
-fn a_click_on_the_check_mark_opens_the_checks_page(cx: &mut TestAppContext) {
-    let (view, cx, _guards) = open(
-        cx,
-        LayoutMode::new(Density::Normal, Style::Flat),
-        (1000., 900.),
-        vec![102],
-        Vec::new(),
-    );
-    seed_listed(
-        &view,
-        vec![listed_item(102, "Paging", "open")],
-        HashMap::from([((REPO.to_owned(), 102), status())]),
-        cx,
-    );
-    let mark = cx.debug_bounds("pull-request-checks-0").unwrap();
-    cx.simulate_click(mark.center(), Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        let orchestrator = view.read(cx).section_view().unwrap();
-        assert_eq!(
-            orchestrator.read(cx).open_detail_tab(),
-            Some(DetailTab::Checks)
-        );
-    });
-    assert_eq!(cx.opened_url(), None, "the page opened in the app");
-}
-
-#[gpui::test]
-fn a_click_on_the_check_mark_outside_the_app_opens_its_checks_address(cx: &mut TestAppContext) {
-    let (view, cx, _guards) = open(
-        cx,
-        LayoutMode::new(Density::Normal, Style::Flat),
-        (1000., 900.),
-        vec![102],
-        Vec::new(),
-    );
-    // With the activity bar off the app lists nothing, so the checks open
-    // at their address.
-    seed_listed(
-        &view,
-        vec![listed_item(102, "Paging", "open")],
-        HashMap::from([((REPO.to_owned(), 102), status())]),
-        cx,
-    );
-    cx.update(|_, cx| {
-        view.update(cx, |window, cx| {
-            window.config.sidebar_style.activity_bar = false;
-            cx.notify();
-        })
-    });
-    draw(cx);
-    let mark = cx.debug_bounds("pull-request-checks-0").unwrap();
-    cx.simulate_click(mark.center(), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(
-        cx.opened_url().as_deref(),
-        Some(format!("{}/checks", url(102)).as_str())
-    );
 }
 
 #[gpui::test]
@@ -583,31 +534,75 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_changed_status_redraws_the_cached_sidebar(cx: &mut TestAppContext) {
+fn a_merge_takes_the_row_out_of_the_cached_sidebar(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (1000., 900.),
-        vec![102],
+        vec![101, 102],
         Vec::new(),
     );
     seed_listed(
         &view,
-        vec![listed_item(102, "Paging", "open")],
+        vec![
+            listed_item(101, "Base", "open"),
+            listed_item(102, "Paging", "open"),
+        ],
         HashMap::new(),
         cx,
     );
-    assert!(cx.debug_bounds("pull-request-checks-0").is_none());
+    assert_eq!(rows(cx), 2);
     cx.update(|window, cx| {
         let orchestrator = view.read(cx).section_view().unwrap();
         orchestrator.update(cx, |orchestrator, cx| {
-            orchestrator
-                .seed_test_statuses(HashMap::from([((REPO.to_owned(), 102), status())]), cx);
+            orchestrator.seed_test_snapshot(
+                vec![
+                    listed_item(101, "Base", "merged"),
+                    listed_item(102, "Paging", "open"),
+                ],
+                Vec::new(),
+                Vec::new(),
+                cx,
+            );
         });
         view.update(cx, |view, cx| view.follow_pull_requests(cx));
         window.draw(cx).clear(cx);
     });
-    assert!(cx.debug_bounds("pull-request-checks-0").is_some());
+    assert_eq!(rows(cx), 1);
+}
+
+#[gpui::test]
+fn a_read_gives_a_row_its_title_and_takes_out_a_merged_one(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (1000., 900.),
+        vec![101, 102],
+        Vec::new(),
+    );
+    assert_eq!(rows(cx), 2);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let now = std::time::Instant::now();
+            let mut merged = crate::pull_request::fixture().unwrap();
+            merged.state = crate::pull_request::State::Merged;
+            view.sidebar_pulls.finish(&url(101), Some(merged), now);
+            let mut open = crate::pull_request::fixture().unwrap();
+            open.title = "Paging".into();
+            view.sidebar_pulls.finish(&url(102), Some(open), now);
+            view.follow_pull_requests(cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(rows(cx), 1);
+    cx.update(|_, cx| {
+        let (rows, total) = view.read(cx).pull_request_rows(cx);
+        assert_eq!(total, 1);
+        assert_eq!(
+            (rows[0].number, rows[0].title.as_deref()),
+            (102, Some("Paging"))
+        );
+    });
 }
 
 fn tick(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {

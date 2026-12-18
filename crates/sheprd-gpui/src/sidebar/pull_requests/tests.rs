@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::orchestrator::{ItemKey, Provider, SourceKey};
+use crate::orchestrator::{ItemKey, Provider, ReviewerStatus, SourceKey};
 
 fn pull(repo: &str, number: u64) -> PullRequest {
     PullRequest::new(repo, number, Vec::new()).unwrap()
@@ -84,24 +84,47 @@ fn a_pull_request_nothing_knows_shows_its_number_and_repository_only() {
     let row = row(&pull("acme/app", 7), None, None);
     assert_eq!(row.title, None);
     assert_eq!(row.standing, Standing::Plain(None));
-    assert!(row.checks.is_none() && row.reviewers.is_empty() && row.item.is_none());
+    assert!(row.item.is_none());
     assert_eq!(row.repo, "acme/app");
+    assert!(row.open(), "listed until a read says it is over");
 }
 
 #[test]
-fn a_lookup_of_the_branch_gives_a_title_and_a_tone_but_no_marks() {
-    let row = row(
-        &pull("acme/app", 7),
-        None,
-        Some(("Paging".into(), Tone::Ready)),
-    );
+fn a_read_gives_the_title_and_the_lifecycle() {
+    let mut read = crate::pull_request::fixture().unwrap();
+    read.title = "Paging".into();
+    let open = row(&pull("acme/app", 7), None, Some(&read));
+    assert_eq!(open.title.as_deref(), Some("Paging"));
+    assert_eq!(open.standing, Standing::Plain(Some(read.tone())));
+    assert!(open.open());
+    read.is_draft = true;
+    let draft = row(&pull("acme/app", 7), None, Some(&read));
+    assert_eq!(draft.standing, Standing::Draft);
+    assert!(draft.open());
+    for (state, want) in [
+        (State::Merged, Standing::Merged),
+        (State::Closed, Standing::Closed),
+    ] {
+        read.state = state;
+        let over = row(&pull("acme/app", 7), None, Some(&read));
+        assert_eq!(over.standing, want);
+        assert!(!over.open(), "{want:?} has no row");
+    }
+}
+
+#[test]
+fn the_pull_requests_page_wins_over_a_read() {
+    let mut read = crate::pull_request::fixture().unwrap();
+    read.state = State::Merged;
+    let item = item("open", "Paging");
+    let row = row(&pull("acme/app", 102), Some((&item, None)), Some(&read));
     assert_eq!(row.title.as_deref(), Some("Paging"));
-    assert_eq!(row.standing, Standing::Plain(Some(Tone::Ready)));
-    assert!(row.checks.is_none());
+    assert_eq!(row.standing, Standing::Plain(None));
+    assert!(row.item.is_some() && row.open());
 }
 
 #[test]
-fn a_changes_request_and_a_failed_check_show_both() {
+fn a_changes_request_shows_as_the_status() {
     let status: PrStatus = serde_json::from_value(serde_json::json!({
         "review": "ChangesRequested",
         "requested": ["team/ui"],
@@ -119,24 +142,6 @@ fn a_changes_request_and_a_failed_check_show_both() {
     let row = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
     assert_eq!(row.title.as_deref(), Some("Paging"));
     assert_eq!(row.standing, Standing::ChangesRequested);
-    let checks = row.checks.unwrap();
-    assert_eq!(
-        (checks.state, checks.failed, checks.total),
-        (CheckState::Failed, 1, 2)
-    );
-    let names: Vec<(&str, bool, ReviewerState)> = row
-        .reviewers
-        .iter()
-        .map(|who| (who.name.as_str(), who.team, who.state))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("iam", false, ReviewerState::Approved),
-            ("sam", false, ReviewerState::ChangesRequested),
-            ("ui", true, ReviewerState::Pending),
-        ]
-    );
     assert!(row.item.is_some());
 }
 
@@ -181,19 +186,7 @@ fn with_no_verdict_the_reviewers_decide() {
 }
 
 #[test]
-fn reviewers_per_row_are_bounded_and_counted() {
-    let status = PrStatus {
-        requested: (0..MAX_REVIEWERS + 3).map(|n| format!("user{n}")).collect(),
-        ..PrStatus::default()
-    };
-    let item = item("open", "Many");
-    let row = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
-    assert_eq!(row.reviewers.len(), MAX_REVIEWERS);
-    assert_eq!(row.reviewers_more, 3);
-}
-
-#[test]
-fn titles_and_names_are_cut_and_cleaned() {
+fn titles_are_cut_and_cleaned() {
     let long = "x".repeat(1000);
     let item = item("open", &format!("a\u{1b}[31mb{long}"));
     let row = row(&pull("acme/app", 102), Some((&item, None)), None);
@@ -201,29 +194,6 @@ fn titles_and_names_are_cut_and_cleaned() {
     assert!(title.chars().count() <= MAX_TITLE + 1);
     assert!(!title.contains('\u{1b}'));
 }
-
-#[test]
-fn the_check_mark_is_named_by_its_result() {
-    let theme = crate::config::Theme::default();
-    let checks = |state, failed| Checks {
-        state,
-        failed,
-        total: 4,
-    };
-    let failing = render::checks_label(102, checks(CheckState::Failed, 1), &theme);
-    assert!(
-        failing.contains("102") && failing.contains("failing"),
-        "{failing}"
-    );
-    let passed = render::checks_label(102, checks(CheckState::Passed, 0), &theme);
-    assert!(
-        passed.contains("102") && passed.contains("passed"),
-        "{passed}"
-    );
-    let running = render::checks_label(102, checks(CheckState::Pending, 0), &theme);
-    assert!(running.to_lowercase().contains("running"), "{running}");
-}
-
 #[test]
 fn only_an_approved_pull_request_github_would_merge_offers_the_button() {
     let status = |review, merge| PrStatus {
@@ -266,12 +236,6 @@ fn only_an_approved_pull_request_github_would_merge_offers_the_button() {
     }
     // Without a status, or unlisted, there is nothing to go on.
     assert!(!offers("open", None));
-    assert!(
-        !row(
-            &pull("acme/app", 102),
-            None,
-            Some(("Paging".into(), Tone::Ready))
-        )
-        .mergeable
-    );
+    let read = crate::pull_request::fixture().unwrap();
+    assert!(!row(&pull("acme/app", 102), None, Some(&read)).mergeable);
 }

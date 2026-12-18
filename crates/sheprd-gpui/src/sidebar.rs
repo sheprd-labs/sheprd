@@ -25,7 +25,7 @@ mod order;
 mod origin_line;
 pub(crate) mod progress;
 mod pull_requests;
-pub(crate) use pull_requests::List as PullRequestList;
+pub(crate) use pull_requests::{List as PullRequestList, reads as pull_request_reads};
 mod rail;
 mod render;
 mod reorder;
