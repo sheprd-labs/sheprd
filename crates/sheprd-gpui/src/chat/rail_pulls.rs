@@ -10,7 +10,7 @@ use crate::{
     SheprdWindow,
     chat::chats::ChatPane,
     github::{Server, ServerToken},
-    pull_request::PullRequest,
+    pull_request::{PullRequest, State},
 };
 use gpui::Context;
 use sheprd_chat_protocol::{RailAction, RailComponent, RailPanel};
@@ -38,10 +38,17 @@ const MAX_PER_CHAT: usize = 16;
 /// The chat's pull requests, newest first, whose CI the rail shows.
 pub(crate) const CI_PULL_REQUESTS: usize = 4;
 
-#[derive(Default)]
 pub(crate) struct RailPulls {
     read: HashMap<String, Read>,
     in_flight: HashSet<String>,
+    /// How often a pull request still open is read again.
+    every: Duration,
+}
+
+impl Default for RailPulls {
+    fn default() -> Self {
+        Self::every(EVERY)
+    }
 }
 
 struct Read {
@@ -51,19 +58,33 @@ struct Read {
 }
 
 impl RailPulls {
+    /// Reads that come again every `every` while a pull request is open.
+    pub(crate) fn every(every: Duration) -> Self {
+        Self {
+            read: HashMap::new(),
+            in_flight: HashSet::new(),
+            every,
+        }
+    }
+
     /// The pull request at `url` as last read.
     pub(crate) fn get(&self, url: &str) -> Option<&PullRequest> {
         self.read.get(&key(url))?.pr.as_ref()
     }
 
-    /// Whether `url` should be read at `now`.
+    /// Whether `url` should be read at `now`. A merged pull request stays
+    /// merged, so it is not read again.
     fn due(&self, url: &str, now: Instant) -> bool {
         let key = key(url);
         if self.in_flight.contains(&key) || self.in_flight.len() >= MAX_IN_FLIGHT {
             return false;
         }
         self.read.get(&key).is_none_or(|read| {
-            let wait = if read.pr.is_some() { EVERY } else { RETRY };
+            let wait = match &read.pr {
+                Some(pr) if pr.state == State::Merged => return false,
+                Some(_) => self.every,
+                None => RETRY,
+            };
             now.saturating_duration_since(read.at) >= wait
         })
     }
@@ -93,6 +114,15 @@ impl RailPulls {
             read.pr = found;
         }
     }
+}
+
+/// Whose reads a read of a pull request fills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// The chat rails'.
+    Rail,
+    /// The sidebar's pull requests section's.
+    Sidebar,
 }
 
 /// The address a pull request is kept under.
@@ -215,15 +245,34 @@ impl SheprdWindow {
         let Some(chat) = self.chats.pane(pane_id).filter(|chat| chat.rail) else {
             return;
         };
+        let urls = chat_urls(chat);
+        self.read_pulls(Reader::Rail, urls, cx);
+    }
+
+    fn reader(&mut self, reader: Reader) -> &mut RailPulls {
+        match reader {
+            Reader::Rail => &mut self.rail_pulls,
+            Reader::Sidebar => &mut self.sidebar_pulls,
+        }
+    }
+
+    /// Starts reading those of `urls` that no checkout's lookup holds and
+    /// that `reader` has due, in order, as many as it reads at once.
+    pub(crate) fn read_pulls(
+        &mut self,
+        reader: Reader,
+        urls: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
-        for url in chat_urls(chat) {
-            if self.menu.pr_cache.has_live(&url) || !self.rail_pulls.due(&url, now) {
+        for url in urls {
+            if self.menu.pr_cache.has_live(&url) || !self.reader(reader).due(&url, now) {
                 continue;
             }
             let Some(token) = parts(&url).and_then(|(owner, ..)| self.rail_token(&owner)) else {
                 continue;
             };
-            self.rail_pulls.start(&url);
+            self.reader(reader).start(&url);
             cx.spawn(async move |this, cx| {
                 let asked = url.clone();
                 let result = cx
@@ -231,11 +280,11 @@ impl SheprdWindow {
                     .spawn(async move { read(&asked, &token) })
                     .await;
                 let found = result
-                    .map_err(|error| tracing::debug!(%error, "Cannot read a rail pull request"))
+                    .map_err(|error| tracing::debug!(%error, "Cannot read a pull request"))
                     .ok()
                     .flatten();
                 let _ = this.update(cx, |this, cx| {
-                    this.rail_pulls.finish(&url, found, Instant::now());
+                    this.reader(reader).finish(&url, found, Instant::now());
                     cx.notify();
                 });
             })

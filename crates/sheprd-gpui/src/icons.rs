@@ -322,6 +322,7 @@ embedded_icons! {
     "fan-out.svg",
     "file.svg",
     "git-branch.svg",
+    "git-merge.svg",
     "github.svg",
     "gitlab.svg",
     "globe.svg",

@@ -252,9 +252,10 @@ impl OrchestratorView {
     }
 
     /// The merge methods GitHub allows here, in a row under Merge once it
-    /// is open.
+    /// is open, and only while the pull request can be merged: the sidebar
+    /// opens them before the page has read it.
     pub(super) fn render_merge_methods(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.merge_open {
+        if !self.merge_open || !self.mergeable() {
             return None;
         }
         let pr = self.open_pull_request()?;

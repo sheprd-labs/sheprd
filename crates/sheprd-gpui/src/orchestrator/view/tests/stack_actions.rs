@@ -1,6 +1,7 @@
 //! The stack popover's footer merges the stack once every open layer up to
 //! this one can merge, and adds it to or takes it out of the merge queue,
-//! each through the view's confirmation naming what lands.
+//! each through the view's confirmation naming what lands. The sidebar's
+//! merge button opens the same methods, under the same rule.
 use super::stack::open_stacked;
 use crate::{
     orchestrator::view::{dispatch::Confirm, stack::Change},
@@ -153,4 +154,55 @@ fn a_blocked_stack_offers_no_merge_in_the_status_box(cx: &mut TestAppContext) {
     pr.merge_methods = vec![MergeMethod::Squash];
     let (_dir, _view, cx) = open_stacked(cx, pr);
     assert!(cx.debug_bounds("orchestrator-detail-merge").is_none());
+}
+
+/// What the sidebar's merge button does once it opened the pull request.
+fn offer_merge(
+    view: &gpui::Entity<crate::orchestrator::OrchestratorView>,
+    cx: &mut VisualTestContext,
+) {
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            let key = view.open_detail_key().unwrap().to_owned();
+            assert!(view.offer_merge(&key, cx));
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_sidebars_merge_shows_the_methods_of_a_ready_stack_and_names_every_layer(
+    cx: &mut TestAppContext,
+) {
+    let mut pr = ready_stacked_fixture().unwrap();
+    pr.merge_methods = vec![MergeMethod::Squash];
+    let (_dir, view, cx) = open_stacked(cx, pr);
+    offer_merge(&view, cx);
+    click(cx, "orchestrator-merge-SQUASH");
+    cx.update(|_, cx| {
+        assert!(matches!(
+            &view.read(cx).confirm,
+            Some(Confirm::Land { change: Change::Merge(MergeMethod::Squash), lands, .. })
+                if lands == &[1362, 1364]
+        ));
+    });
+}
+
+#[gpui::test]
+fn the_sidebars_merge_shows_no_methods_while_a_lower_layer_blocks(cx: &mut TestAppContext) {
+    let mut pr = stacked_fixture().unwrap();
+    pr.merge_methods = vec![MergeMethod::Squash];
+    let (_dir, view, cx) = open_stacked(cx, pr);
+    // With write access the status box draws, so only the gate keeps the
+    // methods out.
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.repo_mut().snapshot.access = Some(crate::orchestrator::Access::ReadWrite);
+            cx.notify();
+        })
+    });
+    offer_merge(&view, cx);
+    assert!(cx.debug_bounds("orchestrator-detail-review").is_some());
+    assert!(cx.debug_bounds("orchestrator-merge-SQUASH").is_none());
+    cx.update(|_, cx| assert!(view.read(cx).confirm.is_none()));
 }
