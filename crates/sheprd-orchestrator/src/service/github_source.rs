@@ -134,7 +134,7 @@ impl Worker {
         }
         let cancelled = &self.cancelled;
         let statuses = crate::review::fetch(&key.repository, |query, variables| {
-            sheprd_github::graphql(
+            sheprd_github::graphql_optional(
                 "orchestrator_checks",
                 token,
                 query,
@@ -142,6 +142,7 @@ impl Worker {
                 crate::review::timeout(),
                 || cancelled.load(Ordering::Relaxed),
                 &mut self.cooldown,
+                crate::review::OPTIONAL,
             )
             .map_err(|error| match error {
                 sheprd_github::Error::PullRequest(
@@ -179,3 +180,6 @@ impl Worker {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

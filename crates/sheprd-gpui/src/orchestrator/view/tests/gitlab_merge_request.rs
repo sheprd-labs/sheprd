@@ -96,6 +96,7 @@ fn a_merge_request_cannot_inherit_github_checks() {
     let status = crate::orchestrator::PrStatus {
         review: None,
         requested: Vec::new(),
+        reviewed: Vec::new(),
         checks: Vec::new(),
         merge: Default::default(),
     };
