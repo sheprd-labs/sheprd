@@ -654,8 +654,9 @@ impl Store {
     }
 
     /// Closes a tab. A herdr-core tab's terminals end with it, as a Herdr
-    /// tab's panes do, so it cannot be reopened; a mirror only stops
-    /// watching, and one of the Herdr desktop app's tabs is only hidden.
+    /// tab's panes do, so it is not kept as it was: the window records where
+    /// it stood instead (`super::close_tab`). A mirror only stops watching,
+    /// and one of the Herdr desktop app's tabs is only hidden.
     pub(crate) fn close(&mut self, id: TabId) -> Option<Tab> {
         let tab = self.detach(id)?;
         if let Some(space) = tab.space.clone().filter(|space| is_herdr_app(space)) {

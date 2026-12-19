@@ -608,7 +608,7 @@ impl SheprdWindow {
 
     /// Ends a terminal of `host`'s core on a worker thread, so herdr-core's
     /// answer is never awaited on the UI thread.
-    pub(super) fn end_core_terminal(&self, host: &Host, terminal: TerminalId) {
+    pub(crate) fn end_core_terminal(&self, host: &Host, terminal: TerminalId) {
         if !crate::config::TerminalBackend::owner(&terminal).available(cfg!(feature = "tmux"))
             || (terminal.is_rex() && !cfg!(feature = "rex"))
         {

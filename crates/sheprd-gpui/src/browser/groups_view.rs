@@ -17,7 +17,7 @@ use std::{collections::hash_map::Entry, time::Instant};
 
 /// The tab a strip listing `tabs` goes to when `pick` leaves it: the nearest
 /// one after it that `near` accepts, or else before it.
-fn neighbour(tabs: &[Pick], pick: &Pick, near: impl Fn(&Pick) -> bool) -> Option<Pick> {
+pub(super) fn neighbour(tabs: &[Pick], pick: &Pick, near: impl Fn(&Pick) -> bool) -> Option<Pick> {
     let position = tabs.iter().position(|tab| tab == pick)?;
     tabs[position + 1..]
         .iter()
@@ -463,7 +463,7 @@ impl SheprdWindow {
     }
 
     /// Shows `pick` in `group`, which owns it.
-    fn show_group_tab(
+    pub(super) fn show_group_tab(
         &mut self,
         group: GroupId,
         pick: Pick,
@@ -820,56 +820,6 @@ impl SheprdWindow {
             layout.activate(group);
         }
         self.open_browser_tab(None, window, cx);
-    }
-
-    /// Closes a browser tab. The group showing it moves to the tab after it
-    /// in its strip, or before it; a group of a split left with none closes.
-    pub(crate) fn close_browser_tab(
-        &mut self,
-        id: TabId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tab) = store(cx).and_then(|store| store.get(id)).cloned() else {
-            return;
-        };
-        self.keep_core_workspace_folders(&tab.scope, cx);
-        let pick = Pick::Page(id);
-        let key = (tab.scope.clone(), tab.workspace_id.clone());
-        // Only the focused workspace's strips are known here; another
-        // workspace's group is given a tab when it is next shown.
-        let focused = self.browser_key().as_ref() == Some(&key);
-        let group = self
-            .browser
-            .layouts
-            .get(&key)
-            .filter(|_| focused)
-            .map(|layout| layout.owner(&pick));
-        let before = group.map_or_else(Vec::new, |group| self.group_tabs(group, cx));
-        let shown = self
-            .browser
-            .layouts
-            .get_mut(&key)
-            .and_then(|layout| layout.forget(&pick));
-        crate::browser::Store::update(cx, |store| store.close(id));
-        self.forget_browser_tabs(|tab| tab == id);
-        if !focused {
-            self.browser.emptied.extend(shown);
-        }
-        if let (Some(group), Some(shown)) = (group, shown)
-            && group == shown
-        {
-            // Alone, a group moves among its browser tabs and otherwise
-            // follows the terminal again, wherever the daemon's focus is.
-            let split = self.is_split();
-            let near = |tab: &Pick| split || matches!(tab, Pick::Page(_));
-            match neighbour(&before, &pick, near) {
-                Some(next) => self.show_group_tab(group, next, window, cx),
-                None if split => self.close_group(group, window, cx),
-                None => {}
-            }
-        }
-        cx.notify();
     }
 
     /// Splits `group`: a new group opens to its right without tabs, and
