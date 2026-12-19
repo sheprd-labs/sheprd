@@ -83,6 +83,7 @@ pub(crate) use sheprd_session::panes;
 #[cfg(test)]
 pub(crate) use spaces::edits_for_test as spaces_edits_for_test;
 pub(crate) use start::StartReply;
+use start::Wanted;
 pub(crate) use view::{CoreTerminalView, LinkClick, Look};
 pub(crate) use workspaces::{kept_label, refused_workspace, too_many_workspaces};
 
@@ -143,17 +144,6 @@ impl Refreshed {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
-}
-
-/// A terminal to start, what for, and a file its program takes over once
-/// it starts: removed with the request if the start fails or is dropped.
-struct Wanted {
-    purpose: Purpose,
-    host: Host,
-    spawn: Spawn,
-    file: Option<start::Handoff>,
-    backend: TerminalBackend,
-    notify: Option<std::sync::mpsc::SyncSender<StartReply>>,
 }
 
 /// One tab's panes as the window holds them. The tab's saved location
@@ -474,6 +464,8 @@ pub(crate) struct CoreTerminals {
     starting: Option<start::Starting>,
     /// One-shot reply channel handed to the next queued `Wanted` start.
     next_start_reply: Option<std::sync::mpsc::SyncSender<StartReply>>,
+    /// One-shot name for the tab the next queued `Wanted` start opens.
+    next_tab_name: Option<String>,
     /// Keeps queued spawns in `wanted` during unit tests so providers such as
     /// local tmux do not launch real child processes.
     #[cfg(test)]
@@ -621,6 +613,11 @@ impl CoreTerminals {
         self.tabs
             .get(&tab)
             .is_some_and(|shown| shown.name.is_some())
+    }
+
+    /// The name the user gave `tab`, saved or not.
+    pub(crate) fn tab_name(&self, tab: TabId) -> Option<String> {
+        self.tabs.get(&tab)?.name.clone()
     }
 
     /// Whether a tab on this computer's core shows `terminal`, a mirror
@@ -814,6 +811,7 @@ impl SheprdWindow {
             file,
             backend,
             notify,
+            tab_name: self.core_terminals.next_tab_name.take(),
         });
         self.start_core_shell();
         true

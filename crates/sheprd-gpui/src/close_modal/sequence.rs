@@ -122,7 +122,7 @@ impl SheprdWindow {
             }
             match run.rest.pop_front() {
                 None => return,
-                Some(Pick::Page(id)) => self.close_browser_tab(id, window, cx),
+                Some(Pick::Page(id)) => self.close_tab_with_undo(id, window, cx),
                 Some(Pick::Herdr(tab)) => {
                     run.current = Some(tab.clone());
                     run.sent = None;

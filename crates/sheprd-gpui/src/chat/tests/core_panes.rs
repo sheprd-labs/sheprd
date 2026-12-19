@@ -16,6 +16,7 @@ mod home;
 mod pane_menu;
 mod pane_name;
 mod remote;
+mod reopen;
 
 fn id(name: &str) -> TerminalId {
     TerminalId::new(name).unwrap()

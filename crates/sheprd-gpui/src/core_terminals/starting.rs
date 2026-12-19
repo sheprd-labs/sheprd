@@ -35,6 +35,7 @@ impl SheprdWindow {
             host,
             fallback_shell,
             notify,
+            tab_name,
             ..
         }) = self.core_terminals.starting.take()
         else {
@@ -128,7 +129,10 @@ impl SheprdWindow {
                 let setup = info
                     .labels
                     .contains_key(crate::worktree_scripts::SETUP_LABEL);
-                let location = Location::core_terminal(Panes::single(info.id), false);
+                let mut location = Location::core_terminal(Panes::single(info.id), false);
+                if let Location::CoreTerminal { name, .. } = &mut location {
+                    *name = tab_name;
+                }
                 let Some(id) = Store::update(cx, |store| {
                     store.open(scope.clone(), &workspace, Some(location), None)
                 }) else {
