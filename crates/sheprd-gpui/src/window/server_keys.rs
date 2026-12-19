@@ -8,7 +8,7 @@ use super::SheprdWindow;
 use crate::{
     Result,
     config::KeybindingSource,
-    keymap::{Binding, DaemonKeys, Keymap, PaneKeys},
+    keymap::{Binding, DaemonKeys, Keymap, PaneKeys, Sequence},
 };
 use gpui::{App, Context, Global};
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ pub(crate) struct ServerKeymap {
     profile: Option<String>,
     overrides: BTreeMap<String, Binding>,
     pane_keys: PaneKeys,
+    sequences: Vec<Sequence>,
     /// An error leaves the window on its local keymap, as Herdr keeps the
     /// bindings it had when a profile cannot be applied.
     keymap: Result<Keymap>,
@@ -32,9 +33,10 @@ impl ServerKeymap {
         profile: Option<&str>,
         overrides: &BTreeMap<String, Binding>,
         pane_keys: &PaneKeys,
+        sequences: &[Sequence],
     ) -> Self {
         let keymap = DaemonKeys::from_profile(profile)
-            .and_then(|keys| Keymap::with_overrides(overrides, pane_keys, &keys));
+            .and_then(|keys| Keymap::with_sequences(overrides, pane_keys, sequences, &keys));
         if let Err(error) = &keymap {
             tracing::warn!(endpoint, %error, "Using local keybindings for this device");
         }
@@ -43,6 +45,7 @@ impl ServerKeymap {
             profile: profile.map(str::to_owned),
             overrides: overrides.clone(),
             pane_keys: pane_keys.clone(),
+            sequences: sequences.to_vec(),
             keymap,
         }
     }
@@ -53,11 +56,13 @@ impl ServerKeymap {
         profile: Option<&str>,
         overrides: &BTreeMap<String, Binding>,
         pane_keys: &PaneKeys,
+        sequences: &[Sequence],
     ) -> bool {
         self.endpoint == endpoint
             && self.profile.as_deref() == profile
             && self.overrides == *overrides
             && self.pane_keys == *pane_keys
+            && self.sequences == sequences
     }
 }
 
@@ -97,22 +102,24 @@ impl SheprdWindow {
     pub(crate) fn sync_server_keymap(&mut self, cx: &mut Context<Self>) {
         let endpoint = &self.endpoints[self.selected_endpoint].id;
         let wanted = self.config.keybinding_source(endpoint) == KeybindingSource::Server;
-        let next =
-            match (wanted, &self.live.snapshot) {
-                (true, Some(snapshot)) => {
-                    let profile = snapshot.server_keybindings_toml.as_deref();
-                    let overrides = &self.config.keybinding_overrides;
-                    let pane_keys = &self.config.pane_keys;
-                    if self.server_keys.as_ref().is_some_and(|keys| {
-                        keys.built_from(endpoint, profile, overrides, pane_keys)
-                    }) {
-                        return;
-                    }
-                    Some(ServerKeymap::build(endpoint, profile, overrides, pane_keys))
+        let next = match (wanted, &self.live.snapshot) {
+            (true, Some(snapshot)) => {
+                let profile = snapshot.server_keybindings_toml.as_deref();
+                let overrides = &self.config.keybinding_overrides;
+                let pane_keys = &self.config.pane_keys;
+                let sequences = &self.config.sequences;
+                if self.server_keys.as_ref().is_some_and(|keys| {
+                    keys.built_from(endpoint, profile, overrides, pane_keys, sequences)
+                }) {
+                    return;
                 }
-                _ if self.server_keys.is_none() => return,
-                _ => None,
-            };
+                Some(ServerKeymap::build(
+                    endpoint, profile, overrides, pane_keys, sequences,
+                ))
+            }
+            _ if self.server_keys.is_none() => return,
+            _ => None,
+        };
         let before = self.server_keymap().cloned();
         self.server_keys = next;
         if self.server_keymap() == before.as_ref() {

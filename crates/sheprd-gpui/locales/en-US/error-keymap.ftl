@@ -23,6 +23,29 @@ error-keymap-unknown-keybinding = keybindings.{ $command } is not a command; see
 # $from is the key pressed and $to the key a pane would be sent, both quoted.
 error-keymap-unsendable-pane-key = pane_keys.{ $from }: a pane cannot receive { $to }
 
+# [sequences] is a config table: each named entry runs several steps from
+# one key. $name is a sequence's name, such as claude. text: starts a step
+# that types text.
+# $first and $second are sequence names.
+error-keymap-duplicate-sequence-key = sequences: { $keystroke } is bound to both { $first } and { $second }
+error-keymap-empty-sequence = sequences.{ $name }: run needs at least one step
+error-keymap-empty-sequence-text = sequences.{ $name }: text: needs something to type
+error-keymap-invalid-sequence-key = sequences.{ $name }: invalid keystroke { $keystroke }
+# prefix- starts a prefix chord in the config.
+error-keymap-sequence-chord = sequences.{ $name }: { $keystroke } is a prefix- chord; a sequence needs a direct keystroke
+# $owner is a command's config name, pane_keys, or sequences.
+error-keymap-sequence-key-bound = sequences.{ $name }: { $keystroke } is already bound to { $owner }
+error-keymap-sequence-key-without-modifier = sequences.{ $name }: { $keystroke } needs a cmd, ctrl, alt, or fn modifier so typing still reaches the terminal
+# $limit is a size in bytes.
+error-keymap-sequence-text-too-long = sequences.{ $name }: text may be at most { $limit } bytes
+error-keymap-too-many-sequence-keys = sequences.{ $name } must list at most 8 keystrokes
+# $limit is the most entries the table may have.
+error-keymap-too-many-sequences = sequences must list at most { $limit } sequences
+# $limit is the most steps one sequence may run.
+error-keymap-too-many-steps = sequences.{ $name } must run at most { $limit } steps
+# $step is the step as written, quoted.
+error-keymap-unknown-sequence-step = sequences.{ $name }: { $step } is neither a command nor text:
+
 # The keybindings a host publishes. [keys] is a table in them.
 error-keymap-daemon-missing = the host did not publish its keybindings
 error-keymap-daemon-no-keys = the host's keybindings have no [keys] table

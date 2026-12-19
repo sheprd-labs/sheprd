@@ -67,6 +67,7 @@ pub(super) struct Settings {
     pub(super) reviews: Option<ReviewsConfig>,
     pub(super) scrollbar_grab_width: ScrollbarGrabWidth,
     pub(super) scrollbar_width: ScrollbarWidth,
+    pub(super) sequences: crate::keymap::SequenceTable,
     pub(super) show_agents: Option<bool>,
     pub(super) show_agents_header: Option<bool>,
     pub(super) show_changes_panel: Option<bool>,

@@ -67,6 +67,13 @@ pub(crate) struct RunCommand {
     pub(crate) command: Command,
 }
 
+/// Runs the `[sequences]` entry at `index` in the keymap that bound it.
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
+pub(crate) struct RunSequence {
+    pub(crate) index: usize,
+}
+
 /// Picks the sidebar layout, from View > Layout.
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
@@ -151,6 +158,22 @@ pub(crate) fn bind_keys(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
+    let sequences: Vec<_> = keymap
+        .sequence_bindings()
+        .filter_map(|(index, keystroke)| {
+            KeyBinding::load(
+                keystroke,
+                Box::new(RunSequence { index }),
+                None,
+                false,
+                None,
+                cx,
+            )
+            .inspect_err(|error| tracing::warn!(%error, keystroke, "skipped a sequence key"))
+            .ok()
+        })
+        .collect();
+    cx.bind_keys(sequences);
     cx.bind_keys(crate::log_window::key_bindings());
     cx.bind_keys([crate::update_panel::close_binding()]);
     cx.bind_keys(crate::host_setup::key_bindings());
@@ -233,9 +256,12 @@ const SYSTEM_KEYS: [&str; 3] = ["cmd-h", "cmd-alt-h", "cmd-m"];
 /// runs instead.
 #[cfg(any(target_os = "macos", test))]
 fn free_system_keys(keymap: &crate::keymap::Keymap) -> impl Iterator<Item = &'static str> {
+    let sequences = keymap.sequence_bindings().map(|(_, label)| label);
     let bound: Vec<Keystroke> = keymap
         .bindings()
-        .filter_map(|(_, label)| crate::keymap::parse_keystroke(label).ok())
+        .map(|(_, label)| label)
+        .chain(sequences)
+        .filter_map(|label| crate::keymap::parse_keystroke(label).ok())
         .collect();
     SYSTEM_KEYS.into_iter().filter(move |system| {
         crate::keymap::parse_keystroke(system).is_ok_and(|system| {

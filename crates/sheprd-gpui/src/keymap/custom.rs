@@ -189,8 +189,12 @@ impl Keymap {
             })
             .map(|shortcut| shortcut.label.as_str());
         let reserved = crate::actions::reserved_keystrokes().map(|label| -> &str { label });
+        // A sequence's keys are the GUI's too, so a custom command cannot
+        // take them before the sequence runs.
+        let sequences = self.sequence_bindings().map(|(_, label)| label);
         keymap
             .chain(reserved)
+            .chain(sequences)
             .filter_map(|label| crate::keymap::parse_keystroke(label).ok())
             .map(|keystroke| identity(&keystroke))
             .collect()

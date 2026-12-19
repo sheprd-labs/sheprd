@@ -42,6 +42,26 @@ fn a_system_key_is_kept_until_a_command_is_bound_to_it() {
     assert_eq!(free(&configured("focus_left", "cmd-shift-h")), SYSTEM_KEYS);
 }
 
+#[test]
+fn a_sequence_key_is_held_from_system_keys_and_custom_commands() {
+    let mut table = crate::keymap::SequenceTable::new();
+    table.insert(
+        "s".into(),
+        toml::from_str("keys = \"cmd-m\"\nrun = [\"text:hi\"]").unwrap(),
+    );
+    let sequences = crate::keymap::resolve_sequences(&table).unwrap();
+    let keymap = Keymap::with_sequences(
+        &Default::default(),
+        &Default::default(),
+        &sequences,
+        &DaemonKeys::default(),
+    )
+    .unwrap();
+    assert_eq!(free(&keymap), ["cmd-h", "cmd-alt-h"]);
+    let typed = crate::keymap::parse_keystroke("cmd-m").unwrap();
+    assert!(keymap.holds_directly(&typed));
+}
+
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_command_bound_to_a_system_key_runs_in_its_place(cx: &mut gpui::TestAppContext) {
