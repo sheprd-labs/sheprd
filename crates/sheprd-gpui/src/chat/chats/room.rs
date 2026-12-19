@@ -345,6 +345,14 @@ pub(crate) struct RowPreview {
 }
 
 impl super::Chats {
+    /// Every chat the window holds: the attached ones, then those set aside
+    /// for room, which keep their transcripts.
+    pub(crate) fn panes_and_resting(&self) -> impl Iterator<Item = &ChatPane> {
+        self.panes
+            .iter()
+            .chain(self.resting.panes.iter().map(|(pane, _)| pane))
+    }
+
     /// Lightweight revision of attached/resting chat transcripts so hosted
     /// layouts notice new agent replies without walking full transcripts.
     pub(crate) fn preview_revision(&self) -> u64 {
