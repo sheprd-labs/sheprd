@@ -153,19 +153,6 @@ impl SheprdWindow {
         true
     }
 
-    /// Title reported by `tab`'s `terminal` view, if one is live.
-    pub(crate) fn core_pane_title(
-        &self,
-        tab: TabId,
-        terminal: &TerminalId,
-        cx: &App,
-    ) -> Option<String> {
-        self.core_terminals
-            .views
-            .get(&(tab, terminal.clone()))
-            .and_then(|view| view.read(cx).title().map(str::to_owned))
-    }
-
     /// Active terminal ID for `tab`, if its panes are loaded.
     pub(crate) fn core_tab_active_terminal(&self, tab: TabId) -> Option<TerminalId> {
         self.core_terminals

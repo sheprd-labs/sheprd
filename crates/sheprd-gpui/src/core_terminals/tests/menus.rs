@@ -338,6 +338,39 @@ fn a_cleared_name_gives_way_to_the_default_title(cx: &mut TestAppContext) {
     assert_eq!(title(cx), "Terminal");
 }
 
+/// A tab whose program has not set a title in this view shows what
+/// herdr-core knows of its pane, as the sidebar does, not "Terminal".
+#[gpui::test]
+fn a_tab_takes_herdr_cores_title_or_folder_before_terminal(cx: &mut TestAppContext) {
+    use sheprd_backend::{AgentStatus, RunState, TerminalInfo};
+    let (view, cx, tab) = window_with_split(cx, &["t1"]);
+    let info = |title: Option<&str>| TerminalInfo {
+        agent: AgentStatus::Unknown,
+        cwd: Some(std::env::temp_dir().join("api")),
+        foreground: None,
+        id: id("t1"),
+        labels: Default::default(),
+        name: None,
+        reporter: None,
+        state: RunState::Running,
+        title: title.map(str::to_owned),
+    };
+    let title = |info: TerminalInfo, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.core_terminals.infos.insert(info);
+                view.poll_core_panes(window, cx);
+            })
+        });
+        cx.update(|_, cx| cx.global::<Store>().get(tab).unwrap().title.clone())
+    };
+    assert_eq!(
+        title(info(Some("Fix the login bug")), cx),
+        "Fix the login bug"
+    );
+    assert_eq!(title(info(None), cx), "api");
+}
+
 #[gpui::test]
 fn a_menu_names_the_backend_of_its_pane_or_the_focused_one(cx: &mut TestAppContext) {
     use crate::{i18n::fl, sidebar::layout_tests::full_draw};
