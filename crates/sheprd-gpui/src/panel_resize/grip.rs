@@ -134,6 +134,17 @@ impl GripHold {
         }
     }
 
+    /// A piece that extends the hover area without taking a press.
+    pub(crate) fn listen_hover(&self, piece: u8, band: Stateful<Div>) -> Stateful<Div> {
+        let hovered = self.hold.clone();
+        band.on_hover(move |over, _, cx| {
+            hovered.update(cx, |hold, cx| {
+                hold.hover(piece, *over);
+                cx.notify();
+            });
+        })
+    }
+
     /// Makes `band` the `piece`th piece of the edge (below 8): hovering,
     /// pressing, and releasing it count for the whole edge.
     pub(crate) fn listen(&self, piece: u8, band: Stateful<Div>) -> Stateful<Div> {
@@ -153,16 +164,10 @@ impl GripHold {
             }
         };
         let pressed = hold.clone();
-        let hovered = hold.clone();
-        band.on_hover(move |over, _, cx| {
-            hovered.update(cx, |hold, cx| {
-                hold.hover(piece, *over);
-                cx.notify();
-            });
-        })
+        let band = self.listen_hover(piece, band);
         // The capture phase sees the press however the band's own
         // listeners stop it.
-        .capture_any_mouse_down(move |event, _, cx| {
+        band.capture_any_mouse_down(move |event, _, cx| {
             if event.button == MouseButton::Left {
                 pressed.update(cx, |hold, cx| {
                     hold.pressed = true;
@@ -181,6 +186,14 @@ impl GripHold {
         .on_mouse_up_out(MouseButton::Left, release(false))
     }
 
+    pub(crate) fn pressed(&self, cx: &App) -> bool {
+        self.hold.read(cx).pressed
+    }
+
+    pub(crate) fn hovered(&self, cx: &App) -> bool {
+        self.hold.read(cx).hovered != 0
+    }
+
     /// The pill as it shows now along `axis`, or `None` while it is hidden;
     /// `own_drag` reports a drag the owner tracks itself. Asks for frames
     /// while it moves.
@@ -188,6 +201,19 @@ impl GripHold {
         &self,
         axis: Axis,
         own_drag: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Div> {
+        self.mark(axis, own_drag, false, window, cx)
+    }
+
+    /// The pill, or with `line` a line along the whole edge that grows from
+    /// its middle as the pill would.
+    fn mark(
+        &self,
+        axis: Axis,
+        own_drag: bool,
+        line: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Div> {
@@ -211,9 +237,15 @@ impl GripHold {
                 .rounded_full()
                 .bg(rgb(COLOR))
                 .opacity(opacity.clamp(0., 1.));
+            // A line reaches the whole edge by the time the pill would
+            // show hovered.
+            let along = match line {
+                true => relative((length / Level::Hovered.look().0).min(1.)),
+                false => px(length).into(),
+            };
             match axis {
-                Axis::Horizontal => pill.w(px(THICKNESS)).h(px(length)),
-                Axis::Vertical => pill.h(px(THICKNESS)).w(px(length)),
+                Axis::Horizontal => pill.w(px(THICKNESS)).h(along),
+                Axis::Vertical => pill.h(px(THICKNESS)).w(along),
             }
         })
     }
@@ -227,6 +259,18 @@ pub(crate) struct Grip {
     axis: Axis,
     band: Stateful<Div>,
     dragging: bool,
+    /// Where across the band its mark sits: its middle, or the start or
+    /// end of a band laid inside a panel along the panel's border.
+    across: Across,
+    line: bool,
+}
+
+/// Where across its band a grip's mark sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Across {
+    Middle,
+    Start,
+    End,
 }
 
 impl Grip {
@@ -235,7 +279,17 @@ impl Grip {
             axis,
             band,
             dragging: false,
+            across: Across::Middle,
+            line: false,
         }
+    }
+
+    /// Lights the whole edge under the pointer rather than a short pill,
+    /// with the mark `across` the band.
+    pub(crate) fn line(mut self, across: Across) -> Self {
+        self.line = true;
+        self.across = across;
+        self
     }
 
     /// Marks the band dragged by a drag its owner tracks itself rather
@@ -252,17 +306,21 @@ impl RenderOnce for Grip {
             axis,
             mut band,
             dragging,
+            across,
+            line,
         } = self;
         let Some(id) = band.interactivity().element_id.clone() else {
             return band;
         };
         let hold = GripHold::keyed(id, window, cx);
-        let pill = hold.pill(axis, dragging, window, cx);
-        hold.listen(0, band)
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(pill)
+        let pill = hold.mark(axis, dragging, line, window, cx);
+        let band = hold.listen(0, band).flex().items_center();
+        match across {
+            Across::Middle => band.justify_center(),
+            Across::Start => band.justify_start(),
+            Across::End => band.justify_end(),
+        }
+        .children(pill)
     }
 }
 

@@ -21,6 +21,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
     };
     let hosts = vec![cx.entity_id(), sidebar_view.entity_id()];
     let mark_layer = cx.new(|cx| crate::mark_layer::MarkLayer::new(window, hosts, cx));
+    let update_window = crate::update_panel::Panel::new(window, cx);
     let focus = cx.focus_handle();
     let terminal_focus = SheprdWindow::leave_region_with_terminal(&focus, window, cx);
     let agent_guidance = cx.new(|_| crate::agent_guidance::State::default());
@@ -45,18 +46,16 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         chat_drafts: Default::default(),
         chat_rail_width: crate::panel_resize::CHAT_RAIL,
         chat_rail_order: Vec::new(),
+        chat_rail_folded: Vec::new(),
         chat_rail_hidden: Vec::new(),
         chat_turns: Default::default(),
         chats: Default::default(),
         sound: Default::default(),
         bell: Default::default(),
+        update_window,
         updater: crate::updater::Updater::default(),
-        update_preview: None,
-        update_reader: Default::default(),
         daemon_text: Default::default(),
         demo_journal: Default::default(),
-        app_update_notes: Default::default(),
-        app_update_notes_scroll: gpui::ScrollHandle::new(),
         removal: None,
         memory: Default::default(),
         merged_cleanup: Default::default(),
@@ -103,7 +102,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
             // merged-host tests turn those flags on explicitly.
             sidebar_style: crate::config::SidebarStyle {
                 activity_bar: false,
-                merge_hosts: false,
+                merge_hosts: crate::config::MergeHosts::ByHost,
                 ..Default::default()
             },
             // Disable window controls so the menu bar's movable handler doesn't
@@ -203,6 +202,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         active: false,
         activity: Default::default(),
         sent_focus: None,
+        bots: Default::default(),
         bounds: Bounds::default(),
         title: crate::WINDOW_TITLE.to_owned(),
         titlebar_width: 0.,
@@ -257,6 +257,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         menu: crate::menu::MenuState::new(cx),
         settings: Default::default(),
         integrations: Default::default(),
+        kept_removals: Vec::new(),
         kept_scripts: Default::default(),
         kept_worktree_done: Vec::new(),
         install_warning_shown: false,

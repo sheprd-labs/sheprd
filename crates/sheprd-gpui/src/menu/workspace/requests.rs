@@ -4,6 +4,7 @@
 use super::chosen_label;
 use crate::{
     NavigationTarget, SheprdWindow,
+    connection::DialogSlot,
     dialog_input::DialogInput,
     i18n::fl,
     menu::{Page, Removal, Submission, WorkspaceAction, endpoint_error},
@@ -32,13 +33,12 @@ impl SheprdWindow {
             self.removal = None;
             return;
         }
-        let Some((id, Some(result))) = &self.live.dialog_response else {
+        let Some(pending) = removal.pending.clone() else {
             return;
         };
-        if removal.pending.as_deref() != Some(id.as_str()) {
+        let Some(result) = self.take_answer(crate::state::Answer::Removal, &pending) else {
             return;
-        }
-        let result = result.clone();
+        };
         let Some(removal) = self.removal.take() else {
             return;
         };
@@ -106,6 +106,12 @@ impl SheprdWindow {
     pub(crate) fn update_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_pending_removal(window, cx);
         self.poll_creations(window, cx);
+        if self.menu.draft.is_some() {
+            self.with_worktree(|this| this.update_checkout_dialog(window, cx));
+        }
+        if self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx) {
+            return;
+        }
         if let Some(check) = &mut self.menu.close_check
             && check.poll()
         {
@@ -138,6 +144,10 @@ impl SheprdWindow {
             }
             return;
         }
+        self.update_checkout_dialog(window, cx);
+    }
+
+    fn update_checkout_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_checkout_list(cx);
         if self.menu.deletion.is_none() && self.menu.creation.is_none() {
             return;
@@ -170,7 +180,7 @@ impl SheprdWindow {
             self.menu.reset();
             return;
         }
-        let Some((id, Some(result))) = &self.live.dialog_response else {
+        let Some((id, Some(result))) = self.checkout_slot().reply(&self.live) else {
             return;
         };
         if self.menu.deletion.is_some() {
@@ -204,15 +214,23 @@ impl SheprdWindow {
         self.request_checkout_direct(boot, method, params).map(Some)
     }
 
-    pub(super) fn request_checkout_direct(
-        &mut self,
+    pub(in crate::menu) fn checkout_slot(&self) -> DialogSlot {
+        if self.menu.worktree.is_some() && self.luau_new_worktree_open() {
+            DialogSlot::Worktree
+        } else {
+            DialogSlot::Main
+        }
+    }
+
+    pub(in crate::menu) fn request_checkout_direct(
+        &self,
         boot: &str,
         method: sheprd_client::Method,
         params: serde_json::Value,
     ) -> crate::Result<String> {
         self.endpoints[self.selected_endpoint]
             .connection
-            .request_dialog(boot, method, params)
+            .request_in_dialog(self.checkout_slot(), boot, method, params)
     }
 
     /// Follow the checkout the daemon opened. The daemon switches its own
@@ -275,9 +293,14 @@ impl SheprdWindow {
     }
 
     pub(crate) fn submit_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Page::Dialog(action)) = self.menu.page else {
+        let Some(Page::Dialog(action)) = self.workspace_dialog_page() else {
             return;
         };
+        if action == WorkspaceAction::DeleteWorktree
+            && (self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx))
+        {
+            return;
+        }
         if action == WorkspaceAction::Note {
             self.save_worktree_note(window, cx);
             return;
@@ -288,7 +311,7 @@ impl SheprdWindow {
         }
         // A base a command asked for is chosen once it is listed; creating
         // before then would start from `HEAD` instead.
-        if new_form && self.worktree_base_pending() {
+        if new_form && (self.worktree_base_pending() || !self.worktree_backend_available()) {
             return;
         }
         if action == WorkspaceAction::OpenWorktree
@@ -476,7 +499,7 @@ impl SheprdWindow {
                 }
                 self.queue_worktree_removal(&boot, &workspace, force, cx)?;
                 self.menu.error = None;
-                return Ok(Submission::Awaiting {
+                return Ok(Submission::Queued {
                     focus_changed: true,
                 });
             }

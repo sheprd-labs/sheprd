@@ -437,6 +437,16 @@ class AgentProtocolTests(unittest.TestCase):
             thread.join(timeout=5.0)
         self.assertFalse(thread.is_alive())
 
+    def test_recording_profile_and_preview_share_one_stream(self) -> None:
+        client, peer = socket.socketpair()
+        with client, peer:
+            for width, quality, fps in [(2560, 85, 60), (960, 62, 20)]:
+                client.sendall(stream.CONFIG_STRUCT.pack(stream.CONFIG_MAGIC, width, quality, fps, 0))
+                self.assertEqual(
+                    stream._poll_control(peer, 640, 60, 10),
+                    (True, width, quality, fps, True),
+                )
+
     def test_stream_requires_auth_token_when_configured(self) -> None:
         server = agent.AgentServer(StubWaylandBackend(), auth_token="t" * 32)
         reply = exchange(server, {"op": "stream", "width": 640, "quality": 60, "max_fps": 10})
@@ -526,6 +536,54 @@ class AgentProtocolTests(unittest.TestCase):
         finally:
             client.close()
             slots.release()
+
+    def test_move_scroll_and_drag_emit_bounded_sway_commands(self) -> None:
+        backend = StubWaylandBackend(width=1280, height=800, scale=2.0)
+        server = agent.AgentServer(backend)
+
+        mv = exchange(server, {"op": "move", "x": 200, "y": 100})
+        self.assertTrue(mv["ok"])
+        self.assertEqual(backend.commands[-1][-1], "seat - cursor set 100.00 50.00")
+
+        backend.commands.clear()
+        scroll = exchange(server, {"op": "scroll", "x": 400, "y": 200, "delta_x": -1, "delta_y": 2})
+        self.assertTrue(scroll["ok"])
+        sway_cmds = [cmd[-1] for cmd in backend.commands]
+        self.assertEqual(sway_cmds[0], "seat - cursor set 200.00 100.00")
+        self.assertEqual(sway_cmds.count("seat - cursor press button5"), 2)
+        self.assertEqual(sway_cmds.count("seat - cursor release button5"), 2)
+        self.assertEqual(sway_cmds.count("seat - cursor press button6"), 1)
+        self.assertEqual(sway_cmds.count("seat - cursor release button6"), 1)
+
+        # Zero or out-of-range scroll deltas are refused before moving the cursor.
+        zero = exchange(server, {"op": "scroll", "x": 10, "y": 10, "delta_x": 0, "delta_y": 0})
+        self.assertFalse(zero["ok"])
+        self.assertEqual(zero["error"], "invalid")
+        huge = exchange(server, {"op": "scroll", "x": 10, "y": 10, "delta_y": 101})
+        self.assertFalse(huge["ok"])
+        self.assertEqual(huge["error"], "invalid")
+
+        backend.commands.clear()
+        drag = exchange(
+            server,
+            {"op": "drag", "from_x": 100, "from_y": 100, "to_x": 300, "to_y": 200, "button": "right"},
+        )
+        self.assertTrue(drag["ok"])
+        sway_cmds = [cmd[-1] for cmd in backend.commands]
+        self.assertEqual(sway_cmds[0], "seat - cursor set 50.00 50.00")
+        self.assertEqual(sway_cmds[1], "seat - cursor press BTN_RIGHT")
+        self.assertEqual(sway_cmds[-2], "seat - cursor set 150.00 100.00")
+        self.assertEqual(sway_cmds[-1], "seat - cursor release BTN_RIGHT")
+
+        # Mid-drag cursor failure still releases the held mouse button.
+        backend.commands.clear()
+        backend.fail_on_cmd_substring = "cursor set 70.00"
+        failed = exchange(
+            server,
+            {"op": "drag", "from_x": 100, "from_y": 100, "to_x": 300, "to_y": 200},
+        )
+        self.assertFalse(failed["ok"])
+        self.assertEqual(backend.commands[-1][-1], "seat - cursor release BTN_LEFT")
 
 if __name__ == "__main__":
     unittest.main()

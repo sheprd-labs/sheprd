@@ -94,10 +94,13 @@ pub(crate) struct SidebarLink {
 }
 
 impl SidebarLink {
-    pub(crate) fn is_project_picked(&self, project_id: &str) -> bool {
+    /// Whether the project `project_id` was picked: on `endpoint` when
+    /// given, or across every host from the merged project list.
+    pub(crate) fn is_project_picked(&self, endpoint: Option<&str>, project_id: &str) -> bool {
         matches!(
             &self.pick,
-            Some(SidebarPick::Project { project_id: id, .. }) if id == project_id
+            Some(SidebarPick::Project { endpoint: picked, project_id: id, .. })
+                if id == project_id && picked.as_deref() == endpoint
         )
     }
 }
@@ -105,7 +108,10 @@ impl SidebarLink {
 /// What the user explicitly clicked in the native left Spaces sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarPick {
+    /// A project header: under one host, or across every host in the
+    /// merged project list (`endpoint` unset).
     Project {
+        endpoint: Option<String>,
         project_id: String,
         label: String,
     },
@@ -150,8 +156,10 @@ pub struct Stamp {
     device_picker: Value,
     /// Every device's snapshot and folds; see `hosted_devices_stamp`.
     devices: u64,
-    /// Whether `[sidebar] merge_hosts` unifies projects across hosts.
-    merge_hosts: bool,
+    /// Active UI locale and pseudo-localization mode so translated labels republish on switch.
+    locale: (Option<sheprd_i18n::Locale>, Option<sheprd_i18n::Pseudo>),
+    /// Active `[sidebar] merge_hosts` mode (`ByHost`, `Merged`, or `HideHost`).
+    merge_hosts: crate::config::MergeHosts,
     /// How many merged worktrees the sidebar's broom would remove.
     merged: usize,
     metrics: SidebarMetrics,
@@ -162,6 +170,8 @@ pub struct Stamp {
     panel: ActivityPanel,
     /// Bumps when a background checkout activity scan completes with a change.
     project_activity: u64,
+    /// Whether all pausable remote devices are currently paused, or `None` when none can pause.
+    remote_paused: Option<bool>,
     section: bool,
     sidebar_pick_seq: u64,
     sidebar_visible: bool,
@@ -197,6 +207,7 @@ impl PartialEq for Stamp {
             && self.details_position == other.details_position
             && self.device_picker == other.device_picker
             && self.devices == other.devices
+            && self.locale == other.locale
             && self.merge_hosts == other.merge_hosts
             && self.merged == other.merged
             && self.metrics == other.metrics
@@ -205,6 +216,7 @@ impl PartialEq for Stamp {
             && self.navigation == other.navigation
             && self.panel == other.panel
             && self.project_activity == other.project_activity
+            && self.remote_paused == other.remote_paused
             && self.section == other.section
             && self.sidebar_pick_seq == other.sidebar_pick_seq
             && self.sidebar_visible == other.sidebar_visible
@@ -229,6 +241,7 @@ fn status_name(status: AgentStatus) -> &'static str {
 fn panel_id(panel: ActivityPanel) -> &'static str {
     match panel {
         ActivityPanel::Automations => "automations",
+        ActivityPanel::Bots => "bots",
         ActivityPanel::Issues => "issues",
         ActivityPanel::Library => "library",
         ActivityPanel::Memory => "memory",
@@ -284,6 +297,7 @@ struct AgentRowMeta<'a> {
     preview: Option<&'a crate::chat::RowPreview>,
     endpoint: &'a str,
     host: Option<&'a str>,
+    hide_host: bool,
     project: Option<&'a MergedProjectMeta>,
 }
 
@@ -321,8 +335,16 @@ fn agent_state(agent: &Listed<'_>, meta: AgentRowMeta<'_>) -> Value {
         "pane_name": agent.pane(),
         "project_id": meta.project.map(|p| p.project_id.as_str()),
         "project_name": meta.project.map(|p| p.project_name.as_str()),
-        "show_backend": meta.project.and_then(|p| p.show_backend.then_some(true)),
-        "show_host": meta.project.and_then(|p| p.show_host.then_some(true)),
+        "show_backend": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_backend)
+        },
+        "show_host": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_host)
+        },
         "state": meta.show_state.then(|| agent.state_label(&status_label)),
         "status": status_name(meta.status),
         "tab": place.and_then(|(_, tab)| tab),
@@ -454,10 +476,16 @@ impl SheprdWindow {
             details_position: self.details_position,
             device_picker: self.hosted_device_picker(),
             devices: self.hosted_devices_stamp(),
-            merge_hosts: self.merge_hosts_active(),
+            locale: (crate::i18n::shown_locale(), crate::i18n::shown_pseudo()),
+            merge_hosts: if self.config.features.moonframe_layouts {
+                self.config.sidebar_style.merge_hosts
+            } else {
+                crate::config::MergeHosts::ByHost
+            },
             merged: self.merged_worktrees().len(),
             panel: self.activity_panel(),
             project_activity: self.project_activity.revision(),
+            remote_paused: self.remote_devices_paused(),
             section: self.activity_section().is_some() || self.mod_app().is_some(),
             metrics: self.hosted_metrics(),
             moonframe_layouts: self.config.features.moonframe_layouts,
@@ -587,6 +615,7 @@ impl SheprdWindow {
                         preview: preview.as_ref(),
                         endpoint: &endpoint.id,
                         host,
+                        hide_host: self.merge_hosts_hides_host(),
                         project,
                     },
                 ))
@@ -607,9 +636,14 @@ impl SheprdWindow {
         let pick = self.sidebar_link.pick.as_ref()?;
         let seq = self.sidebar_link.pick_seq;
         Some(match pick {
-            SidebarPick::Project { project_id, label } => json!({
+            SidebarPick::Project {
+                endpoint,
+                project_id,
+                label,
+            } => json!({
                 "seq": seq,
                 "kind": "project",
+                "endpoint": endpoint,
                 "project_id": project_id,
                 "label": label,
             }),
@@ -649,10 +683,20 @@ impl SheprdWindow {
         });
     }
 
-    /// Records an explicit merged project header click in the native Spaces sidebar.
-    pub(crate) fn record_sidebar_project_pick(&mut self, project_id: String, label: String) {
+    /// Records an explicit project header click in the native Spaces
+    /// sidebar: under the host `endpoint`, or across every host when `None`.
+    pub(crate) fn record_sidebar_project_pick(
+        &mut self,
+        endpoint: Option<String>,
+        project_id: String,
+        label: String,
+    ) {
         self.sidebar_link.pick_seq = self.sidebar_link.pick_seq.saturating_add(1);
-        self.sidebar_link.pick = Some(SidebarPick::Project { project_id, label });
+        self.sidebar_link.pick = Some(SidebarPick::Project {
+            endpoint,
+            project_id,
+            label,
+        });
     }
 
     /// The window's state for a host's layout.
@@ -692,12 +736,41 @@ impl SheprdWindow {
         let theme = &self.theme;
         let mut main = json!({
                 "agents": agents,
+                "hide_host": self.merge_hosts_hides_host(),
                 "merge_hosts": self.merge_hosts_active(),
                 "moonframe_layouts": self.config.features.moonframe_layouts,
                 "sidebar_title_height": self.activity_title_height(),
+                "sidebar_header": {
+                    "workspaces": crate::i18n::fl!("sidebar-activity-workspaces").to_string(),
+                    "workspaces_desc": crate::i18n::fl!("sidebar-view-workspaces-desc").to_string(),
+                    "project_groups": crate::i18n::fl!("sidebar-view-project-groups").to_string(),
+                    "project_groups_desc": crate::i18n::fl!("sidebar-view-project-groups-desc").to_string(),
+                    "sidebar_view": crate::i18n::fl!("sidebar-view-section").to_string(),
+                    "host_grouping": crate::i18n::fl!("sidebar-host-grouping-section").to_string(),
+                    "by_host": crate::i18n::fl!("sidebar-merge-hosts-by-host").to_string(),
+                    "by_host_desc": crate::i18n::fl!("sidebar-host-grouping-by-host-desc").to_string(),
+                    "merged": crate::i18n::fl!("sidebar-host-grouping-merged").to_string(),
+                    "merged_desc": crate::i18n::fl!("sidebar-host-grouping-merged-desc").to_string(),
+                    "hide_host": crate::i18n::fl!("sidebar-host-grouping-hide-host").to_string(),
+                    "hide_host_desc": crate::i18n::fl!("sidebar-host-grouping-hide-host-desc").to_string(),
+                    "switch_tooltip": crate::i18n::fl!("sidebar-view-switch-tooltip").to_string(),
+                    "remove_merged": crate::i18n::fl!("merged-sweep-button").to_string(),
+                    "collapse_all_hosts": crate::i18n::fl!("sidebar-collapse-all-hosts").to_string(),
+                    "expand_all_hosts": crate::i18n::fl!("sidebar-expand-all-hosts").to_string(),
+                    "pause_remote_hosts": crate::i18n::fl!("sidebar-pause-all-but-local").to_string(),
+                    "resume_remote_hosts": crate::i18n::fl!("sidebar-resume-all-remote").to_string(),
+                    "new_group": crate::i18n::fl!("sidebar-project-group-new").to_string(),
+                    "group_name_placeholder": crate::i18n::fl!("sidebar-project-group-placeholder").to_string(),
+                    "remove_group": crate::i18n::fl!("sidebar-project-group-remove").to_string(),
+                    "cancel": crate::i18n::fl!("sidebar-project-group-cancel").to_string(),
+                    "ungrouped": crate::i18n::fl!("sidebar-project-group-ungrouped").to_string(),
+                    "empty_groups": crate::i18n::fl!("sidebar-project-group-empty").to_string(),
+                    "toggle_sidebar": crate::i18n::fl!("titlebar-sidebar").to_string(),
+                },
                 "sidebar_line_height": super::line_height(&self.config.sidebar),
                 "primary_label": crate::i18n::fl!("sidebar-primary").to_string(),
                 "hosts_folded": self.hosts_folded(cx),
+                "remote_paused": self.remote_devices_paused(),
                 // Whether the sidebar lists agents in a list of their own,
                 // as the window's own sidebar does.
                 "agents_list": self.hosted_agents_list(),

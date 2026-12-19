@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -17,16 +18,22 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.sheprd.model.ActivityGrouping
+import org.sheprd.model.AgentChoice
 import org.sheprd.model.AgentSort
 import org.sheprd.model.AppAppearance
 import org.sheprd.model.AppFont
 import org.sheprd.model.AppTextSize
+import org.sheprd.model.ChatStart
 import org.sheprd.model.Computer
 import org.sheprd.model.Home
 import org.sheprd.model.LinkOpening
@@ -57,6 +64,7 @@ data class UserSettings(
     val detailLines: Int = RowLines.DETAIL_DEFAULT,
     val agentSort: AgentSort = AgentSort.PRIORITY,
     val unreadOnly: Boolean = false,
+    val onlineOnly: Boolean = false,
     val effectSounds: Boolean = true,
     val haptics: Boolean = true,
     val voiceSpeaks: Boolean = true,
@@ -85,16 +93,50 @@ data class UserSettings(
     }
 }
 
+@Serializable
+internal data class AgentStartSetting(
+    val autoAccept: Boolean = false,
+    val mode: String? = null,
+    val model: String? = null,
+    val thoughtLevel: String? = null,
+) {
+    // Only send choices still offered, using the current computer's option IDs.
+    fun start(agent: AgentChoice): ChatStart? {
+        val mode = agent.modes.firstOrNull { it.id == this.mode }?.id
+        val model = agent.models.firstOrNull { it.id == this.model }?.id
+        val thought = agent.thoughtLevels.firstOrNull { it.id == thoughtLevel }?.id
+        if (mode == null && model == null && thought == null && !autoAccept) return null
+        return ChatStart(
+            mode = mode,
+            option = agent.modeOption.takeIf { mode != null },
+            model = model,
+            modelOption = agent.modelOption.takeIf { model != null },
+            thoughtLevel = thought,
+            thoughtOption = agent.thoughtOption.takeIf { thought != null },
+            autoAccept = autoAccept,
+        )
+    }
+}
+
 /**
  * Persists user settings, paired computers, and instant-launch cached homes/transcripts.
  */
 class AppRepository(private val context: Context) {
-    private val cacheDir = File(context.cacheDir, "sheprd_cache").apply { mkdirs() }
-    private val computersFile = File(context.filesDir, "computers.json")
-    private val homesCacheFile = File(cacheDir, "homes.json")
+    internal val cache = MobileCache(context.cacheDir, CoroutineScope(Dispatchers.IO))
+    private val computersStore = ComputersStore(
+        file = File(context.filesDir, "computers.json"),
+        logWarning = { message, error -> Log.w(TAG, message, error) },
+    )
+    private val homesCacheFile = File(cache.lists, "homes.json")
 
     /** The Library's first pages, previews, and opened files; cleared with the rest of the cache. */
-    internal val libraryCacheDir: File get() = File(cacheDir, "library")
+    internal val libraryCacheDir: File get() = cache.library
+
+    internal suspend fun mergeMethod(key: String) = context.dataStore.data.first()[stringPreferencesKey(key)]
+
+    internal suspend fun saveMergeMethod(key: String, method: String) {
+        context.dataStore.edit { it[stringPreferencesKey(key)] = method }
+    }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { p ->
         UserSettings(
@@ -111,6 +153,7 @@ class AppRepository(private val context: Context) {
             detailLines = p[KEY_DETAIL_LINES] ?: RowLines.DETAIL_DEFAULT,
             agentSort = p[KEY_SORT]?.let { runCatching { AgentSort.valueOf(it) }.getOrNull() } ?: AgentSort.PRIORITY,
             unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
+            onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
             effectSounds = p[KEY_SOUNDS] ?: true,
             haptics = p[KEY_HAPTICS] ?: true,
             voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -149,6 +192,7 @@ class AppRepository(private val context: Context) {
                 detailLines = p[KEY_DETAIL_LINES] ?: RowLines.DETAIL_DEFAULT,
                 agentSort = p[KEY_SORT]?.let { runCatching { AgentSort.valueOf(it) }.getOrNull() } ?: AgentSort.PRIORITY,
                 unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
+                onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
                 effectSounds = p[KEY_SOUNDS] ?: true,
                 haptics = p[KEY_HAPTICS] ?: true,
                 voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -183,6 +227,7 @@ class AppRepository(private val context: Context) {
             p[KEY_DETAIL_LINES] = next.detailLines
             p[KEY_SORT] = next.agentSort.name
             p[KEY_UNREAD_ONLY] = next.unreadOnly
+            p[KEY_ONLINE_ONLY] = next.onlineOnly
             p[KEY_SOUNDS] = next.effectSounds
             p[KEY_HAPTICS] = next.haptics
             p[KEY_VOICE_SPEAKS] = next.voiceSpeaks
@@ -205,6 +250,17 @@ class AppRepository(private val context: Context) {
     }
 
     private val creationPrefs = context.getSharedPreferences("sheprd_new_workspace", Context.MODE_PRIVATE)
+
+    // Keep permission choices local to the paired computer and agent that showed them.
+    internal fun agentStart(device: String, agent: String): AgentStartSetting =
+        creationPrefs.getString("agent.$device.$agent", null)
+            ?.let { runCatching { SheprdJson.decodeFromString<AgentStartSetting>(it) }.getOrNull() }
+            ?: AgentStartSetting()
+
+    internal fun saveAgentStart(device: String, agent: String, settings: AgentStartSetting) {
+        val value = SheprdJson.encodeToString(AgentStartSetting.serializer(), settings)
+        creationPrefs.edit().putString("agent.$device.$agent", value).apply()
+    }
 
     /** Whether this phone stays on its current screen after New Workspace. */
     var createWorkspaceInBackground: Boolean
@@ -236,16 +292,16 @@ class AppRepository(private val context: Context) {
         return next
     }
 
-    fun loadComputers(): List<Computer> = runCatching {
-        if (!computersFile.exists()) emptyList()
-        else SheprdJson.decodeFromString(ListSerializer(Computer.serializer()), computersFile.readText())
-    }.getOrDefault(emptyList())
+    fun loadComputers(): List<Computer> = computersStore.load()
 
     fun saveComputers(list: List<Computer>) {
-        runCatching {
-            computersFile.writeText(SheprdJson.encodeToString(ListSerializer(Computer.serializer()), list))
-        }
+        computersStore.save(list)
     }
+
+    internal fun <R> mutateComputers(
+        fallback: List<Computer>? = null,
+        transform: (List<Computer>) -> Pair<List<Computer>, R>,
+    ): R? = computersStore.mutate(fallback = fallback, transform = transform)
 
     fun loadCachedHomes(): Map<String, Home> = runCatching {
         if (!homesCacheFile.exists()) emptyMap()
@@ -254,15 +310,18 @@ class AppRepository(private val context: Context) {
 
     fun saveCachedHomes(homes: Map<String, Home>) {
         runCatching {
-            homesCacheFile.writeText(SheprdJson.encodeToString(MapSerializer(String.serializer(), Home.serializer()), homes))
+            cache.lists.mkdirs()
+            val encoded = SheprdJson.encodeToString(MapSerializer(String.serializer(), Home.serializer()), homes)
+            val tmp = File(homesCacheFile.parentFile, "${homesCacheFile.name}.tmp")
+            tmp.writeText(encoded)
+            if (!tmp.renameTo(homesCacheFile)) {
+                homesCacheFile.writeText(encoded)
+                tmp.delete()
+            }
         }
     }
 
-    fun cacheSizeBytes(): Long = cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-
-    fun clearCache() {
-        cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-    }
+    fun clearCache() = cache.clear()
 
     @Synchronized
     private fun secretWrappingKey(): SecretKey {
@@ -313,6 +372,7 @@ class AppRepository(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "SheprdRepo"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val GITHUB_WRAP_KEY_ALIAS = "sheprd_github_wrap_v1"
         private const val SECRET_FORMAT_AES_GCM: Byte = 1
@@ -330,6 +390,7 @@ class AppRepository(private val context: Context) {
         private val KEY_DETAIL_LINES = intPreferencesKey("detail_lines")
         private val KEY_SORT = stringPreferencesKey("agent_sort")
         private val KEY_UNREAD_ONLY = booleanPreferencesKey("unread_only")
+        private val KEY_ONLINE_ONLY = booleanPreferencesKey("home_online_only")
         private val KEY_SOUNDS = booleanPreferencesKey("effect_sounds")
         private val KEY_HAPTICS = booleanPreferencesKey("haptics")
         private val KEY_VOICE_SPEAKS = booleanPreferencesKey("voice_speaks")

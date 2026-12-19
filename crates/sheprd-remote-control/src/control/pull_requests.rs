@@ -10,6 +10,9 @@ pub const MAX_PULL_REQUESTS: usize = 128;
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PullRequests {
     pub boot_id: String,
+    /// Desktop return already reviewed, in Unix seconds, for the phone's PR recap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap_seen: Option<u64>,
     pub entries: Vec<WorkspacePullRequest>,
     /// Workspaces whose commits no pull request carries yet. An older app
     /// sends none.
@@ -24,6 +27,8 @@ pub struct PullRequests {
     /// out. An older app or daemon sends none.
     #[serde(default)]
     pub absent: Vec<AbsentPullRequest>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rail: std::collections::BTreeMap<String, crate::control::recommendations::RailFacts>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -50,6 +55,8 @@ pub struct WorkspacePullRequest {
     /// none, and its merged checkouts are then never cleaned up.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub head_oid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<crate::control::recommendations::PrFacts>,
 }
 
 /// A pull request's base branch and size.
@@ -130,6 +137,11 @@ impl PullRequests {
     pub fn valid(&self) -> bool {
         !self.boot_id.is_empty()
             && self.boot_id.len() <= 128
+            && self.rail.len() <= MAX_PULL_REQUESTS
+            && self
+                .rail
+                .keys()
+                .all(|key| key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
             && bounded(&self.entries, WorkspacePullRequest::valid, |entry| {
                 &entry.workspace_id
             })

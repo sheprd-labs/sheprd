@@ -113,14 +113,6 @@ final class PinnedTrust: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-/// A shared app's install link, as the computer opened it on a relay.
-struct InstallLink: Decodable, Sendable {
-    let page: String
-    let install: String
-    let title: String
-    let version: String
-}
-
 enum RemoteError: Error, LocalizedError {
     /// The status, and what to tell the person (`Refusal`).
     case status(Int, String)
@@ -219,18 +211,12 @@ final class RemoteClient: Sendable {
         return temporary
     }
 
-    /// Opens a shared app's install link (`GET /api/v2/files/{key}/install`)
-    /// on a relay that serves them; `install` is the `itms-services` link
-    /// iOS installs from.
-    func installLink(_ file: SharedFileLink, bearer: String) async throws -> InstallLink {
-        try await send("GET", "/api/v2/files/" + file.id + "/install", bearer: bearer, timeout: 20)
-    }
-
     /// Sends a chat command; answers why the chat refused it, if it did.
-    func command(_ command: ChatCommand, pane: String, bearer: String) async throws -> String? {
+    func command(_ command: ChatCommand, pane: String, bearer: String, contextEpoch: String? = nil) async throws -> String? {
+        let guardQuery = contextEpoch.map { "?context_epoch=" + Self.segment($0) } ?? ""
         struct Answer: Decodable { let rejected: String? }
         let answer: Answer = try await send(
-            "POST", "/api/chat/\(Self.segment(pane))/command", body: command, bearer: bearer
+            "POST", "/api/chat/\(Self.segment(pane))/command" + guardQuery, body: command, bearer: bearer
         )
         return answer.rejected
     }
@@ -253,6 +239,22 @@ final class RemoteClient: Sendable {
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await session.upload(for: Self.tagged(request), from: image, delegate: UploadWatcher(report: progress))
         let answer: Answer = try decode(data, response)
+        return answer.id
+    }
+
+    func uploadAnswerFile(_ data: Data, name: String, pane: String, permission: PermissionId,
+                          token: UUID, bearer: String) async throws -> String {
+        struct Answer: Decodable { let id: String }
+        let path = "/api/chat/\(Self.segment(pane))/questions/\(permission.value)/\(token.uuidString)/file"
+        guard let safe = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: origin + path + "?name=" + safe) else { throw RemoteError.unreachable }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        let (body, response) = try await session.upload(for: Self.tagged(request), from: data)
+        let answer: Answer = try decode(body, response)
         return answer.id
     }
 
@@ -318,13 +320,13 @@ final class RemoteClient: Sendable {
     /// (`FETCH_WAIT` in the daemon's `sources.rs`), so that waits longer.
     func createWorkspace(_ request: NewWorkspaceRequest, bearer: String) async throws -> Created {
         let fetches = if case .pull = request.source { true } else { false }
-        return try await send("POST", "/api/v2/workspaces", body: request, bearer: bearer, timeout: fetches ? 100 : 30)
+        return try await send("POST", "/api/v2/workspaces", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: fetches ? 100 : 30)
     }
 
     /// Starts creating in the background: answers as soon as the request
     /// is checked. A computer too old for it answers 404.
     func startCreation(_ request: NewWorkspaceRequest, bearer: String) async throws -> CreationAccepted {
-        try await send("POST", "/api/v2/creations", body: request, bearer: bearer, timeout: 15)
+        try await send("POST", "/api/v2/creations", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: 15)
     }
 
     func creation(_ id: String, bearer: String) async throws -> CreationStatus {
@@ -332,7 +334,7 @@ final class RemoteClient: Sendable {
     }
 
     func startChat(_ request: NewChatRequest, workspace: String, bearer: String) async throws -> Created {
-        try await send("POST", "/api/v2/workspaces/\(Self.segment(workspace))/chats", body: request, bearer: bearer, timeout: 30)
+        try await send("POST", "/api/v2/workspaces/\(Self.segment(workspace))/chats", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: 30)
     }
 
     // MARK: Updates
@@ -556,6 +558,15 @@ final class RemoteClient: Sendable {
 
     // MARK: Vault
 
+    private static func vaultRequestLimit(_ path: String) -> Int? {
+        switch path {
+        case "/api/v2/vault/sync": VaultSyncWire.maxPushBytes
+        case "/api/v2/vault/sync/pull", "/api/v2/vault/sync/ack": VaultSyncWire.maxQueryBytes
+        case "/api/v2/vault/lease": VaultSyncWire.maxLeaseBytes
+        default: nil
+        }
+    }
+
     /// Pending secret requests there, as the daemon parsed them. A computer
     /// too old for the vault answers 404.
     func vaultRequests(bearer: String) async throws -> [VaultRequest] {
@@ -739,8 +750,8 @@ final class RemoteClient: Sendable {
                                             body: Body(automatic: automatic), bearer: bearer, timeout: 15)
     }
 
-    /// A short title for the chat `pane` runs, from Claude run once on its
-    /// own; the chat is not renamed. The agent may take up to 90
+    /// A short title for the chat `pane` runs, from a separate session
+    /// of its agent; the chat is not renamed. The agent may take up to 90
     /// seconds, so this waits longer than that for the computer to say why.
     func suggestTitle(pane: String, bearer: String) async throws -> String {
         struct Answer: Decodable { let title: String }
@@ -860,9 +871,10 @@ final class RemoteClient: Sendable {
         )
     }
 
-    func registerAPNs(_ registration: API.APNsRegistration, singleActivity: Bool, epoch: UUID?, bearer: String) async throws -> API.APNsAnswer {
+    func registerAPNs(_ registration: API.APNsRegistration, singleActivity: Bool, epoch: UUID?, prReady: Bool, bearer: String) async throws -> API.APNsAnswer {
         // Older computers ignore the query and continue accepting all the tokens.
         var query = singleActivity ? ["single=true"] : []
+        if prReady { query.append("pr_ready=true") }
         if let epoch { query.append("epoch=" + epoch.uuidString) }
         let path = query.isEmpty ? "/api/apns" : "/api/apns?" + query.joined(separator: "&")
         return try await send("POST", path, body: registration, bearer: bearer)
@@ -893,7 +905,7 @@ final class RemoteClient: Sendable {
         }
     }
 
-    private struct EmptyAnswer: Decodable {}
+    struct EmptyAnswer: Decodable {}
     private struct NoBody: Encodable {}
 
     func send<Answer: Decodable>(
@@ -918,6 +930,9 @@ final class RemoteClient: Sendable {
         if let timeout { request.timeoutInterval = timeout }
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
+            if let limit = Self.vaultRequestLimit(path), (request.httpBody?.count ?? 0) > limit {
+                throw VaultSyncWire.Failure.invalid
+            }
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let bearer {
@@ -941,9 +956,13 @@ final class RemoteClient: Sendable {
     private func decode<Answer: Decodable>(_ data: Data, _ response: URLResponse) throws -> Answer {
         guard let http = response as? HTTPURLResponse else { throw RemoteError.notHTTP }
         guard (200..<300).contains(http.statusCode) else {
-            let text = Refusal.text(status: http.statusCode, body: data)
+            let text = http.url?.path.contains("/vault/") == true
+                ? "Vault request refused" : Refusal.text(status: http.statusCode, body: data)
             log.error("\(PathFailure.route(http.url), privacy: .public) refused with \(http.statusCode): \(text, privacy: .public)")
             throw RemoteError.status(http.statusCode, text)
+        }
+        if Answer.self == LeaseGrant.self, data.count > VaultSyncWire.maxLeaseBytes {
+            throw VaultSyncWire.Failure.invalid
         }
         return try JSONDecoder().decode(Answer.self, from: data)
     }

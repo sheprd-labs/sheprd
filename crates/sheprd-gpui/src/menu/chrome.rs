@@ -48,13 +48,20 @@ impl SheprdWindow {
     }
 
     pub(crate) fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The standalone form is on loan. Closing it must leave the main
+        // menu, its keyboard focus and any theme preview alone.
+        if self.menu.page.is_none() && self.menu.worktree.is_some() && self.luau_new_worktree_open()
+        {
+            self.menu.worktree = None;
+            cx.notify();
+            return;
+        }
         if !self.cancel_theme_preview(cx) {
             return;
         }
         // Whatever the pointer was resting on, this dismissal ends that intent.
         self.hover = None;
         self.hover_menu = None;
-        self.update_preview = None;
         self.dismiss_release_notes();
         // Closing the offer without an answer is a "not now": it asks once.
         if self.menu.page == Some(Page::AgentSkill)
@@ -311,6 +318,11 @@ impl SheprdWindow {
         !footer_anchored
             && !matches!(page, Page::Usage(_) | Page::Application)
             && !page.pointer_anchored()
+            && !self.inline_workspace_rename(page)
+    }
+
+    fn inline_workspace_rename(&self, page: Page) -> bool {
+        self.menu.inline_rename && page == Page::Dialog(WorkspaceAction::Rename)
     }
 
     /// Draws `page`: the open menu, or with `leaving` the one that just
@@ -336,15 +348,15 @@ impl SheprdWindow {
         // Context menus open where the pointer asked for them. A dialog is a
         // modal decision, not a continuation of the row it came from, so it
         // centres over a dimmed window the way the Herdr TUI's dialogs do.
-        let pointer_anchored = page.pointer_anchored();
+        let inline_rename = self.inline_workspace_rename(page);
+        let pointer_anchored = page.pointer_anchored() || inline_rename;
         let dims = self.menu_dims();
-        let update_reader = self.update_reader_shows(viewport, cx);
         let now = crate::motion::now();
         let shown = leaving.unwrap_or_else(|| self.menu.appear.panel(now));
         let lift = super::appear::Appear::offset(dims, shown);
         let rises = page == Page::Devices && !session_modal;
         // The worktree popover widens for captions a language makes longer.
-        let popover = (page == Page::Workspace)
+        let popover = (page == Page::Workspace || inline_rename)
             .then(|| self.workspace_popover_width(window, (viewport.width - px(24.)).max(px(0.))));
         let mut panel = div()
             .id("menu-panel")
@@ -508,8 +520,6 @@ impl SheprdWindow {
                             } else if page == Page::Palette {
                                 // Wide like Raycast, so the query leads the panel.
                                 720. * (font.size / 12.)
-                            } else if page == Page::AppUpdate && update_reader {
-                                crate::update_panel::reader::WIDTH * (font.size / 12.)
                             } else {
                                 480.
                             },
@@ -525,7 +535,6 @@ impl SheprdWindow {
                         | Page::DeviceTheme
                         | Page::Palette
                         | Page::CodeSearch
-                        | Page::AppUpdate
                         | Page::GitHub
                         | Page::GitLab
                         | Page::AzureDevOps
@@ -590,7 +599,6 @@ impl SheprdWindow {
                     Page::Install
                         | Page::AgentSkill
                         | Page::AppRename
-                        | Page::WelcomeBack
                         | Page::VersionMismatch
                         | Page::OpenCheckout
                         | Page::OpenLink
@@ -612,10 +620,7 @@ impl SheprdWindow {
                     .max_h((viewport.height - px(24.)).max(px(0.)))
             })
             .when(
-                matches!(
-                    page,
-                    Page::AppUpdate | Page::RenameDevice | Page::ForwardPort
-                ),
+                matches!(page, Page::RenameDevice | Page::ForwardPort),
                 |panel| panel.flex().flex_col().overflow_hidden().shadow_lg(),
             )
             .when(page == Page::About, |panel| {
@@ -777,16 +782,12 @@ impl SheprdWindow {
             panel = panel.child(self.render_code_search(cx));
         } else if page == Page::ConfirmClose {
             panel = panel.child(self.render_close_confirmation(cx));
-        } else if page == Page::AppUpdate {
-            panel = panel.child(self.render_app_update(window, cx));
         } else if page == Page::About {
             panel = panel.child(self.render_about(cx));
         } else if page == Page::AgentSkill {
             panel = panel.child(self.render_agent_skill_offer(cx));
         } else if page == Page::AppRename {
             panel = panel.child(self.render_app_rename_offer(cx));
-        } else if page == Page::WelcomeBack {
-            panel = panel.child(self.render_welcome_back(cx));
         } else if page == Page::VersionMismatch {
             panel = panel.child(self.render_version_mismatch(cx));
         } else if page == Page::WorktreeScript {

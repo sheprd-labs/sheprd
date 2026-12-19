@@ -80,6 +80,17 @@ enum Route: Codable, Hashable {
 @MainActor
 @Observable
 final class AppModel {
+    @ObservationIgnored private(set) var agentsLayout = UserDefaults.standard.string(forKey: ScreenEngine.agentsKey) == ScreenEngine.luau.rawValue
+        ? LuauAgents.Preparation() : nil
+
+    func prepareAgentsLayout() -> LuauAgents.Preparation {
+        if let agentsLayout { return agentsLayout }
+        let layout = LuauAgents.Preparation()
+        agentsLayout = layout
+        return layout
+    }
+
+    let installVerification = InstallVerification()
     private(set) var computers: [Computer] = [] {
         didSet {
             tokens.computers = computers
@@ -123,9 +134,9 @@ final class AppModel {
     /// What the New Workspace form was last created with on this phone,
     /// for computers too old to keep it (`recentWorkspace`). Kept across
     /// launches.
-    @ObservationIgnored var ownRecentWorkspace = UserDefaults.standard.data(forKey: "recentWorkspace")
-        .flatMap({ try? JSONDecoder().decode(RecentWorkspace.Made.self, from: $0) }) {
-        didSet { UserDefaults.standard.set(ownRecentWorkspace.flatMap { try? JSONEncoder().encode($0) }, forKey: "recentWorkspace") }
+    var ownRecentWorkspace: RecentWorkspace.Made? {
+        get { ShareOptionsCache.recentWorkspace }
+        set { ShareOptionsCache.recentWorkspace = newValue }
     }
     /// Agents picked while a chat's agent answered, which each chat switches
     /// to once that turn ends.
@@ -180,11 +191,13 @@ final class AppModel {
     var noticeTitle: String?
     /// What each chat's composer held when the person left it, kept
     /// until they come back, for as long as the app runs.
+    var draftContext: [PaneKey: [DraftContext]] = [:]
     @ObservationIgnored var drafts: [PaneKey: ComposerDraft] = [:]
     /// The agent message whose suggested next message (`NextStep`) each
     /// chat's composer no longer offers: dismissed, edited, or sent. Kept
     /// for as long as the app runs.
     var spentNextSteps: [PaneKey: EntryId] = [:]
+    var hiddenHints: [PaneKey: Set<String>] = [:]
 
     private static func savedStartChoices() -> [String: StartChoice] {
         UserDefaults.standard.data(forKey: "startChoices")
@@ -333,6 +346,7 @@ final class AppModel {
     let tagFilter = TagFilterStore()
     let asking = AskAgent()
     let quick = QuickAsk()
+    let morning = MorningReturn()
     let agentScopeStore = AgentScopeStore()
     let shortcuts = ShortcutStore()
     /// Agents on paired computers driving the app, where each is allowed.
@@ -644,6 +658,9 @@ final class AppModel {
 
     func forget(_ computer: Computer) {
         privateRelays.forget(computer)
+        creations.removeAll { $0.device == computer.device && $0.issue != nil }
+        draftContext = draftContext.filter { $0.key.device != computer.device }
+        Task { await FileDraftStore.shared.forget(computer.device) }
         computers.removeAll { $0.device == computer.device }
         save()
         if ownRecentWorkspace?.device == computer.device { ownRecentWorkspace = nil }

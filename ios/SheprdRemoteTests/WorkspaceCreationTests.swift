@@ -18,6 +18,54 @@ final class WorkspaceCreationTests: XCTestCase {
         try JSONDecoder().decode(Created.self, from: Data(json.utf8))
     }
 
+    func testOnlyUnacknowledgedIssueLaunchesWaitForRegistration() {
+        var accepted = CreationRegistration(acknowledged: true)
+        XCTAssertFalse(accepted.retryMissing())
+        var delayed = CreationRegistration(acknowledged: false)
+        XCTAssertTrue(delayed.retryMissing())
+        delayed.found()
+        XCTAssertFalse(delayed.retryMissing())
+        var lost = CreationRegistration(acknowledged: false)
+        for _ in 0..<120 { XCTAssertTrue(lost.retryMissing()) }
+        XCTAssertFalse(lost.retryMissing())
+    }
+
+    func testIssueLaunchKeepsCheckingAfterTheUsualTimeout() throws {
+        var item = creation()
+        XCTAssertEqual(AppModel.creationPoll(for: item, misses: 119), .milliseconds(500))
+        XCTAssertNil(AppModel.creationPoll(for: item, misses: 120))
+        item.issue = IssueRoute(host: try XCTUnwrap(GitHubHost("github.com")), owner: "luma", repo: "atlas", number: 42, url: nil)
+        XCTAssertEqual(AppModel.creationPoll(for: item, misses: 120), .seconds(5))
+        item.closed = true
+        XCTAssertEqual(AppModel.creationPoll(for: item, misses: 500), .seconds(5))
+        XCTAssertEqual(AppModel.creationPoll(for: item, misses: 0), .milliseconds(500))
+    }
+
+    func testClosedIssueCreationSavesOnlyAnUnsentDraftWithoutOpening() throws {
+        let model = AppModel()
+        let issue = IssueRoute(host: try XCTUnwrap(GitHubHost("github.com")), owner: "luma", repo: "atlas", number: 42, url: nil)
+        for prompted in [false, true] {
+            var item = creation(automatic: true, prompt: "Edited prompt")
+            item.issue = issue
+            item.pictures = [Data([1, 2])]
+            let pane = UUID().uuidString
+            let key = PaneKey(device: item.device, pane: pane)
+            defer { model.fleet.save(draft: nil, for: key) }
+            model.creations = [item]
+            model.closeCreation(item.id)
+            let created = try result(#"{"workspace":"w","pane":"\#(pane)","prompted":\#(prompted)}"#)
+            model.finishCreation(item.id, created)
+            let draft = model.fleet.cache.draft(item.device, pane: pane)
+            XCTAssertEqual(draft?.text, prompted ? nil : item.request.prompt)
+            XCTAssertEqual(draft?.pictures, prompted ? nil : item.pictures)
+            XCTAssertTrue(model.creations.isEmpty)
+            XCTAssertTrue(model.unsentIssuePrompts.isEmpty)
+            XCTAssertNil(model.pendingRoute)
+            XCTAssertNil(model.pendingWorkspace)
+            XCTAssertNil(model.notice)
+        }
+    }
+
     func testIssueWithoutPaneKeepsEditedPromptAfterOpeningWorkspace() throws {
         let model = AppModel()
         let previousAgent = model.recentAgent

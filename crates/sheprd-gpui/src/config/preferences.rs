@@ -80,6 +80,8 @@ pub(crate) enum Preference {
     SidebarLoad(status_bar::Detail),
     AgentCheckpoints(bool),
     ShowListeningPorts(bool),
+    /// `open_links_in`: whether web links open in the system browser or a Sheprd browser tab.
+    OpenLinksIn(LinkTarget),
     ShowAgentsHeader(bool),
     ShowChangesPanel(bool),
     /// The terminal backend used when creating a tab.
@@ -90,6 +92,7 @@ pub(crate) enum Preference {
     ShowRepositoryIcons(bool),
     ShowMenuBar(bool),
     ShowWindowControls(bool),
+    UseXwayland(bool),
     /// `status_icons`: the set agent status is drawn with.
     StatusIcons(StatusIcons),
     /// `[tab_labels] agent_title`: unnamed tabs show their agent's title.
@@ -126,6 +129,8 @@ pub(crate) enum Preference {
     ClipboardPosition(Option<ClipboardToastPosition>),
     /// `[terminal] padding_x` or `padding_y`: both sides of one axis.
     TerminalPadding(Axis, Sides),
+    SoundEnabled(bool),
+    SoundTheme(SoundTheme),
     /// `[sound] volume`, in percent.
     SoundVolume(u8),
     StatusBar(status_bar::Edit),
@@ -137,6 +142,8 @@ pub(crate) enum Preference {
     Suggestions(crate::suggestions::Switch, bool),
     /// `[updates] auto_update`: whether the updater installs and restarts into new releases on its own.
     AutoUpdate(bool),
+    /// `[updates] auto_update_clis`: whether installed coding agent CLIs update automatically in the background.
+    AutoUpdateClis(bool),
     /// `[updates] channel`: whether the updater also offers beta releases.
     UpdateChannel(UpdateChannel),
     /// One `[features]` flag.
@@ -157,9 +164,9 @@ pub(crate) enum Preference {
     /// `[sidebar] auto_workspace_groups`: whether open folders group the Git
     /// projects open beneath them without being listed.
     SidebarAutoWorkspaceGroups(bool),
-    /// `[sidebar] merge_hosts`: whether workspaces group by unique project
-    /// across all visible hosts and backends.
-    SidebarMergeHosts(bool),
+    /// `[sidebar] merge_hosts`: how workspaces from multiple hosts are grouped
+    /// (`by-host` / `false`, `merged` / `true`, or `hide-host`).
+    SidebarMergeHosts(MergeHosts),
     /// `[sidebar] device_footer`: when the sidebar draws its device footer.
     SidebarDeviceFooter(DeviceFooter),
     SidebarAgentTabNames(bool),
@@ -359,6 +366,17 @@ impl Config {
                 Preference::ShowListeningPorts(value) => {
                     (None, "show_listening_ports", Some(value.into()))
                 }
+                Preference::OpenLinksIn(target) => (
+                    None,
+                    "open_links_in",
+                    Some(
+                        match target {
+                            LinkTarget::System => "system",
+                            LinkTarget::BrowserTab => "browser-tab",
+                        }
+                        .into(),
+                    ),
+                ),
                 Preference::ShowAgentsHeader(value) => {
                     (None, "show_agents_header", Some(value.into()))
                 }
@@ -384,6 +402,7 @@ impl Config {
                 Preference::ShowWindowControls(value) => {
                     (None, "show_window_controls", Some(value.into()))
                 }
+                Preference::UseXwayland(value) => (None, "use_xwayland", Some(value.into())),
                 Preference::SmoothScroll(value) => (None, "smooth_scroll", Some(value.into())),
                 Preference::StatusIcons(value) => {
                     (None, "status_icons", Some(value.as_str().into()))
@@ -496,9 +515,15 @@ impl Config {
                 Preference::SidebarAutoWorkspaceGroups(value) => {
                     (Some("sidebar"), "auto_workspace_groups", Some(value.into()))
                 }
-                Preference::SidebarMergeHosts(value) => {
-                    (Some("sidebar"), "merge_hosts", Some(value.into()))
-                }
+                Preference::SidebarMergeHosts(mode) => (
+                    Some("sidebar"),
+                    "merge_hosts",
+                    Some(match mode {
+                        MergeHosts::ByHost => toml_edit::Value::from(false),
+                        MergeHosts::Merged => toml_edit::Value::from(true),
+                        MergeHosts::HideHost => toml_edit::Value::from("hide-host"),
+                    }),
+                ),
                 Preference::SidebarDeviceFooter(footer) => (
                     Some("sidebar"),
                     "device_footer",
@@ -555,6 +580,12 @@ impl Config {
                     let (key, value) = edit.entry()?;
                     (Some("remote"), key, Some(value))
                 }
+                Preference::SoundEnabled(enabled) => {
+                    (Some("sound"), "enabled", Some(enabled.into()))
+                }
+                Preference::SoundTheme(theme) => {
+                    (Some("sound"), "theme", Some(theme.as_str().into()))
+                }
                 Preference::SoundVolume(value) => {
                     if value > SoundConfig::MAX_VOLUME {
                         return Err(Error::InvalidSoundVolume.into());
@@ -567,6 +598,9 @@ impl Config {
                 }
                 Preference::AutoUpdate(value) => {
                     (Some("updates"), "auto_update", Some(value.into()))
+                }
+                Preference::AutoUpdateClis(value) => {
+                    (Some("updates"), "auto_update_clis", Some(value.into()))
                 }
                 Preference::UpdateChannel(channel) => {
                     (Some("updates"), "channel", Some(channel.as_str().into()))

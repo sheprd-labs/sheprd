@@ -401,6 +401,7 @@ chat-form-not-ready = The agent is not ready to receive this form
 chat-form-busy = Finish your current message before sending this form
 
 chat-file-open = Open
+chat-file-opening = Opening…
 # Selects the attachment in Finder (macOS) or its folder elsewhere.
 chat-file-reveal = Show in Finder
 chat-file-reveal-folder = Show in Folder
@@ -451,3 +452,31 @@ chat-sign-in-paste = Paste the { $label } in the message box and press Enter.
 chat-button-expired = { $label }, expired
 # The tooltip of an action button whose link has expired.
 chat-button-expired-hint = This link has expired
+
+chat-record-start = Record
+chat-record-stop = Stop { $time }
+chat-record-saving = Saving…
+chat-record-saved = Recording saved
+chat-record-failed = Recording failed
+chat-record-reveal = Show file
+chat-record-retry = Retry recording
+
+chat-text-save = Save
+chat-text-saving = Saving…
+chat-text-modified = Unsaved changes
+chat-text-open-error = Couldn’t open the text editor.
+chat-text-conflict = The file changed on disk. Copy your edits before reopening it.
+chat-text-save-error = Couldn’t save the file. { $error }
+chat-text-edit-limit = Edit skipped. Text must fit within 128 KiB and contain no null characters.
+chat-text-close = Discard unsaved changes?
+chat-text-cancel = Keep editing
+chat-text-discard = Discard
+chat-file-outside = Open externally
+chat-audio-play = Play
+chat-audio-pause = Pause
+chat-audio-error = Couldn’t play this audio. Try opening it externally.
+chat-push-approval = Allow a command to change push notifications?
+chat-push-approval-detail = This affects { $agent } in pane { $pane } on every paired device, including permission requests and errors. The request expires in one minute.
+chat-push-cancel = Cancel
+chat-settings-mute-push = Mute push notifications
+chat-settings-unmute-push = Unmute push notifications

@@ -3,7 +3,7 @@
 //! everywhere: `error: ...` as text, `{"ok": false, "message": ...}` as
 //! JSON. Only `serve`, `watch` and `log --follow` stream instead.
 
-use super::{Command, LogTarget, RepoAction, Target, watch};
+use super::{Command, LogTarget, RepoAction, Target, graph, graph::Action, watch};
 use crate::{
     Error, Result,
     approve::{self, Mode},
@@ -143,7 +143,12 @@ fn ensure_daemon(command: &Command, paths: &Paths, answer: &mut Answer) {
 /// Whether, once `command` succeeds, there are scripts for a daemon to run.
 pub(super) fn leaves_scripts_to_run(command: &Command) -> bool {
     match command {
-        Command::Approve { .. } | Command::RunNow { .. } => true,
+        Command::Approve { .. }
+        | Command::RunNow { .. }
+        | Command::Graph {
+            action: Action::Submit(_),
+            ..
+        } => true,
         Command::Repo {
             action: RepoAction::Add(repo),
             ..
@@ -175,8 +180,10 @@ fn print_error(command: &Command, error: &Error, out: &mut impl Write) -> io::Re
 
 fn json(command: &Command) -> bool {
     match command {
-        Command::Approve { json, .. }
+        Command::Graph { json, .. }
+        | Command::Approve { json, .. }
         | Command::Check { json, .. }
+        | Command::CheckDraft { json, .. }
         | Command::Disable { json, .. }
         | Command::Enable { json, .. }
         | Command::InstallSample { json, .. }
@@ -261,8 +268,34 @@ fn answer(command: &Command, paths: &Paths) -> Result<Answer> {
             Answer::of(text, &json!({ "samples": samples }))
         }
         Command::Check { file, .. } => check(file),
+        Command::CheckDraft { name, .. } => {
+            let plan = check_draft(name, io::stdin().lock())?;
+            Answer::of(&plan.text, &plan)
+        }
         _ => with_store(command, paths),
     }
+}
+
+pub(super) fn check_draft(
+    name: &str,
+    input: impl io::Read,
+) -> Result<sheprd_automation::report::DraftPlan> {
+    use sheprd_automation::{MAX_SCRIPT_BYTES, report::DraftPlan};
+    use std::io::Read as _;
+    super::personal::sanitize_filename(name)?;
+    let mut text = String::new();
+    input
+        .take(MAX_SCRIPT_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(Error::io("stdin"))?;
+    if text.len() as u64 > MAX_SCRIPT_BYTES {
+        return Err(sheprd_automation::Error::TooLarge {
+            size: text.len() as u64,
+            limit: MAX_SCRIPT_BYTES,
+        }
+        .into());
+    }
+    Ok(DraftPlan::build(&Source::new(name, text))?)
 }
 
 fn check(file: &Path) -> Result<Answer> {
@@ -279,6 +312,7 @@ fn check(file: &Path) -> Result<Answer> {
 
 fn needs_write_store(command: &Command) -> bool {
     match command {
+        Command::Graph { action, .. } => matches!(action, Action::Submit(_) | Action::Cancel(_)),
         Command::Status { .. }
         | Command::Runs { .. }
         | Command::RunShow { .. }
@@ -297,6 +331,7 @@ fn needs_write_store(command: &Command) -> bool {
         | Command::Samples { .. }
         | Command::Steps { .. }
         | Command::Check { .. }
+        | Command::CheckDraft { .. }
         | Command::Serve
         | Command::Watch => false,
         Command::Approve { .. }
@@ -324,6 +359,35 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
     };
     let settings = Settings::read(&paths.settings())?;
     match command {
+        Command::Graph { action, .. } => match action {
+            Action::Check(file) | Action::Submit(file) => {
+                let review = graph::review(paths, &store, file)?;
+                if matches!(action, Action::Check(_)) {
+                    return Answer::of(&review.text, &review);
+                }
+                graph::confirm(&settings, &review)?;
+                store.submit_graph(&review.id, &review.tasks)?;
+                Answer::done(format!("submitted graph {}", review.id), None)
+            }
+            Action::Show(id) | Action::Cancel(id) => {
+                if matches!(action, Action::Cancel(_)) {
+                    store.cancel_graph(id)?;
+                }
+                let tasks = store.graph_status(id)?;
+                let mut text = format!("Graph {id}\n");
+                for t in &tasks {
+                    let _ = writeln!(
+                        text,
+                        "{} {} run {} after {:?}",
+                        t.name,
+                        t.state,
+                        t.run.map_or_else(|| "-".into(), |r| r.to_string()),
+                        t.after
+                    );
+                }
+                Answer::of(text, &json!({"id":id,"tasks":tasks}))
+            }
+        },
         Command::Approve { file, hash, .. } => {
             let herdr = Herdr::new(settings.herdr.clone(), settings.herdr_session.clone());
             let mode = hash.as_deref().map_or(Mode::Terminal, Mode::Hash);
@@ -567,6 +631,7 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
         | Command::Samples { .. }
         | Command::Steps { .. }
         | Command::Check { .. }
+        | Command::CheckDraft { .. }
         | Command::SetTokensPerDay { .. }
         | Command::Serve
         | Command::Watch => Answer::of("", &Value::Null),

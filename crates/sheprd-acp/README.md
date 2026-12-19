@@ -16,6 +16,15 @@ sheprd-acp restore ENDPOINT  # recover the chat in its kept Herdr 2 shell
 
 `sheprd-acp --help` lists every option and key.
 
+## Virtual pods
+
+Virtual pods are off by default. Enable **Settings → Labs → Virtual pods**
+on desktop to group attached chats in a checkout and detect matching work
+in other worktrees and clones, including on connected hosts. Send `/pod` for a summary, `/pod off` to withdraw or `/pod on` to resume. The host exposes
+`sheprd-acp pod status`, `pod groups`, `pod plan PATH [SYMBOL]` and `pod staged`.
+See [virtual pods](../../docs/cli.md#virtual-pods) for scope,
+privacy and the limits of attribution.
+
 ## Scripted chats for recordings
 
 From the repository root, start a scripted chat in a terminal pane:
@@ -449,8 +458,15 @@ The same holds for two more agents, each through a translator of its own
   extension and Python SDK drive; OpenAI marks it experimental. Its modes are
   Codex's approval presets (Read Only, Auto, Full Access), its models and
   reasoning efforts come from `model/list` and go with each turn, and command,
-  file-change, and extra-access approvals become permission requests. A
-  configured model the account does not offer gives way to Codex's default.
+  file-change, extra-access and MCP tool approvals become permission requests.
+  For MCP tools the bridge handles Codex's empty `mcp_tool_call` confirmation
+  forms. Only an explicit **Allow once** approves a call. Dismissing the
+  question cancels it. Forms that request data or a sign-in URL remain
+  unsupported. A configured model the account does not offer gives way to
+  Codex's default.
+  For new threads, Sheprd sets the Codex sidebar title from the first
+  accepted prompt, up to 80 characters. An attachment alone uses its display
+  name. Resumed and forked threads keep their existing names.
   `--load` shows earlier messages from Codex's own rollout log, as for Claude.
 - **pi** (`@earendil-works/pi-coding-agent`) runs as `--mode rpc`, the JSON
   lines pi's `docs/rpc.md` documents. Which pi-family program starts is the
@@ -527,6 +543,11 @@ agent's slash commands complete after `/`, and Up and Down step through the
 session's earlier prompts, whichever client sent them. PgUp/PgDn and the mouse
 wheel scroll back through the transcript without changing the prompt.
 
+A [single-chat move](../../docs/chat-continuation.md) locks the original
+thread across restarts. Only an incoming thread with local move state can
+start with `--thread` without `--load`. Its first ordinary message carries
+the reviewed text through the existing quoted handoff mechanism.
+
 ## Choosing the agent
 
 Every built-in agent chat (whether started interactively, by another agent, or
@@ -571,6 +592,17 @@ A custom command (`-- COMMAND`) keeps agent switching off, and passing
 
 - Prompts sent while the agent works are queued and sent in order; cancelling
   ends the turn, declines pending permission requests, and holds the queue.
+- If a live agent ends a prompt with a DNS or offline error, the chat keeps
+  the turn open and retries in the same session. Codex connection and stream
+  failures without an HTTP status also qualify. Delays start at 2 seconds
+  and double up to 60 seconds, for at most 12 retries. Stop cancels the wait.
+  Every retry asks the agent to check what already ran and ask before
+  repeating an action whose outcome is uncertain. A dropped stream can hide
+  completed work. Before the first progress update, the retry includes the
+  original prompt for reference. After output, tool activity or a permission
+  request, it sends only the continuation instruction.
+  Guest prompts, agent slash commands, sign-in requests, usage limits and
+  exited processes do not trigger recovery.
 - The agent runs in its own process group and stops with the program.
 - The program advertises no file system, terminal, or elicitation support, so
   agents use their own tools; it answers only permission requests.

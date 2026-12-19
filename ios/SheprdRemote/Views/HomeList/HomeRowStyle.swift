@@ -50,10 +50,6 @@ final class HomeRowStyle {
     nonisolated static let railSymbolSide: CGFloat = Tokens.Icon.xs
     /// Offset from the row's leading text edge to the status symbol's leading edge.
     nonisolated static let railSymbolInset: CGFloat = 16
-    /// Diameter of the unread dot paired before the trailing timestamp.
-    nonisolated static let dotSide: CGFloat = Tokens.Size.unreadDot
-    /// Space between the unread dot and its paired timestamp.
-    nonisolated static let dotGap: CGFloat = 4
     /// Between items on a line.
     nonisolated static let itemGap: CGFloat = 6
     /// Between the title, preview, footer, and tag lines.

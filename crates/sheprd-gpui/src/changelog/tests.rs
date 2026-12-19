@@ -45,17 +45,16 @@ fn releases() -> Vec<ReleaseChanges> {
 }
 
 fn window(cx: &mut TestAppContext) -> (Entity<SheprdWindow>, &mut VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        crate::bind_keys(cx);
-        fixture_window(window, cx)
-    });
+    // Start in the reader so the single-column footer has no stale debug bounds.
+    cx.update(Changelog::hold_loading);
+    let (view, cx) = crate::update_panel::update_fixture(cx);
     cx.simulate_resize(size(px(1000.), px(800.)));
     (view, cx)
 }
 
 fn shown(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|window, cx| full_draw(window, cx).clear(cx));
-    view.read_with(cx, |view, _| view.update_reader.selected.clone())
+    view.read_with(cx, |view, _| view.update_window.reader.selected.clone())
 }
 
 #[test]
@@ -195,6 +194,42 @@ fn long_lists_scroll_inside_the_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dragging_the_recent_changes_thumb_scrolls_only_its_list(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+
+    let (view, cx) = window(cx);
+    cx.simulate_resize(size(px(720.), px(520.)));
+    let mut held = releases();
+    held[0].changes = (0..344)
+        .map(|i| Change {
+            kind: ChangeKind::Added,
+            text: format!("Change {i}"),
+        })
+        .collect();
+    cx.update(|_, cx| Changelog::hold(cx, held, "20261211.134", None));
+    draw_update_state(cx, &view, &State::Current);
+    let list = cx.debug_bounds("changelog-changes").unwrap();
+    let versions = cx.debug_bounds("changelog-versions").unwrap();
+    let first = cx.debug_bounds("changelog-version-0").unwrap();
+    let from = point(list.right() - px(5.), list.top() + px(4.));
+    let to = point(versions.center().x, list.bottom() + px(4.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    let last = cx.debug_bounds("changelog-change-343").unwrap();
+    assert!(list.contains(&last.center()), "{last:?} outside {list:?}");
+    assert_eq!(cx.debug_bounds("changelog-version-0"), Some(first));
+
+    cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    // A new press in the text must not pick up the previous drag.
+    cx.simulate_mouse_down(list.center(), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(from, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(from, MouseButton::Left, Default::default());
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    assert_eq!(cx.debug_bounds("changelog-change-343"), Some(last));
+}
+
+#[gpui::test]
 fn reading_shows_at_once_and_a_failure_keeps_the_updates_column(cx: &mut TestAppContext) {
     let (view, cx) = window(cx);
     cx.update(|_, cx| Changelog::hold_loading(cx));
@@ -259,7 +294,7 @@ fn a_small_window_or_an_unlisted_offer_keeps_the_single_column(cx: &mut TestAppC
     let reader = |view: &Entity<SheprdWindow>, state: State, at, cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
-                view.update_preview = Some(state);
+                view.update_window.preview = Some(state);
                 view.update_reader_shows(at, cx)
             })
         })
@@ -291,11 +326,11 @@ fn the_reader_shows_only_translated_text_under_en_xa() {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.open_app_update(false, window, cx);
-                view.update_preview = Some(State::Current);
+                view.update_window.preview = Some(State::Current);
                 cx.notify();
             })
         });
-        draw(cx);
+        draw(crate::update_panel::test_window(&view, cx));
         assert_translated("App Updates reader", &recorder.take(), &data);
     });
 }

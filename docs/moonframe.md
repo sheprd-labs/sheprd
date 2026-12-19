@@ -56,7 +56,7 @@ The window layout is defined in `crates/sheprd-gpui/moonframe/app`:
 | `mods/details/main.luau` | The optional worktree details pane, opened from the title bar with Moonframe tools enabled |
 | `mods/turns/main.luau` | The optional chat turn timeline in the left gutter, with Moonframe tools enabled, always shown once a prompt is sent (smaller ticks when the gutter is narrow): a tight stack of ticks in the gutter's middle, one per prompt, the prompt and the start of its reply on the card under the pointer, the turn being read marked, and a click back to a prompt. The shell floats it where Sheprd laid the gutter out |
 | `mods/build/main.luau` | Hosts the shared worktree build strip with its branch and pull request link |
-| `mods/new_worktree/main.luau` | The new worktree dialog's form, drawn over the window while it is open: name, first prompt and agent on the left; host, branch, base and backend on the right. Its listing tabs (existing, branch, PR, issues) are Sheprd's own |
+| `mods/new_worktree/main.luau` | All five tabs share a native New worktree window. The mod subscribes to `provider/sheprd_new_worktree` and opens its window through `app:window`. The `worktree_window` view reports native closes for the current session. New shows the two-column form. Existing, Branch, PR and Issues mount Sheprd’s search and results in the `worktree_listing` region. Picking a result prefills the form for review. Back returns to the filtered list. Only Create or Open starts work |
 | `mods/status/main.luau` | Hosts the classic status bar with `region = "status"`, including the version and update button, configured controls, and mod items |
 | `mods/panel/main.luau` | Hosts the classic right-hand panel with `region = "panel"`: each Sheprd mod's section placed there (`places = ["panel"]`, see [mods](mods.md#a-mod-panel-section)) and the changed files. The shell mounts it right of the terminals at the width Sheprd reports as `panel` (zero while closed), and Sheprd slides it, resizes it from its left edge, and leaves it out of the `body` region |
 | `components/sheprd-*.luau` | Reusable Luau rows, Orca status marks (working spinner, blocked question bubble, completed check and idle dot), and section headings for custom mods |
@@ -87,6 +87,44 @@ Sheprd's main region paints around page rectangles. Sidebar, toolbar and
 popover backgrounds remain solid. Adding a full-window background to the shell
 hides loaded pages, even when WebKit text and page captures look correct.
 
+## Moondata dashboard (development preview)
+
+Quit Sheprd first. From the repository root, run `just run-moondata` with
+Python 3.9+ and SQLite available. This uses your usual Sheprd profile and
+daemon. The recipe finds the Python runtime in Cargo's Moonframe checkout.
+Set `MOONFRAME_ROOT` to try a different trusted checkout's runtime.
+
+Click **Dashboard** at the right end of the status bar. The chart groups
+agents by status from the live sidebar feed. Page through **Needs your input**
+and **Workspaces with PRs**, then select a row to focus that agent or workspace.
+Drag the divider to resize the pane or press **×** to close it.
+
+**Allow read** gives Moondata permission to fetch public service health from
+[GitHub Status](https://www.githubstatus.com/api/v2/components.json).
+The dashboard sends no Sheprd data or credentials. The provider reads on
+open, reuses a saved result for five minutes and checks again on **Refresh**.
+Each segment represents one service. Hover to identify it or click the
+summary to see the full list. Affected services stay visible when collapsed.
+There is no periodic polling. Failed checks keep the last successful rows.
+Closing releases the selection. An in-flight request may still finish.
+
+**Manage access → Revoke read** withdraws permission and clears saved rows.
+The local Python process runs as your account. As in Studio, trusted mods
+can see published results. The connector, grant and SQLite cache live under
+`$XDG_STATE_HOME/moonframe/studio/<scope>` (default `~/.local/state` for
+`XDG_STATE_HOME`), scoped by Sheprd's config location and Moonframe profile.
+
+The `moondata` feature stages the stock layout plus
+`crates/sheprd-gpui/moonframe/moondata` in Cargo's build directory. Rebuild
+after editing the source files. Normal builds omit the mod and process
+provider. To test the offline permission flow, set `MOONFRAME_ROOT` and run
+`python3 -B crates/sheprd-gpui/moonframe/test_moondata.py`. Run
+`cargo test --locked -p sheprd-gpui --features moondata --lib moondata_dashboard`
+to check routing, refresh and visibility. This includes an offline test with
+the staged Python provider. It uses a temporary profile, grants and revokes
+access without closing the dashboard, and intercepts the outgoing read before
+it can contact GitHub.
+
 ## Project groups and Details
 
 Select **Groups** in the Spaces header on the local device. Use **+** to create a group and drag projects onto its folder. Clicking the folder name opens its own terminal workspace. The workspace’s agent instructions point to the current roster in `project-groups/groups.json` in Sheprd’s state directory. Removing a group returns its projects to **Ungrouped** and keeps their files and terminals. **Spaces** returns to the native sidebar.
@@ -102,8 +140,8 @@ workspace or an unknown status clears it. This is native
 (`crates/sheprd-gpui/src/window/edge_light.rs`), not a Luau mod: it follows
 both sides of each macOS window corner and uses square corners in fullscreen.
 
-**Settings > Indicators > Edge Lighting** offers **Show Edge Lighting** to
-switch the perimeter light off entirely. **Auto (status)**, a preset, or a
+It is off by default. **Settings > Indicators > Edge Lighting** offers
+**Show Edge Lighting** to switch the perimeter light on. **Auto (status)**, a preset, or a
 custom `#RRGGBB` color picks its tint; the stroke width (1–12 logical pixels)
 and trail length (5–50% of the perimeter) shape it. Off darkens the edge for
 agent interaction cues too. The same values are available as
@@ -132,12 +170,12 @@ Every non-classic Moonframe layout runs on Moonframe's `split-tree` component:
 
 - **Live drag resizing**: drag any split border between panes.
 - **Full-Canvas command centers**: `War Room`, `Factory Pipeline`, `Fleet Table`, `Chrono-River`, `Agent Arena`, and `Swarm Radar` open at 100% canvas width and unzoom to a resizable split when you click an agent/worktree or click **Split Pane**.
-- **⌘-drag pane moves**: hold **⌘** (or **Ctrl** on Linux/Windows) and drag any pane onto another pane's center to swap them, or onto its left/right/top/bottom edge to re-split the tree. Click **Save Layout** in the top-right bar to save the rearranged tree as a custom layout, or **Reset** to restore the layout's default splits.
+- **⌃⌥-drag pane moves**: hold **Ctrl+Option** (**Ctrl+Alt** on Linux/Windows) and drag any pane onto another pane's center to swap them, or onto its left/right/top/bottom edge to re-split the tree. Click **Save Layout** in the top-right bar to save the rearranged tree as a custom layout, or **Reset** to restore the layout's default splits.
 
 The top-right Layout Switcher lists the built-in window layouts alongside any
 user-created layouts discovered from `~/.config/sheprd/layouts/*.json` (via the
 `sheprd_layouts` provider). Click **+ New** in the Layout Switcher to save your
-current ⌘-dragged split tree or compose a slot-based layout (name, icon,
+current ⌃⌥-dragged split tree or compose a slot-based layout (name, icon,
 left/top/right panels, activity/status bar toggles, and an optional starter
 Luau mod in `~/.config/sheprd/mods/`), or drop a JSON file directly into
 `~/.config/sheprd/layouts/`:
@@ -183,7 +221,7 @@ terminals or chats.
 | `device_picker` | The device picker: `footer` (`label`, `initials` beside the activity bar, `hosts`, `connected`, `adding`, `settings` (its tooltip, without the bar), `aria`, `shown`, `width`), `online` and `wash` (the connected dot's and the current line's colors), `open`, and while open `sheet`: `activity` (`heading`, `overview`, `working`, `blocked`, `bars` of `working` and `blocked`, or `false` before a step was seen, and their `peak`), `heading`, `hint`, `selected` (the line the keys are on), `lines` (each `kind`: `all`, `device`, `session`, `add`, `note` or `error`; the lines the keys reach have `ordinal`, `key`, `label`, `detail`, `checked`, `enabled`, and `online`, a device its session `chip` (`word`, `session`, `open`, `hint`), a session `delete` (whether it can be deleted now); a note or error its `text`), and `adding` (cloud machines still being added) |
 | `moonframe_tools` | Whether the stock layout shows the editor, worktree details control and chat turn timeline |
 | `build` | The worktree a build came from: `worktree`, `branch`, `pr` |
-| `chat_turns` | The turns of the chat on screen (Herdr's focused pane when several are), or `null` while Moonframe tools are off, none shows, or no prompt has been sent yet. Its gutter is the room its reading column (`[chat] max_width`) leaves on the left, never under 32 pixels: the column narrows to leave that much, and the mod draws smaller ticks, without a card, in a gutter that narrow: `pane`; `left`, `top`, `width`, `height`, where the ticks go in the `main` region's coordinates: the gutter's width, and a stack only as tall as the ticks need at `spacing` points apart, in the gutter's middle (the whole gutter once they fill it), since the timeline spreads its ticks over the height it gets; `entries`, each prompt's `id` (its entry), `label`, which starts with its number among all the prompts (`3/340 · `) once their total is known, and the start of its reply as `summary`, once there is one. Prompts too old to be loaded are listed too, as the chat program names them; past 1,000 prompts, the first and the newest. A marker follows the first when prompts are left out or were deleted to bound the saved conversation: an entry with a `day`, which draws its tick longer, saying how many; a click on it goes to the newest left out, or past the deleted ones. `total` is how many prompts there are in all, when known, and `deleted` whether some are gone. And `selected`, the turn being read, or the one the chat is paging back to |
+| `chat_turns` | The turns of the chat on screen (Herdr's focused pane when several are), or `null` while Moonframe tools are off, none shows, or no prompt has been sent yet. Its gutter is the room its reading column (`[chat] max_width`) leaves on the left, never under 32 pixels: the column narrows to leave that much, and the mod draws smaller ticks, without a card, in a gutter that narrow: `pane`; `left`, `top`, `width`, `height`, where the ticks go in the `main` region's coordinates: the gutter's width, and a stack only as tall as the ticks need at `spacing` points apart, in the gutter's middle (the whole gutter once they fill it), since the timeline spreads its ticks over the height it gets; `entries`, each prompt's `id` (its entry), `label`, which starts with its number among all the prompts (`3/340 · `) once their total is known, and the start of its reply as `summary`, once there is one. Prompts too old to be loaded are listed too, as the chat program names them; past 1,000 prompts, the first and the newest. A marker follows the first when prompts are left out or were deleted to bound the saved conversation: an entry with a `day`, which draws its tick longer, saying how many; a click on it goes to the newest left out, or past the deleted ones. `total` is how many prompts there are in all, when known, and `deleted` whether some are gone. And `selected`, the turn being read, or the one the chat is paging back to. When `interactive` is true, the desktop draws the [interactive ruler](rich-chat.md#chat-timeline-and-worktree-history) in the gutter and the layout skips the turns mod |
 | `workspaces` | The selected device's, folded or not, in the sidebar's order: `id`, `number`, `label`, `branch`, `repo`, `repo_key`, `repo_tile` (initials and colors when repository icons are enabled), `linked`, `child` (shown under its checkout), `focused`, `agent_status`, `ahead`, `behind`, `added`, `removed`, `dirty`, `pr`, `pr_color` (the number's color for its state) |
 | `agents` | In Sheprd's sort: `name`, `kind` (`claude`, `codex`, ...), `status`, `state` (the status's word, when the agent's integration shows one), `title`, `pane`, `pane_name`, `workspace`, `workspace_label`, `tab`, `focused`, `unread` (a reply no one read), `drafted` (its chat holds a draft not sent) |
 | `agent_sort` | `grouped` or `priority` |
@@ -203,7 +241,7 @@ runs only the views that read them:
 | --- | --- |
 | `app.sheprd_device_load` | Each listed device's load by its `id`, apart from `app.sheprd` so that a sample, every few seconds, runs only the views that show it: in the shape of `app.sheprd_load`, `cpu` and `memory` while the load is shown, and `gpu`, with `busy` and `memory`, while the sidebar shows the GPU, with their `history` and `meter` once `sidebar_load = "detailed"`. A device without a reading has no entry |
 | `app.sheprd_load` | The selected host's load as Sheprd's own status bar shows it, or `nil` while hidden: `cpu` and `memory` as percentages with `cpu_color` and `memory_color`, the labels `cpu_label` and `memory_label` in `label_color`, and while the bar is detailed `history` (the CPU sparkline, oldest first: `value` as a fraction and `color`, or `false` before it is sampled), `meter` (memory: `used`, `color`) and `track`; `unavailable` when the host never answered. While the GPU is shown and the host has a card, `gpu` holds its line, alone when CPU and memory are hidden: `busy` and `memory` (video memory) as percentages with `busy_color` and `memory_color`, the labels `busy_label` and `memory_label` in `label_color`, and while its detail is detailed `history` (of `busy`), `meter` (of `memory`) and `track` |
-| `app.sheprd_new_worktree` | The open new worktree dialog's form, `nil` while it is closed or on a listing tab: `session` (new per opening, for the fields' ids), `title`, `repo`, `tabs` (`key`, `label`, `count`, `enabled`, `selected`), `captions`, `name` (`placeholder`), `branch` (`value`, as Sheprd formats it), `prompt` (`placeholder`, and `unasked`, why a typed prompt would not be sent), `hosts` (`rows` and, while `open`, `rest`: `id`, `label`, `cpu` as a fraction, `level` `ok`/`warn`/`critical`, `spare` cores, `tag`, `picked`, `online`; a new machine from a cloud provider is a row with `sandbox`, its index, instead of `id`; and `more`, the field's words), `base` (`label`, `commit`, `enabled`, `note`, `open`, `rows` of `index`, `label`, `commit`, `chosen`), `backends` (`key`, `label`, `on`, `enabled`), `t3_note`, `landing` (`terminal` and `chat`, each `label` and `tiles` of `key`, `label`, `icon`, `on`), `folder`, `creates`, `create`, `create_send`, `armed`, `waiting`, `error`. A copy of `main.luau` under `~/.config/sheprd` whose code (comments aside) does not mount `new_worktree` keeps Sheprd's own form |
+| `app.sheprd_new_worktree` | The New worktree window's state is `nil` while closed. Its fields include `listing` (the source key while searching, `nil` on a form), `review` (the picked source’s `key`, `label`, whether the branch is `editable`, and a `shell_only` explanation for an existing Herdr 1 checkout), `session` (new per opening, for the fields' ids), `raise` (increments when the user asks to bring the existing draft forward), `title`, `repo`, `tabs` (`key`, `label`, `count`, `enabled`, `selected`, `hint`), `captions`, `name` (`placeholder` and prefilled `value`), `branch` (`value`, as Sheprd formats it), `prompt` (`placeholder`, and `unasked`, why a typed prompt would not be sent), `hosts` (`rows` and, while `open`, `rest`: `id`, `label`, `cpu` as a fraction, `level` `ok`/`warn`/`critical`, `spare` cores, `tag`, `picked`, `online`; a new machine from a cloud provider is a row with `sandbox`, its index, instead of `id`; and `more`, the field's words), `base` (`label`, `commit`, `enabled`, `note`, `open`, `rows` of `index`, `label`, `commit`, `chosen`), `backends` (`key`, `label`, `on`, `enabled`), `backend_hint`, `t3_note`, `landing` (`terminal` and `chat`, each `label` and `tiles` of `key`, `label`, `icon`, `on`), `folder`, `creates`, `create`, `create_send`, `armed`, `waiting`, `error`. Sheprd uses its classic dialog if your saved layout still mounts `new_worktree` or your saved mod omits `worktree_listing` or `worktree_window` |
 | `app.sheprd_theme` | `accent`, `active`, `added` and `removed` (change counts), `background`, `danger`, `dirty` and `dirty_ink` (the uncommitted-work chip), `foreground`, `muted`, `on_accent` and `on_muted` (text over those), `sidebar`, `sidebar_size` (the named size nearest the sidebar font's size over the UI size), `status` (each agent status's color), `subtext`, `success`, `surface`, `warning` |
 
 Moonframe's own widgets follow Sheprd's theme and UI font without reading these.
@@ -212,11 +250,11 @@ Moonframe's own widgets follow Sheprd's theme and UI font without reading these.
 
 ## Menus
 
-The menu bar is Sheprd's own, as its window has it (Sheprd, File, Edit, View,
-Terminal, Window), with Moonframe's Developer menu before
-Window: Developer Mode and, while it is on, Components, Reload Modules, Undo
-and Redo, Inspect Element, Developer Tools and Slow Animations. A menu item reaches Sheprd
-wherever the focus is, in the Luau layout or a terminal.
+Moonframe uses Sheprd’s menus (Sheprd, File, Edit, View, Terminal, Workspace,
+Tab, Pane, Agent, Tools, Window, Help) and adds **Developer** before **Window**.
+Turn on **Developer Mode** there to access Components, Reload Modules, Undo
+and Redo, Inspect Element, Developer Tools and Slow Animations. Menu actions
+reach Sheprd whether focus is in the Luau layout or a terminal.
 
 ## Asking Sheprd for something
 
@@ -244,7 +282,7 @@ Send a message with `to = "provider:sheprd"`:
 | `{ chat_turn = pane, revision = id }` | Scrolls the chat in `pane` back to the prompt `id`, as the revision timeline sends it with `select = { chat_turn = pane }`. One not loaded yet is paged back to, unless the user scrolls away meanwhile. A prompt the chat no longer has is left alone |
 | `{ device_key = key }` | A key the open picker took (`up`, `down`, `left`, `right`, `enter`, `backspace`, `delete`, `escape`), as Sheprd's own picker reads it |
 | `{ devices_overview = true }` | Opens the Devices overview, as the picker's activity card does |
-| `{ new_worktree = what, ... }` | Edits the open new worktree dialog's form, which creates as Sheprd's own does: `name`, `branch` and `prompt` with the text as `value`; `host` with its `id`; `sandbox` and `base` with a row's `index`; `backend` and `landing` with a `key` from the state; `tab` with a tab's `key` (a listing tab hands the dialog to Sheprd); `more_hosts`, `base_list`, `submit` and `cancel` alone |
+| `{ new_worktree = what, ... }` | Edits the open New worktree window using `name`, `branch` and `prompt` with the text as `value`; `host` with its `id`; `sandbox` and `base` with a row's `index`; `backend` and `landing` with a `key` from the state; `tab` with a tab's `key` (sending the current tab from a review returns to its results); `more_hosts`, `base_list`, `submit` and `cancel` alone |
 | `{ usage = id }`, `{ usage_refresh = true }` | Opens a usage provider's panel above the status bar, or reads usage again |
 
 A row on another device adds `endpoint = id` to its message; without it the
@@ -270,8 +308,8 @@ runs several times slower. GPUI times every frame in either window, so the same
 line reads both:
 
 ```sh
-SHEPRD_MOONFRAME=1 ZED_MEASUREMENTS=1 RUST_LOG=moonframe::perf=debug target/release/sheprd
-ZED_MEASUREMENTS=1 target/release/sheprd --classic
+SHEPRD_MOONFRAME=1 GPUI_MEASUREMENTS=1 RUST_LOG=moonframe::perf=debug target/release/sheprd
+GPUI_MEASUREMENTS=1 target/release/sheprd --classic
 ```
 
 `frame duration` is one frame's draw and present. `moonframe::perf` adds what

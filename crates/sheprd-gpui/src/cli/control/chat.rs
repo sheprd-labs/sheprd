@@ -4,6 +4,11 @@ use std::ffi::OsString;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatCommand {
+    Inbox {
+        pane: Option<String>,
+        action: Option<sheprd_chat_protocol::inbox::Action>,
+        until_ms: Option<u64>,
+    },
     /// The window's chat panes and how each shows.
     Status,
     /// Open a tab running a chat with `agent`, else the caller's own
@@ -14,11 +19,13 @@ pub enum ChatCommand {
         pane: Option<String>,
         /// A brief it starts with, as another agent's first prompt.
         brief: Option<BriefSource>,
+        no_push: bool,
     },
     NewSpace {
         agent: Option<sheprd_chat_protocol::Agent>,
         label: String,
         brief: Option<BriefSource>,
+        no_push: bool,
     },
     /// List the earlier sessions of a project a chat can continue, or
     /// continue one, by its session id, in a new chat tab.
@@ -40,6 +47,13 @@ pub enum ChatCommand {
     },
     /// The person's text shortcuts, which every chat's composer offers.
     Shortcuts,
+    Commands {
+        pane: Option<String>,
+    },
+    /// The agent's previous prompt suggestions in this chat.
+    Suggestions {
+        pane: Option<String>,
+    },
     /// Star or unstar a pane's agent.
     Favorite {
         switch: Switch,
@@ -116,13 +130,82 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
     };
     let switch = match verb.to_str() {
         Some("status" | "list") => return Ok(ChatCommand::Status),
+        Some("push") => {
+            use sheprd_chat_protocol::inbox::Action;
+            let pane = args.text_option("--pane")?;
+            let action = match args.optional_text()?.as_deref() {
+                None => None,
+                Some("on") => Some(Action::UnmutePush),
+                Some("off") => Some(Action::MutePush),
+                _ => return Err(CliError::InvalidValue("chat push")),
+            };
+            return Ok(ChatCommand::Inbox {
+                pane,
+                action,
+                until_ms: None,
+            });
+        }
+        Some("inbox") => {
+            use sheprd_chat_protocol::inbox::Action;
+            let pane = args.text_option("--pane")?;
+            let until_ms = args
+                .text_option("--until-ms")?
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| CliError::InvalidValue("--until-ms"))
+                })
+                .transpose()?;
+            let action = match args.optional_text()?.as_deref() {
+                None => None,
+                Some("settle") => Some(Action::Settle),
+                Some("snooze") => Some(Action::Snooze),
+                Some("wake" | "reopen") => Some(Action::Wake),
+                Some("undo") => Some(Action::Undo),
+                Some("cancel") => Some(Action::Cancel),
+                Some("failover") => {
+                    let agent = args
+                        .optional_text()?
+                        .ok_or(CliError::InvalidValue("AGENT"))?
+                        .to_ascii_lowercase()
+                        .parse()
+                        .map_err(|_| CliError::InvalidValue("AGENT"))?;
+                    Some(Action::RequestFailover(agent))
+                }
+                _ => return Err(CliError::InvalidValue("chat inbox")),
+            };
+            if (action == Some(Action::Snooze)) != until_ms.is_some() {
+                return Err(CliError::InvalidValue("--until-ms"));
+            }
+            return Ok(ChatCommand::Inbox {
+                pane,
+                action,
+                until_ms,
+            });
+        }
         Some("shortcuts") => return Ok(ChatCommand::Shortcuts),
+        Some("commands") => {
+            return Ok(ChatCommand::Commands {
+                pane: args.text_option("--pane")?,
+            });
+        }
+        Some("suggestions") => {
+            return Ok(ChatCommand::Suggestions {
+                pane: args.text_option("--pane")?,
+            });
+        }
         Some("pr") => return pull_requests(args).map(ChatCommand::PullRequests),
         Some("rail") => return super::rail::rail(args).map(ChatCommand::Rail),
         Some("new") => {
             let pane = args.text_option("--pane")?;
             let space = args.text_option("--new-space")?;
+            let no_push = args.flag("--no-push");
             let brief = brief(args)?;
+            if no_push && brief.is_none() {
+                return Err(CliError::MissingArgument {
+                    command: "chat new --no-push",
+                    what: "--prompt or --prompt-file",
+                });
+            }
             let agent = args
                 .optional_text()?
                 .map(|agent| agent.parse())
@@ -136,9 +219,15 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                     agent,
                     label,
                     brief,
+                    no_push,
                 });
             }
-            return Ok(ChatCommand::New { agent, pane, brief });
+            return Ok(ChatCommand::New {
+                agent,
+                pane,
+                brief,
+                no_push,
+            });
         }
         Some("resume") => {
             let pane = args.text_option("--pane")?;

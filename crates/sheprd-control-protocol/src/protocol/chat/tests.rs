@@ -4,6 +4,16 @@ use crate::protocol::{Call, Caller, Request, Response};
 
 #[test]
 fn chat_requests_have_a_stable_wire_form() {
+    let op = ChatOp::Inbox {
+        pane: Some("p".into()),
+        action: Some(sheprd_remote_control::control::inbox::Action::Wake),
+        until_ms: None,
+    };
+    assert_eq!(
+        serde_json::from_str::<ChatOp>(&serde_json::to_string(&op).unwrap()).unwrap(),
+        op
+    );
+
     let request = Request::Chat(Call {
         caller: Caller::default(),
         op: ChatOp::View {
@@ -42,6 +52,7 @@ fn chat_replies_round_trip() {
     for reply in [
         Reply::Chats {
             chats: vec![ChatInfo {
+                creator_pane_id: Some("w2:p2".into()),
                 backend: None,
                 service: None,
                 pane_id: "w1:p1".into(),
@@ -77,6 +88,7 @@ fn chat_new_has_a_stable_wire_form() {
     let request = Request::Chat(Call {
         caller: Caller::default(),
         op: ChatOp::New {
+            no_push: false,
             agent: Some("claude".into()),
             pane: None,
             prompt: None,
@@ -93,6 +105,7 @@ fn chat_new_has_a_stable_wire_form() {
     assert_eq!(
         like,
         ChatOp::New {
+            no_push: false,
             agent: None,
             pane: Some("w1:p2".into()),
             prompt: None,
@@ -126,6 +139,7 @@ fn chat_convert_has_a_stable_wire_form() {
 mod brief;
 mod resume;
 mod shortcuts;
+mod suggestions;
 mod switch;
 
 #[test]

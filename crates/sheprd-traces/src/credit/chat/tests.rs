@@ -111,6 +111,26 @@ fn a_chat_gets_its_prompt_spend_hour_and_factors() {
 }
 
 #[test]
+fn a_chat_gets_the_last_day_by_clock_hour() {
+    let now = 500 * HOUR;
+    let credit = credit(&chat("opus", "high"), &learned(now), "").unwrap();
+    let day = credit.day.unwrap();
+    assert_eq!(day.hours.len(), 24);
+    let running = day.hours[23].start;
+    assert!(
+        running <= now && now - running < HOUR,
+        "the running hour is last"
+    );
+    let previous = &day.hours[22];
+    assert!(
+        previous.used > 0. && previous.amount.ends_with('%'),
+        "{day:?}"
+    );
+    assert_eq!(day.hours[0].amount, "0%");
+    assert!(day.total.ends_with('%'));
+}
+
+#[test]
 fn a_light_draft_suggests_a_lighter_model_and_deep_work_a_stronger_one() {
     let estimate = learned(500 * HOUR);
     let light = suggestion(
@@ -175,4 +195,56 @@ fn a_chat_without_a_known_model_has_none() {
     .unwrap();
     assert_eq!(json["suggestion"]["need"], "light");
     assert_eq!(json["basis"], "partly");
+}
+
+#[test]
+fn pace_formats_over_under_and_exhausted_windows() {
+    let now = 1_000 * HOUR;
+    let week_s = 7 * 86_400;
+    let make = |used: f64| {
+        let reads = [PlanRead {
+            at: now,
+            host: "local".into(),
+            provider: "claude".into(),
+            account: None,
+            window: "weekly".into(),
+            used,
+            resets_at: Some(now + week_s * 500),
+            length_s: Some(week_s),
+        }];
+        let estimate = estimate(&reads, &[], &[], now);
+        credit(&chat("opus", "high"), &estimate, "")
+            .unwrap()
+            .pace
+            .unwrap()
+    };
+
+    let fast = make(75.);
+    assert_eq!(fast.rate, "1.5×");
+    assert_eq!(fast.window, PaceWindow::Weekly);
+    assert_eq!(fast.runs_out.as_deref(), Some("1d 4h"));
+    assert_eq!(fast.resets_in, "3d 12h");
+    assert!(!fast.exhausted);
+
+    let even = make(51.);
+    assert_eq!(even.rate, "1.0×");
+    assert_eq!(even.runs_out, None, "on-pace does not warn");
+    assert!(!even.exhausted);
+
+    let slow = make(30.);
+    assert_eq!(slow.rate, "0.6×");
+    assert_eq!(slow.runs_out, None);
+    assert!(!slow.exhausted);
+
+    let spent = make(100.);
+    assert_eq!(spent.rate, "2.0×");
+    assert_eq!(spent.runs_out, None);
+    assert!(spent.exhausted);
+
+    assert_eq!(pace_rate(0.04), "<0.1×");
+    assert_eq!(pace_rate(1.54), "1.5×");
+    assert_eq!(pace_rate(12.4), "12×");
+    assert_eq!(countdown(47 * 60), "47m");
+    assert_eq!(countdown(2 * 3600 + 53 * 60), "2h 53m");
+    assert_eq!(countdown(28 * 3600), "1d 4h");
 }

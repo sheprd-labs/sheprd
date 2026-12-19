@@ -8,6 +8,9 @@ local file_icon = use "sheprd-file-icon"
 -- the same rhythm from top to bottom.
 local ROW = 22
 
+-- The lift of the selected row, as the Agents panel lifts its selected card.
+local LIFT_SHADOW = "0 1px 2px #0000000f, 0 3px 10px #00000014"
+
 local function list_row()
 	return ui.row {
 		align = "center", gap = "small", height = ROW, shrink = false,
@@ -264,7 +267,7 @@ local function shared_notice(focused)
 		else `This workspace works in the same folder as {other}: both see the same files, index, and branch.`
 	return ui.column {
 		gap = "small",
-		ui.text { "Not a linked worktree", weight = "semibold", tone = if focused.shared_checkout == "contended" then "warning" else nil },
+		ui.text { "Shared checkout", weight = "semibold", tone = if focused.shared_checkout == "contended" then "warning" else nil },
 		ui.text { text, tone = "muted", wrap = true },
 		choice("New worktree…", { command = "new_worktree" }, "provider:sheprd"),
 	}
@@ -382,14 +385,10 @@ local function agent_card(agent: any, theme: any)
 	local activity = agent_activity(agent, title)
 	local focused = agent.focused == true
 	local blocked = status == "blocked"
-	local border_color = if focused
-		then (theme.accent or theme.muted)
-		elseif blocked and theme.danger then `{theme.danger}66`
+	local border_color = if blocked and theme.danger then `{theme.danger}66`
 		elseif theme.sidebar then `{theme.sidebar}00`
 		else nil
-	local background = if focused
-		then (if theme.foreground then `{theme.foreground}14` else theme.active)
-		else nil
+	local background = if focused then (theme.background or theme.active) else nil
 	return ui.column {
 		class = "details-agent",
 		selected = focused,
@@ -405,6 +404,7 @@ local function agent_card(agent: any, theme: any)
 			border = "all",
 			border_color = border_color,
 			background = background,
+			shadow = if focused then LIFT_SHADOW else nil,
 		},
 		ui.row {
 			align = "center",

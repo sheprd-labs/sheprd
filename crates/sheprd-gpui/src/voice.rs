@@ -6,7 +6,7 @@ pub(crate) mod listen;
 #[cfg(test)]
 mod live_tests;
 pub(crate) mod reply;
-mod stream;
+pub(crate) mod stream;
 mod system;
 pub(crate) mod transcribe;
 mod wav;
@@ -50,6 +50,8 @@ pub(crate) enum Error {
     TranscriptionUnreadable,
     #[error("The transcription provider returned HTTP {0}: {1}")]
     TranscriptionStatus(u16, String),
+    #[error("{0}")]
+    Microphone(String),
     #[error(transparent)]
     Account(#[from] sheprd_remote_control::app::voice::Error),
     #[error(transparent)]

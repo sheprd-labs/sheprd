@@ -39,7 +39,7 @@ impl SettingsWindow {
                         && this.navigation_width.drag(
                             Side::start(),
                             event.bounds,
-                            event.event.position.x,
+                            crate::panel_resize::edge_x(event, cx),
                         )
                     {
                         cx.notify();
@@ -611,6 +611,10 @@ impl SettingsWindow {
         if section == Section::TextShortcuts {
             self.open_text_shortcuts_page(cx);
         }
+        #[cfg(feature = "mcp")]
+        if matches!(section, Section::Mcp | Section::Browser) {
+            self.open_gateway(cx);
+        }
         if section == Section::Providers {
             self.open_providers(cx);
         }
@@ -626,6 +630,11 @@ impl SettingsWindow {
             self.open_fleet(cx);
         } else {
             self.close_fleet();
+        }
+        if section == Section::Vault {
+            self.open_vault_page(cx);
+        } else {
+            self.close_vault_page();
         }
         self.body_scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);

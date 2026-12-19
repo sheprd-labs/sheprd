@@ -1,7 +1,7 @@
 -- The window's layout. Everything here is yours to move, and each part is a
 -- mod in mods/: copy one to ~/.config/sheprd/mods to change it.
 -- Built on Moonframe's `split-tree` so every non-classic layout supports live
--- resizing, full-canvas command centers, Cmd-drag pane swap/re-split, and
+-- resizing, full-canvas command centers, Ctrl+Option-drag pane swap/re-split, and
 -- one-click saving to ~/.config/sheprd/layouts/*.json.
 
 local LAYOUTS_PROVIDER = "provider:sheprd_layouts"
@@ -18,9 +18,9 @@ local WORKTREES_LEAST = 120
 
 local LAYOUTS = {
 	{ id = "classic",        name = "Classic",          origin = "Sheprd default · Stacked worktrees over agents",          icon = "panel-left" },
-	{ id = "three_pane",     name = "Three-Pane",       origin = "⌘-draggable worktrees, agents & body side-by-side",        icon = "columns-2" },
+	{ id = "three_pane",     name = "Three-Pane",       origin = "⌃⌥-draggable worktrees, agents & body side-by-side",       icon = "columns-2" },
 	{ id = "settled_stream", name = "Settled Stream",   origin = "Inspired by T3 Code & iOS Agent View · Active + Settled",  icon = "layers" },
-	{ id = "project_dock",   name = "Project Dock",     origin = "Inspired by Conductor & Finder Columns (⌘-draggable)",     icon = "folder" },
+	{ id = "project_dock",   name = "Project Dock",     origin = "Inspired by Conductor & Finder Columns (⌃⌥-draggable)",    icon = "folder" },
 	{ id = "host_dock",      name = "Host Dock",        origin = "Per-machine rail & deck · always separated by host",       icon = "panel-left" },
 	{ id = "host_matrix",    name = "Host Matrix",      origin = "Full-canvas columns per host · unmerged machine view",     icon = "columns-2" },
 	{ id = "pipeline",       name = "Factory Pipeline", origin = "Full-canvas Kanban · Needs You → Working → Review",        icon = "rows-2" },
@@ -157,7 +157,7 @@ local function default_tree_for(layout_id: string, meta: any)
 	return split_node("s-settled", "row", leaf("settled_agents", 344), leaf("body"))
 end
 
--- Binary split-tree helpers for live Cmd-drag swap & re-split (modeled on Moonframe PR #362)
+-- Binary split-tree helpers for live Ctrl+Option-drag swap & re-split (modeled on Moonframe PR #362)
 local function zone_at(x: number, y: number): string
 	local left_d, right_d, top_d, bot_d = x, 1 - x, y, 1 - y
 	local best = math.min(left_d, right_d, top_d, bot_d)
@@ -475,7 +475,10 @@ return mod {
 
 	update = function(state, msg)
 		if type(msg) ~= "table" then return end
-		if msg.left then
+		if msg.dashboard ~= nil then
+			state.dashboard = msg.dashboard == true
+			return state, { { to = "dashboard", msg = { visible = state.dashboard } } }
+		elseif msg.left then
 			state.activity_bar = msg.activity_bar
 			state.build = msg.build
 			state.devices = msg.devices or 0
@@ -765,7 +768,7 @@ return mod {
 			grow = true,
 			gap = "none",
 			region "body",
-			if sheprd.moonframe_tools and sheprd.chat_turns then ui.row {
+			if sheprd.moonframe_tools and sheprd.chat_turns and not sheprd.chat_turns.interactive then ui.row {
 				float = { top = sheprd.chat_turns.top, left = sheprd.chat_turns.left },
 				width = sheprd.chat_turns.width,
 				height = sheprd.chat_turns.height,
@@ -809,10 +812,15 @@ return mod {
 		local show_status = if is_custom then (meta.show_status_bar ~= false) else true
 		local act_w = if show_activity then state.activity_bar else 0
 
+		local moondata = app.capabilities and app.capabilities.moondata
 		local status_row = if show_status then ui.row {
 			height = state.status_bar, shrink = false, gap = "none",
 			style = { background = theme.surface },
 			ui.column { grow = true, gap = "none", ui.mount "status" },
+			if moondata then ui.button {
+				label = "Dashboard", icon = "layout-grid", small = true, variant = "ghost",
+				tooltip = "Worktrees and GitHub health", msg = { dashboard = not state.dashboard },
+			} else false,
 		} else false
 
 		local workspace_row
@@ -875,7 +883,7 @@ return mod {
 			} else classic_row
 		else
 			-- All modern & custom layouts run on Moonframe 1.10's `split-tree`:
-			-- resizable splits, Cmd-drag pane swap & re-split, and Full-Canvas zoom!
+			-- resizable splits, Ctrl+Option-drag pane swap & re-split, and Full-Canvas zoom!
 			-- Respect host sidebar collapse (`sidebar_visible == false`), activity
 			-- sections (`sheprd.section`), and compact/nested `region "sidebar"`.
 			local root = current_root
@@ -889,7 +897,9 @@ return mod {
 				elseif overview and not overview_split_open then overview.mod
 				else nil
 			local can_rearrange = zoomed == nil and not host_sidebar_region and not is_leaf(root)
-			local cmd_held = app and app.modifiers and app.modifiers.secondary == true
+			local rearrange_held = app and app.modifiers
+				and app.modifiers.ctrl == true
+				and app.modifiers.alt == true
 			local drop_label = nil
 			if state.drop and state.drop.zone then
 				local target_title = PANE_TITLES[state.drop.target] or state.drop.target or "Pane"
@@ -941,11 +951,11 @@ return mod {
 					zoomed = zoomed,
 					min_width = 180,
 					min_height = 120,
-					carry_on = if can_rearrange then "secondary" else false,
+					carry_on = if can_rearrange and rearrange_held then "alt" else false,
 					carry_end = { action = "carry_end" },
 					accept = { action = "pane_drop", layout_id = layout_id, created_seq = created_seq, root = root },
 					scope = TREE_SCOPE,
-					movable = can_rearrange and cmd_held,
+					movable = can_rearrange and rearrange_held,
 					drop_target = state.drop and state.drop.target,
 					drop_zone = state.drop and state.drop.zone,
 					drop_area = state.drop and state.drop.area,
@@ -980,6 +990,14 @@ return mod {
 			}
 		end
 
+		if moondata and state.dashboard then
+			workspace_row = ui.hsplit {
+				id = "moondata-dashboard",
+				ui.pane { min = 300, workspace_row },
+				ui.pane { size = 420, min = 340, fixed = true, ui.mount "dashboard" },
+			}
+		end
+
 		return ui.column {
 			grow = true,
 			gap = "none",
@@ -990,8 +1008,6 @@ return mod {
 			switcher_btn,
 			if layouts_enabled and not state.zen then ui.mount "move_cue" else false,
 			if not state.zen then ui.mount "build" else false,
-			-- The new worktree dialog, over the whole window while open.
-			ui.mount "new_worktree",
 		}
 	end,
 }

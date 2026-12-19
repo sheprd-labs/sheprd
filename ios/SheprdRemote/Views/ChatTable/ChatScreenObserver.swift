@@ -20,8 +20,10 @@ final class ChatScreenObserver {
         let agent: String
         let draft: Draft?
         let isWorking: Bool
-        let commandNames: [String]
+        let commands: [SlashCommand]
+        let hasModel: Bool
         let nextStep: NextStep.Offer?
+        let railEntry: EntryId?
     }
 
     private(set) var hasTranscript = false
@@ -38,6 +40,7 @@ final class ChatScreenObserver {
     private(set) var activeQuestion: Permission?
     private(set) var auth: AuthPrompt?
     private(set) var workspacePill: WorkspacePill?
+    private(set) var recommendations: NextStep.Recommendations?
     /// The pull request of the branch the workspace has out, with the
     /// state the computer's badge gives it.
     private(set) var branchPullRequest: Home.PullRequest?
@@ -104,6 +107,7 @@ final class ChatScreenObserver {
 
     private struct Snapshot {
         var workspacePill: WorkspacePill?
+        var recommendations: NextStep.Recommendations?
         var branchPullRequest: Home.PullRequest?
         var computer: Computer?
         var terminal: TerminalItem?
@@ -112,6 +116,7 @@ final class ChatScreenObserver {
         var backendName: String?
         var problem: String?
         var stale: Bool
+        var olderPrompts: Int
         var raw: Transcript?
         var live: Transcript?
         var pushedQuestion: Permission?
@@ -161,6 +166,7 @@ final class ChatScreenObserver {
             }
             return Snapshot(
                 workspacePill: (item?.workspace ?? term?.workspace).map { WorkspacePill(id: $0.id, label: $0.label) },
+                recommendations: item?.chat.recommendations,
                 branchPullRequest: (item?.workspace ?? term?.workspace)?.pullRequest,
                 computer: item?.computer ?? term?.computer,
                 terminal: term,
@@ -169,6 +175,7 @@ final class ChatScreenObserver {
                 backendName: item?.chat.backendName,
                 problem: store.problem,
                 stale: store.stale,
+                olderPrompts: ChatTurns.promptCount(in: store.history.entries),
                 raw: raw,
                 live: live,
                 pushedQuestion: pushed,
@@ -188,6 +195,7 @@ final class ChatScreenObserver {
         }
 
         if workspacePill != snap.workspacePill { workspacePill = snap.workspacePill }
+        if recommendations != snap.recommendations { recommendations = snap.recommendations }
         if branchPullRequest != snap.branchPullRequest { branchPullRequest = snap.branchPullRequest }
         if computer?.device != snap.computer?.device || computer?.name != snap.computer?.name {
             computer = snap.computer
@@ -236,7 +244,7 @@ final class ChatScreenObserver {
         let nextSubtitle = Self.sessionLine(live)
         if subtitle != nextSubtitle { subtitle = nextSubtitle }
 
-        let nextPrompts = ChatTurns.promptCount(in: raw.entries)
+        let nextPrompts = snap.olderPrompts + ChatTurns.promptCount(in: raw.entries)
         if promptCount != nextPrompts { promptCount = nextPrompts }
 
         let nextRunning = raw.runningActivities
@@ -264,8 +272,10 @@ final class ChatScreenObserver {
             agent: live.agent,
             draft: live.draft,
             isWorking: live.status == .working,
-            commandNames: live.commands.map(\.name),
-            nextStep: NextStep.offer(in: live)
+            commands: live.commands,
+            hasModel: live.options.contains { $0.category == .model },
+            nextStep: NextStep.offer(in: live),
+            railEntry: snap.recommendations.flatMap { NextStep.offer(in: live, live: $0)?.entry }
         )
         // A terminal agent's composer types into its terminal: no credit.
         if snap.terminal == nil { credit.update(ChatCreditTrigger(live)) }

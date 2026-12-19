@@ -11,13 +11,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MarkChatRead
 import androidx.compose.material.icons.rounded.MarkChatUnread
@@ -114,6 +115,8 @@ fun AgentRowFooter(
     showsWorkspace: Boolean,
     showsPullRequest: Boolean,
     chat: Home.ChatRow? = null,
+    onManageLabels: (() -> Unit)? = null,
+    onFilterLabel: ((String) -> Unit)? = null,
 ) {
     val placeParts = RowText.placeParts(computerName, workspace, showsWorkspace, showsComputer)
     val pr = if (showsPullRequest) workspace.pullRequest else null
@@ -171,7 +174,7 @@ fun AgentRowFooter(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            tags.forEach { TagPill(it) }
+            AgentTags(tags, onFilterLabel, onManageLabels)
         }
     }
 }
@@ -241,12 +244,12 @@ private fun IconPrefixedPreview(
     )
 }
 
-/** Shared compact card container with a leading status rail and uniform text edge across active and idle rows. */
+/** Shared compact card container with a leading unread rail and uniform text edge across active and idle rows. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AgentRowCard(
     status: Home.AgentStatus,
-    asking: Boolean,
+    unread: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     shape: Shape = MaterialTheme.shapes.medium,
@@ -257,7 +260,7 @@ internal fun AgentRowCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val differentiateWithoutColor = rememberDifferentiateWithoutColor()
-    val railStatus = RowText.railStatus(status, asking)
+    val railStatus = RowText.unreadRail(status, unread)
     val haptics = LocalHapticFeedback.current
     val clickModifier = if (onLongClick != null) {
         Modifier.combinedClickable(
@@ -280,8 +283,8 @@ internal fun AgentRowCard(
             if (railStatus != null) {
                 if (differentiateWithoutColor) {
                     StatusRail(
-                        status = status,
-                        asking = asking,
+                        status = railStatus,
+                        label = "Unread",
                         dashed = dashedRail,
                         differentiateWithoutColor = true,
                         modifier = Modifier
@@ -295,8 +298,8 @@ internal fun AgentRowCard(
                             .padding(start = 6.dp, top = 10.dp, bottom = 10.dp),
                     ) {
                         StatusRail(
-                            status = status,
-                            asking = asking,
+                            status = railStatus,
+                            label = "Unread",
                             dashed = dashedRail,
                             differentiateWithoutColor = false,
                             modifier = Modifier
@@ -312,20 +315,31 @@ internal fun AgentRowCard(
                     .fillMaxWidth()
                     .padding(
                         start = if (differentiateWithoutColor) 21.dp else 15.dp,
-                        end = 12.dp,
+                        end = Tokens.Space.m + Tokens.Icon.sm + Tokens.Space.s,
                         top = 10.dp,
                         bottom = 10.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 content = content,
             )
+            // The same trailing space for both states keeps the text edges aligned.
+            Box(
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = Tokens.Space.m).size(Tokens.Icon.sm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                )
+            }
         }
     }
 }
 
 /**
- * Compact chat row without a leading LLM logo: slim leading status rail,
- * title + inline unread dot + timestamp, full-width preview, and a footer
+ * Compact chat row without a leading LLM logo: slim leading unread rail,
+ * trailing chevron, title + timestamp, full-width preview, and a footer
  * ending in [StatusLine]. Grouping by workspace hides the place labels. A
  * chat that waits for a sign-in, or whose agent can be restarted, has the
  * button for it: signing in is done in the chat, and [onRestart] restarts.
@@ -340,7 +354,10 @@ fun ChatAgentRow(
     showsPullRequest: Boolean = true,
     onClick: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
+    onManageLabels: (() -> Unit)? = null,
+    onFilterLabel: ((String) -> Unit)? = null,
     onSummarize: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
     onOpenWorkspace: (() -> Unit)? = null,
     /** Restarts the agent; returns why it could not, or null. */
@@ -352,7 +369,7 @@ fun ChatAgentRow(
     cardModifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val hasMenu = onToggleFavorite != null || onSummarize != null || onToggleRead != null || (showsWorkspace && onOpenWorkspace != null)
+    val hasMenu = onSelect != null || onManageLabels != null || onToggleFavorite != null || onSummarize != null || onToggleRead != null || (showsWorkspace && onOpenWorkspace != null)
     // Only the line's words follow the clock, and it reads that itself.
     val status = remember(item.chat) { ChatRowStatus.of(item.chat, System.currentTimeMillis()) }
     val detail = RowText.chatDetail(item)
@@ -365,8 +382,8 @@ fun ChatAgentRow(
 
     Box(modifier = modifier.fillMaxWidth()) {
         AgentRowCard(
+            unread = item.unread,
             status = status.rail ?: Home.AgentStatus.IDLE,
-            asking = false,
             dashedRail = status.dashedRail,
             onClick = onClick,
             onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
@@ -388,26 +405,19 @@ fun ChatAgentRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Row(
-                    // As tall as the time, so an unread dot alone stays level with the title.
-                    modifier = Modifier.padding(top = 2.dp).heightIn(min = Tokens.Icon.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (item.unread) InlineUnreadDot()
-                    if (!status.tellsTime && status.state != ChatRowState.WORKING) {
-                        val time = relativeTimeLabel(item.lastActivityMs)
-                        if (time.isNotEmpty()) {
-                            Text(
-                                text = time,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = if (item.unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
+                if (!status.tellsTime && status.state != ChatRowState.WORKING) {
+                    val time = relativeTimeLabel(item.lastActivityMs)
+                    if (time.isNotEmpty()) {
+                        Text(
+                            text = time,
+                            modifier = Modifier.padding(top = Tokens.Space.xxs),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (item.unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -423,6 +433,8 @@ fun ChatAgentRow(
             AgentRowFooter(
                 computerName = item.computer.name,
                 workspace = item.workspace,
+                onManageLabels = onManageLabels,
+                onFilterLabel = onFilterLabel,
                 tags = item.workspace.rowLabels(item.chat.labels),
                 showsComputer = showsComputer,
                 showsWorkspace = showsWorkspace,
@@ -439,6 +451,9 @@ fun ChatAgentRow(
 
         if (hasMenu) {
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (onManageLabels != null) {
+                    ManageLabelsItem { menuOpen = false; onManageLabels() }
+                }
                 if (onToggleFavorite != null) {
                     DropdownMenuItem(
                         text = { Text(if (item.favorite) "Remove from Favorites" else "Add to Favorites") },
@@ -454,6 +469,12 @@ fun ChatAgentRow(
                             onToggleFavorite()
                         },
                     )
+                }
+                if (onSelect != null) {
+                    DropdownMenuItem(text = { Text("Select") }, onClick = {
+                        menuOpen = false
+                        onSelect()
+                    })
                 }
                 if (onSummarize != null) {
                     DropdownMenuItem(
@@ -497,7 +518,7 @@ fun ChatAgentRow(
 
 /**
  * Compact terminal-agent row without a leading LLM logo: slim leading status
- * rail, inline unread dot + timestamp, terminal-prefixed full-width preview,
+ * rail, trailing chevron, timestamp, terminal-prefixed full-width preview,
  * and a quiet metadata footer that collapses when grouped by workspace.
  */
 @Composable
@@ -510,6 +531,8 @@ fun TerminalAgentRow(
     showsPullRequest: Boolean = true,
     onClick: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
+    onManageLabels: (() -> Unit)? = null,
+    onFilterLabel: ((String) -> Unit)? = null,
     onOpenWorkspace: (() -> Unit)? = null,
     shape: Shape = MaterialTheme.shapes.medium,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -518,14 +541,14 @@ fun TerminalAgentRow(
     cardModifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val hasMenu = onToggleFavorite != null || (showsWorkspace && onOpenWorkspace != null)
+    val hasMenu = onManageLabels != null || onToggleFavorite != null || (showsWorkspace && onOpenWorkspace != null)
     val preview = RowText.terminalPreview(item, showsWorkspace = showsWorkspace)
     val previewColor = if (item.unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(modifier = modifier.fillMaxWidth()) {
         AgentRowCard(
+            unread = item.unread,
             status = item.agent?.status ?: Home.AgentStatus.UNKNOWN,
-            asking = item.needsYou,
             onClick = onClick,
             onLongClick = if (hasMenu) ({ menuOpen = true }) else null,
             shape = shape,
@@ -546,25 +569,27 @@ fun TerminalAgentRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Row(
-                    modifier = Modifier.padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (item.unread) InlineUnreadDot()
-                    if (!item.needsYou && !item.working) {
-                        val time = relativeTimeLabel(item.changedMs)
-                        if (time.isNotEmpty()) {
-                            Text(
-                                text = time,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = if (item.unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
+                val status = item.agent?.status
+                if (status != null && (item.needsYou || item.working)) {
+                    Text(
+                        text = status.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = status.ink().current,
+                        maxLines = 1,
+                    )
+                } else {
+                    val time = relativeTimeLabel(item.changedMs)
+                    if (time.isNotEmpty()) {
+                        Text(
+                            text = time,
+                            modifier = Modifier.padding(top = Tokens.Space.xxs),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (item.unread) FontWeight.SemiBold else FontWeight.Normal,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = if (item.unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
@@ -580,6 +605,8 @@ fun TerminalAgentRow(
             AgentRowFooter(
                 computerName = item.computer.name,
                 workspace = item.workspace,
+                onManageLabels = onManageLabels,
+                onFilterLabel = onFilterLabel,
                 tags = item.workspace.rowLabels(item.agent?.labels),
                 showsComputer = showsComputer,
                 showsWorkspace = showsWorkspace,
@@ -589,6 +616,9 @@ fun TerminalAgentRow(
 
         if (hasMenu) {
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                if (onManageLabels != null) {
+                    ManageLabelsItem { menuOpen = false; onManageLabels() }
+                }
                 if (onToggleFavorite != null) {
                     DropdownMenuItem(
                         text = { Text(if (item.favorite) "Remove from Favorites" else "Add to Favorites") },
@@ -618,4 +648,26 @@ fun TerminalAgentRow(
             }
         }
     }
+}
+
+@Composable
+internal fun AgentTags(names: List<String>, filter: ((String) -> Unit)?, manage: (() -> Unit)?) {
+    names.forEach { name ->
+        val modifier = if (filter == null) Modifier else Modifier.combinedClickable(
+            onClickLabel = "Filter by $name",
+            onClick = { filter(name) },
+            onLongClickLabel = "Manage labels",
+            onLongClick = manage,
+        )
+        TagPill(name, modifier)
+    }
+}
+
+@Composable
+internal fun ManageLabelsItem(onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text("Manage labels") },
+        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = null) },
+        onClick = onClick,
+    )
 }

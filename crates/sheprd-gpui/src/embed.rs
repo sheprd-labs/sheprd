@@ -232,6 +232,11 @@ impl Host {
         self.main()
     }
 
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn theme<'a>(&self, cx: &'a App) -> &'a crate::config::Theme {
+        &self.window.read(cx).theme
+    }
+
     /// What holds the keyboard for the terminals and pages.
     pub fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
         self.window.read(cx).focus.clone()
@@ -383,7 +388,11 @@ struct CachedRegion {
 }
 
 impl Render for CachedRegion {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Its body's marks show only while Moonframe places this region.
+        if let Some(marks) = Marks::of(window, cx) {
+            marks.note_drawn(self.body.entity_id());
+        }
         AnyView::from(self.body.clone()).cached(StyleRefinement::default().size_full())
     }
 }

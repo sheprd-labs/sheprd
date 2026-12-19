@@ -24,6 +24,9 @@ pub(super) fn describe(chat: &ChatInfo) -> String {
         if chat.attached { "" } else { " (reconnecting)" },
         if chat.shown { "chat view" } else { "terminal" },
     );
+    if chat.input_mode == crate::control::protocol::chat::InputMode::ReadOnly {
+        line.push_str("  read-only");
+    }
     if let Some(model) = &chat.model {
         let _ = write!(line, "  {model}");
     }
@@ -36,24 +39,44 @@ pub(super) fn describe(chat: &ChatInfo) -> String {
     if chat.queued > 0 {
         let _ = write!(line, "  {} queued", chat.queued);
     }
+    if let Some(parent) = &chat.creator_pane_id {
+        let _ = write!(line, "  created by {parent}");
+    }
     line
 }
 
 pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Output> {
     let op = match command {
         ChatCommand::Status => ChatOp::Status,
-        ChatCommand::New { agent, pane, brief } => ChatOp::New {
+        ChatCommand::Inbox {
+            pane,
+            action,
+            until_ms,
+        } => ChatOp::Inbox {
+            pane,
+            action,
+            until_ms,
+        },
+        ChatCommand::New {
+            agent,
+            pane,
+            brief,
+            no_push,
+        } => ChatOp::New {
             agent: agent.map(|agent| agent.name().to_owned()),
             pane,
+            no_push,
             prompt: brief.map(crate::control::brief::read).transpose()?,
         },
         ChatCommand::NewSpace {
             agent,
             label,
             brief,
+            no_push,
         } => ChatOp::NewSpace {
             agent: agent.map(|agent| agent.name().to_owned()),
             label,
+            no_push,
             prompt: brief.map(crate::control::brief::read).transpose()?,
         },
         ChatCommand::Convert { pane } => ChatOp::Convert { pane },
@@ -84,7 +107,9 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
                 pane,
             }
         }
+        ChatCommand::Commands { pane } => ChatOp::Commands { pane },
         ChatCommand::Shortcuts => ChatOp::Shortcuts,
+        ChatCommand::Suggestions { pane } => ChatOp::Suggestions { pane },
         ChatCommand::Favorite { switch, pane } => ChatOp::Favorite { switch, pane },
         ChatCommand::Unread { switch, pane } => ChatOp::Unread { switch, pane },
         ChatCommand::Voice { switch, pane } => ChatOp::Voice { switch, pane },
@@ -92,7 +117,46 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
         ChatCommand::PullRequests(command) => return chat_pull_requests(command),
         ChatCommand::Rail(command) => return super::rail::rail(command, context.json),
     };
+    let failover = match &op {
+        ChatOp::Inbox {
+            action: Some(sheprd_chat_protocol::inbox::Action::RequestFailover(agent)),
+            ..
+        } => Some(*agent),
+        _ => None,
+    };
     match context.call(Request::Chat, op)? {
+        Response::Chat {
+            reply: Reply::Inbox { pane_id, state },
+        } => {
+            let folder = if state.settled {
+                "settled"
+            } else if state.until_ms.is_some() {
+                "snoozed"
+            } else {
+                "active"
+            };
+            let mut text = format!("{pane_id}  {folder}");
+            if let Some(at) = state.until_ms {
+                let _ = write!(text, " until {at}");
+            }
+            if state.scheduled {
+                text.push_str("  resume scheduled");
+            } else if state.limited {
+                text.push_str("  usage limited");
+            }
+            text.push_str(match state.push_enabled {
+                Some(true) => "  push on",
+                Some(false) => "  push off",
+                None => "  push setting unavailable",
+            });
+            let mut data = serde_json::json!({"pane_id":pane_id,"inbox":state});
+            if let Some(agent) = failover {
+                let _ = write!(text, "  Confirm context sharing with {agent} in the chat.");
+                data["failover_requested"] = serde_json::json!(agent);
+            }
+            Output::data(text, &data)
+        }
+
         Response::Chat {
             reply: Reply::Chats { chats },
         } => {
@@ -102,6 +166,62 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
             }
             let text: Vec<String> = chats.iter().map(describe).collect();
             Output::data(text.join("\n"), &json)
+        }
+        Response::Chat {
+            reply:
+                Reply::Commands {
+                    pane_id,
+                    commands,
+                    complete,
+                },
+        } => {
+            let json =
+                serde_json::json!({"pane_id":pane_id,"commands":commands,"complete":complete});
+            if commands.is_empty() && complete {
+                return Ok(Output::data("No commands in this chat", &json)?.nothing());
+            }
+            let mut lines = commands
+                .iter()
+                .map(|row| {
+                    crate::notifications::safe_text(
+                        &format!(
+                            "/{} {}  {}",
+                            row.name,
+                            row.hint.as_deref().unwrap_or_default(),
+                            row.description
+                        ),
+                        512,
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !complete {
+                lines.push("Command list truncated".to_owned());
+            }
+            Output::data(lines.join("\n"), &json)
+        }
+        Response::Chat {
+            reply:
+                Reply::Suggestions {
+                    pane_id,
+                    suggestions,
+                },
+        } => {
+            let json = serde_json::json!({ "pane_id": pane_id, "suggestions": suggestions });
+            if suggestions.is_empty() {
+                return Ok(Output::data("No suggestions in this chat", &json)?.nothing());
+            }
+            let lines: Vec<_> = suggestions
+                .iter()
+                .map(|row| {
+                    let label = crate::notifications::safe_text(&row.label, 200);
+                    if row.sent {
+                        format!("{label}  (sent)")
+                    } else {
+                        label
+                    }
+                })
+                .collect();
+            Output::data(lines.join("\n"), &json)
         }
         Response::Chat {
             reply: Reply::View { pane_id, shown },

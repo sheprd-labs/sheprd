@@ -18,6 +18,11 @@ pub enum Region {
     Build,
     SidebarActions,
     Worktrees,
+    /// Native workspaces list mounted beneath a Moonframe layout header that
+    /// already draws the view switcher, grouping controls, and sidebar toggle.
+    WorktreesHostedHeader,
+    /// Search and virtualized results inside the new worktree dialog.
+    WorktreeListing,
     Agents,
     /// The device picker under the sidebar's lists, as the sidebar ends with
     /// it, while `[sidebar] device_footer` shows it.
@@ -56,6 +61,7 @@ impl Region {
                 | Self::ActivityBarWithEditor
                 | Self::SidebarActions
                 | Self::Worktrees
+                | Self::WorktreesHostedHeader
                 | Self::Agents
                 | Self::Devices
                 | Self::Sidebar
@@ -185,6 +191,7 @@ impl SheprdWindow {
         // listener, Escape would leave focus in a panel or bar it reached.
         div()
             .size_full()
+            .capture_key_down(cx.listener(Self::suggestion_key))
             .capture_key_down(cx.listener(Self::chrome_focus_key))
             .child(content)
             .into_any_element()
@@ -207,7 +214,7 @@ impl SheprdWindow {
                 .sidebar_list_root()
                 .child(self.render_device_footer(cx))
                 .into_any_element(),
-            Region::Worktrees | Region::Agents => {
+            Region::Worktrees | Region::WorktreesHostedHeader | Region::Agents => {
                 let indicators = self.sidebar_view.read(cx).indicators();
                 let width = self.expanded_sidebar_width(window);
                 let root = self.sidebar_list_root().relative();
@@ -215,7 +222,15 @@ impl SheprdWindow {
                     root.child(self.render_agent_section(indicators, width, window, cx))
                         .into_any_element()
                 } else {
-                    let (list, drag) = self.sidebar_worktrees(indicators, width, window, cx);
+                    let hosted_header =
+                        region == Region::WorktreesHostedHeader && self.activity_bar_leads();
+                    let (list, drag) = self.sidebar_worktrees_with_header(
+                        indicators,
+                        width,
+                        hosted_header,
+                        window,
+                        cx,
+                    );
                     root.child(list).child(drag).into_any_element()
                 }
             }
@@ -244,6 +259,15 @@ impl SheprdWindow {
                 } else {
                     Empty.into_any_element()
                 }
+            }
+            Region::WorktreeListing if self.luau_new_worktree_open() => {
+                self.with_worktree(|this| {
+                    if this.worktree_listing() {
+                        this.render_hosted_worktree_listing(window, cx)
+                    } else {
+                        Empty.into_any_element()
+                    }
+                })
             }
             Region::Overlay => {
                 // See-through: it only holds what draws over the window.
@@ -277,7 +301,7 @@ impl SheprdWindow {
             Region::Sidebar => self.render_sidebar_region(window, cx),
             Region::SidebarTitle if self.activity_bar_leads() => self
                 .region_root()
-                .child(self.panel_title(ActivityPanel::Workspaces, cx))
+                .child(self.panel_title(ActivityPanel::Workspaces, window, cx))
                 .into_any_element(),
             Region::StatusBar if self.status_bar_visible => self
                 .region_root()
@@ -335,7 +359,7 @@ impl SheprdWindow {
             .flex()
             .flex_col()
             .when(self.activity_bar_leads(), |panel| {
-                panel.child(self.panel_title(ActivityPanel::Workspaces, cx))
+                panel.child(self.panel_title(ActivityPanel::Workspaces, window, cx))
             })
             .child(div().flex().flex_1().min_h_0().child(sidebar))
             .into_any_element()
@@ -400,6 +424,10 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A layout's overlay region may draw before the window's own render
+        // ticks the motion. Observe a popup that just opened or closed here,
+        // or its first frame shows it settled and the next restarts its fade.
+        self.tick_menu_appear(window);
         // The same foreground workspace as the sidebar, even when a kept
         // workspace hides the daemon's focus. Never light for a background agent.
         let sessions = self.sessions(self.selected_endpoint);
@@ -425,14 +453,13 @@ impl SheprdWindow {
         }
         root.extend(self.render_tab_ghost(cx));
         root.extend(self.render_core_note(cx).map(IntoElement::into_any_element));
+        root.extend(self.unanchored_suggestions(cx));
         root.extend(self.render_toasts(window, cx));
         root.extend(self.render_agent_interactions(window, cx));
         root.extend(self.render_file_transfer(window, cx));
         root.extend(self.render_menu_leaving(window, cx));
-        // A custom Luau picker handles the sheet it opened, and the layout's
-        // own new worktree dialog its form.
-        if self.menu.page.is_some() && !self.hosted_picker_open() && !self.luau_new_worktree_open()
-        {
+        // A custom Luau picker handles the sheet it opened.
+        if self.menu.page.is_some() && !self.hosted_picker_open() {
             root.extend([self.render_menu(window, cx).into_any_element()]);
         }
         root.extend(self.render_tour(window, cx));

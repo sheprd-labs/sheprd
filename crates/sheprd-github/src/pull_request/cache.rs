@@ -243,6 +243,7 @@ impl Cache {
             store.record(view, input, Some(value), None, (now, now + REPORTED_DUE));
         }
         store.prune_pull_requests();
+        store.mark_reported(view);
         store.changed();
     }
 
@@ -299,6 +300,13 @@ impl Cache {
         // Not urgent: an inactive window stretches this wait like any other.
         if now >= entry.checked + wait {
             entry.due = entry.due.min(now);
+        }
+    }
+
+    /// Publish the completed action to every window, even if focus moved.
+    pub fn mark_merged(&mut self, url: &str) {
+        if let Ok(mut store) = self.store.try_borrow_mut() {
+            store.mark_merged(url);
         }
     }
 
@@ -587,9 +595,10 @@ impl Cache {
         Ref::filter_map(store, |store| store.by_url(url)).ok()
     }
 
-    /// Whether a checkout's lookup, which refreshes on its own, holds the
-    /// pull request at `url`, rather than [`Self::by_url`] answering only
-    /// from what it remembers of a dropped one.
+    /// Whether a checkout's lookup here, which refreshes on its own, holds
+    /// the pull request at `url`, rather than [`Self::by_url`] answering only
+    /// from what it remembers of a dropped one or what another device
+    /// reported, which carries no checks.
     pub fn has_live(&self, url: &str) -> bool {
         self.store
             .try_borrow()

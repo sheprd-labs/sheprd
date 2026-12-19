@@ -237,7 +237,10 @@ mirrored. Bearer auth as today (`Authorization: Bearer TOKEN`).
   and the move says to wait.
 - `load` is the computer's CPU and memory in whole percentages, read
   every five seconds; it is absent until the first reading and from older
-  daemons. A home goes out again when either figure moves by a point.
+  daemons. Optional `load.disk` gives `total` and `available` bytes on the
+  volume holding the home folder. Available space is rounded down to whole
+  MiB unless less than one remains. Settings → Computers shows the used
+  percentage and space left. Disk is live only, outside the CPU and memory history.
 - `worktree` is Herdr's `ClientShellWorktree`: every checkout of one
   repository shares `key`, and `label` is the repository's name. The
   Workspaces tab lists a repository's own checkouts, then its linked
@@ -256,6 +259,15 @@ mirrored. Bearer auth as today (`Authorization: Bearer TOKEN`).
 
 `GET /api/v2/chat/{pane}` answers a `chat_snapshot` message (below)
 without its `type`.
+
+For a truncated chat, **Load earlier messages** requests
+`GET /api/v2/chat/{pane}/history?epoch=UUID&before=ENTRY_ID`. Use the current
+cursor’s epoch and the oldest displayed entry ID. The reply carries
+`entries` (up to 100 strictly earlier entries, oldest first), `has_more`,
+and `trimmed` (the computer cannot supply the rest). Only the requesting
+phone sees the page. It keeps pages apart from the live cursor and cache,
+drops them on a new epoch or when leaving the chat, and stops requesting
+more after 32 pages or 24 MiB of image data. Older daemons return 404.
 
 `GET /api/v2/search?q=TEXT` searches what was said in every chat the
 daemon follows: user and agent messages, ignoring case and runs of
@@ -479,12 +491,15 @@ app learns the pane it should open:
   the agent can take up to 30 s. A refusal, such as a busy agent or one
   Herdr reports no session for, is a `409` whose `error` the phone shows;
   every refusal comes before the agent is touched, and leaves it running.
-- `POST /api/v2/chat/{pane}/summarize` asks Claude, run once on its own,
-  where the chat stands, from the end of its transcript, whatever the
-  chat's agent: Codex and Gemini cannot run without tools or MCP servers.
-  Claude runs with no tools, no MCP server, only the user's own settings,
-  and no saved session, in a fresh private folder and its own process
-  group, which ends with it; it is stopped after 90 s. Nothing reaches the
+- `POST /api/v2/chat/{pane}/summarize` asks an isolated agent to summarize the end
+  of the transcript. Codex chats try Codex first with no file access, project
+  instructions, shell, user configuration, or MCP servers. If it is missing,
+  fails, or gives no answer, Claude gets the same excerpt. Other chats use
+  Claude directly. Claude runs without tools or MCP servers and reads only
+  user settings. Each run uses a fresh private folder, saves no session,
+  and ends its process group on exit. A 90 s timeout stops the request
+  without fallback. A failure names the agent and can report an API status
+  or recovery step without exposing raw output. Nothing reaches the
   chat itself. It answers `202` at once, or `400` when nothing was said yet or three summaries are
   already running, and the result reaches every phone as the chat's
   `summary.row_summary` on `home`: `{"state": "pending", "since_ms"}`,
@@ -545,7 +560,9 @@ app learns the pane it should open:
   A prompt over 256 KiB, an unknown agent, a folder not offered, or an
   invalid branch is answered 400 before anything is created.
 
-A workspace's changes and its pull request's checks are read-only. Sheprd
+The original comparison and checks endpoints remain read-only. See
+[Git from Changes](mobile-git.md) for the optional guarded workflow.
+Sheprd
 works them out while it is open and lists the workspace; otherwise (Sheprd
 closed, a Herdr 2 workspace it does not list, or any workspace on a host)
 the daemon asks Git in the workspace's listed folder itself

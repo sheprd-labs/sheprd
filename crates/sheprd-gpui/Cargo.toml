@@ -31,12 +31,14 @@ gix.workspace                  = true
 # default features off, so no Luau is built here.
 sheprd-announcements.workspace  = true
 sheprd-automation.workspace     = true
+sheprd-bots.workspace           = true
 sheprd-chat-protocol.workspace  = true
 sheprd-backend.workspace        = true
 sheprd-client.workspace         = true
 sheprd-commands.workspace       = true
 sheprd-control-protocol.workspace = true
 sheprd-core-client.workspace    = true
+sheprd-daemon.workspace         = true
 sheprd-session.workspace        = true
 sheprd-t3.workspace             = true
 sheprd-credentials.workspace    = true
@@ -45,8 +47,10 @@ sheprd-diagnostics.workspace    = true
 sheprd-github.workspace         = true
 sheprd-review = { optional = true, workspace = true }
 sheprd-i18n.workspace           = true
-sheprd-mcp                      = { optional = true, workspace = true }
+sheprd-mcp = { optional = true, features = ["gateway"], workspace = true }
 sheprd-library.workspace        = true
+sheprd-machine-host.workspace = true
+sheprd-machine-protocol.workspace = true
 sheprd-memory.workspace         = true
 sheprd-mods.workspace           = true
 sheprd-notify.workspace         = true
@@ -56,7 +60,7 @@ sheprd-relay.workspace          = true
 # Sheprd's signed relay list, for Settings to offer its relays.
 sheprd-relay-directory.workspace = true
 # Remote control without its server: the control protocol and `app`.
-sheprd-remote-control.workspace         = true
+sheprd-remote-control                   = { features = ["disk"], workspace = true }
 # A plain host's relay agent without its runtime: its `status --json` and
 # the access file the app hands it (Settings > Fleet).
 sheprd-relay-agent.workspace            = true
@@ -90,7 +94,7 @@ async-channel = { optional = true, workspace = true }
 futures-lite  = { optional = true, workspace = true }
 moonframe     = { optional = true, workspace = true }
 # The `diagram` feature: Mermaid and DOT fences in chats drawn as diagrams.
-gpui-component    = { optional = true, workspace = true }
+gpui-kit          = { optional = true, workspace = true }
 moonframe-diagram = { features = ["view"], optional = true, workspace = true }
 sha2.workspace                 = true
 skrifa.workspace               = true
@@ -165,7 +169,7 @@ railway = ["cloud", "sheprd-client/railway", "sheprd-remote/railway"]
 sprites = ["cloud", "sheprd-client/sprites", "sheprd-remote/sprites"]
 # Mermaid and Graphviz DOT fences in chat answers drawn as diagrams in the
 # theme, by Moonframe's diagram crate. Without it they stay code blocks.
-diagram = ["dep:gpui-component", "dep:moonframe-diagram"]
+diagram = ["dep:gpui-kit", "dep:moonframe-diagram"]
 # The Mac App Store build (`docs/mac-app-store.md`): no self-update and no
 # private API. Off by default; the Developer ID release never sets it.
 mas = ["sheprd-updater/mas"]
@@ -190,6 +194,8 @@ moonframe = ["dep:async-channel", "dep:futures-lite", "dep:moonframe", "moonfram
 # read from `moonframe/app` in this checkout so saving a file reloads it, and
 # the sparkles' agent edits it there. `just run-moonframe` builds it.
 moonframe-studio = ["moonframe"]
+# Development layout with the Moondata process provider and filtered topics.
+moondata = ["moonframe-studio", "moonframe/moondata"]
 # With `moonframe`: writes the window's rendered frame to `MOONFRAME_CAPTURE`,
 # for checks where the session has no screen recording permission.
 moonframe-capture = ["moonframe", "moonframe/capture"]
@@ -269,6 +275,8 @@ block2.workspace                = true
 dispatch2.workspace             = true
 objc2-core-foundation.workspace = true
 objc2-virtualization.workspace  = true
+objc2-core-graphics.workspace   = true
+sheprd-vm.workspace             = true
 objc2-web-kit.workspace         = true
 objc2-user-notifications.workspace = true
 cocoa                        = { optional = true, workspace = true }

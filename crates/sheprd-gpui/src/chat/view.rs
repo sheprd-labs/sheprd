@@ -14,6 +14,7 @@ mod credit;
 pub(crate) mod diagram;
 mod disclosure;
 mod display;
+mod drafts;
 mod earlier;
 mod effects;
 mod embeds;
@@ -26,6 +27,7 @@ mod jump;
 mod layout;
 mod live_screen;
 mod loading;
+mod long_form;
 mod luau;
 mod machine;
 mod next_steps;
@@ -41,13 +43,14 @@ pub(crate) mod rail;
 mod resume;
 mod rich;
 pub(crate) mod running;
-mod scrollbar;
+pub(super) mod scrollbar;
 pub(crate) mod selection;
 mod sent;
 mod settings;
 mod shortcuts;
 pub(super) mod sign_in;
 mod spoken;
+mod suggestions;
 mod summary;
 mod text;
 mod tool_pane;
@@ -56,6 +59,8 @@ pub(crate) mod viewer;
 mod widgets;
 mod working;
 
+#[cfg(test)]
+pub(super) use drafts::badge_label as draft_badge_label;
 pub(super) use settings::matching;
 #[cfg(test)]
 pub(super) use shortcuts::shortcut_mark;
@@ -113,26 +118,6 @@ fn text_ink(color: u32, background: u32) -> u32 {
 }
 
 impl SheprdWindow {
-    /// The configured reading width, or the entire available conversation
-    /// area, less a host's ruler on either side.
-    pub(super) fn chat_column(&self, content: impl IntoElement) -> Div {
-        let width = self.config.chat.max_width;
-        let ruler = self.chat_ruler().then_some(px(super::turns::MIN_GUTTER));
-        div()
-            .w_full()
-            .flex()
-            .justify_center()
-            .when_some(ruler, Styled::px)
-            .child(
-                div()
-                    .debug_selector(|| "chat-reading-column".into())
-                    .w_full()
-                    .min_w_0()
-                    .when(width != 0, |column| column.max_w(px(f32::from(width))))
-                    .child(content),
-            )
-    }
-
     /// Messages use the terminal's configured size and follow its zoom controls.
     pub(in crate::chat) fn chat_text_size(&self) -> f32 {
         self.config.terminal.size
@@ -337,10 +322,25 @@ impl SheprdWindow {
         let pane_id = chat.target.pane_id.clone();
         chat.text_geometry.begin_frame();
         chat.prepared.visuals.begin_frame();
+        let now = crate::motion::now();
+        let reduced = cx.reduce_motion();
+        let is_composer = chat.input() == ChatInput::Composer;
+        let long_form_shown = if is_composer {
+            chat.long_form.shown(now, reduced)
+        } else {
+            0.
+        };
+        let long_form_settled = is_composer && chat.long_form.open && long_form_shown >= 1.;
+        let long_form_height = is_composer
+            .then(|| chat.long_form.animated_height(long_form_shown).map(px))
+            .flatten();
+        let long_form_moving = is_composer && chat.long_form.moving(now, reduced);
         let home = chat.shows_home();
+        let docking = chat.home_progress(cx);
+        let listed = !(chat.session.synced() && chat.session.transcript().entries.is_empty());
         let entries = if home {
             self.chat_home_heading().into_any_element()
-        } else if chat.session.synced() && chat.session.transcript().entries.is_empty() {
+        } else if !listed {
             self.render_chat_empty(chat).into_any_element()
         } else {
             let pane_id = pane_id.clone();
@@ -477,23 +477,39 @@ impl SheprdWindow {
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .child(long_form::measure_height(chat.long_form.body_height()))
                             .child(
                                 div()
+                                    .relative()
                                     .flex()
                                     .flex_col()
                                     .flex_1()
                                     .min_h_0()
+                                    // The long-form editor leaves the latest
+                                    // lines of the conversation in view.
+                                    .when(long_form_settled, |view| {
+                                        view.flex_none()
+                                            .h(relative(super::long_form::TRANSCRIPT_SHARE))
+                                    })
+                                    .when(long_form_shown <= 0., |view| {
+                                        view.child(long_form::measure_height(
+                                            chat.long_form.transcript_height(),
+                                        ))
+                                    })
                                     .when_some(chat.text_focus.as_ref(), |view, focus| {
                                         view.track_focus(focus)
                                     })
+                                    .when_some(docking, |view, progress| view.opacity(progress))
                                     .child(entries)
                                     .children(self.chat_turns_probe(chat, cx))
                                     .children(self.render_chat_pinned(chat, cx))
-                                    .children(self.render_chat_jump(chat, cx)),
+                                    .children(self.render_chat_jump(chat, cx))
+                                    .children(self.render_turn_ruler(chat, cx)),
                             )
                             .child(chat.glide.watch(
                                 &chat.list,
@@ -528,87 +544,42 @@ impl SheprdWindow {
                                     .into_iter()
                                     .map(|content| self.chat_column(content)),
                             )
-                            .children(
-                                self.render_chat_completions(chat, cx)
-                                    .map(|content| self.chat_column(content)),
-                            )
                             .when(chat.input() != ChatInput::Terminal, |view| {
+                                let composer = self.render_chat_composer(
+                                    chat,
+                                    docking,
+                                    bounds.size.height,
+                                    long_form_shown,
+                                    cx,
+                                );
                                 view.pb(self.backend_label_height())
-                                    .child(self.chat_column(self.render_chat_composer(chat, cx)))
-                                    .when(home, |view| view.child(self.chat_home_footer(chat, cx)))
-                            }),
+                                    .child(self.chat_column_sized(
+                                        composer,
+                                        long_form_settled,
+                                        long_form_height,
+                                    ))
+                                    .when(home, |view| {
+                                        view.child(self.chat_home_footer(
+                                            chat,
+                                            bounds.size.height,
+                                            cx,
+                                        ))
+                                    })
+                                    .when_some(docking, |view, progress| {
+                                        view.child(home::spacer(progress))
+                                    })
+                                    .when(long_form_moving, |view| {
+                                        view.child(effects::next_frame())
+                                    })
+                            })
+                            .children(self.chat_scrollbar(chat, listed, cx)),
                     )
-                    .children(self.render_chat_rail(chat, bounds, cx)),
+                    .children(self.render_chat_rail(chat, bounds, docking, cx)),
             )
             .children(self.render_chat_screen(chat, cx))
             .children(self.render_chat_viewer(chat, bounds, cx))
             .children(self.render_chat_voice(chat, cx))
             .into_any_element()
-    }
-
-    /// What to do while a connected chat has no transcript entries yet.
-    fn render_chat_empty(&self, chat: &ChatPane) -> Div {
-        let theme = &self.theme;
-        let transcript = chat.session.transcript();
-        let (title, detail) = match &transcript.status {
-            Status::Starting => (
-                fl!("chat-empty-starting-title"),
-                fl!("chat-empty-starting-hint"),
-            ),
-            Status::Working => (
-                fl!("chat-empty-working-title"),
-                fl!("chat-empty-working-hint"),
-            ),
-            Status::Failed { .. } | Status::Exited { .. } => {
-                (fl!("chat-empty-ended-title"), fl!("chat-empty-ended-hint"))
-            }
-            _ => {
-                let detail = match chat.input() {
-                    ChatInput::Composer => fl!("chat-empty-prompt-hint"),
-                    ChatInput::Terminal => fl!("chat-empty-terminal-hint"),
-                    ChatInput::ReadOnly => fl!("chat-empty-read-only-hint"),
-                };
-                (fl!("chat-empty-title"), detail)
-            }
-        };
-
-        div()
-            .debug_selector(|| "chat-empty".into())
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(24.))
-            .child(
-                div()
-                    .max_w(px(360.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        svg()
-                            .path(agent_icon(chat.session.agent()))
-                            .size(px(40.))
-                            .text_color(rgb(theme.foreground)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.chat_text_size() + 4.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(theme.foreground))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(self.chat_small_text())
-                            .text_color(rgb(theme.subtext()))
-                            .text_center()
-                            .child(detail),
-                    ),
-            )
     }
 
     /// The layout's sign that the agent is working on a turn, with what it
@@ -728,14 +699,21 @@ impl SheprdWindow {
             && pane.menu.is_some()
         {
             let closing_shortcuts = pane.menu == Some(super::chats::Menu::Shortcuts);
+            let now = crate::motion::now();
             pane.menu = None;
             pane.menu_search = None;
-            pane.shortcuts.set(false, crate::motion::now(), false);
+            pane.shortcuts.set(false, now, false);
+            pane.drafts_menu.set(false, now, false);
             if closing_shortcuts {
                 self.flush_chat_shortcut_uses(pane_id, cx);
             }
             cx.notify();
         }
+    }
+
+    pub(crate) fn creator_title(&self, chat: &ChatPane, cx: &App) -> Option<String> {
+        self.chat_pane_name(chat, cx)
+            .or_else(|| super::window::space_title::first_prompt_label(chat.session.transcript()))
     }
 
     pub(super) fn chat_pane_name(&self, chat: &ChatPane, cx: &App) -> Option<String> {
@@ -962,6 +940,24 @@ impl SheprdWindow {
                     .children(share)
                     .child(self.render_chat_sent_toggle(chat, cx))
                     .child(layout)
+                    .when(self.has_turn_history(chat), |row| {
+                        let pane = pane_id.clone();
+                        row.child(
+                            button("chat-worktree-history")
+                                .aria_label(fl!("checkpoints-title"))
+                                .child(
+                                    svg()
+                                        .path("icons/refresh.svg")
+                                        .size(px(13.))
+                                        .text_color(rgb(theme.subtext())),
+                                )
+                                .tooltip(self.chat_hint(fl!("checkpoints-title")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_chat_history(&pane, window, cx);
+                                })),
+                        )
+                    })
                     .children(rail)
                     .child(terminal),
             )

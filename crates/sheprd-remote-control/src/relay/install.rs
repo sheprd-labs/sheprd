@@ -34,6 +34,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 /// How long a link stays open after the phone asks for it: room to tap
 /// Install, and for iOS to retry.
 pub(crate) const WINDOW: Duration = Duration::from_secs(crate::control::INSTALL_LINK_SECS);
+/// How long a new link waits for a private relay that serves links to
+/// acknowledge its dial key before an open relay that already has is used.
+const PRIVATE_GRACE: Duration = Duration::from_secs(3);
 /// Links open at once; the oldest closes first.
 const MAX_OPEN: usize = 4;
 /// What the secret's derivation names, ahead of the file.
@@ -51,6 +54,16 @@ impl Open {
 }
 
 pub(crate) use crate::control::InstallLink as Link;
+
+/// The phone gets native presentation details alongside the stable link.
+/// Keep icon bytes out of the desktop control protocol and the relay query.
+#[derive(serde::Serialize)]
+pub(crate) struct PhoneInstall {
+    #[serde(flatten)]
+    pub(crate) link: Link,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ios: Option<ipa::IpaDetails>,
+}
 
 /// Why a shared file has no install link.
 #[derive(Debug, thiserror::Error)]
@@ -72,7 +85,7 @@ pub(crate) enum Refusal {
 /// Opens the install link of the shared file `key`. Blocking: it reads the
 /// app's manifest (`Info.plist` for `.ipa`, `AndroidManifest.xml` for
 /// `.apk`), and may wait for a relay to start listening.
-pub(crate) fn open(state: &crate::web::State, key: &str) -> Result<Link, Refusal> {
+pub(crate) fn open(state: &crate::web::State, key: &str) -> Result<PhoneInstall, Refusal> {
     let platform = package_platform(key)
         .ok_or_else(|| Refusal::NotAnApp("its name does not end in .ipa or .apk".into()))?;
     // Read once, not under the auth lock while waiting: a relay's
@@ -83,20 +96,21 @@ pub(crate) fn open(state: &crate::web::State, key: &str) -> Result<Link, Refusal
     if !crate::app::shared_files::available(&meta) {
         return Err(Refusal::Gone);
     }
-    let app = match platform {
-        Platform::Ios => ipa::app(&path),
+    let (app, ios) = match platform {
+        Platform::Ios => ipa::app(&path).map(|(app, details)| (app, Some(details))),
         Platform::Android => {
             let filename = shared_filename(key);
-            apk::app(&path, filename)
+            apk::app(&path, filename).map(|app| (app, None))
         }
     }
     .map_err(|error| Refusal::NotAnApp(error.to_string()))?;
     let room = super::listen::install_room(state);
-    state
+    let link = state
         .relay
         .as_deref()
         .ok_or(Refusal::NoRelay)?
-        .install_link(key, &app, room, LISTEN_WAIT)
+        .install_link(key, &app, room, LISTEN_WAIT)?;
+    Ok(PhoneInstall { link, ios })
 }
 
 /// How long opening a link waits for a relay to serve it: a computer no
@@ -241,34 +255,58 @@ impl Relays {
     }
 
     /// The relay to give links on: of those listened on that serve them,
-    /// the nearest.
+    /// a private one (this computer presents a listen token there) before
+    /// any open one, then the nearest.
     #[cfg(test)]
     pub(crate) fn install_relay(&self) -> Option<Endpoint> {
-        self.pick_install_relay(None)
+        self.pick_install_relay(None).map(|(endpoint, _)| endpoint)
     }
 
-    fn install_relay_for(&self, dial: &Key) -> Option<Endpoint> {
+    /// The relay to give the link with dial key `dial` on, among those that
+    /// have acknowledged it, and whether it is private.
+    fn install_relay_for(&self, dial: &Key) -> Option<(Endpoint, bool)> {
         self.pick_install_relay(Some(dial))
     }
 
-    fn pick_install_relay(&self, dial: Option<&Key>) -> Option<Endpoint> {
+    /// Whether a private relay serves links, acknowledged keys or not.
+    fn private_install_relay_serves(&self) -> bool {
+        self.pick_install_relay(None)
+            .is_some_and(|(_, private)| private)
+    }
+
+    fn pick_install_relay(&self, dial: Option<&Key>) -> Option<(Endpoint, bool)> {
         let serving = self
             .install_relays
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let rtt = self.rtt.lock().unwrap_or_else(PoisonError::into_inner);
-        serving
-            .iter()
+        // An install page carries the app in the clear under the relay's
+        // name, so prefer a relay whose listeners its operator admits.
+        let candidates: Vec<(String, Endpoint, bool)> = serving
+            .into_iter()
             .filter(|(_, keys)| {
                 dial.is_none_or(|dial| keys.as_ref().is_none_or(|keys| keys.contains(dial)))
             })
-            .min_by_key(|(endpoint, _)| rtt.get(*endpoint).copied().unwrap_or(Duration::MAX))
-            .and_then(|(endpoint, _)| Endpoint::parse(endpoint).ok())
+            .filter_map(|(name, _)| {
+                let endpoint = Endpoint::parse(&name).ok()?;
+                let private = self.token(&endpoint).is_some();
+                Some((name, endpoint, private))
+            })
+            .collect();
+        let rtt = self.rtt.lock().unwrap_or_else(PoisonError::into_inner);
+        candidates
+            .into_iter()
+            .min_by_key(|(name, _, private)| {
+                let near = rtt.get(name).copied().unwrap_or(Duration::MAX);
+                (!private, near)
+            })
+            .map(|(_, endpoint, private)| (endpoint, private))
     }
 
     /// Opens the link of the shared file `key`, holding `app`, on the
-    /// nearest relay that serves links, waiting up to `wait` for one: the
+    /// relay [`Self::pick_install_relay`] prefers among those that serve
+    /// links and have acknowledged its dial key, waiting up to `wait` for
+    /// one (and up to [`PRIVATE_GRACE`] of it for a private one): the
     /// open link is what makes relays that stood by listen. Returns
     /// [`Refusal::NoRelay`] when none serves them by then, closing the link
     /// again, or [`Refusal::Full`] when `room` is zero.
@@ -290,9 +328,18 @@ impl Relays {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs())
             .saturating_add(WINDOW.as_secs());
-        let until = Instant::now() + wait;
+        let start = Instant::now();
+        let until = start + wait;
+        // Each relay acknowledges the new dial key on its own, so an open
+        // relay may do so before a private one: give the private one a
+        // moment before settling for the open one.
+        let prefer_private_until = start + wait.min(PRIVATE_GRACE);
         let relay = loop {
-            if let Some(relay) = self.install_relay_for(&dial) {
+            if let Some((relay, private)) = self.install_relay_for(&dial)
+                && (private
+                    || Instant::now() >= prefer_private_until
+                    || !self.private_install_relay_serves())
+            {
                 break relay;
             }
             if Instant::now() >= until {

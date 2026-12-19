@@ -3,13 +3,19 @@
 //! follows the views it subscribes to. Commands keep the web app's `POST`
 //! routes, so one rate limit and `Origin` policy covers every write.
 
+pub(crate) mod automations;
 pub(crate) mod browser_page;
-mod browsers;
+pub(crate) mod browsers;
 pub(crate) mod changes;
+pub(crate) mod chat_moves;
+pub(crate) mod context;
+pub(crate) mod continuation;
 mod convert;
 mod create;
 pub(crate) mod displays;
 pub(crate) mod drive;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod files;
 pub(crate) mod frames;
 pub(crate) mod github;
 mod home_changes;
@@ -131,6 +137,35 @@ fn home(state: &Shared, device: &DeviceId) -> Home {
     home
 }
 
+/// Apply one conditional edit on the owning chat and wait for its acknowledgement.
+pub(crate) async fn edit_inbox(
+    State(state): State<Shared>,
+    _device: Device,
+    Path(pane): Path<String>,
+    Json(edit): Json<sheprd_chat_protocol::inbox::Edit>,
+) -> Result<Json<sheprd_chat_protocol::inbox::State>, ApiError> {
+    state.hub.layout().chat(&pane).ok_or(ApiError::NotFound)?;
+    let link = state.hub.chat(&pane).ok_or(ApiError::NotFound)?;
+    if !link.read(|t| t.inbox.is_some_and(|s| s.accepts(edit))) {
+        return Err(ApiError::Invalid(
+            "Chat changed. Refresh before trying again.",
+        ));
+    }
+    if let Some(reason) = link
+        .command(sheprd_chat_protocol::Command::Inbox { edit })
+        .await?
+    {
+        return Err(ApiError::Invalid(
+            if matches!(reason, sheprd_chat_protocol::Rejection::Unsupported) {
+                "Start or unpause Automations on this computer and check its limits."
+            } else {
+                "The chat changed or is busy. Review it before trying again."
+            },
+        ));
+    }
+    link.read(|t| t.inbox).map(Json).ok_or(ApiError::NotFound)
+}
+
 /// `GET /api/v2/home`.
 pub(crate) async fn get_home(State(state): State<Shared>, Device(device): Device) -> Json<Home> {
     state.hub.wake_for_phone();
@@ -144,15 +179,7 @@ pub(crate) async fn get_chat(
     _device: Device,
     Path(pane): Path<String>,
 ) -> Result<Json<ChatSnapshot>, ApiError> {
-    let link = match state.hub.layout().chat(&pane) {
-        Some(_) => state.hub.chat(&pane).ok_or(ApiError::NotFound)?,
-        None if state.hub.observable(&pane) => state
-            .hub
-            .observe(&pane)
-            .await
-            .map_err(|_| ApiError::NotFound)?,
-        None => return Err(ApiError::NotFound),
-    };
+    let link = chat_link(&state, &pane).await?;
     let (transcript, cursor) = link.base();
     Ok(Json(ChatSnapshot {
         pane,
@@ -160,6 +187,37 @@ pub(crate) async fn get_chat(
         connected: link.summary().connected,
         transcript,
     }))
+}
+
+async fn chat_link(
+    state: &Shared,
+    pane: &str,
+) -> Result<std::sync::Arc<crate::hub::Chat>, ApiError> {
+    Ok(match state.hub.layout().chat(pane) {
+        Some(_) => state.hub.chat(pane).ok_or(ApiError::NotFound)?,
+        None if state.hub.observable(pane) => state
+            .hub
+            .observe(pane)
+            .await
+            .map_err(|_| ApiError::NotFound)?,
+        None => return Err(ApiError::NotFound),
+    })
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct HistoryQuery {
+    epoch: uuid::Uuid,
+    before: sheprd_chat_protocol::EntryId,
+}
+
+pub(crate) async fn chat_history(
+    State(state): State<Shared>,
+    _device: Device,
+    Path(pane): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<sheprd_chat_protocol::thread::HistoryPage>, ApiError> {
+    let link = chat_link(&state, &pane).await?;
+    Ok(Json(link.history(query.epoch, query.before).await?))
 }
 
 /// `GET /api/v2/live`: upgrades to the socket, unless the device holds

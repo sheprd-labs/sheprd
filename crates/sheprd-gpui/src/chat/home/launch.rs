@@ -45,6 +45,7 @@ enum Step {
 
 pub(super) struct Job {
     source: Option<Source>,
+    creator: Option<EndpointId>,
     host: String,
     target: ConnectTarget,
     agent: Agent,
@@ -131,6 +132,19 @@ impl Job {
                 let scope = view
                     .worktree_host_scope(&self.host, &self.target)
                     .ok_or_else(unavailable)?;
+                if let Some(checkout) = &checkout {
+                    view.remember_checkout(
+                        &scope,
+                        path.clone(),
+                        sheprd_vcs::git::Identity {
+                            branch: job.branch.clone(),
+                            key: checkout.repo_key.clone(),
+                            label: job.repo.clone(),
+                            linked: true,
+                            root: path.clone(),
+                        },
+                    );
+                }
                 let workspace = view
                     .keep_workspace_in(&scope, label.as_deref(), Some(Path::new(&path)), cx)
                     .ok_or_else(unavailable)?;
@@ -156,16 +170,18 @@ impl Job {
                     return Ok(());
                 }
                 let workspace = self.workspace.as_deref().ok_or_else(unavailable)?;
-                let (_, endpoint) = view
-                    .start_chat_in_existing_workspace_with_settings(
-                        &self.host,
-                        &self.target,
-                        workspace,
-                        self.agent,
-                        self.carry.as_ref(),
-                        false,
-                        cx,
-                    )
+                view.chats.creator = self.creator.clone();
+                let started = view.start_chat_in_existing_workspace_with_settings(
+                    &self.host,
+                    &self.target,
+                    workspace,
+                    self.agent,
+                    self.carry.as_ref(),
+                    false,
+                    cx,
+                );
+                view.chats.creator = None;
+                let (_, endpoint) = started
                     .map_err(|error| error.to_string())?
                     .ok_or_else(unavailable)?;
                 self.starting(endpoint, Instant::now());
@@ -377,7 +393,7 @@ impl Job {
         }
         input.update(cx, |input, cx| input.clear(cx));
         pane.attachments.clear();
-        pane.place = Default::default();
+        pane.place = pane.place.as_ref().map(|_| Default::default());
         let used = std::mem::take(&mut pane.pending_shortcut_uses);
         if !used.is_empty() {
             crate::text_shortcuts::Store::record_uses(cx, &used);
@@ -494,7 +510,11 @@ impl SheprdWindow {
         if self.home_launch_status(pane).is_some() {
             return true;
         }
-        if !pane.shows_home() || (!pane.place.worktree && pane.place.host.is_none()) {
+        if !pane
+            .place
+            .as_ref()
+            .is_some_and(|place| place.worktree || place.host.is_some())
+        {
             return false;
         }
         let result = self.begin_home_launch(key, text, cx);
@@ -532,7 +552,8 @@ impl SheprdWindow {
         };
         let id = self.home_workspace(pane).ok_or_else(unavailable)?;
         let project = self.home_project(pane).ok_or_else(unavailable)?;
-        let mut job = if let Some((host, target)) = pane.place.host.clone() {
+        let place = pane.place.as_ref().ok_or_else(unavailable)?;
+        let mut job = if let Some((host, target)) = place.host.clone() {
             if !self
                 .dispatch_candidates(&project.label, cx)
                 .iter()
@@ -552,7 +573,7 @@ impl SheprdWindow {
                 )
                 .ok_or_else(unavailable)?;
             let destination = self.destination_of(&host, true).ok_or_else(unavailable)?;
-            let dispatch = if pane.place.worktree {
+            let dispatch = if place.worktree {
                 dispatch::Job::from_checkout(
                     origin,
                     destination,
@@ -626,6 +647,7 @@ impl SheprdWindow {
         Ok(job)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_chat_worktree(
         &mut self,
         id: &str,
@@ -633,12 +655,14 @@ impl SheprdWindow {
         base: Option<&str>,
         agent: Agent,
         prompt: Option<String>,
+        creator: Option<EndpointId>,
         cx: &mut Context<Self>,
     ) -> Result<KeptAnswer, String> {
         if self.chats.home.jobs.len() >= 16 {
             return Err(unavailable());
         }
-        let job = self.local_chat_worktree(id, branch, base, agent, prompt, cx)?;
+        let mut job = self.local_chat_worktree(id, branch, base, agent, prompt, cx)?;
+        job.creator = creator;
         let answer = job.answer.clone();
         self.chats.home.jobs.push(job);
         Ok(answer)
@@ -655,6 +679,7 @@ impl Job {
     ) -> Self {
         Self {
             source: None,
+            creator: None,
             host,
             target,
             agent,

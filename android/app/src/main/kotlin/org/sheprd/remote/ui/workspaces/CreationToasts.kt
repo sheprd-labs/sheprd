@@ -2,10 +2,12 @@ package org.sheprd.remote.ui.workspaces
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,7 @@ import org.sheprd.remote.ui.design.Toast
 import org.sheprd.remote.ui.design.ToastLead
 import org.sheprd.remote.ui.design.Tokens
 import org.sheprd.remote.ui.design.current
+import org.sheprd.remote.ui.design.rememberReduceMotion
 
 /**
  * New workspaces being made in the background, one capsule each: what the
@@ -42,6 +45,7 @@ fun CreationToasts(
     onDismiss: (PendingCreation) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val still = rememberReduceMotion()
     Column(
         modifier.padding(horizontal = Tokens.Space.xl),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.m),
@@ -50,8 +54,17 @@ fun CreationToasts(
             key(item.id) {
                 AnimatedVisibility(
                     visibleState = remember { MutableTransitionState(false).apply { targetState = true } },
-                    enter = slideInVertically { it / 2 } + fadeIn(),
-                    exit = slideOutVertically { it / 2 } + fadeOut(),
+                    enter = if (still) {
+                        fadeIn(tween(Tokens.Motion.arriveMillis))
+                    } else {
+                        slideInVertically(
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ) { it / 2 } + fadeIn(tween(Tokens.Motion.arriveMillis))
+                    },
+                    exit = fadeOut(tween(Tokens.Motion.leaveMillis)),
                 ) {
                     CreationToast(item, onOpen, onRetry, onDismiss)
                 }
@@ -90,8 +103,12 @@ private fun CreationToast(
         }
         is CreationOutcome.Ready -> Toast(
             title = item.name,
-            lead = ToastLead.Glyph(Icons.Rounded.CheckCircle, Tokens.Status.idle.current),
-            detail = if (item.origin == null) "Workspace created" else "Ready",
+            lead = if (item.settingsWarning(outcome.created) != null) {
+                ToastLead.Glyph(Icons.Rounded.Warning, Tokens.Status.blocked.current)
+            } else ToastLead.Glyph(Icons.Rounded.CheckCircle, Tokens.Status.idle.current),
+            detail = item.settingsWarning(outcome.created)
+                ?: if (item.origin == null) "Workspace created" else "Ready",
+            detailMaxLines = 3,
             actionLabel = if (outcome.created.pane != null || outcome.created.workspace != null) "Open" else null,
             onAction = { onOpen(item) },
             onClick = { onDismiss(item) },

@@ -39,6 +39,27 @@ fn traces_commands_and_their_options() {
         }))
     );
     assert_eq!(
+        parse(args(&[
+            "traces",
+            "files",
+            "src/a.rs",
+            "--cwd",
+            "/work/repo",
+            "--hours",
+            "12",
+            "--limit",
+            "5",
+            "--json"
+        ])),
+        Ok(Parsed::Traces(Command::Files {
+            paths: vec!["src/a.rs".into()],
+            cwd: Some(PathBuf::from("/work/repo")),
+            hours: 12,
+            limit: 5,
+            json: true,
+        }))
+    );
+    assert_eq!(
         parse(args(&["traces", "activity", "--days", "7"])),
         Ok(Parsed::Traces(Command::Activity {
             days: 7,
@@ -107,26 +128,27 @@ fn traces_commands_and_their_options() {
         parse(args(&["traces", "credit", "--range", "7d"])),
         Err(Error::UnknownOption("--range".into()))
     );
+    for design in sheprd_traces::usage::card::Design::ALL {
+        assert_eq!(
+            parse(args(&[
+                "traces",
+                "usage",
+                "--card",
+                "/tmp/cost.png",
+                "--design",
+                design.as_str()
+            ])),
+            Ok(Parsed::Traces(Command::Usage {
+                range: sheprd_traces::usage::summary::Range::Month,
+                host: None,
+                card: Some("/tmp/cost.png".into()),
+                design,
+                json: false,
+            }))
+        );
+    }
     assert_eq!(
-        parse(args(&[
-            "traces",
-            "usage",
-            "--card",
-            "/tmp/cost.png",
-            "--design",
-            "receipt"
-        ])),
-        Ok(Parsed::Traces(Command::Usage {
-            range: sheprd_traces::usage::summary::Range::Month,
-            host: None,
-            card: Some("/tmp/cost.png".into()),
-            design: sheprd_traces::usage::card::Design::Receipt,
-            json: false,
-        }))
-    );
-    // The cost card has no story design.
-    assert_eq!(
-        parse(args(&["traces", "usage", "--design", "story"])),
+        parse(args(&["traces", "usage", "--design", "poster"])),
         Err(Error::MissingValue("--design"))
     );
     assert_eq!(

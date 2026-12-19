@@ -28,7 +28,7 @@ enum Surface {
     #[cfg(target_os = "linux")]
     Closed,
     #[cfg(target_os = "macos")]
-    Machine(objc2::rc::Retained<objc2_virtualization::VZVirtualMachineView>),
+    Machine(crate::machine::View),
 }
 
 /// One tab's native page.
@@ -93,10 +93,7 @@ impl Page {
 
     /// Takes over a machine's display, as [`Self::new`] does a web view.
     #[cfg(target_os = "macos")]
-    pub(crate) fn machine(
-        view: objc2::rc::Retained<objc2_virtualization::VZVirtualMachineView>,
-        window: &Window,
-    ) -> crate::Result<Self> {
+    pub(crate) fn machine(view: crate::machine::View, window: &Window) -> crate::Result<Self> {
         let native = objc2::rc::Retained::into_super(view.clone());
         native.setHidden(true);
         let router = crate::browser::stacking::stack(native, window)?;
@@ -140,6 +137,11 @@ impl Page {
             #[cfg(target_os = "macos")]
             Surface::Machine(view) => view.setHidden(!visible),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_phone_control(&self, active: bool) {
+        self.router.set_phone_control(active);
     }
 
     pub(crate) fn show(&self) {

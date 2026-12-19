@@ -14,8 +14,7 @@ impl SheprdWindow {
     pub(in crate::menu) fn checkout_preview(&self) -> String {
         let repo = self
             .menu
-            .target
-            .as_ref()
+            .worktree_target()
             .and_then(|target| target.worktree.as_ref())
             .map(|worktree| worktree.label.as_str());
         let root = self
@@ -24,17 +23,12 @@ impl SheprdWindow {
             .as_ref()
             .map(|snapshot| snapshot.worktree_directory.as_str())
             .filter(|root| !root.is_empty());
-        let branch = self
-            .menu
-            .input
-            .as_ref()
-            .map_or("", |input| input.text.trim());
+        let branch = self.draft_branch().unwrap_or_default().trim();
         if self.worktree_backend() != sheprd_backend::WorktreeBackend::HERDR
             && !branch.is_empty()
             && let Some(tree) = self
                 .menu
-                .target
-                .as_ref()
+                .worktree_target()
                 .and_then(|target| target.worktree.as_ref())
             && let Ok(folder) =
                 sheprd_client::herdr::worktree::folder(std::path::Path::new(&tree.key), branch)
@@ -65,10 +59,10 @@ impl SheprdWindow {
         let danger = danger(theme);
         let deletion = self.menu.deletion.as_ref();
         let force = deletion.is_some_and(|deletion| deletion.force);
-        let removing = action == WorkspaceAction::DeleteWorktree
-            && self.removal.as_ref().is_some_and(|removal| {
-                removal.pending_for(self.menu.endpoint_target, &target.boot_id, &target.id)
-            });
+        let removing_elapsed = (action == WorkspaceAction::DeleteWorktree)
+            .then(|| self.removal_elapsed(target))
+            .flatten();
+        let removing = removing_elapsed.is_some();
         let dispatching = self.dispatch_job.is_some()
             && matches!(
                 action,
@@ -115,7 +109,8 @@ impl SheprdWindow {
                     )
                 }))
             && !creating
-            && !(action == WorkspaceAction::NewWorktree && self.worktree_base_pending())
+            && !(action == WorkspaceAction::NewWorktree
+                && (self.worktree_base_pending() || !self.worktree_backend_available()))
             && !removing;
         let destructive = matches!(
             action,
@@ -132,9 +127,7 @@ impl SheprdWindow {
             ),
             WorkspaceAction::NewWorktree => (
                 fl!("workspace-dialog-new-worktree-title"),
-                if destination == crate::dispatch::Destination::Here
-                    && self.worktree_prompt(cx).is_some()
-                {
+                if self.worktree_prompt(cx).is_some() {
                     fl!("worktree-prompt-create").into()
                 } else {
                     create_label(destination)
@@ -165,6 +158,7 @@ impl SheprdWindow {
                 fl!("workspace-dialog-remove").into(),
             ),
         };
+        let inline = action == WorkspaceAction::Rename && self.menu.inline_rename;
         let mut body = div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(12.));
         body = match action {
             WorkspaceAction::OpenWorktree => body,
@@ -232,11 +226,19 @@ impl SheprdWindow {
                 .min_h_0()
                 .child(self.render_new_worktree_form(destination, creating, cx)),
             WorkspaceAction::DeleteWorktree => body
-                .children(deletion.and_then(|deletion| deletion.merged).map(|number| {
-                    div()
-                        .debug_selector(|| "dialog-merged-pr".into())
-                        .child(fl!("workspace-dialog-merged", number = number))
-                }))
+                .children(
+                    deletion
+                        .and_then(|d| d.path.as_deref())
+                        .and_then(|path| self.shared_removal_warning(path)),
+                )
+                .children(deletion.and_then(|deletion| deletion.merged.as_ref()).map(
+                    |suggestion| {
+                        let number = suggestion.candidate.number;
+                        div()
+                            .debug_selector(|| "dialog-merged-pr".into())
+                            .child(fl!("workspace-dialog-merged", number = number))
+                    },
+                ))
                 .child(if force {
                     fl!("workspace-dialog-force-removes")
                 } else {
@@ -277,7 +279,7 @@ impl SheprdWindow {
                     ),
             );
         }
-        if self.menu.input.is_some() && action != WorkspaceAction::NewWorktree {
+        if self.menu.input.is_some() && action != WorkspaceAction::NewWorktree && !inline {
             body = body.child(self.render_dialog_input(cx));
         }
         if action == WorkspaceAction::Rename {
@@ -295,8 +297,8 @@ impl SheprdWindow {
                     .child(error.clone()),
             );
         }
-        if let Some(removal) = self.removal.as_ref().filter(|_| removing) {
-            body = body.child(self.render_removal_progress(removal));
+        if let Some(elapsed) = removing_elapsed {
+            body = body.child(self.render_removal_progress(elapsed));
         } else if creating {
             // Dismissing only closes the panel; the daemon keeps the queued work.
             let waiting = match self.dispatch_job.as_ref().filter(|_| dispatching) {
@@ -330,7 +332,13 @@ impl SheprdWindow {
                 listing || action == WorkspaceAction::NewWorktree,
                 |dialog| dialog.size_full().min_h_0(),
             )
-            .child(
+            .child(if inline {
+                div()
+                    .debug_selector(|| "workspace-rename-header".into())
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .child(self.render_dialog_input(cx))
+            } else {
                 div()
                     .debug_selector(|| "dialog-header".into())
                     .flex()
@@ -397,8 +405,8 @@ impl SheprdWindow {
                                     this.dismiss_menu(window, cx);
                                 })),
                         )
-                    }),
-            )
+                    })
+            })
             .when(action == WorkspaceAction::NewWorktree, |dialog| {
                 dialog.child(self.render_worktree_tabs(cx)).when(
                     listing

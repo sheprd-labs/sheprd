@@ -9,7 +9,10 @@ mod attachments;
 mod background;
 mod command_output;
 mod launch_policy;
+mod mcp_approval;
+mod slash;
 mod steering;
+mod turn_patch;
 
 const THREAD: &str = "01a160d5-4de7-7262-b413-0ce5180918ce";
 
@@ -163,6 +166,62 @@ fn a_loaded_session_resumes_its_thread() {
     let resume = harness(&outs[2]);
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["threadId"], THREAD);
+    bridge.on_harness(&answer(&harness(&outs[1])["id"], models()));
+    bridge.on_harness(&answer(&resume["id"], json!({"thread": {"id": THREAD}})));
+    assert!(start_with_title(&mut bridge, "Follow up").is_empty());
+}
+
+fn start_with_title(bridge: &mut Bridge, title: &str) -> Vec<Out> {
+    let session = bridge.session().to_owned();
+    let outs = bridge.on_session(request(
+        2,
+        "session/prompt",
+        json!({"sessionId": session, "_meta": {"sheprd.promptTitle": title}, "prompt": [
+            {"type": "text", "text": "This note comes from Sheprd"},
+            {"type": "text", "text": title},
+        ]}),
+    ));
+    assert_eq!(outs.len(), 1);
+    let start = harness(&outs[0]);
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(
+        start["params"]["input"][0]["text"],
+        "This note comes from Sheprd"
+    );
+    assert_eq!(start["params"]["input"][1]["text"], title);
+    bridge.on_harness(&answer(&start["id"], json!({"turn": {"id": "one"}})))
+}
+
+#[test]
+fn a_new_thread_takes_the_first_prompt_title_once_and_naming_is_optional() {
+    let mut bridge = opened();
+    let outs = start_with_title(&mut bridge, "Update Android settings");
+    let name = harness(&outs[0]);
+    assert_eq!(name["method"], "thread/name/set");
+    assert_eq!(
+        name["params"],
+        json!({"threadId": THREAD, "name": "Update Android settings"})
+    );
+    let refused = json!({"id": name["id"], "error": {"code": -32601, "message": "unknown method"}});
+    assert!(bridge.on_harness(&refused).is_empty());
+    let done = notify(
+        &mut bridge,
+        "turn/completed",
+        json!({"turn":{"id":"one","status":"completed"}}),
+    );
+    assert!(response(done.last().unwrap(), 2).is_ok());
+    assert!(start_with_title(&mut bridge, "Commit").is_empty());
+}
+
+#[test]
+fn a_title_chosen_before_the_first_prompt_wins() {
+    let mut bridge = opened();
+    notify(
+        &mut bridge,
+        "thread/name/updated",
+        json!({"threadId": THREAD, "threadName": "My title"}),
+    );
+    assert!(start_with_title(&mut bridge, "Update Android settings").is_empty());
 }
 
 #[test]
@@ -583,4 +642,152 @@ fn an_extra_access_request_shows_what_it_grants() {
         harness(&reply[0])["result"]["permissions"]["network"]["enabled"],
         true
     );
+}
+
+#[test]
+fn continuation_fork_is_inclusive_and_refuses_a_missing_or_later_boundary() {
+    use sheprd_chat_protocol::{EntryId, thread::continuation::CodexPoint};
+    let point = CodexPoint {
+        through: EntryId(9),
+        session: THREAD.parse().unwrap(),
+        turn: uuid::Uuid::new_v4(),
+    };
+    let child = uuid::Uuid::new_v4();
+    let selected = json!({"id":point.turn,"status":"completed"});
+    for (id, parent, turns, valid) in [
+        (child, point.session, json!([selected]), true),
+        (point.session, point.session, json!([selected]), false),
+        (child, child, json!([selected]), false),
+        (child, point.session, json!([]), false),
+        (
+            child,
+            point.session,
+            json!([{"id":point.turn,"status":"inProgress"}]),
+            false,
+        ),
+        (
+            child,
+            point.session,
+            json!([selected,{"id":"later","status":"completed"}]),
+            false,
+        ),
+    ] {
+        let mut bridge = Bridge::for_fork(point);
+        bridge.ready = true;
+        bridge.models = Some(models());
+        let outs = bridge.on_session(request(
+            1,
+            "session/new",
+            json!({"cwd":"/work","mcpServers":[]}),
+        ));
+        let fork = harness(&outs[0]);
+        assert_eq!(fork["method"], "thread/fork");
+        assert_eq!(fork["params"]["lastTurnId"], json!(point.turn));
+        assert_eq!(fork["params"]["threadId"], THREAD);
+        let reply = bridge.on_harness(&answer(
+            &fork["id"],
+            json!({"thread":{"id":id,"forkedFromId":parent,"turns":turns}}),
+        ));
+        assert_eq!(response(&reply[0], 1).is_ok(), valid);
+        assert_eq!(bridge.thread.is_some(), valid);
+        if valid {
+            assert!(start_with_title(&mut bridge, "Continue the fork").is_empty());
+        }
+    }
+}
+
+#[test]
+fn inbox_reset_requires_all_exhausted_windows() {
+    let mut windows = json!({"primary":{"usedPercent":100,"resetsAt":100},"secondary":{"usedPercent":100,"resetsAt":200}});
+    assert_eq!(quota_reset(&windows), Some(200_000));
+    windows["secondary"]["resetsAt"] = Value::Null;
+    assert_eq!(quota_reset(&windows), None);
+    windows["secondary"]["usedPercent"] = json!(50);
+    assert_eq!(quota_reset(&windows), Some(100_000));
+}
+
+#[test]
+fn inbox_requires_a_typed_quota_failure_of_the_current_turn() {
+    for typed in [true, false] {
+        let mut bridge = opened();
+        prompt(&mut bridge, 2);
+        notify(
+            &mut bridge,
+            "account/rateLimits/updated",
+            json!({"rateLimits":{"primary":{"usedPercent":100,"resetsAt":500}}}),
+        );
+        let reason = if typed { "usageLimitExceeded" } else { "other" };
+        let end = notify(
+            &mut bridge,
+            "turn/completed",
+            json!({"threadId":THREAD,"turn":{"id":"turn-1","status":"failed","error":{"message":"usage limit","codexErrorInfo":reason}}}),
+        );
+        let error = response(&end[0], 2).as_ref().unwrap_err();
+        assert_eq!(
+            error.data.as_ref().and_then(|d| d["reset_ms"].as_u64()),
+            typed.then_some(500_000)
+        );
+    }
+}
+
+#[test]
+fn failover_requires_both_thread_and_turn_ids() {
+    for (thread, turn, matched) in [
+        (json!(THREAD), json!("turn-1"), true),
+        (Value::Null, json!("turn-1"), false),
+        (json!(THREAD), Value::Null, false),
+    ] {
+        let mut bridge = opened();
+        prompt(&mut bridge, 2);
+        let end = notify(
+            &mut bridge,
+            "turn/completed",
+            json!({"threadId":thread,"turn":{"id":turn,"status":"failed",
+                "error":{"codexErrorInfo":"usageLimitExceeded"}}}),
+        );
+        let data = response(&end[0], 2)
+            .as_ref()
+            .unwrap_err()
+            .data
+            .as_ref()
+            .unwrap();
+        assert_eq!(data["matched_turn"], matched);
+        assert_eq!(data["sheprd_codex_limit"], true);
+    }
+}
+
+#[test]
+fn network_details_reach_the_session_without_a_premature_error_notice() {
+    let mut bridge = opened();
+    prompt(&mut bridge, 2);
+    let error = json!({"message":"Connection failed", "additionalDetails":"dns error: nodename nor servname provided, or not known"});
+    assert!(
+        notify(
+            &mut bridge,
+            "error",
+            json!({"threadId":THREAD,"error":error,"willRetry":false})
+        )
+        .is_empty()
+    );
+    let end = notify(
+        &mut bridge,
+        "turn/completed",
+        json!({"threadId":THREAD,"turn":{"id":"turn-1","status":"failed","error":error}}),
+    );
+    let failure = response(&end[0], 2).as_ref().unwrap_err();
+    assert_eq!(failure.data.as_ref().unwrap()["sheprd_network"], true);
+}
+
+#[test]
+fn network_disconnect_is_distinct_from_http_refusal() {
+    for kind in [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ] {
+        for status in [None, Some(403), Some(429)] {
+            let error = json!({"message":"request failed","codexErrorInfo":{(kind):{"httpStatusCode":status}}});
+            assert_eq!(network_error(&error), status.is_none());
+        }
+    }
 }

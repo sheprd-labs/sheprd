@@ -20,6 +20,7 @@ impl Render for SettingsWindow {
         } else {
             self.section.label()
         };
+        self.viewport_width = f32::from(window.viewport_size().width);
         let content = if searching {
             self.render_search_results(cx)
         } else {
@@ -34,6 +35,7 @@ impl Render for SettingsWindow {
                 Section::RemoteControl => self.render_remote_control(cx),
                 Section::ServerDeploy => self.render_server_deploy(cx),
                 Section::Fleet => self.render_fleet(cx),
+                Section::Vault => self.render_vault(cx),
                 #[cfg(feature = "cloud")]
                 Section::CloudDevices => self.render_cloud_devices(cx),
                 _ => self.render_controls(window, cx),
@@ -54,7 +56,6 @@ impl Render for SettingsWindow {
                 self.section.lead(),
             )
         });
-        self.viewport_width = f32::from(window.viewport_size().width);
         let navigation = self.navigation(cx);
         let font_picker = self.render_control_font_picker(window, cx);
         let this = cx.entity().downgrade();

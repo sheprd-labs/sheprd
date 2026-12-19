@@ -22,14 +22,22 @@ pub struct TranscriptMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activities: Vec<Activity>,
     pub agent: String,
+    /// Accepts guarded delivery from a phone's outbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_delivery_v1: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::AuthPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<crate::inbox::State>,
     #[serde(default)]
     pub auto_accept: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub briefs: Vec<crate::Brief>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<crate::brief::DelegatedTask>,
+    /// Immediate creator's opaque chat target. Remains after the initial turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
     #[serde(default)]
     pub clients: u32,
     #[serde(default)]
@@ -100,14 +108,17 @@ impl Transcript {
         let Self {
             activities,
             agent,
+            prompt_delivery_v1,
             auth,
             auto_accept,
             briefs,
             delegation,
+            creator,
             clients,
             commands,
             draft,
             entries: _,
+            inbox,
             harnesses,
             modes,
             service,
@@ -129,14 +140,17 @@ impl Transcript {
         TranscriptMeta {
             activities: activities.clone(),
             agent: agent.clone(),
+            prompt_delivery_v1: *prompt_delivery_v1,
             auth: auth.clone(),
             auto_accept: *auto_accept,
             briefs: briefs.clone(),
             delegation: delegation.clone(),
+            creator: creator.clone(),
             clients: *clients,
             commands: commands.clone(),
             draft: draft.clone(),
             harnesses: harnesses.clone(),
+            inbox: *inbox,
             modes: modes.clone(),
             service: *service,
             options: options.clone(),
@@ -161,13 +175,16 @@ impl Transcript {
         let TranscriptMeta {
             activities,
             agent,
+            prompt_delivery_v1,
             auth,
             auto_accept,
             briefs,
             delegation,
+            creator,
             clients,
             commands,
             draft,
+            inbox,
             harnesses,
             modes,
             service,
@@ -188,14 +205,17 @@ impl Transcript {
         } = meta;
         self.activities = activities;
         self.agent = agent;
+        self.prompt_delivery_v1 = prompt_delivery_v1;
         self.auth = auth;
         self.auto_accept = auto_accept;
         self.briefs = briefs;
         self.delegation = delegation;
+        self.creator = creator;
         self.clients = clients;
         self.commands = commands;
         self.draft = draft;
         self.harnesses = harnesses;
+        self.inbox = inbox;
         self.modes = modes;
         self.service = service;
         self.options = options;

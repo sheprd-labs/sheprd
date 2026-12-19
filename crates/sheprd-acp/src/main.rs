@@ -5,12 +5,14 @@ mod agent_auth;
 mod agents;
 mod app;
 mod attach;
+mod bot_mcp;
 mod briefs;
 mod claude;
 mod cli;
 mod codex;
 mod context;
 mod credit;
+mod daemon;
 mod display;
 mod error;
 mod files;
@@ -29,29 +31,52 @@ mod multiplex;
 mod observe;
 mod pi;
 mod pictures;
+mod pod;
 mod process;
 mod project;
+mod pty;
 mod pull_requests;
 mod rail_mcp;
 mod relay;
 mod restore;
 mod resume;
+mod rewind;
 mod rpc;
 mod session;
 mod session_helpers;
 mod signing;
 mod steer_hook;
 mod t3;
+mod terminal_ux;
 mod thread_mcp;
 mod traces;
 mod tui;
 
-use std::process::ExitCode;
+use std::{io::IsTerminal, process::ExitCode};
 
 pub(crate) use error::{Error, Result};
 
 fn main() -> ExitCode {
-    match cli::parse(std::env::args_os().skip(1)) {
+    // Detached holders and chat workers spawned by `sheprd-acp daemon` inherit
+    // the daemon's blocked SIGTERM/SIGINT signal mask across `exec`. Clear it
+    // immediately so shells and chat workers respond normally to Ctrl-C/SIGTERM.
+    #[cfg(unix)]
+    pty::unix::unblock_inherited_signals();
+
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if raw_args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return match terminal_ux::run(terminal_ux::ClientCommand::Attach {
+            target: None,
+            state_dir: None,
+        }) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match cli::parse(raw_args) {
         Ok(cli::Parsed::Help) => {
             print!("{}", cli::HELP);
             #[cfg(feature = "integration-test")]
@@ -64,6 +89,20 @@ fn main() -> ExitCode {
             println!("sheprd-acp {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Ok(cli::Parsed::Daemon(command)) => match daemon::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::Client(command)) => match terminal_ux::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(cli::Parsed::Display(command)) => match display::run(command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -110,6 +149,20 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(cli::Parsed::Turns(id)) => match session::durable::inspect(id) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::Rewind(command)) => match rewind::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(cli::Parsed::Restore(id)) => match restore::core::run(id) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -134,6 +187,20 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(cli::Parsed::Budget { thread, json }) => match session::budget::show(thread, json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::Pod { request, json }) => match pod::run(request, json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(cli::Parsed::Traces(command)) => match traces::run(command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -148,7 +215,28 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(cli::Parsed::Gateway(agent)) => match sheprd_mcp::gateway::forward(agent) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Ok(cli::Parsed::RailMcp(id)) => match rail_mcp::run(id) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::BotMcp(options)) => match bot_mcp::run(options) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::BotPreamble(options)) => match bot_mcp::run_preamble(options) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("sheprd-acp: {error:#}");
@@ -190,6 +278,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(cli::Parsed::PtyHolder(options)) => match pty::run_holder(options) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::PtyExec { program, args }) => pty::run_exec(&program, &args),
         #[cfg(feature = "integration-test")]
         Ok(cli::Parsed::Mockup { file, headless }) => {
             mockup_result(mockup::launch(&file, headless))

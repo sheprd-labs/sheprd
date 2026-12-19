@@ -53,6 +53,7 @@ async fn the_form_offers_every_agent_and_the_folders_beside_workspaces() {
         .collect();
     assert_eq!(ids, expected);
     assert_eq!(options.recent, vec![app.clone()]);
+    assert_eq!(options.backends, [sheprd_backend::WorktreeBackend::HERDR]);
     // The usual project folders in the real home folder may be roots too.
     let beside = options
         .roots
@@ -216,6 +217,7 @@ fn the_sources_json_matches_the_fixture() {
     fixtures::check(
         "new_sources",
         &Sources {
+            bases: Vec::new(),
             branches: vec!["fix-menus".into(), "release/2".into()],
             checkouts: vec![
                 Listed {
@@ -546,4 +548,93 @@ fn large_inventory_drains_pipe_without_deadlock() {
         .expect("large inventory should drain without hitting pipe deadlock");
     assert_eq!(loaded.agents.len(), 1);
     assert_eq!(loaded.agents[0].agent, Agent::Claude);
+}
+
+#[tokio::test]
+async fn workspace_choices_are_checked_before_background_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, app, _) = with_folders(dir.path());
+    let (_, token) = signed_in(&state, 7);
+    for extra in [
+        json!({"base":"--help"}),
+        json!({"backend":"herdr", "opens":"shell", "terminal":"claude"}),
+        json!({"backend":"herdr", "terminal":"claude"}),
+        json!({"backend":"herdr-core"}),
+        json!({"backend":"herdr", "opens":"shell", "terminal":"echo bad"}),
+    ] {
+        let mut body = json!({"cwd": app, "agent":"claude", "branch":"new"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let request = authorized(post("/api/v2/creations", body), &token);
+        assert_eq!(send(&state, request).await.0, StatusCode::BAD_REQUEST);
+    }
+}
+
+#[test]
+fn workspace_backend_names_match_the_desktop() {
+    use sheprd_backend::WorktreeBackend as Backend;
+    for backend in [Backend::CORE, Backend::HERDR, Backend::TMUX, Backend::T3] {
+        let request: crate::native::create::NewWorkspace = serde_json::from_value(
+            json!({"cwd":"/tmp", "agent":"codex", "backend":backend.name()}),
+        )
+        .unwrap();
+        assert_eq!(request.backend, Some(backend));
+    }
+}
+
+#[test]
+fn creation_requests_carry_prompt_origin_for_next_step_suggestions() {
+    use crate::web::TypedFrom;
+    use sheprd_chat_protocol::{Device, Origin, Via};
+
+    let device = DeviceId("phone-1".into());
+    let typed = Origin::new(Device::PhoneApp, Via::Relay);
+
+    let ws: crate::native::create::NewWorkspace = serde_json::from_value(json!({
+        "cwd": "/tmp",
+        "agent": "antigravity",
+        "prompt": "Fix the bug",
+        "origin": {
+            "device": "desktop",
+            "via": "local",
+            "suggests": true,
+            "shortcuts": [{"id": "commit-1", "title": "Commit"}]
+        }
+    }))
+    .unwrap();
+    let ws_origin = TypedFrom::prompt(typed.clone(), ws.origin.as_ref(), &device);
+    assert_eq!(ws_origin.device, Device::PhoneApp);
+    assert_eq!(ws_origin.via, Via::Relay);
+    assert_eq!(ws_origin.phone.as_deref(), Some("phone-1"));
+    assert!(ws_origin.suggests);
+    assert_eq!(ws_origin.shortcuts.len(), 1);
+    assert_eq!(ws_origin.shortcuts[0].id, "commit-1");
+
+    let chat: crate::native::create::NewChat = serde_json::from_value(json!({
+        "agent": "antigravity",
+        "prompt": "Fix the bug",
+        "origin": {
+            "device": "phone_app",
+            "via": "other",
+            "spoken": true,
+            "suggests": true,
+            "shortcuts": [{"id": "bad id", "title": "Dropped"}, {"id": "pr-1", "title": "PR"}]
+        }
+    }))
+    .unwrap();
+    let chat_origin = TypedFrom::prompt(typed.clone(), chat.origin.as_ref(), &device);
+    assert!(chat_origin.spoken);
+    assert!(chat_origin.suggests);
+    assert_eq!(chat_origin.shortcuts.len(), 1);
+    assert_eq!(chat_origin.shortcuts[0].id, "pr-1");
+
+    // Older clients omit origin; deserialization still succeeds without suggestions.
+    let legacy_ws: crate::native::create::NewWorkspace =
+        serde_json::from_value(json!({"cwd": "/tmp", "agent": "antigravity"})).unwrap();
+    let legacy_chat: crate::native::create::NewChat =
+        serde_json::from_value(json!({"agent": "antigravity"})).unwrap();
+    assert!(legacy_ws.origin.is_none());
+    assert!(legacy_chat.origin.is_none());
+    assert!(!TypedFrom::prompt(typed, legacy_ws.origin.as_ref(), &device).suggests);
 }

@@ -6,13 +6,9 @@
 //! token-authenticated TCP guest-agent transport (`agent.sock`), requiring no
 //! root privileges or `libvirtd`.
 
-pub(crate) mod args;
-pub(crate) mod custom;
-pub(crate) mod probe;
-pub(crate) mod process;
-pub(crate) mod qmp;
 pub(crate) mod rfb;
-pub(crate) mod swtpm;
+
+pub(crate) use sheprd_machine_host::backend::kvm::{args, custom, probe, process, qmp};
 
 use super::StopReason;
 use crate::machine::{
@@ -370,14 +366,6 @@ impl KvmVm {
     }
 }
 
-/// Generates a fresh 16-byte random machine identity for deterministic MAC
-/// address and cloud-init `instance-id` derivation.
-pub(crate) fn new_identity() -> Vec<u8> {
-    let mut bytes = [0u8; 16];
-    let _ = getrandom::fill(&mut bytes);
-    bytes.to_vec()
-}
-
 fn exchange_tcp_once(
     port: u16,
     name: &Name,
@@ -397,7 +385,7 @@ fn exchange_tcp_once(
     stream
         .set_write_timeout(Some(write_timeout))
         .map_err(agent::Error::Io)?;
-    agent::exchange_on(&stream, request, auth)
+    sheprd_machine_protocol::exchange_with_auth(&stream, request, auth).map_err(agent::Error::from)
 }
 
 /// Probes the guest TCP listener with an unauthenticated `hello` request and
@@ -419,7 +407,8 @@ fn verify_tcp_agent_enforces_auth(
         probe_timeout,
         write_timeout,
     )?;
-    let value: serde_json::Value = serde_json::from_slice(&raw).map_err(agent::Error::Reply)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(sheprd_machine_protocol::Error::Reply)?;
     if value.get("ok").and_then(serde_json::Value::as_bool) != Some(false) {
         return Err(agent::Error::Unreachable {
             name: name.clone(),
@@ -427,24 +416,6 @@ fn verify_tcp_agent_enforces_auth(
         });
     }
     Ok(())
-}
-
-/// Copies the host OVMF/AAVMF NVRAM template into `efi_vars` so each VM gets
-/// its own writable UEFI variable store.
-pub(crate) fn create_efi_vars(efi_vars: &Path, secure_boot: bool) -> Result<()> {
-    let host = HostCapabilities::probe();
-    let pair = if secure_boot {
-        host.ovmf_secboot
-            .as_ref()
-            .ok_or_else(|| Error::Framework(host.missing_for_windows().join("; ")))?
-    } else {
-        host.ovmf
-            .as_ref()
-            .ok_or_else(|| Error::Framework(host.missing_for_linux().join("; ")))?
-    };
-    std::fs::copy(&pair.vars_template, efi_vars)
-        .map(|_| ())
-        .map_err(|source| store::write_error(efi_vars, source))
 }
 
 fn connect_agent_socket(agent_sock: &Path, name: &Name) -> agent::Result<UnixStream> {
@@ -494,7 +465,7 @@ fn exchange_virtio_serial(
             *guard = None;
             return Err(agent::Error::Io(error));
         }
-        match agent::exchange_on(stream, request, None) {
+        match sheprd_machine_protocol::exchange(stream, request) {
             Ok(reply) => return Ok(reply),
             Err(error) => {
                 // Drop the broken or out-of-sync stream so stale bytes cannot
@@ -505,12 +476,12 @@ fn exchange_virtio_serial(
                 // are never executed twice.
                 let retryable = reused
                     && matches!(request, agent::Request::Hello)
-                    && matches!(error, agent::Error::Io(_));
+                    && matches!(error, sheprd_machine_protocol::Error::Io(_));
                 if retryable {
                     reused = false;
                     continue;
                 }
-                return Err(error);
+                return Err(error.into());
             }
         }
     }

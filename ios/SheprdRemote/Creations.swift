@@ -61,11 +61,32 @@ struct PendingCreation: Identifiable, Equatable {
     var searches: Bool { request.find.map { $0.ask != true } ?? false }
 }
 
+/// A lost POST response can precede registration while the host checks
+/// the folder. Only an unseen request gets a minute of half-second retries.
+struct CreationRegistration {
+    private var retries: Int
+
+    init(acknowledged: Bool) {
+        retries = acknowledged ? 0 : 120
+    }
+
+    mutating func retryMissing() -> Bool {
+        guard retries > 0 else { return false }
+        retries -= 1
+        return true
+    }
+
+    mutating func found() { retries = 0 }
+}
+
 extension AppModel {
-    /// How often a creation is checked on.
-    static let creationPoll: Duration = .milliseconds(500)
-    /// Checks in a row that may go unanswered before the toast gives up.
-    static let creationMisses = 120
+    /// A disconnected issue launch can still finish. Keep checking its
+    /// original status URL at a lower rate, even with its toast hidden.
+    static func creationPoll(for item: PendingCreation, misses: Int) -> Duration? {
+        if misses < 120 { return .milliseconds(500) }
+        return item.issue == nil ? nil : .seconds(5)
+    }
+
     /// How long a made workspace the person moved away from stays offered.
     static let creationReadyFor: Duration = .seconds(30)
 
@@ -105,11 +126,14 @@ extension AppModel {
         _ request: NewWorkspaceRequest, device: String, tabTitle: String, choices: RecentWorkspace.Made? = nil, moves: Int? = nil,
         question: Bool = false, pictures: [Data] = [], openAutomatically: Bool = true, issue: IssueRoute? = nil
     ) async throws -> Bool {
+        let request = request.withOrigin(.phoneApp(shortcuts: shortcuts.hints))
         let accepted: CreationAccepted
+        let acknowledged: Bool
         do {
             accepted = try await fleet.call(device) { client, token in
                 try await client.startCreation(request, bearer: token)
             }
+            acknowledged = true
         } catch RemoteError.status(404, _) where request.task == nil {
             return false
         } catch RemoteError.status(let code, let message) where code < 500 {
@@ -118,6 +142,7 @@ extension AppModel {
             guard let task = request.task else { throw error }
             // A lost POST answer is never an invitation to POST again.
             accepted = CreationAccepted(id: task.creationID, step: .working)
+            acknowledged = false
         }
         if request.opens != .shell, !request.agent.isEmpty {
             recentAgent = request.agent
@@ -130,7 +155,7 @@ extension AppModel {
         )
         creations.append(item)
         Task {
-            await follow(item.id)
+            await follow(item.id, acknowledged: acknowledged)
             if question, case .failed = creations.first(where: { $0.id == item.id })?.outcome {
                 quick.restore(request.prompt)
             }
@@ -189,29 +214,40 @@ extension AppModel {
         creations.removeAll { $0.id == id }
     }
 
-    private func follow(_ id: PendingCreation.ID) async {
+    private func follow(_ id: PendingCreation.ID, acknowledged: Bool) async {
+        var registration = CreationRegistration(acknowledged: acknowledged)
         var misses = 0
         while let item = creations.first(where: { $0.id == id }), item.outcome == nil {
-            try? await Task.sleep(for: Self.creationPoll)
+            guard let delay = Self.creationPoll(for: item, misses: misses) else {
+                update(id) {
+                    $0.outcome = .failed("The computer stopped answering. Look for the workspace in Workspaces once it is back.")
+                }
+                return
+            }
+            do {
+                try await Task.sleep(for: delay)
+            } catch { return }
+            guard creations.contains(where: { $0.id == id }) else { return }
             let status: CreationStatus
             do {
                 status = try await fleet.call(item.device) { client, token in
                     try await client.creation(item.remote, bearer: token)
                 }
+                registration.found()
                 misses = 0
             } catch RemoteError.status(404, _) {
+                if registration.retryMissing() {
+                    misses = 0
+                    update(id) { $0.waiting = true }
+                    continue
+                }
                 update(id) {
                     $0.outcome = .failed("The computer lost track of this workspace, perhaps by restarting. Look for it in Workspaces.")
                 }
                 return
             } catch {
                 misses += 1
-                let lost = misses >= Self.creationMisses
-                update(id) {
-                    $0.waiting = true
-                    if lost { $0.outcome = .failed("The computer stopped answering. Look for the workspace in Workspaces once it is back.") }
-                }
-                if lost { return }
+                update(id) { $0.waiting = true }
                 continue
             }
             if status.step == .done, let created = status.created {
@@ -242,13 +278,24 @@ extension AppModel {
         guard let item = creations.first(where: { $0.id == id }) else { return }
         if let choices = item.choices { remember(choices, asked: item.started) }
         noteAsked(created, of: item.request, device: item.device)
+        checkTerminalPrompt(item.request, created: created)
         if let issue = item.issue { rememberIssue(issue, created: created, device: item.device) }
         let recover = item.issue != nil && created.pane == nil && !created.prompted
             && item.request.opens != .shell && !item.request.prompt.isEmpty
         if recover {
             unsentIssuePrompts.append(UnsentIssuePrompt(id: id, name: item.name, text: item.request.prompt))
         }
-        guard !item.closed else { return dismissCreation(id) }
+        if item.closed {
+            // Hiding progress must not lose a draft or hide a failed permission choice.
+            if item.request.start != nil, item.request.opens != .shell, !recover {
+                settle(created, prompt: item.request.prompt, pictures: item.pictures,
+                       start: item.request.start, device: item.device)
+            } else if item.issue != nil, item.request.opens != .shell, created.pane != nil {
+                settle(created, prompt: item.request.prompt, pictures: item.pictures,
+                       start: item.request.start, device: item.device, notify: false)
+            }
+            return dismissCreation(id)
+        }
         if item.openAutomatically, navigations == item.navigations {
             dismissCreation(id)
             open(created, of: item)
@@ -269,6 +316,11 @@ extension AppModel {
             try? await Task.sleep(for: Self.creationReadyFor)
             dismissCreation(id)
         }
+    }
+
+    func checkTerminalPrompt(_ request: NewWorkspaceRequest, created: Created) {
+        guard request.terminal != nil, !request.prompt.isEmpty, !created.prompted else { return }
+        notice = "The terminal opened. Check whether the agent received your prompt before sending it again.\n\n\(request.prompt)"
     }
 
     /// Opens it now that it is made. `settled` when `finish` already kept

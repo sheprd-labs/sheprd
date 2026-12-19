@@ -1,6 +1,44 @@
 use super::*;
 use control::{ChatCommand, ControlCommand, Invocation, Switch};
 
+#[test]
+fn inbox_failover_requests_one_named_agent() {
+    use sheprd_chat_protocol::{Agent, inbox::Action};
+    assert!(matches!(
+        command(&["chat", "inbox", "failover", "claude", "--pane", "p"]),
+        ControlCommand::Chat(ChatCommand::Inbox {
+            action: Some(Action::RequestFailover(Agent::Claude)),
+            pane: Some(pane),
+            until_ms: None,
+        }) if pane == "p"
+    ));
+    assert!(parse(&["chat", "inbox", "failover"]).is_err());
+    assert!(parse(&["chat", "inbox", "failover", "other"]).is_err());
+    assert!(parse(&["chat", "inbox", "failover", "claude", "--until-ms", "1"]).is_err());
+    assert!(parse(&["chat", "inbox", "failover", "claude", "--yes"]).is_err());
+}
+
+#[test]
+fn inbox_cannot_authorize_a_background_turn() {
+    assert!(parse(&["chat", "inbox", "resume"]).is_err());
+    assert!(parse(&["chat", "inbox", "snooze"]).is_err());
+    assert!(matches!(
+        command(&[
+            "chat",
+            "inbox",
+            "snooze",
+            "--until-ms",
+            "123",
+            "--pane",
+            "p"
+        ]),
+        ControlCommand::Chat(ChatCommand::Inbox {
+            until_ms: Some(123),
+            ..
+        })
+    ));
+}
+
 fn parse(args: &[&str]) -> Result<Invocation, CliError> {
     LaunchOptions::parse(args.iter().copied()).map(|options| match options.mode {
         LaunchMode::Control(invocation) => invocation,
@@ -110,6 +148,7 @@ fn chat_new_names_a_built_in_agent() {
         assert_eq!(
             command(&["chat", "new", agent.name()]),
             ControlCommand::Chat(ChatCommand::New {
+                no_push: false,
                 agent: Some(*agent),
                 pane: None,
                 brief: None,
@@ -119,6 +158,7 @@ fn chat_new_names_a_built_in_agent() {
     assert_eq!(
         command(&["chat", "new", "--pane", "w1:p2", "codex"]),
         ControlCommand::Chat(ChatCommand::New {
+            no_push: false,
             agent: Some(sheprd_chat_protocol::Agent::Codex),
             pane: Some("w1:p2".into()),
             brief: None,
@@ -132,6 +172,7 @@ fn chat_new_names_a_built_in_agent() {
     assert_eq!(
         command(&["chat", "new", "--pane", "w1:p2"]),
         ControlCommand::Chat(ChatCommand::New {
+            no_push: false,
             agent: None,
             pane: Some("w1:p2".into()),
             brief: None,
@@ -197,4 +238,65 @@ fn chat_voice_toggles_unless_told() {
         })
     );
     assert!(parse(&["chat", "voice", "loud"]).is_err());
+}
+
+#[test]
+fn palette_commands_target_the_callers_chat_or_a_pane() {
+    assert_eq!(
+        command(&["chat", "commands"]),
+        ControlCommand::Chat(ChatCommand::Commands { pane: None })
+    );
+    assert_eq!(
+        command(&["chat", "commands", "--pane", "core:t7"]),
+        ControlCommand::Chat(ChatCommand::Commands {
+            pane: Some("core:t7".into())
+        })
+    );
+}
+
+#[test]
+fn suggestions_list_one_chats_prompts() {
+    let invocation = parse(&[
+        "chat",
+        "suggestions",
+        "--pane",
+        "core:t7",
+        "--json",
+        "--window",
+        "3",
+    ])
+    .unwrap();
+    assert_eq!(
+        invocation.command,
+        ControlCommand::Chat(ChatCommand::Suggestions {
+            pane: Some("core:t7".into())
+        })
+    );
+    assert!(invocation.json);
+    assert_eq!(invocation.window, Some(3));
+    assert_eq!(
+        command(&["chat", "suggestions"]),
+        ControlCommand::Chat(ChatCommand::Suggestions { pane: None })
+    );
+    assert!(parse(&["chat", "suggestions", "send"]).is_err());
+}
+
+#[test]
+fn chat_push_is_explicit_and_targeted() {
+    use sheprd_chat_protocol::inbox::Action;
+    for (value, action) in [("off", Action::MutePush), ("on", Action::UnmutePush)] {
+        assert_eq!(
+            command(&["chat", "push", value, "--pane", "core:t7"]),
+            ControlCommand::Chat(ChatCommand::Inbox {
+                pane: Some("core:t7".into()),
+                action: Some(action),
+                until_ms: None
+            })
+        );
+    }
+    assert!(matches!(
+        command(&["chat", "push"]),
+        ControlCommand::Chat(ChatCommand::Inbox { action: None, .. })
+    ));
+    assert!(parse(&["chat", "push", "toggle"]).is_err());
 }

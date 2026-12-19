@@ -31,11 +31,12 @@ const EXIT_BRANCH: i32 = 68;
 const EXIT_BUSY: i32 = 69;
 const EXIT_CLAIMED: i32 = 70;
 const EXIT_UNCLAIMABLE: i32 = 71;
+const EXIT_REWIND: i32 = 72;
 
 /// Strict mode, a `PATH` that finds Git in a non-interactive SSH shell, Git
 /// without filesystem monitor hooks, and the checkout located by branch from
 /// the repository's own worktree registry rather than from any pane's cwd.
-fn prelude(checkout: &Checkout) -> String {
+pub(super) fn prelude(checkout: &Checkout) -> String {
     format!(
         r#"set -eu
 herdr_linuxbrew=
@@ -78,7 +79,7 @@ pub(super) enum Claim {
 /// `flock`, or util-linux's where Perl is missing, locks the open file
 /// descriptor 9 shares with this shell, so the claim lasts until the script
 /// ends. Without either it refuses rather than run unclaimed.
-fn claim() -> String {
+pub(super) fn claim() -> String {
     format!(
         r#"git_dir=$(g rev-parse --absolute-git-dir) || exit {EXIT_NO_CHECKOUT}
 [ -n "$git_dir" ] || exit {EXIT_NO_CHECKOUT}
@@ -111,13 +112,14 @@ if [ -f "$index" ]; then cp "$index" "$tmp"; else rm -f "$tmp"; fi
 capture() {
     GIT_INDEX_FILE="$tmp" git -c core.fsmonitor=false add -A
     tree=$(GIT_INDEX_FILE="$tmp" git -c core.fsmonitor=false write-tree)
-    latest=$(g for-each-ref --count=1 --sort=-refname --format='%(objectname)' "$namespace")
-    if [ -n "$latest" ] \
+    latest_id=$(g for-each-ref --count=1 --sort=-refname --format='%(refname:lstrip=4)' "$namespace")
+    latest="$namespace$latest_id"
+    if [ -n "$latest_id" ] \
         && [ "$(g rev-parse "$latest^{tree}")" = "$tree" ] \
         && [ "$(g rev-parse "$latest^")" = "$head" ]; then
-        printf 'unchanged\n'
+        if [ "${4:-}" = baseline ]; then printf 'baseline %s\n' "$latest_id"; else printf 'unchanged\n'; fi
     else
-        commit=$(printf '%s\n\nHerdr-Branch: %s\n' "$1" "$branch" \
+        commit=$(printf '%s\n\nHerdr-Branch: %s\n%s' "$1" "$branch" "${5:-}" \
             | GIT_AUTHOR_NAME='Sheprd' GIT_AUTHOR_EMAIL='herdr-gpui@localhost' \
               GIT_COMMITTER_NAME='Sheprd' GIT_COMMITTER_EMAIL='herdr-gpui@localhost' \
               git -c core.fsmonitor=false commit-tree --no-gpg-sign -p "$head" "$tree")
@@ -132,8 +134,36 @@ capture() {
 
 /// Snapshot the checkout as a new checkpoint named `stamp`, keeping `keep`.
 pub(super) fn capture(checkout: &Checkout, label: &str, stamp: &str, keep: usize) -> String {
+    capture_at(
+        checkout,
+        label,
+        stamp,
+        keep,
+        &crate::checkpoint::turns::Boundary::Other,
+    )
+}
+
+pub(super) fn capture_at(
+    checkout: &Checkout,
+    label: &str,
+    stamp: &str,
+    keep: usize,
+    boundary: &crate::checkpoint::turns::Boundary,
+) -> String {
+    use crate::checkpoint::turns::Boundary;
+    let extra = match boundary {
+        Boundary::Other => String::new(),
+        Boundary::Start(_) => "baseline".to_owned(),
+        Boundary::End(link) => format!(
+            "end {}",
+            shell_quote(&format!(
+                "Sheprd-Turn: {:032x} {} {}\n",
+                link.key.chat, link.key.entry, link.before
+            ))
+        ),
+    };
     format!(
-        "{}{CAPTURE}capture {} {} {keep}\n",
+        "{}{CAPTURE}capture {} {} {keep} {extra}\n",
         prelude(checkout),
         shell_quote(&clean_label(label)),
         shell_quote(stamp),
@@ -269,7 +299,9 @@ pub(super) fn parse_list(output: &str) -> Result<Vec<Checkpoint>> {
         let branch = lines
             .find_map(|line| line.strip_prefix(BRANCH_TRAILER))
             .map(str::to_owned);
+        let turn = lines.find_map(crate::checkpoint::turns::parse_link);
         checkpoints.push(Checkpoint {
+            turn,
             id: id.to_owned(),
             created,
             label,
@@ -301,6 +333,7 @@ pub(super) fn classify(error: sheprd_client::Error) -> Error {
             Some(EXIT_BRANCH) => return Error::Branch,
             Some(EXIT_BUSY) => return Error::Busy,
             Some(EXIT_CLAIMED) => return Error::Claimed,
+            Some(EXIT_REWIND) => return Error::Rewind,
             Some(EXIT_UNCLAIMABLE) => return Error::Unclaimable,
             _ => {}
         }

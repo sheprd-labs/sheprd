@@ -79,6 +79,8 @@ mod hub_worktree_depth;
 #[cfg(test)]
 mod layouts;
 #[cfg(test)]
+mod linked_spaces;
+#[cfg(test)]
 mod listening_ports;
 #[cfg(test)]
 mod local_counts_chip;
@@ -200,6 +202,11 @@ impl Global for TextProbes {}
 struct TextColors(std::collections::BTreeMap<String, gpui::Hsla>);
 #[cfg(test)]
 impl Global for TextColors {}
+
+/// The native driver has no VisualTestContext to look up the icon button.
+#[derive(Default)]
+pub(crate) struct AccountClose(pub Option<Bounds<Pixels>>);
+impl Global for AccountClose {}
 
 #[derive(Default)]
 pub(crate) struct PaintedProbes(
@@ -584,6 +591,9 @@ pub(crate) const REPO_KEY: &str = if cfg!(windows) {
     "/fixture/agent-launcher/.git"
 };
 
+pub(crate) const CHILD_CWD: &str = "/trees/sidebar-child";
+pub(crate) const LONG_BRANCH_CWD: &str = "/trees/long";
+
 pub(crate) fn snapshot(workspace_count: usize) -> ClientShellSnapshot {
     snapshot_with_repo_key(workspace_count, REPO_KEY)
 }
@@ -625,7 +635,7 @@ fn snapshot_with_repo_key(workspace_count: usize, repo_key: &str) -> ClientShell
         "workspaces": (0..workspace_count).map(|i| serde_json::json!({
             "workspace_id": format!("w{i}"), "active_tab_id": "t0",
             // The main checkout's shell stands in its repository, as Herdr opens it.
-            "new_workspace_cwd": if i == 3 { repo_key.trim_end_matches("/.git") } else { "/tmp" },
+            "new_workspace_cwd": match i { 3 => repo_key.trim_end_matches("/.git"), 4 => CHILD_CWD, 5 => LONG_BRANCH_CWD, _ => "/tmp" },
             "number": i + 1,
             "label": match i { 0 => "herdr", 1 => "herdr-gpui-sidebar-rendering-regression-investigation", 3..=5 => "agent-launcher", _ => "another workspace" },
             "custom_label": false,
@@ -654,8 +664,7 @@ pub(crate) fn draw_update_state(
 ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.open_app_update(false, window, cx);
-            view.update_preview = Some(state.clone());
+            view.update_window.present(Some(state.clone()));
             cx.notify();
         });
         full_draw(window, cx).clear(cx);
@@ -671,6 +680,31 @@ pub(crate) fn draw_update_state(
 pub(crate) fn full_draw(window: &mut Window, cx: &mut App) -> ArenaClearNeeded {
     window.refresh();
     window.draw(cx)
+}
+
+/// Center the target where the scroll range allows. Menu and search heights
+/// vary by desktop, so scrolling to either end can leave it outside the list.
+#[cfg(test)]
+pub(in crate::sidebar) fn reveal_in_spaces(
+    view: &Entity<SheprdWindow>,
+    cx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+) -> Bounds<Pixels> {
+    let list = cx.debug_bounds("spaces-scroll").unwrap();
+    let target = cx.debug_bounds(selector).unwrap();
+    let scroll = view.read_with(cx, |view, _| view.sidebar_scroll[0].clone());
+    let offset = scroll.offset().y + list.center().y - target.center().y;
+    scroll.set_offset(point(px(0.), offset));
+    // The pinned header uses the previous frame's measurements.
+    for _ in 0..2 {
+        cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    }
+    let visible = cx.debug_bounds(selector).unwrap();
+    assert!(
+        visible.top() >= list.top() && visible.bottom() <= list.bottom(),
+        "{selector} outside the list: {visible:?} in {list:?}"
+    );
+    visible
 }
 
 /// Send both halves of Enter. GPUI activates a focused button on release,

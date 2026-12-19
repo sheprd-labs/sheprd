@@ -107,10 +107,11 @@ impl SheprdWindow {
         let theme = &self.theme;
         let small = self.chat_small_text();
         let active = theme.active;
-        let open = chat.rail_state.is_panel_open(state_id);
+        let starts_open = !self.chat_rail_folded.contains(&drag_key);
+        let open = chat.rail_state.is_panel_open(state_id, starts_open);
         let pane_id = chat.target.pane_id.clone();
         let title = safe_text(&panel.title, 160);
-        let drag = RailSectionDrag::new(&pane_id, drag_key, title.clone(), theme);
+        let drag = RailSectionDrag::new(&pane_id, drag_key.clone(), title.clone(), theme);
 
         let toggle_pane = pane_id.clone();
         let toggle_id = state_id.to_owned();
@@ -161,7 +162,8 @@ impl SheprdWindow {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if let Some(chat) = this.chats.pane_mut(&toggle_pane) {
-                    chat.rail_state.toggle_panel(&toggle_id);
+                    let open = chat.rail_state.toggle_panel(&toggle_id);
+                    this.remember_rail_fold(&drag_key, open);
                 }
                 cx.notify();
             }));
@@ -176,6 +178,31 @@ impl SheprdWindow {
                 .flex()
                 .flex_col()
                 .gap(px(7.))
+                .when(
+                    state_id == sheprd_chat_protocol::rail::POD_PANEL && self.activity_bar_leads(),
+                    |body| {
+                        let hover = theme.active;
+                        body.child(
+                            div()
+                                .id("rail-open-pods")
+                                .debug_selector(|| "rail-open-pods".into())
+                                .role(Role::Button)
+                                .aria_label(fl!("traces-pods-open"))
+                                .text_size(small)
+                                .text_color(rgb(theme.primary()))
+                                .cursor_pointer()
+                                .rounded(px(corners::SMALL))
+                                .px_2()
+                                .py_1()
+                                .hover(move |s| s.bg(rgb(hover)))
+                                .child(fl!("traces-pods-open"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_pods(window, cx);
+                                })),
+                        )
+                    },
+                )
                 .children(panel.body.iter().enumerate().map(|(index, component)| {
                     self.render_rail_component(chat, state_id, index, component, cx)
                 }))

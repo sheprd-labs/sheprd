@@ -63,7 +63,7 @@ struct CatalogIdentity: View {
                     }
                 }
             }
-            CatalogSection(title: "Status rail", note: "Dashed while only background work goes on. Differentiate Without Color swaps the capsule for its glyph.") {
+            CatalogSection(title: "Status rail", note: "Only unread sessions show a rail. Differentiate Without Color swaps the capsule for its glyph.") {
                 HStack(spacing: Tokens.Space.xxxl) {
                     ForEach([Home.AgentStatus.blocked, .working, .done], id: \.self) { status in
                         HStack(spacing: Tokens.Space.m) {
@@ -79,6 +79,7 @@ struct CatalogIdentity: View {
             }
             CatalogStatusLine()
             CatalogSection(title: "Pills") {
+                EditableLabelPill(name: "Review", rename: {}, remove: {})
                 PillFlow {
                     TagPill(tag: "ios")
                     TagPill(tag: "urgent")
@@ -125,7 +126,7 @@ struct CatalogLists: View {
         List {
             Section {
                 ForEach(Array(CatalogSamples.chats.prefix(5))) { item in
-                    ChatRowLabel(item: item)
+                    WorkspaceRowLabel { ChatRowLabel(item: item) }
                         .swipeActions(edge: .leading) {
                             Button("Read", systemImage: "envelope.open.fill") {}.tint(.gray)
                             Button("Favorite", systemImage: "star.fill") {}.tint(.yellow)
@@ -146,7 +147,9 @@ struct CatalogLists: View {
                 Text("Swipe right to read, star, or summarize; left to close. Every action is also in the long-press menu.")
             }
             Section("Chat rows by standing") {
-                ForEach(CatalogSamples.standings) { ChatRowLabel(item: $0) }
+                ForEach(CatalogSamples.standings) { item in
+                    WorkspaceRowLabel { ChatRowLabel(item: item) }
+                }
                     // Where Sign in would open the chat.
                     .environment(\.stackPush, StackPush { _ in })
             }

@@ -19,6 +19,7 @@
 //! who else is ([`Peers::online`]).
 
 mod follow;
+pub(crate) mod mcp;
 
 use super::{Fleet, Holder, removals::Backoff};
 use crate::control::fleet::{
@@ -67,11 +68,15 @@ pub(crate) struct Peers {
 
 #[derive(Debug, Default)]
 struct Shared {
+    mcp: mcp::Activity,
     /// This computer's digest when it last synced each member, either
     /// way: a member is owed a sync once it moves.
     synced: BTreeMap<MemberId, [u8; 32]>,
     /// When each member last synced over the tunnel, either way.
     tunneled: BTreeMap<MemberId, Instant>,
+    /// The relay endpoint URL last used by an active or recent tunnel with each
+    /// member, either dialed from here or received from that member.
+    active_relays: BTreeMap<MemberId, (String, Instant)>,
     /// The anchor the loop chose last.
     anchor: Option<MemberId>,
     /// The one this computer follows and those that follow it, as the
@@ -95,6 +100,7 @@ struct Shared {
     alive: BTreeSet<MemberId>,
     /// What each member's build said it understands
     /// ([`exchange::LEVEL`]), in its last `Hello`.
+    direct: BTreeMap<MemberId, u8>,
     levels: BTreeMap<MemberId, u8>,
 }
 
@@ -125,6 +131,51 @@ impl Peers {
             .iter()
             .filter(|(_, at)| now.duration_since(**at) < within)
             .map(|(member, _)| *member)
+            .collect()
+    }
+
+    /// The anchor the sync loop chose last.
+    pub(crate) fn anchor(&self) -> Option<MemberId> {
+        self.shared().anchor
+    }
+
+    /// The member this computer follows in the Fleet v2 tree, when not the root.
+    pub(crate) fn parent(&self) -> Option<MemberId> {
+        self.shared().parent
+    }
+
+    /// The members that currently keep an open inbound `follow` stream directly
+    /// to this computer.
+    pub(crate) fn follower_ids(&self) -> Vec<MemberId> {
+        self.shared()
+            .streams
+            .iter()
+            .filter(|(_, stream)| !stream.outbound)
+            .map(|(member, _)| *member)
+            .collect()
+    }
+
+    /// Records the relay endpoint URL that carried a verified tunnel with `member`.
+    pub(crate) fn record_relay(&self, member: MemberId, relay: String) {
+        if !relay.is_empty() {
+            self.shared()
+                .active_relays
+                .insert(member, (relay, Instant::now()));
+        }
+    }
+
+    /// The relay endpoint URL last used with each member within `within` (or
+    /// currently held open by a follow stream).
+    pub(crate) fn active_relays(&self, within: Duration) -> BTreeMap<MemberId, String> {
+        let now = Instant::now();
+        let shared = self.shared();
+        shared
+            .active_relays
+            .iter()
+            .filter(|(member, (_, at))| {
+                shared.streams.contains_key(member) || now.duration_since(*at) < within
+            })
+            .map(|(member, (relay, _))| (*member, relay.clone()))
             .collect()
     }
 
@@ -172,6 +223,7 @@ impl Peers {
     /// Keeps what `member` said it runs, and tells the tree when it
     /// changes.
     fn heard(&self, member: MemberId, level: u8) {
+        self.shared().direct.insert(member, level);
         let before = self.shared().levels.insert(member, level);
         if before != Some(level) {
             self.bump_roster();
@@ -200,7 +252,7 @@ impl Peers {
         self.bump_roster();
     }
 
-    /// Of `members`, those not known to run a build at [`exchange::LEVEL`].
+    /// Of `members`, those below [`exchange::LARGE_FLEET_LEVEL`].
     fn behind(&self, members: impl IntoIterator<Item = MemberId>) -> Vec<MemberId> {
         let shared = self.shared();
         members
@@ -209,7 +261,7 @@ impl Peers {
                 shared
                     .levels
                     .get(member)
-                    .is_none_or(|level| *level < exchange::LEVEL)
+                    .is_none_or(|level| *level < exchange::LARGE_FLEET_LEVEL)
             })
             .collect()
     }
@@ -298,7 +350,7 @@ pub(crate) fn room_for(fleet: &Fleet, log: &Log, body: &Body, joiner: u8) -> sup
         .iter()
         .filter_map(|id| computers.get(id).copied())
         .collect();
-    if joiner < exchange::LEVEL {
+    if joiner < exchange::LARGE_FLEET_LEVEL {
         names.push(&admit.bundle.name);
     }
     if names.is_empty() {
@@ -546,11 +598,15 @@ async fn open_follow(
     else {
         return Followed::Unreachable;
     };
-    let Ok(Ok((connection, mut tunnel))) =
-        tokio::time::timeout(SESSION, crate::desktop::connect::open_record(record, &keys)).await
+    let Ok(Ok((connection, mut tunnel, relay))) = tokio::time::timeout(
+        SESSION,
+        crate::desktop::connect::open_record_with_relay(record, &keys),
+    )
+    .await
     else {
         return Followed::Unreachable;
     };
+    fleet.peers.record_relay(peer, relay.to_owned());
     let mut opening = vec![PURPOSE_FOLLOW];
     opening.extend_from_slice(&crate::control::fleet::removal::prove(
         fleet.key(),
@@ -602,10 +658,12 @@ async fn dial(fleet: &Arc<Fleet>, serving: FleetId, peer: MemberId, record: &Rec
     else {
         return false;
     };
-    let Ok((connection, mut tunnel)) = crate::desktop::connect::open_record(record, &keys).await
+    let Ok((connection, mut tunnel, relay)) =
+        crate::desktop::connect::open_record_with_relay(record, &keys).await
     else {
         return false;
     };
+    fleet.peers.record_relay(peer, relay.to_owned());
     let mut opening = vec![PURPOSE_SYNC];
     opening.extend_from_slice(&crate::control::fleet::removal::prove(
         fleet.key(),

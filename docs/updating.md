@@ -3,11 +3,15 @@
 The updater authenticates a small JSON manifest using an Ed25519 public key
 embedded in the executable. macOS updates replace the installed app with the
 `Sheprd.app` payload, moving a standalone legacy `Herdr.app` to that name; the Linux archive
-contract replaces a standalone executable. By default (`[updates] auto_update = true`,
-Settings > General > Automatically install updates), new releases download, install,
-and restart Sheprd on their own with the same signature and digest checks; turning
-that setting off restores explicit approval in the update dialog. Updating the GUI
-must not stop or upgrade the daemon or its terminals.
+contract replaces a standalone executable. By default (`[updates] auto_update = false`),
+background checks highlight **Update available** in the status bar and wait
+for approval in the App Updates window. Enabling **Settings > General >
+Automatically install updates** lets Sheprd download, install, and restart
+automatically with the same signature and digest checks. Updating the GUI
+must not stop or upgrade the daemon or its terminals. Virtual machines on a Mac
+also keep running: `sheprd-vm`, a launch agent, owns them. An updated
+`sheprd-vm` takes over once its last machine has stopped, or, when the new app
+cannot talk to the old one, after it has saved or shut down its machines.
 
 The protected release pipeline builds macOS on Apple Silicon and Intel, combining
 both executables into a universal app, and Linux on native Ubuntu 24.04 x86_64 and
@@ -543,8 +547,10 @@ latest, and the Homebrew job is skipped. Betas take the next calendar version
 like any release. Release notes fold every unpromoted beta into the release after
 it, listing the changes since the newest non-beta tag.
 
-Open **App Updates** from the version in the status bar to see the latest
-production release. On the beta channel, **Recent** combines all newer betas into
+Click the version in the status bar to open **App Updates** in its own
+resizable window. You can keep working while you read the latest production
+release notes. Clicking the version again brings the window forward and keeps
+your selection. On the beta channel, **Recent** combines all newer betas into
 one entry, with the newest build's version, date, and GitHub link. Promotion
 moves the cutoff to the promoted version. **Recent** disappears until there is
 a newer beta. The reader removes repeated notes and skips changes scoped to
@@ -552,10 +558,10 @@ phone apps, the website, CI, docs, or release tooling
 (`crates/sheprd-updater/src/release/changelog.rs`).
 
 A dot marks a section with changes whose version is newer than the one running
-when the dialog was last opened. The dialog reads the public releases API on
-opening and refreshes after ten minutes or when an offer falls outside the
+when the window was last opened. The reader checks the public releases API
+on opening and refreshes after ten minutes or when an offer falls outside the
 listed versions. A window under 600 by 420 points, or a list that cannot be
-read, gets the single-column dialog with the offered release's cumulative
+read, gets the single-column view with the offered release's cumulative
 notes and any skipped production releases.
 
 `just release-promote VERSION` dispatches `promote.yml`. After checking that
@@ -725,6 +731,11 @@ For an executable under `/usr` (excluding `/usr/local`), the worker queries
 `herdr-gpui` as the owner of that executable. The installed format, not the distro
 name or the presence of a tool, selects the signed package for this architecture.
 Unknown or ambiguous ownership is reported with manual-install guidance.
+
+When pacman reports `sheprd` or `sheprd-bin`, App Updates leaves upgrades to
+the distribution or AUR helper. On Omarchy, run `omarchy update`. These packages
+can share the system's `herdr-core`, while the direct Arch download owns its
+own copy. The updater stops before querying GitHub for a replacement.
 
 **Download** stages and verifies the matching package in a private temporary
 directory. **Install Update** rechecks ownership, signature, size, and SHA-256,

@@ -44,6 +44,31 @@ simulator build run here too, on the macOS 27 VMs with Xcode 27; its
 TestFlight upload stays hosted, since it imports signing keys. Windows, Nix,
 and the release workflow stay hosted, as does x86_64 Linux.
 
+Android's JVM tests and debug APK builds share one macOS slot under the
+same `CI_MACOS_RUNNER` rule. The first build on each guest installs the
+Android SDK, NDK, CMake and cargo-ndk. The guest keeps them, Gradle's local
+dependency and build caches, and Cargo's `target/` between jobs. The
+self-hosted job skips GitHub's Gradle cache transfers.
+
+To check cache persistence, compare the **first** Gradle step on successive
+runs on the same guest. The Android job summary reports whether the pinned
+Kotlin plugin JAR and (for unit tests) Robolectric SDK JAR were present in
+Gradle's dependency cache before the step. A miss after a version bump or on a
+new guest is expected. `FROM-CACHE` means a task reused its output, not that
+its Maven dependencies were cached.
+
+CI tries Google's Maven Central mirror before Central for plugins and libraries.
+The summary lists repositories that returned HTTP 429 in Gradle failure reports
+and the number of wrapper retries. A warning remains even if a retry succeeds.
+If limits recur, check for repeated cache misses before rerunning jobs:
+[Sonatype warns that repeated overuse can extend blocks](https://central.sonatype.org/faq/429-error/#how-long-do-blocks-last).
+
+[Tart supports nested virtualization only in Linux guests](https://tart.run/faq/).
+After the build, a GitHub-hosted Ubuntu runner downloads the Play debug and
+instrumentation APKs and runs them on an accelerated x86_64 emulator. It
+doesn't need Gradle or Maven Central. Release builds, signing and Google
+Play uploads stay on GitHub-hosted Ubuntu.
+
 A members' pull request runs its Linux checks on ARM64 rather than x86_64,
 so they land on our VMs too; x86_64 Linux runs on main and in the merge
 queue. Windows, hosted and the slowest platform, runs on a pull request only

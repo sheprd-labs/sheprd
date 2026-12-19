@@ -6,10 +6,10 @@
 //! the async side touches the socket. An observed terminal agent's chat is
 //! the same, read from a `sheprd-acp observe` child instead (`observed`).
 
-use super::{Error, Result};
+use crate::hub::{Error, Result};
 use sheprd_chat_protocol::{
-    ClientKind, ClientMessage, Command, CommandId, Cursor, ServerMessage, Transcript, VERSION,
-    read_frame, write_frame,
+    ClientKind, ClientMessage, Command, CommandId, Cursor, EntryId, Rejection, ServerMessage,
+    Transcript, VERSION, read_frame, thread::HistoryPage, write_frame,
 };
 use sheprd_client::private_endpoint::{Closer, Connection};
 use std::{
@@ -27,10 +27,16 @@ use std::{
 };
 use tokio::sync::{broadcast, oneshot};
 
-/// The attach revision the daemon reads. Phones decode entries strictly,
-/// so the threads revision (5: handoff entries) waits until they draw them;
-/// until then the chat program sends its handoffs as notices.
-const PHONE_REVISION: u32 = 4;
+mod continuation;
+
+/// Revision 8 adds private history replies. Keep projecting guest names
+/// and handoffs for phones that still read revision 4.
+const PHONE_REVISION: u32 = 8;
+
+enum Reply {
+    Ack(Option<Rejection>),
+    History(HistoryPage),
+}
 
 /// How long connecting waits for a free pipe instance on Windows.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -74,6 +80,15 @@ pub(crate) struct View {
 /// A chat as a list row shows it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Summary {
+    pub(crate) creator: Option<String>,
+    /// Older programs only know the outer turn that owns the Live Activity.
+    pub(crate) coordinator: Option<String>,
+    pub(crate) failed_tests: Option<u64>,
+    /// Only the writer that confirmed a cursor can accept a targeted prompt.
+    pub(crate) epoch: Option<uuid::Uuid>,
+    /// Stable across pane changes, including a restored Library item's chat.
+    pub(crate) thread_id: Option<sheprd_chat_protocol::thread::ThreadId>,
+    pub(crate) inbox: Option<sheprd_chat_protocol::inbox::State>,
     pub(crate) connected: bool,
     pub(crate) status: sheprd_chat_protocol::Status,
     /// Where the chat stands, which says what `status` cannot: that it asks,
@@ -88,7 +103,7 @@ pub(crate) struct Summary {
     /// chat its agent has not titled.
     pub(crate) first_prompt: Option<String>,
     /// What the chat's agent last said of where it stands, when asked.
-    pub(crate) row_summary: Option<super::RowSummary>,
+    pub(crate) row_summary: Option<crate::hub::RowSummary>,
     pub(crate) turn_started_ms: Option<u64>,
     /// When the latest turn ended, for "5m ago" on an idle row.
     pub(crate) last_turn_ended_ms: Option<u64>,
@@ -117,24 +132,68 @@ pub(crate) fn first_prompt(transcript: &Transcript) -> Option<String> {
 /// The first `limit` characters of `text` on one line.
 pub(crate) use sheprd_chat_protocol::excerpt::one_line as excerpt;
 
+/// A queued alert keeps the gate it entered with. Muting closes that gate
+/// permanently, even if the notifier is behind on the broadcast stream.
+#[derive(Clone, Default)]
+pub(crate) struct PushGate(Arc<AtomicBool>);
+
+impl PushGate {
+    pub(crate) fn muted(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Default)]
 struct State {
+    push_gate: PushGate,
+    thread: Option<sheprd_chat_protocol::thread::Thread>,
     cursor: Option<Cursor>,
     transcript: Transcript,
     connected: bool,
+    // The cached cursor survives a disconnect for replay. Welcome carries
+    // no epoch, so only a cursor received on this writer can guard a send.
+    writer: Option<SyncSender<ClientMessage>>,
+    cursor_confirmed: bool,
+}
+
+impl State {
+    fn set_writer(&mut self, writer: Option<SyncSender<ClientMessage>>) {
+        self.writer = writer;
+        self.cursor_confirmed = false;
+    }
+
+    fn confirm(&mut self, cursor: Cursor) {
+        let muted = self
+            .transcript
+            .inbox
+            .is_some_and(|s| s.push_enabled == Some(false));
+        if muted != self.push_gate.muted() {
+            if muted {
+                self.push_gate.0.store(true, Ordering::Release);
+            } else {
+                self.push_gate = PushGate::default();
+            }
+        }
+        self.cursor = Some(cursor);
+        self.cursor_confirmed = true;
+    }
+
+    fn connected_cursor(&self) -> Option<Cursor> {
+        self.cursor
+            .filter(|_| self.connected && self.writer.is_some() && self.cursor_confirmed)
+    }
 }
 
 pub(crate) struct Chat {
     pub(crate) pane: String,
     state: Mutex<State>,
     events: broadcast::Sender<Event>,
-    writer: Mutex<Option<SyncSender<ClientMessage>>>,
-    acks: Mutex<HashMap<CommandId, oneshot::Sender<Option<sheprd_chat_protocol::Rejection>>>>,
+    replies: Mutex<HashMap<CommandId, oneshot::Sender<Reply>>>,
     closed: AtomicBool,
     closer: Mutex<Option<Link>>,
     /// Every chat's steps, for lists to redraw when the summary changes.
     all: broadcast::Sender<(String, Event)>,
-    row_summary: Mutex<Option<super::RowSummary>>,
+    row_summary: Mutex<Option<crate::hub::RowSummary>>,
 }
 
 /// What ends a connection, from any thread: a socket's, or the observer
@@ -235,8 +294,7 @@ impl Chat {
             pane,
             state: Mutex::new(State::default()),
             events,
-            writer: Mutex::new(None),
-            acks: Mutex::new(HashMap::new()),
+            replies: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
             closer: Mutex::new(None),
             all,
@@ -317,6 +375,19 @@ impl Chat {
         (state.transcript.clone(), state.cursor)
     }
 
+    /// A phone can check a reference without downloading another chat's transcript.
+    pub(crate) fn connected_cursor(&self) -> Option<Cursor> {
+        let state = lock(&self.state);
+        if self.is_closed() {
+            return None;
+        }
+        state.connected_cursor()
+    }
+
+    pub(crate) fn push_gate(&self) -> PushGate {
+        lock(&self.state).push_gate.clone()
+    }
+
     /// Reads the transcript in place, for work that must not copy it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&Transcript) -> R) -> R {
         read(&lock(&self.state).transcript)
@@ -327,7 +398,15 @@ impl Chat {
         let state = lock(&self.state);
         let transcript = &state.transcript;
         Summary {
+            creator: transcript.creator.clone(),
+            coordinator: transcript
+                .delegated_brief()
+                .map(|(owner, _)| owner.endpoint.chat_target()),
+            failed_tests: crate::control::recommendations::failed_tests(transcript),
+            epoch: state.connected_cursor().map(|cursor| cursor.epoch),
             connected: state.connected,
+            thread_id: state.thread.as_ref().map(|thread| thread.id),
+            inbox: transcript.inbox,
             standing: transcript.standing(),
             status: transcript.status.clone(),
             question: transcript.permissions.first().cloned(),
@@ -358,20 +437,70 @@ impl Chat {
 
     /// Sends `command` and waits for the program's answer: `None` when it
     /// accepted it.
-    pub(crate) async fn command(
+    pub(crate) async fn command(&self, command: Command) -> Result<Option<Rejection>> {
+        self.command_for_epoch(command, None).await
+    }
+
+    /// Bind a mobile context prompt to the writer of the checked chat.
+    pub(crate) async fn command_for_epoch(
         &self,
         command: Command,
-    ) -> Result<Option<sheprd_chat_protocol::Rejection>> {
+        epoch: Option<&str>,
+    ) -> Result<Option<Rejection>> {
         if relays_guest(&command) {
-            return Ok(Some(sheprd_chat_protocol::Rejection::Unsupported));
+            return Ok(Some(Rejection::Unsupported));
         }
-        let id = CommandId::random();
+        self.command_with_id(CommandId::random(), command, epoch)
+            .await
+    }
+
+    pub(crate) async fn command_with_id(
+        &self,
+        id: CommandId,
+        command: Command,
+        epoch: Option<&str>,
+    ) -> Result<Option<Rejection>> {
+        match self.request(id, command, epoch).await? {
+            Reply::Ack(rejected) => Ok(rejected),
+            Reply::History(_) => Err(Error::ChatUnavailable),
+        }
+    }
+
+    pub(crate) async fn history(&self, epoch: uuid::Uuid, before: EntryId) -> Result<HistoryPage> {
+        let command = Command::LoadHistory { before, limit: 100 };
+        let reply = self
+            .request(CommandId::random(), command, Some(&epoch.to_string()))
+            .await?;
+        let Reply::History(page) = reply else {
+            return Err(Error::ChatUnavailable);
+        };
+        if self
+            .connected_cursor()
+            .is_none_or(|cursor| cursor.epoch != epoch)
+        {
+            return Err(Error::ChatUnavailable);
+        }
+        Ok(page)
+    }
+
+    async fn request(&self, id: CommandId, command: Command, epoch: Option<&str>) -> Result<Reply> {
         let (sender, receiver) = oneshot::channel();
         {
-            let writer = lock(&self.writer);
-            let writer = writer.as_ref().ok_or(Error::ChatUnavailable)?;
-            let mut acks = lock(&self.acks);
-            if acks.len() >= MAX_COMMANDS {
+            // Keep the writer and its confirmed cursor under the same lock
+            // until enqueue, even if another snapshot resets the epoch.
+            let state = lock(&self.state);
+            let writer = state.writer.as_ref().ok_or(Error::ChatUnavailable)?;
+            if let Some(expected) = epoch
+                && (self.is_closed()
+                    || state
+                        .connected_cursor()
+                        .is_none_or(|c| c.epoch.to_string() != expected))
+            {
+                return Err(Error::ChatUnavailable);
+            }
+            let mut replies = lock(&self.replies);
+            replies.retain(|_, sender| !sender.is_closed());
+            if replies.len() >= MAX_COMMANDS || replies.contains_key(&id) {
                 return Err(Error::Busy);
             }
             writer
@@ -380,10 +509,12 @@ impl Chat {
                     TrySendError::Full(_) => Error::Busy,
                     TrySendError::Disconnected(_) => Error::ChatUnavailable,
                 })?;
-            acks.insert(id, sender);
+            replies.insert(id, sender);
         }
         let answer = tokio::time::timeout(ACK_TIMEOUT, receiver).await;
-        lock(&self.acks).remove(&id);
+        if answer.is_err() {
+            lock(&self.replies).remove(&id);
+        }
         answer
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::ChatUnavailable)
@@ -437,7 +568,7 @@ impl Chat {
         }
         let (sender, queued) = mpsc::sync_channel(MAX_COMMANDS);
         let hello = ClientMessage::Hello {
-            client: ClientKind::Remote,
+            client: ClientKind::RemoteInbox,
             revision: PHONE_REVISION,
             since,
             version: VERSION,
@@ -456,18 +587,18 @@ impl Chat {
             *lock(&self.closer) = None;
             return;
         }
-        *lock(&self.writer) = Some(sender);
+        lock(&self.state).set_writer(Some(sender));
         let mut reader = BufReader::new(reader);
         while let Ok(Some(message)) = read_frame::<_, ServerMessage>(&mut reader) {
             if !self.receive(message, all) {
                 break;
             }
         }
-        *lock(&self.writer) = None;
+        lock(&self.state).set_writer(None);
         closer.close();
         *lock(&self.closer) = None;
         // Commands in flight end with the connection.
-        lock(&self.acks).clear();
+        lock(&self.replies).clear();
     }
 
     /// Applies one message; false ends the connection.
@@ -477,13 +608,17 @@ impl Chat {
                 self.set_connected(true, all);
                 true
             }
-            ServerMessage::Snapshot { cursor, transcript } => {
-                let transcript = Arc::new(*transcript);
-                {
+            ServerMessage::Snapshot {
+                cursor,
+                mut transcript,
+            } => {
+                let transcript = {
                     let mut state = lock(&self.state);
-                    state.cursor = Some(cursor);
+                    state.phone_snapshot(&mut transcript);
                     state.transcript = Transcript::clone(&transcript);
-                }
+                    state.confirm(cursor);
+                    Arc::new(*transcript)
+                };
                 self.publish(Event::Reset { transcript, cursor }, all);
                 true
             }
@@ -499,7 +634,7 @@ impl Chat {
                         state.cursor = None;
                         return false;
                     }
-                    state.cursor = Some(delta.cursor);
+                    state.confirm(delta.cursor);
                     Arc::new(state.transcript.clone())
                 };
                 self.publish(
@@ -512,25 +647,46 @@ impl Chat {
                 true
             }
             ServerMessage::Change { change, cursor } => {
-                let change = Arc::new(change);
-                {
+                let change = {
                     let mut state = lock(&self.state);
+                    if state.cursor.is_none_or(|known| known.epoch != cursor.epoch) {
+                        state.cursor = None;
+                        return false;
+                    }
+                    let change = state.phone_change(change);
                     if state.transcript.apply(&change).is_err() {
                         // Start over from a snapshot.
                         state.cursor = None;
                         return false;
                     }
-                    state.cursor = Some(cursor);
-                }
+                    state.confirm(cursor);
+                    Arc::new(change)
+                };
                 self.publish(Event::Change { change, cursor }, all);
                 true
             }
-            ServerMessage::History { .. }
-            | ServerMessage::Media { .. }
-            | ServerMessage::Outline { .. } => false,
+            // History precedes its Ack. Only the requesting phone gets the
+            // page, and the subsequent Ack (or a late reply) has no waiter.
+            ServerMessage::History {
+                id,
+                mut entries,
+                has_more,
+                trimmed,
+            } => {
+                if let Some(sender) = lock(&self.replies).remove(&id) {
+                    entries.iter_mut().for_each(continuation::for_phone);
+                    let _ = sender.send(Reply::History(HistoryPage {
+                        entries,
+                        has_more,
+                        trimmed,
+                    }));
+                }
+                true
+            }
+            ServerMessage::Media { .. } | ServerMessage::Outline { .. } => false,
             ServerMessage::Ack { id, rejected } => {
-                if let Some(sender) = lock(&self.acks).remove(&id) {
-                    let _ = sender.send(rejected);
+                if let Some(sender) = lock(&self.replies).remove(&id) {
+                    let _ = sender.send(Reply::Ack(rejected));
                 }
                 true
             }
@@ -551,17 +707,17 @@ impl Chat {
     /// Marks a summary running from `now_ms`, unless one already is.
     pub(crate) fn begin_summary(&self, now_ms: u64) -> bool {
         let mut summary = lock(&self.row_summary);
-        if matches!(*summary, Some(super::RowSummary::Pending { .. })) {
+        if matches!(*summary, Some(crate::hub::RowSummary::Pending { .. })) {
             return false;
         }
-        *summary = Some(super::RowSummary::Pending { since_ms: now_ms });
+        *summary = Some(crate::hub::RowSummary::Pending { since_ms: now_ms });
         drop(summary);
         self.publish(Event::Summary, &self.all);
         true
     }
 
     /// Keeps the summary, or why there is none, and redraws the lists.
-    pub(crate) fn finish_summary(&self, summary: super::RowSummary) {
+    pub(crate) fn finish_summary(&self, summary: crate::hub::RowSummary) {
         *lock(&self.row_summary) = Some(summary);
         self.publish(Event::Summary, &self.all);
     }
@@ -601,5 +757,188 @@ pub(crate) fn relays_guest(command: &Command) -> bool {
             origin.as_ref().is_some_and(|origin| origin.guest.is_some())
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::hub::chat::*;
+
+    #[tokio::test]
+    async fn history_is_private_correlated_and_bound_to_one_epoch()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use sheprd_chat_protocol::{Entry, EntryKind, Guest};
+        let chat = Chat::dummy_for_test("pane");
+        let (writer, commands) = mpsc::sync_channel(MAX_COMMANDS);
+        let cursor = Cursor::new_epoch();
+        {
+            let mut state = lock(&chat.state);
+            state.set_writer(Some(writer));
+            state.connected = true;
+            state.confirm(cursor);
+        }
+        let (_, mut events) = chat.subscribe();
+        let request = chat.history(cursor.epoch, EntryId(42));
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            _ = &mut request => panic!("page returned before its command"),
+            () = tokio::task::yield_now() => {}
+        }
+        let ClientMessage::Command {
+            id,
+            command:
+                Command::LoadHistory {
+                    before: EntryId(42),
+                    limit: 100,
+                },
+        } = commands.try_recv()?
+        else {
+            panic!("missing history request");
+        };
+        let page = |id, entries| ServerMessage::History {
+            id,
+            entries,
+            has_more: true,
+            trimmed: false,
+        };
+        assert!(chat.receive(page(CommandId::random(), vec![]), &chat.all));
+        let entry = Entry {
+            id: EntryId(41),
+            kind: EntryKind::User {
+                text: "hello".into(),
+                files: 0,
+                note: None,
+                guest: Some(Guest::new("Bob", "web")),
+            },
+        };
+        assert!(chat.receive(page(id, vec![entry]), &chat.all));
+        assert!(chat.receive(ServerMessage::Ack { id, rejected: None }, &chat.all));
+        let answer = request.await?;
+        assert!(answer.has_more);
+        assert!(
+            matches!(&answer.entries[0].kind, EntryKind::User { guest: None, text, .. } if text == "Bob via web: hello")
+        );
+        assert!(chat.base().0.entries.is_empty());
+        assert!(events.try_recv().is_err());
+        assert!(matches!(
+            chat.history(Cursor::new_epoch().epoch, EntryId(41)).await,
+            Err(Error::ChatUnavailable)
+        ));
+        assert!(commands.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn unmuting_does_not_revive_queued_alerts_on_any_device() {
+        let chat = Chat::dummy_for_test("worker");
+        let sibling = Chat::dummy_for_test("other").push_gate();
+        let cursor = Cursor::new_epoch();
+        assert!(chat.receive(
+            ServerMessage::Snapshot {
+                cursor,
+                transcript: Box::new(Transcript::new("Agent")),
+            },
+            &chat.all
+        ));
+        let first = chat.push_gate();
+        let second = chat.push_gate();
+        let mut inbox = sheprd_chat_protocol::inbox::State::new();
+        for (seq, enabled) in [(1, false), (2, true)] {
+            inbox.push_enabled = Some(enabled);
+            inbox.revision = seq;
+            assert!(chat.receive(
+                ServerMessage::Change {
+                    cursor: Cursor { seq, ..cursor },
+                    change: sheprd_chat_protocol::Change::Inbox { state: inbox },
+                },
+                &chat.all
+            ));
+            assert_eq!(chat.push_gate().muted(), !enabled);
+            assert!(first.muted() && second.muted());
+            assert!(!sibling.muted());
+        }
+        let fresh = chat.push_gate();
+        assert!(!fresh.muted());
+        let mut transcript = Transcript::new("Agent");
+        inbox.push_enabled = Some(false);
+        transcript.inbox = Some(inbox);
+        assert!(chat.receive(
+            ServerMessage::Snapshot {
+                cursor: Cursor::new_epoch(),
+                transcript: Box::new(transcript),
+            },
+            &chat.all
+        ));
+        assert!(fresh.muted());
+    }
+
+    #[tokio::test]
+    async fn context_writer_waits_for_its_own_cursor_on_reconnect() {
+        let chat = Chat::dummy_for_test("pane");
+        let attach = || {
+            let (sender, queued) = mpsc::sync_channel(MAX_COMMANDS);
+            lock(&chat.state).set_writer(Some(sender));
+            assert!(chat.receive(
+                ServerMessage::Welcome {
+                    agent: "Agent".into(),
+                    pane: None,
+                    version: VERSION,
+                },
+                &chat.all
+            ));
+            queued
+        };
+        let snapshot = |cursor| {
+            assert!(chat.receive(
+                ServerMessage::Snapshot {
+                    cursor,
+                    transcript: Box::new(Transcript::new("Agent")),
+                },
+                &chat.all
+            ));
+        };
+        let original = Cursor::new_epoch();
+        let old = original.epoch.to_string();
+        let _first = attach();
+        snapshot(original);
+        assert_eq!(chat.connected_cursor(), Some(original));
+        assert_eq!(chat.summary().epoch, Some(original.epoch));
+
+        lock(&chat.state).set_writer(None);
+        chat.set_connected(false, &chat.all);
+        let second = attach();
+        assert_eq!(chat.base().1, Some(original));
+        assert_eq!(chat.connected_cursor(), None);
+        assert_eq!(chat.summary().epoch, None);
+        let reject_old = || chat.command_for_epoch(Command::Cancel, Some(&old));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), reject_old()).await,
+            Ok(Err(Error::ChatUnavailable))
+        ));
+        let replacement = Cursor::new_epoch();
+        snapshot(replacement);
+        assert_eq!(chat.connected_cursor(), Some(replacement));
+        assert_eq!(chat.summary().epoch, Some(replacement.epoch));
+        assert!(matches!(reject_old().await, Err(Error::ChatUnavailable)));
+        assert!(matches!(second.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        // A resumed stream can send a change instead of a snapshot.
+        let _third = attach();
+        assert_eq!(chat.connected_cursor(), None);
+        let next = Cursor {
+            seq: 1,
+            ..replacement
+        };
+        assert!(chat.receive(
+            ServerMessage::Change {
+                cursor: next,
+                change: sheprd_chat_protocol::Change::Clients { count: 1 },
+            },
+            &chat.all
+        ));
+        assert_eq!(chat.connected_cursor(), Some(next));
+        chat.close();
+        assert_eq!(chat.connected_cursor(), None);
     }
 }

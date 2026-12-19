@@ -137,6 +137,8 @@ the pinned upstream `herdr-core`. Packaging takes the helpers from beside each
 architecture's `sheprd`. Saved service paths use relative `herdr-*` symlinks
 to their `sheprd-*` helpers so the DMG and update archive each store the
 universal binaries only once. `sheprd-notify` postdates the rename.
+`Contents/Helpers/SheprdVM.app` holds `sheprd-vm`, the launch agent that owns
+virtual machines; it is signed first, with the virtualization entitlement only.
 The signing script checks the links and signs each helper once without the
 app's entitlements, then `sheprd`, then the bundle, all with hardened runtime and secure
 timestamps. The zipped app must receive JSON status `Accepted`, then the app is
@@ -368,6 +370,41 @@ Without `WINGET_TOKEN` the job also prints a warning and submits nothing, so a
 release does not fail while winget is not set up. Once winget is live, that
 warning is the only sign a lost token leaves.
 
+## Microsoft Store
+
+After a stable signed release publishes, the `msstore` job (and the same job in
+`promote.yml` when a beta is promoted) updates the Microsoft Store Win32
+(MSI/EXE) app listing through the official Store submission REST API
+(`https://api.store.microsoft.com/submission/v1`) via `scripts/release/msstore.py`.
+It reads `SHA256SUMS` from the published GitHub release, replaces the draft's
+Win32 EXE packages with the signed `x86_64` (and `aarch64`, when present)
+`-setup.exe` release URLs using Inno Setup's silent switches
+(`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), commits the packages, waits for
+Store ingestion to report ready, and submits for certification. Betas and
+unsigned releases never reach the Store.
+
+The maintainer has to perform this one-time setup:
+
+1. Enroll in Microsoft Partner Center, reserve **Sheprd** as a Win32 (MSI/EXE)
+   app, and complete the initial submission manually (Store metadata, icons,
+   screenshots, age rating, and first signed `-setup.exe` URLs).
+2. Associate a Microsoft Entra ID tenant in Partner Center (**Account settings
+   → User management**), register an Entra ID app with the **Manager** role in
+   Partner Center, and create a client secret.
+3. Create the protected **`msstore`** environment in GitHub Actions, with
+   deployments limited to `main` and `release/*`, like `winget`, and configure:
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | Variable | `MSSTORE_TENANT_ID` | Microsoft Entra ID tenant UUID |
+   | Variable | `MSSTORE_CLIENT_ID` | Entra ID application (client) UUID |
+   | Variable | `MSSTORE_SELLER_ID` | Partner Center Seller ID (numeric) |
+   | Variable | `MSSTORE_PRODUCT_ID` | Partner Center Store Product ID (e.g. `9N...`) |
+   | Secret | `MSSTORE_CLIENT_SECRET` | Entra ID application client secret |
+
+While any of these values are unset, `msstore.py` prints a `::warning::` and
+exits cleanly so releases continue uninterrupted until the Store listing is live.
+
 ## Updater Signing
 
 These scripts publish the exact Sheprd names accepted by the deployed
@@ -549,7 +586,7 @@ conservative superset of any one release binary, not its exact linked inventory.
 The accepted-license list covers the current graph's reviewed choices; Apache is
 preferred for dual licenses. `CDLA-Permissive-2.0` covers `webpki-roots` trust data
 and requires its agreement text with redistribution. MPL is accepted only for
-`cbindgen 0.28.0` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
+`cbindgen 0.28.0` / `0.29.4` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
 `cssparser 0.38.0` and `dtoa-short 0.3.5` (via `ammonia`), the
 `symphonia` MP3 crates, and
 `dwrote 0.11.5` (Windows only). The wrapper rejects version
@@ -666,7 +703,7 @@ inputs change (the GUI tests always on main; the macOS builds on pull requests
 only), and the workflow audit, and permits skipped platform jobs only for
 confirmed non-code edits. Pull requests run macOS's default-features leg only;
 main runs both. Draft pull requests run nothing until marked ready for review. It also requires the
-Python-only **Website and docs** job whenever the website, a Markdown file, or
+**Website and docs** job (Python and Chromium) whenever the website, a Markdown file, or
 code changed, so a website-only pull request runs that job and no native one,
 and the **Source and script checks** job whenever code, a script, a workflow or
 a skill helper changed. A script no native job runs or crate test reads, or a

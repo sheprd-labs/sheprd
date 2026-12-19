@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -90,6 +91,7 @@ import org.sheprd.remote.ui.account.LocalTabChrome
 import org.sheprd.remote.ui.account.TabChrome
 import org.sheprd.remote.ui.account.accountLink
 import org.sheprd.remote.ui.account.accountPerson
+import org.sheprd.remote.ui.chat.restoreFirstPrompt
 import org.sheprd.remote.ui.components.AgentBannerCard
 import org.sheprd.remote.ui.components.AgentGuideBar
 import org.sheprd.remote.ui.components.EmptyStateView
@@ -189,6 +191,7 @@ fun RootScreen(
 
     // Saved, so a rotation or an appearance change keeps the open screens.
     val nav = rememberRootNavigation()
+    var agentLabel by rememberSaveable { mutableStateOf<String?>(null) }
     // Each tab root and pushed screen keeps its own saved state (search, filters, scroll).
     val screenStates = rememberSaveableStateHolder()
     var tabRetapTick by remember { mutableIntStateOf(0) }
@@ -255,26 +258,22 @@ fun RootScreen(
         creations.forEach { item ->
             val ready = item.outcome as? CreationOutcome.Ready ?: return@forEach
             if (item.offered) return@forEach
+            if (item.request.terminal != null && item.request.prompt.isNotBlank() && !ready.created.prompted) {
+                scope.launch { snackbar.showSnackbar("Terminal opened. Check the agent before sending your prompt again.") }
+            }
             val workspace = ready.created.workspace
             val task = item.issue
-            if (task != null && !ready.created.prompted && item.request.prompt.isNotBlank()) {
-                val pane = ready.created.pane
-                if (pane != null) {
-                    val key = PaneKey(item.device, pane)
-                    org.sheprd.remote.ui.chat.ChatDrafts.update(key) { draft ->
-                        if (draft.isEmpty) draft.copy(text = item.request.prompt) else draft
-                    }
-                    scope.launch {
-                        snackbar.showSnackbar("Worktree created. Check the chat before sending the first prompt.")
-                    }
-                }
+            fleet.creations.restoreFirstPrompt(item, ready.created)?.let { message ->
+                scope.launch { snackbar.showSnackbar(message) }
             }
             if (task != null && workspace != null) {
                 val links = fleet.issueLinks
                 if (links.size >= 256) links.remove(links.keys.first())
                 links[WorkspaceKey(item.device, workspace)] = task
             }
-            if (item.shouldOpen(nav.place, sheetShown())) {
+            if (item.hidden) {
+                fleet.creations.dismiss(item.id)
+            } else if (item.shouldOpen(nav.place, sheetShown())) {
                 openCreation(item, ready.created)
             } else {
                 fleet.creations.offer(item.id, ready.created)
@@ -283,10 +282,10 @@ fun RootScreen(
     }
     @Composable
     fun Creations(modifier: Modifier) = CreationToasts(
-        items = creations,
+        items = creations.filterNot { it.hidden },
         onOpen = { item -> (item.outcome as? CreationOutcome.Ready)?.let { openCreation(item, it.created) } },
         onRetry = { item -> fleet.creations.retry(item.id, nav.place) },
-        onDismiss = { item -> fleet.creations.dismiss(item.id) },
+        onDismiss = { item -> fleet.creations.closeNotice(item.id) },
         modifier = modifier,
     )
 
@@ -395,11 +394,15 @@ fun RootScreen(
             onDismissRequest = {},
             title = { Text("First prompt not sent") },
             text = {
-                Text("Open a chat in " + prompt.name + " and check before sending.\n\n" + prompt.text,
-                    Modifier.verticalScroll(rememberScrollState()))
+                Text(buildString {
+                    prompt.warning?.let { appendLine(it) }
+                    append("Open a chat in ${prompt.name} and check before sending.")
+                    if (prompt.hasPictures) append(" Reattach your pictures.")
+                    if (prompt.text.isNotEmpty()) append("\n\n${prompt.text}")
+                }, Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = {
-                TextButton(onClick = {
+                if (prompt.text.isNotEmpty()) TextButton(onClick = {
                     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                     clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("First prompt", prompt.text))
                     if (clipboard != null) fleet.creations.dismissPrompt(prompt.id)
@@ -439,9 +442,11 @@ fun RootScreen(
         // The split layout replaces its detail pane; the phone pushes over the tab.
         val open: (DetailRoute) -> Unit = if (isWide) nav::replace else nav::push
         val actions = TabRootActions(
+            onLabelChange = { agentLabel = it },
             onOpenChat = { k, t -> open(DetailRoute.Chat(k, t)) },
             onOpenTerm = { k, t -> open(DetailRoute.Term(k, t)) },
             onOpenWorkspace = { k -> open(DetailRoute.Workspace(k)) },
+            onOpenAutomations = { open(DetailRoute.Automations(it)) },
             onOpenComputer = { d -> open(DetailRoute.Computer(d)) },
             onOpenPullRequest = { pr -> open(DetailRoute.PullRequest(pr)) },
             onOpenProjects = { open(DetailRoute.Projects) },
@@ -471,6 +476,7 @@ fun RootScreen(
         @Composable
         fun TabRoot(tab: RootTab) {
             TabRootContent(
+                agentLabel = agentLabel,
                 tab = tab,
                 scrollToTopTrigger = tabRetapTick,
                 settingsPage = nav.settingsPage,
@@ -485,11 +491,16 @@ fun RootScreen(
         @Composable
         fun Detail(entry: DetailEntry, showBack: Boolean) {
             DetailContent(
+                onFilterLabel = { label ->
+                    agentLabel = label
+                    nav.showTab(RootTab.HOME)
+                },
                 entry = entry,
                 fleet = fleet,
                 activity = activity,
                 showBack = showBack,
                 onGitHubSettings = actions.onOpenGitHubSettings,
+                onNewWorkspace = actions.onNewWorkspace,
                 place = { nav.place },
                 onBack = { nav.pop() },
                 onPush = nav::push,

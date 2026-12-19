@@ -107,6 +107,7 @@ impl SettingsWindow {
             "status-shortcuts" => c.status_bar.shortcuts != d.status_bar.shortcuts,
             "status-report-issue" => c.status_bar.report_issue != d.status_bar.report_issue,
             "general-language" => c.language != d.language,
+            "browser-open-links" => c.open_links_in != d.open_links_in,
             "general-ports" => c.show_listening_ports != d.show_listening_ports,
             "general-checkpoints" => c.agent_checkpoints != d.agent_checkpoints,
             "general-smooth-scroll" => c.smooth_scroll != d.smooth_scroll,
@@ -116,6 +117,7 @@ impl SettingsWindow {
             "general-merged-worktrees" => c.remove_merged_worktrees != d.remove_merged_worktrees,
             "general-auto-pull" => c.auto_pull != d.auto_pull,
             "general-auto-update" => c.updates.auto_update != d.updates.auto_update,
+            "general-auto-update-clis" => c.updates.auto_update_clis != d.updates.auto_update_clis,
             "general-update-beta" => c.updates.channel != d.updates.channel,
             "tabs-layout" => c.tab_layout != d.tab_layout,
             "tabs-position" => {
@@ -161,6 +163,8 @@ impl SettingsWindow {
             "notif-delay" => c.notification_overrides.delay_seconds().is_some(),
             "notif-position" => c.notification_overrides.position().is_some(),
             "notif-sound" => shared.is_some_and(|s| !s.sound_enabled),
+            "sound-enabled" => c.sound.enabled != d.sound.enabled,
+            "sound-theme" => c.sound.theme != d.sound.theme,
             "notif-volume" => c.sound.volume != d.sound.volume,
             "remote-enabled" => c.remote.enabled != d.remote.enabled,
             "remote-keep-running" => c.remote.keep_running != d.remote.keep_running,
@@ -194,6 +198,12 @@ impl SettingsWindow {
         }
         let c = &self.config;
         let toggle = match id {
+            "sound-enabled" => self.preference_toggle(
+                control_id,
+                c.sound.enabled,
+                Preference::SoundEnabled(!c.sound.enabled),
+                cx,
+            ),
             "theme-contrast" => {
                 let high = c.contrast == Contrast::High;
                 ui::toggle(&self.theme, control_id, high, true).on_click(cx.listener(
@@ -244,6 +254,10 @@ impl SettingsWindow {
                     "general-auto-update" => (
                         c.updates.auto_update,
                         Preference::AutoUpdate(!c.updates.auto_update),
+                    ),
+                    "general-auto-update-clis" => (
+                        c.updates.auto_update_clis,
+                        Preference::AutoUpdateClis(!c.updates.auto_update_clis),
                     ),
                     "general-update-beta" => {
                         let beta = c.updates.channel == crate::config::UpdateChannel::Beta;

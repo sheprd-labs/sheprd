@@ -32,6 +32,7 @@ use std::path::Path;
 /// The kind of work item a space or tab was created from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OriginKind {
+    Chat,
     Issue,
     PullRequest,
     Task,
@@ -40,6 +41,7 @@ pub(crate) enum OriginKind {
 impl OriginKind {
     pub(crate) fn icon(self) -> &'static str {
         match self {
+            Self::Chat => "icons/chat.svg",
             Self::Issue => "icons/issue.svg",
             Self::PullRequest => "icons/pull-request.svg",
             Self::Task => "icons/beads.svg",
@@ -48,15 +50,16 @@ impl OriginKind {
 
     pub(crate) fn color(self, theme: &Theme) -> u32 {
         let index = match self {
-            Self::Issue => 2,       // green
-            Self::PullRequest => 5, // magenta
-            Self::Task => 6,        // cyan
+            Self::Issue => 2,             // green
+            Self::PullRequest => 5,       // magenta
+            Self::Task | Self::Chat => 6, // cyan
         };
         theme.ink(theme.palette[index])
     }
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Chat => "chat",
             Self::Issue => "issue",
             Self::PullRequest => "pull_request",
             Self::Task => "task",
@@ -67,11 +70,17 @@ impl OriginKind {
 /// Where clicking a [`SpaceOrigin`] navigates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OriginTarget {
+    Chat(Box<crate::chat::Target>),
     /// An item known to the window's Orchestrator view, by canonical `ItemKey`.
-    OrchestratorItem { key: String, url: Option<String> },
+    OrchestratorItem {
+        key: String,
+        url: Option<String>,
+    },
     /// A worktree note or closed/unlisted forge item; tries matching a live
     /// Orchestrator item by URL first, else opens `url` in the browser.
-    ExternalItem { url: String },
+    ExternalItem {
+        url: String,
+    },
 }
 
 /// Display metadata and navigation target for where a space or tab came from.
@@ -301,6 +310,38 @@ impl SheprdWindow {
         }
     }
 
+    /// Opens the Orchestrator item `key` on its list (Pull requests, Tasks,
+    /// or Issues) with its row revealed and selected, whatever the section's
+    /// search and filters would hide. False when the activity bar is hidden
+    /// or the section lists no such item.
+    pub(crate) fn reveal_orchestrator_item(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.activity_bar_shown() {
+            return false;
+        }
+        let Some(view) = self.section_view() else {
+            return false;
+        };
+        let Some(tab) = view.read(cx).tab_for_item(key) else {
+            return false;
+        };
+        let (panel, resolved_tab) = match tab {
+            List::PullRequests => (ActivityPanel::PullRequests, List::PullRequests),
+            List::Tasks if self.activity_panel_listed(ActivityPanel::Tasks) => {
+                (ActivityPanel::Tasks, List::Tasks)
+            }
+            List::Issues | List::Tasks => (ActivityPanel::Issues, List::Issues),
+        };
+        // Switch the section first so `sync_activity_section` does not
+        // clear the detail pane opened right after.
+        self.show_activity_panel(panel, window, cx);
+        view.update(cx, |view, cx| view.open_item_in(key, resolved_tab, cx))
+    }
+
     /// Navigates to the item `origin` names: opens it in Sheprd's Orchestrator
     /// when listed and the activity bar is shown, falling back to its web URL.
     pub(crate) fn open_space_origin(
@@ -311,6 +352,39 @@ impl SheprdWindow {
     ) {
         self.dismiss_menu(window, cx);
         let (key, fallback_url) = match &origin.target {
+            OriginTarget::Chat(target) => {
+                if !self
+                    .chats
+                    .origin_candidates()
+                    .any(|pane| &pane.target == target.as_ref())
+                {
+                    return;
+                }
+                match &target.surface {
+                    crate::chat::Surface::Core(terminal) => {
+                        self.show_local_core_terminal(terminal, window, cx);
+                    }
+                    crate::chat::Surface::RemoteCore { host, terminal } => {
+                        if let Some(index) = self.endpoints.iter().position(|device| {
+                            crate::core_terminals::Host::of(&crate::browser::scope(device)) == *host
+                        }) {
+                            self.show_core_terminal_on(index, terminal, window, cx);
+                        }
+                    }
+                    crate::chat::Surface::Herdr => {
+                        let endpoint = self.endpoints[self.selected_endpoint].id.clone();
+                        if self.navigate_endpoint(
+                            &endpoint,
+                            crate::NavigationTarget::Pane(&target.pane_id),
+                            cx,
+                        ) {
+                            self.reveal_herdr_pane(&target.pane_id);
+                            cx.notify();
+                        }
+                    }
+                }
+                return;
+            }
             OriginTarget::OrchestratorItem { key, url } => (Some(key.clone()), url.clone()),
             OriginTarget::ExternalItem { url } => {
                 let key = self.section_view().and_then(|view| {
@@ -323,26 +397,9 @@ impl SheprdWindow {
         };
 
         if let Some(key) = key
-            && self.activity_bar_shown()
-            && let Some(view) = self.section_view()
+            && self.reveal_orchestrator_item(&key, window, cx)
         {
-            let target_tab = view.read(cx).tab_for_item(&key);
-            if let Some(tab) = target_tab {
-                let (panel, resolved_tab) = match tab {
-                    List::PullRequests => (ActivityPanel::PullRequests, List::PullRequests),
-                    List::Tasks if self.activity_panel_listed(ActivityPanel::Tasks) => {
-                        (ActivityPanel::Tasks, List::Tasks)
-                    }
-                    List::Issues | List::Tasks => (ActivityPanel::Issues, List::Issues),
-                };
-                // Switch the section first so `sync_activity_section` does not
-                // clear the detail pane opened right after.
-                self.show_activity_panel(panel, window, cx);
-                let opened = view.update(cx, |view, cx| view.open_item_in(&key, resolved_tab, cx));
-                if opened {
-                    return;
-                }
-            }
+            return;
         }
 
         if let Some(url) = fallback_url.filter(|url| WebUrl::try_from(url.as_str()).is_ok()) {

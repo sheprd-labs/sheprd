@@ -52,6 +52,9 @@ fn describe(tabs: &[TabInfo]) -> String {
         if tab.caller {
             text.push_str(", caller");
         }
+        if tab.phone_controlled {
+            text.push_str(", phone controlling");
+        }
         if tab.mirror {
             text.push_str(", mirror");
         }
@@ -348,6 +351,36 @@ pub(super) fn machine(command: MachineCommand, context: &Context) -> crate::Resu
             button,
             count,
         }),
+        MachineCommand::Scroll {
+            name,
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => on.act(TabOp::MachineScroll {
+            name,
+            x,
+            y,
+            delta_x,
+            delta_y,
+        }),
+        MachineCommand::Drag {
+            name,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button,
+        } => on.act(TabOp::MachineDrag {
+            name,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button,
+        }),
+        MachineCommand::Move { name, x, y } => on.act(TabOp::MachineMove { name, x, y }),
+        MachineCommand::Wait { name, timeout } => machine_agent::wait(name, timeout, &on),
         MachineCommand::Type { name, text } => on.act(TabOp::MachineType { name, text }),
         MachineCommand::Key {
             name,

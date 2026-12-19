@@ -47,9 +47,14 @@ pub struct Transcript {
     pub activities: Vec<Activity>,
     /// The agent's display name, such as `Claude`.
     pub agent: String,
+    /// Accepts guarded delivery from a phone's outbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_delivery_v1: bool,
     /// Agent sign-in state when authentication is required or in progress (revision 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::AuthPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<crate::inbox::State>,
     /// Permission requests are answered with their allow option as they
     /// come, without asking.
     #[serde(default)]
@@ -60,6 +65,9 @@ pub struct Transcript {
     /// Parent turn for the initial agent-authored brief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<crate::brief::DelegatedTask>,
+    /// Immediate creator's opaque chat target. Remains after the initial turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
     /// How many attached clients watch, not counting the program's own view.
     #[serde(default)]
     pub clients: u32,
@@ -598,6 +606,9 @@ pub struct Mode {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Queued {
+    /// Present on editable rows only. Rotated by the session on every edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_token: Option<CommandId>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     /// Who wrote it, for a guest's prompt the person allowed (revision 6).
@@ -618,6 +629,59 @@ pub struct Queued {
 /// Starts each line the transcript adds after a prompt's text, one per file
 /// the prompt carried.
 pub const ATTACHED: &str = "\u{1f4ce} ";
+
+/// Reads [`SessionInfo::restored_entries`]. JSON writes the map's keys as
+/// text, and serde reads text keys as numbers only when it reads the map
+/// straight from JSON. Inside an internally tagged message, such as
+/// `ServerMessage::Snapshot`, serde first buffers the frame and then rejects
+/// the key `"1"` as a number, so this reads each key from a number or text.
+fn restored_entries<'de, D>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<EntryId, EntryId>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Key(EntryId);
+
+    impl<'de> Deserialize<'de> for Key {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Visitor;
+
+            impl serde::de::Visitor<'_> for Visitor {
+                type Value = Key;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("an entry ID as a number or as its decimal digits")
+                }
+
+                fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Key, E> {
+                    Ok(Key(EntryId(value)))
+                }
+
+                fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Key, E> {
+                    // Only the digits a number serializes to: "01" or "+1"
+                    // would otherwise replace the mapping of key 1.
+                    let canonical = value.bytes().all(|byte| byte.is_ascii_digit())
+                        && (value == "0" || !value.starts_with('0'));
+                    canonical
+                        .then(|| value.parse().ok())
+                        .flatten()
+                        .map(|id| Key(EntryId(id)))
+                        .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(value), &self))
+                }
+            }
+
+            deserializer.deserialize_any(Visitor)
+        }
+    }
+
+    let map: std::collections::BTreeMap<Key, EntryId> = Deserialize::deserialize(deserializer)?;
+    Ok(map
+        .into_iter()
+        .map(|(Key(saved), live)| (saved, live))
+        .collect())
+}
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -649,6 +713,14 @@ impl Attachment {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SessionInfo {
+    /// Saved thread IDs to live transcript IDs for entries replayed at startup.
+    /// Entries created in this session keep their own IDs.
+    #[serde(
+        default,
+        deserialize_with = "restored_entries",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub restored_entries: std::collections::BTreeMap<EntryId, EntryId>,
     /// The agent accepts a queued message inside its running turn.
     #[serde(default, skip_serializing_if = "is_false")]
     pub can_steer: bool,
@@ -715,6 +787,10 @@ pub struct TurnSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
     pub end: TurnEnd,
+    /// The provider's cumulative unified diff for this turn, when available.
+    /// An empty patch means no net changes. Absent on older computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
     /// Tokens the turn used, when the agent reports them.
     #[serde(default)]
     pub tokens: Option<Tokens>,

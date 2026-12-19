@@ -73,6 +73,8 @@ pub(crate) struct Home {
     /// Older servers leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) shortcuts_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recap_seen: Option<u64>,
     /// What the last workspace a phone made here was made with, which the
     /// New Workspace form opens with; absent until one is made, and from
     /// older servers.
@@ -85,6 +87,8 @@ pub(crate) struct Home {
     /// Active remote host displays and ADB-connected Android devices; older servers leave it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) displays: Vec<super::displays::Display>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) simulators: Vec<crate::control::device_live::Session>,
     /// Secrets that commands run in chats here ask for, which no transcript
     /// shows; a phone then reads them (`GET /api/v2/vault/requests`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -183,6 +187,14 @@ pub(crate) struct PullRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Chat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) creator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coordinator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recommendations: Option<crate::control::recommendations::Recommendations>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) label_target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) labels: Vec<String>,
     pub(crate) pane: String,
@@ -207,6 +219,12 @@ pub(crate) struct Chat {
 /// What a list row shows of a chat's transcript.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChatSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) epoch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread_id: Option<sheprd_chat_protocol::thread::ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) inbox: Option<sheprd_chat_protocol::inbox::State>,
     pub(crate) connected: bool,
     pub(crate) status: Status,
     /// Where the chat stands: `starting`, `idle`, `working`, `asking`,
@@ -315,6 +333,8 @@ pub(crate) struct Pane {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TerminalAgent {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) label_target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) labels: Vec<String>,
     pub(crate) name: Option<String>,
@@ -436,17 +456,16 @@ pub(crate) fn screen(text: &str) -> (usize, Vec<Vec<Run>>) {
 }
 
 /// The pull request Sheprd found for `workspace` in the same boot.
-fn pull_request<'a>(
+pub(super) fn pull_request<'a>(
     pull_requests: &'a PullRequests,
     boot: &str,
     workspace: &hub::Workspace,
 ) -> Option<&'a WorkspacePullRequest> {
     (pull_requests.boot_id == boot).then_some(())?;
-    pull_requests.entries.iter().find(|entry| {
-        entry.workspace_id == workspace.id
-            && entry.cwd == workspace.cwd
-            && Some(entry.branch.as_str()) == workspace.branch.as_deref()
-    })
+    pull_requests
+        .entries
+        .iter()
+        .find(|entry| workspace.matches_pull(entry))
 }
 
 /// The commits Sheprd found waiting for a pull request on `workspace` in the
@@ -483,6 +502,9 @@ impl From<Summary> for ChatSummary {
     fn from(summary: Summary) -> Self {
         Self {
             connected: summary.connected,
+            epoch: summary.epoch,
+            thread_id: summary.thread_id,
+            inbox: summary.inbox,
             standing: Some(summary.standing),
             status: summary.status,
             question: summary.question,
@@ -496,6 +518,43 @@ impl From<Summary> for ChatSummary {
             running: summary.running,
         }
     }
+}
+
+fn recommendations(
+    report: &PullRequests,
+    boot: &str,
+    workspace: &hub::Workspace,
+    row: &ChatRow,
+    tests: Option<u64>,
+) -> Option<crate::control::recommendations::Recommendations> {
+    use crate::control::recommendations::{rail_key, revision};
+    let mut rail = report
+        .rail
+        .get(&rail_key(&row.endpoint))
+        .filter(|_| report.boot_id == boot)
+        .cloned()
+        .unwrap_or_default();
+    rail.tests = tests;
+    let pr = pull_request(report, boot, workspace);
+    let dirty = uncommitted(report, boot, workspace);
+    let absent = report.boot_id == boot
+        && report.absent.iter().any(|entry| {
+            entry.workspace_id == workspace.id
+                && entry.cwd == workspace.cwd
+                && Some(&entry.branch) == workspace.branch.as_ref()
+        });
+    let checkout = crate::control::recommendations::Checkout {
+        pr: pr.and_then(|entry| entry.facts.clone()),
+        cleanup: pr
+            .filter(|entry| entry.state == crate::control::pull_requests::State::Merged)
+            .map(|entry| revision((&entry.url, &entry.head_oid)))
+            .filter(|rev| Some(*rev) == rail.clean_merged),
+        unpublished: pr.is_none()
+            && (dirty && absent || unopened_commits(report, boot, workspace).is_some()),
+        dirty,
+    };
+    let result = checkout.suggest(&rail);
+    (result.passed || !result.hints.is_empty()).then_some(result)
 }
 
 fn chat(
@@ -520,11 +579,18 @@ fn chat(
         .and_then(|summary| summary.first_prompt.clone())
         .filter(|_| !row.named)
         .unwrap_or_else(|| row.title.clone());
+    let key = labels::chat_key(row.endpoint.as_str());
+    let creator = summary.as_ref().and_then(|s| s.creator.clone());
+    let coordinator = summary
+        .as_ref()
+        .filter(|_| creator.is_none())
+        .and_then(|s| s.coordinator.clone());
     Chat {
-        labels: labels
-            .get(&labels::chat_key(row.endpoint.as_str()))
-            .cloned()
-            .unwrap_or_default(),
+        creator,
+        coordinator,
+        recommendations: None,
+        label_target: labels::target_id(&key),
+        labels: labels.get(&key).cloned().unwrap_or_default(),
         pane: row.pane.clone(),
         tab: row.tab.clone(),
         title,
@@ -568,20 +634,21 @@ fn terminal(
                     }),
             })
             .collect(),
-        agent: terminal.agent.as_ref().map(|agent| TerminalAgent {
-            labels: labels
-                .get(&labels::terminal_key(agent))
-                .cloned()
-                .unwrap_or_default(),
-            name: agent.name.clone(),
-            status: agent.status,
-            favorite: favorites.contains(&agent.pane),
-            unread: unread.contains(&agent.pane),
-            pane: Some(agent.pane.clone()),
-            title: agent.title.clone(),
-            changed_ms: agent.changed_ms,
-            preview: None,
-            transcript: hub::observable(&agent.pane, agent.name.as_deref()),
+        agent: terminal.agent.as_ref().map(|agent| {
+            let key = labels::terminal_key(agent);
+            TerminalAgent {
+                label_target: labels::target_id(&key),
+                labels: labels.get(&key).cloned().unwrap_or_default(),
+                name: agent.name.clone(),
+                status: agent.status,
+                favorite: favorites.contains(&agent.pane),
+                unread: unread.contains(&agent.pane),
+                pane: Some(agent.pane.clone()),
+                title: agent.title.clone(),
+                changed_ms: agent.changed_ms,
+                preview: None,
+                transcript: hub::observable(&agent.pane, agent.name.as_deref()),
+            }
         }),
         convert: terminal.convert.as_ref().map(|(pane, agent)| ConvertOffer {
             agent: agent.name().to_owned(),
@@ -680,7 +747,15 @@ impl Home {
                 chats: workspace
                     .chats
                     .iter()
-                    .map(|row| chat(row, &mut summaries, favorites, labels, unread))
+                    .map(|row| {
+                        let tests = summaries
+                            .get(&row.pane)
+                            .and_then(|summary| summary.failed_tests);
+                        let mut item = chat(row, &mut summaries, favorites, labels, unread);
+                        item.recommendations =
+                            recommendations(pull_requests, &layout.boot, workspace, row, tests);
+                        item
+                    })
                     .collect(),
                 terminals: workspace
                     .terminals
@@ -703,9 +778,13 @@ impl Home {
             working: Some(layout.working),
             tags: Some(tags),
             shortcuts_ms: Some(shortcuts_ms),
+            recap_seen: pull_requests
+                .recap_seen
+                .filter(|_| pull_requests.boot_id == layout.boot),
             recent_workspace: None,
             machines: Vec::new(),
             displays: Vec::new(),
+            simulators: Vec::new(),
             secrets: Vec::new(),
             version: Some(version.to_owned()),
             workspaces,

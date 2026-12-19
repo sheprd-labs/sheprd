@@ -32,15 +32,7 @@ const EVERY: Duration = Duration::from_secs(2);
 /// say whether it is needed before it shows anyway.
 const QUIET: Duration = Duration::from_secs(60);
 
-/// How a guide opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Opening {
-    /// At once: the user asked for it, or the machine was just installed.
-    Shown,
-    /// Out of sight until the agent answers: closed for good if the machine
-    /// is set up already, shown if it is not or does not answer in [`QUIET`].
-    Quiet,
-}
+pub(crate) use sheprd_machine_host::guide::Opening;
 
 /// Where a machine's setup stands. Declared in the order the steps come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -459,7 +451,7 @@ fn watch(name: Name, generation: u64, guest_os: GuestOs, cx: &mut App) {
                         agent::hello(&name, cx)
                     });
                     let answer = asked.await;
-                    let permissions = answer.ok().as_ref().map(hello_permissions);
+                    let permissions = answer.ok().as_ref().map(agent::Hello::permissions);
                     cx.update(|cx| {
                         let answered = with(&name, |guide| {
                             (guide.generation == generation).then(|| {
@@ -489,17 +481,6 @@ fn watch(name: Name, generation: u64, guest_os: GuestOs, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Maps a guest agent's `hello` reply to the guide's `(input, screen)`
-/// readiness pair, supporting both legacy macOS booleans and capability-based
-/// agents on Linux/Windows/custom guests.
-fn hello_permissions(hello: &agent::Hello) -> (bool, bool) {
-    let caps = hello.effective_capabilities();
-    let input =
-        hello.accessibility || (caps.desktop_ready && caps.pointer && caps.keyboard && caps.text);
-    let screen = hello.screen_recording || (caps.desktop_ready && caps.screenshot);
-    (input, screen)
 }
 
 #[cfg(test)]

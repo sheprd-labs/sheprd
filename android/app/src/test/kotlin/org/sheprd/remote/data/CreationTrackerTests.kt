@@ -9,11 +9,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.sheprd.model.ChatStart
 import org.sheprd.model.CreationAccepted
 import org.sheprd.model.CreationStatus
 import org.sheprd.model.Created
+import org.sheprd.model.Find
 import org.sheprd.model.NewWorkspaceRequest
+import org.sheprd.model.PaneKey
 import org.sheprd.remote.net.RemoteStatusException
+import org.sheprd.remote.ui.chat.ChatDrafts
+import org.sheprd.remote.ui.chat.restoreFirstPrompt
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CreationTrackerTests {
@@ -32,6 +37,112 @@ class CreationTrackerTests {
         now = { testScheduler.currentTime },
     )
 
+    @Test fun rejectedSettingsRestoreTheFirstPromptWithoutRetryingCreation() = runTest {
+        val asked = request.copy(start = ChatStart(model = "alpha"), prompt = "Keep this draft")
+        val made = Created(workspace = "w", pane = "chat", prompted = false, started = false)
+        val key = PaneKey("mac", "chat")
+        for (background in listOf(true, false)) {
+            var posts = 0
+            val tracker = tracker(
+                accept = { posts++; CreationAccepted("c1", "starting_chat") },
+                statuses = ArrayDeque(listOf({ CreationStatus("done", created = made) })),
+            )
+            if (background) {
+                tracker.start("mac", asked, origin = null)
+                tracker.closeNotice(tracker.items.value.single().id)
+                advanceTimeBy(501)
+            } else {
+                tracker.made("mac", asked, "HOME", made)
+            }
+            val item = tracker.items.value.single()
+            assertEquals(CreationOutcome.Ready(made), item.outcome)
+            val message = tracker.restoreFirstPrompt(item, made).orEmpty()
+            assertTrue(message.contains("settings"))
+            assertTrue(message.contains("draft"))
+            tracker.retry(item.id, "HOME")
+            runCurrent()
+            assertEquals(if (background) 1 else 0, posts)
+            tracker.dismiss(item.id)
+            assertEquals(asked.prompt, ChatDrafts[key].text)
+            ChatDrafts.clear(key)
+        }
+    }
+
+    @Test fun aMissingOrOccupiedPaneKeepsTheUnsentPromptForCopying() = runTest {
+        val asked = request.copy(start = ChatStart(autoAccept = true), prompt = "Recover this")
+        val key = PaneKey("mac", "occupied")
+        ChatDrafts.update(key) { it.copy(text = "Already typing") }
+        for (pane in listOf(null, "occupied")) {
+            val tracker = tracker(statuses = ArrayDeque())
+            val created = Created(workspace = "w", pane = pane, started = false)
+            tracker.made("mac", asked, null, created)
+            val item = tracker.items.value.single()
+            assertEquals(null, tracker.restoreFirstPrompt(item, created))
+            tracker.dismiss(item.id)
+            val unsent = tracker.unsent.value.single()
+            assertEquals(asked.prompt, unsent.text)
+            assertTrue(unsent.warning.orEmpty().contains("settings"))
+            assertEquals("Already typing", ChatDrafts[key].text)
+        }
+        ChatDrafts.clear(key)
+    }
+
+    @Test fun warningsAreIndependentOfPromptDelivery() = runTest {
+        val tracker = tracker(statuses = ArrayDeque())
+        val asked = request.copy(start = ChatStart(autoAccept = true), prompt = "Already sent")
+        val created = Created(pane = "sent", prompted = true)
+        tracker.made("mac", asked, null, created)
+        val item = tracker.items.value.single()
+        assertTrue(tracker.restoreFirstPrompt(item, created).orEmpty().contains("confirm"))
+        assertEquals(null, tracker.restoreFirstPrompt(item, created.copy(started = true)))
+        assertTrue(ChatDrafts[PaneKey("mac", "sent")].isEmpty)
+        assertTrue(tracker.unsent.value.isEmpty())
+        assertTrue(tracker.restoreFirstPrompt(item.copy(request = asked.copy(prompt = "")),
+            created.copy(started = false, prompted = false)).orEmpty().contains("settings"))
+    }
+
+    @Test fun hiddenIssueStillRecoversThePromptWithoutOpening() = runTest {
+        val issue = NewWorkspaceRequest.IssueTask("luma/atlas", 42, "0".repeat(32))
+        val edited = request.copy(task = issue, prompt = "Edited prompt")
+        for (pane in listOf(null, "chat")) {
+            val made = Created(workspace = "w", pane = pane, prompted = false)
+            val tracker = tracker(statuses = ArrayDeque(listOf(
+                { error("offline") },
+                { CreationStatus("done", created = made) },
+            )))
+            tracker.start("mac", edited, origin = "issue")
+            advanceTimeBy(501)
+            val waiting = tracker.items.value.single()
+            assertTrue(waiting.waiting)
+            tracker.closeNotice(waiting.id)
+            advanceTimeBy(500)
+            val item = tracker.items.value.single()
+            assertTrue(item.hidden)
+            assertFalse(item.shouldOpen("issue", false))
+            assertEquals(CreationOutcome.Ready(made), item.outcome)
+            if (pane == null) {
+                assertEquals(edited.prompt, tracker.unsent.value.single().text)
+            } else {
+                assertTrue(tracker.unsent.value.isEmpty())
+                assertEquals(edited.prompt, item.request.prompt)
+            }
+        }
+    }
+
+    @Test fun hiddenIssueStopsTrackingOnFailureOrForget() = runTest {
+        val issue = NewWorkspaceRequest.IssueTask("luma/atlas", 42, "0".repeat(32))
+        val statuses = ArrayDeque(listOf({ CreationStatus("failed") }))
+        val tracker = tracker(statuses = statuses)
+        for (device in listOf("failed", "forgotten")) {
+            tracker.start(device, request.copy(task = issue), origin = "issue")
+            tracker.closeNotice(tracker.items.value.last().id)
+        }
+        tracker.forget("forgotten")
+        advanceTimeBy(501)
+        assertTrue(tracker.items.value.isEmpty())
+        assertTrue(tracker.unsent.value.isEmpty())
+    }
+
     @Test fun unsentIssuePromptOutlivesWorkspaceToastWithoutPane() = runTest {
         val issue = NewWorkspaceRequest.IssueTask("luma/atlas", 42, "0".repeat(32))
         val edited = request.copy(prompt = "Edited\nprompt")
@@ -44,7 +155,9 @@ class CreationTrackerTests {
         tracker.made("other", edited, null, made.copy(prompted = true), issue)
         tracker.made("other", edited, null, made.copy(pane = "chat"), issue)
         tracker.made("other", edited, null, made)
-        assertEquals(listOf("mac", "other"), tracker.unsent.value.map { it.device })
+        tracker.made("finder", edited.copy(find = Find("places")), null, made)
+        tracker.made("terminal", edited.copy(opens = "shell"), null, made)
+        assertEquals(listOf("mac", "other", "other"), tracker.unsent.value.map { it.device })
         tracker.forget("other")
         assertEquals(edited.prompt, tracker.unsent.value.single().text)
         tracker.dismissPrompt(tracker.unsent.value.single().id)
@@ -71,15 +184,42 @@ class CreationTrackerTests {
                 posts++
                 throw java.io.IOException("lost acknowledgement")
             },
-            statuses = ArrayDeque(listOf({ CreationStatus("done", created = Created(workspace = "w", pane = "p")) })),
+            statuses = ArrayDeque(listOf(
+                { throw RemoteStatusException(404, "not registered yet") },
+                { CreationStatus("done", created = Created(workspace = "w", pane = "p")) },
+            )),
         )
         assertTrue(tracker.start("mac", request.copy(task = task), origin = null))
         assertEquals(task.creationId, tracker.items.value.single().remote)
         advanceTimeBy(501L)
+        assertTrue(tracker.items.value.single().waiting)
+        assertEquals(null, tracker.items.value.single().outcome)
+        advanceTimeBy(500L)
         assertTrue(tracker.items.value.single().outcome is CreationOutcome.Ready)
         assertEquals(task, tracker.items.value.single().issue)
         assertFalse(tracker.items.value.single().shouldOpen("HOME", sheetShown = false))
         assertEquals(1, posts)
+    }
+
+    @Test fun missingIssueStatusIsFinalAfterRegistrationOrTheGracePeriod() = runTest {
+        val task = NewWorkspaceRequest.IssueTask("luma/atlas", 42, "0".repeat(32))
+        for (seen in listOf(false, true)) {
+            var polls = 0
+            val tracker = CreationTracker(
+                scope = backgroundScope,
+                begin = { _, _ -> throw RemoteStatusException(503, "lost") },
+                poll = { _, id ->
+                    assertEquals(task.creationId, id)
+                    polls++
+                    if (seen && polls == 1) CreationStatus("checking_out")
+                    else throw RemoteStatusException(404, "gone")
+                },
+            )
+            tracker.start("mac", request.copy(task = task), origin = null)
+            advanceTimeBy(61_000)
+            assertEquals(if (seen) 2 else 121, polls)
+            assertFalse((tracker.items.value.single().outcome as CreationOutcome.Failed).retryable)
+        }
     }
 
     @Test

@@ -37,8 +37,18 @@ data class Home(
     val displays: List<Display> = emptyList(),
     /** Secrets that commands run in chats there ask for; older computers leave them out. */
     val secrets: List<Secret> = emptyList(),
+    val simulators: List<Simulator> = emptyList(),
+    @SerialName("recap_seen") val recapSeen: Long? = null,
 ) {
     val needsUpdate: Boolean get() = (api ?: 0) < REQUIRED_API
+
+    /** Resolve on this computer only, even across workspaces. */
+    fun originOf(child: ChatRow): ChatRow? {
+        val target = child.creator ?: child.coordinator ?: return null
+        if (target.isEmpty() || target == child.labelTarget) return null
+        return workspaces.asSequence().flatMap { it.chats.asSequence() }
+            .firstOrNull { it.labelTarget == target && it.pane != child.pane }
+    }
 
     fun machineFor(pane: String, workspaceId: String?): Machine? =
         machines.firstOrNull { pane in it.panes }
@@ -143,6 +153,9 @@ data class Home(
     }
 
     @Serializable
+    data class Browser(val tab: String, val title: String, val kind: String, val url: String? = null, val live: Boolean = false)
+
+    @Serializable
     data class Workspace(
         val id: String,
         val label: String,
@@ -156,6 +169,7 @@ data class Home(
         val uncommitted: Boolean? = null,
         val chats: List<ChatRow> = emptyList(),
         val terminals: List<TerminalRow> = emptyList(),
+        val browsers: List<Browser> = emptyList(),
         val github: GitHubRepository? = null,
     ) {
         val merged: Boolean get() = pullRequest?.tone == PullRequest.Tone.MERGED
@@ -223,6 +237,7 @@ data class Home(
         val number: Long,
         val url: String,
         val tone: Tone,
+        val title: String = "",
     ) {
         @Serializable(with = Tone.Serializer::class)
         enum class Tone(val wire: String, val label: String) {
@@ -258,6 +273,10 @@ data class Home(
         /** The terminal backend its pane runs on (`herdr`, `herdr-core`, `tmux`); absent from older computers. */
         val backend: String? = null,
         val summary: Summary? = null,
+        val recommendations: Recommendations? = null,
+        @SerialName("label_target") val labelTarget: String? = null,
+        val creator: String? = null,
+        val coordinator: String? = null,
     ) {
         /** The backend as the desktop names it, such as `Herdr 2`; one this app does not know shows as sent. */
         val backendName: String?
@@ -271,6 +290,7 @@ data class Home(
 
     @Serializable
     data class Summary(
+        val inbox: ChatInbox? = null,
         val connected: Boolean = false,
         val status: TranscriptStatus = TranscriptStatus.Starting,
         /** Where the chat stands; absent from older computers, which only send [status] and [question]. */
@@ -285,6 +305,7 @@ data class Home(
         @SerialName("usage_percent") val usagePercent: Int? = null,
         /** Work its agent started that runs on past its turn, such as a background shell. */
         val running: Int = 0,
+        val epoch: String? = null,
     )
 
     /** What a chat is doing, or needs from the person, as the computer reads its transcript. */
@@ -399,6 +420,7 @@ data class Home(
             val transcript: Boolean? = null,
             val favorite: Boolean? = null,
             val unread: Boolean? = null,
+            @SerialName("label_target") val labelTarget: String? = null,
         ) {
             val opensAsChat: Boolean get() = transcript == true && pane != null
         }
@@ -461,6 +483,10 @@ data class ChatStart(
     @SerialName("thought_option") val thoughtOption: String? = null,
 )
 
+enum class WorktreeBackend(val wire: String, val label: String) {
+    HERDR("herdr", "Herdr"), CORE("herdr-core", "Herdr"), T3("t3code", "T3 Code"), TMUX("tmux", "tmux"),
+}
+
 @Serializable
 data class NewOptions(
     val agents: List<AgentChoice> = emptyList(),
@@ -468,8 +494,28 @@ data class NewOptions(
     val home: String? = null,
     val recent: List<String> = emptyList(),
     val roots: List<Root> = emptyList(),
+    val backends: List<String> = emptyList(),
+    val terminals: List<String> = emptyList(),
     @SerialName("issue_tasks") val issueTasks: Boolean = false,
 ) {
+    // One Herdr segment, with the actual wire value the host should launch.
+    val offeredBackends: List<WorktreeBackend>
+        get() {
+            val hasCore = WorktreeBackend.CORE.wire in backends
+            return WorktreeBackend.entries.filter {
+                it.wire in backends && !(it == WorktreeBackend.HERDR && hasCore)
+            }
+        }
+
+    fun backend(preferred: String?): WorktreeBackend? {
+        val offered = offeredBackends
+        return offered.firstOrNull { it.wire == preferred } ?: offered.firstOrNull()
+    }
+
+    /** Only a Herdr 2 terminal can take shared text. Pictures always need a chat. */
+    fun shareTerminals(backend: WorktreeBackend?, hasPictures: Boolean): List<String> =
+        if (backend == WorktreeBackend.CORE && !hasPictures) terminals else emptyList()
+
     @Serializable
     data class Root(
         val path: String,
@@ -510,7 +556,13 @@ data class NewSources(
     val branches: List<String> = emptyList(),
     val checkouts: List<Checkout> = emptyList(),
     val repository: Repository? = null,
+    val bases: List<Base> = emptyList(),
 ) {
+    @Serializable
+    data class Base(val name: String, val commit: String) {
+        val label get() = "$name · ${commit.take(8)}"
+    }
+
     @Serializable
     data class Checkout(
         val path: String,
@@ -533,6 +585,30 @@ data class NewProjectRequest(
     val clone: String? = null,
 )
 
+/**
+ * What a phone claims about a first prompt (`sheprd-chat-protocol`'s `Origin`): the daemon
+ * replaces `device` and `via`, keeping `spoken`, `suggests`, and `shortcuts`.
+ */
+@Serializable
+data class PromptOrigin(
+    val device: String,
+    val via: String,
+    val spoken: Boolean = false,
+    val suggests: Boolean,
+    val shortcuts: List<ShortcutHint> = emptyList(),
+) {
+    companion object {
+        fun phoneApp(shortcuts: List<ShortcutHint> = emptyList(), spoken: Boolean = false) =
+            PromptOrigin(
+                device = "phone_app",
+                via = "other",
+                spoken = spoken,
+                suggests = true,
+                shortcuts = shortcuts.take(ShortcutHint.MAX_HINTS),
+            )
+    }
+}
+
 /** `POST /api/v2/workspaces`: open a workspace in [cwd], on a worktree when [branch] is non-empty or [source] is set. */
 @Serializable
 data class NewWorkspaceRequest(
@@ -550,8 +626,16 @@ data class NewWorkspaceRequest(
     val separate: Boolean = false,
     /** What a finder chat looks through ([AskAgent]); an older computer ignores it. */
     val find: Find? = null,
+    val backend: String? = null,
+    val base: String? = null,
+    val terminal: String? = null,
     val task: IssueTask? = null,
+    val origin: PromptOrigin? = null,
 ) {
+    /** Keep the checkout budget, then allow 90s for agent readiness and 30s for delivery and polling. */
+    val shareCreationTimeoutMs: Long
+        get() = if (terminal != null && prompt.isNotBlank()) 210_000L else 90_000L
+
     @Serializable
     data class IssueTask(val repository: String, val number: Long, val request: String) {
         val creationId: String get() = "t$request"
@@ -574,16 +658,22 @@ data class NewWorkspaceRequest(
     }
 
     companion object {
-        private val adjectives = listOf("brave", "calm", "clear", "green", "lucky", "quiet", "rapid", "silver")
-        private val nouns = listOf("river", "cloud", "field", "forest", "harbor", "meadow", "stone", "valley")
-
-        fun proposedBranch(seed: Long = System.currentTimeMillis() * 1000L): String {
-            val u = seed.coerceAtLeast(0L)
-            val adj = adjectives[(u % adjectives.size).toInt()]
-            val noun = nouns[((u / adjectives.size) % nouns.size).toInt()]
-            val suffix = (u and 0xffffL).toString(16).padStart(4, '0')
-            return "worktree/$adj-$noun-$suffix"
+        /** Keep namespaces and case, replacing characters the computer refuses. */
+        fun branchText(text: String): String = buildString {
+            for (ch in text.take(200)) {
+                val next = if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch in "_./-") ch else '-'
+                if (isEmpty() && next in "-./") continue
+                if (next == '/' && lastOrNull() == '/') continue
+                if (next == '.' && (lastOrNull() == '.' || lastOrNull() == '/')) continue
+                append(next)
+            }
         }
+
+        fun plausibleBranch(branch: String): Boolean =
+            branch.isNotBlank() && !branch.endsWith("/") && !branch.endsWith(".") && !branch.endsWith(".lock")
+
+        fun proposedBranch(seed: Long = kotlin.random.Random.nextLong()): String =
+            BranchProposal.generate(seed)
     }
 }
 
@@ -593,6 +683,7 @@ data class NewChatRequest(
     val prompt: String = "",
     val attachments: List<String> = emptyList(),
     val start: ChatStart? = null,
+    val origin: PromptOrigin? = null,
 )
 
 @Serializable
@@ -709,7 +800,7 @@ data class FileDiff(
     val note: String?
         get() = shown.note ?: when {
             truncated -> "This change is too large to show in full. The rest is on the computer."
-            lines.isEmpty() -> "Nothing to show: only the file's name or mode changed."
+            lines.isEmpty() -> "No text changes to show. The file may be empty, renamed, or have different permissions."
             else -> null
         }
 }

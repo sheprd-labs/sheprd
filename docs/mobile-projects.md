@@ -60,7 +60,11 @@ descriptions and comments stay out of the generated prompt.
 
 **Create in background** leaves the issue open. Otherwise the chat or
 terminal opens if you stayed where you started. The creation toast tracks
-progress. Open the issue again from the workspace or chat. The phone keeps
+progress. Hiding it keeps the issue launch running without opening the
+workspace. If the first prompt was unsent, look in the new chat’s composer.
+When the computer returns no chat, the phone offers the text to copy.
+
+Open the issue again from the workspace or chat. The phone keeps
 up to 256 confirmed links per app session, keyed by computer and workspace.
 A matching repository and a workspace label starting with an exact `#42`
 token also give a return link. The issue list retains its existing branch
@@ -86,7 +90,13 @@ shape of this reference. Existing folder and branch checks still decide
 what may be created. The host does not fetch the issue or authorize GitHub
 operations. It keys progress by `t` followed by the request ID. After a
 lost acknowledgement, the phone polls `GET /api/v2/creations/{id}` without
-repeating the launch. Only the requesting device can read the result.
+repeating the launch. The host may still be checking the folder. Until the
+first status arrives, both phones retry up to 120 early 404 responses at
+half-second intervals. A 404 after confirmation ends tracking.
+After 120 unanswered checks, both phones check every
+five seconds until the host responds. Hiding progress keeps these checks
+running. Forgetting the computer stops them. Only the requesting device
+can read the result.
 The in-memory tracker rejects duplicates while retained, removes completed
 entries after ten minutes on subsequent launches and can evict older results
 at capacity. Restarting the host loses that history.

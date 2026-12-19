@@ -75,10 +75,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
+import org.sheprd.github.GitHubPullSummary
 import org.sheprd.model.AgentSort
+import org.sheprd.model.InboxFolder
+import org.sheprd.model.inboxFolder
 import org.sheprd.model.ChatCommand
 import org.sheprd.model.ComputerTags
 import org.sheprd.model.HomeRow
+import org.sheprd.model.matchesAgentLabel
 import org.sheprd.model.LibraryEntry
 import org.sheprd.model.LibraryQuery
 import org.sheprd.model.PaneKey
@@ -89,6 +93,8 @@ import org.sheprd.model.matchesSearch
 import org.sheprd.model.sessionGroups
 import org.sheprd.remote.SheprdApp
 import org.sheprd.remote.data.FleetController
+import org.sheprd.remote.data.FleetUiState
+import org.sheprd.remote.data.MachineLinkState
 import org.sheprd.remote.ui.account.LocalTabChrome
 import org.sheprd.remote.ui.account.TabAccountButton
 import org.sheprd.remote.ui.components.jsonSaver
@@ -106,6 +112,7 @@ import org.sheprd.remote.ui.library.libraryFound
 import org.sheprd.remote.ui.library.open
 import org.sheprd.remote.ui.library.rememberLibraryFound
 import org.sheprd.remote.ui.design.EdgeIndexStrip
+import org.sheprd.remote.ui.design.MorningBulb
 import org.sheprd.remote.ui.design.SearchPill
 import org.sheprd.remote.ui.design.TabHeader
 import org.sheprd.remote.ui.design.Tokens
@@ -127,9 +134,17 @@ private data class RepoFilterChoice(
     val workspaces: List<Triple<String, String, String>>, // (device, wsId, title)
 )
 
+/** Limit Home's rows and unread actions without changing the paired fleet or its cached homes. */
+internal fun FleetUiState.agentListing(onlineOnly: Boolean): FleetUiState {
+    if (!onlineOnly || machines.all { it.status == MachineLinkState.ONLINE }) return this
+    return copy(machines = machines.filter { it.status == MachineLinkState.ONLINE })
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    agentLabel: String?,
+    onLabelChange: (String?) -> Unit,
     fleet: FleetController,
     activity: FragmentActivity?,
     scrollToTopTrigger: Int = 0,
@@ -141,15 +156,19 @@ fun HomeScreen(
     onOpenDeployServer: () -> Unit,
     onOpenVoice: () -> Unit,
     onNewWorkspace: () -> Unit,
+    onOpenPullRequest: (GitHubPullSummary) -> Unit,
     onSearch: (String) -> Unit,
     place: () -> String,
 ) {
+    val manageLabels = rememberLabelEditor(fleet)
     val state by fleet.state.collectAsState()
     val settings by fleet.settings.collectAsState()
     val nearbyComputers by fleet.nearby.computers.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val morning = remember(context) { SheprdApp.from(context).morning }
+    val recap = rememberRecapRow(morning, state, fleet, onOpenPullRequest, place)
     val announcements = remember(context) { SheprdApp.from(context).announcements }
     LaunchedEffect(state.demoMode) { announcements.setDemo(state.demoMode) }
     val announcement = rememberShownAnnouncement(announcements)
@@ -164,6 +183,22 @@ fun HomeScreen(
         focusManager.clearFocus()
         query = ""
         searching = false
+    }
+    val labelBar = rememberLazyListState()
+    val filterLabel: (String) -> Unit = { name ->
+        onLabelChange(name.takeUnless { it.lowercase() == agentLabel?.lowercase() })
+    }
+    // A workspace can open Home with a label while a saved search is still active.
+    var shownLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(agentLabel) {
+        if (agentLabel != shownLabel) {
+            shownLabel = agentLabel
+            if (agentLabel != null) {
+                if (searching) closeSearch()
+                listState.requestScrollToItem(0)
+                labelBar.requestScrollToItem(0)
+            }
+        }
     }
     BackHandler(enabled = searching) { closeSearch() }
     LaunchedEffect(searching, query) { onSearch(if (searching) query.trim() else "") }
@@ -200,6 +235,7 @@ fun HomeScreen(
         )
     }
     var showFilterMenu by remember { mutableStateOf(false) }
+    var inbox by remember { mutableStateOf<InboxRequest?>(null) }
     var refreshing by remember { mutableStateOf(false) }
 
     val allTags = remember(state.machines) { ComputerTags.all(state.machines.map { it.computer }) }
@@ -247,18 +283,19 @@ fun HomeScreen(
         }
     }
 
-    val filteredChats = remember(state.chatItems, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, settings.unreadOnly, query) {
-        state.chatItems.filter { item ->
+    val listing = remember(state, settings.onlineOnly) { state.agentListing(settings.onlineOnly) }
+    val scopedChats = remember(listing.chatItems, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, query, agentLabel) {
+        listing.chatItems.filter { item ->
             matchesFilters(item.computer.device, item.computer.tags, item.workspace.id) &&
-                (!settings.unreadOnly || item.unread) &&
-                item.matchesSearch(query)
+                item.workspace.matchesAgentLabel(agentLabel, item.chat.labels) && item.matchesSearch(query)
         }
     }
-    val filteredAgents = remember(state.agentTerminals, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, settings.unreadOnly, query) {
-        state.agentTerminals.filter { item ->
+    val filteredChats = scopedChats.filter { it.inboxFolder == InboxFolder.ACTIVE && (!settings.unreadOnly || it.unread) }
+    val filteredAgents = remember(listing.agentTerminals, selectedTag, selectedDevice, selectedScope, repoWorkspaceIds, settings.unreadOnly, query, agentLabel) {
+        listing.agentTerminals.filter { item ->
             matchesFilters(item.computer.device, item.computer.tags, item.workspace.id) &&
                 (!settings.unreadOnly || item.unread) &&
-                item.matchesSearch(query)
+                item.workspace.matchesAgentLabel(agentLabel, item.agent?.labels) && item.matchesSearch(query)
         }
     }
 
@@ -266,11 +303,20 @@ fun HomeScreen(
         AgentSort.organize(settings.agentSort, filteredChats, filteredAgents)
     }
 
-    val unreadCount = remember(state.chatItems, state.agentTerminals) {
-        state.chatItems.count { it.unread } + state.agentTerminals.count { it.unread }
+    val unreadCount = remember(listing.chatItems, listing.agentTerminals) {
+        listing.chatItems.count { it.unread && it.inboxFolder == InboxFolder.ACTIVE } + listing.agentTerminals.count { it.unread }
     }
 
-    val hasActiveFilter = selectedTag != null || selectedDevice != null || selectedScope != null || settings.unreadOnly
+    inbox?.let { request ->
+        val groups = if (request.folder == InboxFolder.ACTIVE) {
+            sections.filterNot { "${settings.agentSort.name}/${it.id}" in collapsedSections }
+        } else {
+            AgentSort.organize(settings.agentSort, scopedChats.filter { it.inboxFolder == request.folder }, emptyList())
+        }
+        InboxList(fleet, request, groups, onOpenChat) { inbox = null }
+    }
+
+    val hasActiveFilter = agentLabel != null || selectedTag != null || selectedDevice != null || selectedScope != null || settings.unreadOnly || settings.onlineOnly
     val allCollapsed = sections.size > 1 && sections.all { "${settings.agentSort.name}/${it.id}" in collapsedSections }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -348,16 +394,35 @@ fun HomeScreen(
                             }
                         }
                         DropdownMenu(expanded = showFilterMenu, onDismissRequest = { showFilterMenu = false }) {
+                            InboxFolder.entries.forEach { folder ->
+                                DropdownMenuItem(
+                                    text = { Text(if (folder == InboxFolder.ACTIVE) folder.title else "${folder.title} (${scopedChats.count { it.inboxFolder == folder }})") },
+                                    onClick = { showFilterMenu = false; inbox = InboxRequest(folder) },
+                                )
+                            }
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Show All Agents") },
                                 enabled = hasActiveFilter,
                                 leadingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     showFilterMenu = false
+                                    onLabelChange(null)
                                     selectedTag = null
                                     selectedDevice = null
                                     selectedScope = null
-                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false) } }
+                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false, onlineOnly = false) } }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Online Computers Only") },
+                                leadingIcon = { Icon(Icons.Default.Computer, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (settings.onlineOnly) Icon(Icons.Default.Check, contentDescription = "Selected", modifier = Modifier.size(16.dp))
+                                },
+                                onClick = {
+                                    showFilterMenu = false
+                                    scope.launch { fleet.repository.updateSettings { it.copy(onlineOnly = !it.onlineOnly) } }
                                 },
                             )
                             DropdownMenuItem(
@@ -377,7 +442,7 @@ fun HomeScreen(
                                     leadingIcon = { Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         showFilterMenu = false
-                                        state.chatItems.filter { it.unread }.groupBy { it.computer.device }.forEach { (dev, list) ->
+                                        listing.chatItems.filter { it.unread && it.inboxFolder == InboxFolder.ACTIVE }.groupBy { it.computer.device }.forEach { (dev, list) ->
                                             fleet.setRead(dev, list.map { it.chat.pane }, true)
                                         }
                                     },
@@ -479,8 +544,10 @@ fun HomeScreen(
         val showNearby = nearbyComputers.any { it.pairing }
         val showAnnouncement = announcement.displayed != null
         val leadingItems = listOf(showAnnouncement, showFilterChips, showFleetOffer, showNearby).count { it }
-        val index = remember(sections, collapsedSections, leadingItems) {
-            HomeIndex(sections, { "${settings.agentSort.name}/${it.id}" in collapsedSections }, leadingItems)
+        val showRecap = recap != null && !hasActiveFilter && !searching && query.isBlank()
+        val recapAfterNeeds = showRecap && sections.firstOrNull()?.id == "needs_you"
+        val index = remember(sections, collapsedSections, leadingItems, showRecap) {
+            HomeIndex(sections, { "${settings.agentSort.name}/${it.id}" in collapsedSections }, leadingItems, showRecap)
         }
 
         val pullState = rememberPullToRefreshState()
@@ -524,9 +591,20 @@ fun HomeScreen(
                 if (showFilterChips) {
                     item(key = "home-filters", contentType = "filter_bar") {
                         LazyRow(
+                            state = labelBar,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         ) {
+                            if (agentLabel != null) {
+                                item(key = "chip-agent-label") {
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { onLabelChange(null) },
+                                        label = { Text(agentLabel, maxLines = 1) },
+                                        trailingIcon = { Icon(Icons.Default.Close, "Clear label filter", Modifier.size(14.dp)) },
+                                    )
+                                }
+                            }
                             if (state.demoMode) {
                                 item(key = "chip-demo") {
                                     FilterChip(
@@ -534,6 +612,16 @@ fun HomeScreen(
                                         onClick = onOpenPair,
                                         label = { Text("Pair real computer") },
                                         leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    )
+                                }
+                            }
+                            if (settings.onlineOnly) {
+                                item(key = "chip-online") {
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { scope.launch { fleet.repository.updateSettings { it.copy(onlineOnly = false) } } },
+                                        label = { Text("Online Computers Only") },
+                                        trailingIcon = { Icon(Icons.Default.Close, "Clear online filter", Modifier.size(14.dp)) },
                                     )
                                 }
                             }
@@ -571,7 +659,7 @@ fun HomeScreen(
                                 }
                             }
                             if (state.machines.size > 1) {
-                                items(state.machines, key = { "host:${it.computer.device}" }) { m ->
+                                items(listing.machines, key = { "host:${it.computer.device}" }) { m ->
                                     FilterChip(
                                         selected = selectedDevice == m.computer.device,
                                         onClick = { selectedDevice = if (selectedDevice == m.computer.device) null else m.computer.device },
@@ -618,6 +706,14 @@ fun HomeScreen(
                     }
                 }
 
+                fun recapItem() {
+                    if (recap != null) item(key = "morning-recap-${recap.since}") {
+                        Box(Modifier.padding(vertical = Tokens.Space.s)) {
+                            MorningBulb(recap.summary, recap.seen, recap.animate, recap.markAnimated, recap.open)
+                        }
+                    }
+                }
+                if (showRecap && !recapAfterNeeds) recapItem()
                 if (sections.isEmpty() && found?.any == true) {
                     item(key = "home-no-agents", contentType = "no_agents") {
                         NoAgentsMatched(askAgent)
@@ -629,10 +725,11 @@ fun HomeScreen(
                                 askAgent,
                                 onShowAll = {
                                     query = ""
+                                    onLabelChange(null)
                                     selectedTag = null
                                     selectedDevice = null
                                     selectedScope = null
-                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false) } }
+                                    scope.launch { fleet.repository.updateSettings { it.copy(unreadOnly = false, onlineOnly = false) } }
                                 },
                             )
                         } else {
@@ -707,11 +804,14 @@ fun HomeScreen(
                                                     AnswerCard(
                                                         item = row.item,
                                                         question = question,
+                                                        onFilterLabel = filterLabel,
+                                                        onManageLabels = { manageLabels(row) },
                                                         activity = activity,
                                                         onOpenChat = { onOpenChat(row.item.key, row.item.chat.title) },
                                                         onAnswer = { opt ->
                                                             fleet.sendChatCommand(row.item.key, ChatCommand.Answer(question.id, opt.id))
                                                         },
+                                                        fileFleet = fleet,
                                                         onAnswerQuestion = { answers ->
                                                             fleet.sendChatCommand(row.item.key, ChatCommand.AnswerQuestion(question.id, answers))
                                                         },
@@ -727,9 +827,12 @@ fun HomeScreen(
                                                     titleLines = RowLines.clamp(settings.titleLines),
                                                     detailLines = RowLines.clamp(settings.detailLines),
                                                     onClick = { onOpenChat(row.item.key, row.item.chat.title) },
+                                                    onFilterLabel = filterLabel,
+                                                    onManageLabels = { manageLabels(row) },
                                                     onToggleFavorite = { fleet.setFavorite(row.item.key, !row.item.favorite) },
                                                     onToggleRead = { fleet.setRead(row.item.computer.device, listOf(row.item.chat.pane), row.item.unread) },
                                                     onSummarize = { fleet.summarizeChat(row.item.key) },
+                                                    onSelect = { inbox = InboxRequest(InboxFolder.ACTIVE, row.item.key) },
                                                     onOpenWorkspace = { onOpenWorkspace(WorkspaceKey(row.item.computer.device, row.item.workspace.id)) },
                                                     onRestart = { fleet.restartAgent(row.item.key) },
                                                     onAskClose = { closing = it },
@@ -752,6 +855,8 @@ fun HomeScreen(
                                                     if (row.item.opensAsChat) onOpenChat(key, row.item.title)
                                                     else onOpenTerm(key, row.item.title)
                                                 },
+                                                onFilterLabel = filterLabel,
+                                                onManageLabels = favPane?.let { { manageLabels(row) } },
                                                 onToggleFavorite = favPane?.let { pane ->
                                                     { fleet.setFavorite(PaneKey(row.item.computer.device, pane), !row.item.favorite) }
                                                 },
@@ -766,6 +871,7 @@ fun HomeScreen(
                                 }
                             }
                         }
+                        if (recapAfterNeeds && sectionIndex == 0) recapItem()
                     }
                 }
                 found?.let { libraryFound(it, onOpenLibrary, onOpen = { entry -> openedItem = entry }) }

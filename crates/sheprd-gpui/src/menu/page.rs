@@ -27,7 +27,6 @@ pub(crate) enum Page {
     Application,
     /// The one-time offer to move `Herdr.app` to `Sheprd.app`.
     AppRename,
-    AppUpdate,
     /// Approving an automation script, or enabling automations on a host.
     Automation,
     /// The account menu's Azure DevOps tokens, beside GitHub's and GitLab's.
@@ -149,8 +148,6 @@ pub(crate) enum Page {
     Usage(crate::usage::Provider),
     /// A daemon refused the handshake until one side is updated.
     VersionMismatch,
-    /// Suggestions waiting when the person comes back after hours away.
-    WelcomeBack,
     Workspace,
     /// Asks whether to trust a repository's worktree script before it runs.
     WorktreeScript,
@@ -201,6 +198,9 @@ pub(crate) enum WorkspaceMenuAction {
     /// Forget a retained project: its row leaves Spaces until its folder is
     /// opened again.
     RemoveProject,
+    CopyBranch,
+    NewChat,
+    RevealFolder,
     Checkpoints,
     /// Send one prompt to several agents, or reopen their comparison.
     FanOut,
@@ -336,6 +336,9 @@ impl WorkspaceMenuAction {
             Self::TeleportBack => "icons/teleport-back.svg",
             Self::ClearTeleported => "icons/close.svg",
             Self::RemoveProject => "icons/close.svg",
+            Self::CopyBranch => "icons/copy.svg",
+            Self::NewChat => "icons/chat.svg",
+            Self::RevealFolder => "icons/external.svg",
             Self::Checkpoints => "icons/refresh.svg",
             Self::FanOut => "icons/fan-out.svg",
             Self::Orchestrator => "icons/github.svg",

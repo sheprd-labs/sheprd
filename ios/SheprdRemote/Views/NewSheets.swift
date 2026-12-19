@@ -7,6 +7,7 @@ enum Creating: Identifiable, Hashable {
     /// A chat in a workspace of its own, in no project: on `device`'s
     /// home folder.
     case loose(device: String)
+    case bots(device: String)
     /// A workspace, on `device` when the person came from that computer,
     /// as a new worktree of the checkout in `folder` when they came from
     /// its repository, in that repository's Herdr `session` when its
@@ -19,6 +20,7 @@ enum Creating: Identifiable, Hashable {
     var id: String {
         switch self {
         case let .project(device): "project/\(device)"
+        case let .bots(device): "bots/\(device)"
         case let .loose(device): "loose/\(device)"
         case let .workspace(device, folder, session): "workspace/\(device ?? "")/\(folder ?? "")/\(session ?? "")"
         case let .chat(device, workspace, _, _): "chat/\(device)/\(workspace)"
@@ -92,7 +94,8 @@ struct NewChatSheet: View {
         let request = NewChatRequest(
             agent: agent,
             prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            start: model.startChoice(for: title).start
+            start: model.startChoice(for: title).start,
+            origin: .phoneApp(shortcuts: model.shortcuts.hints)
         )
         let (device, workspace) = (device, workspace)
         creating = true
@@ -125,7 +128,7 @@ struct AgentGrid: View {
                     selection = agent.id
                 } label: {
                     VStack(spacing: 6) {
-                        AgentIcon(agent: agent.id, size: 32)
+                        AgentIcon(agent: agent.id, size: 32).accessibilityHidden(true)
                         Text(agent.name).font(.caption.weight(.medium)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
@@ -202,11 +205,15 @@ extension AppModel {
     /// Keeps a first prompt that did not go in the chat's composer, its
     /// pictures (JPEG) too, and tells the person, whether or not the chat
     /// opens now.
-    func settle(_ created: Created, prompt: String, pictures: [Data] = [], start: ChatStart?, device: String) {
+    func settle(
+        _ created: Created, prompt: String, pictures: [Data] = [], start: ChatStart?, device: String,
+        notify: Bool = true
+    ) {
         let unsent = !(prompt.isEmpty && pictures.isEmpty) && !created.prompted
         if unsent, let pane = created.pane {
             fleet.save(draft: Cache.Draft(text: prompt, pictures: pictures), for: PaneKey(device: device, pane: pane))
         }
+        guard notify else { return }
         let unset = startProblem(created, start: start, device: device)
         guard unsent else {
             if let unset { notice = unset }
@@ -229,13 +236,13 @@ extension AppModel {
         case nil:
             noticeTitle = "Update Sheprd"
             let name = computers.first { $0.device == device }.map(displayName) ?? "This computer"
-            let prompt = created.prompted ? " Your first prompt ran in that mode too." : ""
-            return "\(name) runs an older Sheprd that cannot start a chat in the mode you picked, so this chat is in the agent's default.\(prompt) Update it from the computer's page in Settings."
+            let prompt = created.prompted ? " Your first prompt ran with the agent's defaults." : ""
+            return "\(name) runs an older Sheprd that cannot apply your agent settings.\(prompt) Update it from the computer's page in Settings."
         }
     }
 
     /// Said when a chat may be in another mode than the one the person saw.
-    static let startMissed = "The chat may not have the mode or auto-accept you picked. Check them in its Session sheet."
+    static let startMissed = "The agent didn't confirm all your settings. Check them in the chat's Session sheet."
 }
 
 /// The first prompt of a new workspace or chat: the form's last row, which

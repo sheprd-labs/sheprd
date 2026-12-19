@@ -178,6 +178,10 @@ pub fn serve(paths: &Paths) -> Result<()> {
         pr_polls: prs::Polls::default(),
     };
     let served = daemon.serve(started, &finished);
+    // Withdraw the heartbeat before shutdown waits for running scripts.
+    if let Some(base) = &paths.worktree_rail {
+        let _ = sheprd_chat_protocol::inbox::release(&base.with_file_name("chat-recovery"), 0, 0);
+    }
     daemon.shut_down(&finished)?;
     stop_sampler.store(true, Ordering::Relaxed);
     let _ = sampler.join();
@@ -191,13 +195,34 @@ pub fn serve(paths: &Paths) -> Result<()> {
 }
 
 impl Daemon<'_> {
+    fn recover_chats(&self, paused: bool) {
+        let Some(base) = &self.paths.worktree_rail else {
+            return;
+        };
+        let dir = base.with_file_name("chat-recovery");
+        let ms = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or_default();
+        match self
+            .slots
+            .recover(&self.store, &self.settings, &dir, ms, paused)
+        {
+            Ok(0) => {}
+            Ok(n) => self
+                .log
+                .info(format!("released {n} one-time chat recoveries")),
+            Err(e) => self.log.warn(format!("chat recovery: {e}")),
+        }
+    }
+
     fn serve(
         &mut self,
         started: i64,
         finished: &mpsc::Receiver<(String, i64, Result<Ended>)>,
     ) -> Result<()> {
+        // Account for still-running turns before manual requests can start agents.
+        self.recover_chats(true);
         let mut next_scan = 0;
         let mut last_checkpoint_at = 0;
+        let mut bots = crate::bots::BotScheduler::default();
         loop {
             let now = runner::now();
             self.store
@@ -228,12 +253,18 @@ impl Daemon<'_> {
                 return Ok(());
             }
             let paused_all = self.store.paused_all()?;
+            self.recover_chats(paused_all);
+            if let Err(error) = self.tick_graphs(paused_all) {
+                self.log.error(format!("task graphs: {error}"));
+            }
+
             let paths = self.loaded.keys().cloned().collect::<Vec<_>>();
             for path in paths {
                 self.schedule(&path, paused_all, now)?;
             }
             self.watch_commits(paused_all, now);
             self.watch_prs(paused_all, now);
+            bots.tick(paused_all, self.settings.gh.as_deref(), &self.log, now);
             while let Ok((path, run, ended)) = finished.try_recv() {
                 self.live.remove(&path);
                 self.finish(&path, run, ended)?;
@@ -489,6 +520,18 @@ impl Daemon<'_> {
         scheduled: Option<i64>,
         input: Option<RunInput>,
     ) {
+        self.start_with_task(path, index, reason, scheduled, input, None);
+    }
+
+    fn start_with_task(
+        &mut self,
+        path: &str,
+        index: usize,
+        reason: Reason,
+        scheduled: Option<i64>,
+        input: Option<RunInput>,
+        task: Option<&crate::store::graph::Ready>,
+    ) {
         let Some(script) = self.loaded.get(path) else {
             return;
         };
@@ -527,7 +570,11 @@ impl Daemon<'_> {
             started_at: runner::now(),
             input: input.clone(),
         };
-        let run = match self.store.start_run(&new) {
+        let claim = match task {
+            Some(task) => self.store.claim_task(task, &new),
+            None => self.store.start_run(&new),
+        };
+        let run = match claim {
             Ok(Some(run)) => run,
             Ok(None) => return,
             Err(error) => {
@@ -654,6 +701,7 @@ pub(crate) fn input_trigger(plan: &Plan, wanted: Option<&str>, input: &RunInput)
 }
 
 mod commits;
+mod graph;
 mod prs;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]

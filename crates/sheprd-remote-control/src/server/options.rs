@@ -44,6 +44,8 @@ pub struct Options {
     /// GitHub Enterprise Server hosts besides those `gh` is signed in to,
     /// whose remotes a phone is told are on GitHub.
     pub github_hosts: Vec<String>,
+    /// Permit paired devices to publish via this host's GitHub.com CLI account.
+    pub github_publish: bool,
     /// The Herdr daemon's client socket, as Sheprd resolved it; `None`
     /// discovers it from this process's environment. A service manager's
     /// environment may lack the shell's `XDG_CONFIG_HOME`.
@@ -128,6 +130,7 @@ pub enum ParseError {
 #[derive(Debug, Eq, PartialEq)]
 pub enum Invocation {
     Serve(Box<Options>),
+    Secret(crate::vault::cli::Command),
     /// Adds a phone another computer's Sheprd allowed, read as JSON from
     /// standard input (`app::enroll`).
     Enroll {
@@ -295,6 +298,9 @@ Usage: sheprd-remote-control serve --state-dir DIR [options]
        sheprd-remote-control call NAME < REQUEST.json
        sheprd-remote-control share [--state-dir DIR] < REQUEST.json
        sheprd-remote-control share-open < LINK
+       sheprd-remote-control secret exec [--state-dir DIR] -- COMMAND [ARGS...]
+       sheprd-remote-control secret list [--json] [--state-dir DIR]
+       sheprd-remote-control secret log [--from PHONE] [--since TIME] [--json] [--state-dir DIR]
        sheprd-remote-control presence --device ID --near|--away [--state-dir DIR]
        sheprd-remote-control labels [list|add TAG|rename OLD NEW|remove TAG] [--worktree] [--pane ID | --workspace ID] [--json]
        sheprd-remote-control tags [--offer] [--state-dir DIR] [< TAGS.json]
@@ -340,6 +346,8 @@ Options:
   --chat-dir DIR           Where chat sockets live (default: discovered)
   --github-cli             Read PRs/checks/logs using this host's gh sign-in;
                            permits paired phones to read accessible repositories
+  --github-publish         Allow paired phones to push and open GitHub.com PRs
+                           with this computer’s gh account (off by default)
   --github-host HOST       Count HOST as a GitHub Enterprise Server host for
                            phones, besides those gh is signed in to; repeatable
   --wsl-catalog FILE       The saved WSL distributions (default: discovered)
@@ -395,6 +403,10 @@ call runs one operation for Sheprd on another computer, such as
 checkpoint.list: its request as JSON on standard input, and on standard
 output {\"ok\": ANSWER} or {\"refused\": {\"kind\", \"message\"}}.
 call capabilities lists the operations this build knows.
+secret exec runs COMMAND with this computer's vault environment. list and log
+show metadata only and exit 4 for no matches. PHONE is a device ID and TIME
+is an inclusive lower bound in Unix seconds.
+
 share-open reads a share link on stdin, never from the command line, as
 its #fragment is the secret, and fetches that shared session as its
 browser viewer does, with no daemon running. It prints one JSON object,
@@ -435,6 +447,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
     }
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("serve") => {}
+        Some("secret") => return crate::vault::cli::parse(args),
         // `call NAME` and nothing else: the name is checked when it runs.
         Some("call") => {
             let name = args.next().and_then(|name| name.into_string().ok());
@@ -577,6 +590,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
     let (mut core_socket, mut core_session) = (None, None);
     let mut bonjour = true;
     let mut github_cli = false;
+    let mut github_publish = false;
     let mut github_hosts = Vec::new();
     let mut push_relay = true;
     let mut web_share = false;
@@ -686,6 +700,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
             }
             "--no-bonjour" => bonjour = false,
             "--github-cli" => github_cli = true,
+            "--github-publish" => github_publish = true,
             // Service definitions written while it was off by default.
             "--push-relay" => push_relay = true,
             "--no-push-relay" => push_relay = false,
@@ -750,6 +765,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, Par
         exit_with_parent,
         github_cli,
         github_hosts,
+        github_publish,
         herdr_socket,
         live_activities,
         name: computer,

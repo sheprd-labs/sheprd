@@ -17,6 +17,7 @@ pub(crate) mod backdrop;
 mod bitmap_fonts;
 mod boat;
 mod boxd;
+mod catalog;
 pub(crate) mod chat;
 mod cjk_fonts;
 mod cloud;
@@ -52,6 +53,7 @@ pub(crate) mod preferences;
 #[cfg(feature = "reviews")]
 mod reviews;
 pub(crate) use sheprd_remote_control::app::config as remote;
+mod scrollbar;
 mod settings;
 pub(crate) mod sidebar;
 mod sidebar_style;
@@ -86,6 +88,7 @@ pub use agent_skill::{AgentSkillConfig, SkillInstall};
 pub use agents_placement::AgentsPlacement;
 pub use automations::AutomationsConfig;
 pub use backdrop::{Backdrop, Material};
+pub(crate) use catalog::Setting;
 pub use chat::{
     ChatAgents, ChatLauncher, ChatLayoutMode, ChatRailMode, ComponentLook, HtmlRender, PiProgram,
 };
@@ -97,7 +100,9 @@ use daemon::{Daemon, daemon_settings};
 use devices::MAX_DEVICES;
 pub(crate) use devices::{DeviceSettings, KeybindingSource};
 pub use edge_light::EdgeLight;
-pub(crate) use edit::{Layer, parse_value};
+#[cfg(test)]
+use edit::Layer;
+pub(crate) use edit::parse_value;
 pub(crate) use error::{Error, ThemeParseError};
 pub use features::{Feature, Features};
 use files::write_config;
@@ -115,7 +120,8 @@ pub use locks::LocksConfig;
 pub use machine::MachineConfig;
 pub(crate) use notifications::NotificationDelivery;
 pub use notifications::{
-    BellConfig, ClipboardToast, ClipboardToastPosition, NotificationConfig, QuietHours, SoundConfig,
+    BellConfig, ClipboardToast, ClipboardToastPosition, NotificationConfig, QuietHours,
+    SoundConfig, SoundTheme,
 };
 use notifications::{ClipboardToastSettings, NotificationSettings};
 pub use option_as_alt::{OptionAsAlt, OptionKeys};
@@ -123,6 +129,7 @@ pub use padding::Padding;
 pub(crate) use padding::{Axis, MAX_PADDING, Side, Sides};
 pub use power::{Power, StillMotion};
 pub use remote::RemoteConfig;
+pub(crate) use scrollbar::{ScrollbarGrabWidth, ScrollbarWidth};
 use serde::Deserialize;
 pub use sheprd_backend::TerminalBackend;
 pub use sheprd_orchestrator::azure::Config as AzureDevOpsConfig;
@@ -158,7 +165,7 @@ pub(crate) use sidebar::{
     SidebarScope, SpaceLayout, SpaceToken, TokenStyle,
 };
 pub(crate) use sidebar_style::{ChangeCounts, DeviceFooter};
-pub use sidebar_style::{SelectMode, SidebarOverrides, SidebarStyle, WorkspaceGroups};
+pub use sidebar_style::{MergeHosts, SelectMode, SidebarOverrides, SidebarStyle, WorkspaceGroups};
 pub use ssh_hosts::SshConfig;
 pub use status_bar::StatusBar;
 pub use status_icons::StatusIcons;
@@ -304,6 +311,8 @@ pub struct Config {
     /// server) whose findings the chat's right pane shows.
     #[cfg(feature = "reviews")]
     pub reviews: ReviewsConfig,
+    pub(crate) scrollbar_grab_width: ScrollbarGrabWidth,
+    pub(crate) scrollbar_width: ScrollbarWidth,
     pub show_agents: bool,
     /// The "Agents" title row above the agents list, which also holds the sort
     /// toggle. The sort then follows Herdr's `ui.agent_panel_sort` unless it
@@ -383,6 +392,8 @@ pub struct Config {
     /// Which releases the in-app updater offers.
     pub updates: UpdatesConfig,
     pub usage: crate::usage::UsageConfig,
+    /// Prefer XWayland for embedded browser tabs at Linux startup.
+    pub use_xwayland: bool,
     /// How linked worktrees are marked apart from their main checkout.
     pub worktrees: crate::worktree_identity::Worktrees,
     /// What Toggle Zen Mode does beyond hiding the chrome.
@@ -539,6 +550,8 @@ impl Default for Config {
             remove_merged_worktrees: false,
             #[cfg(feature = "reviews")]
             reviews: ReviewsConfig::default(),
+            scrollbar_grab_width: ScrollbarGrabWidth::default(),
+            scrollbar_width: ScrollbarWidth::default(),
             show_agents: true,
             show_agents_header: true,
             show_changes_panel: false,
@@ -579,6 +592,7 @@ impl Default for Config {
             unknown_keys: Vec::new(),
             updates: UpdatesConfig::default(),
             usage: crate::usage::UsageConfig::default(),
+            use_xwayland: false,
             worktrees: crate::worktree_identity::Worktrees::default(),
             zen: Zen::default(),
             // keep-sorted end
@@ -673,7 +687,7 @@ impl Config {
         let (text, source) = Self::overrides_text(path)?;
         Self::parse_layers([DEFAULT_CONFIG, &text], &daemon_settings(daemon))
             .map_err(|error| error.at_path(&source))
-            .map(|config| config.with_desktop_theme(&text).with_code_token())
+            .map(|config| config.with_desktop_defaults(&text).with_code_token())
     }
 
     /// `daemon` is the herdr config whose settings this GUI also honors. It is
@@ -688,7 +702,7 @@ impl Config {
         Self::parse_over(&text, &base).map_err(|error| error.at_path(&local))?;
         Self::parse_layers([DEFAULT_CONFIG, &text], &base)
             .map_err(|error| error.at_path(&local))
-            .map(|config| config.with_desktop_theme(&text).with_code_token())
+            .map(|config| config.with_desktop_defaults(&text).with_code_token())
     }
 
     fn with_code_token(mut self) -> Self {
@@ -696,11 +710,9 @@ impl Config {
         self
     }
 
-    /// Without a home directory there is no desktop theme to find, and the
-    /// managed default stays. Tests load temporary files and must not follow
-    /// the desktop of the machine running them; `follow_omarchy` is tested
-    /// against a home of its own.
-    fn with_desktop_theme(mut self, overrides: &str) -> Self {
+    /// Without a home directory there are no desktop defaults to detect.
+    /// Tests use a temporary home to avoid picking up the host desktop.
+    fn with_desktop_defaults(mut self, overrides: &str) -> Self {
         if !cfg!(test)
             && let Ok(home) = home()
         {
@@ -902,6 +914,8 @@ impl Config {
             .or(settings.show_system_load)
             .unwrap_or(true);
         config.remove_merged_worktrees = settings.remove_merged_worktrees.unwrap_or(false);
+        config.scrollbar_grab_width = settings.scrollbar_grab_width;
+        config.scrollbar_width = settings.scrollbar_width;
         config.show_agents = settings.show_agents.unwrap_or(true);
         config.show_agents_header = settings.show_agents_header.unwrap_or(true);
         config.show_changes_panel = settings.show_changes_panel.unwrap_or(false);
@@ -945,6 +959,7 @@ impl Config {
         config.agents_placement = settings.agents_placement;
         config.agent_skill = settings.agent_skill;
         config.usage = settings.usage;
+        config.use_xwayland = settings.use_xwayland;
         config.option_as_alt = settings.option_as_alt;
         config.open_links_in = settings.open_links_in;
         config.link_handlers = crate::link_handlers::Handlers::compile(settings.link_handlers)?;

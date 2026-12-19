@@ -25,6 +25,7 @@ mod aux_window;
 mod avatars;
 mod backdrop;
 mod bell;
+mod bots;
 mod browser;
 mod bundled;
 mod caffeine;
@@ -35,6 +36,7 @@ mod changelog;
 mod changes_panel;
 mod chat;
 mod cli;
+mod cli_updater;
 mod close_modal;
 // `cloud` is the machinery every provider shares; alone it offers nothing to add.
 #[cfg(all(
@@ -154,6 +156,7 @@ mod panel_resize;
 #[cfg(test)]
 mod path_extent;
 mod plugin_values;
+mod pods;
 mod port_forward;
 mod preferences;
 mod presentation;
@@ -175,6 +178,7 @@ mod review;
 #[cfg(feature = "reviews")]
 mod reviews;
 mod scrollback;
+mod scrollbar;
 mod search_input;
 mod security;
 mod session_model;
@@ -215,6 +219,7 @@ mod truncate;
 mod update_panel;
 mod upload_chips;
 mod usage;
+mod vault;
 mod voice;
 mod wake;
 mod window;
