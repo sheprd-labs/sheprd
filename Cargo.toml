@@ -316,7 +316,7 @@ windows              = { features = ["Win32_Foundation", "Win32_Storage_Enhanced
 windows-registry     = "0.100.0"
 # The error type `windows-registry` returns; its own version, not `windows`'s.
 windows-result       = "0.100.0"
-windows-sys          = { features = ["Win32_Foundation", "Win32_System_Pipes"], version = "0.61.2" }
+windows-sys          = { features = ["Win32_Foundation", "Win32_System_Pipes"], version = "0.101.0" }
 # Embeds the Windows executable's icon and version information; a build
 # dependency, so it runs on the host.
 winresource          = "0.1.34"
