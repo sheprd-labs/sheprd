@@ -25,8 +25,9 @@ fn cli(args: &[&str]) -> Output {
     cli_in(args, None)
 }
 
-/// Runs with `state` as the only state directory, and without the variables
-/// a Herdr pane would set, so no running app or daemon is ever reached.
+/// Runs with `state` as the only state directory, and without the variables a
+/// Herdr pane or a herdr-core terminal would set, so no running app or daemon
+/// is ever reached.
 fn cli_in(args: &[&str], state: Option<&std::path::Path>) -> Output {
     warm_up();
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheprd"));
@@ -36,7 +37,15 @@ fn cli_in(args: &[&str], state: Option<&std::path::Path>) -> Output {
             .env_remove("HERDR_SOCKET_PATH")
             .env_remove("HERDR_CLIENT_SOCKET_PATH")
             .env_remove("HERDR_WORKSPACE_ID")
-            .env_remove("HERDR_PANE_ID");
+            .env_remove("HERDR_PANE_ID")
+            // A herdr-core terminal names itself in `HC_TERMINAL_ID`, which
+            // `caller_from` reads before `HERDR_PANE_ID`. Run from inside one,
+            // the command would be a caller with a terminal, and would reach
+            // for the socket instead of answering that it has no pane.
+            .env_remove("HC_TERMINAL_ID")
+            .env_remove("HC_TERMINAL_SOCKET")
+            .env_remove("HC_SOCKET")
+            .env_remove("HC_SESSION");
     }
     let child = command
         .args(args)
