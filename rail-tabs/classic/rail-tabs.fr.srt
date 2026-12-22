@@ -1,0 +1,19 @@
+1
+00:00:01,000 --> 00:00:05,980
+Les agents peuvent maintenant ouvrir leurs propres onglets, dans le panneau de droite du chat.
+
+2
+00:00:05,987 --> 00:00:10,887
+Chaque onglet est une vue vivante : changez l'horizon, et les chiffres suivent.
+
+3
+00:00:11,214 --> 00:00:16,114
+Appuyez sur plus pour en demander davantage : l'agent construit l'onglet suivant.
+
+4
+00:00:16,123 --> 00:00:20,303
+Fermez un onglet quand vous avez fini, et Annuler le fait revenir.
+
+5
+00:00:20,388 --> 00:00:24,808
+Et les boutons d'un onglet renvoient votre choix à l'agent, prêt à envoyer.

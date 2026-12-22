@@ -1,0 +1,19 @@
+1
+00:00:01,000 --> 00:00:05,420
+Agents can now open tabs of their own, in the chat's right pane.
+
+2
+00:00:05,987 --> 00:00:11,207
+Each tab is a live view: change the days ahead, and the numbers follow.
+
+3
+00:00:11,214 --> 00:00:15,474
+Press plus to ask for more, and the agent builds the next tab.
+
+4
+00:00:16,123 --> 00:00:20,383
+Close a tab when you're done, and Undo brings it right back.
+
+5
+00:00:20,388 --> 00:00:24,968
+And a tab's buttons hand your choice back to the agent, ready to send.
