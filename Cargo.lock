@@ -12370,7 +12370,7 @@ dependencies = [
  "sheprd-tmux",
  "sheprd-traces",
  "sheprd-vcs",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "tungstenite 0.30.0",
@@ -12437,7 +12437,7 @@ dependencies = [
  "sheprd-tmux",
  "sheprd-traces",
  "sheprd-usage",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
@@ -12809,7 +12809,7 @@ dependencies = [
  "skrifa 0.50.0",
  "socket2",
  "syntect",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "test-case",
  "thiserror 2.0.21",
@@ -12911,7 +12911,7 @@ dependencies = [
  "sheprd-mcp",
  "sheprd-remote-control",
  "sheprd-vm",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -12950,7 +12950,7 @@ dependencies = [
  "sheprd-control-protocol",
  "sheprd-machine-protocol",
  "sheprd-vm",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -13234,7 +13234,7 @@ dependencies = [
  "sheprd-session",
  "sheprd-tmux",
  "sheprd-vcs",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -13308,7 +13308,7 @@ dependencies = [
  "sheprd-usage",
  "sheprd-vcs",
  "socket2",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -13454,7 +13454,7 @@ dependencies = [
  "sheprd-core-client",
  "sheprd-session",
  "sheprd-terminal",
- "sysinfo 0.39.6",
+ "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
@@ -14345,9 +14345,9 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
-version = "0.39.6"
+version = "0.40.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2071df9448915b71c4fe6d25deaf1c22f12bd234f01540b77312bb8e41361e6"
+checksum = "0ebe31c61260d7bc4bfc204a2d096c428a4c9ef59ca48bfa693d17fec4f129ad"
 dependencies = [
  "libc",
  "memchr",
