@@ -1,0 +1,15 @@
+1
+00:00:01,000 --> 00:00:05,020
+Your agent built the feature, but two checks failed.
+
+2
+00:00:05,030 --> 00:00:09,530
+Turn on Auto, and the agent takes the first suggestion by itself.
+
+3
+00:00:09,654 --> 00:00:13,114
+When a turn ends, it moves on to the next one.
+
+4
+00:00:14,663 --> 00:00:19,643
+When every check passes, Auto stops. Merging stays your call.
