@@ -313,6 +313,7 @@ pub async fn run(options: Options) -> Result<()> {
             sheprd_credentials::Store::for_policy(false),
         ),
         vault_sync: crate::vault_sync::Outbox::new(&options.state_dir),
+        preferences_sync: crate::preferences_sync::Outbox::new(&options.state_dir),
         agents: Default::default(),
     });
     if let Err(error) = sheprd_client::prompts::ensure_builtins_default() {

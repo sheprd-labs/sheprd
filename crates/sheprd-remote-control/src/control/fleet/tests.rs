@@ -199,6 +199,19 @@ impl Log {
         act(&mut log, &founder, remove_body(&phones[2]));
         (log, phones.map(|phone| phone.bundle))
     }
+
+    /// Two live computers and one removed computer for the preferences
+    /// sync HTTP tests: mailboxes are computer members' only.
+    pub(crate) fn preferences_test_fleet() -> (Self, [Bundle; 3]) {
+        let founder = computer(1);
+        let mut log = found(&founder);
+        let computers = [computer(2), computer(3), computer(4)];
+        for computer in &computers {
+            admit(&mut log, &founder, computer);
+        }
+        act(&mut log, &founder, remove_body(&computers[2]));
+        (log, computers.map(|computer| computer.bundle))
+    }
 }
 
 /// Signs `body` as `by` on top of everything `log` holds.

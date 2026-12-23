@@ -31,6 +31,7 @@ pub mod layout;
 pub mod machines;
 pub mod pairing_link;
 pub mod phone;
+pub mod preferences_sync;
 pub mod pull_requests;
 pub mod push;
 pub mod read;

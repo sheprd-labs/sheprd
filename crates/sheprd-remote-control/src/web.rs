@@ -32,6 +32,7 @@ mod mcp;
 mod nearby;
 mod origins;
 mod pace;
+mod preferences_sync;
 pub(crate) mod prompt;
 mod read;
 mod recent_workspace;
@@ -222,6 +223,8 @@ pub(crate) struct State {
     pub(crate) vault: crate::vault::Vault,
     /// Sealed vault updates waiting for their recipients.
     pub(crate) vault_sync: crate::vault_sync::Outbox,
+    /// Sealed preference documents waiting for their recipients.
+    pub(crate) preferences_sync: crate::preferences_sync::Outbox,
 }
 
 impl State {
@@ -549,6 +552,7 @@ pub(crate) fn router(state: Shared) -> Router {
         )
         .route("/api/v2/vault/requests", get(vault::requests))
         .merge(vault_sync::routes())
+        .merge(preferences_sync::routes())
         .route(
             "/api/v2/continuations",
             post(crate::native::continuation::handle).layer(DefaultBodyLimit::max(8192)),
@@ -845,6 +849,8 @@ pub(crate) enum ApiError {
     #[error("not found")]
     NotFound,
     #[error(transparent)]
+    PreferencesSync(#[from] crate::preferences_sync::Error),
+    #[error(transparent)]
     Project(#[from] crate::native::project::Error),
     #[error(transparent)]
     Push(#[from] crate::push::Error),
@@ -939,6 +945,8 @@ impl IntoResponse for ApiError {
             Self::Fleet(error) => fleet_status(error),
             Self::VaultSync(error) if error.is_request() => StatusCode::BAD_REQUEST,
             Self::VaultSync(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::PreferencesSync(error) if error.is_request() => StatusCode::BAD_REQUEST,
+            Self::PreferencesSync(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Update(update::Error::AppClosed) => StatusCode::CONFLICT,
             Self::App(crate::app::Error::Favorites(_)) => StatusCode::BAD_REQUEST,
             // An offer this computer cannot keep, such as a bad address or
