@@ -32,6 +32,7 @@ mod edit;
 mod favorite_themes;
 mod features;
 mod finished_notifications;
+mod fleet;
 mod focus_follows_mouse;
 mod font_aliases;
 mod font_weight;

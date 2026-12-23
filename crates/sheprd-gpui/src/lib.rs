@@ -161,6 +161,8 @@ mod plugin_values;
 mod pods;
 mod port_forward;
 mod preferences;
+#[cfg(test)]
+mod preferences_sync;
 mod presentation;
 mod processes;
 mod progress;
