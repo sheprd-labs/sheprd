@@ -30,10 +30,14 @@ public enum Change: Codable, Hashable, Sendable {
     case pullRequest(ChatPullRequest)
     /// A user entry already pushed turns out to be another agent's brief.
     case brief(Brief)
+    /// A composer changed the chat's unsent text.
+    case draft(Draft)
+    /// Agent sign-in state changed (revision 9).
+    case auth(AuthPrompt?)
 
     enum CodingKeys: String, CodingKey {
         case change, entry, id, text, before, status, permission, plan, modes, options, turn, queued, count
-        case session, commands, usage, on, activity, harnesses, brief
+        case session, commands, usage, on, activity, harnesses, brief, draft, auth
         case pullRequest = "pull_request"
     }
 
@@ -62,6 +66,8 @@ public enum Change: Codable, Hashable, Sendable {
         case "harnesses": self = .harnesses(try c.decodeIfPresent(Harnesses.self, forKey: .harnesses))
         case "pull_request": self = .pullRequest(try c.decode(ChatPullRequest.self, forKey: .pullRequest))
         case "brief": self = .brief(try c.decode(Brief.self, forKey: .brief))
+        case "draft": self = .draft(try c.decode(Draft.self, forKey: .draft))
+        case "auth": self = .auth(try c.decodeIfPresent(AuthPrompt.self, forKey: .auth))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .change, in: c, debugDescription: "unknown change \(other)")
         }
@@ -94,6 +100,8 @@ public enum Change: Codable, Hashable, Sendable {
         case let .harnesses(harnesses): try c.encode("harnesses", forKey: .change); try c.encode(harnesses, forKey: .harnesses)
         case let .pullRequest(pull): try c.encode("pull_request", forKey: .change); try c.encode(pull, forKey: .pullRequest)
         case let .brief(brief): try c.encode("brief", forKey: .change); try c.encode(brief, forKey: .brief)
+        case let .draft(draft): try c.encode("draft", forKey: .change); try c.encode(draft, forKey: .draft)
+        case let .auth(auth): try c.encode("auth", forKey: .change); try c.encode(auth, forKey: .auth)
         }
     }
 }
@@ -169,6 +177,8 @@ extension Transcript {
         case let .harnesses(harnesses): self.harnesses = harnesses
         case let .pullRequest(pull): try record(pull)
         case let .brief(brief): try add(brief)
+        case let .draft(draft): self.draft = draft
+        case let .auth(auth): self.auth = auth
         }
     }
 }

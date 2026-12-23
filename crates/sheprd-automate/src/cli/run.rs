@@ -3,7 +3,7 @@
 //! everywhere: `error: ...` as text, `{"ok": false, "message": ...}` as
 //! JSON. Only `serve`, `watch` and `log --follow` stream instead.
 
-use super::{Command, LogTarget, RepoAction, Target, watch};
+use super::{Command, LogTarget, RepoAction, Target, graph, graph::Action, watch};
 use crate::{
     Error, Result,
     approve::{self, Mode},
@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sheprd_automation::{
     Kind, Limits, Plan, Source,
-    report::{Done, LogText, MAX_LOG_BYTES, RunSummary},
+    report::{Done, InputKind, LogText, MAX_LOG_BYTES, RunInput, RunSummary, TriggerStatus},
 };
 use std::{
     fmt::Write as _,
@@ -143,7 +143,12 @@ fn ensure_daemon(command: &Command, paths: &Paths, answer: &mut Answer) {
 /// Whether, once `command` succeeds, there are scripts for a daemon to run.
 pub(super) fn leaves_scripts_to_run(command: &Command) -> bool {
     match command {
-        Command::Approve { .. } | Command::RunNow { .. } => true,
+        Command::Approve { .. }
+        | Command::RunNow { .. }
+        | Command::Graph {
+            action: Action::Submit(_),
+            ..
+        } => true,
         Command::Repo {
             action: RepoAction::Add(repo),
             ..
@@ -175,18 +180,24 @@ fn print_error(command: &Command, error: &Error, out: &mut impl Write) -> io::Re
 
 fn json(command: &Command) -> bool {
     match command {
-        Command::Approve { json, .. }
+        Command::Graph { json, .. }
+        | Command::Approve { json, .. }
         | Command::Check { json, .. }
+        | Command::CheckDraft { json, .. }
         | Command::Disable { json, .. }
         | Command::Enable { json, .. }
+        | Command::InstallSample { json, .. }
+        | Command::SetTokensPerDay { json, .. }
         | Command::InstallService { json }
         | Command::Log { json, .. }
         | Command::Pause { json, .. }
+        | Command::Personal { json, .. }
         | Command::Repo { json, .. }
         | Command::Resume { json, .. }
         | Command::RunNow { json, .. }
         | Command::RunShow { json, .. }
         | Command::Runs { json, .. }
+        | Command::Samples { json }
         | Command::Shutdown { json }
         | Command::Start { json }
         | Command::Status { json }
@@ -201,6 +212,15 @@ fn json(command: &Command) -> bool {
 fn answer(command: &Command, paths: &Paths) -> Result<Answer> {
     match command {
         Command::Help => Answer::of(super::HELP, &Value::Null),
+        Command::SetTokensPerDay { tokens, .. } => {
+            crate::settings::set_tokens_per_day(&paths.settings(), *tokens)?;
+            Answer::done(
+                format!(
+                    "tokens per day capped at {tokens}; the daemon applies it within 30 seconds"
+                ),
+                None,
+            )
+        }
         Command::Version => Answer::of(
             format!("sheprd-automate {}", daemon::version()),
             &Value::Null,
@@ -222,9 +242,60 @@ fn answer(command: &Command, paths: &Paths) -> Result<Answer> {
                 .collect::<Vec<_>>();
             Answer::of(text, &json!({ "steps": steps }))
         }
+        Command::Samples { .. } => {
+            let mut text = String::new();
+            for sample in sheprd_automation::samples::ALL {
+                let _ = writeln!(
+                    text,
+                    "{} ({}) [{}]\n    {}",
+                    sample.id, sample.name, sample.schedule, sample.summary
+                );
+            }
+            let samples = sheprd_automation::samples::ALL
+                .iter()
+                .map(|sample| {
+                    json!({
+                        "id": sample.id,
+                        "name": sample.name,
+                        "filename": sample.filename,
+                        "category": sample.category,
+                        "schedule": sample.schedule,
+                        "summary": sample.summary,
+                        "description": sample.description,
+                    })
+                })
+                .collect::<Vec<_>>();
+            Answer::of(text, &json!({ "samples": samples }))
+        }
         Command::Check { file, .. } => check(file),
+        Command::CheckDraft { name, .. } => {
+            let plan = check_draft(name, io::stdin().lock())?;
+            Answer::of(&plan.text, &plan)
+        }
         _ => with_store(command, paths),
     }
+}
+
+pub(super) fn check_draft(
+    name: &str,
+    input: impl io::Read,
+) -> Result<sheprd_automation::report::DraftPlan> {
+    use sheprd_automation::{MAX_SCRIPT_BYTES, report::DraftPlan};
+    use std::io::Read as _;
+    super::personal::sanitize_filename(name)?;
+    let mut text = String::new();
+    input
+        .take(MAX_SCRIPT_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(Error::io("stdin"))?;
+    if text.len() as u64 > MAX_SCRIPT_BYTES {
+        return Err(sheprd_automation::Error::TooLarge {
+            size: text.len() as u64,
+            limit: MAX_SCRIPT_BYTES,
+        }
+        .into());
+    }
+    Ok(DraftPlan::build(&Source::new(name, text))?)
 }
 
 fn check(file: &Path) -> Result<Answer> {
@@ -239,10 +310,84 @@ fn check(file: &Path) -> Result<Answer> {
     Answer::of(text, &json!({ "ok": true, "plan": plan }))
 }
 
+fn needs_write_store(command: &Command) -> bool {
+    match command {
+        Command::Graph { action, .. } => matches!(action, Action::Submit(_) | Action::Cancel(_)),
+        Command::Status { .. }
+        | Command::Runs { .. }
+        | Command::RunShow { .. }
+        | Command::Log { .. }
+        | Command::Usage { .. }
+        | Command::Repo {
+            action: RepoAction::List,
+            ..
+        }
+        | Command::Start { .. }
+        | Command::InstallService { .. }
+        | Command::UninstallService { .. }
+        | Command::Help
+        | Command::SetTokensPerDay { .. }
+        | Command::Version
+        | Command::Samples { .. }
+        | Command::Steps { .. }
+        | Command::Check { .. }
+        | Command::CheckDraft { .. }
+        | Command::Serve
+        | Command::Watch => false,
+        Command::Approve { .. }
+        | Command::RunNow { .. }
+        | Command::Pause { .. }
+        | Command::Resume { .. }
+        | Command::Disable { .. }
+        | Command::Enable { .. }
+        | Command::Stop { .. }
+        | Command::Personal { .. }
+        | Command::Repo {
+            action: RepoAction::Add(_) | RepoAction::Remove(_),
+            ..
+        }
+        | Command::Shutdown { .. }
+        | Command::InstallSample { .. } => true,
+    }
+}
+
 fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
-    let store = Store::open(&paths.database())?;
+    let store = if needs_write_store(command) {
+        Store::open(&paths.database())?
+    } else {
+        Store::open_for_read(&paths.database())?
+    };
     let settings = Settings::read(&paths.settings())?;
     match command {
+        Command::Graph { action, .. } => match action {
+            Action::Check(file) | Action::Submit(file) => {
+                let review = graph::review(paths, &store, file)?;
+                if matches!(action, Action::Check(_)) {
+                    return Answer::of(&review.text, &review);
+                }
+                graph::confirm(&settings, &review)?;
+                store.submit_graph(&review.id, &review.tasks)?;
+                Answer::done(format!("submitted graph {}", review.id), None)
+            }
+            Action::Show(id) | Action::Cancel(id) => {
+                if matches!(action, Action::Cancel(_)) {
+                    store.cancel_graph(id)?;
+                }
+                let tasks = store.graph_status(id)?;
+                let mut text = format!("Graph {id}\n");
+                for t in &tasks {
+                    let _ = writeln!(
+                        text,
+                        "{} {} run {} after {:?}",
+                        t.name,
+                        t.state,
+                        t.run.map_or_else(|| "-".into(), |r| r.to_string()),
+                        t.after
+                    );
+                }
+                Answer::of(text, &json!({"id":id,"tasks":tasks}))
+            }
+        },
         Command::Approve { file, hash, .. } => {
             let herdr = Herdr::new(settings.herdr.clone(), settings.herdr_session.clone());
             let mode = hash.as_deref().map_or(Mode::Terminal, Mode::Hash);
@@ -269,15 +414,17 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
             Answer::of(watch::render(&status), &status)
         }
         Command::Runs { script, .. } => {
-            let path = script
-                .as_deref()
-                .map(|script| known(&store, script))
-                .transpose()?;
-            let runs = store
-                .runs(path.as_deref(), sheprd_automation::report::RECENT_RUNS)?
-                .iter()
-                .map(|run| report::summary(&store, run))
-                .collect::<Result<Vec<_>>>()?;
+            let runs = store.read_snapshot(|| {
+                let path = script
+                    .as_deref()
+                    .map(|script| known(&store, script))
+                    .transpose()?;
+                store
+                    .runs(path.as_deref(), sheprd_automation::report::RECENT_RUNS)?
+                    .iter()
+                    .map(|run| report::summary(&store, run))
+                    .collect::<Result<Vec<_>>>()
+            })?;
             Answer::of(
                 runs.iter().map(run_line).collect::<Vec<_>>().join("\n"),
                 &runs,
@@ -310,7 +457,12 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
             let log = log(paths, &store, target)?;
             Answer::of(log.text.clone(), &log)
         }
-        Command::RunNow { file, trigger, .. } => {
+        Command::RunNow {
+            file,
+            trigger,
+            input,
+            ..
+        } => {
             let path = known(&store, file)?;
             let script = store
                 .script(&path)?
@@ -318,10 +470,31 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
             if store.approved_hash(&path)?.as_deref() != Some(script.hash.as_str()) {
                 return Err(Error::NotApproved(script.name));
             }
+            let normalized_input = match input {
+                Some(input) => {
+                    let Some(kind) =
+                        matched_input_kind(&script.triggers, trigger.as_deref(), input)
+                    else {
+                        return Err(Error::NotForEach {
+                            script: script.name,
+                            for_each: input.kind.name(),
+                        });
+                    };
+                    if kind == InputKind::Pr
+                        && let Some(pane) = input.single_pane_id()
+                    {
+                        Some(RunInput::pr_pane(pane))
+                    } else {
+                        Some(input.clone())
+                    }
+                }
+                None => None,
+            };
             store.push_request(
                 &RequestKind::RunNow {
                     path,
                     trigger: trigger.clone(),
+                    input: normalized_input,
                 },
                 now(),
             )?;
@@ -388,6 +561,10 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
             store.push_request(&RequestKind::Stop { run: *run }, now())?;
             Answer::done(format!("asked run {run} to stop"), Some(*run))
         }
+        Command::Personal { action, .. } => {
+            let message = super::personal::execute(paths, &store, action)?;
+            Answer::done(message, None)
+        }
         Command::Repo { action, .. } => repo(&store, action),
         Command::Usage {
             script, since, by, ..
@@ -414,6 +591,10 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
             } else {
                 "the daemon was not running"
             };
+            Answer::done(message, None)
+        }
+        Command::InstallSample { id, repo, .. } => {
+            let (message, _) = super::sample::install(paths, &store, id, repo.as_deref())?;
             Answer::done(message, None)
         }
         Command::InstallService { .. } => {
@@ -447,8 +628,11 @@ fn with_store(command: &Command, paths: &Paths) -> Result<Answer> {
         }
         Command::Help
         | Command::Version
+        | Command::Samples { .. }
         | Command::Steps { .. }
         | Command::Check { .. }
+        | Command::CheckDraft { .. }
+        | Command::SetTokensPerDay { .. }
         | Command::Serve
         | Command::Watch => Answer::of("", &Value::Null),
     }
@@ -549,16 +733,50 @@ fn repo(store: &Store, action: &RepoAction) -> Result<Answer> {
                 None,
             )
         }
-        RepoAction::Remove(path) => {
-            let text = std::fs::canonicalize(path)
-                .map(|repo| repo.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-            let message = if store.remove_repo(&text)? {
-                format!("removed {text}")
-            } else {
-                format!("{text} was not added")
-            };
-            Answer::done(message, None)
+        RepoAction::Remove(paths) => {
+            let mut messages = Vec::new();
+            for path in paths {
+                let text = std::fs::canonicalize(path)
+                    .map(|repo| repo.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| path.to_string_lossy().into_owned());
+                messages.push(if store.remove_repo(&text)? {
+                    format!("removed {text}")
+                } else {
+                    format!("{text} was not added")
+                });
+            }
+            Answer::done(messages.join("; "), None)
         }
     }
+}
+
+/// The input kind a trigger accepts for `input`, preferring a direct match on
+/// `input.kind` and falling back to `InputKind::Pr` when a single `--pane`
+/// targets a `pr` trigger.
+fn matched_input_kind(
+    triggers: &[TriggerStatus],
+    wanted: Option<&str>,
+    input: &RunInput,
+) -> Option<InputKind> {
+    let matches_kind = |kind: InputKind| {
+        let takes = |trigger: &TriggerStatus| trigger.for_each == Some(kind);
+        match wanted {
+            None => triggers.iter().any(takes),
+            Some(wanted) => triggers
+                .iter()
+                .find(|trigger| trigger.name.as_deref() == Some(wanted))
+                .or_else(|| {
+                    let number = wanted.parse::<usize>().ok()?.checked_sub(1)?;
+                    triggers.get(number)
+                })
+                .is_some_and(takes),
+        }
+    };
+    if matches_kind(input.kind) {
+        return Some(input.kind);
+    }
+    if input.single_pane_id().is_some() && matches_kind(InputKind::Pr) {
+        return Some(InputKind::Pr);
+    }
+    None
 }

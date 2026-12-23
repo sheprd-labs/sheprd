@@ -221,23 +221,45 @@ pub(super) fn saved_token(store: Store, account: &Account) -> Result<Option<Secr
     match store {
         Store::Environment => Ok(None),
         Store::Keyring => keyring_token(account),
-        Store::File => credentials::read(&credential_directory()?, &account.file_name()),
+        Store::File => {
+            let name = account.file_name();
+            credentials::read(&credential_directory_for(&name)?, &name)
+        }
     }
 }
 
 /// The account's profile: the environment's token first for the main
 /// account, then what the store saved. `github_cli` is the user's choice of
 /// the GitHub CLI in this app session; it stands in for the saved marker only
-/// where there is no store to keep one.
+/// where there is no store to keep one. `cli_host` is the SSH target of a
+/// saved device whose own GitHub CLI its account reads.
 pub(super) fn load_profile(
     store: Store,
     account: &Account,
     github_cli: bool,
+    cli_host: Option<&str>,
 ) -> Result<Option<Profile>> {
+    if crate::transport::installed() {
+        return match account {
+            Account::Main => profile(std::sync::Arc::new(SecretString::from(
+                "demo-github-token".to_owned(),
+            )))
+            .map(Some),
+            _ => Ok(None),
+        };
+    }
     // The environment names one account for this device. A host's own sign-in
     // exists precisely to differ from it, so only the main account reads it.
     if *account != Account::Main {
-        return restore(store, account, false, cli::profile);
+        let host = matches!(account, Account::Host(_))
+            .then_some(cli_host)
+            .flatten()
+            .map(str::to_owned);
+        return restore(store, account, github_cli && host.is_some(), move || {
+            // Only a device's account reads a GitHub CLI, and only its own.
+            host.as_deref()
+                .map_or(Err(Error::Token), cli::host::profile)
+        });
     }
     let gh = environment_token("GH_TOKEN")?;
     let github = if gh
@@ -306,9 +328,12 @@ fn load_saved(store: Store, account: &Account, github_cli: bool) -> Result<Resto
     );
     match saved {
         None => Ok(Restored::Profile(None)),
-        // The local GitHub CLI is this computer's account. A host's own
-        // sign-in exists to differ from it, so only the main one uses it.
-        Some(Saved::GitHubCli) if *account == Account::Main => Ok(Restored::GitHubCli),
+        // The local GitHub CLI is this computer's account, and a saved
+        // device's account reads the CLI on that device; `restore` names
+        // which. Other accounts have no GitHub CLI of their own.
+        Some(Saved::GitHubCli) if matches!(account, Account::Main | Account::Host(_)) => {
+            Ok(Restored::GitHubCli)
+        }
         Some(Saved::GitHubCli) => Err(Error::Token),
         Some(Saved::Token(credential)) => credential
             .profile_with(
@@ -320,33 +345,68 @@ fn load_saved(store: Store, account: &Account, github_cli: bool) -> Result<Resto
     }
 }
 
-/// Remember that the main account uses the GitHub CLI. Without a store the
+/// Remember that `account` uses its GitHub CLI: this computer's for the main
+/// account, the device's own for a saved device's. Without a store the
 /// choice lasts for this app session only, so there is nothing to save.
-pub(super) fn save_github_cli(store: Store) -> Result<()> {
+pub(super) fn save_github_cli(store: Store, account: &Account) -> Result<()> {
     if store == Store::Environment {
         return Ok(());
     }
-    save(Some(&GITHUB_CLI.into()), store, &Account::Main)
+    save(Some(&GITHUB_CLI.into()), store, account)
 }
 
 /// The directory the GUI config, and so the private credential file, lives in.
-pub(super) fn credential_directory() -> Result<std::path::PathBuf> {
-    Ok(sheprd_client::local_path::config_root()?.join("herdr"))
+pub(super) fn credential_directory_for(name: &std::ffi::CStr) -> Result<std::path::PathBuf> {
+    Ok(sheprd_client::config_migration::prepare_credential_dir(
+        name.to_str().ok(),
+    )?)
 }
 
 pub(super) fn save(token: Option<&SecretString>, store: Store, account: &Account) -> Result<()> {
+    if crate::transport::installed() {
+        return Ok(());
+    }
     transaction(|| save_unlocked(token, store, account))
 }
 
 fn save_unlocked(token: Option<&SecretString>, store: Store, account: &Account) -> Result<()> {
-    let name = account.file_name();
     match store {
         Store::Keyring => keyring_save_token(token, account),
-        // Removal stays allowed without an opt-in, so a file written under an
-        // earlier policy is still cleaned up by an explicit sign-out.
-        Store::Environment => credentials::store(&credential_directory()?, &name, token, false),
-        Store::File => credentials::store(&credential_directory()?, &name, token, true),
+        Store::Environment | Store::File => save_file(
+            &credential_directory_for(&account.file_name())?,
+            token,
+            store,
+            account,
+        ),
     }
+}
+
+// The main sign-in's file, under the keyring service and account its
+// Keychain entry uses, so a registered vault sink captures both stores'
+// saves under one name and class. Additional accounts' file names are
+// built at run time, and the shared entry takes only static names.
+const MAIN_FILE: sheprd_credentials::Entry<Error> = sheprd_credentials::Entry {
+    service: "dev.herdr.gpui.github",
+    account: "github.com",
+    label: "Sheprd GitHub sign-in",
+    file: c"github-credentials",
+    validate: credentials::github_record,
+};
+
+/// Writes or removes `account`'s private file in `directory`. Removal stays
+/// allowed without an opt-in (`Store::Environment`), so a file written under
+/// an earlier policy is still cleaned up by an explicit sign-out.
+fn save_file(
+    directory: &std::path::Path,
+    token: Option<&SecretString>,
+    store: Store,
+    account: &Account,
+) -> Result<()> {
+    if *account == Account::Main {
+        return sheprd_credentials::save_entry(store, &MAIN_FILE, directory, token);
+    }
+    let plaintext = store == Store::File;
+    credentials::store(directory, &account.file_name(), token, plaintext)
 }
 
 #[cfg(test)]

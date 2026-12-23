@@ -13,7 +13,7 @@
 use super::Error;
 use crate::teleport::Host;
 use serde::de::DeserializeOwned;
-use sheprd_automation::report::{Done, LogText, PROTOCOL, RunDetail, Status};
+use sheprd_automation::report::{Done, LogText, PROTOCOL, RunDetail, RunSummary, Status};
 use sheprd_client::{ScriptLimits, shell_quote};
 use std::{io::Read, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
@@ -62,6 +62,9 @@ fn run_on(
     idle: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
+    if crate::demo::active() {
+        return Ok(crate::demo::automations::run(args));
+    }
     let limits = ScriptLimits {
         output: OUTPUT,
         idle,
@@ -195,6 +198,15 @@ pub(crate) fn run_detail(
     query(host, &["runs", "show", &run.to_string()], cancelled).map(super::clean::detail)
 }
 
+/// The script's recent runs, newest first.
+pub(crate) fn runs(
+    host: &Host,
+    script: &str,
+    cancelled: &AtomicBool,
+) -> Result<Vec<RunSummary>, Error> {
+    query(host, &["runs", script], cancelled).map(super::clean::runs)
+}
+
 /// A run's whole output, or one step's.
 pub(crate) fn run_log(
     host: &Host,
@@ -224,6 +236,18 @@ pub(crate) fn daemon_log(
 /// A command that changes something; its message when it worked.
 pub(crate) fn act(host: &Host, args: &[&str], cancelled: &AtomicBool) -> Result<Done, Error> {
     act_within(host, args, IDLE, cancelled)
+}
+
+/// A command that changes something and reads its payload from stdin (such as
+/// `personal put NAME --sha256 HASH`).
+pub(crate) fn act_with_input(
+    host: &Host,
+    args: &[&str],
+    input: impl Read + Send,
+    cancelled: &AtomicBool,
+) -> Result<Done, Error> {
+    let args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+    answered(parse(&run_within(host, &args, input, IDLE, cancelled)?)?)
 }
 
 /// [`act`] for a command that may stay quiet a while, such as `shutdown`

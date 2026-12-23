@@ -3,8 +3,8 @@
 //! keeps no record of how a host was added, so an SSH host is recognized by
 //! the names Coder's and Tailscale's own setups give it.
 
-use crate::i18n::fl;
-use sheprd_client::ConnectTarget;
+use crate::{endpoint::Endpoint, i18n::fl};
+use sheprd_client::{ConnectTarget, RouteKind};
 use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,8 +12,12 @@ pub(crate) enum Origin {
     /// This machine's own daemon.
     Local,
     Ssh,
+    /// An SSH host on the same local network.
+    Lan,
     /// An SSH host on the user's tailnet.
     Tailscale,
+    /// An SSH host reached through a Sheprd relay (`*.sheprd.invalid`).
+    Relay,
     /// A WSL distribution on this Windows machine.
     Wsl,
     /// A machine a cloud provider created. `ssh` is a host the provider's CLI
@@ -26,6 +30,45 @@ pub(crate) enum Origin {
 }
 
 impl Origin {
+    /// Where `endpoint` runs and the route its connection uses now, which is
+    /// not always the one its saved address names.
+    pub(crate) fn of_endpoint(endpoint: &Endpoint) -> Self {
+        let origin = Self::of(&endpoint.connection.target);
+        if !origin.routed() {
+            return origin;
+        }
+        endpoint
+            .routes
+            .as_ref()
+            .and_then(|routes| routes.active_entry())
+            .map_or(origin, |route| Self::of_route(route.kind))
+    }
+
+    const fn of_route(kind: RouteKind) -> Self {
+        match kind {
+            RouteKind::Lan => Self::Lan,
+            RouteKind::Ssh => Self::Ssh,
+            RouteKind::Relay => Self::Relay,
+            RouteKind::Tailscale => Self::Tailscale,
+        }
+    }
+
+    /// Whether the mark stands for one of the routes an SSH host has.
+    const fn routed(self) -> bool {
+        matches!(self, Self::Ssh | Self::Lan | Self::Tailscale | Self::Relay)
+    }
+
+    /// What the mark's tooltip says for `endpoint`: the route in use and its
+    /// last ping for an SSH host, where the device runs for any other.
+    pub(crate) fn tooltip(self, endpoint: &Endpoint) -> String {
+        match &endpoint.routes {
+            Some(routes) if self.routed() => {
+                fl!("sidebar-origin-route", route = routes.active_badge())
+            }
+            _ => self.describe(),
+        }
+    }
+
     pub(crate) fn of(target: &ConnectTarget) -> Self {
         match target {
             ConnectTarget::Local | ConnectTarget::Session { .. } | ConnectTarget::Socket(_) => {
@@ -38,6 +81,8 @@ impl Origin {
                 ssh: false,
             },
             ConnectTarget::Ssh { target, .. } => Self::of_ssh(&host_name(target)),
+            // A demo host passes for another machine.
+            ConnectTarget::Demo { host } => Self::of_ssh(host),
         }
     }
 
@@ -50,8 +95,14 @@ impl Origin {
                 ssh: true,
             };
         }
+        if sheprd_client::relay_host::host_id(host).is_some() {
+            return Self::Relay;
+        }
         if host.ends_with(".ts.net") || host.parse().is_ok_and(tailnet) {
             return Self::Tailscale;
+        }
+        if sheprd_client::classify_ssh_target(host) == RouteKind::Lan {
+            return Self::Lan;
         }
         Self::Ssh
     }
@@ -62,7 +113,9 @@ impl Origin {
             Self::Local => "icons/computer.svg",
             // Add Device marks SSH hosts and WSL distributions this way too.
             Self::Ssh | Self::Wsl => "icons/terminal.svg",
+            Self::Lan => "icons/network/lan.svg",
             Self::Tailscale => "icons/network/tailscale.svg",
+            Self::Relay => "icons/globe.svg",
             #[cfg(feature = "cloud")]
             Self::Cloud { provider, .. } => crate::cloud::icon(provider),
         }
@@ -74,7 +127,9 @@ impl Origin {
         match self {
             Self::Local => fl!("sidebar-origin-local"),
             Self::Ssh => fl!("sidebar-origin-ssh"),
+            Self::Lan => fl!("sidebar-origin-lan"),
             Self::Tailscale => fl!("sidebar-origin-tailscale"),
+            Self::Relay => fl!("sidebar-origin-relay"),
             Self::Wsl => fl!("sidebar-origin-wsl"),
             #[cfg(feature = "cloud")]
             Self::Cloud {

@@ -1,14 +1,18 @@
 //! The search field at the top of the spaces list. While it holds a query,
 //! the list gives way to flat results grouped by what matched: device names,
-//! worktrees, branches, then the notes kept on checkouts. Matching is a case-insensitive substring over
-//! the snapshots the sidebar already holds, so typing never asks a daemon.
+//! worktrees, branches, pull requests, notes kept on checkouts, live agent
+//! sessions, and synced trace history (metadata and full-text events); a pull
+//! request's number finds its space first. Spaces, live sessions, and recent
+//! trace metadata match synchronously in memory, while full-text and older
+//! trace history runs against the local traces database off the UI thread. A
+//! search that finds nothing can go to an agent ([`crate::finder`]).
 
 use super::{
     workspace_label,
     workspaces::{workspace_entries, workspace_note},
 };
 use crate::{
-    NavigationTarget, SheprdWindow,
+    SheprdWindow,
     i18n::fl,
     search_input::{Changed, SearchInput},
 };
@@ -21,9 +25,16 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod heading;
+mod pulls;
 mod results;
+mod sessions;
+mod style;
+mod traces;
 
 pub(super) use heading::Heading;
+#[cfg(test)]
+pub(crate) use pulls::Pull;
+pub(crate) use pulls::Pulls;
 
 /// Results kept per query, and per section while scanning: enough for any
 /// real sidebar, bounded for a huge one.
@@ -35,6 +46,7 @@ pub(crate) struct SidebarSearch {
     /// The highlighted result, which Enter opens.
     selected: usize,
     scroll: ScrollHandle,
+    pub(super) traces: traces::TraceSearchState,
     _changed: Subscription,
 }
 
@@ -51,6 +63,7 @@ impl SidebarSearch {
             search.selected = 0;
             // The first child is the section heading; the second is the first hit.
             search.scroll.scroll_to_item(1);
+            this.refresh_sidebar_trace_search(cx);
             cx.notify();
         });
         Self {
@@ -58,6 +71,7 @@ impl SidebarSearch {
             query: String::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
+            traces: traces::TraceSearchState::default(),
             _changed: changed,
         }
     }
@@ -76,8 +90,18 @@ impl SidebarSearch {
 /// What a result opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
-    Device { endpoint: String },
-    Workspace { endpoint: String, workspace: String },
+    Device {
+        endpoint: String,
+    },
+    Workspace {
+        endpoint: String,
+        workspace: String,
+    },
+    Session {
+        endpoint: String,
+        target: crate::sidebar::AgentTarget,
+    },
+    Trace(Box<sheprd_traces::Session>),
 }
 
 /// Which section a result is listed under, in display order.
@@ -86,7 +110,10 @@ pub(super) enum Kind {
     Device,
     Worktree,
     Branch,
+    PullRequest,
     Note,
+    Session,
+    Trace,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,16 +132,20 @@ pub(super) struct Hit {
 }
 
 /// A device as search sees it.
+#[derive(Clone)]
 pub(super) struct Device<'a> {
     pub id: &'a str,
     pub label: &'a str,
-    /// Each of its sessions' workspaces: Herdr 1's, then Herdr 2's.
+    /// Its workspaces, each list laid out on its own: the window passes
+    /// both keepers' as one ([`crate::session_model::Sessions::merged`]).
     pub workspaces: Vec<&'a [Workspace]>,
     pub notes: Option<&'a crate::worktree_notes::Notes>,
+    pub pulls: &'a Pulls,
 }
 
 /// Every result for `query` over `devices`, devices first, then worktrees,
-/// branches, and notes. Hosts are named in context only when there is more than one.
+/// branches, pull requests, and notes, unless `query` is a pull request's
+/// number, which comes first. Hosts are named in context only when there is more than one.
 pub(super) fn search(query: &str, devices: &[Device<'_>]) -> Vec<Hit> {
     let multi = devices.len() > 1;
     let place = |device: &Device<'_>, detail: &str| match (multi, detail.is_empty()) {
@@ -124,8 +155,8 @@ pub(super) fn search(query: &str, devices: &[Device<'_>]) -> Vec<Hit> {
     };
     // A section stops matching once full, so a broad query over a huge
     // snapshot builds no more than it can show.
-    let (mut found, mut worktrees, mut branches, mut notes) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut found, mut worktrees, mut branches, mut pulls, mut notes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let room = |section: &Vec<Hit>| section.len() < RESULT_LIMIT;
     for device in devices {
         if room(&found)
@@ -180,6 +211,20 @@ pub(super) fn search(query: &str, devices: &[Device<'_>]) -> Vec<Hit> {
                     status: Some(workspace.status),
                 });
             }
+            for pull in device.pulls.get(&workspace.id).into_iter().flatten() {
+                if room(&pulls)
+                    && let Some(range) = pull.find(query)
+                {
+                    pulls.push(Hit {
+                        kind: Kind::PullRequest,
+                        target: target(),
+                        text: pull.text(),
+                        range,
+                        context: place(device, label),
+                        status: Some(workspace.status),
+                    });
+                }
+            }
             if room(&notes)
                 && let Some(note) = workspace_note(workspace, device.notes, device.id)
                 && let Some(range) = find(note, query)
@@ -196,8 +241,13 @@ pub(super) fn search(query: &str, devices: &[Device<'_>]) -> Vec<Hit> {
             }
         }
     }
+    if crate::pull_request::number_query(query).is_some() {
+        pulls.append(&mut found);
+        found = std::mem::take(&mut pulls);
+    }
     found.extend(worktrees);
     found.extend(branches);
+    found.extend(pulls);
     found.extend(notes);
     found.truncate(RESULT_LIMIT);
     found
@@ -272,31 +322,52 @@ impl SheprdWindow {
             .displayed_devices()
             .into_iter()
             .filter(|(_, endpoint)| self.device_visible(&endpoint.id))
-            .map(|(index, endpoint)| (endpoint, self.sessions(index)))
+            .map(|(index, endpoint)| (index, endpoint, self.sidebar_sessions(index, cx)))
+            .collect();
+        // Each host's workspaces as the sidebar lays them out: both
+        // keepers' as one list.
+        let merged: Vec<_> = listed
+            .iter()
+            .map(|(index, _, sessions)| {
+                let session = sessions.merged();
+                let pulls = self.space_pulls(*index, &session, cx);
+                (session, pulls)
+            })
             .collect();
         let devices: Vec<_> = listed
             .iter()
-            .map(|(endpoint, sessions)| Device {
+            .zip(&merged)
+            .map(|((_, endpoint, _), (session, pulls))| Device {
                 id: &endpoint.id,
                 label: &endpoint.label,
-                workspaces: sessions
-                    .each()
-                    .map(|session| session.workspaces.as_slice())
-                    .collect(),
+                workspaces: vec![session.workspaces.as_slice()],
                 notes,
+                pulls,
             })
             .collect();
-        search(query, &devices)
+        let multi = devices.len() > 1;
+        let mut hits = search(query, &devices);
+        if hits.len() < RESULT_LIMIT {
+            let remaining = RESULT_LIMIT - hits.len();
+            hits.extend(self.sidebar_search_session_hits(query, multi, remaining));
+        }
+        if hits.len() < RESULT_LIMIT {
+            let remaining = (RESULT_LIMIT - hits.len()).min(traces::TRACE_LIMIT);
+            hits.extend(self.sidebar_search_trace_hits(query, remaining));
+        }
+        hits.truncate(RESULT_LIMIT);
+        hits
     }
 
     /// Opens a result, clears the search, and gives the keyboard back to the
-    /// terminal.
+    /// opened view.
     pub(super) fn open_search_hit(
         &mut self,
         target: &Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_heading_search(Heading::Spaces, window, cx);
         match target {
             Target::Device { endpoint } => {
                 self.select_endpoint(endpoint, cx);
@@ -305,10 +376,15 @@ impl SheprdWindow {
                 endpoint,
                 workspace,
             } => {
-                self.navigate_endpoint(endpoint, NavigationTarget::Workspace(workspace), cx);
+                self.activate_sidebar_workspace(endpoint, workspace, window, cx);
+            }
+            Target::Session { endpoint, target } => {
+                self.open_listed_agent(endpoint, target, window, cx);
+            }
+            Target::Trace(session) => {
+                self.open_trace_session((**session).clone(), window, cx);
             }
         }
-        self.clear_heading_search(Heading::Spaces, window, cx);
     }
 
     /// The keys the field leaves alone: arrows move through the results,
@@ -355,12 +431,26 @@ impl SheprdWindow {
             "enter" => {
                 if let Some(hit) = hits.get(selected) {
                     self.open_search_hit(&hit.target, window, cx);
+                } else if !self.sidebar_search.traces.is_loading() {
+                    self.ask_agent_from_sidebar(window, cx);
                 }
             }
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+impl SheprdWindow {
+    /// Hands the search to an agent and clears the field.
+    pub(super) fn ask_agent_from_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(query) = self.sidebar_search.query().map(str::to_owned) else {
+            return;
+        };
+        if self.ask_agent_to_find(&query, window, cx) {
+            self.clear_heading_search(Heading::Spaces, window, cx);
+        }
     }
 }
 

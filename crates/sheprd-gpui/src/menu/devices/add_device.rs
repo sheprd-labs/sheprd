@@ -60,6 +60,9 @@ pub(in crate::menu) struct Setup {
     pub(super) suggestion_scroll: ScrollHandle,
     /// Whether the host's key is checked; see `host_key_choice`.
     pub(super) host_keys: HostKeys,
+    /// Whether saving this SSH host approves merging it into the fleet; see
+    /// `fleet_choice`.
+    pub(super) add_to_fleet: bool,
 }
 
 /// Cancels a background `herdr-core` install if the dialog leaves `Step::Installing`.
@@ -129,6 +132,7 @@ impl Setup {
             error: None,
             ssh_failure: None,
             host_keys: HostKeys::Verify,
+            add_to_fleet: false,
         }
     }
 }
@@ -177,7 +181,7 @@ impl SheprdWindow {
     /// about. Both halves are written together, so an address is never shown
     /// for a message that does not name it.
     fn set_device_failure(&mut self, error: Option<String>, failure: Option<SshFailure>) {
-        if let Some(setup) = &mut self.menu.device_setup {
+        if let Some(setup) = &mut self.menu.add.device_setup {
             setup.record(error, failure);
         }
     }
@@ -208,9 +212,9 @@ impl SheprdWindow {
             });
             input
         });
-        window.focus(&fields[0].read(cx).focus.clone(), cx);
+        let target = fields[0].read(cx).focus.clone();
         let label_edits = cx.subscribe(&fields[1], |this, field, _: &Changed, cx| {
-            if let Some(setup) = &mut this.menu.device_setup
+            if let Some(setup) = &mut this.menu.add.device_setup
                 && setup.suggested_label.as_deref() != Some(field.read(cx).text())
             {
                 setup.suggested_label = None;
@@ -219,7 +223,7 @@ impl SheprdWindow {
         // An offer runs for the target that was checked, so changing the
         // target withdraws it: the next submit checks the new target.
         let target_edits = cx.subscribe(&fields[0], |this, field, _: &Changed, cx| {
-            if let Some(setup) = &mut this.menu.device_setup
+            if let Some(setup) = &mut this.menu.add.device_setup
                 && let Step::Confirm(request, _) = &setup.step
                 && request.target() != field.read(cx).text().trim()
             {
@@ -229,7 +233,7 @@ impl SheprdWindow {
             }
             cx.notify();
         });
-        self.menu.device_setup = Some(Setup {
+        self.menu.add.device_setup = Some(Setup {
             fields,
             step: Step::Form,
             claim: None,
@@ -242,8 +246,10 @@ impl SheprdWindow {
             error: None,
             ssh_failure: None,
             host_keys: HostKeys::Verify,
+            add_to_fleet: false,
         });
-        self.menu.page = Some(Page::AddDevice);
+        self.show_add_device(Page::AddDevice, window, cx);
+        self.focus_add_device(&target, window, cx);
         self.start_device_discovery(cx);
     }
 
@@ -255,7 +261,7 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(form) = &self.menu.device_setup else {
+        let Some(form) = &self.menu.add.device_setup else {
             return false;
         };
         #[cfg(unix)]
@@ -264,7 +270,7 @@ impl SheprdWindow {
                 return false;
             }
             match event.keystroke.key.as_str() {
-                "escape" => self.dismiss_menu(window, cx),
+                "escape" => self.close_add_device(cx),
                 "enter" => self.respond_to_device_setup(None, cx),
                 _ => return false,
             }
@@ -272,7 +278,7 @@ impl SheprdWindow {
         }
         if matches!(form.step, Step::SavedWarning(_)) {
             if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
-                self.dismiss_menu(window, cx);
+                self.close_add_device(cx);
             }
             // The completed form has no editable fields or further setup action.
             return true;
@@ -291,7 +297,7 @@ impl SheprdWindow {
         if in_target && plain && self.complete_device_target(key, window, cx) {
             return true;
         }
-        let Some(form) = &self.menu.device_setup else {
+        let Some(form) = &self.menu.add.device_setup else {
             return false;
         };
         match key {
@@ -305,7 +311,18 @@ impl SheprdWindow {
                 window.focus(&form.fields[next].read(cx).focus.clone(), cx);
             }
             "enter" => self.submit_device_setup(cx),
-            "escape" => self.dismiss_menu(window, cx),
+            "escape"
+                if matches!(
+                    form.step,
+                    Step::Confirm(..)
+                        | Step::TrustKey(..)
+                        | Step::Installing { .. }
+                        | Step::AwaitingLocalNetwork(_)
+                ) =>
+            {
+                self.cancel_device_step(cx)
+            }
+            "escape" => self.close_add_device(cx),
             _ => return false,
         }
         true
@@ -326,7 +343,7 @@ impl SheprdWindow {
                 cx,
             )
         };
-        let Some(setup) = &self.menu.device_setup else {
+        let Some(setup) = &self.menu.add.device_setup else {
             return frame(div(), cx);
         };
         #[cfg(unix)]
@@ -386,7 +403,9 @@ impl SheprdWindow {
                 body = body.child(self.render_device_suggestions(setup, discovery, cx));
             }
         }
-        body = body.child(self.render_host_key_choice(setup, cx));
+        body = body
+            .child(self.render_host_key_choice(setup, cx))
+            .children(self.render_fleet_choice(setup, cx));
         if let Some(error) = setup.error() {
             // A check Tailscale refused says so in its own words, and comes with
             // the address that answers it. That check died with the connection
@@ -497,13 +516,13 @@ impl SheprdWindow {
             Step::AwaitingLocalNetwork(_) => footer
                 .children(self.local_network_settings_button("device-setup-settings", cx))
                 .child(cancel),
-            // Enter does not trust a key: only this button does.
             Step::TrustKey(..) => footer.child(cancel).child(
                 button(
                     "device-setup-trust",
                     fl!("add-device-trust-key").into(),
                     true,
                 )
+                .map(|button| self.add_device_confirmation(button))
                 .on_click(cx.listener(|this, _, _, cx| this.trust_host_key(cx))),
             ),
             step => {
@@ -551,7 +570,7 @@ impl SheprdWindow {
     }
 
     fn submit_device_setup(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.menu.device_setup else {
+        let Some(form) = &mut self.menu.add.device_setup else {
             return;
         };
         match &form.step {
@@ -591,7 +610,7 @@ impl SheprdWindow {
         claim: Option<setup::Claim>,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = &mut self.menu.device_setup else {
+        let Some(form) = &mut self.menu.add.device_setup else {
             return;
         };
         tracing::info!(category = "device_setup", "Checking device");
@@ -623,7 +642,7 @@ impl SheprdWindow {
         ) {
             return false;
         }
-        if let Some(form) = &mut self.menu.device_setup {
+        if let Some(form) = &mut self.menu.add.device_setup {
             form.step = Step::Form;
             form.claim = None;
         }
@@ -637,7 +656,7 @@ impl SheprdWindow {
         result: crate::Result<(setup::Claim, crate::Result<HostProbe>)>,
         cx: &mut Context<Self>,
     ) {
-        let (request, waited) = match &self.menu.device_setup {
+        let (request, waited) = match &self.menu.add.device_setup {
             Some(Setup {
                 step: Step::Checking(request),
                 ..
@@ -658,7 +677,7 @@ impl SheprdWindow {
                         target = request.target(),
                         error = error.to_string(),
                     )));
-                    if let Some(form) = &mut self.menu.device_setup {
+                    if let Some(form) = &mut self.menu.add.device_setup {
                         form.step = Step::Confirm(request, Offer::Terminal);
                     }
                     cx.notify();
@@ -687,7 +706,7 @@ impl SheprdWindow {
                 return self.await_local_network(request, claim, cx);
             }
             self.set_device_error(Some(failure.to_string()));
-            if let Some(form) = &mut self.menu.device_setup {
+            if let Some(form) = &mut self.menu.add.device_setup {
                 form.step = Step::Form;
             }
             cx.notify();
@@ -728,7 +747,7 @@ impl SheprdWindow {
                 Offer::Terminal
             }
         };
-        if let Some(form) = &mut self.menu.device_setup {
+        if let Some(form) = &mut self.menu.add.device_setup {
             form.step = Step::Confirm(request, offer);
             form.claim = Some(claim);
         }
@@ -742,7 +761,7 @@ impl SheprdWindow {
         claim: setup::Claim,
         cx: &mut Context<Self>,
     ) {
-        let Some(form) = &mut self.menu.device_setup else {
+        let Some(form) = &mut self.menu.add.device_setup else {
             return;
         };
         form.step = Step::Saving(request.clone(), probe.clone());
@@ -758,7 +777,7 @@ impl SheprdWindow {
                 let Some(Setup {
                     step: Step::Saving(request, _),
                     ..
-                }) = &this.menu.device_setup
+                }) = &this.menu.add.device_setup
                 else {
                     return;
                 };
@@ -783,7 +802,7 @@ impl SheprdWindow {
                     crate::Error::Devices(super::Error::ServerRestart) => Offer::Restart,
                     _ => Offer::Terminal,
                 };
-                if let Some(form) = &mut this.menu.device_setup {
+                if let Some(form) = &mut this.menu.add.device_setup {
                     form.step = Step::Confirm(request, offer);
                     form.claim = Some(claim);
                 }
@@ -796,7 +815,7 @@ impl SheprdWindow {
     /// Back to the form, giving up the host: the next submit, for this host or
     /// another, claims it again.
     pub(super) fn cancel_device_step(&mut self, cx: &mut Context<Self>) {
-        if let Some(setup) = &mut self.menu.device_setup {
+        if let Some(setup) = &mut self.menu.add.device_setup {
             setup.step = Step::Form;
             setup.claim = None;
             // Ends a wait for Local Network permission, which holds a claim.

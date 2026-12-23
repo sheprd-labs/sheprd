@@ -1,6 +1,7 @@
 //! What this computer keeps about each machine it added: where it listens
-//! (`hosts/ID.json`), and its SSH host keys (`known_hosts.d/HOST`, under
-//! the machine's `r-ID.sheprd.invalid` name, which `ssh` checks strictly).
+//! (`hosts/ID.json`), its SSH host keys (`known_hosts.d/HOST`, under the
+//! machine's `r-ID.sheprd.invalid` name, which `ssh` checks strictly), and
+//! the relay that last carried a connection to it (`paths/ID`).
 
 use super::{Error, Result, files};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -11,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// The largest record or known hosts file read.
 const MAX_FILE: u64 = 256 * 1024;
+/// The largest last relay file read: one relay URL.
+const MAX_RELAY: u64 = 4 * 1024;
 
 /// A machine reached through relays.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -39,6 +42,12 @@ pub(crate) struct Record {
     /// to SSH.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) opening: bool,
+    /// For a fleet record, the `HOST:PORT` addresses on its local network
+    /// the machine's signed record lists, where `relay-connect` reaches
+    /// it as `d-ID.sheprd.invalid` without a relay. Only hints: the tunnel
+    /// there pins the same identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) direct: Vec<String>,
 }
 
 impl Record {
@@ -91,6 +100,30 @@ impl Record {
         Ok(id)
     }
 
+    /// Replaces where this machine is reached, the relays and the local
+    /// addresses kept for it, with `relays` and `direct`, leaving its
+    /// pinned identity and SSH host keys as they are. Empty `relays` keep
+    /// those kept. Returns whether anything changed. Blocking.
+    pub(crate) fn save_reach(
+        mut self,
+        state_dir: &Path,
+        relays: &[String],
+        direct: &[String],
+    ) -> Result<bool> {
+        let relays_moved = !relays.is_empty() && self.relays != relays;
+        if !relays_moved && self.direct == direct {
+            return Ok(false);
+        }
+        let id = self.id()?;
+        if relays_moved {
+            self.relays = relays.to_vec();
+        }
+        self.direct = direct.to_vec();
+        let json = serde_json::to_vec_pretty(&self).map_err(|_| Error::RecordFormat)?;
+        files::write_private(&path(state_dir, &id), &json)?;
+        Ok(true)
+    }
+
     /// Whether both are fleet records written for one fleet host.
     fn same_fleet_host(&self, kept: &Self) -> bool {
         self.fleet && kept.fleet && self.host.is_some() && self.host == kept.host
@@ -101,6 +134,7 @@ impl Record {
         for file in [
             path(state_dir, id),
             relay_host::known_hosts(state_dir, &host_name(id)),
+            last_relay_path(state_dir, id),
         ] {
             match std::fs::remove_file(&file) {
                 Ok(()) => {}
@@ -151,6 +185,19 @@ impl Record {
         Ok(ids)
     }
 
+    /// The relay that last carried a connection to the machine `id`, if
+    /// one is kept. Blocking.
+    pub(crate) fn last_relay(state_dir: &Path, id: &str) -> Option<String> {
+        let bytes = files::read_bounded(&last_relay_path(state_dir, id), MAX_RELAY).ok()??;
+        String::from_utf8(bytes).ok()
+    }
+
+    /// Keeps `relay` as the one that last carried a connection to the
+    /// machine `id`. Blocking.
+    pub(crate) fn remember_relay(state_dir: &Path, id: &str, relay: &str) -> Result<()> {
+        files::write_private(&last_relay_path(state_dir, id), relay.as_bytes())
+    }
+
     /// The tunnel identity, decoded.
     pub(crate) fn tunnel_identity(&self) -> Result<sheprd_tunnel::Identity> {
         let bytes = URL_SAFE_NO_PAD
@@ -164,6 +211,10 @@ fn path(state_dir: &Path, id: &str) -> PathBuf {
     directory(state_dir)
         .join("hosts")
         .join(format!("{id}.json"))
+}
+
+fn last_relay_path(state_dir: &Path, id: &str) -> PathBuf {
+    directory(state_dir).join("paths").join(id)
 }
 
 /// A known hosts file for `host` with one line per key in `keys`.

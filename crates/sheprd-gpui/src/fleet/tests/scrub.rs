@@ -54,14 +54,38 @@ fn executable(path: &std::path::Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A `PATH` of the system's tools without an installed Sheprd, whose
+/// real `sheprd-remote-control` the script would otherwise find and run.
+#[cfg(unix)]
+fn tools(root: &std::path::Path) -> std::path::PathBuf {
+    crate::test_system_path::without_installed(root).unwrap()
+}
+
+/// What stands in for `/Applications/Sheprd.app` beside `home`.
+#[cfg(unix)]
+fn system_app(home: &std::path::Path) -> std::path::PathBuf {
+    home.with_file_name("system-applications")
+        .join("Sheprd.app")
+}
+
 /// Runs the scrub script under `sh` with `home` as `HOME` and `path` as
-/// `PATH`, and returns what it printed.
+/// `PATH`, and returns what it printed. The script names the app installed
+/// for every user by its full path, which no environment hides: it is pointed
+/// at [`system_app`], so a test never runs the real one.
 #[cfg(unix)]
 fn run_scrub(home: &std::path::Path, path: &std::ffi::OsStr) -> String {
     use std::io::Write as _;
+    const INSTALLED: &str = " /Applications/Sheprd.app/";
+    assert_eq!(remote::SCRUB.matches(INSTALLED).count(), 1);
+    let script = remote::SCRUB.replace(INSTALLED, &format!(" '{}'/", system_app(home).display()));
+    // Only the one under the test's own HOME is left.
+    assert_eq!(
+        script.matches("/Applications/").count(),
+        script.matches("$HOME/Applications/").count()
+    );
     let mut child = std::process::Command::new("/bin/sh")
         .arg("-c")
-        .arg(remote::SCRUB)
+        .arg(script)
         .env_clear()
         .env("HOME", home)
         .env("PATH", path)
@@ -98,8 +122,7 @@ fn the_scrub_runs_the_installed_agent_never_another_on_path() {
     let (installed_ran, decoy_ran) = (root.path().join("installed"), root.path().join("decoy-ran"));
     agent(&decoy, &decoy_ran);
     // The decoy comes first on PATH; the system's tools follow.
-    let path =
-        std::env::join_paths([decoy.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+    let path = std::env::join_paths([decoy.as_path(), tools(root.path()).as_path()]).unwrap();
     // With no agent installed, the step is skipped, decoy or not.
     std::fs::create_dir_all(&home).unwrap();
     let printed = run_scrub(&home, &path);
@@ -146,8 +169,7 @@ fn every_daemon_program_that_may_hold_the_fleet_is_scrubbed() {
             installed_ok,
         );
         daemon(&decoy, "herdr-remote-control", &decoy_ran, decoy_ok);
-        let path =
-            std::env::join_paths([decoy.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+        let path = std::env::join_paths([decoy.as_path(), tools(root.path()).as_path()]).unwrap();
         let printed = run_scrub(&home, &path);
         // Both copies were scrubbed, whichever failed.
         assert!(installed_ran.exists() && decoy_ran.exists());
@@ -157,6 +179,27 @@ fn every_daemon_program_that_may_hold_the_fleet_is_scrubbed() {
             "{printed}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_app_bundles_daemons_are_scrubbed() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let (own_ran, system_ran) = (root.path().join("own"), root.path().join("system"));
+    for (app, ran) in [
+        (home.join("Applications/Sheprd.app"), &own_ran),
+        (system_app(&home), &system_ran),
+    ] {
+        let dir = app.join("Contents/MacOS");
+        daemon(&dir, "sheprd-remote-control", ran, true);
+    }
+    let printed = run_scrub(&home, tools(root.path()).as_os_str());
+    assert!(own_ran.exists() && system_ran.exists());
+    assert!(
+        remote::scrub_outcome(printed.as_bytes()).is_ok(),
+        "{printed}"
+    );
 }
 
 #[cfg(unix)]
@@ -176,8 +219,7 @@ fn a_daemon_program_reached_twice_is_scrubbed_once() {
         linked.join("sheprd-remote-control"),
     )
     .unwrap();
-    let path =
-        std::env::join_paths([linked.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+    let path = std::env::join_paths([linked.as_path(), tools(root.path()).as_path()]).unwrap();
     let printed = run_scrub(&home, &path);
     assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 1);
     assert!(
@@ -203,7 +245,7 @@ fn a_daemon_program_without_fleet_scrub_is_left_alone() {
             ran.display()
         ),
     );
-    let printed = run_scrub(&home, std::ffi::OsStr::new("/usr/bin:/bin"));
+    let printed = run_scrub(&home, tools(root.path()).as_os_str());
     assert!(!ran.exists());
     // Nothing that held a fleet ran: not reported as access gone.
     assert!(remote::scrub_outcome(printed.as_bytes()).is_err());
@@ -227,7 +269,6 @@ fn program(dir: &std::path::Path, name: &str, usage: &str, marker: &std::path::P
 #[cfg(unix)]
 #[test]
 fn a_program_that_knows_the_fleet_but_not_scrub_fails_the_scrub() {
-    let path = std::ffi::OsStr::new("/usr/bin:/bin");
     // An older daemon that already kept a fleet, beside an agent that
     // scrubs: the daemon may still let members in, so this is no success.
     let root = tempfile::tempdir().unwrap();
@@ -240,7 +281,7 @@ fn a_program_that_knows_the_fleet_but_not_scrub_fails_the_scrub() {
         "usage: fleet apply | fleet bundle",
         &ran,
     );
-    let printed = run_scrub(&home, path);
+    let printed = run_scrub(&home, tools(root.path()).as_os_str());
     assert!(matches!(
         remote::scrub_outcome(printed.as_bytes()),
         Err(Error::Unscrubbed)
@@ -251,7 +292,7 @@ fn a_program_that_knows_the_fleet_but_not_scrub_fails_the_scrub() {
     let bin = home.join(".local/bin");
     program(&bin, "sheprd-relay-agent", "usage: fleet apply", &ran);
     program(&bin, "sheprd-remote-control", "usage: fleet scrub", &ran);
-    let printed = run_scrub(&home, path);
+    let printed = run_scrub(&home, tools(root.path()).as_os_str());
     assert!(matches!(
         remote::scrub_outcome(printed.as_bytes()),
         Err(Error::Unscrubbed)

@@ -30,9 +30,9 @@ const REFRESH: Duration = Duration::from_secs(2);
 const SETTLED: Duration = Duration::from_secs(30);
 /// One unreachable probe keeps the overlays; this many in a row drop them.
 const MAX_FAILURES: u8 = 2;
-/// CLI agents one probe looks at. Well above the chats a window attaches,
-/// so moving between agents does not drop one from the probe and forget
-/// what the user chose for it; the window puts those on screen first.
+/// CLI agents one probe looks at. Enough that moving between agents does
+/// not drop one from the probe and forget what the user chose for it; the
+/// window puts those on screen first.
 pub(crate) const MAX_OBSERVED: usize = 64;
 mod batch;
 mod error;
@@ -271,8 +271,25 @@ fn inspect(
     candidates: &[String],
     cancelled: &AtomicBool,
 ) -> Result<Vec<Binding>, Error> {
+    let started = Instant::now();
     let host = teleport::host_for(&scope.target)?;
-    inspect_host(&host, scope, candidates, cancelled)
+    let result = inspect_host(&host, scope, candidates, cancelled);
+    let elapsed_ms = super::millis_since(started);
+    match &result {
+        Ok(bindings) => tracing::debug!(
+            candidates = candidates.len(),
+            bindings = bindings.len(),
+            elapsed_ms,
+            "Existing agent discovery finished"
+        ),
+        Err(error) => tracing::debug!(
+            candidates = candidates.len(),
+            %error,
+            elapsed_ms,
+            "Existing agent discovery failed"
+        ),
+    }
+    result
 }
 
 fn inspect_host(

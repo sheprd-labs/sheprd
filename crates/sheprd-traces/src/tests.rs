@@ -8,11 +8,14 @@ use crate::{
 use sheprd_client::herdr::AgentKind;
 use std::{fs, io::Write, path::Path};
 
+mod concurrency;
 mod fixtures;
 mod overlap;
 mod pi;
 mod profile_roots;
+mod resume;
 mod scan_links;
+mod search;
 mod structured_redaction;
 mod watch;
 

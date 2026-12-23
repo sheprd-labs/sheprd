@@ -2,7 +2,7 @@ document.addEventListener("DOMContentLoaded", function () {
   "use strict";
   var S = window.Sheprd;
 
-  /* Every tablist on the page: the loop, the three moves, and Get Sheprd. */
+  /* Share keyboard navigation across the tour, workflow, machine and install tabs. */
   function tablist(list) {
     var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
     function select(tab, focus) {
@@ -13,6 +13,9 @@ document.addEventListener("DOMContentLoaded", function () {
         document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
       });
       if (focus) tab.focus();
+      if (tab.dataset.fragment && location.hash !== "#" + tab.dataset.fragment) {
+        history.replaceState(null, "", "#" + tab.dataset.fragment);
+      }
     }
     tabs.forEach(function (t, i) {
       t.addEventListener("click", function () { select(t, false); });
@@ -27,12 +30,71 @@ document.addEventListener("DOMContentLoaded", function () {
     });
     return select;
   }
-  var selects = Array.prototype.map.call(document.querySelectorAll('[role="tablist"]'), tablist);
-
-  // Preselect the visitor's platform in Get Sheprd.
   var ua = navigator.userAgent;
-  var guess = /Windows/.test(ua) ? "t-win" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "t-linux" : /iPhone|iPad|Android/.test(ua) ? "t-phone" : null;
-  if (guess) selects[selects.length - 1](document.getElementById(guess), false);
+  var appleMobile = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  var platform = /Android/.test(ua) ? "Android" : appleMobile ? "iOS" :
+    /Windows/.test(ua) ? "Windows" : /Linux|X11/.test(ua) ? "Linux" : "macOS";
+  var installer = { macOS: "mac", Linux: "linux", Windows: "win", Android: "phone", iOS: "phone" };
+  document.querySelectorAll('[role="tablist"]').forEach(function (list) {
+    var select = tablist(list);
+    if (list.closest("#get")) select(document.getElementById("t-" + installer[platform]), false);
+    if (list.closest("#tour")) {
+      // Separate fragments from panel IDs so native fragment scrolling
+      // cannot scroll the topic controls off screen after the page loads.
+      function followLink() {
+        var tab = Array.from(list.children).find(function (button) {
+          return "#" + button.dataset.fragment === location.hash;
+        });
+        if (!tab) return;
+        select(tab, false);
+        document.getElementById("tour").scrollIntoView({ behavior: "instant" });
+      }
+      followLink();
+      window.addEventListener("hashchange", followLink);
+    }
+  });
+
+  // Opens a linked screenshot large in this page. Without this script, or with
+  // a modifier key, the link opens the image itself.
+  document.querySelectorAll("a.zoom").forEach(function (link) {
+    if (!window.HTMLDialogElement) return;
+    link.addEventListener("click", function (e) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      var small = link.querySelector("img");
+      var box = document.createElement("dialog");
+      box.className = "lightbox";
+      box.setAttribute("aria-label", "Screenshot, enlarged");
+      var img = document.createElement("img");
+      img.alt = small.alt;
+      img.width = small.naturalWidth || small.width;
+      img.height = small.naturalHeight || small.height;
+      if (img.height > img.width) img.classList.add("portrait");
+      img.style.setProperty("--ratio", img.width / img.height);
+      // The small image is loaded already: it shows until the large one is in.
+      img.src = small.currentSrc || small.src;
+      var large = new Image();
+      large.onload = function () { img.src = large.src; };
+      large.src = link.href;
+      var close = document.createElement("button");
+      close.type = "button";
+      close.setAttribute("aria-label", "Close");
+      close.textContent = "\u00d7";
+      box.appendChild(img);
+      box.appendChild(close);
+      box.addEventListener("click", function () { box.close(); });
+      box.addEventListener("close", function () {
+        document.documentElement.style.overflow = "";
+        box.remove();
+        link.focus({ preventScroll: true });
+      });
+      document.body.appendChild(box);
+      document.documentElement.style.overflow = "hidden";
+      box.showModal();
+      // Where it is wider than the screen, start on the chat, not the sidebar.
+      box.scrollLeft = (box.scrollWidth - box.clientWidth) / 2;
+    });
+  });
 
   // Copy buttons on the install commands.
   var status = document.getElementById("copy-status");
@@ -69,6 +131,11 @@ document.addEventListener("DOMContentLoaded", function () {
     var chips = document.getElementById("ft-chips");
     var count = document.getElementById("ft-count");
     var status = "all";
+    var expanded = false;
+    var limit = 10;
+    var more = el("button", "btn expand-list");
+    more.setAttribute("aria-controls", "ft-table ft-cards");
+    cards.after(more);
     var entries = [];
     var groups = [];
 
@@ -111,8 +178,9 @@ document.addEventListener("DOMContentLoaded", function () {
       var last = null;
       entries.forEach(function (e) {
         var ok = (status === "all" || e.f.status === status) && (area.value === "all" || e.f.area === area.value) && (!text || e.text.indexOf(text) !== -1);
-        e.tr.hidden = !ok;
-        e.li.hidden = !ok;
+        var visible = ok && (expanded || shown < limit);
+        e.tr.hidden = !visible;
+        e.li.hidden = !visible;
         e.tr.classList.remove("area-start");
         if (ok) {
           if (last !== null && e.f.area !== last) e.tr.classList.add("area-start");
@@ -121,22 +189,51 @@ document.addEventListener("DOMContentLoaded", function () {
         }
       });
       groups.forEach(function (g) { g.hidden = !g.querySelector(".fc-item:not([hidden])"); });
-      count.textContent = shown + " of " + entries.length + " features";
+      var displayed = expanded ? shown : Math.min(limit, shown);
+      count.textContent = displayed + " of " + shown + " matches · " + entries.length + " total";
+      more.hidden = shown <= limit;
+      more.setAttribute("aria-expanded", String(expanded));
+      more.textContent = expanded ? "Show fewer features" : "Show all " + shown + " features ↓";
+    }
+
+    more.addEventListener("click", function () {
+      expanded = !expanded;
+      apply();
+      if (!expanded) document.getElementById("features").scrollIntoView();
+    });
+    function filter() {
+      expanded = false;
+      apply();
+    }
+    function setStatus(k) {
+      status = k;
+      chips.querySelectorAll("button").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.dataset.status === k));
+      });
+      filter();
     }
 
     ["all"].concat(Object.keys(S.STATUS)).forEach(function (k) {
+      if (k !== "all" && !entries.some(function (e) { return e.f.status === k; })) return;
       var b = el("button", null, k === "all" ? "All" : S.STATUS[k].label);
       b.type = "button";
-      b.setAttribute("aria-pressed", k === "all" ? "true" : "false");
-      b.addEventListener("click", function () {
-        status = k;
-        chips.querySelectorAll("button").forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
-        apply();
-      });
+      b.dataset.status = k;
+      b.setAttribute("aria-pressed", String(k === "all"));
+      b.addEventListener("click", function () { setStatus(k); });
       chips.appendChild(b);
     });
-    q.addEventListener("input", apply);
-    area.addEventListener("change", apply);
+    q.addEventListener("input", filter);
+    area.addEventListener("change", filter);
+    document.querySelectorAll(".jump, .clear-filter").forEach(function (button) {
+      button.addEventListener("click", function () {
+        q.value = button.dataset.query || "";
+        area.value = button.dataset.area || "all";
+        setStatus("all");
+        document.getElementById("features").scrollIntoView();
+        if (button.classList.contains("clear-filter")) q.focus({ preventScroll: true });
+        else count.focus({ preventScroll: true });
+      });
+    });
 
     var views = document.querySelectorAll(".ft-view button");
     function setView(v) {
@@ -151,29 +248,91 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   if (S) features();
 
-  /* Install at the top: the visitor's system, one line, one click to copy. */
+  /* Install at the top: direct download for macOS/Windows, CLI on demand. */
   function heroInstall() {
     var root = document.getElementById("hero-install");
     if (!root) return;
     var OS = {
-      macOS: { cmd: "brew install sheprd-labs/tap/sheprd", req: "macOS 14.2 or newer, Apple silicon or Intel." },
-      Linux: { cmd: "curl -fsSL https://sheprd.org/install.sh | sh", req: "x86_64 and ARM64, with APT, DNF or pacman." },
-      Windows: { cmd: "irm https://sheprd.org/install.ps1 | iex", req: "x86_64 and ARM64, in PowerShell. No admin rights needed." }
+      macOS: {
+        dl: { href: "/download/macos", label: "Download for macOS", ext: ".dmg" },
+        cliLabel: "Or install via Homebrew",
+        cmd: "brew install sheprd-labs/tap/sheprd",
+        req: "Universal app · Apple silicon & Intel · macOS 14.2 or newer.",
+        altLabel: "macOS (.dmg)"
+      },
+      Windows: {
+        dl: { href: "/download/windows", label: "Download for Windows", ext: ".exe" },
+        arch: { href: "/download/windows-arm64", label: "ARM64 (.exe)" },
+        cliLabel: "Or install via PowerShell",
+        cmd: "irm https://sheprd.org/install.ps1 | iex",
+        req: "64-bit installer (x64) · Per-user, no admin rights needed.",
+        altLabel: "Windows (.exe)"
+      },
+      Linux: {
+        cmd: "curl -fsSL https://sheprd.org/install.sh | sh",
+        req: "x86_64 and ARM64, with APT, DNF, zypper or pacman.",
+        altLabel: "Linux"
+      }
     };
-    var current = /Windows/.test(ua) ? "Windows" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "Linux" : "macOS";
-    var os = el("div", "ins-os");
-    os.setAttribute("role", "group");
-    os.setAttribute("aria-label", "Your system");
+    var current = platform;
+    var cliOpen = false;
+    var os = root.querySelector(".ins-os");
+    // The mobile links work directly without JavaScript. Reuse their targets in the picker.
+    var mobile = {
+      iOS: { cta: "Join the TestFlight beta ↗", altLabel: "iOS" },
+      Android: { cta: "Join the Google Play closed beta ↗", req: "Android 10+ · Phones, tablets and foldables.", altLabel: "Android" }
+    };
+    os.querySelectorAll("a").forEach(function (link) {
+      var name = link.textContent.trim();
+      OS[name] = mobile[name];
+      OS[name].href = link.href;
+    });
+    os.replaceChildren();
+
+    var dlRow = el("div", "ins-dl-row");
+    var dlLink = el("a", "btn ins-dl");
+    var dlSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    dlSvg.setAttribute("class", "dl-ico");
+    dlSvg.setAttribute("viewBox", "0 0 24 24");
+    dlSvg.setAttribute("aria-hidden", "true");
+    var dlPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    dlPath.setAttribute("d", "M12 3v12m0 0l-5-5m5 5l5-5M5 20h14");
+    dlSvg.appendChild(dlPath);
+    var dlText = el("span");
+    var dlExt = el("span", "dl-ext");
+    dlLink.appendChild(dlSvg);
+    dlLink.appendChild(dlText);
+    dlLink.appendChild(dlExt);
+    var archLink = el("a", "ins-arch");
+    var store = el("a", "btn store");
+    dlRow.appendChild(dlLink);
+    dlRow.appendChild(archLink);
+    dlRow.appendChild(store);
+
     var cmd = el("div", "ins-cmd");
     var code = el("code");
     var copy = el("button", "ins-copy", "Copy");
-    var req = el("p", "ins-req");
     copy.type = "button";
     cmd.appendChild(code);
     cmd.appendChild(copy);
 
+    var req = el("p", "ins-req");
+    var iosNote = root.querySelector(".ins-ios");
+
+    var alt = el("div", "ins-alt");
+    var cliToggle = el("button", "ins-cli-toggle");
+    cliToggle.type = "button";
+    var sep = el("span", "ins-sep", "·");
+    sep.setAttribute("aria-hidden", "true");
+    var also = el("span", null, "Also for");
+    alt.appendChild(cliToggle);
+    alt.appendChild(sep);
+    alt.appendChild(also);
+    alt.appendChild(os);
+
     // Keep the command whole on one line: shrink it to its box, down to a readable floor.
     function fit() {
+      if (cmd.hidden) return;
       code.style.fontSize = "";
       var style = getComputedStyle(code);
       var pad = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
@@ -182,16 +341,74 @@ document.addEventListener("DOMContentLoaded", function () {
       if (text > room) code.style.fontSize = Math.max(10.5, Math.floor(parseFloat(style.fontSize) * room / text * 10) / 10) + "px";
     }
     var buttons = Object.keys(OS).map(function (name) {
-      var b = el("button", null, name);
+      var b = el("button", null, OS[name].altLabel);
       b.type = "button";
-      b.addEventListener("click", function () { current = name; draw(); });
+      b.dataset.os = name;
+      b.addEventListener("click", function () {
+        var hadFocus = document.activeElement === b;
+        current = name;
+        cliOpen = false;
+        draw(hadFocus);
+      });
       os.appendChild(b);
       return b;
     });
-    function draw() {
-      code.textContent = OS[current].cmd;
-      req.textContent = OS[current].req;
-      buttons.forEach(function (b) { b.setAttribute("aria-pressed", b.textContent === current ? "true" : "false"); });
+    cliToggle.addEventListener("click", function () {
+      cliOpen = !cliOpen;
+      draw(false);
+    });
+    function draw(focusPrimary) {
+      var choice = OS[current];
+      root.dataset.platform = current;
+      var hasDl = Boolean(choice.dl);
+      var hasStore = Boolean(choice.href);
+      var hasDrawer = hasDl && Boolean(choice.cmd);
+      dlRow.hidden = !hasDl && !hasStore;
+      dlLink.hidden = !hasDl;
+      if (hasDl) {
+        dlLink.href = choice.dl.href;
+        dlText.textContent = choice.dl.label;
+        dlExt.textContent = choice.dl.ext;
+      }
+      archLink.hidden = !choice.arch;
+      if (choice.arch) {
+        archLink.href = choice.arch.href;
+        archLink.textContent = choice.arch.label;
+      }
+      store.hidden = !hasStore;
+      if (hasStore) {
+        store.href = choice.href;
+        store.textContent = choice.cta;
+      }
+      cliToggle.hidden = !hasDrawer;
+      sep.hidden = !hasDrawer;
+      if (hasDrawer) {
+        cliToggle.setAttribute("aria-expanded", String(cliOpen));
+        cliToggle.textContent = (cliOpen ? "▾ " : "▸ ") + choice.cliLabel;
+      }
+      var showCmd = Boolean(choice.cmd) && (!hasDrawer || cliOpen);
+      cmd.hidden = !showCmd;
+      cmd.classList.toggle("ins-cmd-drawer", hasDrawer);
+      copy.textContent = "Copy";
+      code.textContent = choice.cmd || "";
+      iosNote.hidden = current !== "iOS";
+      req.hidden = !choice.req;
+      req.textContent = choice.req || "";
+      // Position the command box: primary slot on Linux, drawer below .ins-alt on macOS/Windows.
+      if (hasDrawer) {
+        alt.after(cmd);
+      } else {
+        dlRow.after(cmd);
+      }
+      // Move focus to the newly shown primary action before hiding the activated platform button.
+      if (focusPrimary) {
+        (hasDl ? dlLink : hasStore ? store : copy).focus({ preventScroll: true });
+      }
+      buttons.forEach(function (b) {
+        var on = b.dataset.os === current;
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+        b.hidden = on;
+      });
       fit();
     }
     copy.addEventListener("click", function () {
@@ -203,14 +420,88 @@ document.addEventListener("DOMContentLoaded", function () {
         setTimeout(function () { copy.textContent = "Copy"; }, 1500);
       }, function () { status.textContent = "Copy failed; select the command instead."; });
     });
-    root.textContent = "";
-    root.appendChild(os);
+    root.querySelector(".ins-fallback").remove();
+    root.appendChild(dlRow);
     root.appendChild(cmd);
     root.appendChild(req);
+    root.appendChild(iosNote);
+    root.appendChild(alt);
     draw();
     window.addEventListener("resize", fit);
   }
   heroInstall();
+
+  // Each view pairs a desktop or tablet screenshot with a phone.
+  function gallery() {
+    var hero = document.querySelector(".hero-shot");
+    var buttons = hero.querySelectorAll(".views button");
+    var screens = hero.querySelectorAll(".spread .zoom");
+    var slides = [
+      ["chat-context", "iphone-home", "See who needs you across all your computers.", "Claude working on a login endpoint", "An agent requesting permission on iPhone"],
+      ["worktrees", "android-workspaces", "Give each task its own branch and working directory.", "Three worktrees in the sidebar", "Workspaces on two computers on Android"],
+      ["review", "android-github", "Leave notes on the diff, then follow the PR on your phone.", "Review with inline notes", "Pull requests on Android"],
+      ["ipad-chat", "iphone-question", "Reply on iPad or approve a push from your iPhone.", "Chat in iPad split view", "Confirmation to push a branch on iPhone"]
+    ];
+    function show(i) {
+      var slide = slides[i];
+      var tablet = slide[0] === "ipad-chat";
+      screens.forEach(function (link, j) {
+        var path = "assets/shots/" + slide[j];
+        var img = link.querySelector("img");
+        img.src = path + ".webp";
+        img.alt = slide[j + 3];
+        link.href = path + (j === 0 && !tablet ? "-large.webp" : ".webp");
+        link.setAttribute("aria-label", "Enlarge " + img.alt);
+      });
+      hero.classList.toggle("tablet", tablet);
+      hero.querySelector(".float").hidden = i !== 0;
+      hero.querySelector(".caption").textContent = slide[2];
+      buttons.forEach(function (button, j) { button.setAttribute("aria-pressed", String(i === j)); });
+    }
+    buttons.forEach(function (button, i) { button.addEventListener("click", function () { show(i); }); });
+    if (platform === "Android") show(1);
+    if (platform === "iOS") show(3);
+  }
+  gallery();
+
+  document.querySelectorAll(".story").forEach(function (story) {
+    var buttons = story.querySelectorAll("figcaption button");
+    var plates = story.querySelectorAll(".zoom");
+    buttons.forEach(function (button, i) {
+      button.addEventListener("click", function () {
+        buttons.forEach(function (b, j) {
+          b.setAttribute("aria-pressed", String(i === j));
+          plates[j].hidden = i !== j;
+        });
+      });
+    });
+  });
+
+  // Replay draws for three seconds, then holds the finished chart for three.
+  var play = document.getElementById("play");
+  var replayTimer;
+  function stopReplay() {
+    clearTimeout(replayTimer);
+    replayTimer = null;
+    document.querySelectorAll(".sample .trace").forEach(function (line) {
+      line.getAnimations().forEach(function (animation) { animation.cancel(); });
+    });
+    play.textContent = "▷ Play again";
+  }
+  play.addEventListener("click", function () {
+    if (replayTimer) return stopReplay();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      play.textContent = "Chart shown";
+      replayTimer = setTimeout(stopReplay, 900);
+      return;
+    }
+    document.querySelectorAll(".sample .trace").forEach(function (line) {
+      line.animate([{ strokeDasharray: "1 1", strokeDashoffset: 1 },
+        { strokeDasharray: "1 1", strokeDashoffset: 0 }], { duration: 3000, easing: "ease-in-out" });
+    });
+    play.textContent = "■ Stop sample";
+    replayTimer = setTimeout(stopReplay, 6000);
+  });
 
   /* The loop: an explicit way forward under the panels. */
   function loopNav() {

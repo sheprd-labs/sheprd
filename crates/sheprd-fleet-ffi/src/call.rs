@@ -1,12 +1,14 @@
 //! The calls the app makes, each on the log bytes it keeps.
 
-use crate::{Error, Result};
+use crate::{Error, Result, vault};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sheprd_remote_control::control::fleet::{
     self, Body, Inserted, Link, Log, MemberId, Op, OpId, Reason, Remove, View, phone::Linked,
     saved, sync,
 };
+use sheprd_traces::{habits, usage};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Operations one sync may carry: a member daemon refuses more.
@@ -22,15 +24,60 @@ pub const MAX_BODIES: usize = fleet::MAX_HOSTS;
 const MAX_HEADS: usize = 1024;
 
 /// One request. Ids are hex, operations and logs base64url, times
-/// milliseconds since the epoch.
+/// milliseconds since the epoch. Vault fields ending in `_b64` use
+/// standard padded base64, and `_secs` times are Unix seconds.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case", tag = "call")]
 pub enum Call {
-    /// Takes `ops` into the log: what a computer answered, or what this
-    /// phone signed before. With no `log` yet, `ops` must hold the
-    /// operation that founded `fleet`, the fleet this phone joined: that
-    /// is the only one it starts from, so no computer can hand it another
-    /// fleet's history.
+    /// Sign and apply this member's next vault key revision. Hardware
+    /// signers can request the two messages to sign separately.
+    FleetPublishVaultKey(vault::Publish),
+    #[serde(rename = "vault_xwing_generate")]
+    VaultXWingGenerate,
+    VaultSealUpdate(vault::Seal),
+    VaultOpenUpdate(vault::Open),
+    VaultMergeUpdates(vault::Merge),
+    /// MP4 metadata for a locally recorded stream. No pixels or file paths.
+    RecordingIndex {
+        samples: Vec<(u32, u32)>,
+        end: u32,
+        width: u32,
+        height: u32,
+    },
+    /// Checks the exact downloaded bytes with the same verifier as desktop.
+    VerifyRelayDirectory {
+        directory: String,
+        openpgp: Option<String>,
+        ed25519: Option<String>,
+        now: u64,
+        kept: Option<u64>,
+    },
+    /// The site's 64-byte Ed25519 signature followed by the JSON, together
+    /// in one base64url field so network and cache use the same check.
+    VerifyChangelog {
+        file: String,
+        platform: sheprd_announcements::Platform,
+    },
+    /// Checks the downloaded announcements with the same verifier as
+    /// desktop and answers the one message this phone shows: the newest
+    /// for its `platform` and `version` that comes after `closed`, the
+    /// newest message the person closed.
+    CurrentAnnouncement {
+        file: String,
+        openpgp: Option<String>,
+        ed25519: Option<String>,
+        now: u64,
+        kept: Option<u64>,
+        platform: sheprd_announcements::Platform,
+        version: String,
+        #[serde(default)]
+        closed: Option<sheprd_announcements::Closed>,
+    },
+    /// Takes `ops` (and an optional pruned `checkpoint`) into the log: what a
+    /// computer answered, or what this phone signed before. With no `log` yet,
+    /// `ops` must hold the operation that founded `fleet`, or `checkpoint`
+    /// must belong to `fleet` and be signed by a computer listed in
+    /// `trusted_signers`, so no untrusted computer can invent a fleet snapshot.
     Apply {
         fleet: String,
         me: String,
@@ -38,6 +85,10 @@ pub enum Call {
         log: Option<String>,
         #[serde(default)]
         ops: Vec<String>,
+        #[serde(default)]
+        checkpoint: Option<sync::Checkpoint>,
+        #[serde(default)]
+        trusted_signers: Vec<String>,
         now_ms: u64,
     },
     /// What a computer whose heads are `heads` lacks, at most one sync's
@@ -63,7 +114,10 @@ pub enum Call {
     /// The operations `me` signed that a saved log holds, read for their
     /// shape alone from a log that no longer checks out, so a copy started
     /// again takes them back, checking each.
-    Salvage { me: String, log: String },
+    Salvage {
+        me: String,
+        log: String,
+    },
     /// Adds operations `me` just signed. Each must apply; otherwise none is
     /// kept and the log answered is the one given.
     Seal {
@@ -73,6 +127,67 @@ pub enum Call {
         ops: Vec<String>,
         now_ms: u64,
     },
+    /// Usage cards drawn locally from the same summary as the post text.
+    CostCard {
+        design: String,
+        summary: Box<usage::summary::Summary>,
+    },
+    YouCard {
+        design: String,
+        frame: Option<u8>,
+        #[serde(default)]
+        thumbnail: bool,
+        summary: Box<habits::Summary>,
+    },
+    /// A chat's closed Mermaid or DOT fence (`language` is its info string)
+    /// as an SVG in the `dark` or light palette, as the desktop draws it.
+    Diagram {
+        language: String,
+        source: String,
+        #[serde(default)]
+        dark: bool,
+    },
+    /// Generates a fresh Ed25519 SSH keypair for saving in mobile Keychain/Keystore.
+    SshGenerateKey {
+        #[serde(default)]
+        comment: String,
+    },
+    /// Validates an OpenSSH/PEM private key and returns its public key and SHA-256 fingerprint.
+    SshInspectKey {
+        private_key: String,
+        #[serde(default)]
+        passphrase: Option<String>,
+    },
+    /// Probes an SSH server's host key for TOFU verification without authenticating.
+    SshProbeHostKey {
+        host: String,
+        #[serde(default = "default_ssh_port")]
+        port: u16,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Starts an asynchronous SSH Sheprd installation job on a remote host.
+    SshStartInstall {
+        request: Box<sheprd_ssh::InstallRequest>,
+    },
+    /// Polls progress, log tail, preflight info, and enrollment result of an SSH install job.
+    SshPollInstall {
+        job_id: String,
+    },
+    /// Supplies the phone-signed `HostRelayRequest` JSON (or `null` to skip) to complete relay enrollment.
+    SshSubmitRelayEnroll {
+        job_id: String,
+        #[serde(default)]
+        signed_request: Option<String>,
+    },
+    /// Cancels a running SSH installation job and drops its SSH session.
+    SshCancelInstall {
+        job_id: String,
+    },
+}
+
+const fn default_ssh_port() -> u16 {
+    sheprd_ssh::DEFAULT_PORT
 }
 
 /// What a phone may ask to sign.
@@ -97,6 +212,10 @@ pub enum Draft {
     },
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// The log after `apply` or `seal`, and what it tells this phone.
 #[derive(Debug, Serialize)]
 struct Replica {
@@ -106,6 +225,11 @@ struct Replica {
     applied: usize,
     pending: usize,
     refused: usize,
+    /// Subset of `refused` whose signatures verified and that were refused
+    /// solely by log capacity (`Error::Full`), so sync can advance past them
+    /// to receive later removals.
+    #[serde(skip_serializing_if = "is_zero")]
+    full: usize,
     status: Status,
 }
 
@@ -113,7 +237,7 @@ struct Replica {
 /// the app reads both the same way.
 #[derive(Debug, Serialize)]
 struct Status {
-    view: View,
+    view: Value,
     heads: Vec<String>,
     /// `member` while this phone is live in the log.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -145,10 +269,47 @@ pub fn respond(request: &[u8]) -> Vec<u8> {
     }))
     .unwrap_or(Err(Error::Panicked));
     match answer {
-        Ok(value) => serde_json::to_vec(&json!({ "ok": value }))
-            .unwrap_or_else(|_| refusal(&Error::Panicked)),
+        Ok(bytes) => bytes,
         Err(error) => refusal(&error),
     }
+}
+
+/// The answer to [`Call::CurrentAnnouncement`]: the file's stamp, so the
+/// phone keeps its serial, and the message to show, or `null`, with when it
+/// stops showing (`expires`: its own expiry or the file's, whichever is
+/// first), so the phone takes it down on time without downloading again.
+/// Times are capped at `i64::MAX`, which Kotlin's `Long` holds.
+pub(crate) fn current_announcement(
+    file: &[u8],
+    openpgp: Option<&[u8]>,
+    ed25519: Option<&[u8]>,
+    now: u64,
+    kept: Option<u64>,
+    client: sheprd_announcements::Client<'_>,
+    closed: Option<&sheprd_announcements::Closed>,
+) -> Result<Value> {
+    use sheprd_announcements::{Announcements, MAX_ID};
+    use sheprd_relay_directory::signed::Signatures;
+    if closed.is_some_and(|closed| closed.id.len() > MAX_ID) {
+        return Err(Error::Bounds);
+    }
+    let signed = Announcements::verify(file, Signatures { openpgp, ed25519 }, now, kept)?;
+    let list = &signed.announcements;
+    let capped = |time: u64| time.min(i64::MAX.unsigned_abs());
+    let message = list.current(client, now, closed).map(|message| {
+        json!({
+            "id": message.id,
+            "level": message.level,
+            "title": message.title,
+            "body": message.body,
+            "link": message.link,
+            "published": capped(message.published),
+            "expires": capped(message.hides_at(list.expires)),
+        })
+    });
+    Ok(
+        json!({ "serial": capped(list.serial), "expires": capped(list.expires), "message": message }),
+    )
 }
 
 pub(crate) fn refusal(error: &Error) -> Vec<u8> {
@@ -160,22 +321,223 @@ pub(crate) fn refusal(error: &Error) -> Vec<u8> {
     serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"error":{"kind":"panicked"}}"#.to_vec())
 }
 
-fn handle(call: Call) -> Result<Value> {
+// Serialize secret-bearing answers directly, without copying their fields
+// into an unprotected serde_json::Value.
+pub(super) fn answer(ok: impl Serialize) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Answer<T> {
+        ok: T,
+    }
+    Ok(serde_json::to_vec(&Answer { ok })?)
+}
+
+fn handle(call: Call) -> Result<Vec<u8>> {
     let value = match call {
+        Call::FleetPublishVaultKey(request) => request.publish()?,
+        Call::VaultXWingGenerate => return vault::generate(),
+        Call::VaultSealUpdate(request) => return request.seal(),
+        Call::VaultOpenUpdate(request) => return request.open(),
+        Call::VaultMergeUpdates(request) => return request.merge(),
+        Call::RecordingIndex {
+            samples,
+            end,
+            width,
+            height,
+        } => {
+            if samples.len() > 36_000 {
+                return Err(Error::Bounds);
+            }
+            let parts = sheprd_remote_control::recording::parts(&samples, end, (width, height))
+                .ok_or(Error::Bounds)?;
+            json!({"header":sync::text(&parts.header),"index":sync::text(&parts.index)})
+        }
+        Call::CostCard { design, summary } => {
+            let design = usage::card::Design::parse(&design).ok_or(Error::Design)?;
+            let bounded = summary.bounded().map_err(|_| Error::Bounds)?;
+            json!({ "png": STANDARD.encode(usage::card::mobile_png(&bounded, design)?) })
+        }
+        Call::YouCard {
+            design,
+            frame,
+            thumbnail,
+            summary,
+        } => {
+            use habits::card::multiplier::{self, LAST_FRAME};
+            let bounded = summary.bounded().map_err(|_| Error::Bounds)?;
+            if thumbnail && (design != "replay" || frame.is_none()) {
+                return Err(Error::Design);
+            }
+            let png = match (design.as_str(), frame) {
+                ("replay", None | Some(0..=LAST_FRAME)) => {
+                    multiplier::replay(&bounded, frame.unwrap_or(LAST_FRAME), thumbnail)?
+                }
+                ("replay", _) => return Err(Error::Bounds),
+                (_, Some(_)) => return Err(Error::Design),
+                ("square", None) => multiplier::square(&bounded)?,
+                (name, None) => {
+                    let design = habits::card::Design::parse(name).ok_or(Error::Design)?;
+                    habits::card::mobile_png(&bounded, design)?
+                }
+            };
+            json!({ "png": STANDARD.encode(png) })
+        }
+        Call::Diagram {
+            language,
+            source,
+            dark,
+        } => crate::diagram::render(&language, &source, dark)?,
+        Call::SshGenerateKey { comment } => {
+            serde_json::to_value(sheprd_ssh::generate_ed25519(&comment)?)?
+        }
+        Call::SshInspectKey {
+            private_key,
+            passphrase,
+        } => serde_json::to_value(sheprd_ssh::inspect_private_key(
+            &private_key,
+            passphrase.as_deref(),
+        )?)?,
+        Call::SshProbeHostKey {
+            host,
+            port,
+            timeout_ms,
+        } => serde_json::to_value(sheprd_ssh::probe_host_key_blocking(
+            &host, port, timeout_ms,
+        )?)?,
+        Call::SshStartInstall { request } => {
+            let job_id = sheprd_ssh::start_install(*request)?;
+            json!({ "job_id": job_id })
+        }
+        Call::SshPollInstall { job_id } => {
+            serde_json::to_value(sheprd_ssh::poll_install(&job_id)?)?
+        }
+        Call::SshSubmitRelayEnroll {
+            job_id,
+            signed_request,
+        } => {
+            sheprd_ssh::submit_relay_enroll(&job_id, signed_request)?;
+            json!({ "submitted": true })
+        }
+        Call::SshCancelInstall { job_id } => {
+            sheprd_ssh::cancel_install(&job_id)?;
+            json!({ "cancelled": true })
+        }
+        Call::VerifyRelayDirectory {
+            directory,
+            openpgp,
+            ed25519,
+            now,
+            kept,
+        } => {
+            use sheprd_relay_directory::{Directory, signed::Signatures};
+            let openpgp = openpgp.as_deref().map(sync::bytes).transpose()?;
+            let ed25519 = ed25519.as_deref().map(sync::bytes).transpose()?;
+            let list = Directory::verify(
+                &sync::bytes(&directory)?,
+                Signatures {
+                    openpgp: openpgp.as_deref(),
+                    ed25519: ed25519.as_deref(),
+                },
+                now,
+                kept,
+            )?;
+            // Include `quic_pin` (base64url) so SSH installs can pin relay
+            // certificates on newly configured hosts, matching desktop Settings.
+            let relays: Vec<_> = list
+                .directory
+                .relays
+                .into_iter()
+                .map(|relay| {
+                    json!({
+                        "endpoint": relay.endpoint.to_string(),
+                        "name": relay.name.or(relay.region),
+                        "quic_pin": relay.quic_pin.map(|pin| sync::text(&pin)),
+                    })
+                })
+                .collect();
+            json!({ "relays": relays, "serial": list.serial, "expires": list.expires })
+        }
+        Call::VerifyChangelog { file, platform } => {
+            use sheprd_announcements::Platform;
+            use sheprd_relay_directory::signed::{Signatures, signer};
+            let file = sync::bytes(&file)?;
+            if !(65..=64 + 512 * 1024).contains(&file.len()) {
+                return Err(Error::Bounds);
+            }
+            // Bind both the purpose and platform to the signature. The same
+            // key signs the relay list, announcements and the other app's feed.
+            let prefix = match platform {
+                Platform::Ios => "sheprd-ios-changelog-v1\n",
+                Platform::Android => "sheprd-android-changelog-v1\n",
+                _ => return Err(Error::Bounds),
+            };
+            let (signature, data) = file.split_at(64);
+            let message = [prefix.as_bytes(), data].concat();
+            let signatures = Signatures {
+                openpgp: None,
+                ed25519: Some(signature),
+            };
+            // Only OpenPGP needs a verification time.
+            json!({ "verified": signer(&message, signatures, 0).is_some() })
+        }
+        Call::CurrentAnnouncement {
+            file,
+            openpgp,
+            ed25519,
+            now,
+            kept,
+            platform,
+            version,
+            closed,
+        } => current_announcement(
+            &sync::bytes(&file)?,
+            openpgp.as_deref().map(sync::bytes).transpose()?.as_deref(),
+            ed25519.as_deref().map(sync::bytes).transpose()?.as_deref(),
+            now,
+            kept,
+            sheprd_announcements::Client {
+                platform,
+                version: &version,
+            },
+            closed.as_ref(),
+        )?,
         Call::Apply {
             fleet,
             me,
             log,
             ops,
+            checkpoint,
+            trusted_signers,
             now_ms,
         } => {
             let me = sync::member(&me)?;
             let mut ops = decode(&ops, MAX_CALL_OPS)?;
+            let checkpoint = checkpoint
+                .as_ref()
+                .map(sync::Checkpoint::decode_full)
+                .transpose()?;
+            let mut cp_refused = 0usize;
             let mut log = match log {
-                Some(log) => open(&fleet, &log, now_ms)?,
-                None => found(&fleet, &mut ops)?,
+                Some(log) => {
+                    let mut log = open(&fleet, &log, now_ms)?;
+                    if let Some(decoded) = checkpoint
+                        && log
+                            .adopt_checkpoint_with_proofs(
+                                decoded.op.clone(),
+                                &decoded.state,
+                                decoded.proofs(),
+                                now_ms,
+                            )
+                            .is_err()
+                    {
+                        cp_refused = 1;
+                    }
+                    log
+                }
+                None => found_or_checkpoint(&fleet, &mut ops, checkpoint, &trusted_signers)?,
             };
-            let counts = Counts::of(&log.insert_all(ops, now_ms));
+            let (results, full) = log.insert_all_checked(ops, now_ms);
+            let mut counts = Counts::of(&results, full);
+            counts.refused += cp_refused;
             serde_json::to_value(replica(&log, &me, counts, now_ms)?)?
         }
         Call::Missing {
@@ -209,21 +571,7 @@ fn handle(call: Call) -> Result<Value> {
             let me = sync::member(&me)?;
             let log = open(&fleet, &log, now_ms)?;
             let bodies = bodies.into_iter().map(body).collect::<Result<_>>()?;
-            let drafts = log
-                .drafts(me, issued_ms, bodies, now_ms)?
-                .into_iter()
-                .map(|unsigned| {
-                    let signed = unsigned.encode()?;
-                    let id = Op::decode(&[signed.as_slice(), &[0; 64]].concat())?.id();
-                    Ok(Drafted {
-                        signed: sync::text(&signed),
-                        id: id.to_string(),
-                        seq: unsigned.seq,
-                        parents: unsigned.parents.iter().map(ToString::to_string).collect(),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            json!({ "drafts": drafts })
+            drafted(log.drafts(me, issued_ms, bodies, now_ms)?)?
         }
         Call::Salvage { me, log } => {
             let me = sync::member(&me)?;
@@ -256,14 +604,31 @@ fn handle(call: Call) -> Result<Value> {
                     Err(error) => return Err(error.clone().into()),
                 }
             }
-            serde_json::to_value(replica(&log, &me, Counts::of(&results), now_ms)?)?
+            serde_json::to_value(replica(&log, &me, Counts::of(&results, 0), now_ms)?)?
         }
     };
-    Ok(value)
+    answer(value)
+}
+
+pub(super) fn drafted(unsigned: Vec<fleet::Unsigned>) -> Result<Value> {
+    let drafts = unsigned
+        .into_iter()
+        .map(|unsigned| {
+            let signed = unsigned.encode()?;
+            let id = Op::decode(&[signed.as_slice(), &[0; 64]].concat())?.id();
+            Ok(Drafted {
+                signed: sync::text(&signed),
+                id: id.to_string(),
+                seq: unsigned.seq,
+                parents: unsigned.parents.iter().map(ToString::to_string).collect(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({ "drafts": drafts }))
 }
 
 /// The saved log `text`, checked again, which must be `fleet`'s.
-fn open(fleet: &str, text: &str, now_ms: u64) -> Result<Log> {
+pub(super) fn open(fleet: &str, text: &str, now_ms: u64) -> Result<Log> {
     let fleet = sync::fleet(fleet)?;
     let bytes = sync::bytes(text)?;
     if bytes.len() > saved::MAX_SAVED {
@@ -291,9 +656,10 @@ fn open(fleet: &str, text: &str, now_ms: u64) -> Result<Log> {
 /// start again from the founding operation.
 fn known(log: &Log) -> Vec<String> {
     let heads = log.heads().iter().copied();
+    let root = log.root().map(Op::id);
     let latest = log.missing_for(&[]).into_iter().rev().map(Op::id);
     let mut known: Vec<OpId> = Vec::with_capacity(MAX_SYNC_HEADS);
-    for id in heads.chain(latest) {
+    for id in heads.chain(root).chain(latest) {
         if known.len() == MAX_SYNC_HEADS {
             break;
         }
@@ -304,14 +670,41 @@ fn known(log: &Log) -> Vec<String> {
     known.iter().map(ToString::to_string).collect()
 }
 
-/// A new log, from the operation in `ops` that founded `fleet`.
-fn found(fleet: &str, ops: &mut Vec<Op>) -> Result<Log> {
+/// A new log, from the operation in `ops` that founded `fleet`, or from a
+/// pruned checkpoint belonging to `fleet` signed by a computer listed in
+/// `trusted_signers` (preserving its verified root proofs).
+fn found_or_checkpoint(
+    fleet: &str,
+    ops: &mut Vec<Op>,
+    checkpoint: Option<sync::DecodedCheckpoint>,
+    trusted_signers: &[String],
+) -> Result<Log> {
     let fleet = sync::fleet(fleet)?;
-    let position = ops
+    if let Some(position) = ops
         .iter()
         .position(|op| matches!(op.body(), Body::Found(_)) && op.id().0 == fleet.0)
-        .ok_or(Error::Unfounded)?;
-    Ok(Log::found(ops.swap_remove(position))?)
+    {
+        return Ok(Log::found(ops.swap_remove(position))?);
+    }
+    let Some(decoded) = checkpoint else {
+        return Err(Error::Unfounded);
+    };
+    if trusted_signers.len() > fleet::MAX_COMPUTERS {
+        return Err(Error::Bounds);
+    }
+    let trusted: Vec<MemberId> = trusted_signers
+        .iter()
+        .map(|id| sync::member(id).map_err(Error::from))
+        .collect::<Result<_>>()?;
+    if !trusted.contains(&decoded.op.signer()) {
+        return Err(Error::Unfounded);
+    }
+    let log =
+        Log::from_checkpoint_with_proofs(decoded.op.clone(), &decoded.state, decoded.proofs())?;
+    if log.fleet() != fleet {
+        return Err(Error::OtherFleet);
+    }
+    Ok(log)
 }
 
 fn decode(ops: &[String], max: usize) -> Result<Vec<Op>> {
@@ -321,12 +714,23 @@ fn decode(ops: &[String], max: usize) -> Result<Vec<Op>> {
     Ok(sync::decode_ops(ops)?)
 }
 
-/// What a peer whose heads are `heads` lacks: at most what one sync
-/// carries, and `more` when there is more.
+/// What a peer whose heads are `heads` lacks: an optional pruned checkpoint
+/// snapshot when the peer's heads predate our root, plus at most one sync's
+/// worth of operations, and `more` when there is more.
 fn missing(log: &Log, heads: &[OpId]) -> Value {
     let mut ops = Vec::new();
-    let mut bytes = 0;
+    let mut bytes = 0usize;
     let mut more = false;
+    let checkpoint = if log.needs_checkpoint_for(heads) {
+        if let Ok(Some((cp, raw_bytes))) = sync::Checkpoint::encode_from_log(log) {
+            bytes = bytes.saturating_add(raw_bytes);
+            Some(cp)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     for op in log.missing_for(heads) {
         let encoded = op.encode();
         if ops.len() == MAX_SYNC_OPS || bytes + encoded.len() > sync::MAX_ANSWER_BYTES {
@@ -336,7 +740,13 @@ fn missing(log: &Log, heads: &[OpId]) -> Value {
         bytes += encoded.len();
         ops.push(sync::text(&encoded));
     }
-    json!({ "ops": ops, "more": more })
+    let mut out = json!({ "ops": ops, "more": more });
+    if let Some(checkpoint) = checkpoint
+        && let Ok(value) = serde_json::to_value(checkpoint)
+    {
+        out["checkpoint"] = value;
+    }
+    out
 }
 
 fn body(draft: Draft) -> Result<Body> {
@@ -377,11 +787,12 @@ struct Counts {
     applied: usize,
     pending: usize,
     refused: usize,
+    full: usize,
 }
 
 impl Counts {
-    fn of(results: &[(OpId, fleet::Result<Inserted>)]) -> Self {
-        results
+    fn of(results: &[(OpId, fleet::Result<Inserted>)], full: usize) -> Self {
+        let mut counts = results
             .iter()
             .fold(Self::default(), |mut counts, (_, result)| {
                 match result {
@@ -391,8 +802,36 @@ impl Counts {
                     Err(_) => counts.refused += 1,
                 }
                 counts
-            })
+            });
+        counts.full = full.min(counts.refused);
+        counts
     }
+}
+
+fn view(log: &Log, me: &MemberId) -> Result<Value> {
+    let mut view = serde_json::to_value(View::of(log, me, &[]))?;
+    if !log.state().vault_keys.is_empty()
+        && let Some(members) = view["members"].as_array_mut()
+    {
+        for member in members {
+            if let Some(id) = member["id"].as_str().and_then(MemberId::from_hex)
+                && let Some(key) = log.state().vault_keys.get(&id)
+            {
+                member["vault_key_b64"] = Value::String(STANDARD.encode(&key.key));
+            }
+        }
+    }
+    Ok(view)
+}
+
+pub(super) fn published(log: &Log, me: &MemberId, op: &Op, now_ms: u64) -> Result<Value> {
+    let counts = Counts {
+        applied: 1,
+        ..Counts::default()
+    };
+    let mut value = serde_json::to_value(replica(log, me, counts, now_ms)?)?;
+    value["ops"] = json!(sync::encode_ops([op]));
+    Ok(value)
 }
 
 fn replica(log: &Log, me: &MemberId, counts: Counts, now_ms: u64) -> Result<Replica> {
@@ -403,8 +842,9 @@ fn replica(log: &Log, me: &MemberId, counts: Counts, now_ms: u64) -> Result<Repl
         applied: counts.applied,
         pending: counts.pending,
         refused: counts.refused,
+        full: counts.full,
         status: Status {
-            view: View::of(log, me, &[]),
+            view: view(log, me)?,
             heads: log.heads().iter().map(ToString::to_string).collect(),
             join: live.then_some("member"),
             linked: Linked::of(log, Some(me), now_ms),

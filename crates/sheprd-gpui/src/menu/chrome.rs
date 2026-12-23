@@ -3,17 +3,21 @@
 //! here is the same geometry used for hit testing and IME placement.
 
 // i18n: migrated
+mod install;
+mod items;
 mod keys;
+use items::menu_item_label;
+pub(crate) use keys::explicit_confirmation;
 
-use super::{MENU_MARGIN, Page, WorkspaceAction, devices::rail};
+use super::{MENU_MARGIN, Page, WorkspaceAction};
 use crate::direction::Logical;
 use crate::i18n::fl;
 use crate::{SheprdWindow, actions, fonts::StyledFont};
 use gpui::{prelude::*, *};
 
-/// How far past its panel a popover counts as covering, for the Windows
-/// pages that hide under it.
-#[cfg(any(windows, test, feature = "integration-test"))]
+/// How far past its panel a popover counts as covering, for the Windows and
+/// Linux pages that hide under it.
+#[cfg(any(not(target_os = "macos"), test, feature = "integration-test"))]
 const COVER_MARGIN: f32 = 8.;
 
 impl SheprdWindow {
@@ -31,6 +35,9 @@ impl SheprdWindow {
         }
         self.menu.reset();
         self.apply_shared_theme(cx);
+        if self.theme.contrast != self.config.contrast.or_system() {
+            self.apply_system_theme(cx);
+        }
         self.menu.endpoint_target = (
             self.selection_epoch,
             self.endpoints[self.selected_endpoint].generation,
@@ -43,13 +50,20 @@ impl SheprdWindow {
     }
 
     pub(crate) fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The standalone form is on loan. Closing it must leave the main
+        // menu, its keyboard focus and any theme preview alone.
+        if self.menu.page.is_none() && self.menu.worktree.is_some() && self.luau_new_worktree_open()
+        {
+            self.menu.worktree = None;
+            cx.notify();
+            return;
+        }
         if !self.cancel_theme_preview(cx) {
             return;
         }
         // Whatever the pointer was resting on, this dismissal ends that intent.
         self.hover = None;
         self.hover_menu = None;
-        self.update_preview = None;
         self.dismiss_release_notes();
         // Closing the offer without an answer is a "not now": it asks once.
         if self.menu.page == Some(Page::AgentSkill)
@@ -76,6 +90,9 @@ impl SheprdWindow {
         }
         self.menu.reset();
         self.apply_shared_theme(cx);
+        if self.theme.contrast != self.config.contrast.or_system() {
+            self.apply_system_theme(cx);
+        }
         let focus = return_focus.or(section);
         window.focus(focus.as_ref().unwrap_or(&self.focus), cx);
         cx.notify();
@@ -106,88 +123,6 @@ impl SheprdWindow {
                     error = error.to_string()
                 )
             });
-    }
-
-    pub(super) fn menu_items(&self) -> Vec<&'static str> {
-        let mut items = vec![
-            "settings",
-            "shortcuts",
-            "themes",
-            "increase font size", // i18n: data
-            "decrease font size", // i18n: data
-            "reset font size",    // i18n: data
-            "command palette",    // i18n: data
-            "workspaces",
-            "reload GUI config",  // i18n: data
-            "app updates",        // i18n: data
-            "preview app update", // i18n: data
-            "GitHub sign-in",     // i18n: data
-            "about",
-        ];
-        if self.live.status.is_connected() {
-            items.push("reload daemon config"); // i18n: data
-        }
-        items.extend(self.release_notes_item());
-        items.push(
-            if self.endpoints[self.selected_endpoint]
-                .connection
-                .handle
-                .is_some()
-            {
-                "detach"
-            } else {
-                "reconnect"
-            },
-        );
-        items
-    }
-
-    pub(super) fn activate_menu(
-        &mut self,
-        item: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match item {
-            "GitHub sign-in" => self.menu.page = Some(Page::GitHub), // i18n: data
-            "about" => self.open_about(window, cx),
-            "settings" => self.open_preferences(window, cx),
-            "shortcuts" => self.open_keybinds(window, cx),
-            "themes" => self.open_theme_picker(window, cx),
-            // i18n: data
-            "increase font size" | "decrease font size" | "reset font size" => {
-                use crate::config::FONT_SIZE_STEP;
-                let size = match item {
-                    "increase font size" => self.config.terminal.size + FONT_SIZE_STEP, // i18n: data
-                    "decrease font size" => self.config.terminal.size - FONT_SIZE_STEP, // i18n: data
-                    _ => self.configured_terminal_size,
-                };
-                // `command` refuses to act while a page is open, so apply here.
-                self.set_terminal_font_size(size, cx);
-                self.dismiss_menu(window, cx);
-            }
-            "command palette" => self.open_palette(crate::palette::Filter::All, window, cx), // i18n: data
-            "workspaces" => self.open_palette(crate::palette::Filter::Navigation, window, cx),
-            "update ready" | "what's new" => self.menu.page = Some(Page::Update), // i18n: data
-            "app updates" => self.open_app_update(false, window, cx),             // i18n: data
-            "preview app update" => self.open_app_update(true, window, cx),       // i18n: data
-            "reload GUI config" => self.reload_gui_config(window, cx),            // i18n: data
-            // i18n: data
-            "reload daemon config" => {
-                self.reload_daemon_config();
-                self.dismiss_menu(window, cx);
-            }
-            "detach" => {
-                self.detach_endpoint(cx);
-                self.dismiss_menu(window, cx);
-            }
-            "reconnect" => {
-                self.reconnect(cx);
-                self.dismiss_menu(window, cx);
-            }
-            _ => {}
-        }
-        cx.notify();
     }
 
     pub(crate) fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -303,6 +238,11 @@ impl SheprdWindow {
         !footer_anchored
             && !matches!(page, Page::Usage(_) | Page::Application)
             && !page.pointer_anchored()
+            && !self.inline_workspace_rename(page)
+    }
+
+    fn inline_workspace_rename(&self, page: Page) -> bool {
+        self.menu.inline_rename && page == Page::Dialog(WorkspaceAction::Rename)
     }
 
     /// Draws `page`: the open menu, or with `leaving` the one that just
@@ -318,10 +258,6 @@ impl SheprdWindow {
         let theme = &self.theme;
         let viewport = window.viewport_size();
         let session_modal = page == Page::Devices && self.menu.session_edit.is_some();
-        // Add Device's sources share one wide dialog; a narrow window keeps
-        // the rail to icons so the form still has room.
-        let add_device = rail::Source::of(page).is_some();
-        let compact_rail = viewport.width - px(32.) < px(rail::COMPACT_BELOW * (font.size / 12.));
         let footer_anchored = matches!(page, Page::Menu | Page::Devices) && !session_modal;
         // A GitHub tab of the new worktree dialog is a picker, not a form.
         let listing =
@@ -332,14 +268,15 @@ impl SheprdWindow {
         // Context menus open where the pointer asked for them. A dialog is a
         // modal decision, not a continuation of the row it came from, so it
         // centres over a dimmed window the way the Herdr TUI's dialogs do.
-        let pointer_anchored = page.pointer_anchored();
+        let inline_rename = self.inline_workspace_rename(page);
+        let pointer_anchored = page.pointer_anchored() || inline_rename;
         let dims = self.menu_dims();
         let now = crate::motion::now();
         let shown = leaving.unwrap_or_else(|| self.menu.appear.panel(now));
         let lift = super::appear::Appear::offset(dims, shown);
         let rises = page == Page::Devices && !session_modal;
         // The worktree popover widens for captions a language makes longer.
-        let popover = (page == Page::Workspace)
+        let popover = (page == Page::Workspace || inline_rename)
             .then(|| self.workspace_popover_width(window, (viewport.width - px(24.)).max(px(0.))));
         let mut panel = div()
             .id("menu-panel")
@@ -350,6 +287,10 @@ impl SheprdWindow {
                         .unwrap_or(px(
                             if page == Page::Dialog(WorkspaceAction::DeleteWorktree) {
                                 480.
+                            } else if page == Page::Dialog(WorkspaceAction::NewWorktree) {
+                                // The branch form's two columns: what the
+                                // checkout is for, and where it is made.
+                                720.
                             } else if settled {
                                 // A listing needs room for a title and its branch.
                                 560.
@@ -448,13 +389,27 @@ impl SheprdWindow {
                 let forwards = page == Page::Host && self.host_menu_lists_forwards();
                 if matches!(
                     page,
-                    Page::Tab | Page::Pane | Page::Group | Page::Host | Page::CoreMenu
+                    Page::Tab
+                        | Page::Pane
+                        | Page::Group
+                        | Page::NavigationHistory
+                        | Page::Host
+                        | Page::CoreMenu
                 ) && !forwards
                 {
-                    let least = if page == Page::Group { 240. } else { 180. };
+                    let least = if matches!(page, Page::Group | Page::NavigationHistory) {
+                        240.
+                    } else {
+                        180.
+                    };
+                    let most = if page == Page::NavigationHistory {
+                        room.min(px(360.))
+                    } else {
+                        room
+                    };
                     return panel
                         .min_w(px(least).min(room))
-                        .max_w(room)
+                        .max_w(most)
                         .max_h((viewport.height - px(24.)).max(px(0.)));
                 }
                 panel
@@ -477,20 +432,25 @@ impl SheprdWindow {
                     && !pointer_anchored
                     && !matches!(page, Page::Dialog(_)),
                 |panel| {
+                    let available = if page == Page::NewSpace {
+                        viewport.width - self.new_space_canvas_inset(viewport) - px(32.)
+                    } else {
+                        viewport.width - px(32.)
+                    };
                     panel
-                        .w((viewport.width - px(32.))
-                            .max(px(0.))
-                            .min(px(if add_device {
-                                rail::WIDTH * (font.size / 12.)
-                            } else if page == Page::Palette && self.palette_previews(viewport) {
+                        .w(available.max(px(0.)).min(px(
+                            if page == Page::Palette && self.palette_previews(viewport) {
                                 // Room for Go To's list beside its preview.
                                 1120. * (font.size / 12.)
                             } else if page == Page::Palette {
                                 // Wide like Raycast, so the query leads the panel.
                                 720. * (font.size / 12.)
+                            } else if page == Page::NewSpace {
+                                super::new_space::PANEL_WIDTH
                             } else {
                                 480.
-                            })))
+                            },
+                        )))
                         .max_h((viewport.height - px(32.)).max(px(0.)))
                 },
             )
@@ -502,17 +462,14 @@ impl SheprdWindow {
                         | Page::DeviceTheme
                         | Page::Palette
                         | Page::CodeSearch
-                        | Page::AppUpdate
                         | Page::GitHub
                         | Page::GitLab
                         | Page::AzureDevOps
-                        | Page::AddDevice
-                        | Page::AddNearby
-                        | Page::AddWsl
                         | Page::Usage(_)
                         | Page::RenameDevice
                         | Page::ForwardPort
-                ) && !self.cloud_dialog_open(),
+                        | Page::NewSpace
+                ),
                 |panel| {
                     // Dialogs draw their own full-bleed header and footer rules,
                     // so the panel's own inset would cut those rules short.
@@ -546,10 +503,6 @@ impl SheprdWindow {
                         .shadow_lg()
                 },
             )
-            .when(add_device, |panel| {
-                panel.h(px(rail::HEIGHT * (font.size / 12.))
-                    .min((viewport.height - px(32.)).max(px(0.))))
-            })
             .when(page == Page::RemoteDevices, |panel| {
                 panel
                     .w((viewport.width - px(24.))
@@ -577,6 +530,8 @@ impl SheprdWindow {
                         | Page::VersionMismatch
                         | Page::OpenCheckout
                         | Page::OpenLink
+                        | Page::LockInspect
+                        | Page::LockUnlock
                         | Page::PortSignal
                         | Page::RemoteUpdate
                 ) || self.cloud_batch_open()
@@ -595,13 +550,8 @@ impl SheprdWindow {
             .when(
                 matches!(
                     page,
-                    Page::AppUpdate
-                        | Page::AddDevice
-                        | Page::AddNearby
-                        | Page::AddWsl
-                        | Page::RenameDevice
-                        | Page::ForwardPort
-                ) || self.cloud_dialog_open(),
+                    Page::RenameDevice | Page::ForwardPort | Page::NewSpace
+                ),
                 |panel| panel.flex().flex_col().overflow_hidden().shadow_lg(),
             )
             .when(page == Page::About, |panel| {
@@ -677,14 +627,6 @@ impl SheprdWindow {
             };
         } else if let Page::Usage(provider) = page {
             panel = panel.child(self.render_usage_panel(provider, cx));
-        } else if page == Page::AddDevice {
-            panel = panel.child(self.render_add_device(compact_rail, cx));
-        } else if let Some(dialog) = self.render_cloud_dialog(compact_rail, cx) {
-            panel = panel.child(dialog);
-        } else if page == Page::AddWsl {
-            panel = panel.child(self.render_add_wsl(compact_rail, cx));
-        } else if page == Page::AddNearby {
-            panel = panel.child(self.render_add_nearby(compact_rail, cx));
         } else if page == Page::RemoveMerged {
             panel = panel.child(self.render_merged_sweep(cx));
         } else if page == Page::RemoveWsl {
@@ -700,11 +642,13 @@ impl SheprdWindow {
         } else if page == Page::Workspace {
             // The PR card's text width: the panel's inset and border, and the
             // card's own margin, border, and padding.
-            panel =
-                panel.child(self.render_workspace_popover(
+            panel = panel
+                .child(self.render_workspace_popover(
                     (popover.unwrap_or_default() - px(36.)).max(px(0.)),
+                    viewport.height < px(28. * font.line_height()),
                     cx,
-                ));
+                ))
+                .children(self.render_single_workspace_automations(cx));
         } else if let Page::Dialog(action) = page {
             panel = panel.child(self.render_workspace_dialog(action, cx));
         } else if page == Page::CarryPane {
@@ -715,6 +659,10 @@ impl SheprdWindow {
             panel = panel.child(self.render_checkpoints(cx));
         } else if page == Page::FanOut {
             panel = panel.child(self.render_fan_out(cx));
+        } else if page == Page::SpaceAutomations {
+            panel = panel.child(self.render_space_automations(cx));
+        } else if matches!(page, Page::SpaceGroups | Page::SpaceGroupMenu) {
+            panel = panel.child(self.render_space_group(cx));
         } else if page == Page::Git {
             panel = panel.child(self.render_git_menu(cx));
         } else if page == Page::GitCommit {
@@ -736,6 +684,7 @@ impl SheprdWindow {
             Page::Host
                 | Page::RenameDevice
                 | Page::ForwardPort
+                | Page::DeviceRoute
                 | Page::DeviceTags
                 | Page::DeviceTheme
                 | Page::RemoveDevice
@@ -747,6 +696,10 @@ impl SheprdWindow {
             panel = panel.child(self.render_tab_menu(cx));
         } else if page == Page::Group {
             panel = self.render_group_menu(panel, cx);
+        } else if page == Page::NavigationHistory {
+            panel = self.render_navigation_history_menu(panel, cx);
+        } else if page == Page::NewSpace {
+            panel = panel.child(self.render_new_space(viewport, cx));
         } else if page == Page::MovePane {
             panel = self.render_move_picker(panel, cx);
         } else if matches!(
@@ -764,8 +717,6 @@ impl SheprdWindow {
             panel = panel.child(self.render_code_search(cx));
         } else if page == Page::ConfirmClose {
             panel = panel.child(self.render_close_confirmation(cx));
-        } else if page == Page::AppUpdate {
-            panel = panel.child(self.render_app_update(window, cx));
         } else if page == Page::About {
             panel = panel.child(self.render_about(cx));
         } else if page == Page::AgentSkill {
@@ -780,6 +731,10 @@ impl SheprdWindow {
             panel = panel.child(self.render_open_link(cx));
         } else if page == Page::PortSignal {
             panel = panel.child(self.render_port_signal(cx));
+        } else if page == Page::LockInspect {
+            panel = panel.child(self.render_lock_inspect(cx));
+        } else if page == Page::LockUnlock {
+            panel = panel.child(self.render_lock_unlock(cx));
         } else if page == Page::RemoteUpdate {
             panel = panel.child(self.render_remote_update(cx));
         } else if let Some(body) = self.cloud_batch_page(cx) {
@@ -791,51 +746,14 @@ impl SheprdWindow {
         } else if page == Page::OpenCheckout {
             panel = panel.child(self.render_open_checkout(cx));
         } else if page == Page::Install {
-            panel = panel
-                .child(div().p(px(8.)).child(fl!("menu-chrome-install-title")))
-                .child(div().p(px(8.)).child(fl!("menu-chrome-install-note")))
-                .child(
-                    div()
-                        .row()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .p(px(8.))
-                        .child(
-                            div()
-                                .id("menu-install")
-                                .debug_selector(|| "menu-install".into())
-                                .p(px(8.))
-                                .rounded(px(crate::config::corners::CONTROL))
-                                .bg(rgb(theme.active))
-                                .cursor_pointer()
-                                .child(fl!("menu-chrome-install"))
-                                .on_click(|_, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.open_url(crate::about::WEBSITE);
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("menu-dismiss")
-                                .debug_selector(|| "menu-dismiss".into())
-                                .p(px(8.))
-                                .rounded(px(crate::config::corners::CONTROL))
-                                .hover(|button| button.bg(rgb(theme.active)))
-                                .cursor_pointer()
-                                .child(fl!("menu-chrome-dismiss"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.dismiss_menu(window, cx);
-                                })),
-                        ),
-                );
+            panel = panel.child(self.render_install_page(cx));
         } else {
             panel = panel.child(self.render_release_notes(cx));
         }
-        // On Windows pages sit above everything GPUI draws, so the menu says
-        // what it covers: a dimmed dialog covers the window, a popover its
-        // panel. Tests and native checks read it to find the menu.
-        #[cfg(any(windows, test, feature = "integration-test"))]
+        // On Windows and Linux pages sit above everything GPUI draws, so the
+        // menu says what it covers: a dimmed dialog covers the window, a
+        // popover its panel. Tests and native checks read it to find the menu.
+        #[cfg(any(not(target_os = "macos"), test, feature = "integration-test"))]
         let panel = {
             let cover = self.menu.cover.clone();
             if dims {
@@ -901,12 +819,19 @@ impl SheprdWindow {
         } else {
             panel.into_any_element()
         };
+        let canvas_inset = (page == Page::NewSpace).then(|| self.new_space_canvas_inset(viewport));
         if leaving.is_some() {
             return div()
                 .id("menu-leaving")
                 .absolute()
                 .inset_0()
-                .when(dims, |layer| layer.row().items_center().justify_center())
+                .when(dims, |layer| {
+                    layer
+                        .row()
+                        .items_center()
+                        .justify_center()
+                        .when_some(canvas_inset, |layer, inset| layer.ps(inset))
+                })
                 .child(placed);
         }
         div()
@@ -926,6 +851,7 @@ impl SheprdWindow {
                     .row()
                     .items_center()
                     .justify_center()
+                    .when_some(canvas_inset, |overlay, inset| overlay.ps(inset))
                     .bg(super::appear::backdrop(
                         theme.background,
                         self.menu.appear.backdrop(now),
@@ -970,31 +896,5 @@ impl SheprdWindow {
             )
             .on_key_down(cx.listener(Self::menu_key_down))
             .child(placed)
-    }
-}
-
-/// What the menu shows for `item`, one of [`SheprdWindow::menu_items`]'
-/// keys, which stay English as its selectors and dispatch do.
-fn menu_item_label(item: &str) -> String {
-    match item {
-        "settings" => fl!("menu-chrome-settings"),
-        "shortcuts" => fl!("menu-chrome-shortcuts"),
-        "themes" => fl!("menu-chrome-themes"),
-        "increase font size" => fl!("menu-chrome-increase-font-size"), // i18n: data
-        "decrease font size" => fl!("menu-chrome-decrease-font-size"), // i18n: data
-        "reset font size" => fl!("menu-chrome-reset-font-size"),       // i18n: data
-        "command palette" => fl!("menu-chrome-command-palette"),       // i18n: data
-        "workspaces" => fl!("menu-chrome-workspaces"),
-        "reload GUI config" => fl!("menu-chrome-reload-gui-config"), // i18n: data
-        "app updates" => fl!("menu-chrome-app-updates"),             // i18n: data
-        "preview app update" => fl!("menu-chrome-preview-app-update"), // i18n: data
-        "GitHub sign-in" => fl!("menu-chrome-github-sign-in"),       // i18n: data
-        "about" => fl!("menu-chrome-about"),
-        "reload daemon config" => fl!("menu-chrome-reload-daemon-config"), // i18n: data
-        "update ready" => fl!("menu-chrome-update-ready"),                 // i18n: data
-        "what's new" => fl!("menu-chrome-whats-new"),                      // i18n: data
-        "detach" => fl!("menu-chrome-detach"),
-        "reconnect" => fl!("menu-chrome-reconnect"),
-        item => item.to_owned(),
     }
 }

@@ -159,7 +159,10 @@ fn joined_capture_preserves_wraps_distinct_from_newlines() {
         match msg {
             control::Message::Resize(size) => emulator.resize(size),
             control::Message::Bytes(bytes) => emulator.feed(&bytes),
-            control::Message::Exit(_) | control::Message::Failed(_) => {}
+            control::Message::Exit(_)
+            | control::Message::Closed { .. }
+            | control::Message::Failed(_)
+            | control::Message::Wake => {}
         }
     }
     let HistoryAnswer::Text(text) = emulator.history(&History::Text).unwrap() else {
@@ -177,7 +180,11 @@ fn joined_capture_preserves_wraps_distinct_from_newlines() {
 fn full_input_queue_waits_and_drains_output_without_disconnecting() {
     use sheprd_backend::{ClientPaneInputEvent, History, HistoryAnswer, Terminal};
     let (cmd_tx, cmd_rx) = mpsc::sync_channel(1);
-    let (out_tx, out_rx) = mpsc::sync_channel(1);
+    // Room for the output and the exit: when the reader keeps up with the
+    // input, nothing drains the output before `join`, and a 1-slot channel
+    // would leave the reader blocked sending the exit while this thread
+    // waits for it.
+    let (out_tx, out_rx) = mpsc::sync_channel(2);
     let mut terminal = TmuxTerminal::for_test(cmd_tx, out_rx, Size::new(40, 4).unwrap());
     let reader = std::thread::spawn(move || {
         // Send output first so the sender must drain output while waiting on
@@ -216,6 +223,57 @@ fn full_input_queue_waits_and_drains_output_without_disconnecting() {
         panic!("expected text");
     };
     assert!(text.contains("echoed"), "screen missing output: {text:?}");
+}
+
+#[test]
+fn a_client_closed_by_a_stopped_server_is_a_loss_not_an_end() {
+    use sheprd_backend::{SurfaceUpdate, Terminal};
+    let size = Size::new(10, 4).unwrap();
+    let (cmd_tx, _cmd_rx) = mpsc::sync_channel(1);
+    let (out_tx, out_rx) = mpsc::sync_channel(2);
+    let mut terminal = TmuxTerminal::for_test(cmd_tx, out_rx, size);
+    out_tx
+        .send(control::Message::Closed { server_gone: true })
+        .unwrap();
+    assert!(matches!(
+        terminal.next(Duration::from_millis(50)),
+        Err(Error::ServerStopped)
+    ));
+
+    // Without a server to ask, as in tests, a bare `%exit` stays an end.
+    let (cmd_tx, _cmd_rx) = mpsc::sync_channel(1);
+    let (out_tx, out_rx) = mpsc::sync_channel(2);
+    let mut terminal = TmuxTerminal::for_test(cmd_tx, out_rx, size);
+    out_tx
+        .send(control::Message::Closed { server_gone: false })
+        .unwrap();
+    let updates = terminal.next(Duration::from_millis(50)).unwrap();
+    assert!(
+        updates
+            .iter()
+            .any(|update| matches!(update, SurfaceUpdate::Ended(_)))
+    );
+
+    let (tx, rx) = mpsc::sync_channel(4);
+    for (line, gone) in [("%exit", false), ("%exit server exited unexpectedly", true)] {
+        control::read(Cursor::new(format!("{line}\n")), "%1", 100, "s", &tx, None).unwrap();
+        assert!(matches!(
+            rx.recv().unwrap(),
+            control::Message::Closed { server_gone } if server_gone == gone
+        ));
+    }
+}
+
+#[test]
+fn only_the_attached_server_proves_its_session_ended() {
+    let id = Tmux::named_id("ended").unwrap();
+    let other = Tmux::named_id("other").unwrap();
+    assert!(terminal::ended_on("42 \n", 42, &id), "no session left");
+    assert!(terminal::ended_on(&format!("42 {other} \n"), 42, &id));
+    assert!(!terminal::ended_on(&format!("42 {other} {id} \n"), 42, &id));
+    // A new server on the socket never had the session: a loss, not an end.
+    assert!(!terminal::ended_on("43 \n", 42, &id));
+    assert!(!terminal::ended_on("", 42, &id));
 }
 
 #[cfg(unix)]
@@ -278,6 +336,43 @@ fn chat_discovery_has_the_reporting_process_identity() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn persistent_control_terminal_keeps_host_lease_until_dropped() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Lease(Arc<AtomicUsize>);
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    let active = Arc::new(AtomicUsize::new(1));
+    let mut cmd = sheprd_client::new_command("/bin/sh");
+    cmd.args([
+        "-c",
+        "printf '%%begin 1 1 0\\n%%end 1 1 0\\n'; while IFS= read -r _; do :; done",
+    ]);
+    let host_cmd = HostCommand::with_lease(cmd, Lease(Arc::clone(&active)));
+    let size = Size::new(80, 24).unwrap();
+    let emulator = sheprd_terminal::Emulator::new(size, 100);
+    let terminal =
+        TmuxTerminal::control(host_cmd, "%1".into(), emulator, 100, size, Role::Active).unwrap();
+    assert_eq!(
+        active.load(Ordering::Acquire),
+        1,
+        "lease must stay alive while the persistent tmux child lives"
+    );
+    drop(terminal);
+    assert_eq!(
+        active.load(Ordering::Acquire),
+        0,
+        "lease must release once TmuxTerminal drops and reaps its child"
+    );
+}
+
 #[cfg(all(unix, feature = "integration-test"))]
 #[allow(dead_code, clippy::disallowed_methods)]
 #[path = "../../test-support/sandbox.rs"]
@@ -285,3 +380,5 @@ mod sandbox;
 
 #[cfg(all(unix, feature = "integration-test"))]
 mod lifecycle;
+
+mod osc;

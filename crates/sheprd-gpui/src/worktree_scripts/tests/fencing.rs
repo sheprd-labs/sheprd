@@ -12,6 +12,7 @@ fn a_trusted_read_cannot_start_after_the_selection_changes(cx: &mut gpui::TestAp
             launch.workspace = "space-1".into();
             cx.default_global::<Trust>().grant(launch.grant(&config));
             view.worktree_script = Some(Job {
+                tracked: None,
                 launch,
                 step: Step::Reading,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -34,7 +35,12 @@ fn a_script_cannot_start_in_a_workspace_that_cannot_be_focused(cx: &mut gpui::Te
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             assert!(matches!(
-                view.start_in_kept_workspace("space-missing", sheprd_backend::Spawn::default(), cx),
+                view.start_in_kept_workspace(
+                    "space-missing",
+                    sheprd_backend::Spawn::default(),
+                    true,
+                    cx
+                ),
                 Err(crate::Error::StaleWorkspace)
             ));
         })

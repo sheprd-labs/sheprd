@@ -10,7 +10,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt as _;
-use sheprd_dashboard::auth::Account;
+use sheprd_relay::ops::auth::Account;
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
@@ -131,6 +131,7 @@ async fn a_login_opens_the_stats() {
     assert_eq!(status, StatusCode::OK);
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["environment"], "production");
+    assert_eq!(json["platforms"], "apns");
     assert_eq!(json["totals"]["devices"]["active_day"], 0);
     assert_eq!(json["totals"]["logins_failed"], 0);
 }
@@ -155,7 +156,7 @@ fn the_token_file_is_optional_but_must_be_private_and_long() {
     assert!(matches!(
         read_dashboard_token(&path),
         Err(crate::Error::Dashboard(
-            sheprd_dashboard::Error::WeakSecret { .. }
+            sheprd_relay::ops::Error::WeakSecret { .. }
         ))
     ));
     std::fs::write(&path, TOKEN).unwrap();

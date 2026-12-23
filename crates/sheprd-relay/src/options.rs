@@ -5,7 +5,10 @@
 
 use crate::{
     Error, Limits, Result,
-    limits::{parse_bytes, parse_duration},
+    limits::{
+        DEFAULT_PRIVATE_STATIC_SHARE_DURATION, DEFAULT_PUBLIC_STATIC_SHARE_DURATION,
+        MAX_STATIC_SHARE_BYTES, MAX_STATIC_SHARE_DURATION, parse_bytes, parse_duration,
+    },
 };
 use secrecy::SecretString;
 use std::{
@@ -13,10 +16,11 @@ use std::{
     fs,
     net::SocketAddr,
     path::PathBuf,
+    time::Duration,
 };
 
 pub const USAGE: &str = "\
-sheprd-relay: joins end-to-end encrypted streams between Sheprd peers.
+sheprd-relay: joins end-to-end encrypted streams between peers with no direct path.
 
 Usage: sheprd-relay [OPTIONS]
 
@@ -44,6 +48,40 @@ Every option is optional, and each can also be set as a RELAY_* variable
                                  WebSocket fallback is off. QUIC needs nothing.
   --share-viewer on|off          Serve browser invitations at /share/ (default off;
                                  requires --public-host and a QUIC listener for the host)
+  --web-zone ZONE                Offer web shares: browsers reach a listener's
+                                 own HTTPS at SHARE.HOST.ZONE, which this relay
+                                 answers DNS for. Delegate ZONE here with an NS
+                                 record. Off without it.
+  --web-zone-isolated            Confirm that *.ZONE is on the Public Suffix
+                                 List so browsers keep shares' cookies apart.
+                                 Required with --web-zone.
+  --web-listen ADDRESS           TCP for web shares, routed by TLS server name
+                                 (default 127.0.0.1:8444; clients reach it on 443)
+  --web-fallback HOST:PORT       Where TLS for any other name goes, with a PROXY
+                                 protocol v2 header: the relay's own HTTPS, such
+                                 as Caddy (default: closed)
+  --web-dns ADDRESS|off          The zone's DNS, UDP and TCP (default 127.0.0.1:5353;
+                                 clients reach it on 53)
+  --web-address IPS              The addresses names in the zone resolve to,
+                                 comma-separated: this relay's public IPv4 and IPv6
+  --max-web-hosts N              Listeners with web shares enabled at once
+                                 (default 32)
+  --max-acme-hosts-per-week N    Distinct hosts allowed to publish a DNS-01
+                                 challenge per 7 days (default 25)
+  --max-web-sessions-per-route N Browsers' connections per listener (default 16)
+  --web-visits-per-minute N      Browsers' connections per address and per listener
+                                 (default 240)
+  --max-static-share-duration DURATION|off
+                                 Longest time an encrypted static session snapshot
+                                 may stay on this relay, up to 7d (default 1h on a
+                                 public relay, 24h when listen tokens are set;
+                                 requires --share-viewer)
+  --max-static-share-bytes BYTES Total memory for static session snapshots and their
+                                 link-preview cards, up to 1GiB (default 64MiB)
+  --install-links on|off         Serve install links at /install/, which install
+                                 an iOS app a computer shares over the air; the
+                                 app crosses the relay readable (default off;
+                                 requires --public-host and a listen token)
   --behind-proxy                 Take the caller's address from the last entry
                                  of the last X-Forwarded-For line. Only when
                                  nothing reaches the relay but that proxy, and
@@ -73,6 +111,10 @@ Every option is optional, and each can also be set as a RELAY_* variable
   --idle-timeout DURATION        Close a silent session (default 5m)
   --max-session-duration DURATION  Close any session after (default 24h)
   --accept-timeout DURATION      Wait for a listener to accept (default 10s)
+  --listener-silence DURATION    Drop a listener that sends nothing, not even a
+                                 pong, for this long (default 60s); the relay
+                                 pings it every 25 s or a third of this. For
+                                 tests and private relays.
   --connections-per-minute N     New QUIC connections per address (default 60)
   --dials-per-minute N           Per address (default 120)
   --listens-per-minute N         Per address (default 30)
@@ -87,10 +129,11 @@ Every option is optional, and each can also be set as a RELAY_* variable
                                  in RELAY_LISTEN_TOKEN. Dialers never need it.
   --metrics-token-file FILE      Require `Authorization: Bearer TOKEN` on
                                  /metrics; or RELAY_METRICS_TOKEN.
-  --auto-ban on|off              Ban addresses that misbehave: limits hit,
-                                 forged proofs, malformed messages, probing
+  --auto-ban on|off              Ban addresses for malformed messages,
+                                 bad deletion proofs or excessive transfer
                                  (default on). Private and loopback addresses
-                                 are never auto-banned.
+                                 are never auto-banned. Off is for tests and
+                                 private relays.
   --max-transfer-per-hour BYTES  Slow an address sending more than this in an
                                  hour through its sessions, and ban one sending
                                  four times it; 0 is no budget (default 20GiB)
@@ -128,9 +171,12 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("dashboard-token-file", Kind::File),
     ("dials-per-minute", Kind::Count),
     ("idle-timeout", Kind::Duration),
+    ("install-links", Kind::Text),
     ("listen", Kind::Address),
     ("listen-token-file", Kind::File),
+    ("listener-silence", Kind::Duration),
     ("listens-per-minute", Kind::Count),
+    ("max-acme-hosts-per-week", Kind::Count),
     ("max-buffer", Kind::Bytes),
     ("max-connections", Kind::Count),
     ("max-connections-per-ip", Kind::Count),
@@ -142,7 +188,11 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("max-sessions-per-ip", Kind::Count),
     ("max-sessions-per-key", Kind::Count),
     ("max-sessions-per-route", Kind::Count),
+    ("max-static-share-bytes", Kind::Bytes),
+    ("max-static-share-duration", Kind::Text),
     ("max-transfer-per-hour", Kind::Bytes),
+    ("max-web-hosts", Kind::Count),
+    ("max-web-sessions-per-route", Kind::Count),
     ("metrics", Kind::Address),
     ("metrics-token-file", Kind::File),
     ("public-host", Kind::Text),
@@ -152,6 +202,13 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("session-bandwidth", Kind::Bytes),
     ("share-viewer", Kind::Text),
     ("total-bandwidth", Kind::Bytes),
+    ("web-address", Kind::Text),
+    ("web-dns", Kind::Address),
+    ("web-fallback", Kind::Text),
+    ("web-listen", Kind::Address),
+    ("web-visits-per-minute", Kind::Count),
+    ("web-zone", Kind::Text),
+    ("web-zone-isolated", Kind::Flag),
     // keep-sorted end
 ];
 
@@ -175,6 +232,12 @@ pub struct Options {
     pub ban_file: Option<PathBuf>,
     pub behind_proxy: bool,
     pub share_viewer: bool,
+    /// Serve install links ([`crate::install`]).
+    pub install_links: bool,
+    /// Explicit override for static session snapshot lifetime: `None` uses the
+    /// default (1h public, 24h when listen tokens are set); `Some(None)` turns
+    /// static shares off; `Some(Some(d))` sets the cap explicitly.
+    pub max_static_share_duration: Option<Option<Duration>>,
     /// The header the proxy in front puts the caller's address in.
     pub client_ip_header: Option<String>,
     /// The dashboard's access token; without one, the dashboard is off.
@@ -197,6 +260,20 @@ pub struct Options {
     pub quic_identity: Option<PathBuf>,
     /// The port clients reach QUIC on, when it differs from `quic`'s.
     pub quic_port: Option<u16>,
+    /// The addresses names in the web zone resolve to.
+    pub web_addresses: Vec<std::net::IpAddr>,
+    /// Where the web zone's DNS answers, or `None` when it is off.
+    pub web_dns: Option<SocketAddr>,
+    /// Where TLS for names outside the web zone goes: `HOST:PORT`,
+    /// resolved for each connection, so a container's name works.
+    pub web_fallback: Option<String>,
+    /// Where browsers' TCP arrives.
+    pub web_listen: SocketAddr,
+    /// The zone web shares are reached under; without it, they are off.
+    pub web_zone: Option<crate::web_share::Zone>,
+    /// Operator confirms `*.ZONE` is on the Public Suffix List so browsers
+    /// keep shares' cookies apart; required with `web_zone`.
+    pub web_zone_isolated: bool,
 }
 
 impl Default for Options {
@@ -206,6 +283,8 @@ impl Default for Options {
             ban_file: None,
             behind_proxy: false,
             share_viewer: false,
+            install_links: false,
+            max_static_share_duration: None,
             client_ip_header: None,
             dashboard_token: None,
             limits: Limits::default(),
@@ -218,6 +297,12 @@ impl Default for Options {
             quic: Some(SocketAddr::from(([127, 0, 0, 1], 8443))),
             quic_identity: None,
             quic_port: None,
+            web_addresses: Vec::new(),
+            web_dns: Some(SocketAddr::from(([127, 0, 0, 1], 5353))),
+            web_fallback: None,
+            web_listen: SocketAddr::from(([127, 0, 0, 1], 8444)),
+            web_zone: None,
+            web_zone_isolated: false,
         }
     }
 }
@@ -287,9 +372,10 @@ impl Options {
         let text = value
             .into_string()
             .map_err(|value| Error::Invalid { name, value })?;
-        let text = Some(text.trim())
-            .filter(|text| !text.is_empty())
-            .map(SecretString::from);
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let text = Some(SecretString::from(text.trim()));
         match name {
             "RELAY_DASHBOARD_TOKEN" => self.dashboard_token = text,
             "RELAY_LISTEN_TOKEN" => self.listen_token = text,
@@ -310,9 +396,17 @@ impl Options {
         };
         let text = value.and_then(OsStr::to_str);
         if kind == Kind::Flag {
-            // As a variable, a flag is on unless it says otherwise.
-            let on = text.is_none_or(|text| !matches!(text, "0" | "false" | "no" | ""));
-            self.behind_proxy = on;
+            let on = match text.map(str::trim) {
+                None if value.is_none() => true,
+                Some("1" | "true" | "on") => true,
+                Some("0" | "false" | "off") => false,
+                _ => return Err(invalid()),
+            };
+            match name {
+                "behind-proxy" => self.behind_proxy = on,
+                "web-zone-isolated" => self.web_zone_isolated = on,
+                _ => return Err(invalid()),
+            }
             return Ok(());
         }
         let text = text.ok_or_else(invalid)?;
@@ -344,6 +438,7 @@ impl Options {
             "accept-timeout" => limits.accept_timeout = duration()?,
             "auto-ban" => limits.auto_ban = toggle()?,
             "share-viewer" => self.share_viewer = toggle()?,
+            "install-links" => self.install_links = toggle()?,
             "ban" => {
                 let (ranges, bad) = crate::guard::parse_list(text);
                 if !bad.is_empty() {
@@ -369,7 +464,9 @@ impl Options {
                 self.listen_token = Some(read(name, text)?);
                 self.listen_token_file = Some(PathBuf::from(text));
             }
+            "listener-silence" => limits.listener_silence = duration()?,
             "listens-per-minute" => limits.listens_per_minute = per_minute()?,
+            "max-acme-hosts-per-week" => limits.max_acme_hosts_per_week = count()?,
             "max-buffer" => limits.max_buffer = bytes()?,
             "max-connections" => limits.max_connections = count()?,
             "max-connections-per-ip" => limits.max_connections_per_ip = count()?,
@@ -387,7 +484,27 @@ impl Options {
             "max-sessions-per-ip" => limits.max_sessions_per_ip = count()?,
             "max-sessions-per-key" => limits.max_sessions_per_key = count()?,
             "max-sessions-per-route" => limits.max_sessions_per_route = count()?,
+            "max-static-share-bytes" => {
+                let cap = bytes()?;
+                if cap > MAX_STATIC_SHARE_BYTES {
+                    return Err(invalid());
+                }
+                limits.max_static_share_bytes = usize::try_from(cap).map_err(|_| invalid())?;
+            }
+            "max-static-share-duration" => {
+                let trimmed = text.trim();
+                if matches!(trimmed, "off" | "0" | "false" | "none") {
+                    self.max_static_share_duration = Some(None);
+                } else {
+                    let cap = parse_duration(trimmed)
+                        .filter(|d| !d.is_zero() && *d <= MAX_STATIC_SHARE_DURATION)
+                        .ok_or_else(invalid)?;
+                    self.max_static_share_duration = Some(Some(cap));
+                }
+            }
             "max-transfer-per-hour" => limits.max_transfer_per_hour = bytes()?,
+            "max-web-hosts" => limits.max_web_hosts = count()?,
+            "max-web-sessions-per-route" => limits.max_web_sessions_per_route = count()?,
             "metrics" if text == "off" => self.metrics = None,
             "metrics" => self.metrics = Some(text.parse().map_err(|_| invalid())?),
             "metrics-token-file" => self.metrics_token = Some(read(name, text)?),
@@ -405,9 +522,56 @@ impl Options {
             }
             "session-bandwidth" => limits.session_bandwidth = bytes()?,
             "total-bandwidth" => limits.total_bandwidth = bytes()?,
+            "web-address" => {
+                self.web_addresses = text
+                    .split(',')
+                    .map(|address| address.trim().parse())
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| invalid())?;
+            }
+            "web-dns" if text == "off" => self.web_dns = None,
+            "web-dns" => self.web_dns = Some(text.parse().map_err(|_| invalid())?),
+            "web-fallback" => {
+                let (host, port) = text.trim().rsplit_once(':').ok_or_else(invalid)?;
+                let port = port.parse::<u16>().ok().filter(|port| *port > 0);
+                if host.is_empty() || port.is_none() {
+                    return Err(invalid());
+                }
+                self.web_fallback = Some(text.trim().to_owned());
+            }
+            "web-listen" => self.web_listen = text.parse().map_err(|_| invalid())?,
+            "web-visits-per-minute" => limits.web_visits_per_minute = per_minute()?,
+            "web-zone" => {
+                self.web_zone = Some(crate::web_share::Zone::parse(text).ok_or_else(invalid)?);
+            }
             _ => return Err(invalid()),
         }
         Ok(())
+    }
+
+    /// Effective longest lifetime for static session snapshots given whether
+    /// the browser viewer is active and whether this relay requires listen
+    /// tokens (private relay: 24h default; public relay: 1h default).
+    #[must_use]
+    pub fn resolved_static_share_duration(
+        &self,
+        share_viewer: bool,
+        requires_token: bool,
+    ) -> Duration {
+        if !share_viewer || self.limits.max_static_share_bytes == 0 {
+            return Duration::ZERO;
+        }
+        match self.max_static_share_duration {
+            Some(None) => Duration::ZERO,
+            Some(Some(duration)) => duration.min(MAX_STATIC_SHARE_DURATION),
+            None => {
+                if requires_token {
+                    DEFAULT_PRIVATE_STATIC_SHARE_DURATION
+                } else {
+                    DEFAULT_PUBLIC_STATIC_SHARE_DURATION
+                }
+            }
+        }
     }
 }
 

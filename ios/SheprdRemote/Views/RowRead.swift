@@ -76,14 +76,15 @@ struct ReadMenuButton: View {
     }
 }
 
-/// The dot before an unread row, where Mail puts it.
+/// The accent dot beside the unread count in the toolbar.
 struct UnreadDot: View {
     var unread: Bool
+    var side: CGFloat = 10
 
     var body: some View {
         Circle()
             .fill(.tint)
-            .frame(width: 10, height: 10)
+            .frame(width: side, height: side)
             .opacity(unread ? 1 : 0)
             .accessibilityHidden(!unread)
             .accessibilityLabel("Unread")

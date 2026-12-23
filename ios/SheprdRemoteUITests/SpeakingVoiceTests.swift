@@ -21,13 +21,13 @@ final class SpeakingVoiceTests: XCTestCase {
     func testProvidersAndKeyboardDictation() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "YES", "-tab", "settings", "-hideDemoBar", "YES", "-provisionalAlerts", "YES", "-AppleLanguages", "(en)"]
+        app.launchArguments = ["-demo", "YES", "-tab", "settings", "-accountDetent", "large", "-hideDemoBar", "YES", "-provisionalAlerts", "YES", "-AppleLanguages", "(en)"]
         app.launch()
-        app.buttons["Voice"].tap()
+        openVoice(app)
         let picker = app.buttons["speech-provider"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         picker.tap()
-        for option in ["apple", "elevenlabs", "openai", "deepgram", "openrouter"] {
+        for option in ["apple", "elevenlabs", "openai", "gemini", "deepgram", "openrouter"] {
             XCTAssertTrue(app.buttons["voice-option-\(option)"].waitForExistence(timeout: 3))
         }
         XCTAssertTrue(app.buttons["voice-option-apple"].label.contains("In use"))
@@ -49,7 +49,7 @@ final class SpeakingVoiceTests: XCTestCase {
         XCTAssertTrue(picker.label.contains("OpenRouter"))
         app.terminate()
         app.launch()
-        app.buttons["Voice"].tap()
+        openVoice(app)
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         XCTAssertTrue(picker.label.contains("OpenRouter"))
         picker.tap()
@@ -61,5 +61,14 @@ final class SpeakingVoiceTests: XCTestCase {
         let keyboard = app.switches["Use Keyboard for Voice Commands"]
         for _ in 0..<3 where !keyboard.isHittable { app.swipeUp() }
         XCTAssertTrue(keyboard.exists)
+    }
+
+    /// Voice sits below the account sheet's first rows.
+    @MainActor
+    private func openVoice(_ app: XCUIApplication) {
+        let voice = app.buttons["Voice"].firstMatch
+        XCTAssertTrue(app.buttons["Close"].firstMatch.waitForExistence(timeout: 10))
+        for _ in 0..<6 where !(voice.exists && voice.isHittable) { app.swipeUp(velocity: .slow) }
+        voice.tap()
     }
 }

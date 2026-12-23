@@ -8,7 +8,7 @@ window-notices-request-failed = { $operation }: { $error }
 # Moving focus to a workspace, tab, or pane.
 window-notices-navigate = Navigate
 window-notices-recent-panes-needs-surface = Recent Pane needs a newer Herdr daemon.
-window-notices-annotate-pages-unsupported = Annotating pages needs macOS or Windows
+window-notices-annotate-pages-unsupported = Annotating pages needs macOS, Windows, or Linux on X11
 window-notices-scrollback-needs-newer = Opening scrollback needs a newer Herdr daemon
 window-notices-clear-needs-newer = Clear Pane needs a newer Herdr daemon.
 window-notices-move-tabs-needs-newer = Moving tabs needs a newer Herdr daemon.
@@ -27,7 +27,7 @@ window-notices-skill-installed-places =
 # The one-time offer to install the agent skills.
 window-notices-skill-offer-title = Let agents show you pages?
 window-notices-skill-offer-body = Agents in your panes can open pages and HTML drafts in browser tabs here, read the notes you pin on them, write automations for you to approve, and write mods that extend this app. Skills teach them how.
-window-notices-skill-offer-detail = Install writes herdr-gpui-browser/SKILL.md, herdr-automations/SKILL.md, and herdr-mods/SKILL.md into ~/.claude/skills and ~/.agents/skills, whichever exist, and keeps them up to date. A skill of any of those names you wrote yourself is left alone. Remove them any time in Settings.
+window-notices-skill-offer-detail = Install writes herdr-gpui-browser/SKILL.md, herdr-automations/SKILL.md, herdr-mods/SKILL.md, and sheprd-review-services/SKILL.md (with its references and example server) into ~/.claude/skills and ~/.agents/skills, whichever exist, and keeps them up to date. A skill of any of those names you wrote yourself is left alone. Remove them any time in Settings.
 window-notices-skill-offer-install = Install
 window-notices-skill-offer-decline = Not now
 # The one-time offer to move Herdr.app to Sheprd.app, as a new install names
@@ -67,3 +67,20 @@ window-notices-checkpoint-restored = Restored a checkpoint of { $branch }
 window-notices-checkpoint-not-restored = Checkpoint not restored: { $error }
 # $cause is what the failed Git commands or worker reported.
 window-notices-checkpoint-not-restored-cause = Checkpoint not restored: { $error }: { $cause }
+
+# Background auto-pull fast-forwarded one or more local branches from their remote.
+window-notices-auto-pulled-branch = Pulled { $branch }
+window-notices-auto-pulled-branches =
+    { $count ->
+        [one] Pulled { $count } branch
+       *[other] Pulled { $count } branches
+    }
+
+# Background or manual CLI auto-updater upgraded one or more coding agent CLIs.
+window-notices-cli-updated = Updated { $agent } CLI
+window-notices-cli-updated-version = Updated { $agent } CLI ({ $version })
+window-notices-clis-updated =
+    { $count ->
+        [one] Updated { $count } agent CLI
+       *[other] Updated { $count } agent CLIs
+    }

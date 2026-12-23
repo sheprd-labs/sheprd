@@ -29,6 +29,7 @@ mod failure;
 mod git_config;
 mod host_key;
 pub(crate) mod mux;
+pub mod route;
 mod unverified;
 pub use check::TailscaleCheck;
 pub use error::Error;
@@ -37,12 +38,25 @@ pub use host_key::{
     HostKeyFingerprint, HostKeyScan, NewHostKey, confirm_host_key, known_host_keys, scan_host_key,
     trust_host_key,
 };
+pub use route::{
+    RouteKind, RouteProbeOutcome, classify_host, classify_ssh_target, probe_ssh_route_rtt,
+    register_verified_route, relay_region, target_host_name, write_verified_route_known_hosts,
+};
 pub use unverified::{HostKeys, MAX_UNVERIFIED_HOSTS, set_host_keys, set_unverified_hosts};
 pub(crate) mod powershell;
+mod probe;
 mod serve;
 #[cfg(all(test, unix))]
 use git_config::config_command;
 pub use git_config::{remote_config_value, remote_origin_url};
+#[cfg(test)]
+use probe::classify_probe_with;
+pub use probe::{HostProbe, probe_host, probe_host_with, probe_terminals};
+use probe::{PROBE_CANDIDATE, PROBE_CORE, PROBE_DONE};
+#[cfg_attr(not(any(windows, test)), allow(unused_imports))]
+pub(crate) use probe::{classify_probe, selected_probe_script};
+#[cfg(all(test, unix))]
+use probe::{probe_command, probe_script};
 pub use serve::{remote_socket, serve_command};
 mod banner;
 use banner::run as run_reading_banner;
@@ -81,10 +95,6 @@ fi
 for path do
     case "$path" in */mise/shims/herdr|"$mise_data/shims/herdr") continue;; esac"#;
 
-const PROBE_CANDIDATE: &str = "herdr-probe:candidate";
-const PROBE_DONE: &str = "herdr-probe:done";
-/// Printed by the probe when herdr-core is where its bridge looks.
-const PROBE_CORE: &str = "herdr-probe:core";
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// `ssh -G` only reads configuration, but a cold start on a busy Windows
 /// machine (antivirus scanning `ssh.exe`) has taken over five seconds.
@@ -116,214 +126,12 @@ exit 127"#,
     )
 }
 
-/// What a remote host offers for a saved SSH device, learned without
-/// installing, upgrading, or starting anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostProbe {
-    /// SSH could not run a command without prompting: unknown host key,
-    /// password or passphrase authentication, or an unreachable host.
-    SshFailed(SshFailure),
-    /// No Herdr executable was found in the known install locations.
-    Missing,
-    /// Herdr is installed, but no copy speaks this client's endpoint protocol.
-    Outdated,
-    /// A compatible Herdr is installed and its server for the session is down.
-    Stopped,
-    /// A compatible Herdr server for the session is running.
-    Running,
-    /// No compatible Herdr 1, but herdr-core (Herdr 2) is installed, which
-    /// is a whole setup of its own: the host's terminals run in its core.
-    Core,
-    /// The selected tmux backend is installed.
-    Tmux,
-}
-
-/// Every candidate reports its client and server status, one block each, so
-/// the choice between them stays with the same rules the bridge applies.
-#[cfg(all(test, unix))]
-fn probe_command(session: &str) -> String {
-    format!("/bin/sh -c {}", quote(&probe_script(session)))
-}
-
-/// The probe as a script for `/bin/sh -c`.
-pub(crate) fn probe_script(session: &str) -> String {
-    format!(
-        r#"{CANDIDATES}
-    if [ -n "$path" ] && [ -x "$path" ]; then
-        status=$("$path" status client --json </dev/null) || continue
-        server=$("$path" --session {session} status server --json </dev/null) || server=
-        printf '%s\n%s\n%s\n' '{PROBE_CANDIDATE}' "$status" "$server"
-    fi
-done
-{CORE_CANDIDATES}
-    if [ -n "$path" ] && [ -x "$path" ]; then
-        printf '%s\n' '{PROBE_CORE}'
-        break
-    fi
-done
-printf '%s\n' '{PROBE_DONE}'"#,
-        CORE_CANDIDATES = crate::core_bridge::CANDIDATES,
-        session = quote(session)
-    )
-}
-
-/// Prefer an installed tmux when the user selected it for new terminals.
-pub(crate) fn selected_probe_script(session: &str, tmux: bool) -> String {
-    let herdr = probe_script(session);
-    if !tmux {
-        return herdr;
-    }
-    format!(
-        r#"if PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin" command -v tmux >/dev/null 2>&1; then
-    printf '%s\n' 'sheprd-probe:tmux' '{PROBE_DONE}'
-    exit 0
-fi
-{herdr}"#
-    )
-}
-
-/// `None` when the script never finished, so partial output is not mistaken
-/// for a host without Herdr.
-pub(crate) fn classify_probe(output: &[u8]) -> Option<HostProbe> {
-    classify_probe_with(output, compatible)
-}
-
-/// [`classify_probe`] with the host's rule for a compatible client status.
-fn classify_probe_with(
-    output: &[u8],
-    compatible: impl Fn(&serde_json::Value) -> Option<bool>,
-) -> Option<HostProbe> {
-    // Each block holds one candidate's client status, then its server status.
-    let mut blocks: Vec<Vec<serde_json::Value>> = Vec::new();
-    let mut core = false;
-    let mut tmux = false;
-    for line in lines(output) {
-        if line == PROBE_DONE.as_bytes() {
-            let Some(statuses) = blocks
-                .iter()
-                .find(|statuses| statuses.iter().any(|s| compatible(s).is_some()))
-            else {
-                return Some(if tmux {
-                    HostProbe::Tmux
-                } else if core {
-                    HostProbe::Core
-                } else if blocks.is_empty() {
-                    HostProbe::Missing
-                } else {
-                    HostProbe::Outdated
-                });
-            };
-            let running = statuses
-                .iter()
-                .any(|s| s["running"].as_bool() == Some(true));
-            return Some(if running {
-                HostProbe::Running
-            } else {
-                HostProbe::Stopped
-            });
-        }
-        if line == b"sheprd-probe:tmux" {
-            tmux = true;
-        } else if line == PROBE_CORE.as_bytes() {
-            core = true;
-        } else if line == PROBE_CANDIDATE.as_bytes() {
-            blocks.push(Vec::new());
-        } else if let (Some(block), Ok(status)) = (blocks.last_mut(), serde_json::from_slice(line))
-        {
-            block.push(status);
-        }
-    }
-    None
-}
-
 /// `output`'s lines without their `\n` or `\r\n` endings, since a Windows
 /// host's PowerShell ends its lines with both.
 fn lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output
         .split(|b| *b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-}
-
-/// Blocks for at most `PROBE_TIMEOUT`: call it from a background thread.
-pub fn probe_host(target: &str, session: &str) -> Result<HostProbe> {
-    probe_host_with(target, session, HostKeys::of(target))
-}
-
-/// [`probe_host`] checking host keys as `keys` says, for a host whose choice
-/// is not saved yet. A host that stops for a Tailscale check is reported as
-/// [`SshFailure::Tailscale`] within one poll, with the address that answers it.
-pub fn probe_host_with(target: &str, session: &str, keys: HostKeys) -> Result<HostProbe> {
-    probe_terminals(target, session, keys, false)
-}
-
-pub fn probe_terminals(
-    target: &str,
-    session: &str,
-    keys: HostKeys,
-    tmux: bool,
-) -> Result<HostProbe> {
-    validate_target(target)?;
-    session_socket(Path::new(""), session)?;
-    let script = selected_probe_script(session, tmux);
-    let mut command = command_with(target, &format!("/bin/sh -c {}", quote(&script)), keys);
-    // Stderr is read only to classify an `ssh` failure; its text is dropped.
-    command.stderr(Stdio::piped());
-    tracing::info!(category = "probe", "probing host");
-    let started = Instant::now();
-    let (status, output, stderr) = match run_reading_banner(&mut command, PROBE_TIMEOUT, || false) {
-        Ok(result) => result,
-        Err(crate::Error::Ssh(Error::Refused(SshFailure::Tailscale(check)))) => {
-            tracing::warn!(
-                category = "probe",
-                ?check,
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "host waits for a Tailscale check"
-            );
-            return Ok(HostProbe::SshFailed(SshFailure::Tailscale(check)));
-        }
-        Err(error) => {
-            tracing::warn!(category = "probe", kind = ?error.kind(), elapsed_ms = started.elapsed().as_millis() as u64, "probe did not finish");
-            return Err(error);
-        }
-    };
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    if status.code() == Some(255) {
-        let failure = SshFailure::classify(status.code(), &stderr);
-        tracing::warn!(category = "probe", %status, ?failure, stderr_bytes = stderr.len(), elapsed_ms, "ssh failed during probe");
-        return Ok(HostProbe::SshFailed(failure));
-    }
-    let probe = classify_probe(&output);
-    if probe.is_none() && powershell::rejected_posix(status.code()) {
-        tracing::info!(category = "probe", %status, "host cannot run /bin/sh; probing PowerShell");
-        return probe_powershell_host(target, session, keys);
-    }
-    tracing::info!(
-        category = "probe",
-                %status,
-        stdout_bytes = output.len(),
-        candidates = output.split(|b| *b == b'\n').filter(|line| *line == PROBE_CANDIDATE.as_bytes()).count(),
-        finished = output.split(|b| *b == b'\n').any(|line| line == PROBE_DONE.as_bytes()),
-        ?probe,
-        elapsed_ms,
-        "probe finished"
-    );
-    probe.ok_or(Error::Closed.into())
-}
-
-/// [`probe_host`] for a host whose shell is `cmd.exe` or PowerShell.
-fn probe_powershell_host(target: &str, session: &str, keys: HostKeys) -> Result<HostProbe> {
-    let mut command = command_with(target, &powershell::probe_command(session), keys);
-    command.stderr(Stdio::piped());
-    let (status, output, stderr) = run_with_stderr(&mut command, PROBE_TIMEOUT, || false)?;
-    if status.code() == Some(255) {
-        return Ok(HostProbe::SshFailed(SshFailure::classify(
-            status.code(),
-            &stderr,
-        )));
-    }
-    let probe = classify_probe_with(&output, powershell::compatible);
-    tracing::info!(category = "probe", %status, ?probe, "PowerShell probe finished");
-    probe.ok_or(Error::Closed.into())
 }
 
 /// Where an SSH target connects, as the local SSH configuration resolves it.
@@ -391,7 +199,7 @@ fn run_remote(
         mux::Lane::Quick,
         deadline,
         &cancelled,
-    );
+    )?;
     let timeout = deadline
         .checked_duration_since(Instant::now())
         .ok_or(Error::Timeout)?;
@@ -453,11 +261,13 @@ fn noninteractive(target: &str, keys: HostKeys) -> Command {
     command
 }
 
-/// Options placed before [`POLICY`], which they override: a relay machine's
-/// proxy (`crate::relay_host`) first, so its own known hosts win, then the
-/// user's host key choice.
+/// Options placed before [`POLICY`], which they override: any verified route's
+/// private known hosts pin first (so a pinned Fleet relay route also enforces
+/// the saved host's trusted key), then a relay machine's proxy
+/// (`crate::relay_host`), then the user's host key choice.
 pub(crate) fn target_options(target: &str, keys: HostKeys) -> Vec<String> {
-    let mut options = crate::relay_host::options(target);
+    let mut options = route::options(target);
+    options.extend(crate::relay_host::options(target));
     options.extend(keys.options().iter().map(|&option| option.to_owned()));
     options
 }
@@ -566,6 +376,24 @@ pub fn shared_script_command(
     shared_command(target, &format!("/bin/sh -c {}", quote(script)), lane)
 }
 
+/// [`shared_script_command`], bounding the wait for a shared channel by
+/// `deadline` and stopping promptly if `cancelled` returns true.
+pub fn shared_script_command_until(
+    target: &str,
+    script: &str,
+    lane: mux::Lane,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Command, Option<SshChannel>)> {
+    shared_command_until(
+        target,
+        &format!("/bin/sh -c {}", quote(script)),
+        lane,
+        deadline,
+        cancelled,
+    )
+}
+
 /// A noninteractive `ssh` child that runs `script` on the Windows host
 /// `target`, whose login shell is `cmd.exe` or PowerShell, under
 /// `powershell.exe`, encoded so neither shell reinterprets it. PowerShell
@@ -601,20 +429,36 @@ pub fn rides_own_master(target: &str, lane: mux::Lane) -> bool {
     mux::rides_user_master(target, lane)
 }
 
-fn shared_command(
+pub(crate) fn shared_command(
     target: &str,
     remote_command: &str,
     lane: mux::Lane,
 ) -> Result<(Command, Option<SshChannel>)> {
     validate_target(target)?;
-    let (command, channel) = mux::command(
-        target,
-        remote_command,
-        lane,
-        Instant::now() + SHARED_WAIT,
-        || false,
-    );
+    let (command, channel) =
+        mux::command(target, remote_command, lane, mux::Wait::usual(), || false)?;
     Ok((command, channel.map(SshChannel)))
+}
+
+pub(crate) fn shared_command_until(
+    target: &str,
+    remote_command: &str,
+    lane: mux::Lane,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Command, Option<SshChannel>)> {
+    validate_target(target)?;
+    let capped = deadline.min(Instant::now() + shared_wait(target));
+    let (command, channel) = mux::command(target, remote_command, lane, capped, cancelled)?;
+    Ok((command, channel.map(SshChannel)))
+}
+
+fn shared_wait(target: &str) -> Duration {
+    if crate::relay_host::is_relay_target(target) {
+        mux::RELAY_SHARED_WAIT
+    } else {
+        mux::SHARED_WAIT
+    }
 }
 
 /// The generation of `target`'s shared connections: it changes when they
@@ -625,25 +469,46 @@ pub fn shared_generation(target: &str) -> u64 {
     mux::generation(target)
 }
 
-/// How long [`shared_script_command`] waits for a host's shared connection
-/// before connecting directly.
-const SHARED_WAIT: Duration = Duration::from_secs(10);
-
-pub(crate) fn connect(
+/// Opens a long-lived bridge command (`ssh::connect` or `core_bridge::ssh`)
+/// over `target`'s shared SSH master so bridges and commands reuse one login.
+pub(crate) fn shared_bridge_command(
     target: &str,
-    session: &str,
+    remote_command: &str,
     stop: &AtomicBool,
-) -> Result<(Stream, ChildGuard)> {
+) -> Result<(Command, Option<mux::Channel>)> {
+    mux::command_with_keys(
+        target,
+        HostKeys::of(target),
+        remote_command,
+        mux::Lane::Stream,
+        mux::Wait::usual(),
+        || stop.load(Ordering::Acquire),
+    )
+}
+
+pub(crate) fn connect(target: &str, session: &str, stop: &AtomicBool) -> Result<Bridge> {
     validate_target(target)?;
     session_socket(Path::new(""), session)?;
     mux::bridge_connecting(target, session);
-    match start_bridge(command(target, &bridge_command(session)), stop, handshake)? {
-        Ok(bridge) => Ok(bridge),
-        Err(closed) if powershell::rejected_posix(closed.code) => {
-            tracing::info!(code = ?closed.code, "host cannot run /bin/sh; trying PowerShell");
-            connect_powershell(target, session, stop, closed.failure)
+    let closed = {
+        let (cmd, channel) = shared_bridge_command(target, &bridge_command(session), stop)?;
+        match start_bridge(cmd, stop, handshake)? {
+            Ok((stream, child)) => {
+                mux::bridge_connected(target);
+                return Ok(Bridge {
+                    stream,
+                    child,
+                    channel,
+                });
+            }
+            Err(closed) => closed,
         }
-        Err(closed) => Err(Error::Refused(closed.failure).into()),
+    };
+    if powershell::rejected_posix(closed.code) {
+        tracing::info!(code = ?closed.code, "host cannot run /bin/sh; trying PowerShell");
+        connect_powershell(target, session, stop, closed.failure)
+    } else {
+        Err(Error::Refused(closed.failure).into())
     }
 }
 
@@ -656,11 +521,21 @@ fn connect_powershell(
     session: &str,
     stop: &AtomicBool,
     posix: SshFailure,
-) -> Result<(Stream, ChildGuard)> {
-    let mut probe = command(target, &powershell::probe_command(session));
+) -> Result<Bridge> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let (mut probe, _channel) = mux::command(
+        target,
+        &powershell::probe_command(session),
+        mux::Lane::Quick,
+        deadline,
+        || stop.load(Ordering::Acquire),
+    )?;
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(Error::Timeout)?;
     probe.stderr(Stdio::piped());
     let (status, output, stderr) =
-        run_with_stderr(&mut probe, PROBE_TIMEOUT, || stop.load(Ordering::Acquire))?;
+        run_with_stderr(&mut probe, remaining, || stop.load(Ordering::Acquire))?;
     if status.code() == Some(255) {
         return Err(Error::Refused(SshFailure::classify(status.code(), &stderr)).into());
     }
@@ -680,10 +555,15 @@ fn connect_powershell(
         target,
         &powershell::bridge_command(path, session, idle_timeout),
     );
-    start_bridge(bridge, stop, |stream, stop| {
+    let (stream, child) = start_bridge(bridge, stop, |stream, stop| {
         await_ready(stream, stop, Instant::now()).map(drop)
     })?
-    .map_err(|closed| Error::Refused(closed.failure).into())
+    .map_err(|closed| crate::Error::from(Error::Refused(closed.failure)))?;
+    Ok(Bridge {
+        stream,
+        child,
+        channel: None,
+    })
 }
 
 /// The stdio bridge through an application-built remote command, such as
@@ -694,17 +574,27 @@ pub fn connect_command(mut command: Command, session: &str, stop: &AtomicBool) -
     session_socket(Path::new(""), session)?;
     command.arg(bridge_command(session));
     let (stream, child) = bridge(command, stop)?;
-    Ok(Bridge { stream, child })
+    Ok(Bridge {
+        stream,
+        child,
+        channel: None,
+    })
 }
 
 /// A spawned remote bridge that has answered discovery. Dropping it kills and
-/// reaps the child.
+/// reaps the child before releasing any shared SSH mux channel.
 pub struct Bridge {
     pub(crate) stream: Stream,
     pub(crate) child: ChildGuard,
+    pub(crate) channel: Option<mux::Channel>,
 }
 
 impl Bridge {
+    /// The stream to the child; the child lives as long as the bridge.
+    pub fn stream(&self) -> &Stream {
+        &self.stream
+    }
+
     /// The stream to the child; the child lives as long as the bridge.
     pub fn stream_mut(&mut self) -> &mut Stream {
         &mut self.stream
@@ -730,8 +620,6 @@ pub(crate) fn start_bridge(
     answer: impl FnOnce(&mut Stream, &AtomicBool) -> Result<()>,
 ) -> Result<std::result::Result<(Stream, ChildGuard), Closed>> {
     let (mut stream, mut child) = spawn_bridge(command)?;
-    stream.set_read_timeout(Some(POLL))?;
-    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
     let stderr = match child.0.stderr.take() {
         Some(stderr) => failure::drain_live(stderr)?,
         None => return Err(Error::Closed.into()),
@@ -759,12 +647,23 @@ pub(crate) fn start_bridge(
     }
 }
 
+/// The bridge's read and write deadlines, set before its child starts: macOS
+/// refuses `setsockopt` (EINVAL) on a socket whose peer has closed, so a
+/// child that exits at once, as a host without a core does, would otherwise
+/// read as an I/O error instead of the exit that says why.
+fn deadlines(stream: &mut Stream) -> Result<()> {
+    stream.set_read_timeout(Some(POLL))?;
+    stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+    Ok(())
+}
+
 /// Spawn `command` with one end of a socket pair as its stdin and stdout.
 /// Stderr is piped: never inherit a GUI terminal. Its tail is read only to
 /// classify a failed start, then dropped; see `failure`.
 #[cfg(unix)]
 fn spawn_bridge(mut command: Command) -> Result<(Stream, ChildGuard)> {
-    let (stream, child_stream) = Stream::pair()?;
+    let (mut stream, child_stream) = Stream::pair()?;
+    deadlines(&mut stream)?;
     command
         .stdin(Stdio::from(OwnedFd::from(child_stream.try_clone()?)))
         .stdout(Stdio::from(OwnedFd::from(child_stream)))
@@ -781,7 +680,8 @@ fn spawn_bridge(mut command: Command) -> Result<(Stream, ChildGuard)> {
 /// piped as on Unix.
 #[cfg(windows)]
 fn spawn_bridge(mut command: Command) -> Result<(Stream, ChildGuard)> {
-    let (stream, stdin, stdout) = Stream::child()?;
+    let (mut stream, stdin, stdout) = Stream::child()?;
+    deadlines(&mut stream)?;
     command.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let child = ChildGuard(command.spawn()?);
     // The command still owns the child's ends of the pipes; while it lives,

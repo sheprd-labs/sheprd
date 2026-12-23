@@ -39,6 +39,24 @@ fn paste_key() -> &'static str {
 }
 
 #[gpui::test]
+fn composer_action_icons_follow_font_size(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let _stream = attach_with(&view, &program, idle(), cx);
+    for font_size in [14., 24., 48.] {
+        view.update(cx, |view, _| view.config.terminal.size = font_size);
+        poll(&view, &program, cx);
+        assert!(cx.debug_bounds("chat-shortcuts").is_none());
+        assert!(cx.debug_bounds("chat-automations").is_none());
+        let button = cx.debug_bounds("chat-attach").unwrap();
+        let icon = cx.debug_bounds("chat-attach-icon").unwrap();
+        let side = gpui::px(font_size - 1.);
+        assert_eq!(icon.size, gpui::size(side, side));
+        assert!(button.contains(&icon.origin) && button.contains(&icon.bottom_right()));
+    }
+}
+
+#[gpui::test]
 fn a_pasted_prompt_keeps_its_lines(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
@@ -66,9 +84,8 @@ fn a_long_prompt_grows_the_field_and_keeps_it_in_the_pane(cx: &mut TestAppContex
     poll(&view, &program, cx);
     let single = cx.debug_bounds("chat-composer").unwrap().size.height;
     // At most as many lines as stay in the field rather than attach.
-    let lines: Vec<String> = (0..crate::chat::pasted::LONG_TEXT_LINES)
-        .map(|n| format!("line {n}"))
-        .collect();
+    let most = crate::config::chat::ChatConfig::default().long_paste_lines - 1;
+    let lines: Vec<String> = (0..most).map(|n| format!("line {n}")).collect();
     cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
     cx.simulate_keystrokes(paste_key());
     poll(&view, &program, cx);
@@ -113,6 +130,27 @@ fn a_long_paste_attaches_as_a_txt_file_and_leaves_the_field(cx: &mut TestAppCont
     assert_eq!(file.extension().unwrap(), "txt");
     assert_eq!(std::fs::read_to_string(file).unwrap(), text);
     std::fs::remove_file(file).unwrap();
+}
+
+#[gpui::test]
+fn a_long_paste_stays_in_the_field_once_attaching_is_off(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    view.update(cx, |view, _| view.config.chat.long_paste_as_file = false);
+    let program = Program::new();
+    let _stream = attach_with(&view, &program, idle(), cx);
+    poll(&view, &program, cx);
+    let text = "log line\n".repeat(40);
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    cx.simulate_keystrokes(paste_key());
+    cx.run_until_parked();
+    poll(&view, &program, cx);
+    let (draft, attached) = view.read_with(cx, |view, cx| {
+        let pane = view.chats.panes().next().unwrap();
+        let draft = pane.composer.as_ref().unwrap().read(cx).text().to_string();
+        (draft, pane.attachments.clone())
+    });
+    assert_eq!(draft, text);
+    assert!(attached.is_empty(), "{attached:?}");
 }
 
 #[gpui::test]
@@ -169,6 +207,7 @@ fn a_long_queue_keeps_the_composer_in_the_pane(cx: &mut TestAppContext) {
     transcript.status = Status::Working;
     transcript.queued = (0..20)
         .map(|n| sheprd_chat_protocol::Queued {
+            edit_token: None,
             guest: None,
             attachments: Vec::new(),
             id: sheprd_chat_protocol::CommandId::random(),
@@ -206,6 +245,7 @@ fn a_steered_prompt_cannot_be_withdrawn_or_sent_now(cx: &mut TestAppContext) {
     transcript.queued = [true, false]
         .into_iter()
         .map(|steered| sheprd_chat_protocol::Queued {
+            edit_token: None,
             guest: None,
             attachments: Vec::new(),
             id: sheprd_chat_protocol::CommandId::random(),
@@ -217,6 +257,7 @@ fn a_steered_prompt_cannot_be_withdrawn_or_sent_now(cx: &mut TestAppContext) {
     let waiting = transcript.queued[1].id;
     transcript.turn = Some(sheprd_chat_protocol::Turn { started_ms: 1 });
     transcript.session = Some(sheprd_chat_protocol::SessionInfo {
+        restored_entries: Default::default(),
         can_steer: true,
         continued: None,
         cwd: None,

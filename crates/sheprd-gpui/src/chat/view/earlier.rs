@@ -20,25 +20,74 @@ impl SheprdWindow {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let fold = self.chats.pane(pane_id).and_then(|chat| chat.earlier());
-        let Some(fold) = fold else {
-            return self.render_chat_entry_shown(pane_id, index, cx);
+        let shown = |cx: &mut Context<Self>| {
+            let entry = self.render_chat_entry_shown(pane_id, index, cx);
+            let Some(chat) = self.chats.pane(pane_id) else {
+                return entry;
+            };
+            let Some(key) = chat
+                .session
+                .transcript()
+                .entries
+                .get(index)
+                .and_then(|e| chat.tool_pane.ends.get(&e.id))
+            else {
+                return entry;
+            };
+            div()
+                .w_full()
+                .child(entry)
+                .child(self.chat_column(self.render_tool_pane(chat, *key, false, cx)))
+                .into_any_element()
         };
-        if fold.hides(index) {
+        let fold = self.chats.pane(pane_id).and_then(|chat| chat.earlier());
+        if let Some(fold) = fold
+            && fold.hides(index)
+        {
             return div().into_any_element();
         }
-        let row = self.render_chat_entry_shown(pane_id, index, cx);
-        if index != fold.start {
-            return row;
+        let mut row = shown(cx);
+        if let Some(fold) = fold
+            && index == fold.start
+        {
+            // Full width, as a row alone is: a prompt keeps its side.
+            row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.render_chat_earlier(pane_id, fold, cx))
+                .child(row)
+                .into_any_element();
         }
-        // Full width, as a row alone is: a prompt keeps its side.
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(self.render_chat_earlier(pane_id, fold, cx))
-            .child(row)
-            .into_any_element()
+        // A device or virtual machine the chat used shows under the call that
+        // used it.
+        for viewer in [
+            self.render_chat_machine_inline(pane_id, index, cx),
+            self.render_chat_display_inline(pane_id, index, cx),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(viewer)
+                .into_any_element();
+        }
+        if index == 0
+            && let Some(header) = self.render_chat_history_header(pane_id, cx)
+        {
+            row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(row)
+                .into_any_element();
+        }
+        row
     }
 
     fn render_chat_earlier(
@@ -85,6 +134,7 @@ impl SheprdWindow {
         let rule = Entry {
             id,
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 duration_ms: 0,
                 ended_ms: None,
                 end: TurnEnd::Done,

@@ -1,15 +1,28 @@
 pub const HELP: &str = "\
-sheprd-automate: scheduled and manual scripts for Herdr
+sheprd-automate: scheduled and manual scripts for Sheprd
 
 Writing scripts:
   check FILE                 Load a script and print its plan, or what is wrong
+  check-draft NAME           Plan Luau from stdin without saving or running it
   steps                      List the steps a script can call
+                             chat_task targets one checkout or native chat.
+                             Disable its script to stop a linked PR watch.
+  samples                    List built-in sample automations
+  install-sample ID [--repo PATH]
+                             Copy a sample into PATH/.herdr/automations and register PATH,
+                             or into the personal folder to run on every registered repository
 
 Running them on this host:
   approve FILE [--hash H]    Approve a script's exact text after reading its plan
   status | list              Scripts, their state and next firing, recent runs
-  run-now SCRIPT [--trigger NAME|N]
-                             Start a trigger by hand (any trigger, any time)
+  run-now SCRIPT [--trigger NAME|N] [--space ID|PATH... | --confirmed-space JSON | --pane ID... | --pr [REPO#]N... | --issue [REPO#]N... | --repo PATH... | --file PATH...]
+                             Start a trigger or action by hand on 1..N items
+  graph check FILE           Validate JSON with id and tasks (name, script, after)
+  graph submit FILE          Confirm once on a terminal. Each approved manual script
+                             must have one bound chat_task. Direct dependents receive
+                             up to 4096 bytes of each successful final answer.
+  graph show ID              Task states, dependencies and run IDs
+  graph cancel ID            Cancel pending tasks. Use stop RUN for active workers.
   pause|resume SCRIPT|--all  Stop or restart scheduling
   disable|enable SCRIPT      Turn a script off or back on
   runs [SCRIPT] | runs show RUN
@@ -19,8 +32,12 @@ Running them on this host:
   stop RUN                   Stop a running run
   usage [SCRIPT] [--since 24h|7d|30d|all] [--by script|run|step]
                              Tokens, CPU and memory
+  personal put|remove NAME [--sha256 H]
+                             Write (from stdin) or remove a synced personal script
+  caps tokens-per-day N       Cap the tokens all scripts on this host use per day
   repo add|remove|list [PATH]
-                             Repositories whose .herdr/automations are loaded
+                             Repositories automations run on: their .herdr/automations
+                             are loaded, and personal scripts go through them
   watch                      A live dashboard; Ctrl-C to leave
 
 The daemon:
@@ -37,14 +54,14 @@ declares caps and triggers; each trigger's function calls steps, in order.
 Steps are a script's only effects: there is no clock, randomness, file,
 network, process or require.
 
-  herdr.caps { agents_per_run = 1, tokens_per_day = 2_000_000, wall_time = \"3h\" }
+  sheprd.caps { agents_per_run = 1, tokens_per_day = 2_000_000, wall_time = \"3h\" }
 
-  herdr.at(\"03:00\", { days = \"mon-fri\", tz = \"Europe/Paris\" }, function(fire) ... end)
-  herdr.every(\"6h\", function(fire) ... end)
-  herdr.cron(\"*/15 9-17 * * mon-fri\", function(fire) ... end)
-  herdr.manual({ name = \"deploy\" }, function(fire) ... end)
+  sheprd.at(\"03:00\", { days = \"mon-fri\", tz = \"Europe/Paris\" }, function(fire) ... end)
+  sheprd.every(\"6h\", function(fire) ... end)
+  sheprd.cron(\"*/15 9-17 * * mon-fri\", function(fire) ... end)
+  sheprd.manual({ name = \"deploy\" }, function(fire) ... end)
 
-Every trigger can also be started by hand; herdr.manual has no schedule.
+Every trigger can also be started by hand; sheprd.manual has no schedule.
 Triggers take an optional { name = \"...\" }.
 
 A step that fails stops the run, unless called with { check = false }: then
@@ -54,7 +71,7 @@ Steps also take { timeout = \"30m\" }.
 What a script cannot know reaches it as tokens it can pass along but not
 read: fire.date is \"{date}\", fire.time is \"{time}\", and a result's log_tail
 is \"{log_tail:N}\" for step N. The runner fills them in when it runs a step;
-in a sh command they become \"$HERDR_...\" variables. So the plan, which tries
+in a sh command they become \"$SHEPRD_...\" variables. So the plan, which tries
 every combination of unchecked results, is every path the script can take,
 and a run that leaves it is halted.
 

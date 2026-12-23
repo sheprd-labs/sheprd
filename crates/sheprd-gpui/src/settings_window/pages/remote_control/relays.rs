@@ -5,8 +5,11 @@
 // i18n: migrated
 
 mod deploy;
+mod share;
 mod token;
 
+#[cfg(test)]
+pub(in crate::settings_window) use share::share_line;
 pub(in crate::settings_window) use token::TokenPrompt;
 
 use super::{Edit, SettingsWindow, ui};
@@ -47,6 +50,8 @@ pub(in crate::settings_window) enum Offered {
 pub(in crate::settings_window) enum Standing {
     /// The daemon does not run, so it reports nothing.
     Off,
+    /// Configured, not connected until a paired device can use it.
+    Standby,
     /// With the round trip in milliseconds, once measured.
     Listening(Option<u32>),
     Connecting,
@@ -69,6 +74,7 @@ impl Standing {
         });
         match reported.map(|reported| &reported.state) {
             Some(RelayState::Listening { rtt_ms }) => Self::Listening(*rtt_ms),
+            Some(RelayState::Standby) => Self::Standby,
             Some(RelayState::Connecting) => Self::Connecting,
             Some(RelayState::Failed { error }) => Self::Failed(error.clone()),
             None => Self::Unreported,
@@ -81,6 +87,7 @@ impl Standing {
             Self::Off => fl!("settings-remote-while-running"),
             Self::Listening(None) => fl!("settings-remote-relay-listening"),
             Self::Listening(Some(ms)) => fl!("settings-remote-relay-listening-rtt", ms = ms),
+            Self::Standby => fl!("settings-remote-relay-standby"),
             Self::Connecting => fl!("settings-remote-relay-connecting"),
             Self::Failed(error) => fl!(
                 "settings-remote-relay-failed",
@@ -91,13 +98,13 @@ impl Standing {
     }
 
     /// The row's dot: green while listening, red once failed, yellow while
-    /// connecting, and quiet when there is nothing to say.
+    /// connecting, and quiet while standing by or with nothing to say.
     fn color(&self, theme: &Theme) -> u32 {
         match self {
             Self::Listening(_) => theme.ink(theme.palette[2]),
             Self::Failed(_) => theme.ink(theme.palette[1]),
             Self::Connecting => theme.ink(theme.palette[3]),
-            Self::Off | Self::Unreported => theme.muted,
+            Self::Off | Self::Standby | Self::Unreported => theme.muted,
         }
     }
 }
@@ -149,7 +156,7 @@ impl SettingsWindow {
     fn lists_relay(&self, address: &str) -> bool {
         self.config
             .remote
-            .relays
+            .relays()
             .iter()
             .any(|Relay { endpoint, .. }| {
                 endpoint == address || relay_address(endpoint).is_ok_and(|it| it == address)
@@ -160,7 +167,7 @@ impl SettingsWindow {
         if self.lists_relay(&relay.endpoint) {
             return;
         }
-        let mut relays = self.config.remote.relays.clone();
+        let mut relays = self.config.remote.relays().to_vec();
         relays.push(relay);
         self.save_remote(Edit::Relays(relays), cx);
     }
@@ -179,7 +186,7 @@ impl SettingsWindow {
         let Offered::Listed(listed) = &self.remote.offered else {
             return;
         };
-        let mut relays = self.config.remote.relays.clone();
+        let mut relays = self.config.remote.relays().to_vec();
         let mut changed = false;
         for relay in &mut relays {
             let Ok(address) = relay_address(&relay.endpoint) else {
@@ -267,7 +274,7 @@ impl SettingsWindow {
         if !listed.expired(now) {
             return false;
         }
-        let expired = sheprd_relay::directory::Error::Expired {
+        let expired = sheprd_relay_directory::Error::Expired {
             expires: listed.expires,
         };
         self.remote.offered = Offered::Failed(public_relays::Error::from(expired).localize());
@@ -281,7 +288,7 @@ impl SettingsWindow {
         index: usize,
         cx: &mut Context<Self>,
     ) {
-        let mut relays = self.config.remote.relays.clone();
+        let mut relays = self.config.remote.relays().to_vec();
         if index < relays.len() {
             let removed = relays.remove(index);
             self.remove_relay_and_token(relays, removed.endpoint, cx);
@@ -320,7 +327,7 @@ impl SettingsWindow {
 
     pub(super) fn remote_relays(&self, health: &Health, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
-        let relays = &self.config.remote.relays;
+        let relays = self.config.remote.relays();
         let idle = !self.busy();
         let (linked, token_row) = (self.linked_relay_row(cx), self.relay_token_row(cx));
         let rows = relays.iter().enumerate().map(|(index, relay)| {
@@ -330,6 +337,24 @@ impl SettingsWindow {
                 |name| crate::notifications::safe_text(name, 64),
             );
             let standing = Standing::of(&relay.endpoint, health);
+            let reconnect = matches!(standing, Standing::Failed(_)).then(|| {
+                let can_reconnect = idle && !crate::remote::Supervisor::busy(cx);
+                ui::button(
+                    theme,
+                    format!("remote-relay-{index}-reconnect"),
+                    fl!("settings-remote-relay-reconnect"),
+                    can_reconnect,
+                )
+                .aria_label(fl!(
+                    "settings-remote-relay-reconnect-label",
+                    relay = name.clone()
+                ))
+                .when(can_reconnect, |button| {
+                    button.on_click(cx.listener(|_, _, _, cx| {
+                        crate::remote::Supervisor::restart(cx);
+                    }))
+                })
+            });
             let remove = ui::button(
                 theme,
                 format!("remote-relay-{index}-remove"),
@@ -361,12 +386,13 @@ impl SettingsWindow {
                     this.ask_relay_token(endpoint.clone(), cx);
                 }))
             });
-            ui::row(theme, format!("remote-relay-{index}"), name)
+            let mut row = ui::row(theme, format!("remote-relay-{index}"), name)
                 .dot(standing.color(theme))
-                .description(relay_line(relay, &standing))
-                .control(token)
-                .control(remove)
-                .into_any_element()
+                .description(relay_line(relay, &standing));
+            if let Some(reconnect) = reconnect {
+                row = row.control(reconnect);
+            }
+            row.control(token).control(remove).into_any_element()
         });
         let add = ui::button(
             theme,
@@ -381,28 +407,37 @@ impl SettingsWindow {
             .debug_selector(|| "remote-relay-address".into())
             .children(self.remote.relay.clone());
         let none = relays.is_empty();
-        let list = div()
-            .flex()
-            .flex_col()
-            .child(
-                ui::row(theme, "remote-relays", fl!("settings-remote-relays")).description(
-                    if none {
-                        fl!("settings-remote-relays-none")
-                    } else {
-                        fl!("settings-remote-relays-note")
-                    },
-                ),
-            )
-            .children(linked);
         // No relay yet: deploying one and adding one sit side by side.
         // Once one is listed, Add keeps its row and deploying moves under it.
         let list = if none {
+            let mut summary_rows = vec![
+                ui::row(theme, "remote-relays", fl!("settings-remote-relays"))
+                    .description(fl!("settings-remote-relays-none")),
+            ];
+            if let Some(linked) = linked {
+                summary_rows.push(linked);
+            }
             // A relay just added may ask for its token before the list
             // the daemon restarts with names it.
-            list.child(self.relay_start(field, add)).children(token_row)
+            if let Some(token_row) = token_row {
+                summary_rows.push(token_row);
+            }
+            div()
+                .flex()
+                .flex_col()
+                .child(ui::rows_card(theme, summary_rows))
+                .child(self.relay_start(field, add, cx))
         } else {
-            list.children(rows)
+            ui::card(theme)
+                .child(
+                    ui::row(theme, "remote-relays", fl!("settings-remote-relays"))
+                        .description(fl!("settings-remote-relays-note")),
+                )
+                .children(linked)
+                .children(rows)
                 .children(token_row)
+                .child(self.relay_share_row(cx))
+                .children(self.relay_departed_row(cx))
                 .child(
                     ui::row(theme, "remote-relay-add", fl!("settings-remote-relay-add"))
                         .description(if self.remote.relay_invalid {
@@ -413,7 +448,7 @@ impl SettingsWindow {
                         .control(field.w(px(260.)).flex_none())
                         .control(add),
                 )
-                .child(self.relay_deploy_row())
+                .child(self.relay_deploy_row().last())
         };
         div()
             .flex()
@@ -443,7 +478,7 @@ impl SettingsWindow {
                 fl!("settings-remote-public-relays-setup"),
                 true,
             )
-            .on_click(|_, _, cx| cx.open_url(sheprd_relay::directory::SETUP_URL))
+            .on_click(|_, _, cx| cx.open_url(sheprd_relay_directory::SETUP_URL))
         };
         let header = match &self.remote.offered {
             Offered::Unknown | Offered::Loading => {
@@ -472,6 +507,7 @@ impl SettingsWindow {
             Offered::Listed(listed) => listed.relays.as_slice(),
             _ => &[],
         };
+        let total = offered.len();
         let rows = offered.iter().enumerate().map(|(index, relay)| {
             let added = self.lists_relay(&relay.address);
             let title = public_title(relay);
@@ -494,9 +530,13 @@ impl SettingsWindow {
             });
             ui::row(theme, format!("remote-public-relay-{index}"), title)
                 .description(crate::notifications::safe_text(&relay.address, 200))
+                .when(index + 1 == total, ui::Row::last)
                 .control(button)
                 .into_any_element()
         });
-        div().flex().flex_col().child(header).children(rows)
+        ui::card(theme)
+            .mt(px(10.))
+            .child(header.when(total == 0, ui::Row::last))
+            .children(rows)
     }
 }

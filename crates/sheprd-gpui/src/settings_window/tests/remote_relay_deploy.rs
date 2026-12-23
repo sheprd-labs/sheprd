@@ -4,13 +4,13 @@
 use super::remote_control::{click, draw, page};
 use super::*;
 use crate::config::{preferences::Preference, remote::Edit};
-use sheprd_relay::directory::DEPLOY_URL;
+use sheprd_relay_directory::DEPLOY_URL;
 
 const HOME: &str = "https://relay.example.org";
 
 fn with_relay(view: &Entity<SettingsWindow>, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
-        view.config.remote.relays = vec![HOME.into()];
+        view.config.remote.relays = Some(vec![HOME.into()]);
         cx.notify();
     });
     draw(cx);

@@ -22,6 +22,8 @@ use std::{
 
 /// How often the dialog asks where the pairing stands.
 pub const POLL: Duration = Duration::from_secs(1);
+/// Faster poll once a nearby device has agreed on a code and is claiming next.
+pub const NEARBY_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -99,6 +101,8 @@ pub struct Pairing {
     /// The hosts ticked when the user allowed the phone, for it to be
     /// paired with too.
     hosts: Vec<control::hosts::HostId>,
+    /// The hosts the dialog listed that the user left unticked.
+    declined: Vec<control::hosts::HostId>,
     /// The dialog's "Share GitHub sign-in with this phone" switch.
     share_github: bool,
     /// The fleet the dialog's fleet line agreed to, hex, when it showed
@@ -122,6 +126,7 @@ impl Pairing {
             last_poll: None,
             preferred_address: None,
             hosts: Vec::new(),
+            declined: Vec::new(),
             share_github: true,
             fleet: None,
             link: Link::None,
@@ -141,6 +146,12 @@ impl Pairing {
     /// The dialog's switch, read when the approval is sent.
     pub fn set_share_github(&mut self, share: bool) {
         self.share_github = share;
+    }
+
+    /// The hosts the dialog listed and the user left unticked, sent with
+    /// an Allow so they keep asking even if the daemon stops listing them.
+    pub fn set_declined(&mut self, declined: Vec<control::hosts::HostId>) {
+        self.declined = declined;
     }
 
     /// The fleet an approval agrees to, as the dialog's fleet line says:
@@ -205,9 +216,16 @@ impl Pairing {
         if self.in_flight {
             return None;
         }
+        let poll_interval = match &self.phase {
+            Phase::Showing {
+                nearby_code: Some(_),
+                ..
+            } => NEARBY_POLL,
+            _ => POLL,
+        };
         let poll_due = self
             .last_poll
-            .is_none_or(|last| now.saturating_duration_since(last) >= POLL);
+            .is_none_or(|last| now.saturating_duration_since(last) >= poll_interval);
         let request = match &self.phase {
             Phase::Requesting => Request::Pair,
             // The daemon voids the old token when it mints the next one.
@@ -224,6 +242,11 @@ impl Pairing {
                 code: code.clone(),
                 hosts: if *allow {
                     self.hosts.clone()
+                } else {
+                    Vec::new()
+                },
+                declined: if *allow {
+                    self.declined.clone()
                 } else {
                     Vec::new()
                 },

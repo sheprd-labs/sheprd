@@ -1,7 +1,65 @@
 name: Release
-run-name: Release ${{ inputs.channel }} @ ${{ inputs.expected_sha }} [${{ inputs.request_id }}]
+run-name: Release ${{ inputs.channel || 'beta' }} @ ${{ inputs.expected_sha || github.sha }} [${{ inputs.request_id || 'main' }}]
 
+# Every merge to main that changes the desktop app publishes a beta. A stable
+# release is dispatched (just release) or promoted from a beta (promote.yml).
 on:
+  push:
+    branches: [main]
+    paths:
+      # What ci-changes.sh calls code. Keep it identical to ci.yml's
+      # push list: ci-gate needs a full CI run for the same commit.
+      - 'crates/**'
+      - 'assets/**'
+      # The macOS helpers and the agents the app installs in virtual machines.
+      - 'macos/**'
+      - 'linux/**'
+      - 'LICENSE'
+      - 'NOTICE'
+      - '.cargo/**'
+      # Scripts the native jobs run or crate tests read (ci-changes.sh).
+      - 'scripts/ci-changes.sh'
+      - 'scripts/ci-scope.py'
+      - 'scripts/ci-clean-self-hosted.sh'
+      - 'scripts/install-linux-deps.sh'
+      - 'scripts/install-herdr-windows.py'
+      - 'scripts/set-display-resolution.ps1'
+      - 'scripts/capture-native-x11.py'
+      - 'scripts/test-share-viewer.py'
+      - 'scripts/test-updater.py'
+      - 'scripts/update-manifest.py'
+      - 'scripts/relay-image.sh'
+      - 'scripts/tests/test_remote_browser_feedback.py'
+      # What a release builds, packages and publishes with.
+      - 'scripts/release/**'
+      - '!scripts/release/tests/**'
+      - '!scripts/release/dispatch.sh'
+      - '!scripts/release/test-release-security.py'
+      - '!scripts/release/check-commit-messages.py'
+      - '.github/actions/**'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/nix.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'rustfmt.toml'
+      - '.rustfmt.toml'
+      - 'clippy.toml'
+      - '.clippy.toml'
+      - 'justfile'
+      - 'mise.toml'
+      - 'cliff.toml'
+      - '!**/*.md'
+      - '!assets/social-preview-*'
+      - '!assets/icons/sheprd-icon-badge.*'
+      # Embedded in, shipped with, or tested by the crates, Markdown and all.
+      - 'crates/*/prompts/**'
+      - 'crates/sheprd-gpui/SOUND-NOTICE.md'
+      - 'crates/sheprd-protocol/NOTICE.md'
+      - 'skills/**'
+      - 'website/site/relays.json'
+      - 'website/site/relays.json.asc'
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -24,9 +82,12 @@ on:
 
 permissions: {}
 
-# Serialize publication and tap updates across versions; never cancel a signer.
+# A merge never cancels the beta still going: it finishes, and only the newest
+# merge waits behind it (GitHub replaces a pending run with a newer one).
+# Dispatched releases keep their own group, serialized with promote.yml, and
+# are never cancelled, by a merge or by each other.
 concurrency:
-  group: manual-release
+  group: ${{ github.event_name == 'push' && 'main-beta' || 'manual-release' }}
   cancel-in-progress: false
 
 defaults:
@@ -37,9 +98,9 @@ jobs:
   audit:
     name: Release Workflow Security
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.repository == 'sheprd-labs/sheprd' &&
-      startsWith(github.ref, 'refs/heads/release/') &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -50,7 +111,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
           online-audits: false
@@ -58,9 +119,9 @@ jobs:
   validate:
     needs: audit
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.repository == 'sheprd-labs/sheprd' &&
-      startsWith(github.ref, 'refs/heads/release/') &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -79,9 +140,9 @@ jobs:
       - id: validate
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          EXPECTED_SHA: ${{ github.event_name == 'push' && github.sha || inputs.expected_sha }}
           REQUEST_ID: ${{ inputs.request_id }}
-          CHANNEL: ${{ inputs.channel }}
+          CHANNEL: ${{ github.event_name == 'push' && 'beta' || inputs.channel }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -90,14 +151,25 @@ jobs:
           [[ "$EXPECTED_SHA" == "$GITHUB_SHA" ]]
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
           # Dispatched from release/<sha>, so merges to main cannot cancel this
-          # release's CI; the commit must still be one main has reached.
-          [[ "$GITHUB_REF" == "refs/heads/release/$EXPECTED_SHA" ]]
+          # release's CI; the commit must still be one main has reached. A
+          # merge's beta runs on main itself, queued behind the one still going.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$CHANNEL" == beta ]]
+          else
+            [[ "$GITHUB_REF" == "refs/heads/release/$EXPECTED_SHA" ]]
+          fi
           [[ "$(gh api "repos/sheprd-labs/sheprd/compare/$EXPECTED_SHA...main" --jq .status)" =~ ^(identical|ahead)$ ]]
-          # The calendar version is derived here, never dispatched: today's UTC
-          # date and the next same-day counter after the tags GitHub already has.
+          # The calendar version is derived here, never dispatched: the commit's
+          # UTC date and this run's number, which no other run has. A rerun keeps
+          # both, so one on a later day never puts an older commit ahead.
+          day=$(TZ=UTC git show -s --date=format-local:%Y%m%d --format=%cd HEAD)
           version=$(gh api --paginate repos/sheprd-labs/sheprd/git/matching-refs/tags/v --jq '.[].ref' |
-            python3 scripts/release/next-version.py "$(date -u +%Y%m%d)")
+            python3 scripts/release/next-version.py "$day" "$GITHUB_RUN_NUMBER")
           [[ "$version" =~ ^[1-9][0-9]{7}\.[1-9][0-9]*$ ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            latest=$(gh api repos/sheprd-labs/sheprd/releases/latest --jq .tag_name)
+            python3 scripts/release/check-stable-order.py "v$version" "$latest"
+          fi
           printf 'version=%s\nsha=%s\nchannel=%s\n' "$version" "$EXPECTED_SHA" "$CHANNEL" >> "$GITHUB_OUTPUT"
           printf 'Publishing %s v%s\n' "$CHANNEL" "$version"
       - name: Validate embedded updater public key
@@ -128,10 +200,14 @@ jobs:
   ci-gate:
     needs: validate
     if: >-
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # On main a merge's CI waits behind the run already going, so this can
+    # last for two full runs.
+    timeout-minutes: 350
     permissions:
       actions: read
       contents: read
@@ -152,7 +228,9 @@ jobs:
   nix:
     needs: validate
     if: >-
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso'
     permissions:
       contents: read
@@ -192,7 +270,7 @@ jobs:
       - name: Require Rosetta for the x86_64 executable
         if: matrix.arch == 'x86_64'
         run: arch -x86_64 /usr/bin/true || sudo softwareupdate --install-rosetta --agree-to-license
-      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate --target "$TARGET"
+      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-vm -p sheprd-machine-broker -p sheprd-vm-menubar --target "$TARGET"
       # Nearby pairing's Bluetooth side, in Swift; the app starts it beside
       # its executable while the pairing dialog is open.
       - run: bash scripts/release/build-nearby.sh "$TARGET"
@@ -212,6 +290,13 @@ jobs:
       - run: '"target/$TARGET/release/sheprd-remote-control" --version'
       # Automations run in the sheprd-automate beside it.
       - run: '"target/$TARGET/release/sheprd-automate" --version'
+      # Notifications post from the sheprd-notify beside it while it is closed.
+      - run: '"target/$TARGET/release/sheprd-notify" --version'
+      # Virtual machines run in the sheprd-vm service.
+      - run: '"target/$TARGET/release/sheprd-vm" --version'
+      # Optional external MCP broker and macOS menu bar helper.
+      - run: '"target/$TARGET/release/sheprd-machine-broker" --version'
+      - run: '"target/$TARGET/release/sheprd-vm-menubar" --version'
       - run: '"target/$TARGET/release/herdr-core" --version'
       # Sheprd installs this thin sheprd-relay-agent on Macs of this
       # architecture it shares as a fleet's plain host. The sign job signs
@@ -219,7 +304,7 @@ jobs:
       - name: Build sheprd-relay-agent for other Macs
         run: bash scripts/release/build-agent.sh "$TARGET" "target/$TARGET/release/sheprd-relay-agent"
       - name: Install the notice generator
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.2
           fallback: none
@@ -233,6 +318,10 @@ jobs:
             target/${{ matrix.target }}/release/sheprd-acp
             target/${{ matrix.target }}/release/sheprd-remote-control
             target/${{ matrix.target }}/release/sheprd-automate
+            target/${{ matrix.target }}/release/sheprd-notify
+            target/${{ matrix.target }}/release/sheprd-vm
+            target/${{ matrix.target }}/release/sheprd-machine-broker
+            target/${{ matrix.target }}/release/sheprd-vm-menubar
             target/${{ matrix.target }}/release/sheprd-nearby
             target/${{ matrix.target }}/release/herdr-core
             target/${{ matrix.target }}/release/herdr-core-licenses.txt
@@ -275,7 +364,7 @@ jobs:
       - name: Require the declared native target
         run: |
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
-      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-nearby --target "$TARGET"
+      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-nearby --target "$TARGET"
       # Herdr 2 terminals run in the pinned herdr-core beside it, fetched
       # and checked against its checksum in herdr-core.json.
       - run: python3 scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"
@@ -286,11 +375,13 @@ jobs:
       - run: '"target/$TARGET/release/sheprd-remote-control" --version'
       # Automations run in the sheprd-automate beside it.
       - run: '"target/$TARGET/release/sheprd-automate" --version'
+      # Notifications post from the sheprd-notify beside it while it is closed.
+      - run: '"target/$TARGET/release/sheprd-notify" --version'
       # Nearby pairing and presence run the sheprd-nearby beside it.
       - run: '"target/$TARGET/release/sheprd-nearby" --version'
       - run: '"target/$TARGET/release/herdr-core" --version'
       - name: Install the notice generator
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.2
           fallback: none
@@ -392,7 +483,7 @@ jobs:
       - name: Require the declared native target
         run: |
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
-      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-nearby --target "$TARGET"
+      - run: cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-nearby --target "$TARGET"
       # Herdr 2 terminals run in the pinned herdr-core beside it; ARM64 gets
       # the x64 build, which Windows on ARM runs.
       - run: python scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"
@@ -400,10 +491,11 @@ jobs:
       - run: '"target/$TARGET/release/sheprd-acp.exe" --help'
       - run: '"target/$TARGET/release/sheprd-remote-control.exe" --version'
       - run: '"target/$TARGET/release/sheprd-automate.exe" --version'
+      - run: '"target/$TARGET/release/sheprd-notify.exe" --version'
       - run: '"target/$TARGET/release/sheprd-nearby.exe" --version'
       - run: '"target/$TARGET/release/herdr-core.exe" --version'
       - name: Install the notice generator
-        uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.2
           fallback: none
@@ -439,7 +531,9 @@ jobs:
     name: Windows signing (${{ matrix.target }})
     needs: [validate, windows, ci-gate]
     if: >-
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso' &&
       needs.validate.outputs.windows_signed == 'true'
     strategy:
@@ -489,6 +583,7 @@ jobs:
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\sheprd-acp.exe
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\sheprd-remote-control.exe
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\sheprd-automate.exe
+            ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\sheprd-notify.exe
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\sheprd-nearby.exe
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\herdr-core.exe
             ${{ runner.temp }}\signing\Sheprd-${{ needs.validate.outputs.version }}-${{ matrix.target }}\herdr-gpui.exe
@@ -579,7 +674,9 @@ jobs:
           persist-credentials: false
       - run: cargo install git-cliff --locked --version 2.12.0
       # Betas that were never promoted fold into this release's notes, so a
-      # stable release lists everything since the previous stable one.
+      # stable release lists everything since the previous stable one. So does
+      # the tag of a beta cancelled before it published: any tag without a
+      # published stable release counts as a beta.
       - name: Generate the changelog and release notes from git history
         env:
           GH_TOKEN: ${{ github.token }}
@@ -587,14 +684,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release-notes
-          # A plain assignment, so `set -e` stops on a failed request instead
-          # of silently dropping the betas and shortening the notes.
-          prereleases=$(gh api --paginate repos/sheprd-labs/sheprd/releases \
-            --jq '.[] | select(.prerelease and (.draft | not)) | .tag_name')
+          # Plain assignments, so `set -e` stops on a failed request instead
+          # of silently changing what the notes cover.
+          stable=$(gh api --paginate repos/sheprd-labs/sheprd/releases \
+            --jq '.[] | select((.prerelease or .draft) | not) | .tag_name')
+          tags=$(git tag --list 'v*')
           betas=()
           while IFS= read -r tag; do
-            if [[ -n "$tag" ]]; then betas+=("$tag"); fi
-          done <<< "$prereleases"
+            [[ "$tag" =~ ^v[1-9][0-9]{7}\.[1-9][0-9]*$ ]] || continue
+            grep -Fxq -- "$tag" <<< "$stable" || betas+=("$tag")
+          done <<< "$tags"
           bash scripts/release/generate-changelog.sh "$VERSION" release-notes ${betas[@]+"${betas[@]}"}
           cat release-notes/RELEASE_NOTES.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -639,7 +738,9 @@ jobs:
     # skipped need skips this job unless its condition checks results itself.
     if: >-
       !cancelled() &&
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso' &&
       needs.validate.result == 'success' && needs.ci-gate.result == 'success' &&
       needs.nix.result == 'success' &&
@@ -671,7 +772,7 @@ jobs:
       - name: Assemble without executing the downloaded binaries
         run: |
           mkdir dist
-          chmod +x binaries/arm64/sheprd binaries/x86_64/sheprd binaries/arm64/sheprd-acp binaries/x86_64/sheprd-acp binaries/arm64/sheprd-remote-control binaries/x86_64/sheprd-remote-control binaries/arm64/sheprd-automate binaries/x86_64/sheprd-automate binaries/arm64/herdr-core binaries/x86_64/herdr-core binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby
+          chmod +x binaries/arm64/sheprd binaries/x86_64/sheprd binaries/arm64/sheprd-acp binaries/x86_64/sheprd-acp binaries/arm64/sheprd-remote-control binaries/x86_64/sheprd-remote-control binaries/arm64/sheprd-automate binaries/x86_64/sheprd-automate binaries/arm64/herdr-core binaries/x86_64/herdr-core binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby binaries/arm64/sheprd-notify binaries/x86_64/sheprd-notify binaries/arm64/sheprd-vm binaries/x86_64/sheprd-vm binaries/arm64/sheprd-machine-broker binaries/x86_64/sheprd-machine-broker binaries/arm64/sheprd-vm-menubar binaries/x86_64/sheprd-vm-menubar
           # sheprd-relay-agent ships outside the app, one thin build each,
           # signed below with the app and packed with the Linux builds.
           mkdir host-agents
@@ -831,7 +932,9 @@ jobs:
     # Like sign: the Windows signing jobs may be skipped, never failed.
     if: >-
       !cancelled() &&
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso' &&
       needs.validate.result == 'success' && needs.sign.result == 'success' &&
       needs.linux.result == 'success' && needs.metadata.result == 'success' &&
@@ -839,7 +942,8 @@ jobs:
        (needs.validate.outputs.windows_signed == 'false' && needs.windows-sign.result == 'skipped' &&
         needs.windows-smoke.result == 'skipped'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Downloads take about five minutes; the rest leaves Sigstore's retries room.
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: read
@@ -886,7 +990,7 @@ jobs:
       # verify-release.sh are all defined in terms of the .sig/.crt sidecars, so
       # pin the last v2 rather than silently changing what a release publishes.
       # Migrating to bundles is a deliberate change to the verification contract.
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v2.6.5'
       # Deliberately execute the action from the already SHA-validated checkout.
@@ -937,7 +1041,9 @@ jobs:
   publish:
     needs: [validate, attest, changelog]
     if: >-
-      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.repository == 'sheprd-labs/sheprd' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/'))) &&
       github.actor == 'penso' && github.triggering_actor == 'penso'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -969,6 +1075,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Again here: rerunning only the failed jobs skips validate, and a
+          # newer stable release may have come out since.
+          if [[ "$CHANNEL" == stable ]]; then
+            latest=$(gh api repos/sheprd-labs/sheprd/releases/latest --jq .tag_name)
+            python3 scripts/release/check-stable-order.py "v$VERSION" "$latest"
+          fi
           python3 - <<'PY'
           import os, urllib.error, urllib.request
           tag = "v" + os.environ["VERSION"]
@@ -1095,3 +1207,68 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: python3 scripts/release/winget.py submit "$VERSION" final/SHA256SUMS "$(cat "$RUNNER_TEMP/komac-path")" "$RUNNER_TEMP/winget"
+
+  # Keep these steps identical in release.yml and promote.yml. Betas never
+  # reach the Microsoft Store: promote.yml submits one when it is promoted.
+  # Neither do unsigned releases.
+  msstore:
+    needs: [validate, publish]
+    if: >-
+      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.actor == 'penso' && github.triggering_actor == 'penso' &&
+      needs.validate.outputs.windows_signed == 'true' &&
+      needs.validate.outputs.channel == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: msstore
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      GH_REPO: sheprd-labs/sheprd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+      - name: Download the published checksums of the final installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh release view "v$VERSION" --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease == false'
+          [[ "$(gh api "repos/sheprd-labs/sheprd/git/ref/tags/v$VERSION" --jq .object.sha)" == "$RELEASE_SHA" ]]
+          gh release download "v$VERSION" --dir final --pattern SHA256SUMS
+      - name: Submit the published Windows installers to the Microsoft Store
+        env:
+          MSSTORE_TENANT_ID: ${{ vars.MSSTORE_TENANT_ID }}
+          MSSTORE_CLIENT_ID: ${{ vars.MSSTORE_CLIENT_ID }}
+          MSSTORE_CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          MSSTORE_SELLER_ID: ${{ vars.MSSTORE_SELLER_ID }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/release/msstore.py ]]; then
+            echo "::warning::Release v$VERSION predates scripts/release/msstore.py; skipping Store submission"
+            exit 0
+          fi
+          python3 scripts/release/msstore.py submit "$VERSION" final/SHA256SUMS
+
+  # Keep these steps identical in release.yml and promote.yml. Betas never
+  # update sheprd.org/download/*: promote.yml refreshes the site on promotion.
+  website:
+    needs: [validate, publish]
+    if: >-
+      github.repository == 'sheprd-labs/sheprd' && startsWith(github.ref, 'refs/heads/release/') &&
+      github.actor == 'penso' && github.triggering_actor == 'penso' &&
+      needs.validate.outputs.channel == 'stable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh website download redirects
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main --repo "$GITHUB_REPOSITORY"

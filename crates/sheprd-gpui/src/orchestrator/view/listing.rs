@@ -75,6 +75,17 @@ impl OrchestratorView {
             .retain(|key| specs.iter().any(|spec| spec.key == *key));
         specs.retain(|spec| !self.skipped_repos.contains(&spec.key));
         self.adopt_stores(&specs);
+        // Keep each repository's live workspace id current: a repo first seen
+        // through a Herdr 2 space or a workspace closed since moves onto the
+        // live Herdr 1 workspace as soon as one is available.
+        for repo in self.repos.iter_mut().filter(|repo| repo.remote.is_none()) {
+            if let Some(spec) = specs.iter().find(|spec| spec.key == repo.key) {
+                repo.request
+                    .workspace_id
+                    .clone_from(&spec.request.workspace_id);
+                repo.host.clone_from(&spec.host);
+            }
+        }
         let checkouts = self.repos.iter().filter(|repo| repo.remote.is_none());
         let same = specs.len() == checkouts.clone().count()
             && specs
@@ -240,10 +251,12 @@ impl OrchestratorView {
             .map(|key| self.pick_of(&key).unwrap_or(key))
             .collect();
         let open = self.detail.as_ref().map(|detail| &detail.key);
-        if self.revealed.as_ref() != open || self.tab != Tab::PullRequests {
+        if self.revealed.as_ref() != open {
             self.revealed = None;
         }
-        let revealed = self.revealed.as_deref();
+        // Owned, so the scopes can be applied while it is in hand.
+        let revealed = self.revealed.clone();
+        let revealed = revealed.as_deref();
         for (index, repo) in self.repos.iter_mut().enumerate() {
             let found = crate::orchestrator::naming::found_runs(
                 &repo.snapshot.items,
@@ -258,6 +271,13 @@ impl OrchestratorView {
                 Arc::new(repo.recorded_runs.iter().cloned().chain(found).collect())
             };
             repo.stand_ins = stand_ins(&repo.snapshot);
+            repo.review_request = repo.reading_login().and_then(|login| {
+                repo.snapshot.items.iter().position(|item| {
+                    item.state == "open"
+                        && rows::status_of(item, &repo.snapshot.pr_status)
+                            .is_some_and(|status| status.requests(login))
+                })
+            });
             let items = &repo.snapshot.items;
             let runs = Runs::new(&repo.snapshot.runs, &repo.snapshot.sessions, &self.live);
             let mut issues = rows::issue_rows(
@@ -321,8 +341,13 @@ impl OrchestratorView {
             } else {
                 Vec::new()
             };
+            let mut matched = if self.tab == Tab::Issues {
+                rows::issue_matches(items, &runs, &self.query, self.filters, self.sort)
+            } else {
+                Vec::new()
+            };
             if let Some(label) = &self.label {
-                for rows in [&mut issues, &mut tasks] {
+                for rows in [&mut issues, &mut tasks, &mut matched] {
                     rows.retain(|row| items[row.item].labels.iter().any(|has| has == label));
                     // A child kept without its parent stands on its own.
                     for row in rows {
@@ -331,12 +356,45 @@ impl OrchestratorView {
                     }
                 }
             }
-            for row in issues.iter_mut().chain(&mut pulls).chain(&mut tasks) {
+            if let Some(key) = revealed {
+                let ensure = |list: &mut Vec<ItemRow>, matches: fn(&Item) -> bool| {
+                    if let Some(at) = items
+                        .iter()
+                        .position(|item| matches(item) && item.key.canonical() == key)
+                        && !list.iter().any(|row| row.item == at)
+                    {
+                        list.push(ItemRow {
+                            repo: 0,
+                            item: at,
+                            depth: 0,
+                            children: None,
+                            run: runs.latest().get(key).copied(),
+                        });
+                    }
+                };
+                match self.tab {
+                    Tab::PullRequests => {}
+                    Tab::Issues => ensure(&mut issues, |item| item.pull_request.is_none()),
+                    Tab::Tasks => ensure(&mut tasks, |item| {
+                        item.pull_request.is_none() && item.key.source.provider == Provider::Beads
+                    }),
+                }
+            }
+            for row in issues
+                .iter_mut()
+                .chain(&mut pulls)
+                .chain(&mut tasks)
+                .chain(&mut matched)
+            {
                 row.repo = index;
             }
+            repo.issue_matches = matched;
             repo.issue_rows = issues;
             repo.pull_request_rows = pulls;
             repo.task_rows = tasks;
+        }
+        if self.tab == Tab::Issues {
+            self.apply_scope(revealed);
         }
         // The backends and projects picked narrow what every repository
         // lists, then all of it is one list.
@@ -373,9 +431,9 @@ impl OrchestratorView {
                 kept
             })
             .collect();
-        // The revealed pull request, when the pills hide it from every
-        // checkout, comes from the first listing it. One a picked checkout
-        // lists stays that checkout's row, which its open page reads.
+        // The revealed item, when the pills hide it from every checkout, comes
+        // from the first listing it. One a picked checkout lists stays that
+        // checkout's row, which its open page reads.
         let is_revealed =
             |row: &ItemRow| revealed == Some(self.row_item(row).key.canonical().as_str());
         if revealed.is_some()
@@ -383,7 +441,11 @@ impl OrchestratorView {
             && let Some(row) = self
                 .repos
                 .iter()
-                .flat_map(|repo| &repo.pull_request_rows)
+                .flat_map(|repo| match self.tab {
+                    Tab::Issues => &repo.issue_rows,
+                    Tab::PullRequests => &repo.pull_request_rows,
+                    Tab::Tasks => &repo.task_rows,
+                })
                 .find(|row| is_revealed(row))
             && let Some(list) = lists.get_mut(row.repo)
         {
@@ -421,13 +483,13 @@ impl OrchestratorView {
         self.number_chars = number_chars;
         self.lines = lines;
         self.revision += 1;
-        // A pill picked since may show the revealed pull request from
-        // another checkout: its open page follows its row, and loads the
-        // pull request there.
+        // A pill picked since may show the revealed item from another
+        // checkout: its open page follows its row, and reloads a pull request
+        // there.
         if let Some(key) = self.revealed.clone() {
             let before = self.active;
             self.activate(&key);
-            if self.active != before {
+            if self.active != before && self.tab == Tab::PullRequests {
                 self.reload_pull_request();
                 self.follow_pull_request();
             }
@@ -493,6 +555,72 @@ impl OrchestratorView {
                 matches!(line, rows::Line::Row(row) if self.row_item(row).key.canonical() == key)
             })
             .unwrap_or(0)
+    }
+
+    /// Automation context and drag label for the orchestrator item `key`.
+    pub(crate) fn item_automation_context(
+        &self,
+        key: &str,
+    ) -> Option<(
+        crate::automations::Machine,
+        crate::automations::ContextItem,
+        String,
+    )> {
+        let repo_idx = self.repo_of(key)?;
+        let repo = self.repos.get(repo_idx)?;
+        let machine = crate::automations::Machine::of(&repo.request.target)?;
+        let item = self.item(key)?;
+        let repo_path = (!repo.request.checkout.is_empty()).then(|| repo.request.checkout.clone());
+        if let Some(pr) = &item.pull_request {
+            let label = format!("PR #{} · {}", pr.number, item.title);
+            return Some((
+                machine,
+                crate::automations::ContextItem::Pr {
+                    repo: item.key.source.repository.clone(),
+                    number: pr.number,
+                    space_id: (!repo.request.workspace_id.is_empty())
+                        .then(|| repo.request.workspace_id.clone()),
+                    space_path: repo_path,
+                    pane: None,
+                },
+                label,
+            ));
+        }
+        if let Ok(number) = item.key.native_id.parse::<u64>() {
+            let label = format!("#{} · {}", number, item.title);
+            return Some((
+                machine,
+                crate::automations::ContextItem::Issue {
+                    repo: item.key.source.repository.clone(),
+                    number,
+                    repo_path,
+                },
+                label,
+            ));
+        }
+        repo_path.map(|path| {
+            (
+                machine,
+                crate::automations::ContextItem::Repo {
+                    path,
+                    name: item.key.source.repository.clone(),
+                },
+                item.title.clone(),
+            )
+        })
+    }
+
+    /// Automation context for the currently open or selected orchestrator item.
+    pub(crate) fn active_automation_item(
+        &self,
+    ) -> Option<(crate::automations::Machine, crate::automations::ContextItem)> {
+        let key = self
+            .detail
+            .as_ref()
+            .map(|detail| detail.key.as_str())
+            .or(self.selected.as_deref())?;
+        let (machine, item, _) = self.item_automation_context(key)?;
+        Some((machine, item))
     }
 }
 

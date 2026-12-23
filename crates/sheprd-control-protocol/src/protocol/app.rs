@@ -1,7 +1,9 @@
 //! The app, its windows, and their chrome.
 use serde::{Deserialize, Serialize};
 
+mod tour;
 mod traces;
+pub use tour::TourChapter;
 pub use traces::{TaggedHost, TraceFilter, TracePeer, TraceSyncState};
 
 /// What the window shows, picked on the bar. The bar lists them in
@@ -17,9 +19,12 @@ pub enum ActivityPanel {
     Tasks,
     Security,
     Automations,
+    Bots,
     Ports,
     Usage,
     Traces,
+    Memory,
+    Library,
 }
 
 impl ActivityPanel {
@@ -31,9 +36,12 @@ impl ActivityPanel {
         Self::Tasks,
         Self::Security,
         Self::Automations,
+        Self::Bots,
         Self::Ports,
         Self::Usage,
         Self::Traces,
+        Self::Memory,
+        Self::Library,
     ];
 
     /// The name the CLI and the preferences file use.
@@ -46,9 +54,12 @@ impl ActivityPanel {
             Self::Tasks => "tasks",
             Self::Security => "security",
             Self::Automations => "automations",
+            Self::Bots => "bots",
             Self::Ports => "ports",
             Self::Usage => "usage",
             Self::Traces => "traces",
+            Self::Memory => "memory",
+            Self::Library => "library",
         }
     }
 
@@ -142,7 +153,23 @@ pub enum FontSize {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum McpAction {
+    Add { target: String, args: Vec<String> },
+    Disable,
+    Enable,
+    Remove,
+    SignIn,
+    SignOut,
+    Share,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiOp {
+    /// Opens a review in Settings. Credentials never cross this interface.
+    Mcp {
+        name: String,
+        action: McpAction,
+    },
     /// Settings pages and row IDs, or navigation to one page.
     Settings {
         page: Option<String>,
@@ -180,6 +207,11 @@ pub enum UiOp {
     AgentGroup {
         #[serde(default)]
         name: Option<String>,
+    },
+    /// Opens the welcome tour, at its first chapter or at `chapter`.
+    Tour {
+        #[serde(default)]
+        chapter: Option<TourChapter>,
     },
 }
 
@@ -231,6 +263,40 @@ pub struct HostInfo {
     /// asks to install: `"newer"` when it does not say which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<String>,
+    /// The transport currently used for a remote SSH host, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<HostRouteInfo>,
+    /// All known routes for this host, ordered by latency / preference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteCandidateInfo>,
+}
+
+/// The active SSH transport for a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRouteInfo {
+    /// `"lan"`, `"tailscale"`, `"ssh"`, or `"relay"`.
+    pub kind: String,
+    pub target: String,
+    pub auto: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// One candidate SSH route discovered or saved for a host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteCandidateInfo {
+    /// `"lan"`, `"tailscale"`, `"ssh"`, or `"relay"`.
+    pub kind: String,
+    pub target: String,
+    pub active: bool,
+    /// `"reachable"`, `"unreachable"`, `"probing"`, or `"unknown"`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// An alert a window kept, shown or held back. The text is the agent's.

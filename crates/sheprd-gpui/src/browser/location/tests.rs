@@ -15,6 +15,12 @@ fn only_preview_frames_count_as_local() {
     for other in [
         "https://evil.test/",
         "https://herdr-preview.localhost.evil.test/",
+        "https://herdr-preview.localhost.evil.com/x",
+        "https://herdr-preview.localhost:8443/x",
+        "http://herdr-preview.localhost:8080/x",
+        "herdr-preview://localhost:1234/index.html",
+        "https://user@herdr-preview.localhost/x",
+        "https://herdr-preview.localhost@evil.test/x",
         "http://evil.test/?u=herdr-preview://localhost/",
         "about:srcdoc",
         "about:blank",
@@ -110,4 +116,30 @@ fn saved_local_files_are_checked_again() {
     assert!(serde_json::from_str::<Location>(saved).is_err());
     let saved = r#"{"kind":"local","file":{"root":"/srv/site","entry":"index.html"}}"#;
     assert!(serde_json::from_str::<Location>(saved).is_ok());
+}
+
+#[test]
+fn attachment_target_is_local_to_the_clicked_preview() {
+    let dir = tempfile::Builder::new().prefix("pages").tempdir().unwrap();
+    let copy = dir.path().join("index.html");
+    let original = dir.path().join("original.html");
+    let file = LocalFile::from_attachment(&copy, original.clone(), None).unwrap();
+    let saved = serde_json::to_string(&file).unwrap();
+    assert!(!saved.contains("original.html"));
+    let restored: LocalFile = serde_json::from_str(&saved).unwrap();
+    assert!(restored.attachment().is_none());
+    assert!(restored.offline());
+    let location = Location::Local { file };
+    let Some(Location::Local { file }) =
+        location.visited("herdr-preview://localhost/index.html#top")
+    else {
+        panic!("preview")
+    };
+    assert_eq!(file.attachment(), Some(original.as_path()));
+    let Some(Location::Local { file }) = location.visited("herdr-preview://localhost/other.html")
+    else {
+        panic!("preview")
+    };
+    assert!(file.attachment().is_none());
+    assert!(file.offline());
 }

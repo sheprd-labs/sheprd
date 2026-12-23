@@ -31,6 +31,17 @@ pub(crate) struct Pauses {
     devices: HashMap<String, Pending>,
 }
 
+#[cfg(test)]
+impl Pauses {
+    pub(super) fn last_wanted(&self, id: &str) -> Option<bool> {
+        self.devices.get(id).map(|pending| pending.wanted)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.devices.clear();
+    }
+}
+
 struct Pending {
     /// Paused (`true`) or resumed, as the latest request asked.
     wanted: bool,
@@ -70,7 +81,7 @@ pub(crate) enum Outcome {
 /// What a pause changes, read off the endpoint before it runs in the
 /// background.
 enum Pausable {
-    Ssh(String),
+    Ssh(Vec<String>),
     #[cfg(feature = "cloud")]
     Cloud {
         provider: crate::cloud::CloudProvider,
@@ -113,7 +124,17 @@ impl SheprdWindow {
             .find(|endpoint| endpoint.id == id)?;
         match endpoint.saved_target() {
             ConnectTarget::Ssh { .. } if self.device_setup_unavailable().is_none() => {
-                crate::endpoint::saved_profile_id(id).map(|profile| Pausable::Ssh(profile.into()))
+                crate::endpoint::saved_profile_id(id).map(|profile| {
+                    let mut profiles = vec![profile.to_owned()];
+                    if let Some(routes) = &endpoint.routes {
+                        for merged in &routes.merged_profiles {
+                            if !profiles.contains(&merged.id) {
+                                profiles.push(merged.id.clone());
+                            }
+                        }
+                    }
+                    Pausable::Ssh(profiles)
+                })
             }
             #[cfg(feature = "cloud")]
             ConnectTarget::Cloud { provider, id, .. } => Some(Pausable::Cloud {
@@ -155,6 +176,63 @@ impl SheprdWindow {
         Some(ticket)
     }
 
+    /// Pauses every pausable device in `ids` (or resumes them when `paused`
+    /// is false), skipping any already in that state. Returns the endpoint ID,
+    /// label, and ticket for each write started.
+    pub(crate) fn set_devices_paused(
+        &mut self,
+        ids: &[String],
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, String, Ticket)> {
+        let mut started = Vec::new();
+        for id in ids {
+            if !self.device_pausable(id) || self.device_paused(id) == paused {
+                continue;
+            }
+            let label = self
+                .endpoints
+                .iter()
+                .find(|endpoint| endpoint.id == *id)
+                .map(|endpoint| endpoint.label.clone())
+                .unwrap_or_else(|| id.clone());
+            if let Some(ticket) = self.set_device_paused(id, paused, cx) {
+                started.push((id.clone(), label, ticket));
+            }
+        }
+        started
+    }
+
+    /// Every saved remote device in this window that can be paused (saved SSH
+    /// and cloud devices; never Local or WSL).
+    pub(crate) fn pausable_remote_devices(&self) -> Vec<String> {
+        self.endpoints[1..]
+            .iter()
+            .filter(|endpoint| {
+                endpoint.id != crate::endpoint::LOCAL && self.device_pausable(&endpoint.id)
+            })
+            .map(|endpoint| endpoint.id.clone())
+            .collect()
+    }
+
+    /// Whether every pausable remote device is paused, or `None` when there
+    /// are no pausable remote devices.
+    pub(crate) fn remote_devices_paused(&self) -> Option<bool> {
+        let ids = self.pausable_remote_devices();
+        (!ids.is_empty()).then(|| ids.iter().all(|id| self.device_paused(id)))
+    }
+
+    /// Pauses every pausable remote device (leaving Local alone), or resumes
+    /// them all when every one of them is already paused.
+    pub(crate) fn toggle_remote_devices_paused(&mut self, cx: &mut Context<Self>) {
+        let ids = self.pausable_remote_devices();
+        if ids.is_empty() {
+            return;
+        }
+        let all_paused = ids.iter().all(|id| self.device_paused(id));
+        self.set_devices_paused(&ids, !all_paused, cx);
+    }
+
     /// How request `ticket` for `id` ended, or `None` while it is pending.
     /// A request a later one replaced ends as that one does.
     pub(crate) fn pause_outcome(&self, id: &str, ticket: Ticket) -> Option<Outcome> {
@@ -188,7 +266,16 @@ impl SheprdWindow {
         tracing::info!(category = "device_pause", id, paused, "Pausing device");
         let background = cx.background_executor().spawn(async move {
             match pausable {
-                Pausable::Ssh(profile) => setup::set_enabled(&profile, !paused),
+                Pausable::Ssh(profiles) => {
+                    let mut first = Ok(());
+                    for profile in &profiles {
+                        let result = setup::set_enabled(profile, !paused);
+                        if first.is_ok() {
+                            first = result;
+                        }
+                    }
+                    first
+                }
                 #[cfg(feature = "cloud")]
                 Pausable::Cloud { provider, id } => {
                     crate::cloud::set_enabled(provider, &id, !paused).map_err(Into::into)
@@ -206,7 +293,7 @@ impl SheprdWindow {
     }
 
     /// Records a finished write, then writes a request made meanwhile.
-    fn pause_written(
+    pub(crate) fn pause_written(
         &mut self,
         id: &str,
         ticket: Option<Ticket>,
@@ -264,6 +351,11 @@ impl SheprdWindow {
             let old = pending.ended.is_none_or(|ended| ended.elapsed() >= SETTLE);
             !(old || (shown && !pending.latest_failed()))
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_device_pause(&mut self, id: &str) {
+        self.menu.pauses.devices.remove(id);
     }
 }
 

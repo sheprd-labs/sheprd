@@ -14,6 +14,7 @@
 //! presence = true              # hold phone alerts while its owner is at this computer
 //! push_relay = true            # iPhone pushes through push.sheprd.org, the only way they go
 //! relays = ["https://relay.example.org"]  # reach this computer from any network
+//! web_share = true             # the web app at a public HTTPS address, through the first relay
 //! github_hosts = ["ghe.example.com"]       # Enterprise Server hosts besides gh's
 //! ```
 //!
@@ -37,6 +38,13 @@
 //! relays = [{ endpoint = "https://fra1.relay.sheprd.org", name = "Frankfurt",
 //!             pin = "base64url SHA-256 of its QUIC certificate" }]
 //! ```
+//!
+//! Settings that do not set `relays` have not decided: the daemon listens
+//! on none, and Sheprd asks before pairing the next device whether to use
+//! its own relays ([`sheprd_relays`]), then writes the answer here, those
+//! relays with their pins or `relays = []`. Even then the daemon connects to
+//! a relay only while a paired device can dial in through it
+//! (`crate::relay`).
 //!
 //! Secrets and device keys never go here: the daemon keeps them in its own
 //! private state directory.
@@ -68,6 +76,8 @@ pub struct RemoteConfig {
     /// GitHub, besides github.com, `*.ghe.com`, and the hosts `gh` is signed
     /// in to; lowercase host names, without a scheme or port.
     pub github_hosts: Vec<String>,
+    /// Permit paired devices to publish via this host's GitHub.com CLI account.
+    pub github_publish: bool,
     /// Whether the daemon keeps serving phones after Sheprd quits.
     pub keep_running: bool,
     pub live_activities: ActivityDetail,
@@ -87,8 +97,12 @@ pub struct RemoteConfig {
     /// a setting each.
     pub push_relay: bool,
     /// Relays the daemon listens on, so paired phones reach this computer
-    /// from any network (`docs/relay-plan.md`); none by default.
-    pub relays: Vec<Relay>,
+    /// from any network (`docs/relay-plan.md`); `None` until the user
+    /// decided, which listens on none ([`Self::relays`]).
+    pub relays: Option<Vec<Relay>>,
+    /// Whether the web app is also served at a public HTTPS address under
+    /// the first relay's web zone (`docs/web-share-plan.md`); off by default.
+    pub web_share: bool,
     // keep-sorted end
 }
 
@@ -102,19 +116,32 @@ impl Default for RemoteConfig {
             enabled: false,
             github_cli: false,
             github_hosts: Vec::new(),
+            github_publish: false,
             keep_running: true,
             live_activities: ActivityDetail::default(),
             notifications: Privacy::default(),
             port: DEFAULT_PORT,
             presence: true,
             push_relay: true,
-            relays: Vec::new(),
+            relays: None,
+            web_share: false,
             // keep-sorted end
         }
     }
 }
 
 impl RemoteConfig {
+    /// The relays to listen on: none until the user decided.
+    pub fn relays(&self) -> &[Relay] {
+        self.relays.as_deref().unwrap_or_default()
+    }
+
+    /// Whether the user has not said yet whether to use relays, so Sheprd
+    /// asks before pairing a device.
+    pub fn relays_undecided(&self) -> bool {
+        self.relays.is_none()
+    }
+
     /// Refuses values the daemon could not start with.
     pub fn check(&self) -> Result<(), Error> {
         if self.port == 0 {
@@ -130,7 +157,7 @@ impl RemoteConfig {
         {
             return Err(Error::GitHubHost { host: host.clone() });
         }
-        for relay in &self.relays {
+        for relay in self.relays() {
             sheprd_relay::Endpoint::parse(&relay.endpoint).map_err(|source| Error::Relay {
                 relay: relay.endpoint.clone(),
                 source,
@@ -149,6 +176,39 @@ impl RemoteConfig {
         }
         Ok(())
     }
+}
+
+/// Sheprd's relays as its signed list (`website/site/relays.json`) named
+/// them when this build was made: endpoint, name, and QUIC certificate pin.
+/// A test keeps the two the same.
+const SHEPRD_RELAYS: [(&str, &str, &str); 2] = [
+    (
+        "https://sfo3.relay.sheprd.org",
+        "San Francisco",
+        "CwavFJ088phCb422oqSczCoLrBYTe4rOm1L5pvaSmj4",
+    ),
+    (
+        "https://ams3.relay.sheprd.org",
+        "Amsterdam",
+        "EPheL3TQ_cfMtzIEHjaV1lPx2Ynm-ygKbPRJcyfoj5U",
+    ),
+];
+
+/// Sheprd's own relays, each with its name and pin: what `[remote] relays`
+/// becomes when the user agrees to relays while pairing a device. They are
+/// open, so they need no token.
+pub fn sheprd_relays() -> Vec<Relay> {
+    SHEPRD_RELAYS
+        .iter()
+        .map(|(endpoint, name, pin)| Relay {
+            endpoint: (*endpoint).to_owned(),
+            label: RelayLabel {
+                name: Some((*name).to_owned()),
+                ..RelayLabel::default()
+            },
+            pin: sheprd_relay::endpoint::decode_pin(pin),
+        })
+        .collect()
 }
 
 /// One relay in `[remote] relays`: its address, what the user calls it,
@@ -314,7 +374,7 @@ impl<'de> Deserialize<'de> for Certificate {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Privacy {
-    /// "Claude needs an answer in herdr-gpui · main", without message text.
+    /// Workspace and status only, without message text.
     Generic,
     /// Also a short excerpt of the message, and on a Live Activity the
     /// question with its answer buttons.
@@ -384,6 +444,9 @@ pub enum Edit {
     /// The whole list, as Settings shows it after adding or removing one;
     /// each keeps its label.
     Relays(Vec<Relay>),
+    /// Whether the web app is served through the first relay as a web
+    /// share.
+    WebShare(bool),
 }
 
 impl Edit {
@@ -418,6 +481,7 @@ impl Edit {
             Self::Port(port) => ("port", i64::from(port).into()),
             Self::Presence(on) => ("presence", on.into()),
             Self::PushRelay(on) => ("push_relay", on.into()),
+            Self::WebShare(on) => ("web_share", on.into()),
             Self::Relays(relays) => {
                 // Written as the daemon names them, each once, so the
                 // list matches the relays its status reports.
@@ -503,3 +567,7 @@ pub fn relay_address(text: &str) -> Result<String, Error> {
             source,
         })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

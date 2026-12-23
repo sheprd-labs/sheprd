@@ -9,6 +9,7 @@
 //! - Windows: a Task Scheduler task that runs at sign-in.
 
 pub mod files;
+pub(super) mod upgrade;
 
 use crate::app::{
     Error, Result,
@@ -106,13 +107,19 @@ impl Plan {
         if !config.push_relay {
             args.push("--no-push-relay".into());
         }
+        if config.web_share {
+            args.push("--web-share".into());
+        }
         if config.github_cli {
             args.push("--github-cli".into());
+        }
+        if config.github_publish {
+            args.push("--github-publish".into());
         }
         for host in &config.github_hosts {
             args.extend(["--github-host".into(), host.into()]);
         }
-        for relay in &config.relays {
+        for relay in config.relays() {
             args.extend(["--relay".into(), relay.endpoint.as_str().into()]);
             for (option, value) in relay.label.args() {
                 args.extend([option.into(), value.into()]);
@@ -503,6 +510,15 @@ fn restart_with_wait(
         run(&step)?;
     }
     Ok(Outcome::Started)
+}
+
+/// Release the control endpoint before switching an installed unit, even
+/// when the daemon listening there was started outside the service manager.
+pub(super) fn stop_for_reload(
+    host: &Host,
+    send: &impl Fn(&Request) -> Result<Response, crate::control::Error>,
+) {
+    stop_running(send, &mut || exited(host));
 }
 
 /// Asks whatever daemon answers the control endpoint to exit and, when it

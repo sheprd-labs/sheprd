@@ -3,9 +3,10 @@
 //! pull requests, open issues, and open beads, the open critical and high Dependabot
 //! alerts, the automation scripts waiting for approval or after a failed
 //! run, and the servers this computer's user runs (`[sidebar]
-//! ports_count`). An item two views list, such as one repository open in two
-//! workspaces, counts once. Each count keeps when its newest item last
-//! changed, which the bar compares with when the section was last open.
+//! ports_count`). `[sidebar] pull_requests_count = false` and `issues_count =
+//! false` hide their bubble. An item two views list, such as one repository
+//! open in two workspaces, counts once. Each count keeps when its newest item
+//! last changed, which the bar compares with when the section was last open.
 
 use super::ActivityPanel;
 use crate::{
@@ -62,7 +63,12 @@ impl Counts {
     fn count(self, panel: ActivityPanel) -> Option<Count> {
         match panel {
             ActivityPanel::Overview => Some(self.needs),
-            ActivityPanel::Workspaces | ActivityPanel::Usage | ActivityPanel::Traces => None,
+            ActivityPanel::Workspaces
+            | ActivityPanel::Usage
+            | ActivityPanel::Traces
+            | ActivityPanel::Memory
+            | ActivityPanel::Bots
+            | ActivityPanel::Library => None,
             ActivityPanel::Ports => Some(self.ports),
             ActivityPanel::PullRequests => Some(self.pull_requests),
             ActivityPanel::Issues => Some(self.issues),
@@ -108,7 +114,9 @@ impl SheprdWindow {
             // a server starting is not news, so it carries no time.
             ports: Count {
                 items: if self.config.sidebar_style.ports_count {
-                    self.local_ports.serving().unwrap_or(0)
+                    self.local_ports
+                        .serving_with(|pid| self.local_port_owner(pid).is_some())
+                        .unwrap_or(0)
                 } else {
                     0
                 },
@@ -121,6 +129,13 @@ impl SheprdWindow {
             for (_, items, _) in view.read(cx).listed() {
                 counts.add(&mut seen, items);
             }
+        }
+        let style = &self.config.sidebar_style;
+        if !style.pull_requests_count {
+            counts.pull_requests = Count::default();
+        }
+        if !style.issues_count {
+            counts.issues = Count::default();
         }
         counts
     }

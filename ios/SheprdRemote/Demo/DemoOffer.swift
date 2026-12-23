@@ -8,6 +8,8 @@ private struct DemoOffer: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var pairing: Bool
     @State private var installing = false
+    @State private var deployingServer = false
+    @State private var installingSsh = false
 
     /// How to install Sheprd on each platform (website/docs/install.md).
     static let installGuide = URL(string: "https://sheprd.org/docs/install/") ?? URL(filePath: "/")
@@ -17,25 +19,35 @@ private struct DemoOffer: ViewModifier {
             .overlay {
                 if model.shownComputers.isEmpty {
                     ContentUnavailableView {
-                        Label("A companion to Sheprd", systemImage: "desktopcomputer")
+                        Label("Get started with Sheprd", systemImage: "desktopcomputer")
                     } description: {
-                        // The app shows nothing on its own: say what else it needs.
-                        Text("This app requires Sheprd running on your computer or server. Install Sheprd, open Remote control > Pair device, then scan its code here.")
+                        // Works standalone with a cloud server, SSH host, or paired with an existing computer.
+                        Text("Deploy a Sheprd server on DigitalOcean, install on an SSH host, or pair a computer that already runs Sheprd.")
                             // A readable measure across an iPad's window.
                             .frame(maxWidth: 420)
                     } actions: {
                         VStack(spacing: 12) {
-                            Button { installing = true } label: {
-                                Label("Install Sheprd", systemImage: "arrow.down.circle")
+                            Button { deployingServer = true } label: {
+                                Label("Deploy a Sheprd Server", systemImage: "bolt.horizontal.circle.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.glassProminent)
+                            Button { installingSsh = true } label: {
+                                Label("Install on an SSH Host", systemImage: "terminal")
                                     .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.glass)
                             Button { pairing = true } label: {
-                                Label("Pair a Computer", systemImage: "qrcode.viewfinder")
+                                Label("Pair an Existing Computer", systemImage: "qrcode.viewfinder")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.glassProminent)
-                            Button("No computer yet? Explore the Demo") {
+                            .buttonStyle(.glass)
+                            Button { installing = true } label: {
+                                Label("Install Sheprd on Desktop", systemImage: "arrow.down.circle")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.glass)
+                            Button("Explore the Demo") {
                                 withAnimation(.snappy) { model.startDemo() }
                             }
                             .buttonStyle(.plain)
@@ -47,6 +59,12 @@ private struct DemoOffer: ViewModifier {
                         .frame(maxWidth: 300)
                     }
                 }
+            }
+            .sheet(isPresented: $deployingServer) {
+                ServerDeployView()
+            }
+            .sheet(isPresented: $installingSsh) {
+                SshInstallView()
             }
             .sheet(isPresented: $installing) {
                 SafariView(url: Self.installGuide).ignoresSafeArea()
@@ -98,7 +116,7 @@ private struct DemoBar: View {
 }
 
 /// Safari in a sheet, for pages of ours the app links to.
-private struct SafariView: UIViewControllerRepresentable {
+struct SafariView: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> SFSafariViewController {
@@ -110,9 +128,22 @@ private struct SafariView: UIViewControllerRepresentable {
 
 extension View {
     /// The search of a first list, while there is anything to search.
-    @ViewBuilder func searchable(_ query: Binding<String>, when shown: Bool) -> some View {
+    /// `presented` says whether the person is in it, even with nothing typed.
+    @ViewBuilder func searchable(_ query: Binding<String>, presented: Binding<Bool>, when shown: Bool) -> some View {
         if shown {
-            searchable(text: query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Workspaces, chats, terminals")
+            searchable(text: query, isPresented: presented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents, media, links")
+        } else {
+            self
+        }
+    }
+
+    /// A search field under `prompt` only while `shown`.
+    @ViewBuilder func searchable(
+        _ query: Binding<String>, placement: SearchFieldPlacement = .navigationBarDrawer(displayMode: .always),
+        prompt: String, when shown: Bool
+    ) -> some View {
+        if shown {
+            searchable(text: query, placement: placement, prompt: prompt)
         } else {
             self
         }

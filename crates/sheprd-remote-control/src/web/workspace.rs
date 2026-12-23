@@ -1,7 +1,9 @@
 //! `POST /api/v2/workspaces/{workspace}/close` and `.../remove-worktree`: a
 //! phone closes a workspace, or deletes its linked worktree and closes it,
 //! as Sheprd's workspace menu does. Herdr 1 does both through its API; a
-//! workspace Sheprd keeps for Herdr 2 is Sheprd's to change, while it runs.
+//! workspace Sheprd keeps for Herdr 2 is Sheprd's to change, while it runs;
+//! one listed only for Herdr 2 or tmux terminals closes by ending them. A
+//! space of the Herdr app is that app's: Sheprd never changes one.
 //!
 //! A checkout with uncommitted changes stays unless the phone asks with
 //! `?discard=true`, which it sends only once the person confirmed losing
@@ -9,7 +11,10 @@
 //! Sheprd, which runs that script first.
 
 use super::{ApiError, Device, Shared};
-use crate::{control::layout::Op, hub::ApiMethod};
+use crate::{
+    control::layout::{HerdrCloseTarget, Op},
+    hub::ApiMethod,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -22,6 +27,9 @@ use std::{io::Read as _, path::Path as FsPath, sync::atomic::AtomicBool, time::D
 const SCRIPTS: &str = ".herdr/worktree.toml";
 /// Larger script files are not read, as Sheprd refuses them.
 const MAX_SCRIPTS: u64 = 64 * 1024;
+/// How long a phone waits for a running desktop Sheprd to record (or clear)
+/// a Herdr 1 workspace close mark before proceeding directly to Herdr 1.
+const HERDR_CLOSE_NOTIFY_WAIT: Duration = Duration::from_secs(2);
 
 /// What a phone does to a workspace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,6 +161,11 @@ pub(super) async fn close(
     act(&state, workspace, Action::Close).await
 }
 
+/// Closes `workspace` as a phone's close does, for the daemon's own work.
+pub(crate) async fn close_for_daemon(state: &Shared, workspace: String) -> Result<(), ApiError> {
+    act(state, workspace, Action::Close).await.map(drop)
+}
+
 /// The query of a deletion; a phone that predates it sends none.
 #[derive(serde::Deserialize, Default)]
 pub(super) struct Removal {
@@ -173,16 +186,25 @@ pub(super) async fn remove_worktree(
 }
 
 async fn act(state: &Shared, workspace: String, action: Action) -> Result<Json<Value>, ApiError> {
-    let (cwd, worktree, target) = {
+    let (cwd, worktree, target, backend_tabs) = {
         let layout = state.hub.layout();
         let listed = layout.workspace(&workspace).ok_or(ApiError::NotFound)?;
         (
             listed.cwd.clone(),
             listed.worktree.clone(),
             state.hub.workspace_target(listed.session.as_deref()),
+            crate::hub::backend_tabs(listed),
         )
     };
+    if crate::hub::herdr_app_space(&workspace) {
+        return Err(ApiError::Invalid(
+            "this space belongs to the Herdr app, so close it there",
+        ));
+    }
     if matches!(action, Action::RemoveWorktree { .. }) {
+        if state.demo {
+            return Err(ApiError::Invalid("demo mode does not remove worktrees"));
+        }
         if worktree.is_some_and(|tree| !tree.is_linked_worktree) {
             return Err(ApiError::Invalid("only a linked worktree can be deleted"));
         }
@@ -191,7 +213,8 @@ async fn act(state: &Shared, workspace: String, action: Action) -> Result<Json<V
                 "this workspace has no checkout to delete",
             ));
         }
-        let archive = tokio::task::spawn_blocking(move || needs_archive_for(&target, &cwd))
+        let check_target = target.clone();
+        let archive = tokio::task::spawn_blocking(move || needs_archive_for(&check_target, &cwd))
             .await
             .unwrap_or(true);
         if archive {
@@ -208,7 +231,94 @@ async fn act(state: &Shared, workspace: String, action: Action) -> Result<Json<V
         crate::native::changes::arrange(state, keeper, action.op(workspace)).await?;
         return Ok(Json(json!({})));
     }
+    if action == Action::Close && crate::hub::is_sheprd_workspace(&workspace) {
+        state
+            .hub
+            .call(
+                ApiMethod::WorkspaceClose,
+                json!({ "workspace_id": workspace, "close_group": false }),
+            )
+            .await?;
+        return Ok(Json(json!({})));
+    }
+    // Only Herdr 2 or tmux terminals keep it listed, and Herdr 1, which
+    // may not even run, has nothing to close: closing it ends them.
+    if action == Action::Close
+        && let Some(tabs) = backend_tabs
+    {
+        for tab in tabs {
+            state
+                .hub
+                .call(ApiMethod::TabClose, json!({ "tab_id": tab }))
+                .await?;
+        }
+        return Ok(Json(json!({})));
+    }
+    let (_, raw_workspace) = crate::hub::split_workspace_id(&workspace);
+    let raw_workspace = raw_workspace.to_owned();
+    let close_target = herdr_close_target(&target);
+    let notified = match close_target.as_ref() {
+        Some(close_target) => {
+            notify_desktop_herdr_close(state, &raw_workspace, close_target, false).await
+        }
+        None => false,
+    };
     let (method, params) = herdr_call(action, &workspace);
-    state.hub.call(method, params).await?;
+    let result = state.hub.call(method, params).await;
+    if result.is_err()
+        && notified
+        && let Some(close_target) = close_target.as_ref()
+    {
+        let _ = notify_desktop_herdr_close(state, &raw_workspace, close_target, true).await;
+    }
+    result?;
     Ok(Json(json!({})))
+}
+
+/// Identifies the exact Herdr 1 daemon owning a workspace so desktop never marks
+/// an unrelated endpoint sharing the same raw workspace ID.
+pub(crate) fn herdr_close_target(target: &ConnectTarget) -> Option<HerdrCloseTarget> {
+    match target {
+        ConnectTarget::Wsl { distro, session } => Some(HerdrCloseTarget::Wsl {
+            distro: distro.clone(),
+            session: session.clone(),
+        }),
+        _ => target
+            .socket_path()
+            .ok()
+            .map(|path| HerdrCloseTarget::Local {
+                scope: format!("local:{}", path.display()),
+            }),
+    }
+}
+
+/// Tells a running desktop Sheprd that the phone is explicitly closing or
+/// deleting Herdr 1 `workspace` (or clears that mark when `cancel` is true
+/// after Herdr refused), so desktop tears down its Herdr 2 tabs instead of
+/// promoting them when the workspace disappears.
+async fn notify_desktop_herdr_close(
+    state: &Shared,
+    workspace: &str,
+    target: &HerdrCloseTarget,
+    cancel: bool,
+) -> bool {
+    let op = Op::HerdrWorkspaceClosing {
+        workspace: workspace.to_owned(),
+        target: target.clone(),
+        cancel,
+    };
+    let Ok(mut pending) = state
+        .changes
+        .ask_layout(0, String::new(), op, std::time::Instant::now())
+    else {
+        return false;
+    };
+    match tokio::time::timeout(HERDR_CLOSE_NOTIFY_WAIT, pending.answer()).await {
+        Ok(Some(crate::control::layout::Answer::Done)) => true,
+        Ok(Some(other)) => {
+            tracing::debug!(?other, "Sheprd did not acknowledge a Herdr 1 close mark");
+            false
+        }
+        Ok(None) | Err(_) => !pending.withdraw_layout(),
+    }
 }

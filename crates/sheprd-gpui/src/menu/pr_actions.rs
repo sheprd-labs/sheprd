@@ -3,7 +3,7 @@
 //! Every request is started by the user here and run by `pr_actions`.
 // i18n: migrated
 use super::{Page, accent, danger, git::Row};
-use crate::i18n::fl;
+use crate::i18n::{Localize, fl};
 use crate::{
     SheprdWindow,
     dialog_input::DialogInput,
@@ -23,6 +23,11 @@ impl SheprdWindow {
         self.pr_actions.track(target);
         let mut changed = self.pr_actions.poll();
         if self.pr_actions.take_settled() {
+            if let Some(outcome) = self.pr_actions.outcome() {
+                for url in &outcome.merged_urls {
+                    self.menu.pr_cache.mark_merged(url);
+                }
+            }
             if self.main_signed_in()
                 && let Some(input) = self.git_input()
             {
@@ -67,7 +72,6 @@ impl SheprdWindow {
             .map(|pr| pr.merge_methods.clone())
             .unwrap_or_default();
         self.menu.page = Some(Page::PrMerge);
-        self.menu.asked_by_command = false;
         self.menu.error = None;
         self.menu.merge_method = methods.first().copied();
         self.menu.merge_target = self.pr_actions.target().cloned();
@@ -204,7 +208,7 @@ impl SheprdWindow {
                     .debug_selector(|| "pr-action-error".into())
                     .p(px(8.))
                     .text_color(danger(theme))
-                    .child(error.to_owned()),
+                    .child(error.localize()),
             );
         }
         panel
@@ -308,8 +312,9 @@ impl SheprdWindow {
 
     pub(super) fn pr_back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.pr_button("pr-dialog-back", fl!("pr-actions-back"), false)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
+                window.focus(&this.menu.focus, cx);
                 this.menu.error = None;
                 this.menu.input = None;
                 this.menu.merge_target = None;
@@ -596,6 +601,9 @@ impl SheprdWindow {
             .child(
                 self.pr_footer().child(self.pr_back_button(cx)).child(
                     self.pr_button("pr-merge-confirm", label, armed)
+                        .when(armed && self.menu.opened_without_user_gesture, |button| {
+                            self.explicit_confirmation(button)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.submit_pr_merge(cx);

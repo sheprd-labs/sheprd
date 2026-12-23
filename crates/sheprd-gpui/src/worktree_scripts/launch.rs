@@ -61,25 +61,28 @@ pub(crate) fn env(checkout: &Checkout, script: &str) -> Vec<(String, String)> {
 /// as Herdr 1's tab does; an archive ends with its script, so the app sees
 /// whether it succeeded before it removes the checkout itself.
 pub(crate) fn core_argv(kind: ScriptKind) -> Vec<String> {
-    let line = match kind {
-        ScriptKind::Setup | ScriptKind::Run => {
-            r#"sh -ec 'eval "$HERDR_WORKTREE_SCRIPT"'; exec "${SHELL:-/bin/sh}""#
-        }
-        ScriptKind::Archive => r#"eval "$HERDR_WORKTREE_SCRIPT""#,
-    };
-    let shell = match kind {
-        ScriptKind::Setup | ScriptKind::Run => "-c",
-        ScriptKind::Archive => "-ec",
-    };
-    ["/bin/sh", shell, line].map(str::to_owned).to_vec()
+    if kind == ScriptKind::Archive {
+        return script_argv();
+    }
+    let line = r#"sh -ec 'eval "$HERDR_WORKTREE_SCRIPT"'; exec "${SHELL:-/bin/sh}""#;
+    ["/bin/sh", "-c", line].map(str::to_owned).to_vec()
 }
 
-/// The `tab.create` a script runs in, labelled after its kind.
+/// A followed script exits with its own status instead of opening a shell.
+pub(super) fn script_argv() -> Vec<String> {
+    ["/bin/sh", "-ec", r#"eval "$HERDR_WORKTREE_SCRIPT""#]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// The `tab.create` a script runs in, labelled after its kind, brought to
+/// the front when `focus`.
 pub(crate) fn tab_params(
     workspace: &str,
     checkout: &Checkout,
     kind: ScriptKind,
     script: &str,
+    focus: bool,
 ) -> Value {
     let env: serde_json::Map<String, Value> = env(checkout, script)
         .into_iter()
@@ -89,7 +92,7 @@ pub(crate) fn tab_params(
         "workspace_id": workspace,
         "cwd": checkout.path,
         "label": kind.name(),
-        "focus": true,
+        "focus": focus,
         "env": env,
     })
 }
@@ -150,6 +153,21 @@ pub(crate) fn created_tab(response: &Value) -> crate::Result<(String, String)> {
         })
         .flatten()
         .ok_or(Error::Response.into())
+}
+
+/// The `terminal_id` of the root pane a `tab.create` response made, when the
+/// daemon included it. Herdr allocates a fresh `terminal_id` after every
+/// restart, so verifying it prevents delivering a line to a replacement daemon.
+pub(crate) fn created_tab_terminal(response: &Value) -> Option<String> {
+    let result = response_result(response).ok()?;
+    (result["type"] == "tab_created")
+        .then(|| {
+            result["root_pane"]["terminal_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten()
 }
 
 fn response_result(response: &Value) -> crate::Result<&Value> {

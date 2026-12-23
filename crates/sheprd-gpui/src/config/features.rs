@@ -63,6 +63,14 @@ macro_rules! features {
                     $($(#[$attr])* Self::$variant => $description,)+
                 }
             }
+
+            /// Whether this flag belongs to Cloud devices rather than Labs.
+            pub const fn is_cloud(self) -> bool {
+                matches!(
+                    self.key().as_bytes(),
+                    [b'c', b'l', b'o', b'u', b'd', b'_', ..]
+                )
+            }
         }
 
         impl Features {
@@ -81,6 +89,11 @@ features! {
     // keep-sorted start
     acp_chats: AcpChats = true, "features-acp-chats",
         "features-acp-chats-description";
+    // Mermaid and DOT fences in chats drawn as diagrams (`chat::diagram`).
+    // Off, each shows its source as a code block.
+    #[cfg(feature = "diagram")]
+    chat_diagrams: ChatDiagrams = true, "features-chat-diagrams",
+        "features-chat-diagrams-description";
     // Each cloud provider built in, read once at startup (`crate::cloud::enabled`)
     // and only while `cloud_providers` is on. Off, the provider is offered
     // nowhere and its saved devices stay in the file, hidden until it is back.
@@ -119,13 +132,53 @@ features! {
     #[cfg(feature = "mcp")]
     mcp: Mcp = false, "features-mcp",
         "features-mcp-description";
+    // The `machine_*` tools of `sheprd mcp`, which let an MCP client see and,
+    // later, drive a virtual machine. Needs `mcp` on too.
+    #[cfg(feature = "mcp")]
+    mcp_machines: McpMachines = false, "features-mcp-machines",
+        "features-mcp-machines-description";
+    moonframe_layouts: MoonframeLayouts = false, "features-moonframe-layouts",
+        "features-moonframe-layouts-description";
     moonframe_tools: MoonframeTools = false, "features-moonframe-tools",
         "features-moonframe-tools-description";
     moonframe_window: MoonframeWindow = false, "features-moonframe-window",
         "features-moonframe-window-description";
+    onboarding_tour: OnboardingTour = false, "features-onboarding-tour",
+        "features-onboarding-tour-description";
     qa_menu: QaMenu = false, "features-qa-menu",
         "features-qa-menu-description";
+    // Review services (Greptile, a self-hosted reviewer, or any compatible
+    // server): findings in the chat's right pane. Was `greptile`.
+    #[cfg(feature = "reviews")]
+    review_services: ReviewServices = true, "features-review-services",
+        "features-review-services-description";
+    // Opt-in Rex terminal server backend and session-tree projection (`sheprd-rex`).
+    #[cfg(feature = "rex")]
+    rex: Rex = false, "features-rex",
+        "features-rex-description";
     sidebar_hover_menu: SidebarHoverMenu = false, "features-sidebar-hover-menu",
         "features-sidebar-hover-menu-description";
+    virtual_pods: VirtualPods = false, "features-virtual-pods",
+        "features-virtual-pods-description";
     // keep-sorted end
+}
+
+/// `[features]` keys renamed since they shipped: `(old, new)`.
+const RENAMED: &[(&str, &str)] = &[("greptile", "review_services")];
+
+/// Moves each renamed `[features]` key to its new name, unless the file
+/// already sets the new one, so a config written before the rename keeps
+/// its choice.
+pub(super) fn rename_legacy_keys(value: &mut toml::Value) {
+    let Some(features) = value
+        .get_mut("features")
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return;
+    };
+    for (old, new) in RENAMED {
+        if let Some(choice) = features.remove(*old) {
+            features.entry(*new).or_insert(choice);
+        }
+    }
 }

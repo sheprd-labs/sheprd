@@ -21,7 +21,7 @@ use std::{
 
 /// Labels the herdr-core terminal an archive script runs in with its kept
 /// workspace, so the app finds it as soon as herdr-core reports it.
-const ARCHIVE_LABEL: &str = "sheprd.worktree_archive";
+pub(crate) const ARCHIVE_LABEL: &str = "sheprd.worktree_archive";
 /// How long a new checkout's setup waits for its kept workspace, which an
 /// agent landing opens only once its agent started.
 const SETUP_WAIT: Duration = Duration::from_secs(120);
@@ -114,7 +114,7 @@ impl SheprdWindow {
             labels,
             name: Some(launch.kind.name().to_owned()),
         };
-        self.start_in_kept_workspace(&launch.workspace, spawn, cx)?;
+        self.start_in_kept_workspace(&launch.workspace, spawn, launch.focus, cx)?;
         if archive {
             self.kept_scripts.archives.push(Archive {
                 ended: None,

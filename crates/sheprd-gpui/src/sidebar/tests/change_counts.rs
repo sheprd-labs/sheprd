@@ -138,6 +138,130 @@ fn commits_without_a_pull_request_take_the_number_slot_once_a_lookup_finished() 
 }
 
 #[test]
+fn the_tracked_folder_shows_counts_without_branch_metadata() {
+    let mut workspace = crate::session_model::of_snapshot(&layout_tests::snapshot(1))
+        .workspaces
+        .remove(0);
+    workspace.branch = None;
+    workspace.worktree = None;
+    workspace.cwd = std::env::temp_dir()
+        .join("chrome-extension")
+        .to_string_lossy()
+        .into_owned();
+    let git = Git::fixture(
+        crate::pull_request::Input {
+            checkout: Some(workspace.cwd.clone()),
+            repo_key: None,
+            branch: "main".into(),
+        },
+        Status {
+            additions: 30,
+            deletions: 51,
+            untracked: 2,
+        },
+    );
+    let marks = crate::teleport::Marks::detached();
+    let badge = workspace_badge(
+        &workspace,
+        None,
+        (Some(&git), ChangeCounts::Local),
+        (&marks, crate::endpoint::LOCAL),
+        (None, false),
+        &Theme::default(),
+    )
+    .unwrap();
+    let counts = badge.counts.unwrap();
+    assert_eq!(
+        (counts.additions.as_str(), counts.deletions.as_str()),
+        ("+30", "-51")
+    );
+    assert!(badge.dirty);
+}
+
+/// Each session has its own focused row. A row whose own folder or lookup
+/// key does not name the tracked checkout must not borrow its counts.
+#[test]
+fn a_project_without_metadata_never_borrows_another_checkouts_counts() {
+    let mut workspace = crate::session_model::of_snapshot(&layout_tests::snapshot(1))
+        .workspaces
+        .remove(0);
+    workspace.branch = None;
+    workspace.worktree = None;
+    workspace.cwd = "/projects/herdr-one".into();
+    let git = Git::fixture(
+        crate::pull_request::Input {
+            checkout: Some("/projects/herdr-two".into()),
+            repo_key: None,
+            branch: "main".into(),
+        },
+        Status {
+            additions: 42,
+            deletions: 7,
+            untracked: 0,
+        },
+    );
+    let marks = crate::teleport::Marks::detached();
+    let badge = workspace_badge(
+        &workspace,
+        None,
+        (Some(&git), ChangeCounts::Local),
+        (&marks, crate::endpoint::LOCAL),
+        (None, false),
+        &Theme::default(),
+    );
+    assert!(badge.is_none());
+}
+
+#[test]
+fn a_directory_opened_project_keeps_local_counts_when_another_project_is_focused() {
+    let mut workspace = crate::session_model::of_snapshot(&layout_tests::snapshot(1))
+        .workspaces
+        .remove(0);
+    workspace.branch = Some("main".into());
+    workspace.cwd = std::env::temp_dir()
+        .join("chrome-extension")
+        .to_string_lossy()
+        .into_owned();
+    workspace.worktree = None;
+    let input = crate::pull_request::Input {
+        checkout: Some(workspace.cwd.clone()),
+        repo_key: None,
+        branch: "main".into(),
+    };
+    let now = Instant::now();
+    let mut git = Git::default();
+    git.seed_counts(
+        input,
+        Counted {
+            lines: Status {
+                additions: 42,
+                deletions: 7,
+                untracked: 0,
+            },
+            dirty: true,
+        },
+        now,
+    );
+    let cache = crate::pull_request::Cache::default();
+
+    assert_eq!(
+        counts(&workspace, &cache, &git, ChangeCounts::Local),
+        Some(("+42".into(), "-7".into()))
+    );
+    let marks = crate::teleport::Marks::detached();
+    let badge = workspace_badge(
+        &workspace,
+        None,
+        (Some(&git), ChangeCounts::Local),
+        (&marks, crate::endpoint::LOCAL),
+        (None, false),
+        &Theme::default(),
+    )
+    .unwrap();
+    assert!(badge.dirty);
+}
+
+#[test]
 fn a_merged_pull_request_keeps_its_number_until_the_branch_moves_past_it() {
     let snapshot = crate::session_model::of_snapshot(&layout_tests::snapshot(6));
     let child = &snapshot.workspaces[4];
@@ -159,4 +283,75 @@ fn a_merged_pull_request_keeps_its_number_until_the_branch_moves_past_it() {
         None,
         "the merged pull request's counts do not describe the new commits"
     );
+}
+
+#[test]
+fn a_moved_main_checkout_keeps_cached_counts_and_pr_when_unfocused() {
+    let mut workspace = crate::session_model::of_snapshot(&layout_tests::snapshot(6))
+        .workspaces
+        .remove(3);
+    assert!(!workspace.worktree.as_ref().unwrap().linked);
+    let moved_dir = std::env::temp_dir()
+        .join("moved-other-repo")
+        .to_string_lossy()
+        .into_owned();
+    workspace.cwd = moved_dir.clone();
+    workspace.branch = Some("feature".into());
+
+    let moved_input = crate::pull_request::Input {
+        checkout: Some(moved_dir),
+        repo_key: None,
+        branch: "feature".into(),
+    };
+    let original_input = input("feature");
+    let now = Instant::now();
+
+    let mut git = Git::default();
+    git.seed_counts(
+        moved_input.clone(),
+        Counted {
+            lines: Status {
+                additions: 12,
+                deletions: 3,
+                untracked: 0,
+            },
+            dirty: true,
+        },
+        now,
+    );
+
+    // When only the original repository has a cached PR (e.g., another tab
+    // stayed in the kept repository via Source::Repository), the row still
+    // shows that PR while reading cached local counts from the moved cwd.
+    let mut cache = crate::pull_request::Cache::default();
+    let mut original_pr = crate::pull_request::fixture().unwrap();
+    original_pr.number = 41;
+    cache.seed(original_input, original_pr, now);
+
+    let badge = workspace_badge(
+        &workspace,
+        Some((&cache, &crate::pull_request::View::default())),
+        (Some(&git), ChangeCounts::Local),
+        (&crate::teleport::Marks::detached(), crate::endpoint::LOCAL),
+        (None, false),
+        &Theme::default(),
+    )
+    .unwrap();
+    assert!(badge.dirty);
+    assert_eq!(badge.pr.as_ref().map(|pr| pr.number.as_str()), Some("#41"));
+    let local_counts = badge.counts.as_ref().unwrap();
+    assert_eq!(
+        (
+            local_counts.additions.as_str(),
+            local_counts.deletions.as_str()
+        ),
+        ("+12", "-3")
+    );
+
+    // Once the moved repository itself has a cached PR, it takes precedence.
+    let mut moved_pr = crate::pull_request::fixture().unwrap();
+    moved_pr.number = 99;
+    moved_pr.url = "https://github.com/example/other/pull/99".into();
+    cache.seed(moved_input, moved_pr, now);
+    assert_eq!(pr_slot(&workspace, &cache, &git).as_deref(), Some("#99"));
 }

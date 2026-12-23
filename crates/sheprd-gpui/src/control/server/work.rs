@@ -1,5 +1,5 @@
-//! `notes`, `worktree`, `checkpoint restore`, `scripts`, `teleport`, and
-//! `fan-out`.
+//! `notes`, `progress`, `worktree`, `space list`, `space close`, `space closed`, `checkpoint restore`,
+//! `scripts`, `teleport`, and `fan-out`.
 //!
 //! Every command acts on the caller's checkout: the workspace of the caller's
 //! pane on the caller's daemon, else the workspace the window focuses. A
@@ -7,15 +7,22 @@
 //! branch, never by workspace ID, which does not survive a daemon restart.
 //! Flows that change things for real only open the app's own dialog, already
 //! pointed at that checkout; the user confirms them there.
+mod close;
+mod closed;
 mod flows;
+mod groups;
 mod mute;
 mod notes;
+mod progress;
 mod remote;
+pub(super) mod spaces;
 #[cfg(test)]
 mod tests;
 mod worktrees;
 
 pub(super) use flows::bring_forward;
+pub(crate) use remote::Served as RemoteServed;
+pub(crate) use worktrees::Creating as RemoteCreation;
 
 use super::{Watches, in_free_window, in_window, not_found, socket, target};
 use crate::{
@@ -25,12 +32,168 @@ use crate::{
 use gpui::App;
 use sheprd_client::protocol::ClientShellSnapshot;
 
-pub(super) fn serve(call: Call<WorkOp>, incoming: socket::Incoming, _: &mut Watches, cx: &mut App) {
+pub(super) fn serve(
+    call: Call<WorkOp>,
+    incoming: socket::Incoming,
+    watches: &mut Watches,
+    cx: &mut App,
+) {
     let Call { caller, op } = call;
+    if let WorkOp::Tabs {} = op {
+        incoming.respond(super::tabs::finished::list_local_workspace(
+            &caller, false, cx,
+        ));
+        return;
+    }
+    let wait = op.wait_seconds();
+    if let WorkOp::KeptCreate {
+        agent,
+        prompt,
+        branch,
+        backend,
+        base,
+        cwd,
+        host,
+        yes: true,
+    } = op
+    {
+        let dialog = worktrees::Dialog::Create(worktrees::Create {
+            agent,
+            prompt,
+            branch,
+            backend,
+            base,
+            cwd,
+            host,
+        });
+        worktrees::create_now(caller, dialog, incoming, watches, wait, cx);
+        return;
+    }
+    if let WorkOp::CloseFinishedTabs { ids, dry_run } = op {
+        super::tabs::finished::close_finished_local(caller, ids, dry_run, incoming, watches, cx);
+        return;
+    }
+    if let WorkOp::SpaceCreate {
+        cwd,
+        label,
+        backend,
+        focus,
+        host,
+    } = op
+    {
+        spaces::create(
+            caller,
+            spaces::CreateArgs {
+                cwd,
+                label,
+                backend,
+                focus,
+                host,
+            },
+            incoming,
+            watches,
+            cx,
+        );
+        return;
+    }
+    if let WorkOp::SpaceClose {
+        ids,
+        force,
+        dry_run,
+    } = op
+    {
+        incoming.respond(close::close(&caller, &ids, force, dry_run, cx));
+        return;
+    }
+    let ask = match op {
+        WorkOp::ClosedList { filter } => closed::Ask::List(filter),
+        WorkOp::ClosedForget(forget) => closed::Ask::Forget(forget),
+        op => return serve_now(caller, op, incoming, cx),
+    };
+    closed::serve(caller, ask, incoming, watches, cx);
+}
+
+/// Requests answered at once, without parking.
+fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut App) {
     let response = match op {
+        WorkOp::Tabs {}
+        | WorkOp::CloseFinishedTabs { .. }
+        | WorkOp::ClosedList { .. }
+        | WorkOp::ClosedForget(_)
+        | WorkOp::SpaceCreate { .. }
+        | WorkOp::SpaceClose { .. }
+        | WorkOp::KeptCreate { yes: true, .. } => unreachable!(),
+        WorkOp::ProjectGroups {} => in_window(&caller, cx, |view, _, cx| {
+            let found = match find(view, &caller) {
+                Ok(found) => found,
+                Err(error) => return error,
+            };
+            let endpoint = &view.endpoints[found.index];
+            #[cfg(feature = "moonframe")]
+            if endpoint.id == crate::endpoint::LOCAL
+                && !endpoint.connection.target.is_remote()
+                && let Some(groups) =
+                    cx.try_global::<crate::sidebar::hosted::project_groups::Groups>()
+            {
+                use crate::control::protocol::work::{ProjectGroupInfo, Reply};
+                return Response::Work {
+                    reply: Reply::ProjectGroups {
+                        groups: groups
+                            .entries()
+                            .iter()
+                            .map(|group| ProjectGroupInfo {
+                                id: group.id.to_string(),
+                                name: group.name.clone(),
+                                folded: group.folded,
+                            })
+                            .collect(),
+                    },
+                };
+            }
+            #[cfg(not(feature = "moonframe"))]
+            let _ = (endpoint, cx);
+            Response::error(
+                ErrorCode::Unsupported,
+                "Project groups belong to the local Moonframe desktop",
+            )
+        }),
+        WorkOp::ProjectGroupSet { group } => {
+            in_window(&caller, cx, |view, _, cx| match find(view, &caller) {
+                Ok(found) => {
+                    groups::place(&view.endpoints[found.index], &found.workspace, group, cx)
+                }
+                Err(error) => error,
+            })
+        }
         WorkOp::KeptList {} => in_window(&caller, cx, |view, _, _| worktrees::list(view, &caller)),
-        WorkOp::KeptCreate { branch } => in_free_window(&caller, cx, |view, window, cx| {
-            worktrees::dialog(view, &caller, worktrees::Dialog::Create(branch), window, cx)
+        WorkOp::SpaceList {} => {
+            in_window(&caller, cx, |view, _, cx| close::list(view, &caller, cx))
+        }
+        WorkOp::KeptCreate {
+            agent,
+            prompt,
+            branch,
+            backend,
+            base,
+            cwd,
+            host,
+            yes: false,
+        } => in_free_window(&caller, cx, |view, window, cx| {
+            worktrees::dialog(
+                view,
+                &caller,
+                worktrees::Dialog::Create(worktrees::Create {
+                    agent,
+                    prompt,
+                    branch,
+                    backend,
+                    base,
+                    cwd,
+                    host,
+                }),
+                window,
+                cx,
+            )
         }),
         WorkOp::KeptOpen {} => in_free_window(&caller, cx, |view, window, cx| {
             worktrees::dialog(view, &caller, worktrees::Dialog::Open, window, cx)
@@ -44,6 +207,12 @@ pub(super) fn serve(call: Call<WorkOp>, incoming: socket::Incoming, _: &mut Watc
         WorkOp::MuteStatus => in_window(&caller, cx, |view, _, cx| mute::status(view, &caller, cx)),
         WorkOp::Mute { muted } => in_window(&caller, cx, |view, _, cx| {
             mute::set(view, &caller, muted, cx)
+        }),
+        WorkOp::ProgressStatus => in_window(&caller, cx, |view, _, cx| {
+            progress::status(view, &caller, cx)
+        }),
+        WorkOp::SetProgress { progress } => in_window(&caller, cx, |view, _, cx| {
+            progress::set(view, &caller, progress, cx)
         }),
         WorkOp::Restore { id } => in_free_window(&caller, cx, |view, window, cx| {
             flows::restore(view, &caller, id, window, cx)
@@ -59,6 +228,20 @@ pub(super) fn serve(call: Call<WorkOp>, incoming: socket::Incoming, _: &mut Watc
         }),
     };
     incoming.respond(response);
+}
+
+/// The window's host that `host` names: an exact ID, else one label,
+/// ignoring case.
+pub(super) fn host_index(view: &SheprdWindow, host: &str) -> Result<usize, Response> {
+    let hosts = view
+        .endpoints
+        .iter()
+        .map(|endpoint| (endpoint.id.as_str(), endpoint.label.as_str()));
+    let (id, _) = flows::pick_host(hosts, host)?;
+    view.endpoints
+        .iter()
+        .position(|endpoint| endpoint.id == id)
+        .ok_or_else(|| not_found(format!("No host is named {host}")))
 }
 
 /// The caller's workspace as one window shows it.
@@ -84,6 +267,7 @@ pub(super) enum Source<'a> {
     Remote {
         index: usize,
         scope: &'a crate::browser::Scope,
+        pane: &'a str,
         workspace: &'a str,
     },
 }
@@ -108,6 +292,7 @@ pub(super) fn find<'a, 'b>(
             index,
             scope,
             workspace,
+            ..
         } => {
             if view
                 .endpoints

@@ -21,7 +21,11 @@ error-config-invalid-font-size = { $table }.size must be finite and between 8 an
 error-config-invalid-font-weight = { $table }.weight must be a weight name such as "medium" or a number from 100 to 900
 # $host is a host's name and $value the colour the config gave it, both quoted.
 error-config-invalid-host-color = sidebar.hosts.{ $host } must be a #rgb or #rrggbb colour, not { $value }
+error-config-invalid-inbox-undo = inbox.undo_ms must be between 0 and 10000
 error-config-invalid-line-height = { $table }.line_height must be a finite number between 1 and 2 times the font size
+error-config-invalid-long-text = chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999
+error-config-invalid-scrollbar-grab-width = scrollbar_grab_width must be between 8 and 48 logical pixels
+error-config-invalid-scrollbar-width = scrollbar_width must be between 2 and 12 logical pixels
 error-config-invalid-sidebar-gap = layout.sidebar_gap must be finite and between 0 and 64 logical pixels
 # $key is a sidebar config key; $max is its largest value.
 error-config-invalid-sidebar-metric = sidebar.{ $key } must be finite and between 0 and { $max } logical pixels
@@ -32,6 +36,7 @@ error-config-invalid-theme-pair = a theme that follows the system must name both
 error-config-invalid-theme-path = theme must be a name, absolute path, or ~/ path
 error-config-invalid-undo-close-seconds = undo_close_tab.seconds must be between 1 and 60
 error-config-invalid-usage-table = usage must be a TOML table
+error-config-invalid-wizz-shake = chat.wizz_shake must be between 0 and 100
 error-config-invalid-zen-font-size = zen.font_size must be finite and between 8 and 48 logical pixels
 error-config-invalid-zen-width = zen.width must be 20 to 1000 columns, or a percentage from "10%" to "100%"
 # $key is a dotted config key.

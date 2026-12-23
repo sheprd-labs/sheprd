@@ -5,7 +5,7 @@
 //! its tooltips are checked in `sidebar::rail::tests`.
 use super::*;
 use crate::config::LayoutMode;
-use crate::i18n::leak_tests::{Recorder, assert_translated, draw, under_en_xa};
+use crate::i18n::leak_tests::{Recorder, assert_translated, draw, uncut, under_en_xa};
 use crate::sidebar::layout_tests::{SidebarFixture, full_draw};
 use crate::state::ConnectionStatus;
 use gpui::{AppContext as _, Entity, VisualTestContext, px, size};
@@ -78,18 +78,39 @@ pub(super) fn data(view: &SheprdWindow, shown: &[String]) -> Vec<String> {
     names.push(crate::i18n::fl!("devices-all"));
     // The terminal measures its cell width on one shaped "M".
     names.push("M".to_owned());
+    let is_name = |part: &str, truncated: bool| {
+        names.iter().any(|name| {
+            if truncated {
+                name.starts_with(part)
+            } else if part.chars().count() == 1 {
+                name.contains(part)
+            } else {
+                name == part
+            }
+        })
+    };
+    let is_joined_names = |line: &str| {
+        let (body, truncated) = match line.strip_suffix('…') {
+            Some(cut) => (cut, true),
+            None => (line, false),
+        };
+        let parts: Vec<&str> = body.split(" · ").collect();
+        let Some((last, head)) = parts.split_last() else {
+            return false;
+        };
+        head.iter().all(|part| is_name(part, false))
+            && (if truncated && last.is_empty() {
+                !head.is_empty()
+            } else {
+                is_name(last, truncated)
+            })
+    };
     shown
         .iter()
         .map(|line| line.trim())
         .filter(|line| {
             // The search field echoes the query as it is typed.
-            QUERY.starts_with(line)
-                || names.iter().any(|name| match line.strip_suffix('…') {
-                    Some(cut) => name.starts_with(cut),
-                    // Truncation measures a name one character at a time.
-                    None if line.chars().count() == 1 => name.contains(line),
-                    None => name == line,
-                })
+            QUERY.starts_with(line) || is_joined_names(line)
         })
         .map(str::to_owned)
         .collect()
@@ -103,7 +124,9 @@ pub(super) fn check(
 ) {
     cx.update(|window, _| window.refresh());
     draw(cx);
-    let shown = recorder.take();
+    // Elements with `.truncate()` (including the status bar's connection
+    // message) shape their full string first and then its ellipsized cut.
+    let shown = uncut(recorder.take());
     let data = cx.update(|_, cx| data(view.read(cx), &shown));
     assert_translated(surface, &shown, &data);
 }
@@ -140,7 +163,7 @@ fn the_main_window_draws_only_messages() {
             window.focus(&focus, cx);
             full_draw(window, cx).clear(cx);
         });
-        recorder.take();
+        recorder.baseline();
         cx.simulate_input(QUERY);
         cx.run_until_parked();
         check("Search results", &view, cx, recorder);

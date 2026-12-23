@@ -24,9 +24,13 @@ static IN_FLEET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// The fleet removed this computer.
 static REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// This computer holds the log as a shared host, not as a member.
-static HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// This computer's log refuses changes for being full.
+pub(super) static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The joins the daemon lists.
 static JOINS: Mutex<Vec<control::fleet::sync::Join>> = Mutex::new(Vec::new());
+/// Hosts the daemon reports as removed (`Ask::RemovedHosts`).
+pub(super) static REMOVED_HOSTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 mod joins;
 
@@ -46,11 +50,20 @@ fn view() -> View {
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
         relays: Vec::new(),
         target: None,
+        direct_target: None,
+        ssh_host_keys: Vec::new(),
         rev: 1,
         held: false,
         flagged: false,
     };
     View {
+        tunneled: Vec::new(),
+        online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
         fleet: "f".repeat(64),
         me: "a".into(),
         members: vec![
@@ -68,6 +81,7 @@ fn view() -> View {
         suspended: Vec::new(),
         pending: 0,
         heads: vec!["h".into()],
+        locators: Vec::new(),
         hosted: None,
     }
 }
@@ -87,6 +101,13 @@ fn daemon(_: &Path, request: &Request) -> Result<Response, control::Error> {
                 if REMOVED.load(Ordering::SeqCst) {
                     view.members.retain(|member| member.id != view.me);
                 }
+                if FULL.load(Ordering::SeqCst) {
+                    view.full = Some(control::fleet::FullView {
+                        since_ms: 1,
+                        last_ms: 2,
+                        refusals: 3,
+                    });
+                }
                 Box::new(view)
             }),
             me: Some("a".into()),
@@ -94,6 +115,10 @@ fn daemon(_: &Path, request: &Request) -> Result<Response, control::Error> {
         Ask::Joins => Answer::Joins {
             joins: JOINS.lock().unwrap().clone(),
         },
+        Ask::RemovedHosts => Answer::Hosts {
+            hosts: REMOVED_HOSTS.lock().unwrap().clone(),
+        },
+        Ask::RemovedMemberHosts => Answer::Hosts { hosts: Vec::new() },
         ask => {
             // The daemon drops a join once it is admitted.
             if let Ask::Admit { bundle, .. } = ask {
@@ -116,8 +141,10 @@ pub(super) fn page(cx: &mut TestAppContext, in_fleet: bool) -> &mut VisualTestCo
     IN_FLEET.store(in_fleet, Ordering::SeqCst);
     REMOVED.store(false, Ordering::SeqCst);
     HOSTED.store(false, Ordering::SeqCst);
+    FULL.store(false, Ordering::SeqCst);
     ASKED.lock().unwrap().clear();
     JOINS.lock().unwrap().clear();
+    REMOVED_HOSTS.lock().unwrap().clear();
     let (view, cx) = cx.add_window_view(skill_fixture);
     let config = RemoteConfig {
         enabled: true,
@@ -125,7 +152,11 @@ pub(super) fn page(cx: &mut TestAppContext, in_fleet: bool) -> &mut VisualTestCo
     };
     cx.update(|_, cx| {
         Supervisor::fixture(cx, config, daemon);
-        Supervisor::set_health(cx, Health::Running(remote_control::status()), None);
+        Supervisor::set_health(
+            cx,
+            Health::Running(Box::new(remote_control::status())),
+            None,
+        );
         Fleet::install(cx);
     });
     view.update_in(cx, |view, window, cx| {
@@ -146,13 +177,20 @@ fn the_page_lists_members_hosts_and_who_may_reach_each(cx: &mut TestAppContext) 
         "fleet-member-3",
         "fleet-member-1-remove",
         "fleet-host-0",
+        "fleet-host-0-access",
         "fleet-host-1",
+        "fleet-host-1-access",
         "fleet-host-1-remove",
-        "fleet-host-1-member-0-toggle",
         "fleet-machines-none",
     ] {
         assert!(cx.debug_bounds(selector).is_some(), "{selector}");
     }
+    // Per-host Allow toggles stay collapsed until Access is clicked.
+    assert!(cx.debug_bounds("fleet-host-1-member-0-toggle").is_none());
+    click(cx, "fleet-host-1-access");
+    assert!(cx.debug_bounds("fleet-host-1-member-0-toggle").is_some());
+    click(cx, "fleet-host-1-access");
+    assert!(cx.debug_bounds("fleet-host-1-member-0-toggle").is_none());
     // A computer's own host goes with it, from Members.
     assert!(cx.debug_bounds("fleet-host-0-remove").is_none());
     assert!(cx.debug_bounds("fleet-create").is_none());
@@ -192,6 +230,7 @@ fn a_host_is_removed_after_a_second_click_and_access_toggles_at_once(cx: &mut Te
     assert!(ASKED.lock().unwrap().is_empty());
     click(cx, "fleet-host-1-remove");
     cx.run_until_parked();
+    click(cx, "fleet-host-1-access");
     click(cx, "fleet-host-1-member-0-toggle");
     cx.run_until_parked();
     assert_eq!(

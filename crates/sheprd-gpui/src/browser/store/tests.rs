@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 
+mod closed_project_prune;
+mod closed_projects;
 mod core_terminals;
 mod editors;
+mod herdr_app;
 mod kept;
 mod move_workspace;
 mod orchestrator_tabs;
@@ -134,6 +137,7 @@ fn saved_tabs_round_trip_and_invalid_files_are_rejected() {
         .unwrap();
     let bytes = serde_json::to_vec(&Saved {
         synced: Default::default(),
+        mixed: Default::default(),
         tabs: store.tabs.clone(),
         workspaces: Vec::new(),
     })
@@ -249,6 +253,7 @@ fn saved_vs_code_tabs_round_trip_and_older_places_still_read() {
         .unwrap();
     let bytes = serde_json::to_vec(&Saved {
         synced: Default::default(),
+        mixed: Default::default(),
         tabs: store.tabs.clone(),
         workspaces: Vec::new(),
     })
@@ -292,4 +297,23 @@ fn the_store_is_bounded() {
             .open(Scope::endpoint("local"), "w", url("https://a.test/"), None)
             .is_none()
     );
+}
+
+/// A title differs only once cleaned as [`Store::visited`] cleans it, so a
+/// raw one with spaces or control characters is not a change every tick.
+#[test]
+fn retitles_compares_the_cleaned_title() {
+    let mut store = Store::default();
+    let id = store
+        .open(
+            Scope::endpoint("local"),
+            "w_1",
+            url("https://a.test/"),
+            None,
+        )
+        .unwrap();
+    assert!(store.visited(id, None, Some("Docs")));
+    assert!(!store.retitles(id, " Docs\u{7}\n "));
+    assert!(!store.retitles(id, ""));
+    assert!(store.retitles(id, "Other"));
 }

@@ -6,7 +6,7 @@ use crate::{i18n::fl, machine::Error};
 impl Localize for Error {
     fn localize(&self) -> String {
         match self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Agent(error) => error.localize(),
             Self::Busy(name) => fl!("error-machine-busy", name = name.as_str()),
             Self::Capacity { in_use, limit } => {
@@ -19,7 +19,7 @@ impl Localize for Error {
                 error = source.to_string()
             ),
             Self::Exists(name) => fl!("error-machine-exists", name = name.as_str()),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Install(error) => error.localize(),
             Self::Framework(message) => {
                 fl!("error-machine-framework", message = message.as_str())
@@ -36,6 +36,16 @@ impl Localize for Error {
             ),
             Self::InvalidName => fl!("error-machine-invalid-name"),
             Self::Memory { min, max } => fl!("error-machine-memory", min = *min, max = *max),
+            Self::MemoryBudget {
+                allocated_gib,
+                requested_gib,
+                budget_gib,
+            } => fl!(
+                "error-machine-memory-budget",
+                allocated = *allocated_gib,
+                requested = *requested_gib,
+                budget = *budget_gib
+            ),
             Self::NameMismatch {
                 requested,
                 installed,
@@ -55,6 +65,8 @@ impl Localize for Error {
                 error = source.to_string()
             ),
             Self::Remote(error) => error.localize(),
+            #[cfg(target_os = "macos")]
+            Self::Service(error) => error.localize(),
             Self::Suspended(name) => fl!("error-machine-suspended", name = name.as_str()),
             Self::Unsupported => fl!("error-machine-unsupported"),
             Self::UnsupportedCapability { name, capability } => fl!(
@@ -72,14 +84,34 @@ impl Localize for Error {
 }
 
 #[cfg(target_os = "macos")]
-impl Localize for crate::machine::agent::Error {
+impl Localize for sheprd_vm::Error {
     fn localize(&self) -> String {
-        use crate::machine::agent::{Error, Refusal};
+        match self {
+            Self::Command { stderr, .. } => {
+                fl!("error-machine-service-setup", error = stderr.as_str())
+            }
+            Self::Framework(message) | Self::Refused(message) => {
+                fl!("error-machine-framework", message = message.as_str())
+            }
+            Self::Hardware => fl!("error-machine-hardware"),
+            Self::Io { source, .. } => {
+                fl!("error-machine-service-setup", error = source.to_string())
+            }
+            Self::Lost => fl!("error-machine-service-lost"),
+            Self::NoHome => fl!("error-machine-no-state-dir"),
+            Self::NotBundled => fl!("error-machine-service-missing"),
+            Self::Protocol(_) | Self::TimedOut => fl!("error-machine-service-silent"),
+            Self::Unsupported => fl!("error-machine-unsupported"),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Localize for sheprd_machine_protocol::Error {
+    fn localize(&self) -> String {
+        use sheprd_machine_protocol::{Error, Refusal};
         match self {
             Error::Io(source) => fl!("error-machine-agent-io", error = source.to_string()),
-            Error::NotRunning(name) => {
-                fl!("error-machine-agent-not-running", name = name.as_str())
-            }
             Error::NotPng | Error::Picture(_) => fl!("error-machine-agent-picture"),
             Error::Refused { refusal, message } => match refusal {
                 Refusal::Accessibility => fl!("error-machine-agent-accessibility"),
@@ -95,8 +127,22 @@ impl Localize for crate::machine::agent::Error {
                     fl!("error-machine-agent-refused", message = message.as_str())
                 }
             },
-            Error::Reply(_) => fl!("error-machine-agent-reply"),
+            Error::Reply(_) | Error::InvalidEnvelope => fl!("error-machine-agent-reply"),
             Error::TooLarge(bytes) => fl!("error-machine-agent-too-large", bytes = *bytes),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl Localize for crate::machine::agent::Error {
+    fn localize(&self) -> String {
+        use crate::machine::agent::Error;
+        match self {
+            Error::Io(source) => fl!("error-machine-agent-io", error = source.to_string()),
+            Error::NotRunning(name) => {
+                fl!("error-machine-agent-not-running", name = name.as_str())
+            }
+            Error::Protocol(error) => error.localize(),
             Error::Unreachable { name, reason } => fl!(
                 "error-machine-agent-unreachable",
                 name = name.as_str(),
@@ -111,7 +157,7 @@ impl Localize for crate::machine::agent::Error {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Localize for crate::machine::install::Error {
     fn localize(&self) -> String {
         use crate::machine::install::Error;
@@ -152,6 +198,7 @@ impl Localize for crate::machine::install::Error {
                 needed = format!("{:.0}", *needed as f64 / 1e9), // i18n: data
                 free = format!("{:.0}", *free as f64 / 1e9)      // i18n: data
             ),
+            Error::AnotherInstall => fl!("error-machine-install-another"),
             Error::NotSupported => fl!("error-machine-install-not-supported"),
             Error::Status(status) => fl!("error-machine-install-status", status = *status),
             Error::UnknownImage(image) => {

@@ -6,6 +6,7 @@
 mod clipboard;
 
 use std::{
+    io::Read,
     process::{Child, Command, Output, Stdio},
     sync::Once,
     thread,
@@ -26,16 +27,31 @@ fn cli(args: &[&str]) -> Output {
 
 /// Runs with `state` as the only state directory, and without the variables
 /// a Herdr pane would set, so no running app or daemon is ever reached.
+/// What tells the CLI which pane, terminal, or chat runs it.
+const CALLER_VARIABLES: &[&str] = &[
+    "HERDR_SOCKET_PATH",
+    "HERDR_CLIENT_SOCKET_PATH",
+    "HERDR_WORKSPACE_ID",
+    "HERDR_PANE_ID",
+    "HERDR_TAB_ID",
+    "HC_SOCKET",
+    "HC_SCOPE",
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "SHEPRD_TERMINAL_ID",
+    "SHEPRD_CHAT_ENDPOINT",
+];
+
 fn cli_in(args: &[&str], state: Option<&std::path::Path>) -> Output {
     warm_up();
     let mut command = Command::new(env!("CARGO_BIN_EXE_sheprd"));
     if let Some(state) = state {
-        command
-            .env("XDG_STATE_HOME", state)
-            .env_remove("HERDR_SOCKET_PATH")
-            .env_remove("HERDR_CLIENT_SOCKET_PATH")
-            .env_remove("HERDR_WORKSPACE_ID")
-            .env_remove("HERDR_PANE_ID");
+        command.env("XDG_STATE_HOME", state);
+        // Run from inside a Herdr pane, herdr-core terminal, tmux tab, or
+        // Sheprd chat, the command would otherwise act as that caller.
+        for name in CALLER_VARIABLES {
+            command.env_remove(name);
+        }
     }
     let child = command
         .args(args)
@@ -61,18 +77,43 @@ fn warm_up() {
     });
 }
 
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
 fn wait(mut child: Child, args: &[&str], limit: Duration) -> Output {
+    // Drain stdout and stderr while waiting: output larger than the OS pipe
+    // buffer (such as `browser skill` with a long Nix store binary path)
+    // blocks the child on write and deadlocks a `try_wait` loop.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + limit;
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            return child.wait_with_output().unwrap();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            let output = child.wait_with_output().unwrap();
+            let status = child.wait().unwrap();
+            let output = Output {
+                status,
+                stdout: stdout.join().unwrap(),
+                stderr: stderr.join().unwrap(),
+            };
             panic!("CLI {args:?} did not exit before timeout: {output:?}");
         }
         thread::sleep(Duration::from_millis(10));
+    };
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
     }
 }
 
@@ -198,6 +239,7 @@ fn browser_commands_answer_without_a_window() {
     assert!(output.status.success(), "{output:?}");
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(help.contains("browser open URL"), "{help}");
+    assert!(help.contains("config set use_xwayland true"), "{help}");
     assert!(help.contains("3 Sheprd not running"), "{help}");
 
     let output = cli(&["browser", "skill"]);

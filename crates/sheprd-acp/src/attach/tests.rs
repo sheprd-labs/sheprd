@@ -8,6 +8,7 @@ use super::*;
 
 mod endpoint_id;
 mod revisions;
+mod steer_pop;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -61,6 +62,11 @@ fn greet(writer: &mut Writer, version: u32, revision: u32, since: Option<Cursor>
             revision,
             since,
             version,
+            drafts: false,
+            auth: false,
+            initial_tail: 0,
+            lazy_media: false,
+            viewed: false,
         },
     )
     .unwrap();

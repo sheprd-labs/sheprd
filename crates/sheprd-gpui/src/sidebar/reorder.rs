@@ -10,34 +10,43 @@
 //! A top-level row carries its whole worktree group, collapsed children and
 //! the group's other parents included, and lands between other top-level
 //! rows. A linked worktree only moves among its own siblings: the group is
-//! decided by its repository, not by where it is dropped.
+//! decided by its repository, not by where it is dropped. A host's Herdr 1
+//! and Herdr 2 rows reorder as one list (`keepers.rs`).
 
 use crate::i18n::fl;
 use crate::{
     SheprdWindow,
+    config::WorkspaceGroups,
     reorder::{LIFT_DELAY, LIFT_DISTANCE, SETTLE_TIMEOUT, SLIDE, Slide, slot_for},
 };
 use gpui::{Context, Pixels, Point, Task};
 use sheprd_client::workspaces::{WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceReorder};
 use sheprd_session::{Keeper, Workspace};
-use std::{cell::RefCell, collections::HashMap, time::Instant};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-use super::workspaces::{grouped_keys, workspace_entries};
+use super::workspaces::visible_workspace_entries;
+
+mod keepers;
+
+use keepers::Landing;
+pub(super) use keepers::MixedPlan;
 
 /// A press on a workspace row that may become a reorder.
 pub(crate) struct WorkspaceDrag {
+    /// Herdr 1's boot when the press began, empty with Herdr 1 away.
     boot: String,
-    /// Who carries out the move: Herdr 1's daemon, or the app for the
-    /// workspaces it keeps for Herdr 2, which are reordered among themselves.
-    pub(super) keeper: Keeper,
     pub(super) workspace: String,
     origin: Point<Pixels>,
     pub(super) pointer: Point<Pixels>,
     pub(super) lifted: bool,
     /// The gap under the pointer, `None` over the carried unit's own place.
     pub(super) target: Option<Target>,
-    /// The order the list had when the drag was dropped with a move sent,
-    /// kept so the preview lasts exactly until the daemon's answer.
+    /// The live rows' order when the drag was dropped with a move sent to
+    /// the daemon, kept so the preview lasts exactly until its answer.
     dropped: Option<Vec<String>>,
     /// Each shifted row's slide, by workspace. Render reads and advances them,
     /// so they live behind a cell; they end with the drag.
@@ -86,14 +95,13 @@ impl WorkspaceDrag {
 
     /// Whether the list should show the drop in place: while it floats, and
     /// after it is dropped until the daemon's order replaces the old one.
-    pub(super) fn previewing(&self, workspaces: &[Workspace]) -> bool {
+    /// `live` is the live rows' order, as the list now has it.
+    pub(super) fn previewing<'a>(&self, live: impl IntoIterator<Item = &'a str>) -> bool {
         self.lifted
-            && self.dropped.as_ref().is_none_or(|order| {
-                order
-                    .iter()
-                    .map(String::as_str)
-                    .eq(workspaces.iter().map(|workspace| workspace.id.as_str()))
-            })
+            && self
+                .dropped
+                .as_ref()
+                .is_none_or(|order| order.iter().map(String::as_str).eq(live))
     }
 }
 
@@ -119,6 +127,20 @@ pub(super) struct MoveBlock {
 }
 
 impl MoveBlock {
+    /// `ids` once this move is made in them, as the daemon makes it.
+    fn applied(&self, ids: &[String]) -> Vec<String> {
+        let mut order: Vec<String> = (ids.iter())
+            .filter(|id| !self.workspace_ids.contains(id))
+            .cloned()
+            .collect();
+        let at = (self.before.as_ref())
+            .and_then(|before| order.iter().position(|id| id == before))
+            .unwrap_or(order.len());
+        let block = (self.workspace_ids.iter()).filter(|id| ids.contains(id));
+        order.splice(at..at, block.cloned());
+        order
+    }
+
     #[cfg(test)]
     fn params(&self) -> serde_json::Value {
         serde_json::json!({
@@ -162,63 +184,114 @@ impl MoveBlock {
 pub(super) struct Plan {
     units: Vec<Vec<usize>>,
     dragged: usize,
+    anchors: Vec<usize>,
+    live_len: usize,
     /// Whether the units are one group's children rather than top-level rows.
     children: bool,
 }
 
 impl Plan {
     /// `None` when the pressed row has nowhere else to go.
-    pub(super) fn new(workspaces: &[Workspace], workspace: &str) -> Option<Self> {
-        let pressed = workspaces.iter().position(|w| w.id == workspace)?;
-        // A group's rows are contiguous, so a block is a run of one grouped
-        // repository's rows, or a single ungrouped row.
-        let grouped = grouped_keys(workspaces);
-        let group_of = |index: usize| {
-            workspaces[index]
-                .worktree
-                .as_ref()
-                .map(|tree| tree.key.as_str())
-                .filter(|key| grouped.contains(key))
-        };
-        let mut blocks: Vec<Vec<(usize, bool)>> = Vec::new();
-        for (index, child) in workspace_entries(workspaces) {
-            match blocks.last_mut() {
-                Some(block)
-                    if group_of(index).is_some() && group_of(block[0].0) == group_of(index) =>
-                {
-                    block.push((index, child));
-                }
-                _ => blocks.push(vec![(index, child)]),
+    pub(super) fn new(
+        workspaces: &[Workspace],
+        live_len: usize,
+        roots: &WorkspaceGroups,
+        workspace: &str,
+    ) -> Option<Self> {
+        let pressed = workspaces[..live_len]
+            .iter()
+            .position(|w| w.id == workspace)?;
+        let entries = visible_workspace_entries(workspaces, &Default::default(), roots);
+        // Rows that fold stay in the carried block, even when currently hidden.
+        // A repository may also have several main rows that all move together.
+        let mut blocks: Vec<Vec<usize>> = Vec::new();
+        let mut previous = None;
+        for (index, child, group) in &entries {
+            let same_repo = group.is_some() && previous == group.as_ref();
+            if !child && !same_repo {
+                blocks.push(Vec::new());
+            }
+            blocks.last_mut()?.push(*index);
+            if !child {
+                previous = group.as_ref();
             }
         }
-        let (block, &(_, child)) = blocks.iter().enumerate().find_map(|(position, block)| {
-            Some((
-                position,
-                block.iter().find(|&&(index, _)| index == pressed)?,
-            ))
-        })?;
-        let plan = if !child {
-            Self {
-                units: blocks
-                    .iter()
-                    .map(|block| block.iter().map(|&(index, _)| index).collect())
-                    .collect(),
-                dragged: block,
-                children: false,
-            }
-        } else {
-            let children: Vec<_> = blocks[block]
+        let block = blocks.iter().find(|rows| rows.contains(&pressed))?;
+        let head = block[0];
+        let tree = |i: usize| workspaces[i].worktree.as_ref();
+        let linked = |i: usize| tree(i).is_some_and(|t| t.linked);
+        // A later workspace on a shared main checkout sits under its
+        // repository as a linked worktree does, among others like it.
+        let shared = crate::shared_checkout::SharedCheckouts::of(workspaces);
+        let child_row = |i: usize| linked(i) || shared.is_later(i);
+        let folder_heads: HashSet<_> = entries
+            .iter()
+            .filter(|row| {
+                row.2
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("folder:"))
+            })
+            .map(|row| row.0)
+            .collect();
+        let is_folder = folder_heads.contains(&head);
+        let (units, anchors, children) = if pressed != head && child_row(pressed) {
+            let repo = tree(pressed)?;
+            let siblings: Vec<_> = block
                 .iter()
-                .filter(|&&(_, child)| child)
-                .map(|&(i, _)| vec![i])
+                .copied()
+                .filter(|&i| {
+                    child_row(i)
+                        && linked(i) == linked(pressed)
+                        && tree(i).is_some_and(|t| t.key == repo.key)
+                })
                 .collect();
-            Self {
-                dragged: children.iter().position(|unit| unit[0] == pressed)?,
-                units: children,
-                children: true,
+            (siblings.iter().map(|&i| vec![i]).collect(), siblings, true)
+        } else if is_folder && pressed != head {
+            let mut projects: Vec<Vec<usize>> = Vec::new();
+            for &i in &block[1..] {
+                if !child_row(i) {
+                    projects.push(vec![i]);
+                } else if let Some(project) = projects.last_mut() {
+                    project.push(i);
+                }
             }
+            let anchors = projects.iter().map(|project| project[0]).collect();
+            (projects, anchors, true)
+        } else {
+            // Ordinary repositories appear at their earliest member. A folder
+            // appears at its own repository's position, independent of where
+            // its child projects are in daemon order.
+            let anchors = blocks
+                .iter()
+                .map(|rows| {
+                    let first = rows[0];
+                    if folder_heads.contains(&first) {
+                        std::iter::once(first)
+                            .chain(rows[1..].iter().copied().take_while(|&i| child_row(i)))
+                            .min()
+                            .unwrap_or(first)
+                    } else {
+                        rows.iter().copied().min().unwrap_or(first)
+                    }
+                })
+                .collect();
+            (blocks, anchors, false)
         };
-        (plan.units.len() > 1).then_some(plan)
+        // Retained projects participate in the hierarchy and in its preview.
+        // Only units with live anchors can receive a daemon move.
+        let (units, anchors): (Vec<_>, Vec<_>) = units
+            .into_iter()
+            .zip(anchors)
+            .filter(|(_, anchor)| *anchor < live_len)
+            .unzip();
+        let dragged = units.iter().position(|unit| unit.contains(&pressed))?;
+        (units.len() > 1).then_some(Self {
+            units,
+            anchors,
+            dragged,
+            children,
+            live_len,
+        })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -245,7 +318,7 @@ impl Plan {
         // A group shows where its earliest member sits, so landing before a
         // unit means landing before that member.
         let before = match self.units.get(slot) {
-            Some(unit) => unit.iter().min().copied(),
+            Some(_) => self.anchors.get(slot).copied(),
             // Past the last sibling, a child still has to stay ahead of what
             // follows its group; a top-level unit simply goes last.
             None if self.children => {
@@ -254,14 +327,19 @@ impl Plan {
                     .iter()
                     .enumerate()
                     .filter(|&(unit, _)| unit != self.dragged)
-                    .flat_map(|(_, unit)| unit.iter().copied())
+                    .map(|(index, _)| self.anchors[index])
                     .max()?;
-                (last + 1..workspaces.len()).find(|index| !moved.contains(index))
+                (last + 1..self.live_len).find(|index| !moved.contains(index))
             }
             None => None,
         };
         Some(MoveBlock {
-            workspace_ids: moved.iter().map(|&index| id(index)).collect(),
+            workspace_ids: moved
+                .iter()
+                .copied()
+                .filter(|&i| i < self.live_len)
+                .map(id)
+                .collect(),
             before: before.map(id),
         })
     }
@@ -275,24 +353,31 @@ impl SheprdWindow {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let sessions = self.sessions(self.selected_endpoint);
-        let Some(session) = sessions
-            .each()
-            .find(|session| session.workspace(workspace).is_some())
+        let sessions = self.sidebar_sessions(self.selected_endpoint, cx);
+        let merged = sessions.merged();
+        let Some(keeper) = merged
+            .workspace(workspace)
+            .map(|workspace| workspace.keeper)
         else {
             return;
         };
-        let keeper = session
-            .workspace(workspace)
-            .map_or(Keeper::Herdr1, |workspace| workspace.keeper);
-        let boot = match keeper {
-            Keeper::Herdr1 => match &self.live.snapshot {
-                Some(snapshot) if self.live.status.is_connected() => snapshot.boot_id.clone(),
-                _ => return,
-            },
-            Keeper::App => String::new(),
+        let roots = &self.config.sidebar_style.workspace_groups;
+        let boot = match &self.live.snapshot {
+            Some(snapshot) if self.live.status.is_connected() => snapshot.boot_id.clone(),
+            // Herdr 1's own rows wait for its daemon to move them.
+            _ if keeper == Keeper::Herdr1 => return,
+            _ => String::new(),
         };
-        if self.menu.page.is_some() || Plan::new(&session.workspaces, workspace).is_none() {
+        let endpoint = &self.endpoints[self.selected_endpoint].id;
+        if self.menu.page.is_some()
+            || MixedPlan::new(
+                &merged.workspaces,
+                |row| !self.is_closed_project_row(endpoint, &row.id, cx),
+                roots,
+                workspace,
+            )
+            .is_none()
+        {
             return;
         }
         let lift = cx.spawn(async move |this, cx| {
@@ -301,7 +386,6 @@ impl SheprdWindow {
         });
         self.workspace_drag = Some(WorkspaceDrag {
             boot,
-            keeper,
             workspace: workspace.to_owned(),
             origin: position,
             pointer: position,
@@ -370,48 +454,89 @@ impl SheprdWindow {
         let Some(target) = &drag.target else {
             return true;
         };
-        if drag.keeper == Keeper::App {
-            self.drop_kept_workspace(&drag.workspace, &target.request, cx);
-            return true;
-        }
-        let connection = &self.endpoints[self.selected_endpoint].connection;
-        let (Some(handle), Some(snapshot), Some(session)) =
-            (&connection.handle, &self.live.snapshot, self.live.session())
-        else {
-            return true;
-        };
-        if snapshot.boot_id != drag.boot {
-            return true;
-        }
-        let reorder = target
-            .request
-            .reorder(&session.workspaces, self.live.supports_workspace_move);
-        match handle.reorder_workspaces(&drag.boot, &reorder) {
-            Ok(_) => {
-                drag.dropped = Some(
-                    session
-                        .workspaces
-                        .iter()
-                        .map(|workspace| workspace.id.clone())
-                        .collect(),
-                );
-                drag._timer = cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(SETTLE_TIMEOUT).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.workspace_drag = None;
-                        cx.notify();
-                    });
+        let request = target.request.clone();
+        if let Some(before) = self.land_workspaces(Some(&drag.boot), &request, cx) {
+            drag.dropped = Some(before);
+            drag._timer = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SETTLE_TIMEOUT).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.workspace_drag = None;
+                    cx.notify();
                 });
-                self.workspace_drag = Some(drag);
+            });
+            self.workspace_drag = Some(drag);
+        }
+        true
+    }
+
+    /// Makes `request`, a move in the selected host's list of both keepers'
+    /// rows: each keeper gets the move that puts its own rows in the new
+    /// order, Herdr 1's first, as nothing moves when its daemon cannot be
+    /// asked, and the new order is saved to interleave the two by. `boot`,
+    /// when given, is the daemon boot the move was planned against. Returns
+    /// the live rows' order before the move when Herdr 1's daemon was sent
+    /// one, whose answer reorders the list later.
+    fn land_workspaces(
+        &mut self,
+        boot: Option<&str>,
+        request: &MoveBlock,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<String>> {
+        let endpoint = &self.endpoints[self.selected_endpoint];
+        let scope = crate::browser::scope(endpoint);
+        let (live, herdr_1, app) = {
+            let sessions = self.sidebar_sessions(self.selected_endpoint, cx);
+            let merged = sessions.merged();
+            let is_live = |row: &&Workspace| !self.is_closed_project_row(&endpoint.id, &row.id, cx);
+            let ids = |session: Option<&sheprd_session::Session>| -> Vec<String> {
+                session
+                    .iter()
+                    .flat_map(|session| &session.workspaces)
+                    .filter(is_live)
+                    .map(|row| row.id.clone())
+                    .collect()
+            };
+            let live: Vec<Workspace> = merged.workspaces.iter().filter(is_live).cloned().collect();
+            let herdr_1 = ids(sessions.herdr_1.as_deref());
+            let app = ids(sessions.core.as_deref());
+            (live, herdr_1, app)
+        };
+        let landing = Landing::of(&live, request, &herdr_1, &app);
+        let mut sent = None;
+        if let Some(herdr_1) = &landing.herdr_1 {
+            let connection = &endpoint.connection;
+            let (Some(handle), Some(snapshot), Some(session)) =
+                (&connection.handle, &self.live.snapshot, self.live.session())
+            else {
+                return None;
+            };
+            if !self.live.status.is_connected() || boot.is_some_and(|boot| boot != snapshot.boot_id)
+            {
+                return None;
             }
-            Err(error) => {
+            let reorder = herdr_1.reorder(&session.workspaces, self.live.supports_workspace_move);
+            if let Err(error) = handle.reorder_workspaces(&snapshot.boot_id, &reorder) {
                 self.local_error = Some(fl!(
                     "sidebar-workspace-move-not-sent",
                     error = error.to_string()
                 ));
+                cx.notify();
+                return None;
             }
+            sent = Some(live.iter().map(|row| row.id.clone()).collect());
         }
-        true
+        let ordered = Landing::mixes(&live)
+            && crate::browser::Store::update(cx, |store| {
+                store.set_mixed_order(&scope, landing.order.clone())
+            });
+        let kept = landing.app.as_ref().is_some_and(|app| {
+            self.move_kept_workspaces(&app.workspace_ids, app.before.as_deref(), cx)
+        });
+        if ordered && !kept {
+            self.refresh_core_session(cx);
+            cx.notify();
+        }
+        sent
     }
 
     /// Moves `workspace` before `target`, or after it with `after`, as
@@ -430,66 +555,22 @@ impl SheprdWindow {
         if self.menu.page.is_some() {
             return;
         }
-        let found = {
-            let sessions = self.sessions(self.selected_endpoint);
-            sessions
-                .each()
-                .find(|session| session.workspace(workspace).is_some())
-                .and_then(|session| {
-                    let keeper = session
-                        .workspace(workspace)
-                        .map_or(Keeper::Herdr1, |workspace| workspace.keeper);
-                    landing(&session.workspaces, workspace, target, after)
-                        .map(|request| (keeper, request))
-                })
+        let endpoint = &self.endpoints[self.selected_endpoint].id;
+        let request = {
+            let sessions = self.sidebar_sessions(self.selected_endpoint, cx);
+            let merged = sessions.merged();
+            let roots = &self.config.sidebar_style.workspace_groups;
+            MixedPlan::new(
+                &merged.workspaces,
+                |row| !self.is_closed_project_row(endpoint, &row.id, cx),
+                roots,
+                workspace,
+            )
+            .and_then(|plan| plan.landing(target, after))
         };
-        let Some((keeper, request)) = found else {
-            return;
-        };
-        if keeper == Keeper::App {
-            self.drop_kept_workspace(workspace, &request, cx);
-            return;
+        if let Some(request) = request {
+            self.land_workspaces(None, &request, cx);
         }
-        if !self.live.status.is_connected() {
-            return;
-        }
-        let connection = &self.endpoints[self.selected_endpoint].connection;
-        let (Some(handle), Some(snapshot), Some(session)) =
-            (&connection.handle, &self.live.snapshot, self.live.session())
-        else {
-            return;
-        };
-        let reorder = request.reorder(&session.workspaces, self.live.supports_workspace_move);
-        if let Err(error) = handle.reorder_workspaces(&snapshot.boot_id, &reorder) {
-            self.local_error = Some(fl!(
-                "sidebar-workspace-move-not-sent",
-                error = error.to_string()
-            ));
-            cx.notify();
-        }
-    }
-
-    /// Moves a kept workspace where it was dropped. The app keeps the order,
-    /// so it lands at once and no preview waits on an answer.
-    fn drop_kept_workspace(
-        &mut self,
-        workspace: &str,
-        request: &MoveBlock,
-        cx: &mut Context<Self>,
-    ) {
-        let order: Vec<String> = self
-            .sessions(self.selected_endpoint)
-            .core
-            .map(|core| core.workspaces.iter().map(|w| w.id.clone()).collect())
-            .unwrap_or_default();
-        let beside = match &request.before {
-            Some(before) => crate::reorder::Beside::Before(before.as_str()),
-            None => match order.iter().rfind(|id| *id != workspace) {
-                Some(last) => crate::reorder::Beside::After(last.as_str()),
-                None => return,
-            },
-        };
-        self.move_kept_workspace(workspace, beside, cx);
     }
 
     /// Drops a lifted row where it came from. Returns whether one was lifted.
@@ -505,21 +586,6 @@ impl SheprdWindow {
         cx.notify();
         true
     }
-}
-
-/// The move that dropping `workspace` before `target` (after it with
-/// `after`) makes: `None` when `target` is not one of its places, or when it
-/// would land where it is.
-pub(super) fn landing(
-    workspaces: &[Workspace],
-    workspace: &str,
-    target: &str,
-    after: bool,
-) -> Option<MoveBlock> {
-    let plan = Plan::new(workspaces, workspace)?;
-    let index = workspaces.iter().position(|w| w.id == target)?;
-    let unit = plan.unit_of(index)?;
-    plan.request(workspaces, unit + usize::from(after))
 }
 
 /// Resolves the pointer to a gap, from each unit's rows and the move for every

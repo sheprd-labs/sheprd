@@ -25,9 +25,14 @@ use tokio::{
 };
 
 mod dial_keys;
+mod ended;
+mod forbidden;
+mod install;
+mod ios_vectors;
 mod labels;
 mod nearest;
 mod shared;
+mod standby;
 mod tokens;
 
 /// A relay serving QUIC and HTTP on loopback ports: its HTTP address, and
@@ -209,6 +214,7 @@ async fn desktop_status_names_an_address_ban_from_the_relay() {
     let relays = Arc::new(Relays::load(dir.path(), vec![endpoint.into()]).unwrap());
     let (_stop, stopped) = watch::channel(false);
     relays.start(served(dir.path(), &state(dir.path())).0, stopped);
+    relays.listen_without_devices();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Status::Failed { error } = &relays.status()[&address].state {
@@ -231,6 +237,7 @@ async fn a_dial_key_no_device_sent_is_refused_at_the_relay() {
     let relays = Arc::new(Relays::load(dir.path(), vec![endpoint.into()]).unwrap());
     let (_stop, stopped) = watch::channel(false);
     relays.start(served(dir.path(), &shared).0, stopped);
+    relays.listen_without_devices();
     listening(&relays).await;
     let route = relays.keys.route();
     let connection = client::connect(quic, pin).await.unwrap();
@@ -238,6 +245,33 @@ async fn a_dial_key_no_device_sent_is_refused_at_the_relay() {
     assert!(matches!(
         client::dial(&connection, route, &stranger).await,
         Err(client::Error::Refused(sheprd_relay::wire::Status::Offline))
+    ));
+}
+
+#[test]
+fn concurrent_first_loads_keep_one_identity_and_reject_extra_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let loads: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    keys::Keys::load_or_create(dir.path()).unwrap()
+                })
+            })
+            .collect();
+        for load in loads {
+            let loaded = load.join().unwrap();
+            let stored = keys::Keys::load_or_create(dir.path()).unwrap();
+            assert_eq!(loaded.route(), stored.route());
+            assert_eq!(loaded.tunnel.identity(), stored.tunnel.identity());
+        }
+    });
+    std::fs::write(dir.path().join("relay/tunnel-keys.bin"), [0; 97]).unwrap();
+    assert!(matches!(
+        keys::Keys::load_or_create(dir.path()),
+        Err(Error::StoredKey)
     ));
 }
 
@@ -259,14 +293,17 @@ async fn a_nearby_phone_off_the_network_claims_through_a_pairing_dial() {
     let dir = tempfile::tempdir().unwrap();
     let mut shared = state(dir.path());
     let endpoint = Endpoint::parse(&format!("http://{http}")).unwrap();
+    let address = endpoint.to_string();
     let relays = Arc::new(Relays::load(dir.path(), vec![endpoint.into()]).unwrap());
     Arc::get_mut(&mut shared).unwrap().relay = Some(Arc::clone(&relays));
     let (_stop, stopped) = watch::channel(false);
     let (served, client) = served(dir.path(), &shared);
     relays.start(served, stopped);
-    listening(&relays).await;
+    // No device can dial in yet: the relay stands by.
+    assert_eq!(relays.status()[&address].state, Status::Standby);
 
-    // The token sealed to the phone over Bluetooth is the pairing secret.
+    // The token sealed to the phone over Bluetooth is the pairing secret;
+    // offering it connects the relay for the phone's claim.
     let secret = [0x5e; 32];
     relays.offer_pairing(secret);
     let info = relays.info().unwrap();
@@ -275,9 +312,10 @@ async fn a_nearby_phone_off_the_network_claims_through_a_pairing_dial() {
     let dial = sheprd_relay::route::pairing_dial_key(&secret);
     let phone_tunnel = TunnelKeys::from_secrets([0x54; 32], [0x55; 64]);
     let connection = client::connect(quic, pin).await.unwrap();
-    // The listener names the key moments after it is offered.
+    // The listener connects, then names the key, moments after it is
+    // offered.
     let mut dialed = None;
-    for _ in 0..50 {
+    for _ in 0..100 {
         if let Ok(halves) = client::dial(&connection, route, &dial).await {
             dialed = Some(halves);
             break;

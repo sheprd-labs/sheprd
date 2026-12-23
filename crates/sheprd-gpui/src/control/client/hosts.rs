@@ -1,11 +1,12 @@
 //! `pr`, `host`, `cloud`, `ports`, `usage`, `system`, `security`, and
 //! `automation`.
 mod batch;
+mod capacity;
 mod cloud;
 pub(super) mod exec;
 mod text;
 
-pub(super) use text::bytes;
+pub(super) use text::{bytes, update_batch};
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ use crate::{
         hosts::{HostOp, Reply},
     },
 };
+pub(super) use capacity::capacity;
 
 /// No pull request: said on stderr, exiting [`super::exit::NOTHING`].
 fn no_pr(note: Option<String>) -> crate::Result<Output> {
@@ -32,6 +34,14 @@ fn no_pr(note: Option<String>) -> crate::Result<Output> {
 }
 
 pub(super) fn pr(command: PrCommand, context: &Context) -> crate::Result<Output> {
+    if let PrCommand::Review {
+        url,
+        branch,
+        service,
+    } = command
+    {
+        return pr_review(url, branch, service, context);
+    }
     let op = match command {
         PrCommand::Status | PrCommand::Checks => HostOp::Pr,
         PrCommand::Comments => HostOp::PrComments,
@@ -40,6 +50,7 @@ pub(super) fn pr(command: PrCommand, context: &Context) -> crate::Result<Output>
         PrCommand::Quota => HostOp::PrQuota,
         PrCommand::Merge => HostOp::PrMerge,
         PrCommand::Queue(change) => HostOp::PrQueue { change },
+        PrCommand::Review { .. } => unreachable!(),
     };
     match context.call(Request::Host, op)? {
         Response::Host {
@@ -69,14 +80,146 @@ pub(super) fn pr(command: PrCommand, context: &Context) -> crate::Result<Output>
     }
 }
 
+/// One service's answer to `pr review`.
+#[cfg(feature = "reviews")]
+#[derive(serde::Serialize)]
+struct Queued {
+    service: String,
+    ok: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_id: Option<String>,
+}
+
+#[cfg(feature = "reviews")]
+fn pr_review(
+    url: Option<String>,
+    branch: Option<String>,
+    service: Option<String>,
+    context: &Context,
+) -> crate::Result<Output> {
+    let rejected = |code, message: String| -> crate::Error {
+        crate::control::Error::Rejected { code, message }.into()
+    };
+    // A config that does not load must not silently send a saved token to
+    // the default server under the default organization.
+    let config = crate::config::Config::load()?;
+    if !config.features.review_services {
+        return Err(rejected(
+            ErrorCode::Unsupported,
+            "Review services are turned off in Settings > Labs".into(),
+        ));
+    }
+    let named = service;
+    let services: Vec<_> = match &named {
+        Some(id) => match config.reviews.service(id) {
+            Some(found) if found.enabled => vec![found.clone()],
+            Some(_) => {
+                return Err(rejected(
+                    ErrorCode::Unsupported,
+                    format!("Review service {id:?} is turned off in Settings > Providers"),
+                ));
+            }
+            None => {
+                return Err(rejected(
+                    ErrorCode::NotFound,
+                    format!("No review service {id:?}; see `sheprd review-service list`"),
+                ));
+            }
+        },
+        None => config.reviews.enabled().cloned().collect(),
+    };
+    let (pr_url, default_branch) = match url {
+        Some(url) => (url, branch),
+        None => match context.call(Request::Host, HostOp::Pr)? {
+            Response::Host {
+                reply: Reply::Pr { pr: None, note },
+            } => return no_pr(note),
+            Response::Host {
+                reply: Reply::Pr { pr: Some(pr), .. },
+            } => {
+                let pr_url = pr.url;
+                let pr_base = pr.base;
+                let default_branch =
+                    branch.or_else(|| (!pr_base.trim().is_empty()).then_some(pr_base));
+                (pr_url, default_branch)
+            }
+            response => return Err(unexpected(response)),
+        },
+    };
+    let target = sheprd_review::PullRequestTarget::from_url(&pr_url, default_branch.as_deref())
+        .map_err(|err| rejected(ErrorCode::InvalidRequest, err.to_string()))?;
+    let store = sheprd_review::select_store(config.reviews.allow_plaintext_credentials);
+    let mut results = Vec::new();
+    for service in &services {
+        let queued = crate::reviews::fresh_client(service, store)
+            .and_then(|mut client| client.trigger_code_review(&target));
+        // Asked for all, a service that is not signed in or offers no
+        // reviews is skipped rather than failed.
+        let quiet = matches!(
+            queued,
+            Err(sheprd_review::Error::NotSignedIn | sheprd_review::Error::Unsupported(_))
+        );
+        if quiet && named.is_none() {
+            continue;
+        }
+        results.push(match queued {
+            Ok(queued) => Queued {
+                service: service.id.clone(),
+                ok: true,
+                message: queued.message,
+                review_id: queued.review_id,
+            },
+            Err(error) => Queued {
+                service: service.id.clone(),
+                ok: false,
+                message: error.to_string(),
+                review_id: None,
+            },
+        });
+    }
+    if results.is_empty() {
+        return Err(rejected(
+            ErrorCode::Unsupported,
+            "No signed-in review service offers reviews; set one up in Settings > Providers > Review services".into(),
+        ));
+    }
+    let text = results
+        .iter()
+        .map(|r| format!("{}: {}", r.service, r.message))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let failed = results.iter().all(|r| !r.ok);
+    let output = Output::data(text, &results)?;
+    Ok(if failed { output.failed() } else { output })
+}
+
+#[cfg(not(feature = "reviews"))]
+fn pr_review(
+    _url: Option<String>,
+    _branch: Option<String>,
+    _service: Option<String>,
+    _context: &Context,
+) -> crate::Result<Output> {
+    Err(crate::control::Error::Rejected {
+        code: ErrorCode::Unsupported,
+        message: "Review services are not built in this binary".into(),
+    }
+    .into())
+}
+
 pub(super) fn host(command: HostCommand, context: &Context) -> crate::Result<Output> {
     let op = match command {
         HostCommand::List => HostOp::List,
         HostCommand::Select(id) => HostOp::Select { id },
         HostCommand::Mute { host, muted } => HostOp::Mute { host, muted },
         HostCommand::Pause { host, paused } => HostOp::Pause { host, paused },
+        HostCommand::PauseTag { tag, paused } => HostOp::PauseTag { tag, paused },
+        HostCommand::PauseAll { paused } => HostOp::PauseAll { paused },
         HostCommand::Tag { id, tags } => HostOp::Tag { id, tags },
         HostCommand::Update(host) => HostOp::Update { host },
+        HostCommand::UpdateAll => HostOp::UpdateAll,
+        HostCommand::Setup => HostOp::Setup,
     };
     match context.call(Request::Host, op)? {
         Response::Done { message } => Ok(Output::message(message)),
@@ -91,6 +234,23 @@ pub(super) fn host(command: HostCommand, context: &Context) -> crate::Result<Out
                 Some(latest) => Output::data(text::update_asked(&host, &latest), &json),
                 None => Ok(Output::data(text::no_update(&host, note.as_deref()), &json)?.nothing()),
             }
+        }
+        Response::Host {
+            reply: Reply::UpdateAll { targets, skipped },
+        } => {
+            let json = serde_json::json!({ "targets": targets, "skipped": skipped });
+            let output = Output::data(update_batch(&targets, &skipped, false), &json)?;
+            Ok(if targets.is_empty() {
+                output.nothing()
+            } else {
+                output
+            })
+        }
+        Response::Host {
+            reply: Reply::Setup { hosts },
+        } => {
+            let json = serde_json::json!({ "hosts": hosts });
+            Output::data(text::setup_opened(&hosts), &json)
         }
         response => Err(unexpected(response)),
     }
@@ -183,9 +343,67 @@ pub(super) fn security(command: SecurityCommand, context: &Context) -> crate::Re
 }
 
 pub(super) fn automation(command: AutomationCommand, context: &Context) -> crate::Result<Output> {
-    let AutomationCommand::Approve { file, host } = command;
-    let path = script_path(&file)?;
-    context.act(Request::Host, HostOp::AutomationApprove { path, host })
+    match command {
+        AutomationCommand::Approve { file, host } => {
+            let path = script_path(&file)?;
+            context.act(Request::Host, HostOp::AutomationApprove { path, host })
+        }
+        AutomationCommand::Run {
+            file,
+            trigger,
+            host,
+            selection,
+            input,
+        } => {
+            // Allow bare script names (e.g. `review-spaces`) without turning
+            // them into a nonexistent path under the caller's cwd.
+            let is_bare_name =
+                file.components().count() == 1 && !file.exists() && file.extension().is_none();
+            let path = if is_bare_name {
+                file.into_os_string().into_string().map_err(|_| {
+                    crate::control::Error::Rejected {
+                        code: ErrorCode::InvalidRequest,
+                        message: "The script name must be UTF-8".to_owned(),
+                    }
+                })?
+            } else {
+                script_path(&file)?
+            };
+            let input = match input {
+                Some(mut run_input) if host.is_none() => {
+                    // Resolve relative local input paths against the caller's
+                    // working directory; remote host paths stay untouched when
+                    // `--host` is explicitly named.
+                    for item in &mut run_input.items {
+                        match item {
+                            sheprd_automation::report::ItemRef::File { path }
+                            | sheprd_automation::report::ItemRef::Repo { path } => {
+                                *path = script_path(std::path::Path::new(path))?;
+                            }
+                            sheprd_automation::report::ItemRef::Space {
+                                path: Some(path), ..
+                            } => {
+                                *path = script_path(std::path::Path::new(path))?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(run_input)
+                }
+                other => other,
+            };
+            context.act(
+                Request::Host,
+                HostOp::AutomationRun {
+                    path,
+                    trigger,
+                    host,
+                    selection,
+                    input,
+                },
+            )
+        }
+    }
 }
 
 /// The script's path as its host lists it: resolved where it exists here,

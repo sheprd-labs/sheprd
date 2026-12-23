@@ -3,8 +3,9 @@
 Run with Bash; packaging scripts never build or execute the GUI, bundle a daemon,
 or publish artifacts. Output directories must already exist. Existing
 artifacts are refused. Versions are calendar versions `YYYYMMDD.COUNTER`: an
-eight-digit UTC date and a same-day counter starting at 1, without `v`,
-prerelease/build suffixes, or leading zeros.
+eight-digit UTC date (the commit's) and a counter, without `v`,
+prerelease/build suffixes, or leading zeros. The counter is the release
+workflow's run number, which a rerun keeps, so no two runs pick the same version.
 
 ## Build Identity
 
@@ -75,7 +76,8 @@ requires its ref to be exactly `refs/heads/release/<expected_sha>` and the
 commit to be on `main`; every other release job requires a `release/` ref.
 The signatures therefore name `release.yml@refs/heads/release/<sha>`, which
 `verify-release.sh` reads from the first certificate and accepts only for the
-tag's own commit, besides `refs/heads/main` for releases made before.
+tag's own commit, besides `refs/heads/main` for a merge's beta and for releases
+made before.
 
 ```sh
 cargo install cargo-about --version 0.9.2 --locked --features cli
@@ -130,10 +132,19 @@ as arguments, so the runner must not have untrusted local users. No GUI executab
 is run, including for version probing. Signing works on a copy of the input app.
 
 The bundle holds `Contents/MacOS/sheprd`, the `sheprd-acp` chat runner,
-`sheprd-remote-control`, `sheprd-automate`, `sheprd-nearby`, and the pinned
-upstream `herdr-core`. Packaging takes the helpers from beside each architecture's
-`sheprd` and includes real legacy `herdr-*` helper copies for saved service paths.
-All helpers and their compatibility copies are signed first without the
+`sheprd-remote-control`, `sheprd-automate`, `sheprd-notify`, `sheprd-nearby`,
+`sheprd-machine-broker`, and the pinned upstream `herdr-core`. Packaging takes
+the helpers from beside each architecture's `sheprd`. Saved service paths use
+relative `herdr-*` symlinks to their `sheprd-*` helpers so the DMG and update
+archive each store the universal binaries only once. `sheprd-notify` and
+`sheprd-machine-broker` postdate the rename.
+`Contents/Helpers/SheprdVM.app` holds `sheprd-vm`, the launch agent that owns
+virtual machines; it is signed first, with the virtualization entitlement only.
+`Contents/Helpers/SheprdVMMenuBar.app` holds Sheprd VM, the optional VM app
+(`LSUIElement = true`, zero host Accessibility or Screen Recording keys)
+and reuses `Sheprd.app`'s `SheprdVM.app` and `sheprd-machine-broker` without
+duplicating either binary; it is signed with hardened runtime and no entitlements.
+The signing script checks the links and signs each helper once without the
 app's entitlements, then `sheprd`, then the bundle, all with hardened runtime and secure
 timestamps. The zipped app must receive JSON status `Accepted`, then the app is
 stapled and validated. The DMG contains `Sheprd.app` and an `/Applications` symlink;
@@ -156,7 +167,8 @@ the Windows target graphs, each the app's joined with those of the programs ship
 The caller must supply the matching release binary; packaging does not cross-build
 or resolve shared libraries. Output is `Sheprd-VERSION-TARGET.tar.gz`, with a
 same-named root containing `bin/sheprd`, `bin/sheprd-acp`,
-`bin/sheprd-remote-control`, `bin/sheprd-automate`, and `bin/sheprd-nearby`, the
+`bin/sheprd-remote-control`, `bin/sheprd-automate`, `bin/sheprd-notify`, the
+daemon that posts notifications while the app is closed, and `bin/sheprd-nearby`, the
 Bluetooth helper for nearby pairing and presence (all taken from beside the binary), a scalable SVG icon, desktop entry, license and
 notice under `share/`, plus `herdr-gpui -> sheprd` and real legacy helper copies.
 The relative main-command symlink follows standalone updates to `sheprd`.
@@ -207,7 +219,8 @@ zip tool) writes one `Sheprd-VERSION-TARGET.zip` per target with a same-named ro
 containing `sheprd.exe`, the windowed `sheprd-launcher.exe` that the
 installer's Start menu shortcut opens, `sheprd-acp.exe`, which the app starts
 chats with, `sheprd-remote-control.exe`, the remote control daemon it runs as a
-scheduled task, `sheprd-automate.exe`, the automation daemon, and
+scheduled task, `sheprd-automate.exe`, the automation daemon,
+`sheprd-notify.exe`, which posts notifications while the app is closed, and
 `sheprd-nearby.exe`, the Bluetooth helper for nearby pairing and presence (all
 taken from beside `BINARY`), the pinned `herdr-core.exe`, real legacy executable
 and helper copies, and `licenses/` holding the same license
@@ -221,7 +234,9 @@ the runner (`smoke`), checking the files, their subsystems, `sheprd.exe`'s
 output, the Start menu shortcut's target (the launcher) and AppUserModelID,
 the user `PATH` entry, and the Settings entry, and that an update and the
 uninstaller stop a running automation daemon under either name (the update starts the
-new copy again) rather than failing to replace it. CI's `windows-package` job runs the same
+new copy again) rather than failing to replace it, and that an update with
+a running `herdr-core.exe` moves it aside (`herdr-core-*.old`, still running)
+and installs the new one rather than aborting. CI's `windows-package` job runs the same
 optimized build, packaging, installer build, and install/uninstall check on
 `windows-2025` for any pull request that changes their inputs
 (`scripts/ci-changes.sh` lists them), and the required gate then requires it. The installer is per-user (no elevation),
@@ -264,7 +279,7 @@ fails instead of falling back to unsigned. When signing is on:
 2. `azure/login` signs in to Azure with the job's OIDC token, and
    `azure/artifact-signing-action` signs `sheprd.exe`,
    `sheprd-launcher.exe`, `sheprd-acp.exe`, `sheprd-remote-control.exe`,
-   `sheprd-automate.exe`, `sheprd-nearby.exe`, and `herdr-core.exe` with SHA-256 and an RFC 3161 timestamp from
+   `sheprd-automate.exe`, `sheprd-notify.exe`, `sheprd-nearby.exe`, and `herdr-core.exe` with SHA-256 and an RFC 3161 timestamp from
    `http://timestamp.acs.microsoft.com`.
 3. `windows-signing.py repack` refuses unless the tree holds exactly the zip's
    files and each executable differs from the tested one only by its appended
@@ -342,8 +357,8 @@ copies and upgrades by them. `winget.py` holds both, and its tests tie them to
 
 The maintainer has to:
 
-1. Create the protected **`winget`** environment, with required reviewers and
-   deployments limited to `main` and `release/*`, like `homebrew`.
+1. Create the protected **`winget`** environment, with deployments limited to
+   `main` and `release/*`, like `homebrew`.
 2. Fork `microsoft/winget-pkgs` to the account that will submit, and store a
    classic personal access token for that account with only the `public_repo`
    scope as the `winget` environment secret `WINGET_TOKEN`. Komac cannot open
@@ -359,6 +374,41 @@ The maintainer has to:
 Without `WINGET_TOKEN` the job also prints a warning and submits nothing, so a
 release does not fail while winget is not set up. Once winget is live, that
 warning is the only sign a lost token leaves.
+
+## Microsoft Store
+
+After a stable signed release publishes, the `msstore` job (and the same job in
+`promote.yml` when a beta is promoted) updates the Microsoft Store Win32
+(MSI/EXE) app listing through the official Store submission REST API
+(`https://api.store.microsoft.com/submission/v1`) via `scripts/release/msstore.py`.
+It reads `SHA256SUMS` from the published GitHub release, replaces the draft's
+Win32 EXE packages with the signed `x86_64` (and `aarch64`, when present)
+`-setup.exe` release URLs using Inno Setup's silent switches
+(`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), commits the packages, waits for
+Store ingestion to report ready, and submits for certification. Betas and
+unsigned releases never reach the Store.
+
+The maintainer has to perform this one-time setup:
+
+1. Enroll in Microsoft Partner Center, reserve **Sheprd** as a Win32 (MSI/EXE)
+   app, and complete the initial submission manually (Store metadata, icons,
+   screenshots, age rating, and first signed `-setup.exe` URLs).
+2. Associate a Microsoft Entra ID tenant in Partner Center (**Account settings
+   → User management**), register an Entra ID app with the **Manager** role in
+   Partner Center, and create a client secret.
+3. Create the protected **`msstore`** environment in GitHub Actions, with
+   deployments limited to `main` and `release/*`, like `winget`, and configure:
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | Variable | `MSSTORE_TENANT_ID` | Microsoft Entra ID tenant UUID |
+   | Variable | `MSSTORE_CLIENT_ID` | Entra ID application (client) UUID |
+   | Variable | `MSSTORE_SELLER_ID` | Partner Center Seller ID (numeric) |
+   | Variable | `MSSTORE_PRODUCT_ID` | Partner Center Store Product ID (e.g. `9N...`) |
+   | Secret | `MSSTORE_CLIENT_SECRET` | Entra ID application client secret |
+
+While any of these values are unset, `msstore.py` prints a `::warning::` and
+exits cleanly so releases continue uninterrupted until the Store listing is live.
 
 ## Updater Signing
 
@@ -459,7 +509,24 @@ set before making it public; Homebrew still verifies and uses only the final DMG
 
 ## Beta Channel
 
-`just release-beta` publishes a normal release as a GitHub prerelease and skips
+Every merge to `main` that changes the desktop app publishes a beta by itself:
+`release.yml` runs on the push, on `main` rather than a `release/<sha>` branch,
+always as a beta. A newer merge never cancels the one still going: it waits,
+and only the newest waiting merge runs once it finishes. Its `paths` are
+the same list as `ci.yml`'s, so a merge that starts no beta (documentation, the
+phone apps, the websites, release tooling run by hand such as `dispatch.sh`, other
+workflows, and scripts no build reads) runs no CI on `main` either and cannot replace the run
+the beta waits for, which queues behind the one already going. Only merges by the owner publish, as only those run CI.
+
+Nobody approves these runs, so the `release` and `homebrew` environments have no
+required reviewers. This is the owner's decision: the only reviewer was the owner, the same
+account the signing jobs already require, so approval was never a second person's.
+What protects its keys instead: it deploys only from `main` and
+`release/*`, only administrators may create or update `release/**` branches (a
+repository ruleset), and the signing jobs require the owner as the actor.
+`homebrew`, which only stable releases and promotions reach, has no reviewer either: dispatching them is the owner's approval.
+
+`just release-beta` publishes the same thing by hand, as a GitHub prerelease without
 Homebrew; `just release-promote VERSION` runs `.github/workflows/promote.yml` to
 make that published beta the latest stable release and update the tap, without
 rebuilding or re-uploading anything. `generate-changelog.sh VERSION OUTPUT_DIR
@@ -524,7 +591,7 @@ conservative superset of any one release binary, not its exact linked inventory.
 The accepted-license list covers the current graph's reviewed choices; Apache is
 preferred for dual licenses. `CDLA-Permissive-2.0` covers `webpki-roots` trust data
 and requires its agreement text with redistribution. MPL is accepted only for
-`cbindgen 0.28.0` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
+`cbindgen 0.28.0` / `0.29.4` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
 `cssparser 0.38.0` and `dtoa-short 0.3.5` (via `ammonia`), the
 `symphonia` MP3 crates, and
 `dwrote 0.11.5` (Windows only). The wrapper rejects version
@@ -641,9 +708,14 @@ inputs change (the GUI tests always on main; the macOS builds on pull requests
 only), and the workflow audit, and permits skipped platform jobs only for
 confirmed non-code edits. Pull requests run macOS's default-features leg only;
 main runs both. Draft pull requests run nothing until marked ready for review. It also requires the
-Python-only **Website and docs** job whenever the website, a Markdown file, or
-code changed, so a website-only pull request runs that job and no native one
-(`scripts/ci-changes.sh` decides both).
+**Website and docs** job (Python and Chromium) whenever the website, a Markdown file, or
+code changed, so a website-only pull request runs that job and no native one,
+and the **Source and script checks** job whenever code, a script, a workflow or
+a skill helper changed. A script no native job runs or crate test reads, or a
+workflow other than `ci.yml`, starts no native job on a pull request; release
+inputs (`scripts/release`, `release.yml`, `nix.yml`, `.github/actions`) run them
+on main and in the merge queue, since a merge changing them publishes a beta
+(`scripts/ci-changes.sh` decides all of these).
 
 Fork PR execution uses GitHub-hosted runners and read-only permissions. GitHub
 withholds repository secrets from fork `pull_request` runs, including after
@@ -652,7 +724,7 @@ must not persist credentials. Do not switch to `pull_request_target` to run PR
 code or add a privileged `workflow_run` consumer of PR artifacts. CI caches are
 public data: never place credentials in them. Release builds use their own
 workflow and must not consume fork-produced artifacts or caches; signing and
-publication retain their owner and `release/` branch restrictions and
+publication retain their owner and `main` or `release/` branch restrictions and
 protected environments.
 
 After changing this policy, validate with a real external fork: confirm its run

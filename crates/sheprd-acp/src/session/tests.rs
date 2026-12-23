@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use crossbeam_channel::{Receiver, bounded};
 use serde_json::{Value, json};
-use sheprd_chat_protocol::{EntryKind, NoticeLevel, PermissionId};
+use sheprd_chat_protocol::{EntryKind, NoticeLevel, PermissionId, VERSION};
 
 use super::*;
 use crate::rpc::{Inbound, Outbox};
@@ -19,36 +19,55 @@ mod briefs;
 mod carry;
 mod checkpoint;
 mod commands;
+mod component;
 mod continued;
+mod delivery;
+mod delta_snapshot;
+mod drafts;
+mod find;
 mod flow;
 mod gemini;
 mod guests;
 mod guests_kept;
 mod harnesses;
 mod history;
+mod history_pagination;
+mod hook_steering;
+mod idle;
+mod inbox;
 mod kept;
 mod known;
+mod lazy_media;
+mod library;
 mod linked_pictures;
 mod media;
 mod muse;
+mod network;
 mod opencode;
 mod origin;
 mod permissions;
 mod picks;
+mod pod;
 mod prompt_titles;
 mod pull_requests;
 mod questions;
+mod rail_tabs;
+mod resets;
+mod restart;
 mod resume;
 mod send_now;
 mod sent_notes;
 mod settings;
 mod steering;
 mod streaming;
+mod switch;
 mod thread_read;
 mod threads;
 mod watchdog;
+mod workers;
+mod worktree_rail;
 
-type Reports = Rc<RefCell<Vec<Activity>>>;
+type Reports = Rc<RefCell<Vec<Standing>>>;
 type Prompts = Rc<RefCell<Vec<String>>>;
 type TestSession = Session<Box<dyn FnMut(Update)>>;
 
@@ -76,13 +95,13 @@ fn config() -> Config {
         cwd: PathBuf::from("/work"),
         exit_with_agent: false,
         gemini_auth_method: None,
-        given: crate::thread_mcp::Given::Not,
+        given: crate::mcp::Given::Not,
         harness: Some(Agent::Claude),
         history: None,
         known: Default::default(),
         listens: false,
         load: None,
-        login_hint: Some("run `claude` and use /login".to_owned()),
+        login_hint: Some(Agent::Claude.login_hint().to_owned()),
         pane: Some("p_1".to_owned()),
         prompts: Default::default(),
         require_load: false,
@@ -109,7 +128,7 @@ fn harness_with(config: Config) -> Harness {
         config,
         Outbox(sender),
         Box::new(move |update| match update {
-            Update::Activity(activity) => sink.borrow_mut().push(activity),
+            Update::Standing(standing) => sink.borrow_mut().push(standing),
             Update::Harness(agent) => switched_sink.borrow_mut().push(agent),
             Update::Opened(id) => opened_sink.borrow_mut().push(id),
             Update::Prompt(prompt) => prompt_sink.borrow_mut().push(prompt),
@@ -193,9 +212,42 @@ impl Harness {
         local: bool,
         since: Option<Cursor>,
     ) -> Receiver<ServerMessage> {
+        self.subscribe_with_caps_and_delta(conn, local, since, ClientCaps::default(), false)
+    }
+
+    fn subscribe_with(
+        &mut self,
+        conn: u64,
+        local: bool,
+        since: Option<Cursor>,
+        caps: ClientCaps,
+    ) -> Receiver<ServerMessage> {
+        self.subscribe_with_caps_and_delta(conn, local, since, caps, false)
+    }
+
+    fn subscribe_with_delta(
+        &mut self,
+        conn: u64,
+        local: bool,
+        since: Option<Cursor>,
+        delta: bool,
+    ) -> Receiver<ServerMessage> {
+        self.subscribe_with_caps_and_delta(conn, local, since, ClientCaps::default(), delta)
+    }
+
+    fn subscribe_with_caps_and_delta(
+        &mut self,
+        conn: u64,
+        local: bool,
+        since: Option<Cursor>,
+        caps: ClientCaps,
+        delta: bool,
+    ) -> Receiver<ServerMessage> {
         let (outbox, receiver) = bounded(64);
         self.input(Input::Attach(Attach {
+            caps,
             conn: ConnId(conn),
+            delta,
             local,
             outbox,
             since,

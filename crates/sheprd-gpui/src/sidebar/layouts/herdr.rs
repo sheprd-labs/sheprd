@@ -7,7 +7,7 @@ use super::super::{
     agents::agent_labels,
     cell::{AgentRow, RowContext, RowLayout, RowState, WorkspaceRow},
     line_height,
-    row::{RowIcon, RowKind, RowTree},
+    row::{RowIcon, RowKind, RowTree, Trailing},
     scaled,
 };
 use gpui::{prelude::*, *};
@@ -17,22 +17,39 @@ pub(in super::super) struct Herdr;
 impl RowLayout for Herdr {
     fn workspace(&self, row: WorkspaceRow<'_>, state: RowState, cx: &RowContext<'_>) -> Div {
         let density = cx.look.density;
-        let badge_lines = row.badge.as_ref().map_or(0, |badge| badge.lines(&density));
+        let details = if row.tree == RowTree::None {
+            density.workspace_details()
+        } else {
+            density.child_details()
+        };
+        let badge_lines = row
+            .badge
+            .as_ref()
+            .map_or(0, |badge| badge.lines(&density, details));
         let text_lines = if row.lines.is_empty() {
-            if density.workspace_details() { 2 } else { 1 }
+            if details { 2 } else { 1 }
         } else {
             row.lines.len().max(badge_lines).max(1)
         };
         let (branch, status, upstream) = (row.branch().unwrap_or(""), row.status(), row.upstream());
+        // A reported label takes the branch's line while the work runs.
+        let progress = row.progress;
+        let detail = progress
+            .and_then(|progress| progress.label.as_deref())
+            .unwrap_or(branch);
         let WorkspaceRow {
             label,
+            inline_host,
             tree,
             icon,
             fold,
             grouped,
             badge,
             removing,
+            closed,
+            dormant,
             lines,
+            monitors,
             ..
         } = row;
         let arrow = fold.map(|fold| {
@@ -41,14 +58,23 @@ impl RowLayout for Herdr {
                 .h(px(line_height(cx.font) * text_lines as f32))
                 .text_size(px(scaled(cx.font, 16.)))
         });
+        let name_with_host = [(label, true), (inline_host.unwrap_or(""), false)];
+        let name: &[(&str, bool)] = if inline_host.is_some() {
+            &name_with_host
+        } else {
+            &name_with_host[..1]
+        };
         super::super::row::row(
             label,
-            &[(label, true)],
-            branch,
+            name,
+            detail,
             RowKind::Workspace,
             status,
             cx.indicators,
             removing,
+            closed,
+            monitors,
+            dormant,
             state,
             tree,
             grouped,
@@ -56,7 +82,7 @@ impl RowLayout for Herdr {
             arrow,
             badge,
             upstream,
-            None,
+            progress.map(Trailing::Progress),
             &lines,
             cx,
         )
@@ -77,6 +103,9 @@ impl RowLayout for Herdr {
             agent.status,
             cx.indicators,
             false,
+            false,
+            0,
+            false,
             state,
             RowTree::None,
             false,
@@ -84,7 +113,7 @@ impl RowLayout for Herdr {
             None,
             None,
             None,
-            agent.status_text.as_deref(),
+            agent.status_text.as_deref().map(Trailing::Status),
             &agent.lines,
             cx,
         )

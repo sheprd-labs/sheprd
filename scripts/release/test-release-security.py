@@ -51,13 +51,20 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn("github.repository == 'sheprd-labs/sheprd'", job)
         # Keeps every main cache inside the repository's 10 GB cache budget.
         self.assertIn("\nenv:\n  CARGO_PROFILE_DEV_DEBUG: '0'\n\njobs:\n", workflow)
-        self.assertIn("    needs: [checks, windows, windows-native, windows-package, build-macos, relay-agent, commits, website, zizmor]\n",
+        self.assertIn("    needs: [source-checks, checks, windows, windows-native, windows-package, build-macos, relay-agent, commits, website, zizmor]\n",
                       jobs["checks-passed"])
         # The workflow audit runs beside the other jobs, so the gate requires it.
         self.assertIn('test "$COMMITS" = success && test "$ZIZMOR" = success || exit 1',
                       jobs["checks-passed"])
-        self.assertIn('test "$RESULT" = success || exit 1', jobs["checks-passed"])
+        self.assertIn('test "$RESULT" = success && test "$SOURCE" = success || exit 1', jobs["checks-passed"])
+        self.assertIn("SOURCE: ${{ needs.source-checks.result }}", jobs["checks-passed"])
         self.assertIn('test "$CODE" = false && test "$RESULT" = skipped && test "$WINDOWS" = skipped', jobs["checks-passed"])
+        # Scripts alone run the source and script checks, which then must pass.
+        self.assertIn("SCRIPTS: ${{ needs.commits.outputs.scripts }}", jobs["checks-passed"])
+        self.assertIn('if [ "$SCRIPTS" = true ]; then\n'
+                      '              test "$SOURCE" = success || exit 1\n', jobs["checks-passed"])
+        self.assertIn('test "$SCRIPTS" = false && test "$SOURCE" = skipped || exit 1', jobs["checks-passed"])
+        self.assertIn("needs.commits.outputs.scripts == 'true'", jobs["source-checks"])
         for name in ("checks", "windows", "build"):
             self.assertIn("needs.commits.outputs.code == 'true'", jobs[name])
         # Pull requests may run Linux alone (scripts/ci-scope.py); main and the
@@ -80,11 +87,11 @@ class ReleaseTargets(unittest.TestCase):
         for name in ("windows", "windows-native", "windows-package"):
             self.assertIn("needs.commits.outputs.windows == 'true'", jobs[name])
         self.assertIn("needs.commits.outputs.full == 'true'", jobs["build-macos"])
-        for name in ("checks", "windows", "windows-native", "checks-passed"):
+        for name in ("source-checks", "checks", "windows", "windows-native", "checks-passed"):
             self.assertIn("github.event_name == 'merge_group'", jobs[name])
         self.assertIn("needs.commits.outputs.macos_release == 'true'", jobs["build-macos"])
         self.assertIn("needs.commits.outputs.windows_native == 'true'", jobs["windows-native"])
-        for name in ("checks", "windows", "windows-native", "build", "build-macos"):
+        for name in ("source-checks", "checks", "windows", "windows-native", "build", "build-macos"):
             self.assertIn("    needs: commits\n", jobs[name])
         self.assertIn("WINDOWS: ${{ needs.windows.result }}", jobs["checks-passed"])
         self.assertIn("          fetch-depth: 0\n", jobs["commits"])
@@ -114,17 +121,16 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn('test "$MACOS_RELEASE" = success', jobs["checks-passed"])
         for name in ("checks", "build"):
             self.assertIn("bash scripts/install-linux-deps.sh", jobs[name])
-        self.assertIn('HERDR_TEST_NFPM=$(bash scripts/release/install-nfpm.sh "$RUNNER_TEMP/nfpm")', jobs["checks"])
+        self.assertIn('HERDR_TEST_NFPM=$(bash scripts/release/install-nfpm.sh "$RUNNER_TEMP/nfpm")', jobs["source-checks"])
         # The release gate requires this job, and the release workflow no
         # longer runs the update manifest contract itself.
-        self.assertIn("python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v", jobs["checks"])
+        self.assertIn("python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v", jobs["source-checks"])
         windows = jobs["windows"]
         self.assertIn("        runner: [windows-2025, windows-11-arm]\n", windows)
         self.assertIn("    runs-on: ${{ matrix.runner }}\n", windows)
         # Each platform splits into a default-features and an all-features
         # leg that run side by side; every check runs in exactly one of them.
-        legs = {"cargo fmt --all -- --check": "default",
-                "cargo clippy --locked {} --all-targets --all-features -- -D warnings": "all",
+        legs = {"cargo clippy --locked {} --all-targets --all-features -- -D warnings": "all",
                 "cargo clippy --locked {} --all-targets --no-default-features -- -D warnings": "default",
                 "cargo test --locked {}": "default",
                 "cargo test --locked {} --all-features": "all"}
@@ -143,10 +149,24 @@ class ReleaseTargets(unittest.TestCase):
                 else:
                     line = scoped.format(leg=leg, command=command.format('"${scope[@]}"'))
                 self.assertIn(line, jobs[name])
-        for command in ("python3 -m unittest discover -s scripts/release/tests -v",
-                        "bash scripts/check-file-size.sh", "python3 scripts/check-sorted.py",
+        # What no platform changes runs once, off the platform legs.
+        for command in ("cargo fmt --all -- --check", "bash scripts/check-file-size.sh",
+                        "python3 scripts/check-sorted.py", "python3 scripts/check-i18n.py",
+                        "python3 scripts/mobile-tokens.py --check", "python3 scripts/test_bench_terminal.py",
                         "python3 .claude/skills/gpui-mockup/scripts/test_wait.py"):
-            self.assertEqual(jobs["checks"].count(command), 1, command)
+            self.assertEqual(workflow.count(command), 1, command)
+            self.assertIn(command, jobs["source-checks"])
+        # Scripts macOS also runs repeat there, on main and in the merge queue.
+        macos_only = ("        if: github.event_name != 'pull_request' && matrix.runner == 'macos-15'"
+                      " && matrix.features == 'default'\n")
+        for command in ("python3 -m unittest discover -s scripts/release/tests -v",
+                        "python3 scripts/release/test-release-security.py",
+                        "python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v",
+                        "python3 scripts/tests/test_remote_work.py"):
+            self.assertEqual(jobs["source-checks"].count(command), 1, command)
+            steps = [step for step in jobs["checks"].split("      - ") if command in step]
+            self.assertEqual(len(steps), 1, command)
+            self.assertIn(macos_only, steps[0])
         self.assertNotIn("--release", windows)
         self.assertNotIn("cargo build", windows)
         # The installer check runs only for its inputs and with every
@@ -157,7 +177,7 @@ class ReleaseTargets(unittest.TestCase):
         self.assertNotIn("secrets.", package)
         # Bash, so "$TARGET" and friends expand on the Windows runner.
         self.assertIn("    defaults:\n      run:\n        shell: bash\n", package)
-        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-nearby --target "$TARGET"',
+        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-nearby --target "$TARGET"',
                         'python scripts/release/package-windows.py "$VERSION" "$TARGET"',
                         'python scripts/release/windows-installer.py install-iscc',
                         'python scripts/release/windows-installer.py build "$VERSION" "$TARGET"',
@@ -201,11 +221,12 @@ class ReleaseTargets(unittest.TestCase):
         self.assertEqual(re.findall(r"- runner: (\S+)\n            target: (\S+)", linux), [
             ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
             ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu")])
-        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-nearby --target "$TARGET"',
+        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-nearby --target "$TARGET"',
                         'python3 scripts/release/smoke-cli.py "target/$TARGET/release/sheprd"',
                         '"target/$TARGET/release/sheprd-acp" --help',
                         '"target/$TARGET/release/sheprd-remote-control" --version',
                         '"target/$TARGET/release/sheprd-automate" --version',
+                        '"target/$TARGET/release/sheprd-notify" --version',
                         '"target/$TARGET/release/sheprd-nearby" --version',
                         'python3 scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"',
                         '"target/$TARGET/release/herdr-core" --version',
@@ -224,7 +245,7 @@ class ReleaseTargets(unittest.TestCase):
         self.assertEqual(re.findall(r"- runner: (\S+)\n            target: (\S+)", windows), [
             ("windows-2025", "x86_64-pc-windows-msvc"),
             ("windows-11-arm", "aarch64-pc-windows-msvc")])
-        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-nearby --target "$TARGET"',
+        for command in ('cargo build --locked --release -p sheprd-gpui -p sheprd-launcher -p sheprd-acp -p sheprd-remote-control -p sheprd-automate -p sheprd-notify -p sheprd-nearby --target "$TARGET"',
                         'python scripts/release/smoke-cli.py "target/$TARGET/release/sheprd.exe"',
                         'python scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"',
                         '"target/$TARGET/release/herdr-core.exe" --version',
@@ -242,12 +263,25 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn('python3 scripts/release/smoke-cli.py "target/$TARGET/release/sheprd"', macos)
         self.assertIn('"target/$TARGET/release/sheprd-automate" --version', macos)
         self.assertIn("target/${{ matrix.target }}/release/sheprd-automate\n", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-notify" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-notify\n", macos)
+        self.assertIn("-p sheprd-notify ", macos)
+        self.assertIn("-p sheprd-vm ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-vm" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-vm\n", macos)
+        self.assertIn("-p sheprd-machine-broker ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-machine-broker" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-machine-broker\n", macos)
+        self.assertIn("-p sheprd-vm-menubar ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-vm-menubar" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-vm-menubar\n", macos)
         self.assertIn('python3 scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"', macos)
         self.assertIn('"target/$TARGET/release/herdr-core" --version', macos)
         self.assertIn("target/${{ matrix.target }}/release/herdr-core\n", macos)
         self.assertIn("binaries/arm64/sheprd-automate binaries/x86_64/sheprd-automate binaries/arm64/herdr-core binaries/x86_64/herdr-core ", jobs["sign"])
-        self.assertIn("binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby\n", jobs["sign"])
+        self.assertIn("binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby binaries/arm64/sheprd-notify binaries/x86_64/sheprd-notify binaries/arm64/sheprd-vm binaries/x86_64/sheprd-vm binaries/arm64/sheprd-machine-broker binaries/x86_64/sheprd-machine-broker binaries/arm64/sheprd-vm-menubar binaries/x86_64/sheprd-vm-menubar\n", jobs["sign"])
         self.assertIn('"target/$TARGET/release/sheprd-automate.exe" --version', jobs["windows"])
+        self.assertIn('"target/$TARGET/release/sheprd-notify.exe" --version', jobs["windows"])
         self.assertIn('"target/$TARGET/release/sheprd-nearby.exe" --version', jobs["windows"])
         # The Swift helper ships on macOS; the Rust one only on Linux and Windows.
         self.assertNotIn("-p sheprd-nearby", macos)
@@ -314,17 +348,30 @@ class ReleaseTargets(unittest.TestCase):
             self.assertNotIn("secrets.", jobs[name])
             self.assertNotIn("environment:", jobs[name])
         for name, job in jobs.items():
+            if name == "website":
+                # Only dispatches site.yml on main; no checkout or secrets.
+                self.assertNotIn("actions/checkout", job)
+                self.assertNotIn("secrets.", job)
+                continue
             ref = "github.sha" if name in ("audit", "validate") else "needs.validate.outputs.sha"
             self.assertIn("ref: ${{ " + ref + " }}", job)
             # A called workflow checks out in its own file, checked above.
             if "    uses: ./" not in job:
                 self.assertIn("persist-credentials: false", job)
-        for name in ("audit", "validate", "ci-gate", "nix", "sign", "windows-sign", "attest", "publish", "homebrew", "winget"):
+        for name in ("audit", "validate", "ci-gate", "nix", "sign", "windows-sign", "attest", "publish", "homebrew", "winget", "msstore", "website"):
             for condition in ("github.repository == 'sheprd-labs/sheprd'",
                               "startsWith(github.ref, 'refs/heads/release/')",
                               "github.actor == 'penso'", "github.triggering_actor == 'penso'"):
                 self.assertIn(condition, jobs[name])
-            self.assertNotIn("refs/heads/main", jobs[name])
+            # Main publishes only a merge's beta: a dispatch there is refused,
+            # and the stable-only jobs never run on it.
+            condition = re.search(r"^    if: >-\n((?:      .*\n)+)", jobs[name], re.M)[1]
+            if name in ("homebrew", "winget", "msstore", "website"):
+                self.assertNotIn("refs/heads/main", condition, name)
+            else:
+                self.assertIn("((github.event_name == 'push' && github.ref == 'refs/heads/main') ||\n"
+                              "       (github.event_name == 'workflow_dispatch' && "
+                              "startsWith(github.ref, 'refs/heads/release/')))", condition, name)
         validate = jobs["validate"]
         self.assertIn('[[ "$GITHUB_REF" == "refs/heads/release/$EXPECTED_SHA" ]]', validate)
         self.assertIn('compare/$EXPECTED_SHA...main" --jq .status)" =~ ^(identical|ahead)$ ]]', validate)
@@ -332,10 +379,11 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn("    environment: release\n", jobs[name])
         self.assertIn("    environment: homebrew\n", jobs["homebrew"])
         self.assertIn("    environment: winget\n", jobs["winget"])
+        self.assertIn("    environment: msstore\n", jobs["msstore"])
         self.assertEqual([name for name, job in jobs.items() if "environment:" in job],
-                         ["windows-sign", "sign", "attest", "publish", "homebrew", "winget"])
+                         ["windows-sign", "sign", "attest", "publish", "homebrew", "winget", "msstore"])
         self.assertEqual(re.findall(r"^  (\w+):", workflow.split("permissions:", 1)[0], re.M),
-                         ["workflow_dispatch"])
+                         ["push", "workflow_dispatch"])
 
     def test_release_notes_come_from_history_and_stay_out_of_the_signed_assets(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -368,14 +416,14 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn('.isPrerelease == ($channel == "beta")', publish)
         self.assertIn("needs.validate.outputs.channel == 'stable'", jobs["homebrew"])
         # Unpromoted betas fold into the next release's notes.
-        self.assertIn("select(.prerelease and (.draft | not))", jobs["changelog"])
+        self.assertIn("select((.prerelease or .draft) | not)", jobs["changelog"])
         # The listing is a checked assignment: `set -e` ignores a failure inside
         # process substitution, which would silently drop the betas.
-        self.assertIn("prereleases=$(gh api --paginate", jobs["changelog"])
+        self.assertIn("stable=$(gh api --paginate", jobs["changelog"])
         self.assertNotIn("< <(", jobs["changelog"])
 
         promote, promotion = jobs_of("promote.yml")
-        self.assertEqual(list(promotion), ["audit", "validate", "promote", "homebrew", "winget"])
+        self.assertEqual(list(promotion), ["audit", "validate", "promote", "homebrew", "winget", "msstore", "website"])
         self.assertEqual(re.findall(r"^  (\w+):", promote.split("permissions:", 1)[0], re.M),
                          ["workflow_dispatch"])
         self.assertIn("group: manual-release\n", promote)
@@ -383,7 +431,7 @@ class ReleaseTargets(unittest.TestCase):
             for condition in ("github.repository == 'sheprd-labs/sheprd'", "github.ref == 'refs/heads/main'",
                               "github.actor == 'penso'", "github.triggering_actor == 'penso'"):
                 self.assertIn(condition, job, name)
-            if name not in ("homebrew", "winget"):
+            if name not in ("homebrew", "winget", "msstore"):
                 self.assertNotIn("secrets.", job)
         validate = promotion["validate"]
         self.assertIn('[[ "$VERSION" =~ ^[1-9][0-9]{7}\\.[1-9][0-9]*$ ]]', validate)
@@ -394,20 +442,15 @@ class ReleaseTargets(unittest.TestCase):
         # Nothing is rebuilt, re-signed or re-uploaded on promotion.
         for word in ("cargo ", "upload", "gh release create", "SIGNING_KEY", "id-token"):
             self.assertNotIn(word, promote)
-        # One winget policy too, and betas never reach it.
-        self.assertIn("needs.validate.outputs.channel == 'stable'", jobs["winget"])
-        self.assertEqual(promotion["winget"].replace("    needs: [validate, promote]\n", ""),
-                         jobs["winget"].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
-                         .replace("    needs: [validate, publish]\n", "")
-                         # Promotion runs on main; a release on its release/<sha> branch.
-                         .replace("startsWith(github.ref, 'refs/heads/release/')",
-                                  "github.ref == 'refs/heads/main'"))
-        # One tap update policy: the promoted job is the release job minus its channel gate.
-        self.assertEqual(promotion["homebrew"].replace("    needs: [validate, promote]\n", ""),
-                         jobs["homebrew"].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
-                         .replace("    needs: [validate, publish]\n", "")
-                         .replace("startsWith(github.ref, 'refs/heads/release/')",
-                                  "github.ref == 'refs/heads/main'"))
+        # One winget, Microsoft Store, Homebrew and website refresh policy too, and betas never reach them.
+        for channel_job in ("winget", "msstore", "homebrew", "website"):
+            self.assertIn("needs.validate.outputs.channel == 'stable'", jobs[channel_job], channel_job)
+            self.assertEqual(promotion[channel_job].replace("    needs: [validate, promote]\n", ""),
+                             jobs[channel_job].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
+                             .replace("    needs: [validate, publish]\n", "")
+                             # Promotion runs on main; a release on its release/<sha> branch.
+                             .replace("startsWith(github.ref, 'refs/heads/release/')",
+                                      "github.ref == 'refs/heads/main'"), channel_job)
 
     def test_updater_signing_boundary(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -416,7 +459,8 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn("scripts/update-manifest.py validate-public-key", jobs["validate"])
         # The publishable version is derived from GitHub's own tags, never dispatched.
         self.assertNotIn("inputs.VERSION", workflow)
-        self.assertIn('python3 scripts/release/next-version.py "$(date -u +%Y%m%d)"', jobs["validate"])
+        self.assertIn("day=$(TZ=UTC git show -s --date=format-local:%Y%m%d --format=%cd HEAD)", jobs["validate"])
+        self.assertIn('python3 scripts/release/next-version.py "$day" "$GITHUB_RUN_NUMBER"', jobs["validate"])
         self.assertIn('[[ "$version" =~ ^[1-9][0-9]{7}\\.[1-9][0-9]*$ ]]', jobs["validate"])
         for name in ("macos-build", "linux"):
             self.assertIn("HERDR_RELEASE_VERSION: ${{ needs.validate.outputs.version }}", jobs[name])
@@ -466,7 +510,7 @@ class WindowsTrust(unittest.TestCase):
         for setting in ("timestamp-rfc3161: http://timestamp.acs.microsoft.com", "timestamp-digest: SHA256",
                         "file-digest: SHA256", "exclude-environment-credential: true",
                         "cache-dependencies: false", "name: windows-package-${{ matrix.target }}",
-                        "}}\\sheprd.exe\n", "}}\\sheprd-launcher.exe\n", "}}\\sheprd-acp.exe\n", "}}\\sheprd-remote-control.exe\n", "}}\\sheprd-automate.exe\n", "}}\\sheprd-nearby.exe\n", "}}\\herdr-core.exe\n",
+                        "}}\\sheprd.exe\n", "}}\\sheprd-launcher.exe\n", "}}\\sheprd-acp.exe\n", "}}\\sheprd-remote-control.exe\n", "}}\\sheprd-automate.exe\n", "}}\\sheprd-notify.exe\n", "}}\\sheprd-nearby.exe\n", "}}\\herdr-core.exe\n",
                         "name: windows-signed-${{ matrix.target }}"):
             self.assertIn(setting, sign)
         # Unpack, sign, check and repack, then sign the installer, then verify.
@@ -531,6 +575,17 @@ class WindowsTrust(unittest.TestCase):
         self.assertIn('winget.py submit "$VERSION" final/SHA256SUMS', winget)
         for name, job in self.jobs.items():
             self.assertEqual(job.count("secrets.WINGET_TOKEN"), int(name == "winget"), name)
+
+    def test_msstore_gets_only_published_stable_installers(self):
+        msstore = self.jobs["msstore"]
+        self.assertIn("    needs: [validate, publish]\n", msstore)
+        self.assertIn("needs.validate.outputs.windows_signed == 'true'", msstore)
+        self.assertIn(".isDraft == false and .isPrerelease == false", msstore)
+        self.assertIn('gh release download "v$VERSION" --dir final --pattern SHA256SUMS', msstore)
+        self.assertIn('if [[ ! -f scripts/release/msstore.py ]]; then', msstore)
+        self.assertIn('msstore.py submit "$VERSION" final/SHA256SUMS', msstore)
+        for name, job in self.jobs.items():
+            self.assertEqual(job.count("secrets.MSSTORE_CLIENT_SECRET"), int(name == "msstore"), name)
 
 
 class SbomMerge(unittest.TestCase):
@@ -744,6 +799,34 @@ class ReleaseSecurity(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"missing, empty, or symlink", result.stdout)
         self.assertNotIn(b"Signing:", result.stdout)
+
+    def test_sign_action_retries_sigstore_and_still_fails_closed(self):
+        text = (ROOT / ".github/actions/sign-artifacts/action.yml").read_text()
+        code = "\n".join(line[8:] for line in text.split("      run: |\n", 1)[1].splitlines())
+        for failures, expected in ((3, 0), (99, 1)):
+            with tempfile.TemporaryDirectory() as temp:
+                tool, calls = Path(temp) / "cosign", Path(temp) / "calls"
+                tool.write_text(f'''#!/usr/bin/env bash
+echo "$7" >> "{calls}"
+[[ $(wc -l < "{calls}") -gt {failures} ]] || exit 1
+printf signature > "$4"
+printf certificate > "$6"
+''')
+                tool.chmod(0o755)
+                for name in ("one.bin", "two.bin"):
+                    (Path(temp) / name).write_text(name)
+                result = subprocess.run(["bash", "-c", code], cwd=temp, capture_output=True, text=True,
+                                        env=dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}",
+                                                 SIGSTORE_RETRY_DELAY="0", FILES_PATTERN="one.bin two.bin"))
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                signed = calls.read_text().split()
+                if expected == 0:
+                    self.assertEqual(signed, ["one.bin"] * 4 + ["two.bin"])
+                    self.assertIn("Signed 2 file(s).", result.stdout)
+                else:
+                    # Nothing after a file that could not be signed.
+                    self.assertEqual(signed, ["one.bin"] * 10)
+                    self.assertNotIn("Signed", result.stdout)
 
     def test_sign_action_preserves_raw_updater_signature(self):
         raw = (self.path / "update-manifest.sig").read_bytes()

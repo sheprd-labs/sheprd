@@ -32,9 +32,22 @@ pub(in crate::settings_window) const FACES: [(FontFace, &str); 4] = [
     (FontFace::Ui, face_message(FontFace::Ui)),
 ];
 
+/// In-flight state for restarting the local `herdr-core` daemon from Settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::settings_window) enum CoreRestart {
+    #[default]
+    Idle,
+    Restarting,
+    Failed(String),
+}
+
 pub(super) struct Controls {
     #[cfg(test)]
     pub(in crate::settings_window) preference_io: Option<preferences::PreferenceIo>,
+    #[cfg(test)]
+    pub(in crate::settings_window) core_restart_io:
+        Option<fn() -> Result<(), crate::core_terminals::Error>>,
+    pub(in crate::settings_window) core_restart: CoreRestart,
     search: Entity<SearchInput>,
     integration_search: Entity<SearchInput>,
     _integration_changed: Subscription,
@@ -89,6 +102,9 @@ impl Controls {
         Self {
             #[cfg(test)]
             preference_io: None,
+            #[cfg(test)]
+            core_restart_io: None,
+            core_restart: CoreRestart::Idle,
             integration_search,
             _integration_changed: integration_changed,
             search,
@@ -226,6 +242,10 @@ impl SettingsWindow {
         self.sync_px0_field(cx);
         self.sync_chat_env_field(cx);
         self.sync_remote_fields(cx);
+        self.refresh_server_deploy_appearance(cx);
+        #[cfg(feature = "cloud")]
+        self.sync_cloud_fields(cx);
+        self.sync_provider_fields(cx);
         if let Some(edit) = &self.number_edit {
             edit.input.update(cx, |input, cx| {
                 input.set_appearance(self.config.ui.clone(), self.theme.clone(), cx);
@@ -328,15 +348,26 @@ impl SettingsWindow {
             Section::Tabs => self.render_tabs(cx),
             Section::Chat => self.render_chat(cx),
             Section::Notifications => self.render_notifications(cx),
+            Section::Sound => self.render_sound(cx),
             Section::Voice => self.render_voice(cx),
             Section::TextShortcuts => self.render_text_shortcuts(cx),
+            Section::Browser => self.render_browser(cx),
+            #[cfg(feature = "mcp")]
+            Section::Mcp => self.render_gateway(cx),
+            Section::Labs => self.render_labs(cx),
             Section::Configuration => self.render_configuration(cx),
-            Section::Theme | Section::Integrations | Section::Plugins | Section::Code => div(),
+            Section::Theme
+            | Section::Integrations
+            | Section::Plugins
+            | Section::Providers
+            | Section::Code => div(),
             #[cfg(feature = "cloud")]
             Section::CloudDevices => div(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Section::Machines => div(),
-            Section::RemoteControl | Section::Fleet => div(),
+            Section::RemoteControl | Section::ServerDeploy | Section::Fleet | Section::Vault => {
+                div()
+            }
         };
         div().flex().flex_col().min_w_0().child(content)
     }

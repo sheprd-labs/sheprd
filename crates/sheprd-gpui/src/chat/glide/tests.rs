@@ -50,13 +50,18 @@ fn scrolling_up_stops_following_until_back_at_the_end() {
     let step = glide.step(0., 100., 600., now).unwrap();
     // The user scrolled up.
     glide.scrolled.set(true);
-    settle(&glide.following, &glide.scrolled, 130. - step);
+    settle(
+        &glide.following,
+        &glide.scrolled,
+        &glide.last_behind,
+        130. - step,
+    );
     assert_eq!(glide.step(step - 30., 100., 600., now), None);
     // New output does not pull the list down while the user reads.
     assert_eq!(glide.step(step - 30., 400., 600., now), None);
     // The user scrolled back to the end: it follows again.
     glide.scrolled.set(true);
-    settle(&glide.following, &glide.scrolled, 0.);
+    settle(&glide.following, &glide.scrolled, &glide.last_behind, 0.);
     assert_eq!(glide.step(400., 400., 600., now), None);
     assert!(glide.step(400., 450., 600., now).is_some());
 }
@@ -107,6 +112,15 @@ fn redrawing_the_entry_at_the_top_keeps_the_place_in_it() {
     list.scroll_to(inside);
     splice_in_place(&list, 0..1, 2);
     assert_eq!(list.logical_scroll_top().item_ix, 2);
+    // Prepending older entries ahead of a non-empty list keeps the top row anchored.
+    let at_top = ListOffset {
+        item_ix: 0,
+        offset_in_item: px(12.),
+    };
+    list.scroll_to(at_top);
+    splice_in_place(&list, 0..0, 5);
+    let after = list.logical_scroll_top();
+    assert_eq!((after.item_ix, after.offset_in_item), (5, px(12.)));
 }
 
 #[test]
@@ -131,4 +145,58 @@ fn a_steady_stream_moves_steadily_rather_than_a_dash_per_chunk() {
         assert!(pair[1] - pair[0] < 2., "{pair:?}");
     }
     assert!(end - top < 60., "keeps up: {} behind", end - top);
+}
+
+#[test]
+fn scrolling_at_the_end_never_reads_as_leaving_it() {
+    let glide = glide();
+    // A wheel tick at the end, not yet laid out: the scroll is pending,
+    // but what render picks by following must not switch for that frame.
+    glide.user_scrolled();
+    assert!(glide.stopped());
+    assert!(glide.following());
+    assert!(reads_end(&glide.following, &glide.scrolled, 0.));
+    settle(&glide.following, &glide.scrolled, &glide.last_behind, 0.);
+    assert!(glide.following.get() && !glide.stopped());
+    // Leaving the end reads as leaving it once laid out.
+    glide.user_scrolled();
+    settle(&glide.following, &glide.scrolled, &glide.last_behind, 200.);
+    assert!(!reads_end(&glide.following, &glide.scrolled, 200.));
+}
+
+#[test]
+fn small_upward_trackpad_steps_stop_following_and_accumulate() {
+    let glide = glide();
+    // Repeated 0.5 px upward steps must leave following immediately rather than
+    // being treated as at-the-end and snapped back to 0 on the next frame.
+    for step in 1..=5 {
+        let remaining = step as f32 * 0.5;
+        glide.user_scrolled();
+        settle(
+            &glide.following,
+            &glide.scrolled,
+            &glide.last_behind,
+            remaining,
+        );
+        assert!(
+            !glide.following.get(),
+            "step {step} ({remaining} px up) must stay unfollowed"
+        );
+    }
+    // Scrolling back down within AT_END resumes following.
+    glide.user_scrolled();
+    settle(&glide.following, &glide.scrolled, &glide.last_behind, 0.5);
+    assert!(glide.following.get());
+}
+
+#[test]
+fn scrolling_away_while_a_selection_holds_the_list_reads_as_leaving_the_end() {
+    let glide = glide();
+    // A selection holds the list, so the scroll stays unsettled and the
+    // list still follows; what render picks must still see it leave.
+    glide.user_scrolled();
+    assert!(glide.following.get());
+    assert!(!reads_end(&glide.following, &glide.scrolled, 200.));
+    // Held at the end, it still reads as following.
+    assert!(reads_end(&glide.following, &glide.scrolled, 0.));
 }

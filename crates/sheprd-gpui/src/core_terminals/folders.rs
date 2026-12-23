@@ -105,7 +105,11 @@ impl SheprdWindow {
             .flat_map(|store| {
                 store.kept_workspaces(scope).filter_map(|workspace| {
                     let cwd = self.core_workspace_cwd(store, scope, &workspace.id)?;
-                    (cwd != workspace.cwd).then(|| (workspace.id.clone(), cwd.to_owned()))
+                    // The store's own rule: a folder it would refuse is no
+                    // change, and asking again would write it every tick.
+                    store
+                        .refollows_folder(scope, &workspace.id, cwd)
+                        .then(|| (workspace.id.clone(), cwd.to_owned()))
                 })
             })
             .collect();
@@ -120,7 +124,7 @@ impl SheprdWindow {
 
     /// A workspace follows its oldest driving tab's first pane, independent
     /// of focus and split groups. The saved folder covers tabs not yet read.
-    pub(super) fn core_workspace_cwd<'a>(
+    pub(crate) fn core_workspace_cwd<'a>(
         &'a self,
         store: &'a crate::browser::Store,
         scope: &Scope,
@@ -211,12 +215,13 @@ impl SheprdWindow {
             }
         };
         let identity = checkouts.get(&checkout)?;
-        let branch = identity.branch.clone()?;
-        Some(crate::pull_request::Input {
-            checkout: Some(checkout),
-            repo_key: (host != super::Host::Local).then(|| identity.key.clone()),
+        let branch = identity.branch.as_deref()?;
+        crate::pull_request::checkout_input(
+            &checkout,
+            &identity.key,
             branch,
-        })
+            host != super::Host::Local,
+        )
     }
 
     /// The folder of the herdr-core pane the active group showed at the
@@ -239,6 +244,18 @@ impl SheprdWindow {
 }
 
 impl SheprdWindow {
+    /// A negative Git answer is distinct from a folder still awaiting its first probe.
+    pub(crate) fn checkout_answered(&self, scope: &Scope, cwd: &str) -> bool {
+        if scope.is_local() {
+            self.core_terminals.checkouts.answered(cwd)
+        } else {
+            self.core_terminals
+                .remote
+                .get(scope)
+                .is_some_and(|remote| remote.checkouts.answered(cwd))
+        }
+    }
+
     /// Saves the name each workspace the user has not named shows in
     /// `sessions`, which its folder gives it, so the shared document carries
     /// it to other clients. Only once Git answered for that folder: a linked
@@ -254,23 +271,14 @@ impl SheprdWindow {
             .into_iter()
             .flat_map(|store| {
                 sessions.iter().flat_map(move |(scope, session)| {
-                    let checkouts = match super::Host::of(scope) {
-                        super::Host::Local => Some(&self.core_terminals.checkouts),
-                        super::Host::Remote(scope) => self
-                            .core_terminals
-                            .remote
-                            .get(&scope)
-                            .map(|remote| &remote.checkouts),
-                    };
                     session.workspaces.iter().filter_map(move |workspace| {
                         let kept = store.kept_workspace(scope, &workspace.id)?;
-                        let answered =
-                            checkouts.is_some_and(|known| known.answered(&workspace.cwd));
+                        let answered = self.checkout_answered(scope, &workspace.cwd);
+                        // The store's own rule, as for folders above.
                         (answered
                             && !workspace.custom_label
-                            && !kept.custom
-                            && kept.label != workspace.label)
-                            .then_some((scope, workspace.id.as_str(), workspace.label.as_str()))
+                            && store.relabels(scope, &kept.id, &workspace.label))
+                        .then_some((scope, workspace.id.as_str(), workspace.label.as_str()))
                     })
                 })
             })

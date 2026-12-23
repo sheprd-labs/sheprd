@@ -23,6 +23,7 @@ async fn a_shared_relay_is_listened_on_at_once_and_dropped_when_withdrawn() {
     Arc::get_mut(&mut shared).unwrap().relay = Some(Arc::clone(&relays));
     let (_stop, stopped) = watch::channel(false);
     relays.start(served(dir.path(), &shared).0, stopped);
+    relays.listen_without_devices();
     assert!(relays.info().is_none());
     assert!(relays.status().is_empty());
 
@@ -179,7 +180,7 @@ async fn an_offer_written_while_the_daemon_ran_is_built_on_and_picked_up() {
     super::super::shared::save(&file, &withdrawn).unwrap();
     let relays_for_reload = Arc::clone(&relays);
     assert!(
-        tokio::task::spawn_blocking(move || relays_for_reload.reload())
+        tokio::task::spawn_blocking(move || relays_for_reload.reload(&shared))
             .await
             .unwrap()
     );

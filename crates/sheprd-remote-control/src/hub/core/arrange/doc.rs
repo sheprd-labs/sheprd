@@ -131,7 +131,10 @@ impl Source {
             | Op::SplitRight
             | Op::RenameWorkspace { .. }
             | Op::CloseWorkspace { .. }
-            | Op::RemoveWorktree { .. } => {
+            | Op::RemoveWorktree { .. }
+            | Op::HerdrWorkspaceClosing { .. }
+            | Op::Show
+            | Op::ShowHerdrPane { .. } => {
                 return Err(crate::hub::core::Error::Unsupported.into());
             }
         }

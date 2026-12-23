@@ -5,11 +5,14 @@ use sheprd_client::protocol::AgentStatus;
 
 mod activity_fixture;
 mod agent_name;
+mod changed_homes;
+mod chat_backend;
 mod chat_title;
 mod create;
 mod create_start;
 mod create_title;
-mod fixtures;
+mod deflate_fixture;
+pub(crate) mod fixtures;
 mod hosts;
 mod installed_agents;
 #[cfg(unix)]
@@ -17,6 +20,7 @@ mod installed_agents_path;
 mod labels;
 #[cfg(unix)]
 mod live_chat;
+mod load_history_fixture;
 mod messages;
 mod pane_job;
 mod pictures;
@@ -26,6 +30,12 @@ mod pull_request_fixture;
 mod reducer;
 mod socket;
 mod tab_actions;
+#[cfg(unix)]
+mod term_bytes_herdr1;
+#[cfg(all(unix, feature = "tmux"))]
+mod term_bytes_live;
+#[cfg(all(unix, feature = "tmux"))]
+pub(super) mod term_bytes_tmux;
 mod term_prompt;
 mod term_scroll;
 mod term_size;

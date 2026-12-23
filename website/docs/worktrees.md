@@ -10,7 +10,11 @@ This page covers how Sheprd shows your workspaces and Git worktrees, how to crea
 
 ## The sidebar
 
-Each Herdr workspace is a row in the sidebar's Spaces list. Linked Git worktrees nest under their repository's main checkout, and a repository groups its worktrees only while one of them is open. Each row shows:
+Each Herdr workspace is a row in the sidebar's Spaces list. Linked Git worktrees nest under their repository's main checkout, whichever backend runs each (Herdr, Herdr 2, tmux, or T3 Code), and a repository groups its worktrees only while one of them is open. Dragging reorders rows among those of the same backend; a worktree nested under another backend's checkout moves with that checkout.
+
+When two spaces on the same device use the same linked worktree folder, the sidebar puts them together and marks both with a link. Hover over the link to see the other space’s name. If agents are working in both spaces, the link turns amber. **Close** ends a space and keeps the files. **Delete worktree checkout** warns when other spaces use that folder because deleting it removes their files too. Automatic cleanup and bulk removal of merged worktrees skip shared folders.
+
+Each row shows:
 
 - the branch, and a dot for each agent's status (idle, working, waiting on you, done), taken from the daemon, so the terminal client and Sheprd always show the same dot
 - the pull request number for the branch, colored by its checks, reviews and merge state (needs a GitHub sign-in; see [Review and Git](review.md))
@@ -20,6 +24,10 @@ Each Herdr workspace is a row in the sidebar's Spaces list. Linked Git worktrees
 By default a row's change counts are the pull request's. Set `change_counts = "local"` under `[sidebar]` (**Settings > Sidebar > Change counts**) to show the checkout's uncommitted `+added/-deleted` lines instead. Local counts cover checkouts on this machine only.
 
 With several hosts listed, workspaces are grouped under a row per host, and that row stays pinned at the top while you scroll its workspaces.
+
+## Selecting several spaces
+
+Command-click a row (Ctrl-click on Linux and Windows) to add it to a selection or take it out; the first one keeps the focused space with it. Shift-click selects every listed row from the last one picked, or from the focused space, to the row clicked. Picking never moves focus, and selected rows carry a bar in the accent color. Right-click a selected row to run an automation declared with `for_each = "space"`, such as the **Review selected spaces** sample, once for each selected Herdr workspace; spaces kept for Herdr 2 and closed folders are left out and counted. Plain-click a row, run an automation, or choose **Clear selection** to end the selection. See [Automations](automations.md) for writing one.
 
 ## The workspace menu
 
@@ -33,12 +41,11 @@ Right-click a workspace or worktree row to open its popover. Double-click a row 
 
 ### Naming with an agent
 
-The Rename dialog of a workspace, and of a tab (right-click the tab, then **Rename**), can ask an agent for a name:
+In a workspace or tab’s **Rename** dialog, choose **Name with** followed by the agent’s name. Sheprd runs a separate session on this computer with a short excerpt of recent chats and terminal output. A busy agent can keep working. The naming prompt and reply stay out of your conversation.
 
-- **Name with Claude** runs Claude once on its own on this computer. It reads the end of the chats and terminals there and suggests a title of a few words. Nothing is sent to them, so their sessions and context are untouched. It needs `claude` installed on this computer.
-- **Ask Claude** (or Codex, or whichever agent is working there) asks that agent in its own conversation, a chat's or a terminal agent's, and reads its answer back. The question and the answer stay in that conversation. An agent that is waiting for your answer is not asked; reply to it first.
+Sheprd uses Codex with GPT-6 Luna, Claude with Haiku, or Copilot with Claude Haiku 4.5. Install and sign in to the corresponding CLI on the computer. If the request fails, Sheprd shows an error and keeps the current name. It never retries with a different provider. For a terminal without an agent, the dialog offers Claude.
 
-Either way the suggestion only fills the name field, so you can change it before you press **Rename**.
+On a phone, **Ask** uses the most recently active connected chat in the workspace. The paired computer reads the recent conversation and runs the naming session. Android puts the suggestion in the field for you to review. On iOS and desktop, the name is applied as soon as it comes and the dialog closes, as if you had pressed **Rename**. If you type a name of your own while the agent works, yours stays in the field instead. Turn on **Settings > Chat > Automatically rename spaces** to have a space named this way once its agent has answered its first prompt.
 
 Closing a workspace ends its terminals but never touches checkout files or branches. Before it closes, Sheprd checks every affected local checkout for uncommitted files and for commits that are on no remote-tracking branch. If it finds either, or cannot check (for example on a remote host), you type `close` to confirm.
 
@@ -46,9 +53,10 @@ For moving a worktree to another machine, see [Teleport](teleport.md).
 
 ## Creating a worktree
 
-Choose **New worktree** from a workspace's menu, or press Cmd-N (Ctrl+Shift+N on Linux and Windows) to open the New worktree dialog for the focused workspace. From a linked worktree, the new worktree starts from that worktree's branch.
+Choose **New worktree** from a workspace's menu, or press Cmd-N (Ctrl+Shift+N on Linux and Windows) to create a worktree for the focused workspace. In Moonframe, **New worktree** opens in its own resizable window. You can keep using the main window while you draft the first prompt. From a linked worktree, the new worktree starts from that worktree's branch.
 
-- The dialog opens on the **Branch** field with a proposed name selected, so typing replaces it. Characters Git does not allow in a branch name become a dash as you type.
+- The **Branch** field starts with a proposed name. Characters Git does not allow in a branch name become a dash as you type.
+- **Backend** shows what will open the checkout. Choose **Herdr**, **T3 Code**, or **tmux** when available on the destination host. Sheprd remembers your last choice and defaults to Herdr. Herdr uses Herdr 2 when available and falls back to Herdr 1. The tmux option requires a build with the `tmux` feature. T3 Code opens a thread in the checkout through a paired server on that host. Pair once with `sheprd-t3 pair --token-file ~/.sheprd-t3-token`.
 - **Name** is optional. Left empty, the daemon picks the workspace name. A name you type also shapes the proposed branch: "Fix login" proposes `worktree/fix-login`, until you edit the branch yourself.
 - A branch that already exists is checked out as it is. One still checked out in another worktree is refused with Git's message.
 - The dialog also has pull request and issue tabs. Picking a pull request fetches its head and checks it out (a fork's pull request becomes a local `pr/<number>` branch); picking an issue creates a new branch named after it. These tabs need a GitHub account signed in to Sheprd. A GitLab project fills the issues tab without one; GitLab merge requests are not listed.
@@ -57,17 +65,19 @@ Tab and Shift-Tab move between the fields; Ctrl-Tab and Ctrl-Shift-Tab step thro
 
 If the dialog cannot open, for example because the workspace is not a Git repository, its main checkout is not open, or it has a detached `HEAD`, a short message says why.
 
-Herdr 2 (herdr-core) keeps no worktrees, so in a local workspace Sheprd keeps for Herdr 2 terminals, Sheprd runs Git itself: **New worktree** adds the checkout in the folder Herdr 1 would use (`~/.herdr/worktrees/<repository>/<branch>`) and opens it as a new workspace, and **Delete worktree checkout** removes the checkout and closes its workspace, keeping the branch. The dialog's **Existing** tab lists the repository's checkouts no workspace has open. These app-kept worktree operations are not yet available on Herdr 2-only remote hosts.
+Herdr 2 (herdr-core) and tmux keep no worktrees, so in a workspace Sheprd keeps for Herdr 2 or tmux terminals, Sheprd runs Git itself, on the workspace's own host: this computer, an SSH or cloud host, or a WSL distribution. **New worktree** adds the checkout in the folder Herdr 1 would use (`~/.herdr/worktrees/<repository>/<branch>`) and opens it as a new workspace, and **Delete worktree checkout** removes the checkout and closes its workspace, keeping the branch. The dialog's **Existing** tab lists the repository's checkouts no workspace has open. From a terminal in such a workspace, `sheprd worktree create --yes` makes a worktree without the dialog, in the background on the terminal's own host whatever the window shows, on this computer or, through the managed shim, from a Herdr 2 terminal on an SSH host (see [CLI](cli.md)).
 
 **Open worktree...** lists the repository's existing checkouts. Type to filter by branch, label or path, then press Enter or click a row to open it.
 
 ## Where a new worktree opens
 
-The New worktree dialog's **Opens in** row chooses what the new checkout's first pane shows: **Terminal**, a plain shell, or one of the agents installed on the host, such as `claude` or `codex`. Sheprd starts the agent in that shell once the checkout exists, even if you closed the dialog while it was being created.
+In **New worktree**, choose a shell or a terminal agent under **Terminal**, or pick an agent under **Chat** to open an ACP chat. With **Herdr**, you can enter a **First prompt**. **Create and send** starts the selected agent in the new checkout and sends that prompt, even if you close the dialog while the checkout is being created.
 
-The agents are looked up on the host when the dialog opens. Your choice is offered first next time, in every window and after a restart; if the host lacks it, the dialog falls back to Terminal. If the agent fails to start, the window says so and the shell stays open in the new checkout.
+**Where** shows **Local** first and starts on the selected workspace's host. Choosing another host keeps it visible, even if you picked it from **More hosts**.
 
-> **Note.** The **Opens in** row is not shown on a Windows client, for WSL distributions, or when the dialog creates the checkout on another host.
+Changing **Where** refreshes the agents for that host and keeps your selection if it’s available there. If the host lacks the agent, the dialog falls back to Terminal and keeps the prompt in the form so you can pick another agent. Sheprd remembers your last choice across windows and restarts.
+
+The agent picker is unavailable on Windows clients, for WSL distributions, and for new machines that have yet to be provisioned.
 
 ## Worktree scripts
 
@@ -92,7 +102,7 @@ Every key is optional; an unknown key is reported as an error. The file is read 
 - **run** starts from **Run script** in the menu of any Git checkout.
 - **archive** runs when you confirm **Delete worktree checkout**. The checkout is removed only if the script succeeds; if it fails, its tab stays open on the output and the checkout stays.
 
-Each script runs in a new tab named `setup`, `run` or `archive` in the checkout's workspace, with `sh -e`, so it stops at the first failing command. In a local workspace Sheprd keeps for Herdr 2 terminals, the scripts run the same way in a Herdr 2 tab: setup and run leave your shell open on the output, and the archive tab ends with its script, after which Sheprd removes the checkout and closes the workspace only if the script succeeded. It runs in the checkout, with `HERDR_WORKTREE_PATH` set to the checkout and `HERDR_ROOT_PATH` to the repository's main checkout. Herdr 1 SSH scripts are read and run on that host, which needs `sh`. App-kept Herdr 2 remote worktree scripts, WSL distributions, and cloud script reads are not supported yet.
+Each script runs in a new tab named `setup`, `run` or `archive` in the checkout's workspace, with `sh -e`, so it stops at the first failing command. In a workspace Sheprd keeps for Herdr 2 or tmux terminals, the scripts run the same way in a new tab of that backend: setup and run leave your shell open on the output, and the archive tab ends with its script, after which Sheprd removes the checkout and closes the workspace only if the script succeeded. It runs in the checkout, with `HERDR_WORKTREE_PATH` set to the checkout and `HERDR_ROOT_PATH` to the repository's main checkout. On an SSH or cloud host or a WSL distribution, the file is read and the script run on that host, which needs `sh`.
 
 ### Trusting a script
 

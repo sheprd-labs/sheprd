@@ -92,6 +92,60 @@ fn phone_target_comes_from_authentication_and_is_cleared_for_web_clients() {
     }
 }
 
+#[test]
+fn a_prompt_keeps_only_spoken_from_what_the_phone_claims() {
+    let device = DeviceId("authenticated-phone".into());
+    let typed = Origin::new(Device::PhoneApp, Via::Relay);
+    let mut claimed = Origin::new(Device::Desktop, Via::Local);
+    claimed.phone = Some("another-phone".into());
+    claimed.spoken = true;
+    let origin = TypedFrom::prompt(typed.clone(), Some(&claimed), &device);
+    assert_eq!(origin.device, Device::PhoneApp);
+    assert_eq!(origin.via, Via::Relay);
+    assert_eq!(origin.phone.as_deref(), Some("authenticated-phone"));
+    assert!(origin.spoken);
+    assert!(!TypedFrom::prompt(typed.clone(), None, &device).spoken);
+    claimed.spoken = false;
+    assert!(!TypedFrom::prompt(typed, Some(&claimed), &device).spoken);
+}
+
+#[test]
+fn a_prompt_keeps_whether_the_phone_shows_suggestions() {
+    let device = DeviceId("authenticated-phone".into());
+    let typed = Origin::new(Device::PhoneApp, Via::Relay);
+    let mut claimed = Origin::new(Device::Desktop, Via::Local);
+    claimed.suggests = true;
+    let origin = TypedFrom::prompt(typed.clone(), Some(&claimed), &device);
+    assert!(origin.suggests);
+    assert_eq!(origin.device, Device::PhoneApp);
+    assert!(!origin.spoken);
+    assert!(!TypedFrom::prompt(typed.clone(), None, &device).suggests);
+    claimed.suggests = false;
+    assert!(!TypedFrom::prompt(typed, Some(&claimed), &device).suggests);
+}
+
+#[test]
+fn a_prompt_keeps_the_phones_shortcuts_bounded() {
+    use sheprd_chat_protocol::{ShortcutHint, shortcut_hint::MAX_SHORTCUT_HINTS};
+    let device = DeviceId("authenticated-phone".into());
+    let typed = Origin::new(Device::PhoneApp, Via::Relay);
+    let mut claimed = Origin::new(Device::PhoneApp, Via::Relay);
+    claimed.shortcuts = (0..30)
+        .map(|n| ShortcutHint {
+            id: if n == 0 {
+                "bad id".into()
+            } else {
+                format!("s{n}")
+            },
+            title: format!("Shortcut {n}"),
+        })
+        .collect();
+    let origin = TypedFrom::prompt(typed.clone(), Some(&claimed), &device);
+    assert_eq!(origin.shortcuts.len(), MAX_SHORTCUT_HINTS);
+    assert_eq!(origin.shortcuts[0].id, "s1");
+    assert!(TypedFrom::prompt(typed, None, &device).shortcuts.is_empty());
+}
+
 #[tokio::test]
 async fn two_authenticated_phones_get_distinct_prompt_targets() {
     let dir = tempfile::tempdir().unwrap();

@@ -145,6 +145,48 @@ impl Look<'_> {
 }
 
 impl SheprdWindow {
+    /// The configured reading width, or the entire available conversation
+    /// area, less a host's ruler on either side.
+    pub(super) fn chat_column(&self, content: impl IntoElement) -> Div {
+        self.chat_column_sized(content, false, None)
+    }
+
+    /// [`Self::chat_column`], filling the height it is given when `fill`, or
+    /// pinned to `height` while the long-form editor animates open or shut.
+    pub(super) fn chat_column_sized(
+        &self,
+        content: impl IntoElement,
+        fill: bool,
+        height: Option<Pixels>,
+    ) -> Div {
+        let width = self.config.chat.max_width;
+        let ruler = self
+            .chat_ruler()
+            .then_some(px(super::super::turns::MIN_GUTTER));
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .when_some(ruler, Styled::px)
+            .when(fill, |column| column.flex_1().min_h_0())
+            .when_some(height, |column, height| column.flex_none().h(height))
+            .child(
+                div()
+                    .debug_selector(|| "chat-reading-column".into())
+                    .w_full()
+                    .min_w_0()
+                    .when(width != 0, |column| column.max_w(px(f32::from(width))))
+                    .when(fill || height.is_some(), |column| {
+                        column
+                            .flex()
+                            .flex_col()
+                            .when(fill, Styled::min_h_0)
+                            .when(height.is_some(), Styled::h_full)
+                    })
+                    .child(content),
+            )
+    }
+
     pub(super) fn chat_look(&self) -> Look<'_> {
         Look {
             theme: &self.theme,
@@ -162,8 +204,8 @@ pub(super) struct ComposerParts {
     /// The draft's earlier lines and the editable one.
     pub(super) draft: Div,
     pub(super) attach: Stateful<Div>,
-    /// Opens the text shortcuts' popover, beside `attach`.
-    pub(super) shortcuts: Stateful<Div>,
+    /// Unsent drafts across all chats, with a count badge when any exist.
+    pub(super) drafts: Stateful<Div>,
     /// The session's settings and the auto-accept switch.
     pub(super) settings: Vec<AnyElement>,
     /// Context use, once the agent reports them.
@@ -308,49 +350,35 @@ pub(super) fn summary_row(row: Row<'_>, look: &Look<'_>, above: f32) -> AnyEleme
     .into_any_element()
 }
 
-/// A composer's foot under the draft: its buttons and settings, which wrap
-/// onto more lines when a larger font or a narrow pane leaves too little
-/// width, then context use and send, which stay together at the end of the
-/// first line so sending never moves under the settings.
+/// A composer's foot under the draft: its buttons and settings on a single
+/// line, shrinking labels first and scrolling sideways only in narrow panes,
+/// with context use and send anchored at the end.
 pub(super) fn composer_foot(
     attach: Stateful<Div>,
-    shortcuts: Stateful<Div>,
+    drafts: Stateful<Div>,
     settings: Vec<AnyElement>,
     usage: Option<Div>,
     send: Stateful<Div>,
 ) -> Div {
-    let gap = px(8.);
-    // The last setting takes what is left of its line, so it stays there,
-    // truncating its label, rather than wrapping while that leaves room for
-    // its narrowest. The line breaks on that floor, not the full label, and
-    // the button keeps its own width inside, so the rest stays empty.
-    let mut settings = settings;
-    let last = settings.pop().map(|last| {
-        div()
-            .flex_grow(1.)
-            .flex_basis(px(0.))
-            .min_w(px(super::settings::SHRUNK))
-            .flex()
-            .items_center()
-            .child(last)
-    });
+    let gap = px(4.);
     div()
         .debug_selector(|| "chat-settings".into())
         .flex()
-        .items_start()
+        .items_center()
         .gap(gap)
         .child(
             div()
+                .id("chat-settings-options")
+                .debug_selector(|| "chat-settings-options".into())
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .flex_wrap()
+                .map(crate::chat::code_block::scroll_sideways)
                 .items_center()
                 .gap(gap)
                 .child(attach)
-                .child(shortcuts)
-                .children(settings)
-                .children(last),
+                .child(drafts)
+                .children(settings),
         )
         .child(
             div()

@@ -54,7 +54,7 @@ pub(super) fn launch(harness: &mut Harness) -> Receiver<Vec<u8>> {
     let (sender, agent) = bounded(64);
     harness
         .session
-        .launched(Outbox(sender), SECOND_PID, crate::thread_mcp::Given::Not);
+        .launched(Outbox(sender), SECOND_PID, crate::mcp::Given::Not);
     agent
 }
 
@@ -97,6 +97,8 @@ fn a_chosen_chat_offers_its_agents_and_a_fixed_one_does_not() {
 #[test]
 fn switching_starts_the_new_agent_from_a_fresh_transcript() {
     let mut harness = choosing();
+    let creator = sheprd_chat_protocol::EndpointId::random().chat_target();
+    harness.session.transcript.creator = Some(creator.clone());
     let client = harness.subscribe(1, false, None);
     let before = harness.session.cursor();
     drain(&client);
@@ -119,6 +121,7 @@ fn switching_starts_the_new_agent_from_a_fresh_transcript() {
         panic!("the client starts over from a snapshot: {messages:?}");
     };
     assert_ne!(cursor.epoch, before.epoch);
+    assert_eq!(transcript.creator.as_ref(), Some(&creator));
     assert_eq!(transcript.agent, "Codex");
     assert_eq!(transcript.status, Status::Starting);
     assert_eq!(transcript.modes, None);
@@ -243,7 +246,7 @@ fn an_agent_that_cannot_start_leaves_the_choice_open() {
         source: std::io::Error::from(std::io::ErrorKind::NotFound),
     };
     harness.session.launch_failed(&error);
-    let Status::Failed { message } = &harness.transcript().status else {
+    let Status::Failed { message, .. } = &harness.transcript().status else {
         panic!("expected a failure");
     };
     assert!(message.starts_with("could not start the agent `codex-acp`: "));

@@ -13,7 +13,10 @@ mod labels;
 mod live;
 #[cfg(unix)]
 mod live_bridge;
+#[cfg(unix)]
+mod live_graphics;
 mod send;
+mod stale;
 mod stream;
 
 use crate::frame::{Decoder, Frame, Kind, encode};

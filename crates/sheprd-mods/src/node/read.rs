@@ -7,6 +7,8 @@ use mlua::Value;
 use sheprd_commands::COMMANDS;
 use std::collections::BTreeMap;
 
+mod kit;
+
 const MAX_DEPTH: usize = 16;
 const MAX_TEXT: usize = 1024;
 const MAX_LABEL: usize = 120;
@@ -48,6 +50,7 @@ impl Reader {
                     size: Size::Normal,
                     weight: Weight::Normal,
                     truncate: false,
+                    strike: false,
                 }));
             }
             Value::Table(table) => table,
@@ -83,6 +86,10 @@ impl Reader {
                     align: props
                         .named("align", Align::parse, Align::NAMES)?
                         .unwrap_or(Align::Stretch),
+                    id: props.element_id()?,
+                    action: props.optional_action()?,
+                    expanded: props.bool("expanded")?,
+                    aria_label: props.text("aria_label", MAX_TEXT)?,
                     children: Vec::new(),
                 };
                 let children = self.children(&mut props, depth)?;
@@ -108,6 +115,7 @@ impl Reader {
                     .named("weight", Weight::parse, Weight::NAMES)?
                     .unwrap_or(Weight::Normal),
                 truncate: props.bool("truncate")?.unwrap_or(false),
+                strike: props.bool("strike")?.unwrap_or(false),
             }),
             Element::Icon => Node::Icon(Icon {
                 source: props
@@ -131,6 +139,9 @@ impl Reader {
                     tone: props.tone()?,
                     action: props.action()?,
                     disabled: props.bool("disabled")?.unwrap_or(false),
+                    filled: props.bool("filled")?.unwrap_or(false),
+                    id: props.element_id()?,
+                    aria_label: props.text("aria_label", MAX_TEXT)?,
                 })
             }
             Element::Progress => Node::Progress(Progress {
@@ -145,18 +156,11 @@ impl Reader {
                 tone: props.tone()?,
             }),
             Element::Link => {
-                let url = props.required_text("url", MAX_URL)?;
-                if !url.starts_with("https://") {
-                    return Err((
-                        props.at("url"),
-                        Problem::Expected {
-                            expected: "an https:// URL",
-                        },
-                    ));
-                }
+                let url = props.https_url("url")?;
                 Node::Link(Link {
                     label: props.required_text("label", MAX_LABEL)?,
                     url,
+                    id: props.element_id()?,
                 })
             }
             Element::Toggle => Node::Toggle(Toggle {
@@ -165,6 +169,7 @@ impl Reader {
                 msg: props
                     .data("msg")?
                     .ok_or_else(|| (props.at("msg"), Problem::Missing))?,
+                id: props.element_id()?,
             }),
             Element::Tooltip => {
                 let text = props.required_text("text", MAX_TEXT)?;
@@ -182,6 +187,16 @@ impl Reader {
             }
             Element::Spacer => Node::Spacer,
             Element::Divider => Node::Divider,
+            Element::Card => Node::Card(self.card(&mut props, depth)?),
+            Element::Table => Node::Table(self.table(&mut props, depth)?),
+            Element::Chart => Node::Chart(props.chart()?),
+            Element::Code => Node::Code(props.code()?),
+            Element::Diagram => Node::Diagram(props.diagram()?),
+            Element::Input => Node::Input(props.input()?),
+            Element::Metric => Node::Metric(props.metric()?),
+            Element::Select => Node::Select(props.choice()?),
+            Element::Tabs => Node::Tabs(props.choice()?),
+            Element::Slider => Node::Slider(props.slider()?),
         };
         props.finish()?;
         Ok(node)
@@ -357,18 +372,124 @@ impl Props {
         }
     }
 
-    /// `command` names a catalog command; `msg` is sent to `update`.
-    fn action(&mut self) -> Found<Action> {
+    fn element_id(&mut self) -> Found<Option<String>> {
+        let Some(id) = self.text("id", MAX_LABEL)? else {
+            return Ok(None);
+        };
+        if id.trim().is_empty() || id.contains('\n') {
+            return Err(self.expected("id", "a non-empty single-line identifier"));
+        }
+        Ok(Some(id))
+    }
+
+    fn https_url(&mut self, key: &str) -> Found<String> {
+        let url = self.required_text(key, MAX_URL)?;
+        if !url.starts_with("https://") || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err((
+                self.at(key),
+                Problem::Expected {
+                    expected: "an https:// URL without whitespace or control characters",
+                },
+            ));
+        }
+        Ok(url)
+    }
+
+    /// At most one of `command`, `msg`, `inspect`, `stop`, `open_url`,
+    /// `draft_review`, `draft_all_reviews`, `refresh_reviews`, or `trigger_review` (or their
+    /// names from before review services, `*_greptile`).
+    fn optional_action(&mut self) -> Found<Option<Action>> {
         let command = self.text("command", MAX_LABEL)?;
         let msg = self.data("msg")?;
-        match (command, msg) {
-            (Some(_), Some(_)) => Err(self.expected("msg", "absent when `command` is given")),
-            (Some(name), None) => command_named(&name)
-                .map(Action::Command)
-                .ok_or_else(|| (self.at("command"), Problem::Command(name))),
-            (None, Some(msg)) => Ok(Action::Message(msg)),
-            (None, None) => Err((self.at("command"), Problem::Missing)),
+        let inspect = self.text("inspect", MAX_TEXT)?;
+        let stop = self.text("stop", MAX_TEXT)?;
+        let open_url = if self.keys.contains_key("open_url") {
+            Some(self.https_url("open_url")?)
+        } else {
+            None
+        };
+        let draft_review = self.text("draft_review", MAX_TEXT)?;
+        let draft_all_reviews = self.bool("draft_all_reviews")?;
+        let refresh_reviews = self.bool("refresh_reviews")?;
+        let trigger_review = self.bool("trigger_review")?;
+        let draft_greptile = self.text("draft_greptile", MAX_TEXT)?;
+        let refresh_greptile = self.bool("refresh_greptile")?;
+        let trigger_greptile = self.bool("trigger_greptile")?;
+        let mut chosen: Option<(&'static str, Action)> = None;
+        let mut pick = |key: &'static str, action: Action| -> Found<()> {
+            if let Some((first, _)) = &chosen {
+                return Err(self.expected(
+                    key,
+                    match *first {
+                        "command" => "absent when `command` is given",
+                        _ => "only one action key",
+                    },
+                ));
+            }
+            chosen = Some((key, action));
+            Ok(())
+        };
+        if let Some(name) = command {
+            let cmd =
+                command_named(&name).ok_or_else(|| (self.at("command"), Problem::Command(name)))?;
+            pick("command", Action::Command(cmd))?;
         }
+        if let Some(msg) = msg {
+            pick("msg", Action::Message(msg))?;
+        }
+        if let Some(call_id) = inspect {
+            if call_id.trim().is_empty() {
+                return Err((self.at("inspect"), Problem::Empty));
+            }
+            pick("inspect", Action::ChatInspect(call_id))?;
+        }
+        if let Some(call_id) = stop {
+            if call_id.trim().is_empty() {
+                return Err((self.at("stop"), Problem::Empty));
+            }
+            pick("stop", Action::ChatStop(call_id))?;
+        }
+        if let Some(url) = open_url {
+            pick("open_url", Action::OpenUrl(url))?;
+        }
+        for (key, draft) in [
+            ("draft_review", draft_review),
+            ("draft_greptile", draft_greptile),
+        ] {
+            if let Some(finding_id) = draft {
+                if finding_id.trim().is_empty() {
+                    return Err((self.at(key), Problem::Empty));
+                }
+                pick(key, Action::ChatDraftReview(finding_id))?;
+            }
+        }
+        if draft_all_reviews == Some(true) {
+            pick("draft_all_reviews", Action::ChatDraftAllReviews)?;
+        }
+        for (key, refresh) in [
+            ("refresh_reviews", refresh_reviews),
+            ("refresh_greptile", refresh_greptile),
+        ] {
+            if refresh == Some(true) {
+                pick(key, Action::ChatRefreshReviews)?;
+            }
+        }
+        for (key, trigger) in [
+            ("trigger_review", trigger_review),
+            ("trigger_greptile", trigger_greptile),
+        ] {
+            if trigger == Some(true) {
+                pick(key, Action::ChatTriggerReview)?;
+            }
+        }
+        Ok(chosen.map(|(_, action)| action))
+    }
+
+    /// Requires one of `command`, `msg`, `inspect`, `stop`, or `open_url`.
+    fn action(&mut self) -> Found<Action> {
+        self.optional_action()?
+            .ok_or_else(|| (self.at("command"), Problem::Missing))
     }
 
     fn finish(self) -> Found<()> {

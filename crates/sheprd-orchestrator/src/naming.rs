@@ -43,6 +43,29 @@ pub fn review_branch(item: &Item) -> String {
     branch(item).replacen(PREFIX, &format!("{PREFIX}review-"), 1)
 }
 
+/// `preferred` when `taken` is false for it, else the first numbered variant
+/// (`-2`, `-3`, …) that is free. For `agent/<name>-<hash>` names the suffix
+/// goes before `-<hash>` so [`item_for_branch`] and [`found_runs`] still
+/// match it to the item.
+pub fn unique_branch(preferred: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&preferred) {
+        return preferred;
+    }
+    let split = branch_hash(&preferred)
+        .and_then(|_| preferred.rsplit_once('-'))
+        .map(|(head, hash)| (head.to_owned(), hash.to_owned()));
+    for n in 2..=999u32 {
+        let candidate = match &split {
+            Some((head, hash)) => format!("{head}-{n}-{hash}"),
+            None => format!("{preferred}-{n}"),
+        };
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    preferred
+}
+
 /// agent-launcher's `stable_hash`: a UUIDv5 of `key`, as 32 hex digits.
 fn key_hash(key: &str) -> String {
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, key.as_bytes())
@@ -85,6 +108,15 @@ fn branch_hash(branch: &str) -> Option<&str> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     .then_some(hash)
+}
+
+/// The item whose canonical key matches the hash suffix of an
+/// `agent/<name>-<hash>` branch.
+pub fn item_for_branch<'a>(items: &'a [Item], branch: &str) -> Option<&'a Item> {
+    let hash = branch_hash(branch)?;
+    items
+        .iter()
+        .find(|item| &key_hash(&item.key.canonical())[..HASH] == hash)
 }
 
 /// A Herdr workspace on some branch, on a connected host.

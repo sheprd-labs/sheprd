@@ -3,10 +3,15 @@
 use crate::context::*;
 
 mod device;
+mod find;
 mod guest;
 mod launch;
 mod memory;
 mod phone_app;
+mod signing;
+mod spoken;
+mod starts;
+mod suggest;
 
 /// The built-in text for a person at `origin`.
 fn describe(origin: Origin) -> String {
@@ -100,6 +105,8 @@ fn a_note_names_where_the_person_is_and_reads_back() {
             instructions: Some("Be brief.".to_owned()),
             chat: None,
             memory: false,
+            shortcuts: None,
+            rail_tabs: None,
         }
     );
 }
@@ -132,6 +139,8 @@ fn a_continued_chat_tells_only_what_the_agent_has_not_heard() {
         instructions: Some("Be brief.".to_owned()),
         chat: None,
         memory: false,
+        shortcuts: None,
+        rail_tabs: None,
     };
     let mut context = Context::new(
         Prompts::with_instructions("Be brief."),
@@ -237,7 +246,7 @@ fn instructions_cannot_end_the_note_early() {
 
 #[test]
 fn only_a_note_sheprd_wrote_is_split_off() {
-    let real = note::wrap(Some(LOCAL_DESKTOP), None, "x\n");
+    let real = note::wrap(Some(LOCAL_DESKTOP), None, false, "x\n");
     assert_eq!(
         split(&format!("\n{real}\nhello")),
         Some((real.as_str(), "hello"))
@@ -265,8 +274,8 @@ fn hiding_notes_keeps_them_apart_from_the_persons_words_and_drops_empty_messages
         },
     };
     let desktop = note_with("Be brief.", DESKTOP);
-    let phone = note::wrap(Some(PHONE.into()), None, "y\n");
-    let bare = note::wrap(None, None, "z\n");
+    let phone = note::wrap(Some(PHONE.into()), None, false, "y\n");
+    let bare = note::wrap(None, None, false, "z\n");
     let typed = "<sheprd>example</sheprd> what is this?";
     let mut transcript = Transcript::new("Claude".to_owned());
     transcript.entries = vec![
@@ -283,6 +292,8 @@ fn hiding_notes_keeps_them_apart_from_the_persons_words_and_drops_empty_messages
             instructions: Some("Be brief.".to_owned()),
             chat: None,
             memory: false,
+            shortcuts: None,
+            rail_tabs: None,
         }
     );
     assert_eq!(
@@ -307,8 +318,8 @@ fn a_note_kept_as_its_own_message_goes_to_the_words_right_after_it() {
             note: note.map(str::to_owned),
         },
     };
-    let first = note::wrap(None, None, "x\n");
-    let second = note::wrap(None, None, "y\n");
+    let first = note::wrap(None, None, false, "x\n");
+    let second = note::wrap(None, None, false, "y\n");
     let mut transcript = Transcript::new("Claude".to_owned());
     transcript.entries = vec![
         user(1, &first, None),
@@ -344,6 +355,7 @@ fn a_phone_is_told_to_attach_pictures_rather_than_give_paths() {
     assert!(text.contains("cannot open files or folders"));
     assert!(text.contains("![what it shows](/absolute/path.png)"));
     assert!(text.contains("caption, shown over it"));
+    assert!(text.contains("instead of drawing captions into the image itself"));
     assert!(text.contains("PNG screenshot"));
     assert!(text.contains("small"));
 }
@@ -352,8 +364,11 @@ fn a_phone_is_told_to_attach_pictures_rather_than_give_paths() {
 fn the_desktop_on_this_computer_may_use_paths_and_browser_tabs() {
     let text = describe(DESKTOP);
     assert!(text.contains("paths are fine"));
+    assert!(text.contains("caption, shown over it"));
+    assert!(text.contains("instead of drawing captions into the image itself"));
     assert!(text.contains("sheprd browser open"));
     let terminal = describe(Origin::new(Device::Terminal, Via::Local));
+    assert!(terminal.contains("caption, shown over it"));
     assert!(!terminal.contains("sheprd browser open"));
 }
 
@@ -362,6 +377,8 @@ fn the_desktop_on_another_computer_cannot_open_paths_here() {
     let text = describe(Origin::new(Device::Desktop, Via::Remote));
     assert!(text.contains("over SSH"));
     assert!(text.contains("cannot open files or folders"));
+    assert!(text.contains("caption, shown over it"));
+    assert!(text.contains("instead of drawing captions into the image itself"));
     assert!(!text.contains("small"));
 }
 
@@ -380,7 +397,7 @@ fn every_connection_is_named() {
 /// A context with built-in templates but `intro` and `instructions`.
 fn custom(intro: &str, instructions: &str) -> Context {
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("herdr/chat-prompts");
+    let folder = dir.path().join("sheprd/chat-prompts");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("intro.md"), intro).unwrap();
     std::fs::write(folder.join("instructions.md"), instructions).unwrap();

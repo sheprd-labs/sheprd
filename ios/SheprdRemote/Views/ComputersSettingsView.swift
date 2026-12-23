@@ -4,54 +4,97 @@ import UIKit
 
 /// Settings > Computers: fleet health summary strip above the paired
 /// computers, each showing live connection route or offline/problem status,
-/// CPU/MEM load, active agents, version, desk presence, and tags.
+/// CPU/MEM load, disk space, active agents, version, desk presence, and tags.
 struct ComputersSettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window: WindowState?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var forgetting: Computer?
     @State private var editMode = EditMode.inactive
+    @State private var loadHistory = FleetLoadHistory()
+    @State private var deployingServer = false
+    @State private var installingSsh = false
+
+    private var listedComputers: [Computer] {
+        model.shownComputers
+    }
 
     private var summary: FleetHealth.Summary {
         model.fleetHealthSummary
     }
 
+    private var onlineDevices: [String] {
+        FleetLoadHistory.onlineDevices(for: listedComputers, machines: model.fleet.machines)
+    }
+
     var body: some View {
         List {
-            if !model.computers.isEmpty {
+            if !listedComputers.isEmpty {
                 Section {
                     summaryChips
                         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
                         .listRowBackground(Color.clear)
                 }
+                FleetUsageSummarySection(
+                    loadHistory: loadHistory,
+                    computers: listedComputers,
+                    machines: model.fleet.machines,
+                    onlineDevices: onlineDevices
+                )
             }
             Section {
-                ForEach(model.computers) { computer in
+                ForEach(listedComputers) { computer in
                     NavigationLink {
                         ComputerScreen(device: computer.device).makesRoomForConnectionToast()
                     } label: {
-                        ComputerHealthRow(computer: computer)
+                        ComputerHealthRow(
+                            computer: computer,
+                            history: loadHistory.history(for: computer.device)
+                        )
                     }
                     .swipeActions {
-                        // Not `.destructive`: that removes the row before
-                        // the confirmation answers.
-                        Button("Forget", systemImage: "trash") { forgetting = computer }.tint(.red)
+                        if !DemoFleet.owns(computer.device) {
+                            // Not `.destructive`: that removes the row before
+                            // the confirmation answers.
+                            Button("Forget", systemImage: "trash") { forgetting = computer }.tint(.red)
+                        }
                     }
                 }
-                .onDelete { offsets in forgetting = offsets.first.map { model.computers[$0] } }
+                .onDelete(perform: model.computers.isEmpty ? nil : { offsets in
+                    forgetting = offsets.first.map { model.computers[$0] }
+                })
                 Button("Pair a Computer", systemImage: "plus") { window?.pairing = true }
+                Button("Install on an SSH Host", systemImage: "terminal") { installingSsh = true }
+                Button("Deploy a Sheprd Server", systemImage: "bolt.horizontal.circle") { deployingServer = true }
             } footer: {
                 if !model.computers.isEmpty {
                     Text("Forgetting a computer removes its chats from this \(UIDevice.current.model). It does not stop Sheprd there.")
                 }
             }
+            if model.computers.count > 1 {
+                FleetUpdateSection(computers: model.computers)
+            }
         }
-        .refreshable { model.fleet.networkChanged() }
+        .refreshable {
+            model.fleet.networkChanged()
+            await loadHistory.refresh(onlineDevices: onlineDevices, fleet: model.fleet)
+        }
+        .task(id: onlineDevices) {
+            loadHistory.prune(keeping: Set(listedComputers.map(\.device)))
+            await loadHistory.follow(onlineDevices: onlineDevices, fleet: model.fleet)
+        }
+        .onChange(of: listedComputers.map(\.device)) { _, devices in
+            loadHistory.prune(keeping: Set(devices))
+        }
+        .onAppear { loadHistory.beginViewing() }
+        .onDisappear { loadHistory.endViewing() }
         .agentGuideScrolling()
         .navigationTitle("Computers")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { if !model.computers.isEmpty { EditButton() } }
         .forgetConfirmation($forgetting)
+        .sheet(isPresented: $deployingServer) { ServerDeployView() }
+        .sheet(isPresented: $installingSsh) { SshInstallView() }
         .environment(\.editMode, $editMode)
         #if DEBUG
         .task { if UserDefaults.standard.bool(forKey: "editComputers") { editMode = .active } }
@@ -86,7 +129,7 @@ extension AppModel {
     /// so cached counts never look live while reconnecting.
     var fleetHealthSummary: FleetHealth.Summary {
         let machinesById = Dictionary(uniqueKeysWithValues: fleet.machines.map { ($0.id, $0) })
-        let entries = computers.map { computer in
+        let entries = shownComputers.map { computer in
             let machine = machinesById[computer.device]
             return FleetHealth.Entry(
                 status: machine?.status ?? .connecting,
@@ -129,6 +172,7 @@ private struct ComputerHealthRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var computer: Computer
+    var history: LoadHistory?
 
     private var machine: Fleet.Machine? {
         model.fleet.machines.first { $0.id == computer.device }
@@ -294,23 +338,24 @@ private struct ComputerHealthRow: View {
         if load != nil || waiting > 0 || working > 0 {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
-                    if let load { loadGauges(load) }
+                    if let load { LoadGauge.processorAndMemory(load) }
                     Spacer(minLength: 0)
                     activityBadge(waiting: waiting, working: working)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     if let load {
-                        ViewThatFits(in: .horizontal) {
-                            loadGauges(load)
-                            VStack(alignment: .leading, spacing: 2) {
-                                LoadGauge(label: "CPU", percent: load.cpu)
-                                LoadGauge(label: "MEM", percent: load.memory)
-                            }
-                        }
+                        LoadGauge.adaptiveGauges(load)
                     }
                     activityBadge(waiting: waiting, working: working)
                 }
             }
+        }
+
+        if let disk = load?.disk { LoadGauge.diskUsage(disk) }
+
+        if let history {
+            CompactLoadHistory(history: history)
+                .padding(.top, 2)
         }
 
         let vouching = model.vouching(computer)
@@ -339,13 +384,6 @@ private struct ComputerHealthRow: View {
         }
     }
 
-    private func loadGauges(_ load: Home.Load) -> some View {
-        HStack(spacing: 10) {
-            LoadGauge(label: "CPU", percent: load.cpu)
-            LoadGauge(label: "MEM", percent: load.memory)
-        }
-    }
-
     @ViewBuilder
     private func activityBadge(waiting: Int, working: Int) -> some View {
         if waiting > 0 {
@@ -358,7 +396,7 @@ private struct ComputerHealthRow: View {
         } else if working > 0 {
             Text("\(working) working")
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(Home.AgentStatus.working.color)
+                .foregroundStyle(Home.AgentStatus.working.ink)
                 .fixedSize()
         }
     }
@@ -384,6 +422,41 @@ private struct ComputerHealthRow: View {
             }
         case .online:
             EmptyView()
+        }
+    }
+}
+
+extension LoadGauge {
+    static func processorAndMemory(_ load: Home.Load) -> some View {
+        HStack(spacing: 10) {
+            LoadGauge(label: "CPU", percent: load.cpu)
+            LoadGauge(label: "MEM", percent: load.memory)
+        }
+    }
+
+    static func adaptiveGauges(_ load: Home.Load) -> some View {
+        ViewThatFits(in: .horizontal) {
+            processorAndMemory(load)
+            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
+                LoadGauge(label: "CPU", percent: load.cpu)
+                LoadGauge(label: "MEM", percent: load.memory)
+            }
+        }
+    }
+
+    @ViewBuilder
+    static func diskUsage(_ disk: Home.Load.Disk) -> some View {
+        if let percent = disk.usedPercent {
+            let color: Color = percent >= 80 ? LoadBars.color(percent) : .secondary
+            let space = disk.available == 0 ? "Disk full" : "\(disk.freeSpace) free"
+            HStack(spacing: 10) {
+                LoadGauge(label: "DISK", percent: percent, barColor: color)
+                Text(space)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(color)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Disk \(percent) percent used, \(space)")
         }
     }
 }

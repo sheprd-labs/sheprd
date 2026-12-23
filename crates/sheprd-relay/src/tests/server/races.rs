@@ -35,6 +35,46 @@ fn a_message_cut_anywhere_is_finished_on_the_next_chunk() {
 }
 
 #[test]
+fn a_card_is_read_within_the_budget_all_listeners_share() {
+    use crate::hub::invitations::{MAX_LARGE_READING, Reading};
+    use std::sync::Arc;
+    let card = Message::Card {
+        id: [1; 16],
+        seconds: 60,
+        png: vec![7; 200_000],
+    };
+    let bytes = card.encode().unwrap();
+    // Without a budget, as an old relay path would be, a card is refused.
+    assert!(Messages::default().take(&bytes[..30]).is_none());
+
+    let budget = Arc::new(Reading::default());
+    let mut messages = Messages::within(Arc::clone(&budget));
+    assert!(messages.take(&bytes[..1000]).unwrap().is_empty());
+    // Held from its header: a second listener's card would exceed a budget
+    // that only had room for one, and is refused rather than buffered.
+    assert!(budget.hold(MAX_LARGE_READING - bytes.len()));
+    let mut other = Messages::within(Arc::clone(&budget));
+    assert!(other.decode(&bytes[..30]).unwrap().is_empty());
+    assert_eq!(other.decode(&bytes[30..]).unwrap(), vec![Err(Status::Busy)]);
+    let next = Message::DialKeys(Vec::new());
+    assert_eq!(other.take(&next.encode().unwrap()).unwrap(), vec![next]);
+    budget.release(MAX_LARGE_READING - bytes.len());
+    // The first finishes, and gives back what it held.
+    assert!(messages.capacity() <= bytes.len(), "no more than was held");
+    let taken = messages.take(&bytes[1000..]).unwrap();
+    assert_eq!(taken, vec![card]);
+    // Its memory goes back with its share of the budget.
+    assert!(messages.capacity() <= crate::wire::MAX_SMALL_MESSAGE);
+    assert!(budget.hold(MAX_LARGE_READING));
+    budget.release(MAX_LARGE_READING);
+    // A listener that leaves mid-card gives it back too.
+    let mut partial = Messages::within(Arc::clone(&budget));
+    assert!(partial.take(&bytes[..30]).unwrap().is_empty());
+    drop(partial);
+    assert!(budget.hold(MAX_LARGE_READING));
+}
+
+#[test]
 fn bytes_that_are_not_messages_stop_the_listener() {
     assert!(Messages::default().take(&[0x7f]).is_none());
     assert!(
@@ -89,6 +129,22 @@ async fn a_key_revoked_while_its_dial_waits_never_opens_a_session() {
     registration.set_dial_keys(&[]);
     assert!(hub.open(waiting.slot).is_none());
     assert_eq!(hub.metrics.read(Gauge::Sessions), 0);
+}
+
+#[tokio::test]
+async fn an_empty_key_set_revokes_sessions_from_a_previous_registration() {
+    let hub = Arc::new(Hub::new(Limits::default(), Access::Open));
+    let route = RouteId::of(signing_key(94).verifying_key());
+    let registration = hub.register(route, LOCAL).unwrap();
+    registration.set_dial_keys(&[public(&phone())]);
+    let waiting = hub.dial(route, public(&phone()), LOCAL).unwrap().unwrap();
+    let session = hub.open(waiting.slot).unwrap();
+    drop(registration);
+    let replacement = hub.register(route, LOCAL).unwrap();
+    replacement.set_dial_keys(&[]);
+    tokio::time::timeout(Duration::from_secs(1), session.revoked())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

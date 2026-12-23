@@ -124,12 +124,22 @@ impl SearchInput {
     /// Replaces the text with the cursor at byte `cursor`, moved back to a
     /// character boundary, and nothing selected.
     pub(crate) fn set_text_at(&mut self, text: &str, cursor: usize, cx: &mut Context<Self>) {
+        self.replace_text_at(text, cursor, true, cx);
+    }
+
+    /// Replaces the text with the cursor at the end without emitting `Changed`,
+    /// for owners syncing field contents from model state.
+    pub(crate) fn set_text_quiet(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace_text_at(text, text.len(), false, cx);
+    }
+
+    fn replace_text_at(&mut self, text: &str, cursor: usize, emit: bool, cx: &mut Context<Self>) {
         let text = normalize(text, Newlines::Strip);
         let mut cursor = cursor.min(text.len());
         while !text.is_char_boundary(cursor) {
             cursor -= 1;
         }
-        let changed = self.edit.text != text;
+        let changed = emit && self.edit.text != text;
         self.edit = Editing {
             anchor: cursor,
             cursor,
@@ -328,9 +338,10 @@ impl SearchInput {
                 "c" | "x" => {
                     let selection = self.edit.selection();
                     if !selection.is_empty() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            self.edit.text[selection].into(),
-                        ));
+                        crate::window::clipboard::write::write_item(
+                            ClipboardItem::new_string(self.edit.text[selection].into()),
+                            cx,
+                        );
                         if key == "x" {
                             self.replace_text_in_range(None, "", window, cx);
                         }

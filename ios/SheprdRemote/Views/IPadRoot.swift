@@ -14,11 +14,20 @@ struct IPadRoot: View {
     @Binding var pairing: Bool
     @Binding var selection: Route?
     @State private var query = ""
+    /// The chats' search field is in use, with or without words in it.
+    @State private var searching = false
     @State private var tab = SidebarTab.chats
     @State private var workspacesPath: [WorkspaceKey] = []
     @AppStorage(HomeRow.sortKey) private var sort = AgentSort.priority
 
     enum SidebarTab: Hashable { case chats, workspaces, pullRequests, settings }
+
+    /// Where the window stands, for `countsMoves`.
+    private struct Place: Equatable {
+        var tab: SidebarTab
+        var workspaces: [WorkspaceKey]
+        var sheet: WorkspaceKey?
+    }
 
     /// The workspace a chat or terminal's header opened, over the window.
     @State private var workspaceSheet: WorkspaceKey?
@@ -42,7 +51,7 @@ struct IPadRoot: View {
     /// inside it, hiding their search and buttons.
     var body: some View {
         Group {
-            if model.hasComputers {
+            if model.hasComputers || model.serverDeploy.hasWorkspaceEntry || model.sshInstall.hasWorkspaceEntry {
                 columns
             } else {
                 // Nothing to list yet: the offer to install, pair, or
@@ -55,14 +64,25 @@ struct IPadRoot: View {
         .sheet(isPresented: $pairing) { PairView().environment(model) }
         .onChange(of: model.pendingTab) { _, wanted in
             guard let wanted else { return }
+            if wanted == .home, model.agentScopeStore.label != nil {
+                query = ""
+                searching = false
+                sidebarShown = true
+            }
             // An agent's open shows the tab itself, not a page beside it.
+            // A computer's page opens in the tab, under any workspace sheet.
+            if model.pendingComputer != nil {
+                workspaceSheet = nil
+                sidebarShown = true
+            }
             if model.pendingTabRoot {
                 workspaceSheet = nil
                 selection = nil
                 model.pendingTabRoot = false
             }
             tab = switch wanted {
-            case .home: .chats
+            // The sidebar's Chats tab holds the iPad's search.
+            case .home, .search: .chats
             case .workspaces: .workspaces
             case .pullRequests: .pullRequests
             case .settings: .settings
@@ -72,6 +92,8 @@ struct IPadRoot: View {
         // What the window shows, for agents asking (`AgentControl`): the
         // workspace sheet over the tab beside the sidebar.
         .onChange(of: front, initial: true) { _, front in model.agents.front = front }
+        // As `RootView`'s, for a workspace made in the background.
+        .countsMoves(Place(tab: tab, workspaces: workspacesPath, sheet: workspaceSheet))
         // From a chat or terminal's header: the workspace in a sheet,
         // which closes once a tab is picked or started, and that tab opens
         // beside the sidebar.
@@ -98,6 +120,7 @@ struct IPadRoot: View {
             // Forms it opens, such as a new tab with a first prompt, and the
             // nearby card, go over it rather than behind it.
             .sheet(item: Bindable(model).creating) { CreatingSheet(creating: $0).environment(model) }
+            .signingSheet(model, when: true)
             .environment(model)
             .nearbyCard(window)
             .onAppear { window?.panelOpen = true }
@@ -148,11 +171,19 @@ struct IPadRoot: View {
             ChatWithTerminal(key: key, title: title).id(key)
         case let .term(key, title)?:
             NavigationStack { TerminalScreen(key: key, title: title) }.id(key)
+                // The sidebar follows a swipe to another terminal.
+                .environment(\.terminalSwiped) { selection = .term($0, title: $1) }
         case let .workspace(key)?:
             // Unfolding a phone that was showing one.
             NavigationStack { WorkspaceScreen(key: key).withRoutes() }.id(key)
+        case let .worktrees(key)?:
+            NavigationStack { WorktreesScreen(key: key).withRoutes() }.id(key)
         case let .changes(key)?:
             NavigationStack { ChangesScreen(key: key).withRoutes() }.id(key)
+        case let .browser(key, title)?:
+            NavigationStack { ServedBrowserScreen(key: key, title: title) }.id(key)
+        case let .library(query)?:
+            NavigationStack { LibraryScreen(query: query).withRoutes() }.id(query)
         case nil:
             ContentUnavailableView("Pick a chat", systemImage: "bubble.left.and.text.bubble.right",
                                    description: Text("What needs you is at the top of the list."))
@@ -165,12 +196,12 @@ struct IPadRoot: View {
                 NavigationStack { chats.makesRoomForConnectionToast() }
                     .connectionToast(pairing: $pairing)
             }
-            .badge(model.fleet.waiting)
+            .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: SidebarTab.workspaces) {
                 NavigationStack(path: $workspacesPath) { WorkspacesTab(query: $query).toolbar { hideSidebar }.makesRoomForConnectionToast() }
                     .connectionToast(pairing: $pairing)
             }
-            Tab("PRs", systemImage: "arrow.triangle.pull", value: SidebarTab.pullRequests) {
+            Tab("GitHub", image: "GitHubMark", value: SidebarTab.pullRequests) {
                 NavigationStack { PullRequestsTab().toolbar { hideSidebar }.makesRoomForConnectionToast() }
                     .connectionToast(pairing: $pairing)
             }
@@ -216,6 +247,8 @@ struct IPadRoot: View {
                             .transition(.opacity)
                     }
                 }
+                // The usual notice host is clipped with the sidebar.
+                .creationNoticesAbove(when: !sidebarShown)
         }
     }
 
@@ -229,11 +262,21 @@ struct IPadRoot: View {
     private var chats: some View {
         Group {
             // The offer to pair shows whatever search was left behind.
-            if query.isEmpty || !model.hasComputers { AttentionList(selection: $selection) } else { SearchResults(query: query) }
+            if query.isEmpty, searching, model.hasComputers {
+                LibraryFind()
+            } else if query.isEmpty || !model.hasComputers {
+                AttentionList(selection: $selection)
+                    .safeAreaInset(edge: .top, spacing: 0) { ActiveAgentLabel() }
+            } else {
+                SearchResults(query: query)
+            }
         }
-        .searchable($query, when: model.hasComputers)
+        .searchable($query, presented: $searching, when: model.hasComputers)
         .onChange(of: model.hasComputers) { _, has in
-            if !has { query = "" }
+            if !has {
+                query = ""
+                searching = false
+            }
         }
         .navigationDestination(for: WorkspaceKey.self) { WorkspaceScreen(key: $0).makesRoomForConnectionToast() }
         .nearbyBanner()
@@ -249,18 +292,18 @@ struct IPadRoot: View {
         ToolbarItem(placement: .topBarLeading) { AgentFilterMenu() }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Talk to Sheprd", systemImage: "waveform") { model.talk() }
-                .disabled(model.fleet.machines.isEmpty)
+                .disabled(!model.hasComputers)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("New Workspace", systemImage: "plus") { model.creating = .workspace(device: nil) }
                 .keyboardShortcut("n", modifiers: .command)
-                .disabled(model.fleet.machines.isEmpty)
+                .disabled(!model.hasComputers)
         }
     }
 }
 
 /// The sidebar: the agents in the order the person chose, then terminals,
-/// narrowed as Home on a phone is (`AgentFilterMenu`).
+/// narrowed as Home on a phone is (`AgentFilterMenu`), backed by UIKit `UITableView`.
 private struct AttentionList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -268,59 +311,50 @@ private struct AttentionList: View {
     @Binding var selection: Route?
 
     var body: some View {
-        let listed = model.agentListFilter()
-        let chats = model.fleet.chatItems.filter { listed($0.computer, $0.workspace) }
-        let terminals = model.fleet.terminalItems.filter { listed($0.computer, $0.workspace) }
-        // Tabs with an agent list with the chats; the rest under Terminals.
-        let agents = terminals.filter { $0.agent != nil }
-        let shells = terminals.filter { $0.agent == nil }
-        List(selection: $selection) {
-            ForEach(HomeRow.sections(sort, chats: chats, agents: agents)) { section in
-                Section(section.title) { ForEach(section.items) { row($0) } }
-            }
-            if !shells.isEmpty {
-                Section("Terminals") {
-                    ForEach(shells) { item in
-                        if let pane = item.terminal.firstPane {
-                            let route = Route.term(PaneKey(device: item.computer.device, pane: pane.pane), title: item.terminal.label)
-                            Label("\(item.terminal.label) · \(item.workspace.label)", systemImage: "apple.terminal")
-                                .lineLimit(1)
-                                .tag(route)
-                                .contextMenu { windowButton(route) }
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .refreshable { model.fleet.networkChanged() }
+        IPadSidebarTable(
+            model: model,
+            sort: sort,
+            selection: listed,
+            actions: IPadSidebarController.Actions(
+                select: { selection = $0 },
+                openWindow: { openWindow(value: $0) },
+                refresh: { model.fleet.networkChanged() }
+            )
+        )
+        .equatable()
+        .ignoresSafeArea()
     }
 
-    @ViewBuilder
-    private func row(_ row: HomeRow) -> some View {
-        switch row {
-        case let .chat(item):
-            let route = Route.chat(item.key, title: item.chat.title)
-            ChatRowLabel(item: item).tag(route).contextMenu {
-                windowButton(route)
-                if let read = row.readTarget { ReadMenuButton(target: read) }
-                if let favorite = row.favoriteTarget { FavoriteMenuButton(target: favorite) }
-            }
-        case let .agent(item):
-            if let route = item.route {
-                AgentTerminalRowLabel(item: item).tag(route).contextMenu {
-                    windowButton(route)
-                    if let read = row.readTarget { ReadMenuButton(target: read) }
-                    if let favorite = row.favoriteTarget { FavoriteMenuButton(target: favorite) }
-                }
-            }
-        }
+    /// What the list has a row for: a tab's row stands for all its panes.
+    private var listed: Route? {
+        guard case let .term(key, _)? = selection else { return selection }
+        return model.fleet.terminalItems.first { item in
+            item.computer.device == key.device && item.terminal.panes.contains { $0.pane == key.pane }
+        }?.route ?? selection
+    }
+}
+
+private struct IPadSidebarTable: UIViewControllerRepresentable, Equatable {
+    let model: AppModel
+    let sort: AgentSort
+    let selection: Route?
+    let actions: IPadSidebarController.Actions
+
+    nonisolated static func == (lhs: IPadSidebarTable, rhs: IPadSidebarTable) -> Bool {
+        lhs.sort == rhs.sort && lhs.selection == rhs.selection
     }
 
-    private func windowButton(_ route: Route) -> some View {
-        Button("Open in New Window", systemImage: "macwindow.badge.plus") {
-            openWindow(value: route)
-        }
+    func makeUIViewController(context: Context) -> IPadSidebarController {
+        let controller = IPadSidebarController(model: model)
+        controller.actions = actions
+        controller.configure(sort: sort, selection: selection)
+        controller.loadViewIfNeeded()
+        return controller
+    }
+
+    func updateUIViewController(_ controller: IPadSidebarController, context: Context) {
+        controller.actions = actions
+        controller.configure(sort: sort, selection: selection)
     }
 }
 
@@ -351,7 +385,7 @@ private struct ChatKeys: View {
         // Only the chats the sidebar lists, so a filter hides them from
         // the shortcuts too.
         let listed = model.agentListFilter()
-        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace) }
+        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace, $0.chat.labels) }
         let ordered = items.filter(\.needsYou) + items.filter(\.working) + items.filter { !$0.needsYou && !$0.working }
         let routes = ordered.map { Route.chat($0.key, title: $0.chat.title) }
         guard !routes.isEmpty else { return }
@@ -422,7 +456,7 @@ private struct ChatWithTerminal: View {
                     MiniTerminal(key: PaneKey(device: key.device, pane: pane.pane)).id(pane.pane)
                 }
             }
-            .background(TerminalScreen.background)
+            .background(TerminalPane.background)
             .environment(\.colorScheme, .dark)
             .inspectorColumnWidth(min: 300, ideal: 420)
         }
@@ -441,12 +475,12 @@ private struct MiniTerminal: View {
     var body: some View {
         GeometryReader { geometry in
             if let screen = store?.screen {
-                let size = TerminalScreen.fit(columns: screen.columns, width: geometry.size.width - 16)
+                let look = model.termLook.look
+                let size = look.font.fit(columns: screen.columns, width: geometry.size.width - TermLook.inset)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(screen.rows.enumerated()), id: \.offset) { _, row in
-                            Text(row.reduce(into: AttributedString()) { line, run in line += TerminalScreen.styled(run) })
-                                .font(.system(size: size, design: .monospaced))
+                            Text(row.reduce(into: AttributedString()) { line, run in line += look.styled(run, size: size) })
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -455,11 +489,13 @@ private struct MiniTerminal: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .defaultScrollAnchor(.bottom)
+                .background(look.paper(screen))
             } else {
                 TermWaitingView(store: store)
             }
         }
         .onAppear { store = model.fleet.openTerm(key) }
         .onDisappear { if let store { model.fleet.closeTerm(store) } }
+        .readsPane(key)
     }
 }

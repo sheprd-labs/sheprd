@@ -12,7 +12,7 @@ use crate::{
     settings_window::{
         controls::preferences::PreferenceIo,
         inputs::NumberField,
-        pages::remote_control::{bind_choices, device_line, health_line},
+        pages::remote_control::{bind_choices, device_line, health_line, web_share_line},
         ui::NumberChange,
     },
 };
@@ -25,6 +25,7 @@ pub(super) fn status() -> Status {
         address_details: Default::default(),
         version: "dev".into(),
         port: 7443,
+        port_held_by: None,
         addresses: vec![
             "https://192.168.1.20:7443".into(),
             "https://[fd7a:115c::3]:7443".into(),
@@ -38,6 +39,8 @@ pub(super) fn status() -> Status {
         relays: Default::default(),
         github_asks: 0,
         voice_asks: 0,
+        shares: Default::default(),
+        web: None,
     }
 }
 
@@ -91,7 +94,7 @@ pub(super) fn page(
     };
     cx.update(|_, cx| {
         Supervisor::fixture(cx, config.clone(), daemon);
-        Supervisor::set_health(cx, Health::Running(status()), Some(devices()));
+        Supervisor::set_health(cx, Health::Running(Box::new(status())), Some(devices()));
     });
     let edits = Edits::default();
     let captured = edits.clone();
@@ -230,7 +233,7 @@ fn pairing_needs_remote_control_on(cx: &mut TestAppContext) {
 
 #[test]
 fn bind_choices_come_from_the_addresses_served() {
-    let running = Health::Running(status());
+    let running = Health::Running(Box::new(status()));
     assert_eq!(
         bind_choices(Bind::All, &running),
         [
@@ -251,7 +254,7 @@ fn the_switch_row_says_how_the_daemon_stands() {
         "Updating the service\u{2026}"
     );
     assert_eq!(
-        health_line(&Health::Running(status()), false),
+        health_line(&Health::Running(Box::new(status())), false),
         "Running on port \u{2068}7443\u{2069} \u{b7} \u{2068}\u{2068}2\u{2069} devices\u{2069}, \
          \u{2068}1\u{2069} connected"
     );
@@ -259,7 +262,7 @@ fn the_switch_row_says_how_the_daemon_stands() {
     alone.herdr = false;
     alone.devices = 1;
     assert_eq!(
-        health_line(&Health::Running(alone), false),
+        health_line(&Health::Running(Box::new(alone)), false),
         "Running on port \u{2068}7443\u{2069} \u{b7} \u{2068}\u{2068}1\u{2069} device\u{2069}, \
          \u{2068}1\u{2069} connected \u{b7} Herdr is not running"
     );
@@ -310,4 +313,52 @@ fn restart_reloads_the_daemon_only_while_on(cx: &mut TestAppContext) {
     draw(cx);
     click(cx, "remote-restart-button");
     assert_eq!(RESTARTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_web_share_row_says_where_it_stands() {
+    use sheprd_remote_control::control::WebShareState;
+    let with = |web: Option<WebShareState>| {
+        let mut status = status();
+        status.web = web.map(Box::new);
+        web_share_line(true, &Health::Running(Box::new(status)))
+    };
+    let url = "https://k7q2m9xw.abcdefghijklmnop.fra1.sheprd-relay.dev/";
+    assert_eq!(
+        web_share_line(false, &Health::Running(Box::new(status()))),
+        "Off"
+    );
+    assert_eq!(
+        web_share_line(true, &Health::Off),
+        "Starts with remote control."
+    );
+    // A daemon that has not restarted with it yet reports nothing.
+    assert_eq!(with(None), "Waiting for the first relay.");
+    assert!(
+        with(Some(WebShareState::Ready {
+            url: url.into(),
+            expires: 1,
+            warning: None,
+        }))
+        .contains(url)
+    );
+    let warned = with(Some(WebShareState::Ready {
+        url: url.into(),
+        expires: 1,
+        warning: Some("1 unexpected certificate in Certificate Transparency".into()),
+    }));
+    assert!(warned.contains(url) && warned.contains("unexpected certificate"));
+    let issuing = with(Some(WebShareState::Issuing { url: url.into() }));
+    assert!(issuing.starts_with("Getting a certificate for") && issuing.contains(url));
+    let no_zone = with(Some(WebShareState::NoZone {
+        relay: "https://relay.example.org".into(),
+    }));
+    assert!(
+        no_zone.contains("https://relay.example.org") && no_zone.contains("offers no web shares")
+    );
+    let failed = with(Some(WebShareState::Failed {
+        url: Some(url.into()),
+        error: "the ACME CA refused or failed".into(),
+    }));
+    assert!(failed.contains("the ACME CA refused or failed"));
 }

@@ -19,6 +19,27 @@ struct ChatTurnsTests {
         return try JSONDecoder().decode(TurnSummary.self, from: Data(json.utf8))
     }
 
+    @Test func completionNamesTheOutcomeAndScopesStepsToTheFooter() throws {
+        let done = try makeTurnSummary(durationMs: 453_000)
+        #expect(ChatTurns.completionLine(done) == "Finished in 7m 33s")
+        let failed = try makeTurnSummary(durationMs: 12_000, end: "failed")
+        #expect(ChatTurns.completionLine(failed) == "Failed after 12s")
+        let cancelled = try makeTurnSummary(durationMs: 4_140_000, end: "cancelled")
+        #expect(ChatTurns.completionLine(cancelled) == "Cancelled after 1h 9m")
+        let entries: [Entry] = [
+            Entry(id: 1, kind: .tool(try makeTool(id: "earlier", kind: .read))),
+            Entry(id: 2, kind: .turn(failed)),
+            Entry(id: 3, kind: .tool(try makeTool(id: "manifest", kind: .read))),
+            Entry(id: 4, kind: .user(text: "Also check the lockfile", files: 0)),
+            Entry(id: 5, kind: .tool(try makeTool(id: "lockfile", kind: .read))),
+            Entry(id: 6, kind: .turn(done)),
+            Entry(id: 7, kind: .tool(try makeTool(id: "later", kind: .read))),
+        ]
+        #expect(ChatTurns.steps(endingAt: 6, in: entries).map(\.callId) == ["manifest", "lockfile"])
+        #expect(ChatTurns.steps(endingAt: 4, in: entries).isEmpty)
+        #expect(ChatTurns.steps(endingAt: 99, in: entries).isEmpty)
+    }
+
     @Test func splitsEntriesAtEachUserPrompt() {
         let entries: [Entry] = [
             Entry(id: 1, kind: .agent(text: "Welcome")),
@@ -62,6 +83,38 @@ struct ChatTurnsTests {
             Entry(id: 1, kind: .user(text: "Hi", files: 0)),
         ][...]
         #expect(ChatTurns.collapsedSummary(for: unanswered) == nil)
+    }
+
+    private func endedTurn(durationMs: UInt64, endedMs: UInt64) throws -> TurnSummary {
+        let json = """
+        {"duration_ms":\(durationMs),"ended_ms":\(endedMs),"end":"cancelled"}
+        """
+        return try JSONDecoder().decode(TurnSummary.self, from: Data(json.utf8))
+    }
+
+    @Test func timesLineShowsWhenThePromptWasSentAndTheReplyEnded() throws {
+        let utc = try #require(TimeZone(identifier: "UTC"))
+        let locale = Locale(identifier: "en_GB")
+        // Sent 2026-12-03 08:09:05 UTC, ended 303m 55s later at 13:13:00.
+        let sameDay = try endedTurn(durationMs: 18_235_000, endedMs: 1_796_303_580_000)
+        #expect(sameDay.interval?.start == Date(timeIntervalSince1970: 1_796_285_345))
+        #expect(ChatTurns.timesLine(sameDay, locale: locale, timeZone: utc) == "3 Dec, 08:09 → 13:13")
+        #expect(
+            ChatTurns.footerLine(sameDay, locale: locale, timeZone: utc)
+                == "3 Dec, 08:09 → 13:13 · Ended (cancelled) after 5h 3m"
+        )
+
+        // A reply ending past midnight names its own day.
+        let overnight = try endedTurn(durationMs: 3_600_000, endedMs: 1_796_342_400_000 + 1_800_000)
+        #expect(ChatTurns.timesLine(overnight, locale: locale, timeZone: utc) == "3 Dec, 23:30 → 4 Dec, 00:30")
+    }
+
+    @Test func timesLineIsAbsentWithoutAnEndTime() throws {
+        let unrecorded = try makeTurnSummary(durationMs: 262_000)
+        #expect(ChatTurns.timesLine(unrecorded) == nil)
+        #expect(ChatTurns.footerLine(unrecorded) == "Done in 4m 22s")
+        let bogus = try endedTurn(durationMs: 5000, endedMs: 1000)
+        #expect(bogus.interval == nil)
     }
 
     @Test func filterShowsAllPromptTurnsAndSupportsInlinePeek() {
@@ -112,7 +165,7 @@ struct ChatTurnsTests {
         #expect(filter.isBodyVisible(for: 4))
     }
 
-    @Test func rowsFlattenPlainMarkdownBlocksAndKeepUniqueDiffIDs() throws {
+    @Test func rowsFlattenPlainMarkdownBlocksAndFoldEditsIntoOneChangesRow() throws {
         let edit1JSON = """
         {"call_id":"t1","title":"Edit A","kind":"edit","status":"completed","locations":["a.swift"],"content":[{"type":"diff","path":"a.swift","old":"1","new":"2"},{"type":"diff","path":"a.swift","old":"2","new":"3"}]}
         """
@@ -144,10 +197,34 @@ struct ChatTurnsTests {
             .markdownBlock(13, 2),
             .entry(14),
             .entry(15),
-            .diff(10, "t1", 0),
-            .diff(10, "t1", 1),
-            .diff(10, "t2", 0),
+            .changes(10),
         ])
+        // Repeated edits to one file fold into a single file with every edit.
+        guard case let .changes(files) = rows.last?.kind else {
+            Issue.record("expected a changes row")
+            return
+        }
+        #expect(files.map(\.path) == ["a.swift"])
+        #expect(files.first?.edits.map(\.new) == ["2", "3", "4"])
+        #expect(files.first?.counts == LineCounts(added: 3, removed: 3))
+    }
+
+    @Test func rowCacheRecountsAnEditWhoseDiffChanged() throws {
+        func entries(new: String) throws -> [Entry] {
+            let json = """
+            {"call_id":"t1","title":"Edit","kind":"edit","status":"completed","locations":["a.swift"],"content":[{"type":"diff","path":"a.swift","old":"a","new":"\(new)"}]}
+            """
+            let tool = try JSONDecoder().decode(Tool.self, from: Data(json.utf8))
+            return [Entry(id: 1, kind: .user(text: "Go", files: 0)), Entry(id: 2, kind: .tool(tool))]
+        }
+        func counts(_ snapshot: ChatRowCache.Snapshot) -> LineCounts? {
+            if case let .changes(files) = snapshot.rows.last?.kind { files.first?.counts } else { nil }
+        }
+        let cache = ChatRowCache()
+        let first = cache.snapshot(entries: try entries(new: "b"), shownTurns: 10, filter: TurnFilterState())
+        #expect(counts(first) == LineCounts(added: 1, removed: 1))
+        let second = cache.snapshot(entries: try entries(new: "a\\nb\\nc"), shownTurns: 10, filter: TurnFilterState())
+        #expect(counts(second) == LineCounts(added: 2, removed: 0))
     }
 
     @Test func rowsCollapseUnpeekedTurnsInPromptsOnlyMode() {

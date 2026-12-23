@@ -5,7 +5,7 @@
 
 use super::{
     drive::Seat,
-    home,
+    home, home_changes,
     model::{self, ChatSnapshot},
     wire::{ByeReason, ClientMessage, MAX_SCROLL_LINES, ServerMessage, Step, TermSize, View},
 };
@@ -48,6 +48,7 @@ const ACCESS_CHECK: Duration = Duration::from_secs(30);
 
 type Outbound = mpsc::Sender<ServerMessage>;
 
+mod term_bytes;
 mod term_size;
 #[cfg(test)]
 mod tests;
@@ -68,6 +69,9 @@ pub(crate) struct Views {
 struct TermControl {
     size: watch::Sender<Option<TermSize>>,
     scrolls: mpsc::Sender<i32>,
+    /// For a terminal followed as bytes (`term_attach`), the latest `seq`
+    /// the phone acknowledged; `None` for a `term_screen` view.
+    acks: Option<watch::Sender<u64>>,
 }
 
 impl Views {
@@ -130,10 +134,12 @@ impl Views {
             .filter(|term| running && !term.size.is_closed())
     }
 
-    /// Hands a running terminal view of `pane` its new size, which also
-    /// sends its screen again. False when none runs to take it.
+    /// Hands a running `term_screen` view of `pane` its new size, which
+    /// also sends its screen again. False when none runs to take it; a view
+    /// followed as bytes gives way to a new one.
     fn resize(&mut self, pane: &str, size: Option<TermSize>) -> bool {
         self.term(pane)
+            .filter(|term| term.acks.is_none())
             .map(|term| term.size.send_replace(size))
             .is_some()
     }
@@ -178,6 +184,17 @@ pub(crate) async fn run(
                             state.drivers.answer(seat.id, id, outcome);
                             continue;
                         }
+                        message @ (ClientMessage::TermAttach { .. }
+                        | ClientMessage::TermDetach { .. }
+                        | ClientMessage::TermAck { .. }) => {
+                            let reply = term_bytes::handle(&state, &device, &mut views, message, &outbound);
+                            if let Some(reply) = reply
+                                && outbound.send(reply).await.is_err()
+                            {
+                                return;
+                            }
+                            continue;
+                        }
                         message => message,
                     };
                     if let Some((error, view)) = handle(&state, &device, &mut views, message, &outbound) {
@@ -213,7 +230,7 @@ fn handle(
     message: ClientMessage,
     outbound: &Outbound,
 ) -> Option<Refusal> {
-    let (view, since, size, background) = match message {
+    let (view, since, size, background, drafts, auth, changes) = match message {
         ClientMessage::Unsubscribe { view } => {
             tracing::debug!(?view, "a phone stopped following a view");
             views.stop(&view);
@@ -224,13 +241,20 @@ fn handle(
             since,
             size,
             background,
+            drafts,
+            auth,
+            changes,
         } => {
             // Only a chat is followed in the background.
             let background = background && matches!(view, View::Chat { .. });
-            (view, since, size, background)
+            (view, since, size, background, drafts, auth, changes)
         }
         // `run` takes them before they get here.
-        ClientMessage::AgentControl { .. } | ClientMessage::Driven { .. } => return None,
+        ClientMessage::AgentControl { .. }
+        | ClientMessage::Driven { .. }
+        | ClientMessage::TermAttach { .. }
+        | ClientMessage::TermDetach { .. }
+        | ClientMessage::TermAck { .. } => return None,
         ClientMessage::TermScroll { pane, lines } => {
             let refused = |message| Some((message, Some(View::Term { pane: pane.clone() })));
             if lines == 0 {
@@ -262,7 +286,8 @@ fn handle(
     match view.clone() {
         View::Home => {
             state.hub.wake_for_phone();
-            views.start(view, false, follow_home(state, device.clone(), out))
+            let home = follow_home(state, device.clone(), changes, out);
+            views.start(view, false, home)
         }
         View::Chat { pane } => {
             let link = layout.chat(&pane).and_then(|_| state.hub.chat(&pane));
@@ -296,7 +321,7 @@ fn handle(
                         }
                     },
                 };
-                follow_chat(state, link, since, out).await;
+                follow_chat(state, link, since, drafts, auth, out).await;
             });
         }
         View::Term { pane } => {
@@ -317,7 +342,14 @@ fn handle(
                     let _watching = watching;
                     term.await;
                 });
-                views.terms.insert(pane, TermControl { size, scrolls });
+                views.terms.insert(
+                    pane,
+                    TermControl {
+                        size,
+                        scrolls,
+                        acks: None,
+                    },
+                );
             }
             return refused.map(|message| (message, Some(view)));
         }
@@ -350,27 +382,33 @@ async fn access_lost(state: &Shared, token: &str, device: &DeviceId) -> ByeReaso
 
 /// Sends home now and after every burst of changes in any chat, the
 /// layout, or the pull requests; never twice the same, and never for
-/// streamed text alone.
-async fn follow_home(state: Shared, device: DeviceId, out: Outbound) {
+/// streamed text or drafts alone. With `changes`, each after the first
+/// carries only what changed ([`home_changes`]).
+async fn follow_home(state: Shared, device: DeviceId, changes: bool, out: Outbound) {
     let mut all = state.hub.subscribe_all();
     let mut layout = state.hub.watch_layout();
     let mut pull_requests = state.pull_requests.subscribe();
+    let mut browser_tabs = state.browser_tabs.subscribe();
+    let mut machines = state.machines.subscribe();
+    let mut displays = state.displays.subscribe();
+    let mut sharing = state.host_sharing.watch();
+    let mut secrets = state.vault.commands.watch();
     let mut load = state.load.clone();
     let mut tags = state.tags.subscribe();
     let mut shortcuts = state.shortcuts.subscribe();
+    let mut recent_workspace = state.recent_workspace.subscribe();
     let mut labels = state.labels.subscribe();
     let mut favorites = state.favorites.subscribe();
     let mut opened = state.opened.changed();
     let mut lending = state.lending.watch();
     let mut previews = state.previews.watch();
+    let mut signing = state.signing.watch();
     let mut sent = None;
     loop {
         state.lending.checkouts.want();
         let current = home(&state, &device);
         if sent.as_ref() != Some(&current) {
-            let message = ServerMessage::Home {
-                home: current.clone(),
-            };
+            let message = home_changes::message(sent.as_ref().filter(|_| changes), &current);
             if out.send(message).await.is_err() {
                 return;
             }
@@ -379,17 +417,24 @@ async fn follow_home(state: Shared, device: DeviceId, out: Outbound) {
         loop {
             tokio::select! {
                 event = all.recv() => match event {
-                    Ok((_, Event::Change { change, .. })) if matches!(*change, Change::Append { .. }) => continue,
+                    Ok((_, Event::Change { change, .. })) if matches!(*change, Change::Append { .. } | Change::Draft { .. }) => continue,
                     Ok(_) | Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return,
                 },
                 changed = layout.changed() => if changed.is_err() { return } else { break },
                 changed = pull_requests.changed() => if changed.is_err() { return } else { break },
+                changed = browser_tabs.changed() => if changed.is_err() { return } else { break },
+                changed = machines.changed() => if changed.is_err() { return } else { break },
+                changed = sharing.changed() => if changed.is_err() { return } else { break },
+                changed = displays.changed() => if changed.is_err() { return } else { break },
+                changed = secrets.changed() => if changed.is_err() { return } else { break },
                 changed = tags.changed() => if changed.is_err() { return } else { break },
                 changed = shortcuts.changed() => if changed.is_err() { return } else { break },
+                changed = recent_workspace.changed() => if changed.is_err() { return } else { break },
                 changed = labels.changed() => if changed.is_err() { return } else { break },
                 changed = favorites.changed() => if changed.is_err() { return } else { break },
                 changed = opened.changed() => if changed.is_err() { return } else { break },
+                changed = signing.changed() => if changed.is_err() { return } else { break },
                 changed = previews.changed() => if changed.is_err() { return } else { break },
                 changed = lending.changed() => if changed { break } else { return },
                 // A stopped sampler leaves the last figures standing.
@@ -399,6 +444,26 @@ async fn follow_home(state: Shared, device: DeviceId, out: Outbound) {
         }
         tokio::time::sleep(HOME_COALESCE).await;
         while all.try_recv().is_ok() {}
+    }
+}
+
+/// `event` as a phone reads it: one that does not read drafts gets the
+/// attached-client count in place of each, so its cursor moves on as the
+/// chat's does.
+fn for_phone(event: Event, drafts: bool, auth: bool, link: &Chat) -> Event {
+    match event {
+        Event::Change { change, cursor }
+            if matches!(*change, Change::Inbox { .. })
+                || (!drafts && matches!(*change, Change::Draft { .. }))
+                || (!auth && matches!(*change, Change::Auth { .. })) =>
+        {
+            let count = link.read(|transcript| transcript.clients);
+            Event::Change {
+                change: Arc::new(Change::Clients { count }),
+                cursor,
+            }
+        }
+        event => event,
     }
 }
 
@@ -520,7 +585,14 @@ async fn send_all(out: &Outbound, messages: Vec<ServerMessage>) -> bool {
 /// Sends the chat's opening, then its changes in bursts of
 /// [`CHAT_COALESCE`], until the phone or the chat goes away. A phone that
 /// fell behind the chat's queue is told to reload.
-async fn follow_chat(state: Shared, link: Arc<Chat>, since: Option<Cursor>, out: Outbound) {
+async fn follow_chat(
+    state: Shared,
+    link: Arc<Chat>,
+    since: Option<Cursor>,
+    drafts: bool,
+    auth: bool,
+    out: Outbound,
+) {
     let pane = link.pane.clone();
     let reload = ServerMessage::Reload {
         view: View::Chat { pane: pane.clone() },
@@ -542,7 +614,7 @@ async fn follow_chat(state: Shared, link: Arc<Chat>, since: Option<Cursor>, out:
         let mut batch = Batch::default();
         tokio::select! {
             event = events.recv() => match event {
-                Ok(event) => batch.take(event, &mut held),
+                Ok(event) => batch.take(for_phone(event, drafts, auth, &link), &mut held),
                 Err(_) => {
                     let _ = out.send(reload).await;
                     return;
@@ -568,7 +640,7 @@ async fn follow_chat(state: Shared, link: Arc<Chat>, since: Option<Cursor>, out:
             tokio::select! {
                 () = &mut gather => break,
                 event = events.recv() => match event {
-                    Ok(event) => batch.take(event, &mut held),
+                    Ok(event) => batch.take(for_phone(event, drafts, auth, &link), &mut held),
                     Err(_) => {
                         let _ = out.send(reload).await;
                         return;

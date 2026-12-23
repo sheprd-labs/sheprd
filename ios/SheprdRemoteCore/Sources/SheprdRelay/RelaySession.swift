@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RelayClient
 import SheprdRemoteCore
 import SheprdTunnel
 
@@ -18,9 +19,13 @@ public actor RelaySession {
     }
 
     let socket: URLSessionWebSocketTask
-    var transport: Tunnel.Transport
-    var decoder: Tunnel.Frame.Decoder
-    var finished = false
+    private let transport: Tunnel.Transport
+    private var decoder: Tunnel.Frame.Decoder
+    private var finished = false
+    private var peerClosed = false
+    private var sentClose = false
+    private var writing = false
+    private var reading = false
 
     init(socket: URLSessionWebSocketTask, transport: Tunnel.Transport, decoder: Tunnel.Frame.Decoder) {
         self.socket = socket
@@ -83,19 +88,14 @@ public actor RelaySession {
         tunnel: Handshake
     ) async throws -> RelaySession {
         do {
-            guard case let .string(challengeText) = try await socket.receive(),
-                  let challenge = try? JSONDecoder().decode(Challenge.self, from: Data(challengeText.utf8)),
-                  challenge.t == "challenge", challenge.version == 1,
-                  let nonce = Base64URL.decode(challenge.nonce), nonce.count == RelayProof.nonceLength
-            else { throw Failure.protocolError }
-            let signed = RelayProof.dialSigned(name: endpoint.proofName, nonce: nonce, route: route)
-            let hello = try JSONEncoder().encode(RelayProof.hello(key: dialKey, signed: signed))
-            try await socket.send(.string(String(decoding: hello, as: UTF8.self)))
-            guard case let .string(statusText) = try await socket.receive(),
-                  let status = try? JSONDecoder().decode(StatusMessage.self, from: Data(statusText.utf8)),
-                  status.t == "status"
-            else { throw Failure.protocolError }
-            guard status.status == "ok" else { throw Failure.refused(status.status) }
+            guard case let .string(challengeText) = try await socket.receive() else { throw Failure.protocolError }
+            let hello = try relayStep {
+                try RelayDialer.hello(challenge: challengeText, proofName: endpoint.proofName, route: route, key: dialKey)
+            }
+            try await socket.send(.string(hello))
+            guard case let .string(statusText) = try await socket.receive() else { throw Failure.protocolError }
+            let status = try relayStep { try RelayDialer.statusText(statusText) }
+            guard status == "ok" else { throw Failure.refused(status) }
 
             let (initiator, first): (Tunnel.Initiator, Data)
             switch tunnel {
@@ -118,20 +118,19 @@ public actor RelaySession {
         }
     }
 
-    struct Challenge: Decodable {
-        let t: String
-        let nonce: String
-        let version: Int
-    }
-
-    struct StatusMessage: Decodable {
-        let t: String
-        let status: String
+    /// One of the relay client's dial steps, its protocol error as this
+    /// session's.
+    private static func relayStep<T>(_ step: () throws -> T) throws -> T {
+        do {
+            return try step()
+        } catch RelayDialError.protocolViolation {
+            throw Failure.protocolError
+        }
     }
 
     static func nextFrame(socket: URLSessionWebSocketTask, decoder: inout Tunnel.Frame.Decoder) async throws -> Data {
         while true {
-            if let frame = decoder.next() { return frame }
+            if let answer = try decoder.next(lengths: Tunnel.answerLength...Tunnel.answerLength) { return answer }
             switch try await socket.receive() {
             case let .data(bytes): decoder.push(bytes)
             case .string: throw Failure.protocolError
@@ -142,9 +141,10 @@ public actor RelaySession {
 
     /// The next whole frame, reading the socket as needed; on the actor,
     /// so the decoder is never handed across an `await`.
-    func nextFrame() async throws -> Data {
+    private func nextFrame() async throws -> Data {
         while true {
-            if let frame = decoder.next() { return frame }
+            guard !finished else { throw Failure.closed }
+            if let frame = try decoder.next(lengths: Tunnel.Transport.recordLengths) { return frame }
             switch try await socket.receive() {
             case let .data(bytes): decoder.push(bytes)
             case .string: throw Failure.protocolError
@@ -155,39 +155,72 @@ public actor RelaySession {
 
     /// Sends `data` to the computer, in as many records as it takes.
     public func send(_ data: Data) async throws {
-        guard !finished else { throw Failure.closed }
-        var offset = data.startIndex
-        while offset < data.endIndex {
-            let end = min(offset + Tunnel.Transport.maxData, data.endIndex)
-            let record = try transport.seal(Data(data[offset..<end]))
-            try await socket.send(.data(Tunnel.Frame.encode(record)))
-            offset = end
-        }
-    }
-
-    /// The computer's next bytes, or `nil` once it closed the tunnel.
-    public func receive() async throws -> Data? {
-        guard !finished else { return nil }
-        while true {
-            let frame = try await nextFrame()
-            switch try transport.open(frame) {
-            case let .data(bytes) where bytes.isEmpty: continue
-            case let .data(bytes): return bytes
-            case .closed:
-                finished = true
-                socket.cancel(with: .normalClosure, reason: nil)
-                return nil
+        guard !finished, !sentClose else { throw Failure.closed }
+        // The actor is reentrant across socket awaits. Keep one writer and one reader.
+        guard !writing else { throw Failure.protocolError }
+        writing = true
+        defer { writing = false }
+        do {
+            var offset = data.startIndex
+            while offset < data.endIndex {
+                guard !finished else { throw Failure.closed }
+                let end = min(offset + Tunnel.Transport.maxData, data.endIndex)
+                let record = try transport.seal(Data(data[offset..<end]))
+                try await socket.send(.data(Tunnel.Frame.encode(record)))
+                offset = end
             }
+        } catch {
+            abort()
+            throw error
         }
     }
 
-    /// Closes the tunnel, telling the computer, then the WebSocket.
+    /// Only an authenticated peer close returns EOF. Writes remain possible.
+    public func receive() async throws -> Data? {
+        if peerClosed { return nil }
+        guard !reading else { throw Failure.protocolError }
+        reading = true
+        defer { reading = false }
+        do {
+            while true {
+                let frame = try await nextFrame()
+                switch try transport.open(frame) {
+                case let .data(bytes) where bytes.isEmpty: continue
+                case let .data(bytes): return bytes
+                case .closed:
+                    peerClosed = true
+                    return nil
+                }
+            }
+        } catch {
+            abort()
+            throw error
+        }
+    }
+
+    /// Local EOF: flush the close record, but keep reading the peer's reply.
+    func finishSending() async throws {
+        guard !finished, !sentClose else { throw Failure.closed }
+        guard !writing else { throw Failure.protocolError }
+        sentClose = true
+        do {
+            try await socket.send(.data(Tunnel.Frame.encode(transport.sealClose())))
+        } catch {
+            abort()
+            throw error
+        }
+    }
+
+    func abort() {
+        finished = true
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+
+    /// Full teardown, including callers that did not half-close first.
     public func close() async {
         guard !finished else { return }
+        if !sentClose { try? await finishSending() }
         finished = true
-        if let record = try? transport.sealClose(), let frame = try? Tunnel.Frame.encode(record) {
-            try? await socket.send(.data(frame))
-        }
         socket.cancel(with: .normalClosure, reason: nil)
     }
 }

@@ -9,6 +9,10 @@ use sheprd_chat_protocol::{
 use crate::session::tests::threads::{handed_to_codex, respond_as, sent_prompt};
 use crate::session::tests::*;
 
+mod budget;
+mod continuation;
+mod durable;
+
 /// A chat that may switch between Claude and Codex, keeping thread `id` in
 /// `dir`, whose agent opened session `s1`; `load` continues a session.
 fn kept(dir: &std::path::Path, id: ThreadId, load: Option<&str>) -> Harness {
@@ -18,6 +22,22 @@ fn kept(dir: &std::path::Path, id: ThreadId, load: Option<&str>) -> Harness {
 /// The chat's folder: absolute on every platform, as a record needs.
 pub(super) fn work() -> PathBuf {
     std::env::temp_dir()
+}
+
+/// The thread in `dir`, once the chat that held it has let go. Its lock is
+/// an OS file lock, and a child process another test is starting holds a
+/// copy of every open file until it runs its program, so a lock just
+/// dropped can stay held for a moment.
+pub(super) fn reopen(dir: &std::path::Path, id: ThreadId) -> ThreadStart {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match ThreadStart::read(dir.to_owned(), id) {
+            Err(thread::Error::Locked) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
 }
 
 /// [`kept`], opening with `history` from the agent's own log.
@@ -32,7 +52,7 @@ fn kept_with(
         cwd: work(),
         history,
         load: load.map(str::to_owned),
-        thread: Some(ThreadStart::read(dir.to_owned(), id).unwrap()),
+        thread: Some(reopen(dir, id)),
         ..config()
     });
     harness.session.start();
@@ -336,16 +356,21 @@ fn a_late_update_to_an_entry_the_window_then_drops_is_kept() {
                 EntryKind::Tool(tool) if tool.call_id == "first"
             ))
     );
+    // Edits, which the window drops whole rather than clipping as it does
+    // finished command output.
+    let edit = |text: String| json!([{"type": "diff", "path": "/work/a", "newText": text}]);
     let big = "x".repeat(200 * 1024);
     for at in 0..9 {
-        harness.update(call(&format!("big-{at}"), &big, "completed"));
+        harness.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": format!("big-{at}"),
+            "title": "edit", "kind": "edit", "status": "completed", "content": edit(big.clone())}),
+        );
     }
-    // "first" ends with output that takes the window past its bound, so the
+    // "first" ends with an edit that takes the window past its bound, so the
     // window drops it as it changes.
     harness.update(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "first",
-        "status": "completed", "content": [{"type": "content",
-        "content": {"type": "text", "text": "y".repeat(250 * 1024)}}]}),
+        "status": "completed", "content": edit("y".repeat(250 * 1024))}),
     );
     assert!(
         !harness.transcript().entries.iter().any(|entry| matches!(
@@ -381,6 +406,23 @@ fn a_crashed_turn_is_recovered_from_history_without_overwriting_saved_ids() {
     // IDs in the agent log are unrelated to IDs allocated by the chat.
     history.entries = vec![user_entry(1, "saved"), user_entry(2, "not flushed")];
     let mut resumed = kept_with(dir.path(), id, Some("s1"), Some(history.clone()));
+    let transcript = &resumed.session.transcript;
+    let saved = before
+        .entries
+        .iter()
+        .find(|entry| matches!(entry.kind, EntryKind::User { .. }))
+        .unwrap();
+    let display = transcript
+        .entries
+        .iter()
+        .find(|entry| entry.kind == saved.kind)
+        .unwrap()
+        .id;
+    assert_ne!(saved.id, display);
+    let session = transcript.session.as_ref().unwrap();
+    assert_eq!(session.restored_entries.get(&saved.id), Some(&display));
+    let json = serde_json::to_value(session).unwrap();
+    assert_eq!(json["restored_entries"][saved.id.0.to_string()], display.0);
     resumed.input(Input::Shutdown);
     let recovered = contents(dir.path(), &id);
     for entry in &before.entries {
@@ -543,4 +585,287 @@ fn restored_tools_keep_their_identity_timing_and_conversation_order() {
             content, sheprd_chat_protocol::ToolContent::Text { text } if text == "Recovered output"
         )).count(), 1);
     }
+}
+
+#[test]
+fn the_kept_thread_holds_output_the_window_clipped_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut harness = kept(dir.path(), id, None);
+    prompt(&mut harness, 1, "build");
+    let output = |at: usize| format!("{at}:{}", "x".repeat(32 * 1024));
+    for at in 0..80 {
+        harness.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": format!("b{at}"),
+            "title": "cargo build", "kind": "execute", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": output(at)}}]}),
+        );
+    }
+    let text = |entries: &[sheprd_chat_protocol::Entry], call: &str| {
+        entries
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                EntryKind::Tool(tool) if tool.call_id == call => match &tool.content[..] {
+                    [sheprd_chat_protocol::ToolContent::Text { text }] => Some(text.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    };
+    for call in ["b0", "b1"] {
+        assert!(
+            text(&harness.transcript().entries, call).len() < 8 * 1024,
+            "the window clipped {call}"
+        );
+    }
+    // A later update without output keeps the clipped copy in the window:
+    // its title is saved with the whole output, not the clipped copy; new
+    // output is saved whole.
+    harness.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b0",
+        "status": "completed", "title": "cargo build --release"}),
+    );
+    harness.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b1",
+        "content": [{"type": "content", "content": {"type": "text", "text": "rebuilt"}}]}),
+    );
+    // Enough further changes that what waits is written.
+    for at in 0..64 {
+        harness.agent_says(&format!("{at} "));
+    }
+    assert_eq!(harness.input(Input::Shutdown), Flow::Exit);
+    let written = contents(dir.path(), &id).entries;
+    assert_eq!(text(&written, "b0"), output(0));
+    let title = written.iter().find_map(|entry| match &entry.kind {
+        EntryKind::Tool(tool) if tool.call_id == "b0" => Some(tool.title.as_str()),
+        _ => None,
+    });
+    assert_eq!(title, Some("cargo build --release"));
+    assert_eq!(text(&written, "b1"), "rebuilt");
+}
+
+#[test]
+fn a_resumed_call_clipped_then_updated_keeps_its_saved_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let whole = format!("t:{}", "x".repeat(64 * 1024));
+    let call = |text: &str| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "cargo test",
+            "kind": "execute", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": text}}]})
+    };
+    let mut first = kept(dir.path(), id, None);
+    let turn = prompt(&mut first, 1, "test");
+    first.update(call(&whole));
+    first.respond(turn, json!({"stopReason": "end_turn"}));
+    drop(first);
+
+    // The agent replays the call as the chat continues; it is shown under a
+    // new id and matched to the saved one.
+    let mut harness = harness_with(Config {
+        cwd: work(),
+        load: Some("s1".to_owned()),
+        thread: Some(ThreadStart::read(dir.path().to_owned(), id).unwrap()),
+        ..config()
+    });
+    harness.session.start();
+    let initialize = harness.last_request("initialize")["id"].as_i64().unwrap();
+    harness.respond(
+        initialize,
+        json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+    );
+    let open = harness.last_request("session/load")["id"].as_i64().unwrap();
+    harness.update(call(&whole));
+    harness.respond(open, json!({}));
+    prompt(&mut harness, 1, "build");
+    for at in 0..80 {
+        harness.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": format!("b{at}"),
+            "title": "cargo build", "kind": "execute", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "y".repeat(32 * 1024)}}]}),
+        );
+    }
+    let tool = |entries: &[sheprd_chat_protocol::Entry]| {
+        entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.kind {
+                EntryKind::Tool(tool) if tool.call_id == "t" => Some(tool.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(
+        entry_size(&sheprd_chat_protocol::Entry {
+            id: EntryId(0),
+            kind: EntryKind::Tool(tool(&harness.transcript().entries)),
+        }) < 8 * 1024,
+        "the window clipped the replayed call"
+    );
+    harness.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+        "title": "cargo test --all"}),
+    );
+    assert_eq!(harness.input(Input::Shutdown), Flow::Exit);
+    // Recovery keeps the saved call's own fields; what matters here is
+    // that its output is not written over with the clipped copy.
+    let saved = tool(&contents(dir.path(), &id).entries);
+    assert!(
+        saved.content.iter().all(|content| match content {
+            sheprd_chat_protocol::ToolContent::Text { text } => text == &whole,
+            _ => true,
+        }),
+        "{:?}",
+        saved.content.iter().map(entry_text_len).collect::<Vec<_>>()
+    );
+}
+
+fn entry_text_len(content: &sheprd_chat_protocol::ToolContent) -> usize {
+    match content {
+        sheprd_chat_protocol::ToolContent::Text { text } => text.len(),
+        _ => 0,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_output_that_cannot_be_read_back_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut harness = kept(dir.path(), id, None);
+    let turn = prompt(&mut harness, 1, "build");
+    for at in 0..80 {
+        harness.update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": format!("b{at}"),
+            "title": "cargo build", "kind": "execute", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "x".repeat(32 * 1024)}}]}),
+        );
+    }
+    // Writable but not readable: the clipped call's saved output cannot be
+    // read back, so its update is not written clipped in silence.
+    let path = thread::transcript_path(dir.path(), &id);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        // Root, as `just stress-linux` runs, reads it regardless.
+        return;
+    }
+    harness.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "b0",
+        "title": "cargo build --release"}),
+    );
+    // The turn's end writes what waits.
+    harness.respond(turn, json!({"stopReason": "end_turn"}));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        harness
+            .notices()
+            .iter()
+            .any(|(_, text)| text.contains("can no longer be kept")),
+        "{:?}",
+        harness.notices()
+    );
+}
+
+#[test]
+fn continuation_quotes_once_and_records_only_a_source_reference() {
+    use thread::continuation::{Launch, Parent};
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let parent = Parent {
+        thread: ThreadId::random(),
+        through: EntryId(4),
+    };
+    let mut harness = kept(dir.path(), id, None);
+    harness.session.continue_from(Launch {
+        fork: None,
+        parent: Some(parent.clone()),
+        agent: Agent::Claude,
+        cwd: work(),
+        quote: "distinct excerpt".into(),
+    });
+    assert!(record(dir.path(), &id).is_none());
+    let mut send = |text: &str| {
+        harness.command(
+            1,
+            Command::Prompt {
+                origin: None,
+                text: text.into(),
+                attachments: Vec::new(),
+            },
+        );
+        let request = harness.last_request("session/prompt");
+        harness.respond(
+            request["id"].as_i64().unwrap(),
+            json!({"stopReason":"end_turn"}),
+        );
+        request.to_string().contains("distinct excerpt")
+    };
+    assert!(send("next"));
+    assert!(!send("again"));
+    assert_eq!(record(dir.path(), &id).unwrap().thread.parent, Some(parent));
+}
+
+#[test]
+fn continuation_maps_provider_id_to_the_persisted_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut harness = harness_with(Config {
+        harness: Some(Agent::Codex),
+        cwd: work(),
+        thread: Some(reopen(dir.path(), id)),
+        ..config()
+    });
+    harness.session.start();
+    let init = harness.last_request("initialize")["id"].as_i64().unwrap();
+    harness.respond(init, json!({"protocolVersion":1,"agentCapabilities":{}}));
+    let open = harness.last_request("session/new")["id"].as_i64().unwrap();
+    let session = Uuid::new_v4();
+    harness.respond(open, json!({"sessionId":session}));
+    let prompt = prompt(&mut harness, 1, "question");
+    let native = Uuid::new_v4();
+    harness.respond(
+        prompt,
+        json!({"stopReason":"end_turn","sheprdCodexTurn":native}),
+    );
+    let thread = record(dir.path(), &id).unwrap().thread;
+    let saved = contents(dir.path(), &id);
+    let last = saved.entries.last().unwrap();
+    assert!(
+        matches!(&last.kind,EntryKind::Turn(summary) if summary.end==sheprd_chat_protocol::TurnEnd::Done)
+    );
+    assert_eq!(
+        thread.codex_points,
+        [thread::continuation::CodexPoint {
+            through: last.id,
+            session,
+            turn: native
+        }]
+    );
+}
+
+#[test]
+fn a_failed_thread_write_keeps_cached_historical_images_through_idle_trim() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut chat = kept(dir.path(), id, None);
+    chat.session.configure_idle(0);
+    let image = sheprd_chat_protocol::Image::new("image/png", "iVBORw0KGgo=".to_owned()).unwrap();
+    let (media_id, _) = image.content_meta().unwrap();
+    chat.session
+        .media
+        .insert_full(media_id.clone(), image.clone());
+    chat.session
+        .media
+        .record_disk(media_id.clone(), EntryId(42));
+    // Force the same write failure as a full or inaccessible thread store.
+    std::fs::create_dir(thread::record_path(dir.path(), &id)).unwrap();
+    let turn = prompt(&mut chat, 1, "hello");
+    chat.respond(turn, json!({"stopReason": "end_turn"}));
+    assert!(chat.session.keep.is_none());
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(360);
+    assert!(!chat.session.idle_at(later, |_, _| panic!()));
+    assert!(chat.session.log.is_empty());
+    assert_eq!(chat.session.media.get(&media_id), Some(image));
 }

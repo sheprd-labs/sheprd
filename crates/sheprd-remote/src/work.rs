@@ -10,10 +10,12 @@
 //! Every function runs host scripts and blocks: call them from a background
 //! worker, never the UI thread.
 
+mod base;
 mod deadline;
 mod error;
 pub mod fanout;
 mod inspect;
+mod output;
 pub mod owned_agent;
 mod reuse;
 
@@ -21,8 +23,10 @@ mod reuse;
 /// marker format is shared with fan-out so saved receipts remain readable.
 pub use fanout::checkouts as owned_checkout;
 
+pub use base::{Base, head_commit, resolve_base};
 pub use deadline::identity_before;
 pub use inspect::{git, identity, open};
+pub use output::{Output, recent_output};
 
 pub use error::{Error, Result, Step};
 pub use reuse::pull_existing;
@@ -215,6 +219,25 @@ pub fn create_in_herdr1(
     label: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<Worktree> {
+    let created = create_in_herdr1_reply(host, workspace_id, branch, base, label, cancelled)?;
+    Ok(Worktree {
+        path: created.worktree.path,
+        opened: Opened::Herdr1 {
+            workspace_id: created.workspace.workspace_id,
+            pane_id: created.root_pane.pane_id,
+        },
+    })
+}
+
+/// Dispatch needs the root terminal identity to retry a busy shell safely.
+pub(crate) fn create_in_herdr1_reply(
+    host: &Host,
+    workspace_id: &str,
+    branch: Option<&str>,
+    base: &str,
+    label: Option<&str>,
+    cancelled: &AtomicBool,
+) -> Result<WorktreeCreated> {
     let mut args = vec!["worktree", "create", "--workspace", workspace_id];
     if let Some(branch) = branch {
         args.extend(["--branch", branch]);
@@ -232,13 +255,7 @@ pub fn create_in_herdr1(
             source,
         })?
         .result;
-    Ok(Worktree {
-        path: created.worktree.path,
-        opened: Opened::Herdr1 {
-            workspace_id: created.workspace.workspace_id,
-            pane_id: created.root_pane.pane_id,
-        },
-    })
+    Ok(created)
 }
 
 /// Starts `agent` in `worktree`'s first pane, or a new herdr-core shell in
@@ -317,8 +334,9 @@ pub fn prompt(host: &Host, started: &Started, prompt: &str, cancelled: &AtomicBo
     match started {
         // The pane is the target: an agent name could match one elsewhere.
         Started::Herdr1 { pane_id } => host
-            .capture(
-                &Host::herdr_line(&["agent", "prompt", pane_id, &not_an_option(prompt)]),
+            .herdr_exec(
+                &["agent", "prompt", pane_id, &not_an_option(prompt)],
+                Host::QUERY_IDLE,
                 cancelled,
             )
             .map(drop)

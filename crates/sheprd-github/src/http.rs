@@ -261,6 +261,15 @@ pub fn rest<T: DeserializeOwned>(
     if cancelled() {
         return Err(crate::pull_request::Error::Cancelled.into());
     }
+    if let Some(transport) = crate::transport::transport() {
+        let reply = transport.send(crate::transport::TransportRequest {
+            method: crate::transport::TransportMethod::Get,
+            server: &token.server,
+            path,
+            body: None,
+        })?;
+        return crate::transport::parse_response(context, &reply);
+    }
     let agent = agent(&token.server, timeout);
     let read = |url: &str| {
         agent
@@ -307,6 +316,20 @@ pub fn rest_put(
     body: &Value,
     timeout: Duration,
 ) -> Result<Value> {
+    if let Some(transport) = crate::transport::transport() {
+        let reply = transport.send(crate::transport::TransportRequest {
+            method: crate::transport::TransportMethod::Put,
+            server: &token.server,
+            path,
+            body: Some(body),
+        })?;
+        let status = reply.status;
+        if matches!(status, 400 | 409 | 422) {
+            let answer: Value = serde_json::from_slice(&reply.body).map_err(Error::json)?;
+            return Err(refusal(&answer).map_or(Error::Status(status), Error::Rejected));
+        }
+        return crate::transport::parse_response(context, &reply);
+    }
     let reply = agent(&token.server, timeout)
         .put(format!("{}{path}", token.server.rest_root()))
         .header("User-Agent", "Sheprd")
@@ -384,6 +407,15 @@ pub(super) fn query_error(
     {
         return Error::RateLimit { reset };
     }
+    // Only a refusal of the mutation itself is a merge permission failure.
+    // A nested field can fail even after GitHub has accepted the write.
+    if token_kind == "github_app_user"
+        && let [error] = listed
+        && error["type"] == "FORBIDDEN"
+        && error["path"] == serde_json::json!(["mergePullRequest"])
+    {
+        return crate::pr_actions::Error::AppMergeDenied.into();
+    }
     let hidden = listed.iter().any(|error| {
         error["type"].as_str() == Some("NOT_FOUND")
             && error["path"] == serde_json::json!(["repository"])
@@ -436,7 +468,24 @@ fn post(
     deadline: Instant,
     cooldown: &mut Option<Duration>,
 ) -> Result<(Value, log::Exchange)> {
-    let body = serde_json::json!({"query":query,"variables":variables}).to_string();
+    let payload = serde_json::json!({"query":query,"variables":variables});
+    if let Some(transport) = crate::transport::transport() {
+        let started = Instant::now();
+        let reply = transport.send(crate::transport::TransportRequest {
+            method: crate::transport::TransportMethod::Post,
+            server: &token.server,
+            path: "/graphql",
+            body: Some(&payload),
+        })?;
+        let headers = reply.header_map();
+        log::usage(context, reply.status, started.elapsed(), &headers);
+        *cooldown = pr_cooldown(reply.status, &headers, std::time::SystemTime::now());
+        crate::quota::record(&token.token, &headers);
+        let exchange = log::Exchange::new(&headers);
+        let result: Value = crate::transport::parse_response(context, &reply)?;
+        return Ok((result, exchange));
+    }
+    let body = payload.to_string();
     let timeout = deadline
         .checked_duration_since(Instant::now())
         .ok_or(crate::pull_request::Error::Timeout)?;
@@ -541,6 +590,11 @@ pub(super) fn oauth<T: DeserializeOwned>(
     fields: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<T> {
+    if crate::transport::installed() {
+        return Err(Error::Rejected(
+            "GitHub sign-in is disabled in demo mode.".to_owned(),
+        ));
+    }
     // ureq owns form serialization and HTTP/TLS buffers; their copies cannot be
     // zeroized by this module. Never log request fields or response bodies.
     response(

@@ -31,6 +31,7 @@ mod gitlab_recent;
 mod durable_hosts;
 #[cfg(unix)]
 mod gitlab_renewal;
+mod gitlab_roots;
 mod gitlab_saved_turns;
 mod gitlab_sign_in;
 mod incremental;
@@ -42,6 +43,7 @@ mod naming;
 #[cfg(unix)]
 mod opening_script;
 mod prompt;
+mod prompt_extra;
 mod prompt_review;
 mod repo;
 mod repo_output;
@@ -54,6 +56,7 @@ mod ssh_slots;
 mod store;
 mod store_beads;
 mod store_sessions;
+mod store_wal;
 
 fn at(value: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(value)

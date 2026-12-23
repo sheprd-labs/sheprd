@@ -12,30 +12,48 @@ pub(super) fn plain(markdown: &str) -> String {
     Sized::new(markdown).text
 }
 
-/// [`plain`], led by the sentence the agent set larger: a `:big[…]`,
-/// `:huge[…]` or `:giant[…]` span marks the outcome, which a short excerpt
-/// should not cut off. The rest follows in its order.
-pub(super) fn verdict_first(markdown: &str) -> String {
+/// The outcome the agent emphasized, otherwise the first sentence.
+/// Keep the headline to one thought even when the reply is a long list.
+pub(super) fn verdict(markdown: &str) -> String {
     let sized = Sized::new(markdown);
-    let text = &sized.text;
-    let Some(span) = sized.larger.clone() else {
-        return sized.text;
-    };
-    let sentence = sized.sentence(span);
-    if sentence.start == 0 {
-        return sized.text;
+    let span = sized.larger.clone().unwrap_or(0..0);
+    let line = sized.text[sized.sentence(span)].trim();
+    if !generic(line) {
+        return line.to_owned();
     }
-    let parts = [
-        &text[sentence.clone()],
-        &text[..sentence.start],
-        &text[sentence.end..],
-    ];
-    parts
+    // A stand-alone "Done" may be emphasized after the actual result.
+    // When it leads, look past it for the first substantive sentence.
+    let mut rest = sized.text.trim_start();
+    // Only inspect the opening few sentences, even for a long list.
+    for _ in 0..4 {
+        let start = sized.text.len() - rest.len();
+        let range = sized.sentence(start..start);
+        if range.end <= start {
+            break;
+        }
+        let candidate = sized.text[start..range.end].trim();
+        if !generic(candidate) {
+            return candidate.to_owned();
+        }
+        rest = sized.text[range.end..].trim_start();
+    }
+    String::new()
+}
+
+fn generic(line: &str) -> bool {
+    let text = line.trim_end_matches(['.', '!', ':']);
+    text.is_empty()
+        || [
+            "done",
+            "all done",
+            "finished",
+            "completed",
+            "fixed",
+            "result",
+            "summary",
+        ]
         .iter()
-        .map(|part| part.trim())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+        .any(|word| text.eq_ignore_ascii_case(word))
 }
 
 /// The plain line of a reply, with where its first larger span and its

@@ -28,8 +28,12 @@ pub enum Error {
     Chat(#[from] sheprd_chat_protocol::Error),
     #[error(transparent)]
     Cli(#[from] crate::cli::Error),
+    #[error(transparent)]
+    Daemon(#[from] crate::daemon::Error),
     #[error("could not encode a message for the agent")]
     Encode(#[source] serde_json::Error),
+    #[error(transparent)]
+    Find(#[from] crate::find::Error),
     #[error("Herdr's API answered with an error: {0}")]
     HerdrApi(String),
     #[error("Herdr's answer named no {0}")]
@@ -44,13 +48,19 @@ pub enum Error {
     NoEndpointDir,
     #[error(transparent)]
     Observe(#[from] crate::observe::Error),
+    #[error(transparent)]
+    Pty(#[from] crate::pty::Error),
     #[error("could not hold the chat's automatic recovery while it switches agents")]
     RecoveryHold(#[source] sheprd_core_client::Error),
+    #[error("session is already being resumed or cannot be locked")]
+    ResumeLock(#[source] sheprd_chat_protocol::thread::Error),
     #[cfg(feature = "tmux")]
     #[error("tmux chat recovery: {0}")]
     TmuxRecovery(#[from] sheprd_tmux::Error),
     #[error(transparent)]
     SessionHelpers(#[from] crate::session_helpers::Error),
+    #[error(transparent)]
+    SteerHook(#[from] crate::steer_hook::Error),
     #[error("could not read the chat's terminal input")]
     TerminalInput(#[source] io::Error),
 }

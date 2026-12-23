@@ -15,6 +15,10 @@ pub enum Error {
     CodeMismatch,
     #[error("the other computer's user did not allow it")]
     Denied,
+    #[error("could not connect to the other computer on its local network")]
+    Direct(#[source] std::io::Error),
+    #[error("the other computer did not answer on its local network in time")]
+    DirectTimeout,
     #[error("nobody answered on the other computer in time")]
     Expired,
     #[error("could not {operation} {}", path.display())]
@@ -34,6 +38,8 @@ pub enum Error {
     NearbyFormat,
     #[error("the other computer answered over Bluetooth: {0}")]
     NearbyRefused(String),
+    #[error("no address the other computer lists is on this computer's local network")]
+    NoDirect,
     #[error("the other computer answered with no way to log in over SSH")]
     NoLogin,
     #[error("the other computer listens on no relays; turn on Remote control with relays there")]
@@ -56,6 +62,8 @@ pub enum Error {
     RelayBanned(sheprd_relay::ban::Ban),
     #[error("the other computer's relay details are not valid")]
     RelayInfo,
+    #[error("no relay reached the other computer in time")]
+    RelayTimeout,
     #[error("could not start the async runtime")]
     Runtime(#[source] std::io::Error),
     #[error("the connection through the relay ended")]

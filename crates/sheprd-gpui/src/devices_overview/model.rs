@@ -67,16 +67,19 @@ pub(crate) fn online_tally(
     live: &LiveState,
     sessions: &Sessions,
 ) -> Option<Tally> {
-    if !endpoint.enabled || !online(live, sessions) || sessions.is_empty() {
+    if !endpoint.enabled || !online(endpoint, live, sessions) || sessions.is_empty() {
         return None;
     }
     Some(Tally::of(sessions.agents().map(|agent| agent.status)))
 }
 
-/// Whether a host answers: its Herdr 1 daemon, or with none installed, the
-/// herdr-core the window runs its terminals in.
-fn online(live: &LiveState, sessions: &Sessions) -> bool {
-    live.status.is_connected() || (live.herdr_1_unavailable() && sessions.core_answers)
+/// Whether a host answers through any supported session backend: Herdr 1,
+/// herdr-core (Herdr 2), or tmux. An explicit socket may forward another
+/// machine's daemon and never borrows this computer's local core or tmux.
+fn online(endpoint: &Endpoint, live: &LiveState, sessions: &Sessions) -> bool {
+    live.status.is_connected()
+        || (!matches!(endpoint.connection.target, ConnectTarget::Socket(_))
+            && sessions.core_answers)
 }
 
 /// Whether a device can be reached.
@@ -86,6 +89,28 @@ pub(crate) enum Link {
     Connecting,
     Offline,
     Disabled,
+}
+
+impl Link {
+    /// A device's link: off when not `enabled`, online once `reached`,
+    /// offline after an error or a drop, and connecting otherwise.
+    pub(crate) fn of(enabled: bool, reached: bool, live: &LiveState) -> Self {
+        if !enabled {
+            Self::Disabled
+        } else if reached {
+            Self::Online
+        } else if live.error.is_some()
+            || matches!(
+                live.status,
+                crate::state::ConnectionStatus::Disconnected
+                    | crate::state::ConnectionStatus::Detached
+            )
+        {
+            Self::Offline
+        } else {
+            Self::Connecting
+        }
+    }
 }
 
 /// One agent as an expanded device row lists it.
@@ -127,30 +152,35 @@ pub(crate) struct Device {
     names: Vec<String>,
     /// Where load samples come from; None for a cloud machine.
     pub host: Option<Host>,
+    /// How the app reaches it.
+    pub route: super::Route,
 }
 
 impl Device {
+    #[cfg(test)]
     pub(crate) fn new(
         index: usize,
         endpoint: &Endpoint,
         live: &LiveState,
         sessions: &Sessions,
     ) -> Self {
-        let link = if !endpoint.enabled {
-            Link::Disabled
-        } else if online(live, sessions) {
-            Link::Online
-        } else if live.error.is_some()
-            || matches!(
-                live.status,
-                crate::state::ConnectionStatus::Disconnected
-                    | crate::state::ConnectionStatus::Detached
-            )
-        {
-            Link::Offline
-        } else {
-            Link::Connecting
-        };
+        Self::with_online(
+            index,
+            endpoint,
+            live,
+            sessions,
+            online(endpoint, live, sessions),
+        )
+    }
+
+    pub(crate) fn with_online(
+        index: usize,
+        endpoint: &Endpoint,
+        live: &LiveState,
+        sessions: &Sessions,
+        reached: bool,
+    ) -> Self {
+        let link = Link::of(endpoint.enabled, reached, live);
         // A device out of reach shows no agents rather than stale ones.
         let empty = Sessions::default();
         let sessions = if link == Link::Online {
@@ -199,6 +229,7 @@ impl Device {
             agents: lines,
             names,
             host: Host::load_of(&endpoint.connection.target),
+            route: super::Route::of(index, &endpoint.connection.target),
         }
     }
 
@@ -231,6 +262,7 @@ impl Device {
             agents: Vec::new(),
             names: vec!["claude".into(), "herdr-gpui".into()],
             host: None,
+            route: super::Route::Ssh,
         }
     }
 }
@@ -264,5 +296,6 @@ pub(crate) fn address(target: &ConnectTarget) -> String {
         ConnectTarget::Wsl { distro, .. } => {
             fl!("devices-overview-wsl", distro = distro.as_str())
         }
+        ConnectTarget::Demo { host } => fl!("devices-overview-demo", host = host.as_str()),
     }
 }

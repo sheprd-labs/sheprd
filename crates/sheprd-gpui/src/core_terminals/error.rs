@@ -7,6 +7,8 @@ pub enum Error {
     Bridge(#[from] sheprd_client::Error),
     #[error(transparent)]
     Core(#[from] sheprd_core_client::Error),
+    #[error(transparent)]
+    Daemon(#[from] sheprd_daemon::Error),
     #[error("Could not save the terminal's history for the editor")]
     EditFile(#[source] std::io::Error),
     #[error("Could not read the terminal's history")]
@@ -18,6 +20,28 @@ pub enum Error {
     /// A remote core was asked of a target on this computer.
     #[error("This host is on this computer")]
     NotRemote,
+    #[cfg(feature = "rex")]
+    #[error(transparent)]
+    Rex(#[from] sheprd_rex::Error),
+    /// Remote host has no `sheprd-acp` supporting `multiplex` v3.
+    #[error("This host needs sheprd-acp with multiplex v3. Run `sheprd host setup` to install it.")]
+    SheprdRemoteUnavailable,
+    /// Remote host's `sheprd-acp` greeted with an older multiplex protocol version.
+    #[error(
+        "This host has sheprd-acp multiplex v{version} (v3 required). Run `sheprd host setup` to update it."
+    )]
+    SheprdUnsupportedMultiplex { version: u32 },
+    /// The core's executable was replaced while it ran, so it starts no
+    /// terminals; the app restarts only this computer's.
+    #[error(
+        "Herdr 2 was updated or rebuilt while it ran and cannot start terminals until it restarts. Run `herdr-core server restart` on that computer (running programs keep running), then try again"
+    )]
+    StaleCore(#[source] Box<Error>),
+    /// This computer's core was stale and restarting it failed.
+    #[error(
+        "Herdr 2 was updated or rebuilt while it ran, and restarting it failed: {0}. Run `herdr-core server restart` (running programs keep running), then try again"
+    )]
+    StaleCoreRestart(#[source] Box<Error>),
     #[cfg(feature = "tmux")]
     #[error(transparent)]
     Tmux(#[from] sheprd_tmux::Error),
@@ -27,6 +51,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the core starts no terminals because its executable was
+    /// replaced while it ran (`sheprd_core_client::Error::stale_core`).
+    pub(crate) fn stale_core(&self) -> bool {
+        matches!(self, Self::Core(error) if error.stale_core())
+    }
+
     /// Whether the host has no herdr-core installed, so its tabs stay with
     /// its Herdr until one is.
     pub(crate) fn core_missing(&self) -> bool {

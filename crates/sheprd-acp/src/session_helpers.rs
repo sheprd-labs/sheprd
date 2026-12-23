@@ -13,7 +13,10 @@ use std::{
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    Install(AgentKind),
+    Install {
+        agent: AgentKind,
+        locks: bool,
+    },
     Report(AgentKind),
     Discover {
         terminal: String,
@@ -73,7 +76,7 @@ pub(crate) fn run(command: Command) -> crate::Result<()> {
 }
 
 fn execute(command: Command) -> Result<(), Error> {
-    if let Command::Install(agent) = command {
+    if let Command::Install { agent, locks } = command {
         let home = std::env::home_dir().ok_or(Error::NoHome)?;
         let program = std::env::current_exe()?;
         sheprd_client::herdr::sessions::install::run(agent, &home, |key| {
@@ -83,6 +86,25 @@ fn execute(command: Command) -> Result<(), Error> {
                 std::env::var_os(key)
             }
         })?;
+        if locks {
+            let sheprd = crate::context::sheprd_executable().map(OsString::from);
+            sheprd_client::herdr::sessions::install::run_locks(agent, &home, |key| {
+                if key == "SHEPRD_BINARY" {
+                    std::env::var_os(key).or_else(|| sheprd.clone())
+                } else {
+                    std::env::var_os(key)
+                }
+            })?;
+        }
+        return Ok(());
+    }
+    // A pane of this host's tmux server: its processes and the agent's own
+    // records are read here, and no core takes part.
+    if let Command::Convert { terminal, agent } = &command
+        && terminal.starts_with("tmux-")
+    {
+        let endpoint = convert_tmux(terminal, *agent)?;
+        writeln!(std::io::stdout().lock(), "{endpoint}")?;
         return Ok(());
     }
     // Resolve and validate the report's environment before reading stdin or
@@ -114,7 +136,7 @@ fn execute(command: Command) -> Result<(), Error> {
         return Err(Error::CoreIdentity);
     }
     match command {
-        Command::Install(_) => unreachable!("installation returned before connecting"),
+        Command::Install { .. } => unreachable!("installation returned before connecting"),
         Command::Report(agent) => {
             let (terminal, bytes) = report.ok_or(Error::MissingTerminal)?;
             sheprd_core_client::sessions::report(&core, &terminal, agent, &bytes)?;
@@ -143,6 +165,32 @@ fn execute(command: Command) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "tmux")]
+fn convert_tmux(
+    terminal: &str,
+    agent: sheprd_chat_protocol::Agent,
+) -> Result<sheprd_chat_protocol::EndpointId, Error> {
+    let terminal = sheprd_backend::TerminalId::new(terminal)
+        .map_err(|_| crate::cli::Error::InvalidTerminal)?;
+    let program = std::env::current_exe()?;
+    let home = std::env::home_dir().ok_or(Error::NoHome)?;
+    Ok(sheprd_tmux::Tmux::new(0).convert(
+        &terminal,
+        agent,
+        &program,
+        &home,
+        &AtomicBool::new(false),
+    )?)
+}
+
+#[cfg(not(feature = "tmux"))]
+fn convert_tmux(
+    _terminal: &str,
+    _agent: sheprd_chat_protocol::Agent,
+) -> Result<sheprd_chat_protocol::EndpointId, Error> {
+    Err(Error::TmuxDisabled)
 }
 
 pub(crate) fn exit_code(discover: bool, error: &crate::Error) -> u8 {

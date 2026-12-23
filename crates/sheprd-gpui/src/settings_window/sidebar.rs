@@ -22,6 +22,10 @@ pub(super) enum SidebarKey {
     ActivityBar,
     Automations,
     PortsCount,
+    PullRequestsCount,
+    IssuesCount,
+    AutoWorkspaceGroups,
+    MergeHosts,
     ChangeCounts,
     Host(String),
 }
@@ -37,6 +41,10 @@ impl SidebarKey {
         Self::ActivityBar,
         Self::Automations,
         Self::PortsCount,
+        Self::PullRequestsCount,
+        Self::IssuesCount,
+        Self::AutoWorkspaceGroups,
+        Self::MergeHosts,
         Self::ChangeCounts,
     ];
 
@@ -53,6 +61,12 @@ impl SidebarKey {
             Self::ActivityBar => to.activity_bar = from.activity_bar,
             Self::Automations => to.automations = from.automations,
             Self::PortsCount => to.ports_count = from.ports_count,
+            Self::PullRequestsCount => to.pull_requests_count = from.pull_requests_count,
+            Self::IssuesCount => to.issues_count = from.issues_count,
+            Self::AutoWorkspaceGroups => {
+                to.workspace_groups.automatic = from.workspace_groups.automatic;
+            }
+            Self::MergeHosts => to.merge_hosts = from.merge_hosts,
             Self::ChangeCounts => to.change_counts = from.change_counts,
             Self::Host(host) => match from.hosts.get(host) {
                 Some(color) => {
@@ -78,6 +92,14 @@ impl SidebarKey {
             Self::ActivityBar => Preference::SidebarActivityBar(style.activity_bar),
             Self::Automations => Preference::SidebarAutomations(style.automations),
             Self::PortsCount => Preference::SidebarPortsCount(style.ports_count),
+            Self::PullRequestsCount => {
+                Preference::SidebarPullRequestsCount(style.pull_requests_count)
+            }
+            Self::IssuesCount => Preference::SidebarIssuesCount(style.issues_count),
+            Self::AutoWorkspaceGroups => {
+                Preference::SidebarAutoWorkspaceGroups(style.workspace_groups.automatic)
+            }
+            Self::MergeHosts => Preference::SidebarMergeHosts(style.merge_hosts),
             Self::ChangeCounts => Preference::SidebarChangeCounts(style.change_counts),
             Self::Host(host) => Preference::HostColor {
                 host: host.clone(),
@@ -98,6 +120,12 @@ impl SidebarKey {
             Self::ActivityBar => before.activity_bar != after.activity_bar,
             Self::Automations => before.automations != after.automations,
             Self::PortsCount => before.ports_count != after.ports_count,
+            Self::PullRequestsCount => before.pull_requests_count != after.pull_requests_count,
+            Self::IssuesCount => before.issues_count != after.issues_count,
+            Self::AutoWorkspaceGroups => {
+                before.workspace_groups.automatic != after.workspace_groups.automatic
+            }
+            Self::MergeHosts => before.merge_hosts != after.merge_hosts,
             Self::ChangeCounts => before.change_counts != after.change_counts,
             Self::Host(host) => before.hosts.get(host) != after.hosts.get(host),
         }

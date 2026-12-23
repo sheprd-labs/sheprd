@@ -6,6 +6,7 @@
 mod about;
 mod accessibility;
 mod actions;
+mod agent_answers;
 mod agent_favorites;
 mod agent_guidance;
 mod agent_interactions;
@@ -13,23 +14,30 @@ mod agent_notes;
 mod agent_read;
 mod agent_skill;
 mod ago;
+mod announcements;
 mod app;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 mod app_badge;
 mod app_icon;
 mod app_rename;
+mod auto_pull;
 mod automations;
+mod aux_window;
 mod avatars;
 mod backdrop;
 mod bell;
+mod bots;
 mod browser;
 mod bundled;
 mod caffeine;
+mod capacity;
 mod caption;
 mod caret;
+mod changelog;
 mod changes_panel;
 mod chat;
 mod cli;
+mod cli_updater;
 mod close_modal;
 // `cloud` is the machinery every provider shares; alone it offers nothing to add.
 #[cfg(all(
@@ -65,36 +73,48 @@ mod control;
 mod copy_mode;
 mod core_terminals;
 mod daemon;
+mod demo;
 mod device_tags;
 mod devices_overview;
 mod dialog_input;
 mod direction;
 mod dispatch;
+mod display;
+mod dropdown;
 mod editor;
 pub mod embed;
 mod endpoint;
 mod error;
 mod fan_out;
+#[cfg(any(target_os = "linux", test))]
+mod file_manager;
 mod find;
+mod finder;
 mod fleet;
 mod font_picker;
 mod fonts;
 mod github;
 mod group_menu;
 mod group_terminals;
+mod habits;
 mod herdr_settings;
 mod host_build;
+mod host_feed;
+mod host_setup;
 mod i18n;
 mod icon_font_notice;
 mod icons;
+mod inbox;
 mod input;
+mod instance;
 mod integrations;
 #[cfg(windows)]
 mod jump_list;
 mod keymap;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod launch_at_login;
 mod lenient;
+mod library;
 mod link;
 mod link_handlers;
 mod links;
@@ -110,9 +130,12 @@ mod machine;
 mod mark_layer;
 #[cfg(feature = "mcp")]
 mod mcp;
+mod memory;
 mod menu;
 mod menus;
 mod merged_cleanup;
+#[cfg(target_os = "macos")]
+mod metal_latency;
 #[cfg(feature = "mockup")]
 mod mockup;
 mod mods;
@@ -123,6 +146,7 @@ mod navigation;
 mod network_quality;
 mod notification_mutes;
 mod notifications;
+mod opening;
 mod orchestrator;
 mod osc52;
 mod overview;
@@ -131,12 +155,16 @@ mod palette;
 mod pane_menu;
 mod pane_move;
 mod panel_resize;
+#[cfg(test)]
+mod path_extent;
 mod plugin_values;
+mod pods;
 mod port_forward;
 mod preferences;
 mod presentation;
 mod processes;
 mod progress;
+mod project_activity;
 mod pull_request;
 mod px0;
 mod relay_sharing;
@@ -149,7 +177,10 @@ mod reorder;
 mod repo_items;
 mod restart_manager;
 mod review;
+#[cfg(feature = "reviews")]
+mod reviews;
 mod scrollback;
+mod scrollbar;
 mod search_input;
 mod security;
 mod session_model;
@@ -158,12 +189,18 @@ mod settings_panel;
 mod settings_window;
 #[cfg(unix)]
 mod setup_relay;
+mod shared_checkout;
 mod sidebar;
 mod smooth_scroll;
 mod sound;
+mod space_backend;
+mod space_origin;
+mod space_progress;
+mod stagger;
 mod state;
 mod state_file;
 mod storage_warning;
+mod suggestions;
 mod system_load;
 mod tab_layout;
 mod tab_menu;
@@ -178,12 +215,15 @@ mod text_shortcuts;
 mod theme_picker;
 mod titlebar;
 mod toggles;
+mod tour;
 mod traces;
 mod truncate;
 mod update_panel;
 mod upload_chips;
 mod usage;
+mod vault;
 mod voice;
+mod wake;
 mod window;
 mod window_state;
 mod windows_host;
@@ -206,6 +246,9 @@ mod test_executable;
 #[allow(unsafe_code)]
 #[path = "../../test-support/process.rs"]
 mod test_process;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/system_path.rs"]
+mod test_system_path;
 
 pub use error::{Error, Result};
 
@@ -249,8 +292,9 @@ use sheprd_remote::sprites;
 
 pub(crate) use {
     actions::{
-        CheckForUpdates, Hide, HideOthers, Minimize, PlaySound, Quit, RunCommand, ShowAll,
-        ShowHerdrNotDetected, ShowLogs, ShowUpdatePreview, ZoomWindow, bind_keys,
+        CheckForUpdates, Hide, HideOthers, Minimize, PlaySound, Quit, RunCommand, SetUpAllHosts,
+        ShowAll, ShowHerdrNotDetected, ShowLogs, ShowUpdatePreview, UpdateAllSheprd, ZoomWindow,
+        bind_keys,
     },
     app::open_additional_window,
     constants::{APP_VERSION, RELEASE_BUILD, TAB_HEIGHT, TAB_WIDTH, WINDOW_TITLE},

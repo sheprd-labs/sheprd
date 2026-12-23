@@ -149,15 +149,15 @@ fn workspace_popover_header_and_right_click_retargeting(cx: &mut gpui::TestAppCo
         assert!(bounds.left() >= panel.left() && bounds.right() <= panel.right());
     }
     // Once an action opens a dialog, outside right-clicks only dismiss it.
-    // The first tile's, past the header's mute toggle.
-    cx.simulate_keystrokes("down down enter");
+    // The first tile's, past the header's mute and branch-copy controls.
+    cx.simulate_keystrokes("down down down enter");
     cx.update(|window, cx| full_draw(window, cx).clear(cx));
     let row = cx.debug_bounds("row-herdr").unwrap();
     let position = point(px(5.), row.center().y);
     cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
     cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
     cx.update(|_, cx| assert!(view.read(cx).menu.page.is_none()));
-    // Non-Git workspaces have a name-only header, not an empty second line.
+    // Non-Git workspaces still show their backend below the name.
     cx.update(|window, cx| {
         cx.default_global::<TextProbes>().0.clear();
         view.update(cx, |view, cx| {
@@ -169,7 +169,8 @@ fn workspace_popover_header_and_right_click_retargeting(cx: &mut gpui::TestAppCo
     });
     let header = cx.debug_bounds("workspace-menu-header").unwrap();
     let name = cx.debug_bounds("workspace-menu-name").unwrap();
-    assert!(header.size.height < name.size.height * 2.);
+    let backend = cx.debug_bounds("workspace-menu-backend").unwrap();
+    assert!(header.contains(&backend.center()) && backend.top() >= name.bottom());
     cx.update(|_, cx| {
         assert!(!cx.global::<TextProbes>().0.contains_key("main"));
         assert_eq!(target_id(view.read(cx)), Some("w0"));

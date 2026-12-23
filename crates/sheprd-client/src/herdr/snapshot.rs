@@ -76,6 +76,8 @@ pub struct Tab {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pane {
     pub pane_id: String,
+    #[serde(default)]
+    pub terminal_id: Option<String>,
     pub tab_id: String,
     pub cwd: Option<String>,
     pub foreground_cwd: Option<String>,
@@ -243,7 +245,7 @@ pub struct CreatedTab {
     pub tab_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CreatedPane {
     pub pane_id: String,
     /// Stable identity for callers that must not retry against a replaced pane.

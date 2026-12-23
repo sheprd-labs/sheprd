@@ -126,7 +126,7 @@ impl SheprdWindow {
     }
 
     /// The sections' view, made if the window has none yet.
-    pub(super) fn sections_view(&mut self, cx: &mut Context<Self>) -> ViewId {
+    pub(crate) fn sections_view(&mut self, cx: &mut Context<Self>) -> ViewId {
         if let Some(id) = self
             .activity
             .section_view
@@ -155,7 +155,7 @@ impl SheprdWindow {
         id
     }
 
-    pub(super) fn orchestrator_view(&self, id: ViewId) -> Option<&Entity<OrchestratorView>> {
+    pub(crate) fn orchestrator_view(&self, id: ViewId) -> Option<&Entity<OrchestratorView>> {
         self.orchestrators
             .get(&id)
             .map(|orchestrator| &orchestrator.view)
@@ -264,6 +264,7 @@ impl SheprdWindow {
         }
         self.sync_activity_section(cx);
         self.prepare_activity_sections(cx);
+        self.poll_worktree_origins(cx);
         let views = self.orchestrator_views();
         // The bar's counts read what the views polled last tick.
         if self.activity.observe_sources(&views, cx) {
@@ -317,6 +318,7 @@ impl SheprdWindow {
                 )
             })
             .collect();
+        let chats = self.orchestrator_chats();
         // Only the shown Pull requests or Issues section is on screen; the
         // bar's counts alone do not need a sync a minute.
         let shown_view = self
@@ -324,6 +326,7 @@ impl SheprdWindow {
             .and_then(super::section::list_of)
             .and(self.activity.section_view);
         self.activity.tasks_listed = views.iter().any(|(_, view)| view.read(cx).has_tasks());
+        let signed_out = self.github_signed_out();
         for (id, view) in views {
             let accounts: Vec<_> = view
                 .read(cx)
@@ -341,8 +344,9 @@ impl SheprdWindow {
                 view.set_look(look.clone(), cx);
                 view.set_live(live.clone(), branches.clone(), cx);
                 view.set_terminals(terminals.clone());
+                view.set_chats(chats.clone(), cx);
                 for (target, token, login) in accounts {
-                    view.set_github(&target, token, login, cx);
+                    view.set_github(&target, token, login, signed_out, cx);
                 }
             });
         }
@@ -373,9 +377,11 @@ impl SheprdWindow {
                     }
                 }
             }
-            Event::Dispatch { request, endpoint } => {
-                self.dispatch_elsewhere(id, *request, &endpoint, cx)
-            }
+            Event::Dispatch {
+                repo_key,
+                request,
+                endpoint,
+            } => self.dispatch_elsewhere(id, &repo_key, *request, &endpoint, cx),
             Event::OpenRun {
                 endpoint, pane_id, ..
             } => {
@@ -455,7 +461,35 @@ impl SheprdWindow {
                 }
                 cx.notify();
             }
+            Event::OpenTextShortcuts => {
+                crate::settings_window::open_text_shortcuts(cx.entity().downgrade(), cx);
+            }
         }
+    }
+
+    /// How a dispatch starts a chat on this machine, as a new worktree's
+    /// chat starts; `None` while chats are off, or `herdr-acp` is not found
+    /// or too old to take the brief that carries the prompt.
+    pub(crate) fn orchestrator_chats(&self) -> Option<super::view::Chats> {
+        if !self.config.features.acp_chats {
+            return None;
+        }
+        let crate::chat::Program::Found(program) = &self.chats.program else {
+            return None;
+        };
+        if !self.chats.program_briefs {
+            return None;
+        }
+        Some(super::view::Chats {
+            program: program.clone(),
+            choice: self.chats.program_choice,
+            env: self.app_chat_env(),
+            agents: self
+                .config
+                .chat
+                .agents
+                .filter(sheprd_chat_protocol::Agent::ALL),
+        })
     }
 
     /// Sets `request` up for host `endpoint` as smart dispatch does, then
@@ -463,6 +497,7 @@ impl SheprdWindow {
     fn dispatch_elsewhere(
         &mut self,
         id: ViewId,
+        repo_key: &str,
         mut request: super::DispatchRequest,
         endpoint: &str,
         cx: &mut Context<Self>,
@@ -472,7 +507,7 @@ impl SheprdWindow {
             .orchestrator_view(id)
             .is_some_and(|view| view.read(cx).target() != Some(shown))
         {
-            self.tell_orchestrator(id, super::Error::HostNotShown, cx);
+            self.tell_orchestrator_dispatch_error(id, repo_key, super::Error::HostNotShown, cx);
             return;
         }
         let set_up = self
@@ -497,13 +532,15 @@ impl SheprdWindow {
                 ))
             });
         let Some((label, elsewhere)) = set_up else {
-            self.tell_orchestrator(id, super::Error::HostCannotTake, cx);
+            self.tell_orchestrator_dispatch_error(id, repo_key, super::Error::HostCannotTake, cx);
             return;
         };
         crate::dispatch::History::update(cx, |history| history.record(&label, endpoint));
         request.elsewhere = Some(elsewhere);
         if let Some(view) = self.orchestrator_view(id).cloned() {
-            view.update(cx, |view, _| view.dispatch_elsewhere(request));
+            view.update(cx, |view, cx| {
+                view.dispatch_elsewhere(repo_key, request, cx)
+            });
         }
     }
 
@@ -620,6 +657,21 @@ impl SheprdWindow {
             view.update(cx, |view, cx| view.report(error, cx));
         }
     }
+
+    /// Settles a pending remote dispatch on `repo_key` that could not be set up.
+    fn tell_orchestrator_dispatch_error(
+        &self,
+        id: ViewId,
+        repo_key: &str,
+        error: super::Error,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.orchestrator_view(id).cloned() {
+            view.update(cx, |view, cx| {
+                view.report_dispatch_error(repo_key, error, cx)
+            });
+        }
+    }
 }
 
 /// Whether the orchestrator's scripts run on `target`: the local session or
@@ -628,7 +680,7 @@ pub(super) fn scripts_run_on(target: &ConnectTarget) -> bool {
     sheprd_remote::teleport::Host::new(target).is_ok()
 }
 
-fn same_run_host(left: &ConnectTarget, right: &ConnectTarget) -> bool {
+pub(super) fn same_run_host(left: &ConnectTarget, right: &ConnectTarget) -> bool {
     match (
         sheprd_remote::teleport::Host::new(left),
         sheprd_remote::teleport::Host::new(right),

@@ -366,29 +366,160 @@ pub(super) async fn origins(State(state): State<Shared>, _device: Device) -> Jso
     Json(json!({ "origins": state.origins() }))
 }
 
+#[derive(Deserialize)]
+pub(super) struct CommandTarget {
+    context_epoch: Option<String>,
+}
+
 pub(super) async fn command(
     State(state): State<Shared>,
     device: Device,
     TypedFrom(origin): TypedFrom,
     Path(pane): Path<String>,
+    axum::extract::Query(target): axum::extract::Query<CommandTarget>,
     Json(command): Json<Command>,
 ) -> Result<Json<Value>, ApiError> {
     // A phone names only pictures it uploaded, never a path here, and the
-    // connection says where it typed, whatever the phone claims.
+    // connection says where it typed, whatever the phone claims. Only
+    // whether the person spoke comes from the phone.
     let command = match command {
+        Command::EditQueued {
+            id,
+            edit_token,
+            text,
+            keep,
+            attachments,
+        } => {
+            if attachments.len() > 4 {
+                return Err(ApiError::Invalid("too many new photos"));
+            }
+            Command::EditQueued {
+                id,
+                edit_token,
+                text,
+                keep,
+                attachments: state.uploads.resolve(&attachments, now_ms())?,
+            }
+        }
+        Command::AnswerWithFile {
+            permission,
+            file_token,
+            text,
+            attachment,
+        } => {
+            let scope = super::uploads::AnswerScope {
+                device: device.0,
+                pane: pane.clone(),
+                permission,
+                token: file_token,
+            };
+            let path = state
+                .uploads
+                .scoped_path(&attachment.path, now_ms(), Some(&scope))?;
+            Command::AnswerWithFile {
+                permission,
+                file_token,
+                text,
+                attachment: sheprd_chat_protocol::Attachment {
+                    path: path.to_string_lossy().into_owned(),
+                },
+            }
+        }
+        Command::BoundPrompt { .. } => return Err(ApiError::Invalid("local automation only")),
+        Command::ReportWorker { .. } => return Err(ApiError::Invalid("local chats only")),
+        Command::DeliverPrompt { .. } => {
+            return Err(ApiError::Invalid("use the delivery endpoint"));
+        }
         Command::Prompt {
-            text, attachments, ..
+            text,
+            attachments,
+            origin: claimed,
         } => Command::Prompt {
             text,
             attachments: state.uploads.resolve(&attachments, now_ms())?,
-            origin: Some(TypedFrom::authenticated(origin, &device.0)),
+            origin: Some(TypedFrom::prompt(origin, claimed.as_ref(), &device.0)),
         },
         command => command,
     };
-    let rejected = state.hub.command(&pane, command).await?;
+    // A queued row or question may outlive a connection. Check the same
+    // chat we will write to, so a replacement (including an older adapter)
+    // never receives an unadvertised command. ACP rechecks on application.
+    let chat = state
+        .hub
+        .chat(&pane)
+        .ok_or(crate::hub::Error::UnknownChat)?;
+    let stale = match &command {
+        Command::EditQueued { id, edit_token, .. } => chat.read(|t| {
+            t.read_only
+                || !t.queued.iter().any(|q| {
+                    q.id == *id
+                        && q.edit_token == Some(*edit_token)
+                        && !q.steered
+                        && q.guest.is_none()
+                })
+        }),
+        Command::AnswerWithFile {
+            permission,
+            file_token,
+            ..
+        } => chat.read(|t| !accepts_answer_file(t, *permission, *file_token)),
+        _ => false,
+    };
+    if stale {
+        return Ok(Json(
+            json!({ "rejected": "This message or question changed. Check the chat." }),
+        ));
+    }
+    let rejected = chat
+        .command_for_epoch(command, target.context_epoch.as_deref())
+        .await?;
     Ok(Json(
         json!({ "rejected": rejected.map(|rejection| rejection.to_string()) }),
     ))
+}
+
+fn accepts_answer_file(
+    transcript: &sheprd_chat_protocol::Transcript,
+    permission: sheprd_chat_protocol::PermissionId,
+    token: sheprd_chat_protocol::CommandId,
+) -> bool {
+    !transcript.read_only
+        && transcript.permissions.iter().any(|p| {
+            p.id == permission && p.question.as_ref().and_then(|q| q.file_token) == Some(token)
+        })
+}
+
+#[derive(Deserialize)]
+pub(super) struct AnswerFile {
+    name: String,
+}
+
+pub(super) async fn answer_file(
+    State(state): State<Shared>,
+    Device(device): Device,
+    Path((pane, permission, token)): Path<(String, u64, uuid::Uuid)>,
+    axum::extract::Query(file): axum::extract::Query<AnswerFile>,
+    bytes: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let scope = super::uploads::AnswerScope {
+        device,
+        pane,
+        permission: sheprd_chat_protocol::PermissionId(permission),
+        token: sheprd_chat_protocol::CommandId(token),
+    };
+    let chat = state.hub.chat(&scope.pane).ok_or(ApiError::NotFound)?;
+    if bytes.is_empty() || !chat.read(|t| accepts_answer_file(t, scope.permission, scope.token)) {
+        return Err(ApiError::Invalid("empty file or inactive question"));
+    }
+    let id = crate::auth::random_id()?;
+    let id = tokio::task::spawn_blocking(move || {
+        state
+            .uploads
+            .store_answer(scope, id, &file.name, &bytes, now_ms())
+    })
+    .await
+    .map_err(|_| ApiError::Invalid("the upload was interrupted"))??;
+    Ok(Json(json!({ "id": id })))
 }
 
 pub(super) async fn upload(
@@ -413,6 +544,22 @@ pub(super) async fn snapshot(
     _device: Device,
     bytes: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    store_image(&state, bytes).await
+}
+
+/// `POST /api/v2/uploads`: stores a picture before its workspace or chat
+/// pane exists (such as a screenshot from the share sheet), returning the
+/// opaque upload id that `POST /api/v2/creations`, `/api/v2/workspaces`,
+/// or `/api/v2/workspaces/{workspace}/chats` attaches to its first prompt.
+pub(super) async fn upload_image(
+    State(state): State<Shared>,
+    _device: Device,
+    bytes: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    store_image(&state, bytes).await
+}
+
+async fn store_image(state: &Shared, bytes: axum::body::Bytes) -> Result<Json<Value>, ApiError> {
     let id = crate::auth::random_id()?;
     let stored = state.clone();
     let id = tokio::task::spawn_blocking(move || stored.uploads.store(id, &bytes, now_ms()))
@@ -445,6 +592,7 @@ pub(super) async fn create_workspace(
             agent,
             branch: branch.as_deref(),
             cwd: &request.cwd,
+            separate: false,
             session: None,
             title: None,
         })
@@ -477,8 +625,13 @@ pub(crate) async fn check_new_workspace(
         return Err(ApiError::Folder);
     }
     let branch = branch.trim();
-    if !branch.is_empty() && !valid_branch(branch) {
-        return Err(ApiError::Invalid("that is not a valid branch name"));
+    if !branch.is_empty() {
+        if state.demo {
+            return Err(ApiError::Invalid("demo mode does not create git worktrees"));
+        }
+        if !valid_branch(branch) {
+            return Err(ApiError::Invalid("that is not a valid branch name"));
+        }
     }
     Ok((agent, (!branch.is_empty()).then(|| branch.to_owned())))
 }
@@ -526,6 +679,8 @@ pub(super) async fn start_chat(
 pub(super) struct ActivityMode {
     #[serde(default)]
     single: bool,
+    #[serde(default)]
+    pr_ready: bool,
     epoch: Option<uuid::Uuid>,
 }
 
@@ -552,6 +707,7 @@ pub(super) async fn register_apns(
         );
         stored.apply(update);
         stored.single_activity = mode.single;
+        stored.pr_ready = mode.pr_ready;
         stored.activity_epoch = mode.epoch;
         let value = stored
             .to_stored()

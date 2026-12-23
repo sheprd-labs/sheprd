@@ -95,6 +95,19 @@ fn a_nearby_code_shows_while_the_qr_waits_for_the_claim() {
         pairing.phase(),
         Phase::Showing { nearby_code: Some(code), .. } if code == "906492"
     ));
+    // Once a nearby device holds the code, poll faster so hosts and Allow appear promptly.
+    assert!(
+        pairing
+            .next(now + POLL + Duration::from_millis(100))
+            .is_none()
+    );
+    let faster = pairing.next(now + POLL + NEARBY_POLL).unwrap();
+    assert_eq!(
+        faster.request,
+        Request::Pairing {
+            id: PairingId("p1".into())
+        }
+    );
 }
 
 #[test]
@@ -183,6 +196,7 @@ fn a_claim_asks_the_user_and_allow_waits_for_approval() {
             allow: true,
             code: "428913".into(),
             hosts: Vec::new(),
+            declined: Vec::new(),
             share_github: true,
             fleet: None,
         }
@@ -232,6 +246,8 @@ fn deny_ends_the_pairing() {
             fleet: None,
         })),
     );
+    // Hosts the dialog left unticked go with an Allow only.
+    pairing.set_declined(vec![control::hosts::HostId("ssh:gpu".into())]);
     pairing.answer(false);
     assert_eq!(
         step(
@@ -244,6 +260,7 @@ fn deny_ends_the_pairing() {
             allow: false,
             code: "000111".into(),
             hosts: Vec::new(),
+            declined: Vec::new(),
             share_github: true,
             fleet: None,
         }

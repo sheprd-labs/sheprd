@@ -1,23 +1,47 @@
 //! The index, open: the schema, writes from a scan, and the reads the CLI
 //! and the app need (sessions, events, activity).
+mod files;
+mod habits;
 mod overlap;
+mod resume;
+mod search;
+pub(crate) mod usage;
+pub use files::{FileActivityQuery, FileTouch, SessionFileActivity};
 pub use overlap::{Overlap, OverlapCache, OverlapPoint};
+pub use search::{SearchQuery, SessionMatch};
 
 use crate::{
     Error, Host, Result,
     model::{Activity, Event, EventKind, Session, Visibility},
     parse::{Meta, Parser},
+    usage::Usage,
 };
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use sheprd_client::herdr::AgentKind;
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// The newest schema this build reads and writes.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 /// The most sessions or events one read returns.
 pub const MAX_LIMIT: usize = 1000;
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Result of a SQLite `PRAGMA wal_checkpoint(...)` call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WalCheckpoint {
+    /// Non-zero when a reader prevented all frames from being checkpointed.
+    pub busy: i64,
+    /// Total frames currently in the WAL file.
+    pub log_frames: i64,
+    /// Frames successfully moved from the WAL back into the database file.
+    pub checkpointed_frames: i64,
+}
 
 /// `hosts.kind` is `local` for the machine that wrote the row, `peer` for
 /// another Sheprd's, and `ssh` for a machine read over SSH. Events keep
@@ -84,6 +108,12 @@ CREATE TABLE IF NOT EXISTS file_cursors (
 );
 ";
 
+/// Covering indexes for daily activity, overlap peaks, and per-session recounts.
+const PERF_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS events_at_kind_session ON events(at, kind, session_id);
+CREATE INDEX IF NOT EXISTS events_session_kind ON events(session_id, kind);
+";
+
 const COLUMNS: &str = "s.session_id, s.host_id, h.label, s.agent, s.native_id, s.user, s.title, \
      s.model, s.cwd, s.branch, s.agent_version, s.started_at, s.updated_at, s.messages, \
      s.user_messages, s.tool_calls, s.errors, s.tokens_in, s.tokens_out, s.visibility";
@@ -97,12 +127,96 @@ pub(crate) struct Cursor {
     pub ident: String,
     pub offset: u64,
     pub parser: Parser,
+    /// Whether the file's usage was counted from its start; a cursor kept
+    /// before usage was recorded has its file's usage read once more.
+    pub counted: bool,
 }
 
 /// The index, open.
 #[derive(Debug)]
 pub struct Store {
     pub(crate) connection: Connection,
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+/// Enable WAL mode without failing on simultaneous first-open races, where
+/// SQLite returns `SQLITE_BUSY` immediately instead of waiting `busy_timeout`.
+fn enable_wal(connection: &Connection) -> rusqlite::Result<()> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection.pragma_query_value::<String, _>(None, "journal_mode", |row| row.get(0)) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => return Ok(()),
+            Ok(_) => {}
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        match connection.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Read `PRAGMA user_version`, retrying briefly on `SQLITE_BUSY`/`SQLITE_LOCKED`
+/// when racing a simultaneous first-open WAL transition.
+fn query_user_version(connection: &Connection) -> rusqlite::Result<i64> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection.pragma_query_value(None, "user_version", |row| row.get(0)) {
+            Ok(version) => return Ok(version),
+            Err(error) if is_busy(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// A read-only transaction: one consistent WAL snapshot without acquiring the
+/// SQLite write lock.
+pub(crate) fn read_transaction(connection: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(connection, TransactionBehavior::Deferred)
+}
+
+fn configure_connection(connection: &mut Connection, read_only: bool) -> Result<()> {
+    connection.set_transaction_behavior(if read_only {
+        TransactionBehavior::Deferred
+    } else {
+        TransactionBehavior::Immediate
+    });
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    if read_only {
+        connection.pragma_update(None, "query_only", true)?;
+        connection.pragma_update(None, "cache_size", -4000)?;
+    } else {
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "cache_size", -8000)?;
+    }
+    Ok(())
+}
+
+fn has_perf_indexes(connection: &Connection) -> Result<bool> {
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM sqlite_master
+         WHERE type = 'index' AND name IN ('events_at_kind_session', 'events_session_kind')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count == 2)
 }
 
 impl Store {
@@ -113,15 +227,114 @@ impl Store {
         Self::with(Connection::open(path)?)
     }
 
+    /// Opens an existing, migrated index for reads without taking a write lock
+    /// or creating the file. Returns `Ok(None)` when the index does not yet
+    /// exist or has not yet been migrated to [`SCHEMA_VERSION`].
+    pub fn open_read_only(path: &Path) -> Result<Option<Self>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut connection = match Connection::open_with_flags(path, flags) {
+            Ok(connection) => connection,
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::CannotOpen =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        configure_connection(&mut connection, true)?;
+        let found = query_user_version(&connection)?;
+        if found > SCHEMA_VERSION {
+            return Err(Error::NewerSchema {
+                found,
+                known: SCHEMA_VERSION,
+            });
+        }
+        if found < SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(Some(Self { connection }))
+    }
+
+    /// Opens `path` read-only when already initialized at [`SCHEMA_VERSION`],
+    /// falling back to [`Self::open`] to create or migrate it on first run.
+    pub fn open_for_read(path: &Path) -> Result<Self> {
+        if let Some(store) = Self::open_read_only(path)? {
+            return Ok(store);
+        }
+        Self::open(path)
+    }
+
+    /// Runs a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on this connection.
+    pub fn wal_checkpoint_passive(&self) -> Result<WalCheckpoint> {
+        self.wal_checkpoint("PASSIVE")
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(RESTART)` with a bounded `busy_timeout`,
+    /// falling back to `PASSIVE` if a reader is still active when `timeout`
+    /// expires. Used to bound WAL growth under continuous reader saturation.
+    pub fn wal_checkpoint_restart_bounded(&self, timeout: Duration) -> Result<WalCheckpoint> {
+        let _ = self.connection.busy_timeout(timeout);
+        let result = self.wal_checkpoint("RESTART");
+        let _ = self.connection.busy_timeout(BUSY_TIMEOUT);
+        match result {
+            Ok(cp) if cp.busy == 0 => Ok(cp),
+            Ok(_) | Err(_) => self.wal_checkpoint_passive(),
+        }
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` on this connection (clean shutdown).
+    pub fn wal_checkpoint_truncate(&self) -> Result<WalCheckpoint> {
+        self.wal_checkpoint("TRUNCATE")
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` without waiting on `busy_timeout`.
+    ///
+    /// If another reader is mid-query during shutdown, returns immediately and
+    /// falls back to a non-blocking `PASSIVE` checkpoint so shutdown never
+    /// stalls for `busy_timeout`.
+    pub fn wal_checkpoint_truncate_nowait(&self) -> Result<WalCheckpoint> {
+        let _ = self.connection.busy_timeout(Duration::ZERO);
+        let result = self.wal_checkpoint("TRUNCATE");
+        let _ = self.connection.busy_timeout(BUSY_TIMEOUT);
+        match result {
+            Ok(cp) if cp.busy == 0 => Ok(cp),
+            Ok(_) | Err(_) => self.wal_checkpoint_passive(),
+        }
+    }
+
+    fn wal_checkpoint(&self, mode: &str) -> Result<WalCheckpoint> {
+        let sql = format!("PRAGMA wal_checkpoint({mode})");
+        let checkpoint = self.connection.query_row(&sql, [], |row| {
+            Ok(WalCheckpoint {
+                busy: row.get(0)?,
+                log_frames: row.get(1)?,
+                checkpointed_frames: row.get(2)?,
+            })
+        })?;
+        Ok(checkpoint)
+    }
+
     #[cfg(test)]
     pub(crate) fn in_memory() -> Result<Self> {
         Self::with(Connection::open_in_memory()?)
     }
 
     fn with(mut connection: Connection) -> Result<Self> {
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        connection.pragma_update(None, "journal_mode", "wal")?;
+        configure_connection(&mut connection, false)?;
+        enable_wal(&connection)?;
+        let found = query_user_version(&connection)?;
+        if found > SCHEMA_VERSION {
+            return Err(Error::NewerSchema {
+                found,
+                known: SCHEMA_VERSION,
+            });
+        }
+        if found == SCHEMA_VERSION && has_perf_indexes(&connection)? {
+            return Ok(Self { connection });
+        }
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let found: i64 = transaction.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if found > SCHEMA_VERSION {
@@ -133,50 +346,73 @@ impl Store {
         if found < 1 {
             transaction.execute_batch(SCHEMA_V1)?;
         }
+        // Before replication's migration, which journals each session's
+        // usage along with its events.
+        if found < 4 {
+            usage::migrate(&transaction)?;
+        }
         if found < 2 {
             crate::sync::storage::migrate(&transaction)?;
         }
         if found < 3 {
             crate::sync::tags::migrate(&transaction)?;
         }
-        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.execute_batch(PERF_INDEXES)?;
+        if found < SCHEMA_VERSION {
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         transaction.commit()?;
         Ok(Self { connection })
     }
 
     /// Records `host` as seen at `now` (Unix milliseconds).
     pub(crate) fn host(&self, host: &Host, kind: &str, now: i64) -> Result<()> {
-        self.connection.execute(
+        let mut statement = self.connection.prepare_cached(
             "INSERT INTO hosts (host_id, label, os, kind, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(host_id) DO UPDATE SET label = ?2, os = ?3, kind = ?4, last_seen_at = ?5",
-            params![host.id, host.label, host.os, kind, now],
         )?;
+        statement.execute(params![host.id, host.label, host.os, kind, now])?;
         Ok(())
     }
 
-    pub(crate) fn cursor(&self, host_id: &str, path: &str) -> Result<Option<Cursor>> {
-        let row = self
-            .connection
-            .query_row(
-                "SELECT session_id, ident, offset, parser FROM file_cursors
-                 WHERE host_id = ?1 AND path = ?2",
-                params![host_id, path],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                    ))
-                },
-            )
+    /// Lightweight check of `(ident, offset)` without decoding the parser state.
+    /// Only a cursor that counted its file's usage can skip the file.
+    pub(crate) fn cursor_head(&self, host_id: &str, path: &str) -> Result<Option<(String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT ident, offset FROM file_cursors
+             WHERE host_id = ?1 AND path = ?2 AND counted = 1",
+        )?;
+        let row = statement
+            .query_row(params![host_id, path], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .optional()?;
-        row.map(|(session_id, ident, offset, parser)| {
+        Ok(row.map(|(ident, offset)| (ident, u64::try_from(offset).unwrap_or_default())))
+    }
+
+    pub(crate) fn cursor(&self, host_id: &str, path: &str) -> Result<Option<Cursor>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT session_id, ident, offset, parser, counted FROM file_cursors
+             WHERE host_id = ?1 AND path = ?2",
+        )?;
+        let row = statement
+            .query_row(params![host_id, path], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            })
+            .optional()?;
+        row.map(|(session_id, ident, offset, parser, counted)| {
             Ok(Cursor {
                 session_id,
                 ident,
                 offset: u64::try_from(offset).unwrap_or_default(),
                 parser: serde_json::from_str(&parser).map_err(Error::State)?,
+                counted,
             })
         })
         .transpose()
@@ -196,7 +432,9 @@ impl Store {
                 "DELETE FROM events WHERE session_id = ?1",
                 [update.cursor.session_id.as_str()],
             )?;
+            usage::delete(&transaction, &update.cursor.session_id)?;
         }
+        usage::insert(&transaction, &update.cursor.session_id, update.usage)?;
         let mut added = 0;
         {
             let mut insert = transaction.prepare_cached(
@@ -220,13 +458,14 @@ impl Store {
             update.host,
             &update.cursor.session_id,
             update.events,
+            update.usage,
             update.restart,
         )?;
         transaction.execute(
-            "INSERT INTO file_cursors (host_id, path, session_id, ident, offset, parser)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO file_cursors (host_id, path, session_id, ident, offset, parser, counted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)
              ON CONFLICT(host_id, path) DO UPDATE SET
-                session_id = ?3, ident = ?4, offset = ?5, parser = ?6",
+                session_id = ?3, ident = ?4, offset = ?5, parser = ?6, counted = 1",
             params![
                 update.host.id,
                 update.path,
@@ -327,6 +566,20 @@ pub(crate) fn session_on(connection: &Connection, session_id: &str) -> Result<Op
         .flatten())
 }
 
+fn event(row: &Row<'_>) -> rusqlite::Result<Option<Event>> {
+    let kind: String = row.get(2)?;
+    let Some(kind) = EventKind::parse(&kind) else {
+        return Ok(None);
+    };
+    Ok(Some(Event {
+        seq: row.get(0)?,
+        at: row.get(1)?,
+        kind,
+        tool: row.get(3)?,
+        text: row.get(4)?,
+    }))
+}
+
 pub(crate) fn events_on(
     connection: &Connection,
     session_id: &str,
@@ -339,19 +592,7 @@ pub(crate) fn events_on(
     )?;
     let rows = statement.query_map(
         params![session_id, from, limit.min(MAX_LIMIT) as i64],
-        |row| {
-            let kind: String = row.get(2)?;
-            let Some(kind) = EventKind::parse(&kind) else {
-                return Ok(None);
-            };
-            Ok(Some(Event {
-                seq: row.get(0)?,
-                at: row.get(1)?,
-                kind,
-                tool: row.get(3)?,
-                text: row.get(4)?,
-            }))
-        },
+        event,
     )?;
     let mut events = Vec::new();
     for row in rows {
@@ -367,6 +608,9 @@ pub(crate) struct Update<'a> {
     pub path: &'a str,
     pub cursor: &'a Cursor,
     pub events: &'a [Event],
+    /// What the file's new replies used; all of the file's after a restart
+    /// or when its usage is first counted.
+    pub usage: &'a [Usage],
     pub restart: bool,
 }
 
@@ -412,17 +656,29 @@ fn upsert_session(transaction: &Transaction<'_>, update: &Update<'_>) -> Result<
 }
 
 pub(crate) fn recount(transaction: &Transaction<'_>, session_id: &str) -> Result<()> {
-    transaction.execute(
-        "UPDATE sessions SET
-            messages = (SELECT count(*) FROM events
-                WHERE session_id = ?1 AND kind IN ('user', 'agent')),
-            user_messages = (SELECT count(*) FROM events WHERE session_id = ?1 AND kind = 'user'),
-            tool_calls = (SELECT count(*) FROM events
-                WHERE session_id = ?1 AND kind = 'tool_call'),
-            errors = (SELECT count(*) FROM events WHERE session_id = ?1 AND kind = 'error')
-         WHERE session_id = ?1",
-        [session_id],
+    let mut statement = transaction.prepare_cached(
+        "SELECT
+            coalesce(sum(CASE WHEN kind IN ('user', 'agent') THEN 1 ELSE 0 END), 0),
+            coalesce(sum(CASE WHEN kind = 'user' THEN 1 ELSE 0 END), 0),
+            coalesce(sum(CASE WHEN kind = 'tool_call' THEN 1 ELSE 0 END), 0),
+            coalesce(sum(CASE WHEN kind = 'error' THEN 1 ELSE 0 END), 0)
+         FROM events WHERE session_id = ?1",
     )?;
+    let (messages, user_messages, tool_calls, errors): (i64, i64, i64, i64) = statement
+        .query_row([session_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+    let mut update = transaction.prepare_cached(
+        "UPDATE sessions SET messages = ?2, user_messages = ?3, tool_calls = ?4, errors = ?5
+         WHERE session_id = ?1",
+    )?;
+    update.execute(params![
+        session_id,
+        messages,
+        user_messages,
+        tool_calls,
+        errors
+    ])?;
     Ok(())
 }
 

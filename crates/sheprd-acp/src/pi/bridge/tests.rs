@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::harness::tests::{file_name, file_uri};
 
+mod recovery;
 mod steering;
 mod streaming;
 
@@ -151,6 +152,24 @@ fn a_refused_prompt_fails_at_once() {
 }
 
 #[test]
+fn a_prompt_refused_without_a_key_fails_as_needing_sign_in() {
+    let mut bridge = opened();
+    let outs = bridge.on_session(request(
+        2,
+        "session/prompt",
+        json!({"sessionId": SESSION, "prompt": [{"type": "text", "text": "x"}]}),
+    ));
+    let command = harness(&outs[0]);
+    // What pi 1.5 answers with no key or login for the model.
+    let error = "No API key found for the selected model.\n\nUse /login to log into a provider via OAuth or API key. See:\n  /pi/docs/providers.md";
+    let refusal = json!({"type": "response", "id": command["id"], "command": "prompt", "success": false, "error": error});
+    let outs = bridge.on_harness(&refusal);
+    let error = response(&outs[0], 2).as_ref().unwrap_err();
+    assert_eq!(error.code, wire::Error::auth_required().code);
+    assert_eq!(error.message, "No API key found for the selected model.");
+}
+
+#[test]
 fn a_turn_streams_and_ends_from_how_pi_stopped() {
     let mut bridge = opened();
     prompt(&mut bridge, 2);
@@ -204,7 +223,7 @@ fn a_run_too_long_to_buffer_ends_the_turn_as_the_whole_line_would() {
         json!({"role": "assistant", "stopReason": "aborted", "usage": usage}),
         json!({"role": "assistant", "stopReason": "error", "errorMessage": "overloaded", "usage": usage}),
     ] {
-        let line = json!({"type": "agent_end", "messages": [
+        let line = json!({"type": "agent_end", "willRetry": false, "messages": [
             {"role": "user", "content": [{"type": "text", "text": "Record it"}]},
             {"role": "toolResult", "content": [{"type": "image", "data": picture, "mimeType": "image/png"}]},
             {"role": "assistant", "stopReason": "toolUse", "usage": usage, "content": [{"type": "text", "text": "Taking a screenshot"}]},
@@ -247,6 +266,8 @@ fn cancelling_aborts_and_the_turn_ends_cancelled() {
     let outs = bridge.on_harness(&json!({"type": "agent_end", "messages": [
         {"role": "assistant", "stopReason": "error", "errorMessage": "401 invalid key"},
     ]}));
+    assert!(outs.is_empty(), "pi may still recover");
+    let outs = bridge.on_harness(&json!({"type": "agent_settled"}));
     assert_eq!(
         response(&outs[0], 2).as_ref().unwrap_err().message,
         "401 invalid key"

@@ -1,9 +1,14 @@
 //! `chat`: the native views of `herdr-acp` chats over their panes.
-use super::{Args, CliError, Switch, unknown};
+use super::{Args, ChatRailCommand, CliError, Switch, unknown};
 use std::ffi::OsString;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatCommand {
+    Inbox {
+        pane: Option<String>,
+        action: Option<sheprd_chat_protocol::inbox::Action>,
+        until_ms: Option<u64>,
+    },
     /// The window's chat panes and how each shows.
     Status,
     /// Open a tab running a chat with `agent`, else the caller's own
@@ -14,6 +19,29 @@ pub enum ChatCommand {
         pane: Option<String>,
         /// A brief it starts with, as another agent's first prompt.
         brief: Option<BriefSource>,
+        no_push: bool,
+    },
+    NewSpace {
+        agent: Option<sheprd_chat_protocol::Agent>,
+        label: String,
+        brief: Option<BriefSource>,
+        no_push: bool,
+        /// The host to create the space on, by ID or label; absent, the
+        /// caller's.
+        host: Option<String>,
+    },
+    /// List the earlier sessions of a project a chat can continue, or
+    /// continue one, by its session id, in a new chat tab.
+    Resume {
+        /// The pane whose folder names the project and whose workspace the
+        /// chat opens in, else the caller's.
+        pane: Option<String>,
+        /// The project's folder, else the pane's, else the caller's own.
+        cwd: Option<String>,
+        /// The session to continue; none lists them.
+        session: Option<String>,
+        /// List every project's sessions.
+        all: bool,
     },
     /// Move a pane's terminal agent into a chat there.
     Convert {
@@ -22,8 +50,21 @@ pub enum ChatCommand {
     },
     /// The person's text shortcuts, which every chat's composer offers.
     Shortcuts,
+    Commands {
+        pane: Option<String>,
+    },
+    /// The agent's previous prompt suggestions in this chat.
+    Suggestions {
+        pane: Option<String>,
+    },
     /// Star or unstar a pane's agent.
     Favorite {
+        switch: Switch,
+        /// The pane, else the caller's own.
+        pane: Option<String>,
+    },
+    /// Turn Auto on or off in a pane's chat.
+    Auto {
         switch: Switch,
         /// The pane, else the caller's own.
         pane: Option<String>,
@@ -37,9 +78,25 @@ pub enum ChatCommand {
     /// The pull requests the caller's chat lists in its rail, as the agent
     /// of that chat.
     PullRequests(ChatPrCommand),
+    /// Agent-authored panels in the caller's chat right sidebar.
+    Rail(ChatRailCommand),
+    /// Open voice mode over a pane's chat (`On`), or end it (`Off`).
+    Voice {
+        switch: Switch,
+        /// The pane, else the caller's own.
+        pane: Option<String>,
+    },
     /// Show the chat view over a pane (`On`), or its terminal (`Off`).
     View {
         switch: Switch,
+        /// The pane, else the caller's own.
+        pane: Option<String>,
+    },
+    /// List a chat's available ACP agents and models, or switch its agent
+    /// and/or model.
+    Switch {
+        agent: Option<sheprd_chat_protocol::Agent>,
+        model: Option<String>,
         /// The pane, else the caller's own.
         pane: Option<String>,
     },
@@ -82,30 +139,166 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
     };
     let switch = match verb.to_str() {
         Some("status" | "list") => return Ok(ChatCommand::Status),
+        Some("push") => {
+            use sheprd_chat_protocol::inbox::Action;
+            let pane = args.text_option("--pane")?;
+            let action = match args.optional_text()?.as_deref() {
+                None => None,
+                Some("on") => Some(Action::UnmutePush),
+                Some("off") => Some(Action::MutePush),
+                _ => return Err(CliError::InvalidValue("chat push")),
+            };
+            return Ok(ChatCommand::Inbox {
+                pane,
+                action,
+                until_ms: None,
+            });
+        }
+        Some("inbox") => {
+            use sheprd_chat_protocol::inbox::Action;
+            let pane = args.text_option("--pane")?;
+            let until_ms = args
+                .text_option("--until-ms")?
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| CliError::InvalidValue("--until-ms"))
+                })
+                .transpose()?;
+            let action = match args.optional_text()?.as_deref() {
+                None => None,
+                Some("settle") => Some(Action::Settle),
+                Some("snooze") => Some(Action::Snooze),
+                Some("wake" | "reopen") => Some(Action::Wake),
+                Some("undo") => Some(Action::Undo),
+                Some("cancel") => Some(Action::Cancel),
+                Some("failover") => {
+                    let agent = args
+                        .optional_text()?
+                        .ok_or(CliError::InvalidValue("AGENT"))?
+                        .to_ascii_lowercase()
+                        .parse()
+                        .map_err(|_| CliError::InvalidValue("AGENT"))?;
+                    Some(Action::RequestFailover(agent))
+                }
+                _ => return Err(CliError::InvalidValue("chat inbox")),
+            };
+            if (action == Some(Action::Snooze)) != until_ms.is_some() {
+                return Err(CliError::InvalidValue("--until-ms"));
+            }
+            return Ok(ChatCommand::Inbox {
+                pane,
+                action,
+                until_ms,
+            });
+        }
         Some("shortcuts") => return Ok(ChatCommand::Shortcuts),
+        Some("commands") => {
+            return Ok(ChatCommand::Commands {
+                pane: args.text_option("--pane")?,
+            });
+        }
+        Some("suggestions") => {
+            return Ok(ChatCommand::Suggestions {
+                pane: args.text_option("--pane")?,
+            });
+        }
         Some("pr") => return pull_requests(args).map(ChatCommand::PullRequests),
+        Some("rail") => return super::rail::rail(args).map(ChatCommand::Rail),
         Some("new") => {
             let pane = args.text_option("--pane")?;
+            let space = args.text_option("--new-space")?;
+            let host = args.text_option("--host")?;
+            let no_push = args.flag("--no-push");
             let brief = brief(args)?;
+            if no_push && brief.is_none() {
+                return Err(CliError::MissingArgument {
+                    command: "chat new --no-push",
+                    what: "--prompt or --prompt-file",
+                });
+            }
             let agent = args
                 .optional_text()?
                 .map(|agent| agent.parse())
                 .transpose()
                 .map_err(|_| CliError::InvalidValue("AGENT"))?;
-            return Ok(ChatCommand::New { agent, pane, brief });
+            if let Some(label) = space {
+                if pane.is_some() {
+                    return Err(CliError::Conflicting("--pane", "--new-space"));
+                }
+                return Ok(ChatCommand::NewSpace {
+                    agent,
+                    label,
+                    brief,
+                    no_push,
+                    host,
+                });
+            }
+            if host.is_some() {
+                return Err(CliError::MissingArgument {
+                    command: "chat new --host",
+                    what: "--new-space",
+                });
+            }
+            return Ok(ChatCommand::New {
+                agent,
+                pane,
+                brief,
+                no_push,
+            });
+        }
+        Some("resume") => {
+            let pane = args.text_option("--pane")?;
+            let cwd = args.text_option("--cwd")?;
+            let all = args.flag("--all");
+            let session = args.optional_text()?;
+            if all && (cwd.is_some() || session.is_some()) {
+                return Err(CliError::Conflicting(
+                    "--all",
+                    if cwd.is_some() { "--cwd" } else { "SESSION" },
+                ));
+            }
+            return Ok(ChatCommand::Resume {
+                pane,
+                cwd,
+                session,
+                all,
+            });
         }
         Some("favorite") => {
             let (switch, pane) = pane_switch(args, "chat favorite")?;
             return Ok(ChatCommand::Favorite { switch, pane });
         }
+        Some("auto") => {
+            let (switch, pane) = pane_switch(args, "chat auto")?;
+            return Ok(ChatCommand::Auto { switch, pane });
+        }
         Some("unread") => {
             let (switch, pane) = pane_switch(args, "chat unread")?;
             return Ok(ChatCommand::Unread { switch, pane });
+        }
+        Some("voice") => {
+            let (switch, pane) = pane_switch(args, "chat voice")?;
+            return Ok(ChatCommand::Voice { switch, pane });
         }
         Some("convert") => {
             return Ok(ChatCommand::Convert {
                 pane: args.text_option("--pane")?,
             });
+        }
+        Some("switch") => {
+            let pane = args.text_option("--pane")?;
+            let model = args.text_option("--model")?;
+            if let Some(model) = &model
+                && !crate::control::protocol::chat::valid_model(model)
+            {
+                return Err(CliError::InvalidValue("MODEL"));
+            }
+            let agent = args
+                .optional_text()?
+                .map(|agent| agent.to_ascii_lowercase().parse())
+                .transpose()
+                .map_err(|_| CliError::InvalidValue("AGENT"))?;
+            return Ok(ChatCommand::Switch { agent, model, pane });
         }
         Some("show") => Switch::On,
         Some("hide") => Switch::Off,

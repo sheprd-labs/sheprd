@@ -19,22 +19,45 @@ use std::{
 use tokio::io::join;
 
 /// How long a dialer has to finish the handshake.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
 
 /// Serves one dial until either side closes. Failures end the session
 /// alone; the log names no address or key.
 pub(super) async fn session(
     relays: Arc<Relays>,
+    relay_endpoint: String,
     incoming: Incoming,
     route: RouteId,
     served: Served,
 ) {
-    if let Err(error) = serve(&relays, incoming, route, served).await {
-        tracing::debug!(error = %error, "a relay session ended");
+    if let Err(error) = serve(&relays, &relay_endpoint, incoming, route, served).await {
+        ended(&error);
     }
 }
 
-async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Served) -> Result<()> {
+/// Logs why a session ended, at info, so a host that drops sessions says
+/// why: an SSH server turned off here looks like an unreachable host from
+/// the other side. Neither the error nor its cause names an address or key.
+pub(super) fn ended(error: &super::Error) {
+    let cause = std::error::Error::source(error).map(ToString::to_string);
+    tracing::info!(error = %error, cause = ?cause, "a relay session ended");
+}
+
+async fn serve(
+    relays: &Relays,
+    relay_endpoint: &str,
+    incoming: Incoming,
+    route: RouteId,
+    served: Served,
+) -> Result<()> {
+    // An install link's fetch: the relay itself dialed, for iOS, which
+    // fetches in the clear; it gets the shared app and nothing else.
+    if let Some(file) = relays.install_file(&incoming.key) {
+        let state_dir = served.state.auth().state_dir().to_owned();
+        return super::install::send(&state_dir, &file, incoming.send)
+            .await
+            .map_err(super::Error::Install);
+    }
     let Served { router, state, tls } = served;
     let state = &state;
     let tunnel_keys = &relays.keys.tunnel;
@@ -55,12 +78,9 @@ async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Serv
                 .as_ref()
                 .is_some_and(|fleet| crate::fleet::grants::peer(fleet, remote).is_some())
     };
-    let accepted = tokio::time::timeout(
-        HANDSHAKE,
-        stream::accept(io, tunnel_keys, responder, paired),
-    )
-    .await
-    .map_err(|_| sheprd_tunnel::Error::Closed)??;
+    let accepted = tokio::time::timeout(HANDSHAKE, stream::accept(io, responder, paired))
+        .await
+        .map_err(|_| sheprd_tunnel::Error::Closed)??;
     // A paired phone's key reaches the API whatever a fleet bundle names:
     // keys are public, and a member must not be able to divert a phone's
     // sessions by naming its key.
@@ -72,6 +92,7 @@ async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Serv
         return fleet_session(
             state,
             fleet,
+            Some(relay_endpoint),
             peer,
             (&accepted.remote, &accepted.hash),
             accepted.io,
@@ -123,7 +144,7 @@ fn paired(state: &Shared, remote: &[u8; 32]) -> bool {
 
 /// Whether `remote` is the tunnel key of a paired device that is not a
 /// desktop let in over SSH: a phone.
-fn paired_phone(state: &Shared, remote: &[u8; 32]) -> bool {
+pub(super) fn paired_phone(state: &Shared, remote: &[u8; 32]) -> bool {
     state.auth().devices().records().iter().any(|record| {
         record.ssh.is_none()
             && record
@@ -177,7 +198,7 @@ async fn ssh(
     .await;
     let mut server = tokio::net::TcpStream::connect(server)
         .await
-        .map_err(super::Error::Ssh)?;
+        .map_err(super::Error::SshServer)?;
     if let Some(first) = first {
         tokio::io::AsyncWriteExt::write_all(&mut server, &[first])
             .await
@@ -211,19 +232,29 @@ async fn ssh(
 /// desktop paired here that is no member at all. A desktop paired here
 /// over Bluetooth sends no purpose byte: its session is spliced as before,
 /// as the member only once it proved that key in an earlier session.
-async fn fleet_session(
+/// `relay_endpoint` is the relay that carried it, `None` for a direct
+/// tunnel on the local network.
+pub(super) async fn fleet_session(
     state: &Shared,
     fleet: &Arc<crate::fleet::Fleet>,
+    relay_endpoint: Option<&str>,
     peer: crate::fleet::grants::Peer,
     (remote, hash): (&[u8; 32], &[u8; 32]),
     mut tunnel: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 ) -> Result<()> {
-    use crate::control::fleet::removal::{PROOF_LEN, PURPOSE_REMOVAL, PURPOSE_SSH, proves};
+    use crate::control::fleet::removal::{
+        PROOF_LEN, PURPOSE_FOLLOW, PURPOSE_REMOVAL, PURPOSE_SSH, PURPOSE_SYNC, proves,
+    };
+    use crate::fleet::spread::mcp::PURPOSE_MCP;
+    use crate::native::chat_moves::PURPOSE;
     let mut first = [0];
     tokio::io::AsyncReadExt::read_exact(&mut tunnel, &mut first)
         .await
         .map_err(super::Error::Ssh)?;
-    if !matches!(first[0], PURPOSE_REMOVAL | PURPOSE_SSH) {
+    if !matches!(
+        first[0],
+        PURPOSE_REMOVAL | PURPOSE_SSH | PURPOSE_SYNC | PURPOSE_FOLLOW | PURPOSE_MCP | PURPOSE
+    ) {
         // No purpose byte, so no proof: the member's only if an earlier
         // session proved this key for it.
         let proven = fleet
@@ -232,6 +263,9 @@ async fn fleet_session(
             .get(&peer.member)
             .is_some_and(|keys| keys.contains(remote));
         if proven && peer.ssh {
+            if let Some(relay) = relay_endpoint {
+                fleet.peers.record_relay(peer.member, relay.to_owned());
+            }
             supersede(state, remote).await;
             return fleet_ssh(state, fleet, peer.member, Some(first[0]), tunnel).await;
         }
@@ -253,6 +287,9 @@ async fn fleet_session(
         tracing::info!("a fleet session did not prove its member's key; it ends");
         return Ok(());
     }
+    if let Some(relay) = relay_endpoint {
+        fleet.peers.record_relay(peer.member, relay.to_owned());
+    }
     // This device holds the member's tunnel key and its fleet key.
     let (proving, remote_key, member) = (fleet.clone(), *remote, peer.member);
     let kept = tokio::task::spawn_blocking(move || proving.proved(member, remote_key))
@@ -264,8 +301,29 @@ async fn fleet_session(
         supersede(state, remote).await;
     }
     match first[0] {
+        PURPOSE => {
+            if peer.ssh && !state.demo {
+                crate::native::chat_moves::serve(state, peer.member, &mut tunnel).await;
+            }
+            Ok(())
+        }
         PURPOSE_REMOVAL => {
             crate::fleet::removals::serve(fleet.clone(), &fleet.inbound, &mut tunnel).await;
+            Ok(())
+        }
+        PURPOSE_MCP => {
+            if kept {
+                crate::fleet::spread::mcp::serve(fleet.clone(), peer.member, hash, &mut tunnel)
+                    .await;
+            }
+            Ok(())
+        }
+        PURPOSE_SYNC => {
+            crate::fleet::spread::serve(fleet.clone(), peer.member, &mut tunnel).await;
+            Ok(())
+        }
+        PURPOSE_FOLLOW => {
+            crate::fleet::spread::follow(fleet.clone(), peer.member, &mut tunnel).await;
             Ok(())
         }
         _ if peer.ssh => {
@@ -302,7 +360,7 @@ async fn fleet_ssh(
     let mut changed = fleet.watch();
     let mut server = tokio::net::TcpStream::connect(server)
         .await
-        .map_err(super::Error::Ssh)?;
+        .map_err(super::Error::SshServer)?;
     // The client port the SSH server sees, as `fleet scrub` reports it.
     let client_port = server.local_addr().ok().map(|local| local.port());
     if let Some(first) = first {

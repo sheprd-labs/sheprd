@@ -3,18 +3,16 @@
 //! test can catch GPUI's stale truncation runs. Keep headless checks for geometry.
 #![allow(clippy::unwrap_used)]
 use crate::SheprdWindow;
-#[cfg(test)]
-use crate::{LiveState, WheelAccumulator};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, Bounds, ElementId, Global, GlobalElementId, InspectorElementId, LayoutId, Pixels,
     SharedString, TextLayout, Window, prelude::*, px,
 };
 #[cfg(test)]
-use gpui::{ArenaClearNeeded, Context, Entity, Modifiers, Task, point, size};
-use sheprd_client::protocol::*;
+use gpui::{ArenaClearNeeded, Entity, Modifiers, point, size};
 #[cfg(test)]
-use sheprd_client::{ConnectOptions, ConnectTarget};
+use sheprd_client::ConnectTarget;
+use sheprd_client::protocol::*;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -47,11 +45,21 @@ mod device_sessions_unfold;
 #[cfg(test)]
 mod device_tag_groups;
 #[cfg(test)]
+mod device_tag_pause;
+#[cfg(test)]
 mod devices_layout;
+#[cfg(test)]
+mod disk_line;
+#[cfg(test)]
+mod dormant_rows;
 #[cfg(test)]
 mod drafted_agents;
 #[cfg(test)]
+mod elastic_indent;
+#[cfg(test)]
 mod favorite_agents;
+#[cfg(test)]
+mod fixture_window;
 #[cfg(test)]
 mod fold_all_hosts;
 #[cfg(test)]
@@ -67,7 +75,11 @@ mod host_origin;
 #[cfg(test)]
 mod host_wash;
 #[cfg(test)]
+mod hub_worktree_depth;
+#[cfg(test)]
 mod layouts;
+#[cfg(test)]
+mod linked_spaces;
 #[cfg(test)]
 mod listening_ports;
 #[cfg(test)]
@@ -75,13 +87,23 @@ mod local_counts_chip;
 #[cfg(test)]
 mod mark_sizes;
 #[cfg(test)]
+mod merged_hosts;
+#[cfg(test)]
 mod minimal_pull_requests;
 #[cfg(test)]
 mod mod_places;
 #[cfg(test)]
+mod monitor_rows;
+#[cfg(test)]
 mod mutes;
 #[cfg(test)]
+mod nested_agent_tab_names;
+#[cfg(test)]
 mod nested_agents;
+#[cfg(test)]
+mod nested_tab_reorder;
+#[cfg(test)]
+mod older_rows;
 #[cfg(test)]
 mod other_device_prs;
 #[cfg(test)]
@@ -113,9 +135,17 @@ mod search;
 #[cfg(test)]
 mod selection_scroll;
 #[cfg(test)]
+mod shared_checkout_popover;
+#[cfg(test)]
 mod short_list_scroll;
 #[cfg(test)]
 mod sidebar_cache;
+#[cfg(test)]
+mod space_origin;
+#[cfg(test)]
+mod space_picks;
+#[cfg(test)]
+mod space_progress;
 #[cfg(test)]
 mod spacing_overrides;
 #[cfg(test)]
@@ -130,6 +160,8 @@ mod sticky_hosts;
 mod superset_badges;
 #[cfg(test)]
 mod superset_dots;
+#[cfg(test)]
+mod superset_pull_requests;
 #[cfg(test)]
 mod text_width;
 #[cfg(test)]
@@ -164,6 +196,22 @@ mod worktree_rows;
 #[derive(Default)]
 struct TextProbes(std::collections::BTreeMap<String, (Bounds<Pixels>, String, Pixels)>);
 impl Global for TextProbes {}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TextColors(std::collections::BTreeMap<String, gpui::Hsla>);
+#[cfg(test)]
+impl Global for TextColors {}
+
+/// The native driver has no VisualTestContext to look up the icon button.
+#[derive(Default)]
+pub(crate) struct AccountClose(pub Option<Bounds<Pixels>>);
+impl Global for AccountClose {}
+
+/// The native driver has no VisualTestContext to look up the menu icon button.
+#[derive(Default)]
+pub(crate) struct SidebarMenuButton(pub Option<Bounds<Pixels>>);
+impl Global for SidebarMenuButton {}
 
 #[derive(Default)]
 pub(crate) struct PaintedProbes(
@@ -212,13 +260,6 @@ pub(crate) struct PaintedText {
 // Delegate every phase to the production SharedString element. Native checks
 // inspect the glyph stream used by paint, not just the cached backing string.
 pub(crate) struct ProbeText(pub SharedString);
-
-impl IntoElement for ProbeText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for ProbeText {
     type RequestLayoutState = TextLayout;
@@ -279,6 +320,10 @@ impl Element for ProbeText {
             self.0.to_string(),
             (state.bounds(), state.wrapped_text(), width),
         );
+        #[cfg(test)]
+        cx.default_global::<TextColors>()
+            .0
+            .insert(self.0.to_string(), window.text_style().color);
         if !cx.has_global::<PaintedProbes>() {
             return;
         }
@@ -420,7 +465,7 @@ impl PaintedText {
         scale: f32,
     ) -> Result<()> {
         let near = |actual, expected| within_device_pixel(actual, expected, scale);
-        let look = super::layout::for_mode(mode);
+        let look = super::layout::for_mode(mode).fit(super::SIDEBAR_WIDTH);
         let layout = look.density;
         // Menu labels share text keys, and retained paint probes can still
         // describe the previous layout. Compute the sidebar column directly.
@@ -495,14 +540,81 @@ impl Render for SidebarFixture {
     }
 }
 
+/// Render the actual status bar without the unrelated terminal canvas.
+#[cfg(test)]
+struct StatusBarFixture(Entity<SheprdWindow>);
+
+#[cfg(test)]
+impl Render for StatusBarFixture {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |view, cx| view.render_status_bar(window, cx))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn status_bar_fixture(
+    cx: &mut gpui::TestAppContext,
+) -> (Entity<SheprdWindow>, &mut gpui::VisualTestContext) {
+    let (fixture, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| fixture_window(window, cx));
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        StatusBarFixture(view)
+    });
+    let view = cx.update(|_, cx| fixture.read(cx).0.clone());
+    (view, cx)
+}
+
+#[cfg(test)]
+pub(crate) fn assert_operation_status_visible(
+    view: &Entity<SheprdWindow>,
+    cx: &mut gpui::VisualTestContext,
+) {
+    if cx.debug_bounds("tab-operation-status").is_some() {
+        return;
+    }
+    let connection_status_drawn = cx.debug_bounds("connection-status").is_some();
+    let detail = cx.update(|_, cx| {
+        let view = view.read(cx);
+        format!(
+            "local_error={:?}, connection_message={:?}, script_slot_status={:?}, live_status={:?}, live_error={:?}, status_bar_visible={}, zen_layout={}, connection_status_drawn={connection_status_drawn}",
+            view.local_error,
+            view.connection_message(),
+            view.script_slot_status(),
+            view.live.status,
+            view.live.error,
+            view.status_bar_visible,
+            view.zen_layout(),
+        )
+    });
+    panic!("tab-operation-status missing: {detail}");
+}
+
 pub(crate) const REPO_KEY: &str = if cfg!(windows) {
     "C:/fixture/agent-launcher/.git"
 } else {
     "/fixture/agent-launcher/.git"
 };
 
+pub(crate) const CHILD_CWD: &str = "/trees/sidebar-child";
+pub(crate) const LONG_BRANCH_CWD: &str = "/trees/long";
+
 pub(crate) fn snapshot(workspace_count: usize) -> ClientShellSnapshot {
     snapshot_with_repo_key(workspace_count, REPO_KEY)
+}
+
+/// A second enabled device for multi-host sidebar fixtures.
+#[cfg(test)]
+pub(crate) fn fixture_remote() -> crate::endpoint::Endpoint {
+    crate::endpoint::Endpoint::new(
+        "ssh:test".into(),
+        "Remote".into(),
+        ConnectTarget::Ssh {
+            target: "unused".into(),
+            session: "default".into(),
+        },
+        true,
+    )
 }
 
 /// SSH fixtures describe the POSIX host, not the platform running the test.
@@ -528,7 +640,7 @@ fn snapshot_with_repo_key(workspace_count: usize, repo_key: &str) -> ClientShell
         "workspaces": (0..workspace_count).map(|i| serde_json::json!({
             "workspace_id": format!("w{i}"), "active_tab_id": "t0",
             // The main checkout's shell stands in its repository, as Herdr opens it.
-            "new_workspace_cwd": if i == 3 { repo_key.trim_end_matches("/.git") } else { "/tmp" },
+            "new_workspace_cwd": match i { 3 => repo_key.trim_end_matches("/.git"), 4 => CHILD_CWD, 5 => LONG_BRANCH_CWD, _ => "/tmp" },
             "number": i + 1,
             "label": match i { 0 => "herdr", 1 => "herdr-gpui-sidebar-rendering-regression-investigation", 3..=5 => "agent-launcher", _ => "another workspace" },
             "custom_label": false,
@@ -557,8 +669,7 @@ pub(crate) fn draw_update_state(
 ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.open_app_update(false, window, cx);
-            view.update_preview = Some(state.clone());
+            view.update_window.present(Some(state.clone()));
             cx.notify();
         });
         full_draw(window, cx).clear(cx);
@@ -574,6 +685,44 @@ pub(crate) fn draw_update_state(
 pub(crate) fn full_draw(window: &mut Window, cx: &mut App) -> ArenaClearNeeded {
     window.refresh();
     window.draw(cx)
+}
+
+/// Center the target where the scroll range allows. Menu and search heights
+/// vary by desktop, so scrolling to either end can leave it outside the list.
+#[cfg(test)]
+pub(in crate::sidebar) fn reveal_in_spaces(
+    view: &Entity<SheprdWindow>,
+    cx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+) -> Bounds<Pixels> {
+    let list = cx.debug_bounds("spaces-scroll").unwrap();
+    let target = cx.debug_bounds(selector).unwrap();
+    let scroll = view.read_with(cx, |view, _| view.sidebar_scroll[0].clone());
+    let offset = scroll.offset().y + list.center().y - target.center().y;
+    scroll.set_offset(point(px(0.), offset));
+    // The pinned header uses the previous frame's measurements.
+    for _ in 0..2 {
+        cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    }
+    let visible = cx.debug_bounds(selector).unwrap();
+    assert!(
+        visible.top() >= list.top() && visible.bottom() <= list.bottom(),
+        "{selector} outside the list: {visible:?} in {list:?}"
+    );
+    visible
+}
+
+/// Send both halves of Enter. GPUI activates a focused button on release,
+/// whereas simulate_keystrokes sends only the key-down event.
+#[cfg(test)]
+pub(crate) fn press_enter(cx: &mut gpui::VisualTestContext) {
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
 }
 
 /// Lets `frames` display frames pass, `step` apart: each advances the clock,
@@ -596,281 +745,4 @@ pub(crate) fn run_frames(
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>) -> SheprdWindow {
-    let sidebar_view = {
-        let weak = cx.weak_entity();
-        cx.new(|_| {
-            crate::sidebar::SidebarView::new(
-                weak,
-                super::agents::Indicators::new(
-                    None,
-                    crate::config::StatusIcons::default(),
-                    false,
-                    false,
-                    &crate::config::Theme::default(),
-                ),
-            )
-        })
-    };
-    let hosts = vec![cx.entity_id(), sidebar_view.entity_id()];
-    let mark_layer = cx.new(|cx| crate::mark_layer::MarkLayer::new(window, hosts, cx));
-    let focus = cx.focus_handle();
-    let terminal_focus = SheprdWindow::leave_region_with_terminal(&focus, window, cx);
-    let agent_guidance = cx.new(|_| crate::agent_guidance::State::default());
-    let agent_guidance_changed = cx.observe(&agent_guidance, |_, _, cx| cx.notify());
-    SheprdWindow {
-        agent_guidance,
-        _agent_guidance: agent_guidance_changed,
-        _terminal_focus: terminal_focus,
-        chrome_region: None,
-        hosted: false,
-        hosted_full_header: None,
-        chat_drafts: Default::default(),
-        chat_rail_width: crate::panel_resize::CHAT_RAIL,
-        chat_turns: Default::default(),
-        chats: Default::default(),
-        sound: Default::default(),
-        bell: Default::default(),
-        updater: crate::updater::Updater::default(),
-        update_preview: None,
-        daemon_text: Default::default(),
-        app_update_notes: Default::default(),
-        app_update_notes_scroll: gpui::ScrollHandle::new(),
-        removal: None,
-        merged_cleanup: Default::default(),
-        mod_panel_width: crate::panel_resize::MOD_PANEL,
-        mods: Default::default(),
-        #[cfg(feature = "integration-test")]
-        navigations: Default::default(),
-        worktree_script: None,
-        wsl_paste: None,
-        editor_open: None,
-        editor_panes: Vec::new(),
-        editor_returns: Vec::new(),
-        teleport: None,
-        teleport_marks: crate::teleport::Marks::detached(),
-        teleport_follow: None,
-        pane_carry: None,
-        dispatch_job: None,
-        dispatch_setups: Default::default(),
-        fan_out: None,
-        selection: None,
-        selection_follow: Default::default(),
-        find: None,
-        copy_mode: None,
-        core_terminals: crate::core_terminals::CoreTerminals::shared(cx),
-        find_memory: Default::default(),
-        flash: None,
-        flash_motion: Default::default(),
-        configured_terminal_size: crate::config::Config::default().terminal.size,
-        front_watch: Default::default(),
-        gui_config_diagnostic: Default::default(),
-        icon_font_notice: Default::default(),
-        // Keep the original geometry fixture explicit; density-switching tests
-        // above exercise all three modes independently of the default.
-        config: crate::config::Config {
-            layout: crate::config::Layout {
-                mode: crate::config::LayoutMode::from(crate::config::Density::Comfortable),
-                ..Default::default()
-            },
-            // The plain sidebar, at the window's edge; the activity bar's
-            // tests turn the bar on.
-            sidebar_style: crate::config::SidebarStyle {
-                activity_bar: false,
-                ..Default::default()
-            },
-            // Disable window controls so the menu bar's movable handler doesn't
-            // consume mouse events that tests expect to bubble.
-            show_window_controls: false,
-            ..Default::default()
-        },
-        theme: Default::default(),
-        theme_light: crate::app::light_appearance(cx),
-        config_load: None,
-        config_watch: None,
-        config_load_revision: 0,
-        git: Default::default(),
-        git_anchor: Default::default(),
-        deliveries: Default::default(),
-        details_visible: false,
-        terminal_notes: Default::default(),
-        notes_width: crate::panel_resize::NOTES,
-        notice_overflow: Default::default(),
-        review_files_width: crate::panel_resize::REVIEW_FILES,
-        reviews: Default::default(),
-        code_views: Default::default(),
-        code_indexes: Default::default(),
-        orchestrators: Default::default(),
-        orchestrator_live: Default::default(),
-        next_orchestrator: 0,
-        orchestrator_events: Vec::new(),
-        orchestrator_sampling: false,
-        overview: Default::default(),
-        viewport_width: 0.,
-        pr_actions: Default::default(),
-        usage: Default::default(),
-        system_load: Default::default(),
-        network_quality_seen: 0,
-        devices_overview: Default::default(),
-        checkpoints: Default::default(),
-        port_forwards: Default::default(),
-        remote_browser: Vec::new(),
-        remote_updates: Default::default(),
-        remote_work: Default::default(),
-        #[cfg(feature = "cloud")]
-        cloud_jobs: Default::default(),
-        #[cfg(feature = "cloud")]
-        cloud_setup: None,
-        listening_ports: Default::default(),
-        tunnels: Default::default(),
-        sidebar_visible: true,
-        sidebar_start_pending: true,
-        status_bar_visible: true,
-        menu_bar_visible: true,
-        zen: Default::default(),
-        device_filter: Default::default(),
-        device_tag_filter: None,
-        device_tag_folds: Default::default(),
-        device_tags: Default::default(),
-        endpoints: vec![crate::endpoint::Endpoint::new(
-            crate::endpoint::LOCAL.into(),
-            "Local".into(),
-            ConnectTarget::Socket("/unused-layout-test.sock".into()),
-            true,
-        )],
-        selected_endpoint: 0,
-        selection_epoch: 0,
-        catalog: crate::endpoint::Catalog::new(&ConnectTarget::Socket(
-            "/unused-layout-test.sock".into(),
-        )),
-        sessions: Default::default(),
-        sessions_anchor: Default::default(),
-        activation_deadline: None,
-        pending_navigation: None,
-        arrival: None,
-        strip_navigation_fits: true,
-        pending_toast: None,
-        toast_motion: Default::default(),
-        toasts_hidden: false,
-        traces: Default::default(),
-        pending_releases: Vec::new(),
-        selected_generation: 0,
-        live: {
-            let mut live = LiveState::default();
-            live.snapshot = Some(Arc::new(snapshot(40)));
-            live
-        },
-        focus,
-        options: ConnectOptions::default(),
-        last_queued_options: None,
-        last_typed: None,
-        pending_resize: None,
-        last_input: None,
-        last_pointer: None,
-        active: false,
-        activity: Default::default(),
-        sent_focus: None,
-        bounds: Bounds::default(),
-        title: crate::WINDOW_TITLE.to_owned(),
-        titlebar_width: 0.,
-        cell_width: 9.,
-        hovered_terminal_link: false,
-        pressed_terminal_link: None,
-        link_complaint: None,
-        links: Default::default(),
-        terminal_mouse: None,
-        #[cfg(feature = "cloud")]
-        sandbox_image_builds: Default::default(),
-        scrollbar_drag: None,
-        security: Default::default(),
-        automations: Default::default(),
-        security_search: crate::security::SecuritySearch::new(cx),
-        split_drag: None,
-        split_cursor: None,
-        pending_images: Vec::new(),
-        pending_input: Default::default(),
-        held_keys: Default::default(),
-        // No AppKit event to read; a test that needs one supplies its own.
-        key_press: || None,
-        landing_launch: None,
-        key_layout: |_| None,
-        file_transfer: None,
-        presentation: Default::default(),
-        wake: crate::endpoint::WakeClock::new(
-            std::time::Instant::now(),
-            std::time::SystemTime::now(),
-            Default::default(),
-        ),
-        painter: Default::default(),
-        backdrop: Default::default(),
-        device_themes: Default::default(),
-        recent_panes: Default::default(),
-        regions: Vec::new(),
-        mark_layer,
-        marked: String::new(),
-        marked_selection: None,
-        hover: None,
-        hover_menu: None,
-        local_error: None,
-        local_ports: Default::default(),
-        menu: crate::menu::MenuState::new(cx),
-        settings: Default::default(),
-        integrations: Default::default(),
-        kept_scripts: Default::default(),
-        kept_worktree_done: Vec::new(),
-        install_warning_shown: false,
-        version_notice_shown: false,
-        collapsed_repos: Default::default(),
-        wheel: WheelAccumulator::default(),
-        sidebar_width: None,
-        sidebar_drag: None,
-        workspace_drag: None,
-        device_drag: None,
-        device_order: Vec::new(),
-        tab_drag: None,
-        sidebar_split: None,
-        sidebar_split_modified: false,
-        sidebar_preferences: None,
-        sidebar_modified: false,
-        agent_favorites: Default::default(),
-        agent_read: Default::default(),
-        agent_group: None,
-        agent_sort: Default::default(),
-        agent_sort_modified: false,
-        avatars: None,
-        #[cfg(feature = "integration-test")]
-        input_probe: crate::smoke::InputProbe::default(),
-        sidebar_scroll: Default::default(),
-        sidebar_revealed: Default::default(),
-        sidebar_pin_reveal: Default::default(),
-        sidebar_nested_reveal: Default::default(),
-        sidebar_folded: Default::default(),
-        sidebar_search: crate::sidebar::SidebarSearch::new(cx),
-        sidebar_slide: Default::default(),
-        _poll: Task::ready(()),
-        _activation: cx.observe_window_activation(window, |_, _, _| {}),
-        _window_closed: SheprdWindow::give_back_torn_tabs(cx),
-        _appearance: cx.observe_window_appearance(window, |this, _, cx| {
-            this.apply_shared_theme(cx);
-            cx.notify();
-        }),
-        sidebar_view,
-        surface_signal: cx.new(|_| crate::window::SurfaceSignal),
-        _sidebar_invalidation: SheprdWindow::invalidate_sidebar(cx),
-        _host_theme: SheprdWindow::observe_host_theme(cx),
-        _notification_mutes: SheprdWindow::observe_notification_mutes(cx),
-        browser: crate::browser::Browser::new(cx),
-        _browser_tabs: cx.observe_global::<crate::browser::Store>(|_, cx| cx.notify()),
-        _agent_favorites: cx
-            .observe_global::<crate::agent_favorites::AgentFavorites>(|_, cx| cx.notify()),
-        _agent_read: cx.observe_global::<crate::agent_read::AgentRead>(|_, cx| cx.notify()),
-        _chat_drafts: SheprdWindow::observe_chat_drafts(cx),
-        _device_tags: cx.observe_global::<crate::device_tags::DeviceTags>(|_, cx| cx.notify()),
-        _worktree_notes: SheprdWindow::observe_worktree_notes(window, cx),
-        prefix_armed: false,
-        resize_mode: false,
-        server_keys: None,
-        shift_taps: Default::default(),
-        _prefix_interceptor: SheprdWindow::intercept_prefix(window, cx),
-    }
-}
+pub(crate) use fixture_window::fixture_window;

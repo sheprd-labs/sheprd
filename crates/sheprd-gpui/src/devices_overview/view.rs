@@ -152,8 +152,53 @@ impl SheprdWindow {
             .iter()
             .filter(|device| device.matches(&query))
             .collect();
+        let network_snapshot = self.network_snapshot(&devices, &query, cx);
+        let section = page.network.section;
         let focus = page.focus.clone();
         let search_focus = page.search.read(cx).focus.clone();
+        let section_tabs =
+            self.render_section_tabs(&look, &network_snapshot, section, slot, id, cx);
+        let content = match section {
+            super::network::Section::Overview => div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(chart::activity(
+                    &look,
+                    &self.devices_overview.history,
+                    &shown,
+                    Tally::sum(&devices),
+                    page.lanes,
+                    slot,
+                    id,
+                    cx,
+                ))
+                .child(totals(&look, &devices))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_3()
+                                .child(look.title(fl!("devices-overview-devices"), shown.len()))
+                                .child(div().flex_1())
+                                .child(look.legend())
+                                .children(view_switch(&look, page.map_shown, slot, id, cx)),
+                        )
+                        .child(self.devices_body(&look, &shown, page, slot, id, cx)),
+                ),
+            super::network::Section::Network => {
+                self.render_network_section(&look, &network_snapshot, &page.network, slot, id, cx)
+            }
+            super::network::Section::Pairing => {
+                self.render_pairing_section(&look, &network_snapshot, slot, cx)
+            }
+        };
         div()
             .id(SharedString::from(slot.selector("devices-tab")))
             .debug_selector(move || slot.selector("devices-tab"))
@@ -187,49 +232,38 @@ impl SheprdWindow {
                             .flex_col()
                             .gap_5()
                             .child(self.overview_header(&look, &devices, page, cx))
-                            .child(chart::activity(
-                                &look,
-                                &self.devices_overview.history,
-                                &shown,
-                                Tally::sum(&devices),
-                                page.lanes,
-                                slot,
-                                id,
-                                cx,
-                            ))
-                            .child(totals(&look, &devices))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_3()
-                                            .child(look.title(
-                                                fl!("devices-overview-devices"),
-                                                shown.len(),
-                                            ))
-                                            .child(div().flex_1())
-                                            .child(look.legend()),
-                                    )
-                                    .child(table::devices(
-                                        &look,
-                                        &shown,
-                                        &self.system_load,
-                                        slot,
-                                        id,
-                                        &page.expanded,
-                                        self.config.gpu_sampled(),
-                                        cx,
-                                    )),
-                            ),
+                            .child(section_tabs)
+                            .child(content),
                     ),
             )
             .into_any_element()
+    }
+
+    /// The devices as a table, or as the host map when the tab shows it.
+    fn devices_body(
+        &self,
+        look: &Look,
+        shown: &[&Device],
+        page: &super::Page,
+        slot: Slot,
+        id: crate::browser::TabId,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        #[cfg(feature = "diagram")]
+        if page.map_shown {
+            return self.host_map(look, shown, &page.map, slot);
+        }
+        table::devices(
+            look,
+            shown,
+            &self.system_load,
+            slot,
+            id,
+            &page.expanded,
+            self.config.gpu_sampled(),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn overview_header(
@@ -399,4 +433,65 @@ fn totals(look: &Look, devices: &[Device]) -> Div {
                         )
                 }),
         )
+}
+
+/// Table | Map, choosing how the devices show; nothing without the map.
+fn view_switch(
+    look: &Look,
+    map: bool,
+    slot: Slot,
+    id: crate::browser::TabId,
+    cx: &mut Context<SheprdWindow>,
+) -> Option<Div> {
+    if !cfg!(feature = "diagram") {
+        return None;
+    }
+    let theme = look.theme;
+    let option = |key: &'static str, label: String, on: bool, show_map: bool| {
+        div()
+            .id(SharedString::from(slot.selector(key)))
+            .debug_selector(move || slot.selector(key))
+            .px_2()
+            .py(px(1.))
+            .rounded(px(corners::CONTROL))
+            .cursor_pointer()
+            .when(on, |option| {
+                option
+                    .bg(rgb(theme.active))
+                    .text_color(rgb(theme.foreground))
+            })
+            .when(!on, |option| {
+                option.hover(|style| style.text_color(rgb(theme.foreground)))
+            })
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(page) = this.devices_overview.pages.get_mut(&id) {
+                    page.map_shown = show_map;
+                    cx.notify();
+                }
+            }))
+    };
+    Some(
+        div()
+            .flex()
+            .gap_1()
+            .p(px(2.))
+            .rounded(px(corners::CONTROL))
+            .border_1()
+            .border_color(rgb(theme.active))
+            .text_size(look.small())
+            .text_color(rgb(theme.subtext()))
+            .child(option(
+                "devices-view-table",
+                fl!("devices-overview-view-table"),
+                !map,
+                false,
+            ))
+            .child(option(
+                "devices-view-map",
+                fl!("devices-overview-view-map"),
+                map,
+                true,
+            )),
+    )
 }

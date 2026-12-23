@@ -1,7 +1,8 @@
-//! `notes`, `memory`, `worktree`, `checkpoint`, `scripts`, `teleport`, and
+//! `notes`, `memory`, `progress`, `worktree`, `checkpoint`, `scripts`, `teleport`, and
 //! `fan-out`.
 mod checkpoint;
 mod here;
+mod library;
 mod memory;
 mod scripts;
 #[cfg(test)]
@@ -9,16 +10,17 @@ mod tests;
 
 use super::{Context, Output, unexpected};
 use crate::{
-    cli::control::{FanOut, NotesCommand, Script, WorktreeCommand},
+    cli::control::{FanOut, NotesCommand, ProgressCommand, Script, WorktreeCommand},
     control::{
         ErrorCode,
         protocol::{
             Request, Response,
-            work::{FanOutRequest, MuteInfo, NoteInfo, Reply, WorkOp},
+            work::{FanOutRequest, MuteInfo, NoteInfo, ProgressInfo, ProgressState, Reply, WorkOp},
         },
     },
 };
 pub(super) use checkpoint::checkpoint;
+pub(super) use library::library;
 pub(super) use memory::memory;
 use std::fmt::Write as _;
 
@@ -121,10 +123,54 @@ pub(super) fn describe_mute(mute: &MuteInfo) -> String {
 
 pub(super) fn worktree(command: WorktreeCommand, context: &Context) -> crate::Result<Output> {
     let op = match command {
-        WorktreeCommand::List => WorkOp::KeptList {},
-        WorktreeCommand::Create { branch } => {
-            return context.act(Request::Work, WorkOp::KeptCreate { branch });
+        WorktreeCommand::Groups => WorkOp::ProjectGroups {},
+        WorktreeCommand::Group(group) => {
+            return context.act(Request::Work, WorkOp::ProjectGroupSet { group });
         }
+        WorktreeCommand::List => WorkOp::KeptList {},
+        WorktreeCommand::Create {
+            agent,
+            prompt,
+            branch,
+            backend,
+            base,
+            cwd,
+            host,
+            yes: false,
+        } => {
+            return context.act(
+                Request::Work,
+                WorkOp::KeptCreate {
+                    agent,
+                    prompt,
+                    branch,
+                    backend,
+                    base,
+                    cwd,
+                    host,
+                    yes: false,
+                },
+            );
+        }
+        WorktreeCommand::Create {
+            agent,
+            prompt,
+            branch,
+            backend,
+            base,
+            cwd,
+            host,
+            yes: true,
+        } => WorkOp::KeptCreate {
+            agent,
+            prompt,
+            branch,
+            backend,
+            base,
+            cwd,
+            host,
+            yes: true,
+        },
         WorktreeCommand::Open => return context.act(Request::Work, WorkOp::KeptOpen {}),
         WorktreeCommand::Delete => return context.act(Request::Work, WorkOp::KeptDelete {}),
         WorktreeCommand::Status => WorkOp::MuteStatus,
@@ -133,18 +179,34 @@ pub(super) fn worktree(command: WorktreeCommand, context: &Context) -> crate::Re
     };
     match context.call(Request::Work, op)? {
         Response::Work {
+            reply: Reply::ProjectGroups { groups },
+        } => {
+            let text = groups
+                .iter()
+                .map(|group| format!("{}\t{}", group.id, group.name))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Output::data(text, &serde_json::json!({"groups":groups}))
+        }
+        Response::Work {
             reply: Reply::Worktrees { worktrees },
         } => {
             let text = worktrees
                 .iter()
                 .map(|tree| {
-                    format!(
+                    let line = format!(
                         "{}\t{}\t{}\t{}",
                         tree.host,
                         tree.workspace,
                         tree.branch.as_deref().unwrap_or("detached"),
                         tree.path
-                    )
+                    );
+                    // A fifth column only on a shared checkout, so
+                    // scripts reading four keep working.
+                    match &tree.shared_checkout {
+                        Some(shared) => format!("{line}\tshared:{shared}"),
+                        None => line,
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -153,6 +215,47 @@ pub(super) fn worktree(command: WorktreeCommand, context: &Context) -> crate::Re
         Response::Work {
             reply: Reply::Mute { mute },
         } => Output::data(describe_mute(&mute), &mute),
+        response => Err(unexpected(response)),
+    }
+}
+
+/// What `progress` says about a space's progress.
+pub(super) fn describe_progress(info: &ProgressInfo) -> String {
+    let ProgressInfo {
+        workspace,
+        progress,
+        ..
+    } = info;
+    let Some(progress) = progress else {
+        return format!("{workspace} shows no progress");
+    };
+    let state = match progress.state {
+        ProgressState::Running { percent } => format!("{percent}%"),
+        ProgressState::Busy => "busy".to_owned(),
+        ProgressState::Done => "done".to_owned(),
+        ProgressState::Failed { percent: None } => "failed".to_owned(),
+        ProgressState::Failed {
+            percent: Some(percent),
+        } => format!("failed at {percent}%"),
+    };
+    match &progress.label {
+        Some(label) => format!("{workspace}: {state}, {label}"),
+        None => format!("{workspace}: {state}"),
+    }
+}
+
+pub(super) fn progress(command: ProgressCommand, context: &Context) -> crate::Result<Output> {
+    let op = match command {
+        ProgressCommand::Status => WorkOp::ProgressStatus,
+        ProgressCommand::Set(progress) => WorkOp::SetProgress {
+            progress: Some(progress),
+        },
+        ProgressCommand::Clear => WorkOp::SetProgress { progress: None },
+    };
+    match context.call(Request::Work, op)? {
+        Response::Work {
+            reply: Reply::Progress { progress },
+        } => Output::data(describe_progress(&progress), &progress),
         response => Err(unexpected(response)),
     }
 }

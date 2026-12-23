@@ -16,8 +16,13 @@ orchestrator-filter-placeholder = Filter: title, id, author, label, body…
 orchestrator-message-placeholder = Send a message to the agent…
 orchestrator-comment-placeholder = Leave a comment…
 orchestrator-branch-placeholder = Branch name
-orchestrator-extra-placeholder = Extra instructions, appended verbatim (optional)
+orchestrator-extra-placeholder = Extra instructions for the agent (optional)
 orchestrator-model-placeholder = Agent default
+# Under an empty Model field: the model the agent starts with instead of its own default.
+orchestrator-model-picked = Empty starts it with { $model }, last picked in a chat
+# Under a dispatched chat's modes: $settings names the model and thinking it
+# starts with, such as "Opus 5.5 · High".
+orchestrator-chat-picked = Starts with { $settings }, last picked in a chat
 
 # The list's header, filters, and sort.
 orchestrator-no-repositories-yet = No repositories yet
@@ -41,6 +46,12 @@ orchestrator-facets-labels = LABELS
 orchestrator-facets-status = STATUS
 orchestrator-facets-priority = PRIORITY
 orchestrator-facets-assignee = ASSIGNEE
+# The Issues list's scope tabs, and what the first says when it holds nothing.
+orchestrator-scope-assigned = Assigned to me
+orchestrator-scope-opened = Opened by me
+orchestrator-scope-unassigned = Unassigned
+orchestrator-scope-everyone = Everyone
+orchestrator-scope-assigned-none = Nothing open is assigned to you
 orchestrator-sort-updated = Recently updated
 orchestrator-sort-newest = Newest
 orchestrator-sort-oldest = Oldest
@@ -56,6 +67,37 @@ orchestrator-capped = { $source } has more than { $count } items; the newest are
 orchestrator-newer-schema = Shared data is schema { $found }; this sheprd understands up to { $known }. Read-only until updated.
 # A banner led by its project's name, while several projects are listed.
 orchestrator-banner-of = { $project }: { $text }
+# The header's problems chip, read aloud, and the list it opens.
+orchestrator-problems = { $count ->
+    [one] A project needs attention
+   *[other] { $count } projects need attention
+}
+orchestrator-problems-title = Sync problems
+orchestrator-problems-copy = Copy details
+# The banner for projects that synced and then stopped ($projects).
+orchestrator-problems-stopped = { $count ->
+    [one] { $projects } stopped syncing
+   *[other] { $count } projects stopped syncing: { $projects }
+}
+# A group of problems in the list, naming its projects ($projects).
+orchestrator-problem-read-only = { $projects }: shared data is from a newer Sheprd, so it stays read-only until you update
+orchestrator-problem-azure = Connect Azure DevOps to read { $projects }
+orchestrator-problem-app = The GitHub App isn't installed for { $projects }
+orchestrator-problem-hidden = GitHub can't see { $projects } with this sign-in
+orchestrator-problem-dolt = The Beads Dolt server isn't running for { $projects }
+orchestrator-problem-beads-missing = Beads isn't installed on the computer with { $projects }
+orchestrator-problem-unreachable = { $count ->
+    [one] Couldn't reach the computer { $projects } is on
+   *[other] Couldn't reach the computers { $projects } are on
+}
+orchestrator-problem-capped = Only the newest items are shown for { $projects }
+# The first few projects ($names), then how many more.
+orchestrator-problem-more = { $names } and { $count } more
+orchestrator-problem-fix-install = Install app
+orchestrator-problem-fix-github = GitHub account
+orchestrator-problem-fix-connect = Connect
+orchestrator-problem-fix-dolt = Start Dolt
+orchestrator-problem-fix-retry = Retry
 
 # The list's column heads, in capitals as the list shows them.
 orchestrator-column-age = AGE
@@ -306,6 +348,7 @@ orchestrator-section-prompt = PROMPT
 orchestrator-section-agent = AGENT
 orchestrator-section-host = HOST
 orchestrator-section-model = MODEL
+orchestrator-section-mode = MODE
 orchestrator-section-branch = BRANCH
 orchestrator-section-extra = EXTRA INSTRUCTIONS
 # The prompt that ships with the app, beside the repository's own profiles.
@@ -315,6 +358,10 @@ orchestrator-profile-replaces = { $name } (replaces built-in)
 orchestrator-agents-failed = Could not discover agents. Select the host to retry.
 orchestrator-agents-looking = Looking for installed agents…
 orchestrator-agents-none = No supported agent is installed on this host.
+# Where the dispatched agent runs: its own terminal program, or a Sheprd chat.
+orchestrator-run-terminal = Terminal
+orchestrator-run-chat = Chat
+orchestrator-agents-no-chat = No installed agent can start in a chat here. Choose Terminal, or allow its chat in Settings > Chat.
 orchestrator-problem-agent = Pick an agent installed on this host.
 orchestrator-problem-branch = That branch name is not one Git accepts.
 orchestrator-problem-extra = Extra instructions are limited to 16 KiB.
@@ -343,6 +390,7 @@ orchestrator-delete = Delete
 orchestrator-dismiss = Dismiss
 
 # What a finished action did, in the banner.
+orchestrator-starting-agent = Starting agent…
 orchestrator-done-started = Agent started
 orchestrator-done-recovered = Agent terminal recovered; the initial prompt was not resent
 orchestrator-done-adopted = Control granted over the verified current process
@@ -357,4 +405,5 @@ orchestrator-confirm-restart-body = End this run's verified agent and start it a
 orchestrator-done-stopped = Agent stopped
 orchestrator-done-sent = Message sent
 orchestrator-done-removed = Run removed
+orchestrator-done-dolt-started = Dolt started
 orchestrator-done-bead-deleted = Bead deleted

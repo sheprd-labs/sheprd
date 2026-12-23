@@ -14,6 +14,7 @@ impl SheprdWindow {
     /// orchestrator's scripts. Called from the tick and when a section is
     /// picked; a new view, or a new section, gets its list picked here.
     pub(crate) fn sync_activity_section(&mut self, cx: &mut Context<Self>) {
+        self.ensure_bots(cx);
         let Some(list) = self.activity_section().and_then(list_of) else {
             return;
         };
@@ -125,10 +126,12 @@ impl SheprdWindow {
         {
             return;
         }
+        self.observe_nav_history(None, cx);
         let left = self.activity.panel;
         self.activity.pick(ActivityPanel::Workspaces);
         self.activity.return_to = Some(left);
         self.save_chrome();
+        self.observe_nav_history(None, cx);
         cx.notify();
     }
 
@@ -200,6 +203,9 @@ pub(crate) fn list_of(section: ActivityPanel) -> Option<List> {
         | ActivityPanel::Ports
         | ActivityPanel::Workspaces
         | ActivityPanel::Usage
-        | ActivityPanel::Traces => None,
+        | ActivityPanel::Traces
+        | ActivityPanel::Memory
+        | ActivityPanel::Bots
+        | ActivityPanel::Library => None,
     }
 }

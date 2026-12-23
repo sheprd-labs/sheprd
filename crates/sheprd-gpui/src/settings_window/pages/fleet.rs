@@ -12,7 +12,7 @@ use super::{SettingsWindow, ui};
 use crate::{
     fleet::{Fleet, Standing, flows, plain},
     i18n::fl,
-    remote::{Health, Supervisor},
+    remote::Supervisor,
     settings_window::Section,
 };
 use gpui::{prelude::*, *};
@@ -23,7 +23,11 @@ use std::collections::BTreeSet;
 
 mod banner;
 mod joins;
+mod restart;
 mod scrub;
+mod stuck;
+pub(in crate::settings_window) mod updates;
+pub(in crate::settings_window) use restart::fleet_needs_remote_description;
 
 /// The page's state while it shows.
 #[derive(Default)]
@@ -46,8 +50,16 @@ pub(in crate::settings_window) struct FleetPage {
     error: Option<String>,
     /// The person put off inviting the computers reached, for this visit.
     not_now: bool,
+    /// The person put off sharing the plain SSH hosts reached, for this visit.
+    plain_not_now: bool,
     /// The member `sheprd fleet join` named, to join through first.
     join_through: Option<String>,
+    /// Waiting for confirmation to update Sheprd across the fleet.
+    updating_all: bool,
+    /// Hosts whose per-computer access switches are expanded.
+    expanded_hosts: BTreeSet<String>,
+    #[cfg(test)]
+    pub(in crate::settings_window) restart_io: Option<crate::fleet::restart::Runner>,
 }
 
 /// What Settings > Fleet opens asking, from `sheprd fleet`.
@@ -72,15 +84,8 @@ pub(crate) enum Pending {
 /// Opens Settings at Fleet, asking what `pending` says.
 pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, pending: Pending, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        move |view, window, cx| {
             view.select_section(Section::Fleet, window, cx);
             match pending {
                 Pending::Nothing => {}
@@ -93,8 +98,9 @@ pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, pending: Pending, cx
                 Pending::Join(machine) => view.fleet.join_through = machine,
             }
             cx.notify();
-        });
-    });
+        },
+        cx,
+    );
 }
 
 impl SettingsWindow {
@@ -140,14 +146,10 @@ impl SettingsWindow {
     /// started or restarted (`Unknown`, or the supervisor busy) still
     /// offers Create, and a fleet already read stays shown either way.
     fn fleet_needs_remote(&self, cx: &mut Context<Self>) -> Option<ui::Row> {
-        let description = match Supervisor::health(cx) {
-            Health::Off => fl!("settings-fleet-needs-remote-off"),
-            Health::NotRunning(error) if !Supervisor::busy(cx) => fl!(
-                "settings-fleet-needs-remote-down",
-                error = crate::notifications::safe_text(&error, 300)
-            ),
-            Health::NotRunning(_) | Health::Unknown | Health::Running(_) => return None,
-        };
+        let health = Supervisor::health(cx);
+        let failure = Supervisor::failure(cx);
+        let description =
+            fleet_needs_remote_description(&health, failure.as_deref(), Supervisor::busy(cx))?;
         let theme = &self.theme;
         let open = ui::button(
             theme,
@@ -158,16 +160,16 @@ impl SettingsWindow {
         .on_click(cx.listener(|this, _, window, cx| {
             this.select_section(Section::RemoteControl, window, cx);
         }));
-        Some(
-            // Where Create shows otherwise, so a search for it lands here.
-            ui::row(
-                theme,
-                "fleet-create-row",
-                fl!("settings-fleet-needs-remote"),
-            )
-            .description(description)
-            .control(open),
+        let mut row = ui::row(
+            theme,
+            "fleet-create-row",
+            fl!("settings-fleet-needs-remote"),
         )
+        .description(description);
+        if let Some(restart) = self.fleet_local_restart_button(&health, failure.is_some(), cx) {
+            row = row.control(restart);
+        }
+        Some(row.control(open))
     }
 
     pub(in crate::settings_window) fn render_fleet(&self, cx: &mut Context<Self>) -> Div {
@@ -175,14 +177,32 @@ impl SettingsWindow {
         let mut page = div().flex().flex_col();
         if let Some(error) = &self.fleet.error {
             page = page.child(
-                ui::row(theme, "fleet-error", fl!("settings-fleet-failed"))
-                    .description(crate::notifications::safe_text(error, 300))
-                    .dot(theme.ink(theme.palette[1])),
+                ui::card(theme).mt(px(8.)).child(
+                    ui::row(theme, "fleet-error", fl!("settings-fleet-failed"))
+                        .description(crate::notifications::safe_text(error, 300))
+                        .dot(theme.ink(theme.palette[1]))
+                        .last(),
+                ),
+            );
+        }
+        // The notice shows whole: every host name it lists is sanitized
+        // and bounded where it enters (`plain::homed_notice`), so no list
+        // length loses a name or the words that end it.
+        if let Some(notice) = Fleet::notice(cx) {
+            page = page.child(
+                ui::card(theme).mt(px(8.)).child(
+                    ui::row(theme, "fleet-notice", fl!("settings-fleet-homed-notice"))
+                        .description(notice)
+                        .dot(theme.ink(theme.palette[3]))
+                        .last(),
+                ),
             );
         }
         let Some(view) = Fleet::view(cx).cloned() else {
             if let Some(row) = self.fleet_needs_remote(cx) {
-                return page.child(row).children(self.fleet_scrub_only(cx));
+                return page
+                    .child(ui::card(theme).mt(px(8.)).child(row.last()))
+                    .children(self.fleet_scrub_only(cx));
             }
             let reading = !Fleet::read(cx);
             // Not while a join runs: this computer may be in that fleet soon.
@@ -205,17 +225,20 @@ impl SettingsWindow {
                     None if reading => fl!("settings-fleet-reading"),
                     None => fl!("settings-fleet-none-description"),
                 })
+                .last()
                 .control(create);
             // A fleet to join puts Create in its card instead.
             let cards = self.fleet_join_cards(cx);
             if !cards.is_empty() {
                 return page.children(cards).children(self.fleet_scrub_only(cx));
             }
-            return page.child(row).children(self.fleet_scrub_only(cx));
+            return page
+                .child(ui::card(theme).mt(px(8.)).child(row))
+                .children(self.fleet_scrub_only(cx));
         };
-        page = page.children(self.fleet_notices(&view));
+        let mut alerts = self.fleet_notices(&view);
         if let Some(unsaved) = Fleet::unsaved(cx) {
-            page = page.child(
+            alerts.push(
                 ui::row(
                     theme,
                     "fleet-unsaved",
@@ -225,17 +248,24 @@ impl SettingsWindow {
                 .dot(theme.ink(theme.palette[1])),
             );
         }
+        if !alerts.is_empty() {
+            page = page.child(ui::rows_card(theme, alerts).mt(px(8.)));
+        }
         // A shared host holds the log without being a member: no removal.
         // It signs nothing, so it shows what the fleet lets in here, and
         // can still take fleet access away.
         if view.hosted.is_some() && !view.members.iter().any(|member| member.id == view.me) {
             return page
                 .child(
-                    ui::row(theme, "fleet-hosted", fl!("settings-fleet-hosted"))
-                        .description(fl!("settings-fleet-hosted-description")),
+                    ui::card(theme).mt(px(8.)).child(
+                        ui::row(theme, "fleet-hosted", fl!("settings-fleet-hosted"))
+                            .description(fl!("settings-fleet-hosted-description"))
+                            .last(),
+                    ),
                 )
+                .children(self.fleet_stuck_card(&view, cx))
                 .child(ui::section(theme, &fl!("settings-fleet-members"), None))
-                .children(self.fleet_member_names(&view))
+                .child(ui::rows_card(theme, self.fleet_member_names(&view)))
                 .children(self.fleet_scrub_only(cx));
         }
         // Removed from the fleet: nothing here counts any more; what it
@@ -247,27 +277,41 @@ impl SettingsWindow {
                 );
             return page
                 .child(
-                    ui::row(theme, "fleet-removed", fl!("settings-fleet-removed"))
-                        .description(fl!("settings-fleet-removed-description"))
-                        .dot(theme.ink(theme.palette[1]))
-                        .control(forget),
+                    ui::card(theme).mt(px(8.)).child(
+                        ui::row(theme, "fleet-removed", fl!("settings-fleet-removed"))
+                            .description(fl!("settings-fleet-removed-description"))
+                            .dot(theme.ink(theme.palette[1]))
+                            .last()
+                            .control(forget),
+                    ),
                 )
                 .children(self.fleet_scrub_only(cx));
         }
-        page = page.children(self.fleet_invite_card(cx));
+        page = page
+            .children(self.fleet_stuck_card(&view, cx))
+            .children(self.fleet_invite_card(cx))
+            .children(self.fleet_share_plain_card(&view, cx))
+            .children(self.fleet_updates(&view, cx));
         let joins = self.fleet_joins(&view, cx);
         if !joins.is_empty() {
             page = page
                 .child(ui::section(theme, &fl!("settings-fleet-joins"), None))
-                .children(joins);
+                .child(ui::rows_card(theme, joins));
         }
+        let statuses = self.fleet_host_statuses(&view, cx);
+        let hosts = self.fleet_hosts(&view, &statuses, cx);
         page = page
             .child(ui::section(theme, &fl!("settings-fleet-members"), None))
-            .children(self.fleet_members(&view, cx))
+            .child(ui::rows_card(
+                theme,
+                self.fleet_members(&view, &statuses, cx),
+            ))
             .child(ui::section(theme, &fl!("settings-fleet-hosts"), None))
-            .children(self.fleet_hosts(&view, cx))
+            .when(!hosts.is_empty(), |page| {
+                page.child(ui::rows_card(theme, hosts))
+            })
             .child(ui::section(theme, &fl!("settings-fleet-machines"), None))
-            .children(self.fleet_machines(&view, cx));
+            .child(ui::rows_card(theme, self.fleet_machines(&view, cx)));
         page
     }
 
@@ -319,7 +363,12 @@ impl SettingsWindow {
         rows
     }
 
-    fn fleet_members(&self, view: &View, cx: &mut Context<Self>) -> Vec<ui::Row> {
+    fn fleet_members(
+        &self,
+        view: &View,
+        statuses: &std::collections::HashMap<String, crate::remote_update::FleetHostStatus>,
+        cx: &mut Context<Self>,
+    ) -> Vec<ui::Row> {
         let theme = &self.theme;
         view.members
             .iter()
@@ -334,10 +383,23 @@ impl SettingsWindow {
                     Some(by) => fl!("settings-fleet-admitted-by", member = member_name(view, by)),
                     None => fl!("settings-fleet-founder"),
                 };
+                let status = (member.kind == Kind::Computer)
+                    .then(|| {
+                        view.hosts
+                            .iter()
+                            .find(|host| {
+                                host.kind == HostKind::Member && host.added_by == member.id
+                            })
+                            .and_then(|host| statuses.get(&host.id))
+                    })
+                    .flatten();
                 let mut description = format!("{kind} \u{b7} {by}");
                 if me {
                     description
                         .push_str(&format!(" \u{b7} {}", fl!("settings-fleet-this-computer")));
+                }
+                if let Some(note) = status.and_then(updates::fleet_host_version_note) {
+                    description.push_str(&format!(" \u{b7} {note}"));
                 }
                 let asking = self
                     .fleet
@@ -355,6 +417,17 @@ impl SettingsWindow {
                     Some(Some(reason)) => removal_line(view, &member.id, reason),
                     None => description,
                 });
+                if let Some(status) = status {
+                    match status.state {
+                        crate::remote_update::FleetHostUpdateState::UpdateAvailable => {
+                            row = row.dot(theme.primary());
+                        }
+                        crate::remote_update::FleetHostUpdateState::Failed => {
+                            row = row.dot(theme.ink(theme.palette[1]));
+                        }
+                        _ => {}
+                    }
+                }
                 let id = member.id.clone();
                 match asking {
                     None => {
@@ -426,7 +499,12 @@ impl SettingsWindow {
             .collect()
     }
 
-    fn fleet_hosts(&self, view: &View, cx: &mut Context<Self>) -> Vec<ui::Row> {
+    fn fleet_hosts(
+        &self,
+        view: &View,
+        statuses: &std::collections::HashMap<String, crate::remote_update::FleetHostStatus>,
+        cx: &mut Context<Self>,
+    ) -> Vec<ui::Row> {
         let theme = &self.theme;
         let computers: Vec<_> = view
             .members
@@ -436,6 +514,7 @@ impl SettingsWindow {
         let mut rows = Vec::new();
         for (index, host) in view.hosts.iter().enumerate() {
             let own = host.kind == HostKind::Member;
+            let status = statuses.get(&host.id);
             let mut description = fl!(
                 "settings-fleet-host-line",
                 member = member_name(view, &host.added_by),
@@ -443,6 +522,8 @@ impl SettingsWindow {
             );
             if host.held {
                 description = fl!("settings-fleet-host-held");
+            } else if let Some(note) = status.and_then(updates::fleet_host_version_note) {
+                description.push_str(&format!(" \u{b7} {note}"));
             }
             let asking = self.fleet.removing_host.as_ref() == Some(&host.id);
             let mut row = ui::row(
@@ -455,8 +536,40 @@ impl SettingsWindow {
             } else {
                 description
             });
-            if host.held {
+            if host.held
+                || status
+                    .is_some_and(|s| s.state == crate::remote_update::FleetHostUpdateState::Failed)
+            {
                 row = row.dot(theme.ink(theme.palette[1]));
+            } else if status.is_some_and(|s| {
+                s.state == crate::remote_update::FleetHostUpdateState::UpdateAvailable
+            }) {
+                row = row.dot(theme.primary());
+            }
+            let has_peers = computers
+                .iter()
+                .any(|member| !(host.added_by == member.id && own));
+            let expanded = self.fleet.expanded_hosts.contains(&host.id);
+            if has_peers {
+                let id = host.id.clone();
+                row = row.control(
+                    ui::button(
+                        theme,
+                        format!("fleet-host-{index}-access"),
+                        if expanded {
+                            fl!("settings-fleet-host-access-hide")
+                        } else {
+                            fl!("settings-fleet-host-access")
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.fleet.expanded_hosts.remove(&id) {
+                            this.fleet.expanded_hosts.insert(id.clone());
+                        }
+                        cx.notify();
+                    })),
+                );
             }
             // A computer's own host goes with it, from Members.
             if !own {
@@ -486,6 +599,9 @@ impl SettingsWindow {
                 );
             }
             rows.push(row);
+            if !expanded {
+                continue;
+            }
             // Each computer that may reach it, but the host itself.
             for (slot, member) in computers.iter().enumerate() {
                 if host.added_by == member.id && own {
@@ -546,7 +662,9 @@ impl SettingsWindow {
             .cloned()
             .collect();
         let mut rows = Vec::new();
-        for (index, (id, machine)) in machines.into_iter().enumerate() {
+        for (index, (id, machine)) in machines.iter().enumerate() {
+            let id = id.clone();
+            let machine = machine.clone();
             let standing = Fleet::standing(cx, &id);
             let acting = Fleet::acting(cx, &id);
             let line = match standing {
@@ -578,12 +696,18 @@ impl SettingsWindow {
                 continue;
             }
             let scrub = self.fleet_scrub_button(index, &id, acting, cx);
+            let restart =
+                self.fleet_machine_restart_button(index, &id, &machine, standing, acting, cx);
             if matches!(
                 standing,
                 Standing::Member | Standing::Agent | Standing::Elsewhere | Standing::Unchecked
             ) || acting
             {
-                rows.push(row.description(line).control(scrub));
+                let mut row = row.description(line);
+                if let Some(restart) = restart {
+                    row = row.control(restart);
+                }
+                rows.push(row.control(scrub));
                 continue;
             }
             if inviting {
@@ -753,9 +877,14 @@ impl SettingsWindow {
                         this.fleet.inviting = None;
                         cx.notify();
                     })),
-                )
-                .control(scrub);
-            rows.push(row);
+                );
+            if let Some(restart) = restart {
+                row = row.control(restart);
+            }
+            rows.push(row.control(scrub));
+        }
+        if let Some(all) = self.fleet_restart_all_row(&machines, cx) {
+            rows.push(all);
         }
         rows
     }
@@ -770,6 +899,7 @@ impl SettingsWindow {
                 this.fleet.sharing_plain = false;
                 this.fleet.scrubbing = None;
                 this.fleet.admitting = None;
+                this.fleet.updating_all = false;
                 cx.notify();
             },
         ))

@@ -111,7 +111,7 @@ Add `-rounded` to `normal`, `compact`, or `comfortable` for inset rows with roun
 layout = "compact"
 ```
 
-Settings > Sidebar also covers spacing sliders, **Show agents**, **Show search**, **Show repository icons**, **Show device icons**, the device footer, and a color per host (`[sidebar.hosts]`).
+Settings > Sidebar also covers spacing sliders, **Show agents**, **Show search**, **Show repository icons**, **Show device icons**, the device footer, and a color per host (`[sidebar.hosts]`). Host colors appear when the current device scope includes at least two enabled hosts. With one enabled host, its worktrees use the sidebar background.
 
 ### Status indicators
 
@@ -132,14 +132,16 @@ With Herdr's tab bar at the top (the default), the tab row is the title bar, as 
 
 **Back** and **Forward** walk the panes you focused, across tabs and workspaces, like a browser; Cmd-[ and Cmd-] and a mouse's side buttons do the same. A bottom tab bar brings back a full-width header.
 
-On Linux compositors that draw no window frame, such as GNOME on Wayland, Sheprd draws its own minimize, maximize, and close buttons. `show_window_controls` controls them elsewhere on Linux.
+Omarchy adds minimize, maximize, and close buttons to floating windows, so Sheprd hides its own buttons by default on Omarchy. Set `show_window_controls = true` to show them in both tiled and floating windows.
+
+On other Linux desktops, `show_window_controls` defaults to `true`. Sheprd always shows the buttons when the compositor requires client-side decorations, as on GNOME Wayland.
 
 ## Activity bar
 
 An icon column at the window's left edge picks what the window shows:
 
 - **Workspaces**: the sidebar beside the terminals. Clicking it while shown folds the sidebar to its rail.
-- **Overview**: what needs you on every connected host, agents waiting first.
+- **Overview**: what needs you on every connected host, agents waiting first. Each row says where its agent runs (host, repository, worktree, branch) and what it is doing; click one to see it beside the list, double-click to open it, or switch the page to a board. [Answer a waiting chat](notifications.md#answering-from-the-overview) from its row.
 - **Pull requests**, **Issues**, and **Tasks**: see [Issues and pull requests](orchestrator.md).
 - **Security**: vulnerability reports and Dependabot alerts of your repositories.
 - **Automations**: every host's automation scripts and runs; see [Automations](automations.md).
@@ -174,4 +176,4 @@ Plugin actions bound in Herdr's config with `[[keys.command]] type = "plugin_act
 
 The `language` setting is `system` (the default, following the OS's preferred languages) or a language tag such as `fr-CA`. **Settings > General > Language** picks it, and `sheprd language set TAG` writes it.
 
-With **System** selected, a Simplified Chinese system preference shows the available Simplified Chinese translations, and a Japanese one shows the Japanese translations, which cover Settings so far. Untranslated text falls back to English. Terminal output, names, and what the daemon reports never change with it.
+With **System** selected, a Simplified Chinese system preference shows the available Simplified Chinese translations, and a Japanese one shows the Japanese translations, which cover Settings so far. Korean covers the whole app: a Korean system preference shows it, and it can also be picked directly. Untranslated text falls back to English. Terminal output, names, and what the daemon reports never change with it.

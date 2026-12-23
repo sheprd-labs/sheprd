@@ -17,6 +17,10 @@ use std::{collections::HashMap, path::Path as FsPath};
 const MAX_FOLDERS: usize = 60;
 /// The most project roots the form lists.
 const MAX_ROOTS: usize = 8;
+/// Folders in the home folder where projects are usually kept, offered as
+/// roots when they exist, so a computer whose workspaces are all in its
+/// home folder still has somewhere to make a project.
+const USUAL_ROOTS: [&str; 6] = ["code", "src", "Developer", "Projects", "dev", "repos"];
 
 /// Every chat's row now.
 pub(super) fn summaries(state: &Shared, layout: &Layout) -> HashMap<String, Summary> {
@@ -77,9 +81,70 @@ pub(super) async fn chat(
     let (workspace, row) = layout.chat(&pane).ok_or(ApiError::NotFound)?;
     let link = state.hub.chat(&pane).ok_or(ApiError::NotFound)?;
     state.mark_opened(&layout, &pane);
+    let (machine, display) = active_live_for(&state, &layout.boot, &pane, &workspace.id);
     Ok(Html(
-        render::chat(workspace, row, &link.view(), now_ms()).into_string(),
+        render::chat_with_live(
+            workspace,
+            row,
+            &link.view(),
+            now_ms(),
+            machine.as_ref(),
+            display.as_ref(),
+        )
+        .into_string(),
     ))
+}
+
+/// Resolves the live target for `pane`, preferring direct pane bindings (VM or
+/// remote/Android display) before falling back to a VM open in `workspace_id`.
+pub(super) fn active_live_for(
+    state: &Shared,
+    boot: &str,
+    pane: &str,
+    workspace_id: &str,
+) -> (
+    Option<crate::control::machines::MachineSession>,
+    Option<crate::control::displays::DisplaySession>,
+) {
+    let machines = state.machines.borrow();
+    if machines.boot_id == boot
+        && let Some(direct) = machines
+            .machines
+            .iter()
+            .find(|m| m.panes.iter().any(|p| p == pane))
+            .cloned()
+    {
+        return (Some(direct), None);
+    }
+    if let Some(display) = active_display_for(state, boot, pane) {
+        return (None, Some(display));
+    }
+    if machines.boot_id == boot
+        && let Some(workspace_vm) = machines
+            .machines
+            .iter()
+            .find(|m| m.workspaces.iter().any(|w| w == workspace_id))
+            .cloned()
+    {
+        return (Some(workspace_vm), None);
+    }
+    (None, None)
+}
+
+pub(super) fn active_display_for(
+    state: &Shared,
+    boot: &str,
+    pane: &str,
+) -> Option<crate::control::displays::DisplaySession> {
+    let sessions = state.displays.borrow();
+    if sessions.boot_id != boot {
+        return None;
+    }
+    sessions
+        .displays
+        .iter()
+        .find(|d| d.panes.iter().any(|p| p == pane))
+        .cloned()
 }
 
 pub(super) async fn history(
@@ -123,38 +188,70 @@ pub(super) async fn settings(State(state): State<Shared>, _device: Device) -> Ht
     Html(render::devices(&state.computer, &state.origins(), &state.fingerprint).into_string())
 }
 
-/// The folders a new workspace may start in: those workspaces use, and the
-/// folders beside them (their parents are the project roots). Blocking:
-/// it reads directories.
+/// The folders a new workspace may start in: the home folder, those
+/// workspaces use, and the folders beside them (their parents are the
+/// project roots). Blocking: it reads directories.
 pub(crate) fn folders(layout: &Layout) -> Folders {
+    let home = sheprd_client::local_path::home_dir()
+        .filter(|home| home.is_absolute())
+        .and_then(|home| home.to_str().map(str::to_owned));
+    folders_in(layout, home)
+}
+
+/// [`folders`] with `home` as the home folder. A workspace there is in no
+/// project, so its parent, which holds other users' homes, is no project
+/// root; nor is any other folder holding the home folder, however a
+/// workspace names it. The usual project folders in the home folder are
+/// roots when they exist, even before a workspace uses one.
+pub(super) fn folders_in(layout: &Layout, home: Option<String>) -> Folders {
     let mut recent: Vec<String> = Vec::new();
     for workspace in &layout.workspaces {
         if !workspace.cwd.is_empty() && !recent.contains(&workspace.cwd) {
             recent.push(workspace.cwd.clone());
         }
     }
-    let mut roots: Vec<String> = Vec::new();
+    let home_path = home.as_deref().map(FsPath::new);
+    let holds_home = |root: &FsPath| home_path.is_some_and(|home| home.starts_with(root));
+    let mut roots: Vec<(String, Vec<String>)> = Vec::new();
+    let offer = |root: &str, roots: &mut Vec<(String, Vec<String>)>, keep_empty: bool| {
+        if roots.len() >= MAX_ROOTS
+            || roots
+                .iter()
+                .any(|(known, _)| FsPath::new(known) == FsPath::new(root))
+        {
+            return;
+        }
+        let children = children(FsPath::new(root));
+        if keep_empty || !children.is_empty() {
+            roots.push((root.to_owned(), children));
+        }
+    };
     for folder in &recent {
         if let Some(parent) = FsPath::new(folder)
             .parent()
             .and_then(|parent| parent.to_str())
             && !parent.is_empty()
             && parent != "/"
-            && !roots.iter().any(|root| root == parent)
-            && roots.len() < MAX_ROOTS
+            && !holds_home(FsPath::new(parent))
         {
-            roots.push(parent.to_owned());
+            offer(parent, &mut roots, false);
         }
     }
-    let roots = roots
-        .into_iter()
-        .map(|root| {
-            let children = children(FsPath::new(&root));
-            (root, children)
-        })
-        .filter(|(_, children)| !children.is_empty())
-        .collect();
-    Folders { recent, roots }
+    if let Some(home) = home_path {
+        for name in USUAL_ROOTS {
+            let root = home.join(name);
+            if root.is_dir()
+                && let Some(root) = root.to_str()
+            {
+                offer(root, &mut roots, true);
+            }
+        }
+    }
+    Folders {
+        home,
+        recent,
+        roots,
+    }
 }
 
 /// The visible folders directly in `root`, sorted, at most [`MAX_FOLDERS`].

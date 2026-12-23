@@ -4,13 +4,15 @@
 //! state; connection ownership stays in `endpoint`.
 mod activity_card;
 mod add_device;
+mod add_window;
 #[cfg(feature = "cloud")]
 mod catalog;
 #[cfg(feature = "coder")]
 pub(super) mod coder;
 pub(crate) use add_device::enter;
-mod discover;
+pub(crate) mod discover;
 mod error;
+mod fleet_choice;
 mod host_key;
 mod host_key_choice;
 mod host_menu;
@@ -25,6 +27,12 @@ pub(crate) mod setup;
 mod wsl;
 
 pub(super) use add_device::Setup;
+pub(super) use add_window::AddDevice;
+pub(crate) use add_window::key_bindings as add_device_key_bindings;
+#[cfg(test)]
+pub(crate) use add_window::{
+    is_open as add_device_window_open, test_window as add_device_test_window,
+};
 pub(crate) use error::Error;
 pub(crate) use host_menu::HostMenu;
 pub(super) use nearby::NearbySetup;
@@ -187,19 +195,6 @@ impl SheprdWindow {
             .collect()
     }
 
-    /// Whether the open page is a cloud provider's pane of Add Device.
-    pub(in crate::menu) fn cloud_dialog_open(&self) -> bool {
-        #[cfg(feature = "coder")]
-        if self.menu.page == Some(Page::AddCoder) {
-            return true;
-        }
-        #[cfg(feature = "cloud")]
-        if matches!(self.menu.page, Some(Page::AddCloud(_) | Page::AddProvider)) {
-            return true;
-        }
-        false
-    }
-
     /// The open cloud provider's pane of Add Device, if one is open.
     pub(in crate::menu) fn render_cloud_dialog(
         &self,
@@ -207,15 +202,15 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         #[cfg(feature = "coder")]
-        if self.menu.page == Some(Page::AddCoder) {
+        if self.menu.add.page == Some(Page::AddCoder) {
             return Some(self.render_add_coder(compact, cx).into_any_element());
         }
         #[cfg(feature = "cloud")]
-        if self.menu.page == Some(Page::AddProvider) {
+        if self.menu.add.page == Some(Page::AddProvider) {
             return Some(self.render_add_provider(compact, cx).into_any_element());
         }
         #[cfg(feature = "cloud")]
-        if let Some(Page::AddCloud(provider)) = self.menu.page {
+        if let Some(Page::AddCloud(provider)) = self.menu.add.page {
             return Some(
                 self.render_add_cloud(provider, compact, cx)
                     .into_any_element(),
@@ -315,8 +310,8 @@ impl SheprdWindow {
 
     /// Whether a listed device is connected, which the footer's dot shows.
     fn device_footer_connected(&self) -> bool {
-        self.endpoints.iter().any(|endpoint| {
-            self.device_visible(&endpoint.id) && endpoint.live.status.is_connected()
+        self.endpoints.iter().enumerate().any(|(index, endpoint)| {
+            self.device_visible(&endpoint.id) && self.endpoint_online(index)
         })
     }
 
@@ -345,7 +340,17 @@ impl SheprdWindow {
         let bar = self.activity_bar_shown();
         let hosts = self.endpoints.len();
         let initials = footer_initials(&label);
-        div()
+        let footer = div();
+        #[cfg(any(test, feature = "integration-test"))]
+        let footer = footer.on_children_prepainted(|children, window, cx| {
+            use crate::sidebar::layout_tests::SidebarMenuButton;
+            let mask = window.content_mask().bounds;
+            cx.default_global::<SidebarMenuButton>().0 = children
+                .last()
+                .copied()
+                .filter(|bounds| bounds.intersect(&mask) == *bounds);
+        });
+        footer
             .id("device-footer")
             .debug_selector(|| "device-footer".into())
             .h(px(crate::sidebar::DEVICE_FOOTER_HEIGHT))
@@ -512,6 +517,35 @@ impl SheprdWindow {
                         })),
                 )
             })
+            .child(
+                div()
+                    .id("sidebar-menu")
+                    .debug_selector(|| "sidebar-menu".into())
+                    .role(Role::Button)
+                    .aria_label(fl!("sidebar-menu-label"))
+                    .map(|button| {
+                        self.chrome_stop(crate::window::chrome_focus::Region::Sidebar, button)
+                    })
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(crate::config::corners::CONTROL))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(self.theme.active)))
+                    .child(
+                        svg()
+                            .path("icons/more.svg")
+                            .size(px(16.))
+                            .text_color(rgb(self.theme.muted)),
+                    )
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.menu.anchor = event.position();
+                        this.open_menu(window, cx);
+                    })),
+            )
     }
 
     /// Machines still being added: progress only, not selectable rows, so
@@ -571,8 +605,7 @@ impl SheprdWindow {
             return;
         }
         tracing::info!(category = "device_setup", "Opening Add Device");
-        self.open_add_device(window, cx);
-        cx.notify();
+        self.reopen_add_device(window, cx);
     }
 
     /// Opens Settings > Cloud devices on `provider`'s tab.
@@ -583,7 +616,12 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.dismiss_menu(window, cx);
+        // Add Device or the host menu: whichever asked is done.
+        if self.in_add_device(window) {
+            self.close_add_device(cx);
+        } else {
+            self.dismiss_menu(window, cx);
+        }
         #[cfg(not(test))]
         crate::settings_window::open_cloud(cx.weak_entity(), Some(provider), cx);
         #[cfg(test)]

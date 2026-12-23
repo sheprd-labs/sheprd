@@ -11,9 +11,10 @@
 
 use crate::{
     Caps, Error, Limits, Result,
+    report::InputKind,
     schedule::{Schedule, Zone},
     source::Source,
-    step::{Call, Verdict},
+    step::{Call, Kind, Step, Verdict},
 };
 use serde::Serialize;
 use std::{convert::Infallible, fmt};
@@ -34,8 +35,16 @@ pub struct Plan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TriggerPlan {
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub schedule: Schedule,
     pub zone: Zone,
+    /// What the steps accept; `None` runs once without an item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_each: Option<InputKind>,
+    /// When true, all resolved items reach one pass through `fire.batch`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub batch: bool,
     /// The steps when every one succeeds, each with what failing does.
     pub steps: Vec<PlannedStep>,
 }
@@ -59,6 +68,33 @@ pub enum Failure {
     Branch(Vec<PlannedStep>),
 }
 
+impl TriggerPlan {
+    /// The most steps that start or prompt agents on any path of one pass.
+    pub fn most_agent_steps(&self) -> usize {
+        most_agent_steps(&self.steps)
+    }
+}
+
+fn most_agent_steps(steps: &[PlannedStep]) -> usize {
+    let Some((step, rest)) = steps.split_first() else {
+        return 0;
+    };
+    let own = usize::from(matches!(
+        step.call.step.kind(),
+        Kind::Agent
+            | Kind::ChatTask
+            | Kind::IssueAgents
+            | Kind::PrAgents
+            | Kind::PrLand
+            | Kind::PromptAgent
+    ));
+    let instead = match &step.on_failure {
+        Failure::Branch(instead) => most_agent_steps(instead),
+        Failure::Stops | Failure::Continues => 0,
+    };
+    own + most_agent_steps(rest).max(instead)
+}
+
 impl Plan {
     pub fn build(source: &Source, limits: Limits) -> Result<Self> {
         let script = source.load(limits)?;
@@ -69,20 +105,28 @@ impl Plan {
             .map(|trigger| {
                 (
                     trigger.name.clone(),
+                    trigger.title.clone(),
                     trigger.schedule.clone(),
                     trigger.zone.clone(),
+                    trigger.for_each,
+                    trigger.batch,
                 )
             })
             .collect::<Vec<_>>();
         drop(script);
         let mut plans = Vec::with_capacity(triggers.len());
-        for (index, (name, schedule, zone)) in triggers.into_iter().enumerate() {
+        for (index, (name, title, schedule, zone, for_each, batch)) in
+            triggers.into_iter().enumerate()
+        {
             let mut paths = 0;
             let steps = explore(source, limits, index, &[], &mut paths)?;
             plans.push(TriggerPlan {
                 name,
+                title,
                 schedule,
                 zone,
+                for_each,
+                batch,
                 steps,
             });
         }
@@ -92,6 +136,17 @@ impl Plan {
             caps,
             triggers: plans,
         })
+    }
+
+    /// Whether any path of any trigger calls `run(...)` (`.herdr/worktree.toml`).
+    pub fn uses_run(&self) -> bool {
+        fn any(steps: &[PlannedStep]) -> bool {
+            steps.iter().any(|step| {
+                matches!(step.call.step, Step::Run { .. })
+                    || matches!(&step.on_failure, Failure::Branch(instead) if any(instead))
+            })
+        }
+        self.triggers.iter().any(|trigger| any(&trigger.steps))
     }
 }
 
@@ -170,6 +225,11 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// How many steps remain on the current plan branch (including the next one).
+    pub fn remaining(&self) -> usize {
+        self.steps.len().saturating_sub(self.at)
+    }
+
     /// Whether `call` is the step the plan has next.
     pub fn expects(&self, call: &Call) -> bool {
         self.steps
@@ -217,6 +277,13 @@ impl fmt::Display for Plan {
                 write!(f, " ({})", trigger.zone)?;
             }
             writeln!(f)?;
+            if let Some(for_each) = trigger.for_each {
+                writeln!(
+                    f,
+                    "    {}",
+                    crate::script::trigger_input_label(&trigger.schedule, for_each, trigger.batch)
+                )?;
+            }
             if trigger.steps.is_empty() {
                 writeln!(f, "    (no steps)")?;
             }
@@ -234,7 +301,7 @@ fn write_steps(f: &mut fmt::Formatter<'_>, steps: &[PlannedStep], indent: usize)
         let under = " ".repeat(indent + number.len() + 1);
         // Everything that runs is shown before it is approved: the summary
         // shortens, so the whole text follows, every line escaped.
-        if let Some((label, text)) = step.call.full_text() {
+        for (label, text) in step.call.full_texts() {
             writeln!(f, "{under}┆ {label}:")?;
             for line in text.split('\n') {
                 writeln!(f, "{under}┆ {}", crate::visible(line))?;

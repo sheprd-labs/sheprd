@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     chat::{
         prepared::{Body, Part, Prepared},
-        visual::{self, DiagramStyle, Error, Shown, Source, VisualId, Visuals},
+        visual::{self, Error, MathStyle, Shown, Source, VisualId, Visuals},
     },
     config::{Config, Theme},
 };
@@ -13,8 +13,6 @@ use std::{collections::HashSet, io::Cursor};
 
 mod scheduling;
 mod viewport;
-
-const FLOW: &str = "flowchart LR\n  A[Ask] --> B[Draw]\n";
 
 fn png(width: u32, height: u32) -> Image {
     let mut bytes = Vec::new();
@@ -55,11 +53,20 @@ pub(super) fn message(text: &str) -> (Prepared, Vec<String>) {
             },
             Part::Bubble(effect, _) => format!("bubble:{}", effect.name()),
             Part::Screen(effect) => format!("screen:{}", effect.name()),
-            Part::Interaction(item) => format!("interaction:{}", item.directive.kind_name()),
+            Part::BrowserComplete(title) => format!("browser-complete:{title}"),
+            Part::Buttons(row) => format!(
+                "buttons:{}",
+                row.iter()
+                    .map(|button| format!("{}={}", button.label, button.url))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            ),
+            Part::Interaction(item) => format!("interaction:{}", item.directive.name()),
             Part::Cue(cue) => format!("cue:{}", cue.name()),
             Part::File { destination, .. } => format!("file:{destination}"),
             Part::Widget(_) => "widget".to_owned(),
-            Part::Diagram(..) => "diagram".to_owned(),
+            Part::Diagram { .. } => "diagram".to_owned(),
+            Part::Luau { .. } => "luau".to_owned(),
             Part::Html { .. } => "page".to_owned(),
             Part::Picture { alt } => format!("picture:{alt}"),
             Part::Remote { url, .. } => format!("remote:{}", url.as_str()),
@@ -68,39 +75,12 @@ pub(super) fn message(text: &str) -> (Prepared, Vec<String>) {
     (prepared, shape)
 }
 
-fn styled(background: u32) -> DiagramStyle {
+fn styled(background: u32) -> MathStyle {
     let theme = Theme {
         background,
         ..Theme::default()
     };
-    DiagramStyle::of(&theme, &Config::default().ui)
-}
-
-#[test]
-fn a_closed_mermaid_fence_becomes_a_diagram_between_text() {
-    let (prepared, shape) = message(&format!("Here:\n```mermaid\n{FLOW}```\nDone."));
-    assert_eq!(shape, ["text:Here:", "diagram", "text:Done."]);
-    let id = VisualId::of(FLOW);
-    assert!(matches!(prepared.visuals.shown(id), Shown::Pending));
-    assert_eq!(prepared.drawing(id).collect::<Vec<_>>(), [EntryId(1)]);
-}
-
-#[test]
-fn a_fence_still_streaming_or_too_long_stays_code() {
-    let (_, shape) = message(&format!("```mermaid\n{FLOW}"));
-    assert_eq!(shape, ["text:flowchart LR"]);
-    let long = format!(
-        "```mermaid\n{}\n```\n",
-        "A-->B\n".repeat(visual::MAX_DIAGRAM_SOURCE)
-    );
-    let shape = message(&long).1;
-    assert_eq!(shape.first().map(String::as_str), Some("text:A-->B"));
-    assert!(!shape.iter().any(|part| part == "diagram"));
-    // Other fences are code as before.
-    assert_eq!(
-        message("```rust\nfn main() {}\n```\n").1,
-        ["text:fn main() {}"]
-    );
+    MathStyle::of(&theme, &Config::default().ui)
 }
 
 #[test]
@@ -128,6 +108,7 @@ fn image_entries_and_tool_images_ask_for_visuals() {
 fn an_image_decodes_at_its_pixel_size() {
     let drawn = visual::decode(&png(3, 2)).unwrap();
     assert_eq!((drawn.width, drawn.height), (3., 2.));
+    assert_eq!(drawn.texture.frame_count(), 1);
     let pixels = drawn.texture.as_bytes(0).unwrap();
     // GPUI takes BGRA.
     assert_eq!(&pixels[..4], &[30, 30, 200, 255]);
@@ -137,65 +118,55 @@ fn an_image_decodes_at_its_pixel_size() {
     assert!(matches!(visual::decode(&odd), Err(Error::Base64(_))));
 }
 
-#[gpui::test]
-fn diagrams_are_drawn_off_thread_and_redrawn_for_a_new_theme(cx: &mut TestAppContext) {
-    let renderer = cx.update(|cx| cx.svg_renderer());
-    let mut visuals = Visuals::default();
-    let id = VisualId::of(FLOW);
-    visuals.want(id, Source::Diagram(FLOW.into()));
-    let sequence = "sequenceDiagram\n  participant U as You\n  U->>A: prompt\n  A-->>U: answer\n";
-    let other = VisualId::of(sequence);
-    visuals.want(other, Source::Diagram(sequence.into()));
-    let broken = VisualId::of("nope");
-    visuals.want(broken, Source::Diagram("this is not a diagram\n".into()));
-    let style = styled(0xff_ff_ff);
-    // Two run at once; the third starts once one lands.
-    for _ in 0..2 {
-        let jobs = visuals.jobs(&style, &renderer);
-        assert!(!jobs.is_empty() && jobs.len() <= 2);
-        assert!(
-            visuals.jobs(&style, &renderer).is_empty(),
-            "the slots are taken"
+#[test]
+fn gif_keeps_composited_frames_delays_and_original_bytes() {
+    use image::Delay;
+
+    // The image crate's GIF encoder always disposes to background and
+    // ignores offsets. This 3x1 GIF89a fixture has no repeat extension.
+    #[rustfmt::skip]
+    const GIF: &[u8] = &[
+        // Screen and global palette (transparent, red, blue, green).
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 3, 0, 1, 0, 0x81, 0, 0,
+        0, 0, 0, 255, 0, 0, 0, 0, 255, 0, 255, 0,
+        // Keep all three red pixels.
+        0x21, 0xf9, 4, 0x04, 4, 0, 0, 0,
+        0x2c, 0, 0, 0, 0, 3, 0, 1, 0, 0, 2, 3, 0x0c, 0xc3, 0x14, 0,
+        // At x=1 draw blue and transparent, then restore the previous canvas.
+        0x21, 0xf9, 4, 0x0d, 12, 0, 0, 0,
+        0x2c, 1, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0x14, 0x51, 0,
+        // Only change the left pixel to green. The center must be red again.
+        0x21, 0xf9, 4, 0x04, 0, 0, 0, 0,
+        0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x5c, 0x01, 0, 0x3b,
+    ];
+    let data = base64::engine::general_purpose::STANDARD.encode(GIF);
+    let drawn = visual::decode(&Image::new("image/gif", data).unwrap()).unwrap();
+    assert_eq!((drawn.width, drawn.height), (3., 1.));
+    assert_eq!(drawn.texture.frame_count(), 3);
+    // GPUI stores BGRA pixels.
+    let red = [0, 0, 255, 255];
+    let blue = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let expected = [[red, red, red], [red, blue, red], [green, red, red]];
+    for (index, pixels) in expected.iter().enumerate() {
+        assert_eq!(
+            drawn.texture.as_bytes(index).unwrap(),
+            pixels.as_flattened()
         );
-        for job in jobs {
-            let (job_id, ticket, drawn) = job.run();
-            assert!(visuals.finish(job_id, ticket, drawn));
-        }
     }
-    assert!(matches!(visuals.shown(other), Shown::Ready(_)));
-    let Shown::Ready(drawn) = visuals.shown(id) else {
-        panic!("the flowchart was not drawn");
-    };
-    assert!(drawn.width > 0. && drawn.height > 0.);
-    let pixels = drawn.texture.as_bytes(0).unwrap();
-    assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
-    assert!(matches!(
-        visuals.shown(broken),
-        Shown::Failed(Error::Diagram(_))
-    ));
-
-    // A theme change redraws the diagram; the old texture stays until the
-    // new one lands, and an overtaken job's texture is released.
-    let dark = styled(0x10_10_10);
-    let jobs = visuals.jobs(&dark, &renderer);
-    assert_eq!(jobs.len(), 2);
-    assert!(matches!(visuals.shown(id), Shown::Ready(_)));
-    let (job_id, ticket, drawn) = jobs
-        .into_iter()
-        .map(|job| job.run())
-        .find(|(_, _, drawn)| drawn.is_ok())
-        .unwrap();
-    assert!(!visuals.finish(job_id, ticket + 100, drawn));
-    assert_eq!(visuals.take_released().len(), 1);
-
-    visuals.retain(&HashSet::new());
-    assert!(matches!(visuals.shown(id), Shown::Pending));
-    assert!(!visuals.take_released().is_empty());
+    for (index, ms) in [40, 120, 100].into_iter().enumerate() {
+        assert_eq!(
+            drawn.texture.delay(index),
+            Delay::from_numer_denom_ms(ms, 1)
+        );
+    }
+    let encoded = drawn.encoded.unwrap();
+    assert_eq!(encoded.extension(), "gif");
+    assert_eq!(encoded.bytes, GIF);
 }
 
-#[gpui::test]
-fn forgotten_streamed_work_keeps_its_background_slot(cx: &mut TestAppContext) {
-    let renderer = cx.update(|cx| cx.svg_renderer());
+#[test]
+fn forgotten_streamed_work_keeps_its_background_slot() {
     let mut visuals = Visuals::default();
     for source in ["x", "y"] {
         visuals.want(
@@ -203,10 +174,11 @@ fn forgotten_streamed_work_keeps_its_background_slot(cx: &mut TestAppContext) {
             Source::Math {
                 source: source.into(),
                 mode: rich::MathMode::Inline,
+                scale: rich::Scale::ONE,
             },
         );
     }
-    let jobs = visuals.jobs(&styled(0xffffff), &renderer);
+    let jobs = visuals.jobs(&styled(0xffffff));
     assert_eq!(jobs.len(), 2);
     visuals.clear();
     visuals.want(
@@ -214,14 +186,15 @@ fn forgotten_streamed_work_keeps_its_background_slot(cx: &mut TestAppContext) {
         Source::Math {
             source: "z".into(),
             mode: rich::MathMode::Inline,
+            scale: rich::Scale::ONE,
         },
     );
-    assert!(visuals.jobs(&styled(0xffffff), &renderer).is_empty());
+    assert!(visuals.jobs(&styled(0xffffff)).is_empty());
     for job in jobs {
         let (id, ticket, result) = job.run();
         assert!(!visuals.finish(id, ticket, result));
     }
-    assert_eq!(visuals.jobs(&styled(0xffffff), &renderer).len(), 1);
+    assert_eq!(visuals.jobs(&styled(0xffffff)).len(), 1);
 }
 
 #[gpui::test]
@@ -305,11 +278,8 @@ fn multiline_display_math_and_inline_math_have_distinct_native_layouts(cx: &mut 
     assert!(display.size.height > inline.size.height);
 }
 
-#[gpui::test]
-fn replacing_a_full_rich_transcript_admits_new_math_without_losing_worker_slots(
-    cx: &mut TestAppContext,
-) {
-    let renderer = cx.update(|cx| cx.svg_renderer());
+#[test]
+fn replacing_a_full_rich_transcript_admits_new_math_without_losing_worker_slots() {
     let mut transcript = Transcript::new("Claude");
     transcript.entries = (0..visual::MAX_RICH_VISUALS)
         .map(|n| agent(n as u64 + 1, &format!("$x_{{{n}}}$")))
@@ -322,33 +292,27 @@ fn replacing_a_full_rich_transcript_admits_new_math_without_losing_worker_slots(
     let mut prepared = Prepared::default();
     prepared.update(&transcript, &keys);
     assert_eq!(prepared.visuals.rich_budget().0, visual::MAX_RICH_VISUALS);
-    let old_jobs = prepared.visuals.jobs(&styled(0xffffff), &renderer);
+    let old_jobs = prepared.visuals.jobs(&styled(0xffffff));
     assert_eq!(old_jobs.len(), 2);
 
     transcript.entries = vec![agent(1, "$y$")];
     prepared.update(&transcript, &[(EntryId(1), 2)]);
-    let replacement = VisualId::of(("math", rich::MathMode::Inline, "y"));
+    let replacement = VisualId::of(("math", rich::MathMode::Inline, rich::Scale::ONE, "y"));
     assert!(prepared.visuals.wants(replacement));
     assert_eq!(prepared.visuals.rich_budget().0, 1);
-    assert!(
-        prepared
-            .visuals
-            .jobs(&styled(0xffffff), &renderer)
-            .is_empty()
-    );
+    assert!(prepared.visuals.jobs(&styled(0xffffff)).is_empty());
     for job in old_jobs {
         let (id, ticket, output) = job.run();
         assert!(!prepared.visuals.finish(id, ticket, output));
     }
-    let jobs = prepared.visuals.jobs(&styled(0xffffff), &renderer);
+    let jobs = prepared.visuals.jobs(&styled(0xffffff));
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].id, replacement);
 }
 
-#[gpui::test]
-fn rich_cache_admission_and_retained_math_bytes_are_bounded(cx: &mut TestAppContext) {
+#[test]
+fn rich_cache_admission_and_retained_math_bytes_are_bounded() {
     use visual::{Drawn, MAX_MATH_TEXTURE_BYTES, MAX_RICH_VISUALS, Output};
-    let renderer = cx.update(|cx| cx.svg_renderer());
     let mut visuals = Visuals::default();
     for n in 0..=MAX_RICH_VISUALS {
         visuals.want(
@@ -382,6 +346,7 @@ fn rich_cache_admission_and_retained_math_bytes_are_bounded(cx: &mut TestAppCont
         width: 512.,
         height: 512.,
         baseline: Some(20.),
+        encoded: None,
     };
     let ids: Vec<_> = (0..=capacity)
         .map(|n| VisualId::of(("math-budget", n)))
@@ -392,11 +357,12 @@ fn rich_cache_admission_and_retained_math_bytes_are_bounded(cx: &mut TestAppCont
             Source::Math {
                 source: "x".into(),
                 mode: rich::MathMode::Inline,
+                scale: rich::Scale::ONE,
             },
         );
     }
     loop {
-        let jobs = visuals.jobs(&styled(0xffffff), &renderer);
+        let jobs = visuals.jobs(&styled(0xffffff));
         if jobs.is_empty() {
             break;
         }
@@ -414,10 +380,10 @@ fn rich_cache_admission_and_retained_math_bytes_are_bounded(cx: &mut TestAppCont
         .copied()
         .unwrap();
     assert!(
-        visuals.jobs(&styled(0xffffff), &renderer).is_empty(),
+        visuals.jobs(&styled(0xffffff)).is_empty(),
         "limit failures do not retry every tick"
     );
-    let jobs = visuals.jobs(&styled(0x101010), &renderer);
+    let jobs = visuals.jobs(&styled(0x101010));
     assert!(
         jobs.iter().all(|job| job.id != refused),
         "theme changes do not restart budget failures"
@@ -435,12 +401,40 @@ fn rich_cache_admission_and_retained_math_bytes_are_bounded(cx: &mut TestAppCont
         Source::Math {
             source: "y".into(),
             mode: rich::MathMode::Inline,
+            scale: rich::Scale::ONE,
         },
     );
     assert!(
         visuals
-            .jobs(&styled(0x101010), &renderer)
+            .jobs(&styled(0x101010))
             .iter()
             .any(|job| job.id == fresh)
     );
+}
+
+/// A page's Library preview is found by its bytes, so the page a message
+/// shows must hold exactly what the Library kept of it.
+#[test]
+fn a_page_holds_the_bytes_the_library_kept_of_it() {
+    let text =
+        "Here:\n\n```html\n<!doctype html>\n<h1>Merge now</h1>\n\n  <p>indented</p>\n```\n\nDone.";
+    let (prepared, _) = message(text);
+    let Body::Message(parts) = &*prepared.body(EntryId(1)).unwrap() else {
+        panic!("not a message");
+    };
+    let shown = parts
+        .iter()
+        .find_map(|part| match part {
+            Part::Html { code, .. } => Some(code.source.to_string()),
+            _ => None,
+        })
+        .unwrap();
+    let kept = sheprd_library::extract::of_agent(text)
+        .into_iter()
+        .find_map(|found| match found {
+            sheprd_library::extract::Found::Page { html, .. } => Some(html),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(shown, kept);
 }

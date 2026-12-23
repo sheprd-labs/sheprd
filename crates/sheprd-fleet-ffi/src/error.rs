@@ -5,10 +5,18 @@ use sheprd_remote_control::control::fleet;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     // keep-sorted start
+    #[error(transparent)]
+    Announcements(#[from] sheprd_announcements::Error),
     #[error("a fleet request is over its bounds")]
     Bounds,
+    #[error(transparent)]
+    Card(#[from] sheprd_traces::habits::card::Error),
     #[error("the saved fleet log holds operations that no longer check out")]
     Damaged,
+    #[error("unknown usage card design")]
+    Design,
+    #[error("a fence is not a diagram this app draws")]
+    Diagram,
     #[error(transparent)]
     Log(#[from] fleet::Error),
     #[error("an operation is signed by another member than this one")]
@@ -17,10 +25,16 @@ pub enum Error {
     OtherFleet,
     #[error("the fleet call failed unexpectedly")]
     Panicked,
+    #[error(transparent)]
+    RelayDirectory(#[from] sheprd_relay_directory::Error),
     #[error("a fleet request is not a call")]
     Request(#[from] serde_json::Error),
+    #[error(transparent)]
+    Ssh(#[from] sheprd_ssh::Error),
     #[error("no operation given founds the fleet this phone joined")]
     Unfounded,
+    #[error(transparent)]
+    Vault(#[from] sheprd_credentials::vault::Error),
     // keep-sorted end
 }
 
@@ -29,20 +43,30 @@ impl Error {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Announcements(_) => "announcements",
             Self::Bounds => "bounds",
+            Self::Card(_) => "card",
             Self::Damaged => "damaged",
+            Self::Design => "design",
+            Self::Diagram => "diagram",
             Self::Log(_) => "log",
             Self::NotMine => "not_mine",
             Self::OtherFleet => "other_fleet",
             Self::Panicked => "panicked",
+            Self::RelayDirectory(_) => "relay_directory",
             Self::Request(_) => "request",
+            Self::Ssh(_) => "ssh",
             Self::Unfounded => "unfounded",
+            Self::Vault(_) => "vault",
         }
     }
 
-    /// For a refusal by the log, the rule that failed.
+    /// For a refusal by the log or an SSH call, the rule or code that failed.
     #[must_use]
     pub fn rule(&self) -> Option<&'static str> {
+        if let Self::Ssh(error) = self {
+            return Some(error.code());
+        }
         let Self::Log(error) = self else {
             return None;
         };

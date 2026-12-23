@@ -17,15 +17,18 @@ mod bluetooth;
 mod bounds;
 mod checkpoint;
 mod checkpoint_bytes;
+mod checkpoint_proofs;
 mod convergence;
 mod drafting;
 mod dry_run;
 mod encoding;
+mod exchange;
 mod forgery;
 mod hardening;
 mod held_access;
 mod hosts;
 mod lineage;
+mod pagination;
 mod pending;
 mod pruning;
 mod recovery;
@@ -37,6 +40,8 @@ mod salvage;
 mod saved_bounds;
 mod saved_checkpoint;
 mod settled;
+mod sync_pagination;
+mod vault_key;
 mod vectors;
 
 /// A fixed "now": 2027-01-15.
@@ -170,6 +175,30 @@ fn phone(seed: u8) -> Device {
         host: None,
     };
     Device { key, bundle }
+}
+
+#[cfg(feature = "server")]
+impl Log {
+    /// Two live phones and one removed phone for the vault HTTP tests.
+    pub(crate) fn vault_test_fleet() -> (Self, [Bundle; 3]) {
+        let founder = computer(1);
+        let mut log = found(&founder);
+        let phones = [phone(2), phone(3), phone(4)];
+        for (seed, phone) in (2..).zip(&phones) {
+            admit(&mut log, &founder, phone);
+            let key = VaultKey::sign(
+                &log.fleet(),
+                &phone.id(),
+                vec![seed; VAULT_KEY_LEN],
+                1,
+                &phone.key,
+            )
+            .unwrap();
+            act(&mut log, phone, Body::VaultKey(key));
+        }
+        act(&mut log, &founder, remove_body(&phones[2]));
+        (log, phones.map(|phone| phone.bundle))
+    }
 }
 
 /// Signs `body` as `by` on top of everything `log` holds.

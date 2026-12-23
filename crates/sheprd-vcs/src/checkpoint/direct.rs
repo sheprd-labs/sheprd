@@ -35,6 +35,52 @@ pub fn list(
     script::parse_list(&run(checkout, &script::list(checkout), LIMITS)?)
 }
 
+/// Resolve the exact post-turn commit without restoring anything. Require
+/// the same adjacent baseline as the ruler and reject duplicate bindings.
+/// Read the trailer back from the pinned commit in case refs changed.
+pub fn turn_commit(
+    checkout: &Checkout,
+    key: super::TurnKey,
+    run: impl FnMut(&Checkout, &str, ScriptLimits) -> Result<String>,
+) -> Result<String> {
+    turn_checkpoint(checkout, key, run).map(|(_, commit)| commit)
+}
+
+pub(super) fn turn_checkpoint(
+    checkout: &Checkout,
+    key: super::TurnKey,
+    mut run: impl FnMut(&Checkout, &str, ScriptLimits) -> Result<String>,
+) -> Result<(Checkpoint, String)> {
+    let checkpoints = list(checkout, &mut run)?;
+    let mut linked = super::turns::linked(&checkpoints, checkout, key.chat)
+        .filter(|cp| cp.turn.as_ref().is_some_and(|link| link.key == key));
+    let after = linked.next().ok_or(Error::Missing)?;
+    if linked.next().is_some() {
+        return Err(Error::Missing.into());
+    }
+    let body = format!(
+        r#"{}commit=$(g rev-parse --verify "${{namespace}}{}^{{commit}}") || exit 67
+g --no-replace-objects log -1 --format='%H%n%B' "$commit"
+"#,
+        script::prelude(checkout),
+        after.id,
+    );
+    let output = run(checkout, &body, LIMITS)?;
+    let mut lines = output.lines();
+    let commit = lines
+        .next()
+        .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(Error::Output)?;
+    let branch = format!("Herdr-Branch: {}", checkout.branch);
+    if lines.nth(2) != Some(branch.as_str())
+        || lines.next().and_then(super::turns::parse_link) != after.turn
+        || lines.any(|line| !line.is_empty())
+    {
+        return Err(Error::Missing.into());
+    }
+    Ok((after.clone(), commit.to_owned()))
+}
+
 /// Take a checkpoint now. `None` when nothing changed since the latest one.
 pub fn create(
     checkout: &Checkout,
@@ -43,6 +89,29 @@ pub fn create(
 ) -> Result<Option<String>> {
     let body = script::capture(checkout, label, &stamp(), KEEP);
     script::parse_capture(&run(checkout, &body, LIMITS)?)
+}
+
+/// Put the checkout back to checkpoint `id`, after capturing the current
+/// state, as the app's checkpoints dialog does, so a restore can be undone.
+/// The caller holds the checkout's claim (`git::claim::claim`) throughout:
+/// the script does not take it again.
+pub fn restore(
+    checkout: &Checkout,
+    id: &str,
+    run: impl FnOnce(&Checkout, &str, ScriptLimits) -> Result<String>,
+) -> Result<()> {
+    if !script::valid_id(id) {
+        return Err(Error::Missing.into());
+    }
+    let body = script::restore(
+        checkout,
+        id,
+        "Before restoring a checkpoint",
+        &stamp(),
+        KEEP,
+        script::Claim::Held,
+    );
+    run(checkout, &body, LIMITS).map(drop)
 }
 
 /// The patch from checkpoint `from` to `to`, or to the working tree, as Git

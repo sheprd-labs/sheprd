@@ -54,8 +54,9 @@ pub(super) fn reused_id(listed: &[TerminalInfo]) -> sheprd_backend::Result<Termi
 pub(crate) enum Fallback {
     #[default]
     Off,
-    /// The shell starting, or found by name.
-    Starting(mpsc::Receiver<Result<TerminalId, super::Error>>),
+    /// The shell starting, or found by name, and the link to the core its
+    /// start restarted or found restarted (`super::heal`).
+    Starting(mpsc::Receiver<(Result<TerminalId, super::Error>, Option<CoreBackend>)>),
     Retry(std::time::Instant),
     Shown(TerminalId, Entity<CoreTerminalView>),
 }
@@ -75,6 +76,48 @@ impl super::CoreTerminals {
     /// place of Herdr 1.
     pub(crate) fn holder(&self, terminal: &TerminalId) -> Option<Holder> {
         Holder::of(self.tab_of(terminal), self.fallback_terminal(), terminal)
+    }
+}
+
+impl SheprdWindow {
+    /// Takes up the saved tab whose panes hold this computer's herdr-core
+    /// `terminal`, as showing its workspace would, without showing it, so a
+    /// control request from that terminal is recognised whatever the window
+    /// shows. Tabs are read lazily when their workspace is shown, so a
+    /// window that never showed the caller's workspace, or a window opened
+    /// since, does not know it yet. Whether the window holds `terminal` now.
+    pub(crate) fn adopt_core_terminal(&mut self, terminal: &str, cx: &App) -> bool {
+        let Ok(terminal) = TerminalId::new(terminal) else {
+            return false;
+        };
+        if self.core_terminals.holder(&terminal).is_some() {
+            return true;
+        }
+        let Some(store) = cx.try_global::<crate::browser::Store>() else {
+            return false;
+        };
+        let found = store.tabs().find_map(|tab| {
+            if Host::of(&tab.scope) != Host::Local
+                || !self
+                    .endpoints
+                    .iter()
+                    .any(|endpoint| crate::browser::scope(endpoint) == tab.scope)
+            {
+                return None;
+            }
+            let mut restored = super::TabPanes::restore(Host::Local, tab.location.as_ref()?)?;
+            if !restored.holds_chats() || !restored.panes.contains(&terminal) {
+                return None;
+            }
+            restored.saved = tab.location.clone();
+            restored.workspace = Some((tab.scope.clone(), tab.workspace_id.clone()));
+            Some((tab.id, restored))
+        });
+        let Some((tab, restored)) = found else {
+            return false;
+        };
+        self.core_terminals.tabs.insert(tab, restored);
+        true
     }
 }
 
@@ -108,13 +151,21 @@ impl SheprdWindow {
             }
             return;
         }
-        if self.config.terminal_backend != crate::config::TerminalBackend::Tmux
+        if !matches!(
+            self.config.terminal_backend,
+            crate::config::TerminalBackend::Tmux | crate::config::TerminalBackend::Sheprd
+        ) && matches!(
+            self.core_terminals.fallback,
+            Fallback::Off | Fallback::Retry(_)
+        ) {
+            self.core_terminals.hub.connect(Start::IfMissing);
+        } else if self.config.terminal_backend == crate::config::TerminalBackend::Sheprd
             && matches!(
                 self.core_terminals.fallback,
                 Fallback::Off | Fallback::Retry(_)
             )
         {
-            self.core_terminals.hub.connect(Start::IfMissing);
+            self.ensure_sheprd_connected(&Host::Local);
         }
         // The shell belongs to the default workspace: once the user closes
         // it, the shell ends with it and none starts again until the app
@@ -127,20 +178,14 @@ impl SheprdWindow {
             }
             Fallback::Retry(_) | Fallback::Off => {}
             Fallback::Starting(found) => match found.try_recv() {
-                Ok(Ok(terminal)) if !kept => {
-                    self.end_core_terminal(&Host::Local, terminal);
-                    self.core_terminals.fallback = Fallback::Off;
-                }
-                Ok(Ok(terminal)) => self.show_fallback_shell(terminal, cx),
-                Ok(Err(error)) => {
-                    self.show_flash(
-                        crate::window::Flash::warning(crate::i18n::fl!(
-                            "core-terminals-start-failed",
-                            reason = error.to_string()
-                        )),
-                        cx,
-                    );
-                    self.core_terminals.fallback = Fallback::Retry(std::time::Instant::now());
+                Ok((found, replaced)) => {
+                    // The start restarted the core, or found it restarted:
+                    // take its link to the new core in place of the window's
+                    // to the old one, then show, end, or report as usual.
+                    if let Some(core) = replaced {
+                        self.adopt_local_core(core, cx);
+                    }
+                    self.fallback_shell_started(found, kept, cx);
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -156,8 +201,27 @@ impl SheprdWindow {
         }
     }
 
+    fn fallback_shell_started(
+        &mut self,
+        found: Result<TerminalId, super::Error>,
+        kept: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match found {
+            Ok(terminal) if !kept => {
+                self.end_core_terminal(&Host::Local, terminal);
+                self.core_terminals.fallback = Fallback::Off;
+            }
+            Ok(terminal) => self.show_fallback_shell(terminal, cx),
+            Err(error) => {
+                self.show_start_failure(&error, cx);
+                self.core_terminals.fallback = Fallback::Retry(std::time::Instant::now());
+            }
+        }
+    }
+
     fn start_fallback_shell(&mut self) {
-        let Some(backend) = self.core_terminals.provider(
+        let Some(mut backend) = self.core_terminals.provider(
             &Host::Local,
             self.config.terminal_backend,
             self.config.herdr_2_scrollback,
@@ -169,7 +233,8 @@ impl SheprdWindow {
         let spawned = std::thread::Builder::new()
             .name("herdr-core-shell".into())
             .spawn(move || {
-                let found = match (&backend, backend.spawn(&spawn)) {
+                let (spawned, replaced) = super::heal::spawn(&mut backend, &Host::Local, &spawn);
+                let found = match (&backend, spawned) {
                     (_, Ok(info)) => Ok(info.id),
                     // An earlier launch's shell still runs: show it again.
                     (
@@ -185,7 +250,7 @@ impl SheprdWindow {
                     }
                     (_, Err(error)) => Err(error),
                 };
-                let _ = send.send(found);
+                let _ = send.send((found, replaced));
             });
         if spawned.is_ok() {
             self.core_terminals.fallback = Fallback::Starting(receive);
@@ -244,7 +309,9 @@ impl SheprdWindow {
     /// Whether the window should still ask the user to install Herdr: only
     /// once herdr-core is known to be unavailable as well.
     pub(crate) fn needs_herdr_install(&self) -> bool {
-        self.config.terminal_backend != crate::config::TerminalBackend::Tmux
-            && matches!(self.core_terminals.hub.state(), State::Unavailable(_))
+        !matches!(
+            self.config.terminal_backend,
+            crate::config::TerminalBackend::Tmux | crate::config::TerminalBackend::Sheprd
+        ) && matches!(self.core_terminals.hub.state(), State::Unavailable(_))
     }
 }

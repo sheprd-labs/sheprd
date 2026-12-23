@@ -1,5 +1,6 @@
-//! Per-pane form values and native input entities. Merely displaying a card
-//! allocates no retained state; the first user edit creates it.
+//! Per-pane form values and native input entities, and the Luau components
+//! the pane's messages draw. Merely displaying a card allocates no retained
+//! state; the first user edit creates it.
 
 use super::{Document, Values};
 use crate::{chat::prepared::Prepared, search_input::SearchInput};
@@ -24,11 +25,13 @@ pub(crate) struct Form {
 #[derive(Default)]
 pub(crate) struct State {
     forms: BTreeMap<Key, Form>,
+    pub(crate) luau: super::luau::Components,
 }
 
 impl State {
     pub(crate) fn clear(&mut self) {
         self.forms.clear();
+        self.luau.clear();
     }
 
     pub(crate) fn retain(&mut self, prepared: &Prepared) {
@@ -36,6 +39,10 @@ impl State {
         // nobody edits its replacement before the old source appears again.
         self.forms
             .retain(|key, form| prepared.shows_widget(*key, &form.document));
+        // Rail tabs are no message's: the rail keeps those itself.
+        self.luau.retain(|key, source| {
+            crate::chat::rail_tabs::is_tab(key) || prepared.shows_luau(key, source)
+        });
     }
 
     pub(crate) fn form(&self, key: Key, document: &Document) -> Option<&Form> {

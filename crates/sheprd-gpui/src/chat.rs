@@ -15,13 +15,20 @@
 //! be reached shows its terminal cells as before.
 // i18n: migrated
 
+pub(crate) mod audio;
 mod auto_convert;
+mod autopilot;
+mod background;
 pub(crate) mod brief;
-mod chats;
+pub(crate) mod cache;
+pub(crate) mod chats;
+pub(crate) mod ci_steps;
 pub(crate) mod code_block;
 mod code_choices;
 mod convert;
 pub(crate) mod core_pane;
+pub(crate) mod diagram;
+mod dictation;
 mod discovery;
 pub(crate) mod drafts;
 mod earlier;
@@ -29,65 +36,110 @@ pub(crate) mod effects;
 mod existing;
 mod glide;
 mod harnesses;
+mod home;
 mod link;
 mod list;
+mod long_form;
+pub(crate) mod main_ci;
 pub(crate) mod modes;
+pub(crate) mod next_steps;
+#[cfg(feature = "mockup")]
+pub(crate) mod notes;
+mod outline;
 pub(crate) mod page;
 pub(crate) mod pasted;
+pub(crate) mod pending_draft;
 mod pick;
 pub(crate) mod prepared;
 #[cfg(feature = "integration-test")]
 pub(crate) mod preview;
 pub(crate) mod pull_requests;
-mod rail_folds;
+pub(crate) mod rail_cli;
+pub(crate) mod rail_folds;
+pub(crate) mod rail_merge;
+pub(crate) mod rail_pulls;
+pub(crate) mod rail_run;
+pub(crate) mod rail_state;
+pub(crate) mod rail_tabs;
+pub(crate) mod rail_target;
 mod reader;
-mod remote_route;
+mod recommendations;
+pub(crate) mod remote_route;
 mod restore;
+mod results;
+pub(crate) mod resume;
 mod rich;
 pub(crate) mod screen_link;
 mod selection;
 mod session;
 mod shortcuts;
-mod start;
+pub(crate) mod start;
 mod summary;
+pub(crate) mod switch;
+mod talk;
 mod terminal;
 mod text;
+mod tool_pane;
+mod tool_state;
 pub(crate) mod turns;
 mod upload;
 mod user_text_file;
-mod view;
+pub(crate) mod view;
 pub(crate) mod visual;
 pub(crate) mod widgets;
 mod window;
 
 pub(crate) use auto_convert::Typed;
-pub(crate) use chats::{ChatInput, Chats, LauncherDeck, Toward};
+// The host map draws its diagram as chat answers do.
+pub(crate) use chats::{ChatInput, Chats, LauncherDeck, RowPreview, Toward};
+#[cfg(feature = "diagram")]
+pub(crate) use diagram::Chart;
+pub(crate) use text::duration as format_duration;
+pub(crate) use view::autopilot::status as autopilot_status;
+#[cfg(feature = "diagram")]
+pub(crate) use view::diagram::picture::{Palette as DiagramPalette, picture as diagram_picture};
 
 /// The wall clock in milliseconds since the Unix epoch, which the program
 /// on this machine stamps a running turn with.
-pub(super) fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
 }
+
+/// Milliseconds since `since`, for the timings the log records.
+pub(super) fn millis_since(since: std::time::Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 pub(crate) use convert::Error as ConvertError;
 pub(crate) use pick::short_text;
-pub(crate) use start::{
-    Error as StartError, PROGRAM_ENV, Program, locate as start_program, takes_briefs,
-};
+pub(crate) use start::{AgentChoice, Error as StartError, PROGRAM_ENV, Program, shell_words};
 
 use sheprd_chat_protocol::{ByeReason, EndpointId};
 use std::io;
 
-/// Chat panes attached at once; more are left to their terminal views.
-const MAX_CHATS: usize = 16;
-/// Chat panes attached at once on an SSH host: as many as the host's shared
-/// stream connections carry (`sheprd_client::SshLane::Stream`, two of 8).
-/// Past it each chat would log in on its own, and through a relay, which
-/// holds each device's key to a few sessions, those are refused.
+/// Chat panes attached at once; more rest ([`chats`]) or show their terminal.
+/// A chat off screen costs a socket, two threads, and its transcript: its
+/// list and text are prepared only once it shows, so switching to any of
+/// them is instant.
+const MAX_CHATS: usize = 256;
+/// Chat panes attached at once on an SSH host whose multiplexer is down: as
+/// many as the host's shared stream connections carry
+/// (`sheprd_client::SshLane::Stream`, two of 8). Past it each chat would log
+/// in on its own, and through a relay, which holds each device's key to a
+/// few sessions, those are refused. With the multiplexer up, all of them
+/// share one channel, and the host takes [`sheprd_chat_protocol::mux::MAX_STREAMS`].
 const MAX_SSH_CHATS: usize = 16;
+/// Direct chats attached at once on a relay SSH host. All lanes share one
+/// 8-channel master there so the host stays within the relay's per-key
+/// session cap; capping direct chats leaves channels free for short scripts
+/// and the chat multiplexer itself.
+const MAX_RELAY_DIRECT_CHATS: usize = 6;
+/// Chat panes attached at once on a cloud machine or WSL distribution, each
+/// of which runs a process of its own through the machine's connector.
+const MAX_REMOTE_CHATS: usize = 16;
 /// Commands waiting for their acknowledgement, per pane.
 const MAX_PENDING: usize = 32;
 /// Messages a worker holds for the window before it gives the connection up
@@ -205,6 +257,13 @@ pub(crate) enum Surface {
 }
 
 impl Target {
+    /// Whether the chat reaches its program over its host's multiplexer,
+    /// while the host has one up. An observed existing agent runs
+    /// `sheprd-acp observe` there on a channel of its own instead.
+    pub(crate) fn rides_multiplexer(&self, multiplexed: bool) -> bool {
+        multiplexed && self.existing.is_none()
+    }
+
     /// Whether the chat's program runs on this machine, so the paths in its
     /// conversation name files here.
     pub(crate) fn is_local(&self) -> bool {
@@ -212,15 +271,21 @@ impl Target {
     }
 
     /// Where a prompt typed here comes from, as the chat's program sees it:
-    /// this app, on its machine or reaching it from another.
-    pub(crate) fn origin(&self) -> sheprd_chat_protocol::Origin {
+    /// this app, on its machine or reaching it from another, with the
+    /// person's text shortcuts its chips show a suggestion of.
+    pub(crate) fn origin(&self, cx: &gpui::App) -> sheprd_chat_protocol::Origin {
         use sheprd_chat_protocol::{Device, Origin, Via};
         let via = if self.is_local() {
             Via::Local
         } else {
             Via::Remote
         };
-        Origin::new(Device::Desktop, via)
+        // The chat offers the agent's `::next` suggestions as chips.
+        Origin {
+            suggests: true,
+            shortcuts: crate::text_shortcuts::Store::current(cx).hints(),
+            ..Origin::new(Device::Desktop, via)
+        }
     }
 }
 
@@ -251,11 +316,35 @@ const REMOTE_PROGRAM_DIRS: &[&str] = &[
 ];
 
 impl Route {
-    /// How many chats attach at once over this route.
+    /// Whether this route's chats reach their SSH host over its
+    /// multiplexer now.
+    pub(crate) fn multiplexed(&self) -> bool {
+        matches!(self, Self::Ssh(host) if link::multiplexed(host))
+    }
+
+    /// How many chats attach at once over this route, at most: those on
+    /// the host's multiplexer while it is up, and the direct ones.
     pub(crate) fn max_chats(&self) -> usize {
+        let multiplexed = self.multiplexed();
+        let streams = if multiplexed {
+            sheprd_chat_protocol::mux::MAX_STREAMS
+        } else {
+            0
+        };
+        streams + self.max_direct_chats(multiplexed)
+    }
+
+    /// How many chats attach at once over this route with a connection of
+    /// their own. On an SSH host each takes a channel of its shared logins,
+    /// and the multiplexer, while `multiplexed`, takes one of them too.
+    pub(crate) fn max_direct_chats(&self, multiplexed: bool) -> usize {
         match self {
-            Self::Ssh(_) => MAX_SSH_CHATS,
-            Self::Local | Self::Remote(_) => MAX_CHATS,
+            Self::Ssh(host) if sheprd_client::relay_host::is_relay_target(host) => {
+                MAX_RELAY_DIRECT_CHATS - usize::from(multiplexed)
+            }
+            Self::Ssh(_) => MAX_SSH_CHATS - usize::from(multiplexed),
+            Self::Remote(_) => MAX_REMOTE_CHATS,
+            Self::Local => MAX_CHATS,
         }
     }
 
@@ -271,24 +360,86 @@ impl Route {
     }
 }
 
+fn remote_program_dirs(program: &str) -> String {
+    REMOTE_PROGRAM_DIRS
+        .iter()
+        .map(|dir| format!("\"{dir}/{program}\" "))
+        .collect()
+}
+
+fn remote_program_script_with(args: &str, missing: &str) -> String {
+    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
+    let sheprd_dirs = remote_program_dirs("sheprd-acp");
+    let herdr_dirs = remote_program_dirs("herdr-acp");
+    format!(
+        // i18n: data
+        "for p in {installed} {sheprd_dirs}; do [ -x \"$p\" ] && exec \"$p\" {args}; done; \
+         p=\"$(command -v sheprd-acp)\" && [ -x \"$p\" ] && exec \"$p\" {args}; \
+         for p in {herdr_dirs}; do [ -x \"$p\" ] && exec \"$p\" {args}; done; \
+         p=\"$(command -v herdr-acp)\" && [ -x \"$p\" ] && exec \"$p\" {args}; \
+         echo \"sheprd-acp is not installed here: install it in ~/.herdr/bin\" >&2; {missing}"
+    )
+}
+
 /// The remote `/bin/sh` script that runs the first `sheprd-acp` found with
 /// `args`, or says where it looked and exits 127. `args` must be shell-safe;
 /// callers nesting this script in another shell must quote the complete script.
+/// Static paths are checked before `command -v` so normal launches fork no
+/// subshells.
 pub(crate) fn remote_program_script(args: &str) -> String {
+    remote_program_script_with(args, "exit 127")
+}
+
+/// Read-only `/bin/sh` snippet that sets `sheprd_acp` to the first executable
+/// `sheprd-acp` found in the managed install path, standard user/bundle paths,
+/// or `PATH`, without executing it or starting any daemon.
+pub(crate) fn remote_sheprd_acp_locate_script() -> String {
     let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
-    let candidates: String = ["sheprd-acp", "herdr-acp"]
-        .into_iter()
-        .flat_map(|program| {
-            REMOTE_PROGRAM_DIRS
-                .iter()
-                .map(move |dir| format!("\"{dir}/{program}\" "))
-                .chain(std::iter::once(format!("\"$(command -v {program})\" ")))
-        })
-        .collect();
+    let sheprd_dirs = remote_program_dirs("sheprd-acp");
     format!(
         // i18n: data
-        "for p in {installed} {candidates}; do [ -x \"$p\" ] && exec \"$p\" {args}; done; \
-         echo \"sheprd-acp is not installed here: install it in ~/.herdr/bin\" >&2; exit 127"
+        "sheprd_acp=\"\"; \
+         for p in {installed} {sheprd_dirs}; do \
+           if [ -x \"$p\" ]; then sheprd_acp=\"$p\"; break; fi; \
+         done; \
+         if [ -z \"$sheprd_acp\" ]; then \
+           p=\"$(command -v sheprd-acp 2>/dev/null)\" && [ -x \"$p\" ] && sheprd_acp=\"$p\"; \
+         fi"
+    )
+}
+
+/// For host setup and native terminal launches only. Chat-only releases
+/// report the same --version as daemon builds. An old user install must
+/// not shadow a compatible bundle or PATH entry. Keep the first candidate
+/// for the real handshake if none advertises the command in its help.
+pub(crate) fn remote_daemon_probe_script() -> String {
+    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
+    let sheprd_dirs = remote_program_dirs("sheprd-acp");
+    let herdr_dirs = remote_program_dirs("herdr-acp");
+    format!(
+        // i18n: data
+        r#"daemon_acp=
+first_acp=
+for p in {installed} {sheprd_dirs}"$(command -v sheprd-acp 2>/dev/null || :)" {herdr_dirs}"$(command -v herdr-acp 2>/dev/null || :)"; do
+  [ -x "$p" ] || continue
+  [ -n "$first_acp" ] || first_acp="$p"
+  if "$p" --help </dev/null 2>/dev/null | grep -Fq 'sheprd-acp daemon '; then
+    daemon_acp="$p"
+    break
+  fi
+done"#
+    )
+}
+
+/// [`remote_program_script`] for an interactive terminal tab (Herdr 2 or tmux)
+/// with no outer shell: when `sheprd-acp` is missing on the remote host, prints
+/// the install hint and execs a login shell in place instead of leaving an
+/// exited tab.
+pub(crate) fn remote_interactive_program_script(args: &str) -> String {
+    remote_program_script_with(
+        args,
+        // i18n: data
+        "if [ -n \"${SHELL:-}\" ] && [ -x \"$SHELL\" ]; then exec \"$SHELL\" -l; fi; exec /bin/sh",
     )
 }
 

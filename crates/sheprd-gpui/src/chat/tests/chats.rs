@@ -3,6 +3,7 @@ use crate::chat::{Chats, link::Link};
 use sheprd_chat_protocol::{Command, EndpointId};
 
 mod observed_identity;
+mod rest;
 
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "fedcba9876543210fedcba9876543210";
@@ -85,7 +86,7 @@ impl Harness {
         let now = self.now;
         let chats = &mut self.chats;
         wait_until(|| {
-            chats.poll(now);
+            chats.poll(now, |_| true);
             done(chats)
         });
     }
@@ -308,4 +309,120 @@ fn a_chat_let_go_for_room_keeps_its_terminal_choice_and_files() {
     harness.reconcile(vec![target("p1", A)]);
     assert!(!harness.chats.raw("p1"));
     assert!(harness.chats.pane("p1").unwrap().attachments.is_empty());
+}
+
+#[test]
+fn attachment_audio_requires_the_original_conversation_on_screen() {
+    use crate::chat::audio::Owner;
+    let mut harness = Harness::new();
+    let mut stream = harness.attach(cursor(1, 0), vec![agent(1, "Ready")]);
+    let owner = Owner::visible(&harness.chats, "p1").unwrap();
+    assert!(owner.current(&harness.chats));
+    harness.chats.set_raw("p1", true);
+    assert!(!owner.current(&harness.chats));
+    assert!(Owner::visible(&harness.chats, "p1").is_none());
+    harness.chats.set_raw("p1", false);
+    assert!(owner.current(&harness.chats));
+    send(
+        &mut stream,
+        &snapshot(cursor(2, 0), vec![agent(1, "Replaced")]),
+    );
+    harness.poll_until(|chats| chats.pane("p1").unwrap().session.since() == Some(cursor(2, 0)));
+    assert!(!owner.current(&harness.chats));
+}
+
+fn send_invalid_frame(stream: &mut Peer) {
+    let bad = b"{not json}";
+    let len = u32::try_from(bad.len()).unwrap();
+    stream.write_all(&len.to_le_bytes()).unwrap();
+    stream.write_all(bad).unwrap();
+    stream.flush().unwrap();
+}
+
+#[test]
+fn welcome_followed_by_read_error_backs_off_and_restores_terminal() {
+    let mut harness = Harness::new();
+    let stream = harness.attach(cursor(1, 0), vec![agent(1, "Ready")]);
+    // Failure 1: initial connection drops; next retry is due after 500ms.
+    drop(stream);
+    harness.poll_until(|chats| !chats.pane("p1").unwrap().has_link());
+    assert!(harness.chats.pane("p1").unwrap().available());
+
+    // Failure 2: reconnect gets Welcome immediately followed by a corrupt frame.
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 2);
+    let (mut stream, _) = harness.program.accept();
+    send(&mut stream, &welcome());
+    send_invalid_frame(&mut stream);
+    drop(stream);
+    harness.poll_until(|chats| !chats.pane("p1").unwrap().has_link());
+    assert!(harness.chats.pane("p1").unwrap().available());
+
+    // Backoff must have doubled to 1s (not reset to 500ms by Welcome).
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 2);
+
+    // Failure 3: same Welcome + corrupt frame hits MAX_FAILURES and restores terminal.
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 3);
+    let (mut stream, _) = harness.program.accept();
+    send(&mut stream, &welcome());
+    send_invalid_frame(&mut stream);
+    drop(stream);
+    harness.poll_until(|chats| !chats.pane("p1").unwrap().has_link());
+    assert!(!harness.chats.pane("p1").unwrap().available());
+    assert!(!harness.chats.shown("p1"));
+
+    // Backoff must now be 2s.
+    harness.now += Duration::from_secs(1);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 3);
+
+    // Recovery: a clean Welcome that stays up for HEALTHY_AFTER clears failures
+    // and restores the chat view.
+    harness.now += Duration::from_secs(1);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 4);
+    let (mut stream, _) = harness.program.accept();
+    send(&mut stream, &welcome());
+    harness.poll_until(|chats| chats.pane("p1").unwrap().attached());
+    // Still unavailable before staying healthy long enough.
+    assert!(!harness.chats.pane("p1").unwrap().available());
+    harness.now += crate::chat::chats::HEALTHY_AFTER;
+    assert!(harness.chats.poll(harness.now, |_| true));
+    assert!(harness.chats.pane("p1").unwrap().available());
+    assert!(harness.chats.shown("p1"));
+    drop(stream);
+}
+
+#[test]
+fn welcome_then_next_poll_read_error_still_backs_off() {
+    let mut harness = Harness::new();
+    let stream = harness.attach(cursor(1, 0), vec![agent(1, "Ready")]);
+    drop(stream);
+    harness.poll_until(|chats| !chats.pane("p1").unwrap().has_link());
+
+    // Reconnect and deliver Welcome first so one poll observes `attached() == true`.
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    let (mut stream, _) = harness.program.accept();
+    send(&mut stream, &welcome());
+    harness.poll_until(|chats| chats.pane("p1").unwrap().attached());
+
+    // Fail on a later poll well before HEALTHY_AFTER.
+    harness.now += Duration::from_millis(100);
+    send_invalid_frame(&mut stream);
+    drop(stream);
+    harness.poll_until(|chats| !chats.pane("p1").unwrap().has_link());
+
+    // Failure count must have climbed to 2 (1s delay, not 500ms).
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 2);
+    harness.now += Duration::from_millis(500);
+    harness.reconcile(vec![target("p1", A)]);
+    assert_eq!(harness.sinces.len(), 3);
 }

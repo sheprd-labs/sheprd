@@ -3,6 +3,11 @@ use crate::chat::visual::{self, thumbnail};
 use crate::window::FileLink;
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_container;
+
 fn file(path: &Path) -> FileLink {
     FileLink {
         path: path.to_str().unwrap().into(),
@@ -39,6 +44,30 @@ fn only_pdf_and_video_extensions_request_native_previews() {
 }
 
 #[test]
+fn pdf_and_video_extensions_route_to_their_kind() {
+    for name in ["report.pdf", "REPORT.PDF", "/dir/nested.Pdf"] {
+        assert_eq!(thumbnail::kind(Path::new(name)), Some(thumbnail::Kind::Pdf));
+    }
+    for name in [
+        "clip.avi",
+        "clip.m4v",
+        "clip.mkv",
+        "clip.MOV",
+        "clip.mp4",
+        "clip.WEBM",
+    ] {
+        assert_eq!(
+            thumbnail::kind(Path::new(name)),
+            Some(thumbnail::Kind::Video),
+            "{name}"
+        );
+    }
+    for name in ["image.png", "run.sh", "document", "report.pdf.txt"] {
+        assert_eq!(thumbnail::kind(Path::new(name)), None, "{name}");
+    }
+}
+
+#[test]
 fn unavailable_preview_is_a_typed_failure() {
     let directory = tempfile::tempdir().unwrap();
     assert!(matches!(
@@ -47,7 +76,7 @@ fn unavailable_preview_is_a_typed_failure() {
     ));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn preview_refuses_directories_executables_large_files_and_network_symlinks() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -90,7 +119,7 @@ fn native_pdf_and_video_thumbnails_are_real_bounded_images() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn thumbnail_output_is_bounded_before_decoding_and_preserves_errors() {
     use std::error::Error as _;
@@ -119,10 +148,10 @@ fn thumbnail_output_is_bounded_before_decoding_and_preserves_errors() {
     assert!(error.source().is_some());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn timed_out_thumbnail_process_is_killed_and_reaped() {
-    let mut child = sheprd_client::new_command("/bin/sleep")
+    let mut child = sheprd_client::new_command("sleep")
         .arg("30")
         .spawn()
         .unwrap();
@@ -133,7 +162,7 @@ fn timed_out_thumbnail_process_is_killed_and_reaped() {
     assert!(child.try_wait().unwrap().is_some());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn file_version_detects_overwrites_replacement_and_disappearance() {
     let root = tempfile::tempdir().unwrap();
@@ -160,35 +189,28 @@ fn file_version_detects_overwrites_replacement_and_disappearance() {
     assert!(thumbnail::version(&link).is_none());
 }
 
-#[gpui::test]
-fn visible_thumbnail_checks_are_throttled_and_unchanged_failures_are_reused(
-    cx: &mut gpui::TestAppContext,
-) {
+#[test]
+fn visible_thumbnail_checks_are_throttled_and_unchanged_failures_are_reused() {
     use crate::{
-        chat::visual::{DiagramStyle, Source, VisualId, Visuals},
+        chat::visual::{MathStyle, Source, VisualId, Visuals},
         config::{Config, Theme},
     };
     use std::time::{Duration, Instant};
-    let renderer = cx.update(|cx| cx.svg_renderer());
-    let style = DiagramStyle::of(&Theme::default(), &Config::default().ui);
+    let style = MathStyle::of(&Theme::default(), &Config::default().ui);
     // With no cwd this relative path cannot resolve, on any machine.
     let link = file(Path::new("not-written-yet.pdf"));
     let id = VisualId::of("thumbnail-refresh");
     let mut visuals = Visuals::default();
     visuals.request_visible(id, Source::Thumbnail(link));
-    let jobs = visuals.jobs_at(2, &style, &renderer, Instant::now());
+    let jobs = visuals.jobs_at(2, &style, Instant::now());
     assert_eq!(jobs.len(), 1);
     for job in jobs {
         let (id, ticket, image) = job.run();
         assert!(visuals.finish(id, ticket, image));
     }
-    assert!(
-        visuals
-            .jobs_at(2, &style, &renderer, Instant::now())
-            .is_empty()
-    );
+    assert!(visuals.jobs_at(2, &style, Instant::now()).is_empty());
     let later = Instant::now() + Duration::from_secs(3);
-    let jobs = visuals.jobs_at(2, &style, &renderer, later);
+    let jobs = visuals.jobs_at(2, &style, later);
     assert_eq!(jobs.len(), 1);
     for job in jobs {
         let (id, ticket, image) = job.run();
@@ -201,7 +223,7 @@ fn visible_thumbnail_checks_are_throttled_and_unchanged_failures_are_reused(
     visuals.begin_frame();
     assert!(
         visuals
-            .jobs_at(2, &style, &renderer, later + Duration::from_secs(3))
+            .jobs_at(2, &style, later + Duration::from_secs(3))
             .is_empty()
     );
 }

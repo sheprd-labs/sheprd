@@ -11,7 +11,7 @@ fn check_page(section: Section, data: fn(&SettingsWindow, &App) -> Vec<String>) 
     under_en_xa("Settings en-XA leak", |cx, recorder| {
         let main = cx.add_window(crate::sidebar::layout_tests::fixture_window);
         let weak = cx.update(|cx| main.update(cx, |_, _, cx| cx.weak_entity()).unwrap());
-        recorder.take();
+        recorder.baseline();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = SettingsWindow::new(weak, cx);
             view.section = section;
@@ -35,11 +35,24 @@ fn general_data(_: &SettingsWindow, _: &App) -> Vec<String> {
 }
 
 /// Tabs & panes: each SSH host's name above its scrollback switch.
+/// The inbox shortcut, as the platform writes it.
+fn notifications_data(view: &SettingsWindow, _: &App) -> Vec<String> {
+    vec![crate::inbox::shortcut::label(&view.config.inbox.shortcut)]
+}
+
 fn tabs_data(view: &SettingsWindow, _: &App) -> Vec<String> {
     view.remote_history
         .hosts()
         .iter()
         .map(|host| host.label.clone())
+        .collect()
+}
+
+/// Chat: the agents' product names, each above its switch.
+fn chat_data(_: &SettingsWindow, _: &App) -> Vec<String> {
+    sheprd_chat_protocol::Agent::ALL
+        .iter()
+        .map(|agent| agent.display_name().to_owned())
         .collect()
 }
 
@@ -51,6 +64,29 @@ fn configuration_data(view: &SettingsWindow, _: &App) -> Vec<String> {
         .map(|shared| shared.path.display().to_string());
     std::iter::once(view.controls.local_path.clone())
         .chain(shared)
+        .collect()
+}
+
+/// Remote control: each relay `[remote] relays` names, Sheprd's by
+/// default, and its line, a message beside the relay's own address.
+fn remote_control_data(view: &SettingsWindow, _: &App) -> Vec<String> {
+    use crate::settings_window::pages::remote_control::{Standing, relay_line};
+    view.config
+        .remote
+        .relays()
+        .iter()
+        .flat_map(|relay| {
+            [
+                Standing::Off,
+                Standing::Standby,
+                Standing::Connecting,
+                Standing::Unreported,
+            ]
+            .iter()
+            .map(|standing| relay_line(relay, standing))
+            .chain(relay.label.name.clone())
+            .collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -162,13 +198,16 @@ pages! {
     fonts: Fonts, fonts_page;
     status_bar: StatusBar, none;
     tabs: Tabs, tabs_data;
-    chat: Chat, none;
+    chat: Chat, chat_data;
     code: Code, none;
-    notifications: Notifications, none;
+    notifications: Notifications, notifications_data;
+    sound: Sound, none;
+    voice: Voice, none;
     integrations: Integrations, none;
     plugins: Plugins, plugin_preview;
     #[cfg(feature = "cloud")]
     cloud_devices: CloudDevices, cloud_devices_data;
-    remote_control: RemoteControl, none;
+    remote_control: RemoteControl, remote_control_data;
+    labs: Labs, none;
     configuration: Configuration, configuration_data;
 }

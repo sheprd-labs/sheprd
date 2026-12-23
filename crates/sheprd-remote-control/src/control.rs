@@ -7,27 +7,42 @@
 //! Pairing offers, borrowed GitHub tokens and approved voice accounts are
 //! sensitive. Device keys and session tokens stay in the daemon.
 
+pub use sheprd_chat_protocol::{SlashCommand, inbox};
 use sheprd_chat_protocol::{read_frame, write_frame};
 pub mod app_update;
+pub mod autopilot;
+pub mod browser_live;
+pub mod browser_tabs;
 pub mod changes;
 pub mod desktop;
+pub mod device_live;
+mod devices;
+pub use devices::{Device, DeviceId};
+pub mod displays;
 pub mod edited;
 pub mod favorites;
 pub mod fleet;
 pub mod github;
 pub mod host_relay;
+pub mod host_sharing;
 pub mod hosts;
 pub mod labels;
 pub mod layout;
+pub mod machines;
 pub mod pairing_link;
 pub mod phone;
 pub mod pull_requests;
 pub mod push;
 pub mod read;
+pub mod recent_workspace;
+pub mod recommendations;
 pub mod relays;
 pub mod sharing;
 pub mod shortcuts;
+pub mod signing;
 pub mod tags;
+pub mod usage;
+pub mod vault;
 pub mod voice;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -40,6 +55,9 @@ use std::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a client waits for the daemon's answer.
 pub const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a client waits for a share operation that may dial a relay or
+/// attach to a remote host over SSH.
+const SHARE_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long `Request::ChangeAsks` waits for a phone's question: within
 /// [`RESPONSE_TIMEOUT`], so an empty answer is not taken for a dead daemon.
 pub const ASK_WAIT: Duration = Duration::from_secs(4);
@@ -83,13 +101,37 @@ pub fn answers(address: &Path, limit: Duration) -> bool {
     sheprd_client::private_endpoint::Connection::connect(address, limit).is_ok()
 }
 
+fn response_timeout(request: &Request) -> Duration {
+    match request {
+        // Opening an install link may wait for a relay to start listening.
+        Request::InstallLink { .. }
+        | Request::ShareCreate { .. }
+        | Request::ShareRelayInfo { .. }
+        | Request::SharePreview {
+            source: Some(_), ..
+        } => SHARE_TIMEOUT,
+        Request::Fleet(ask)
+            if matches!(
+                ask.as_ref(),
+                fleet::sync::Ask::Apply(_)
+                    | fleet::sync::Ask::Admit { .. }
+                    | fleet::sync::Ask::AddHost { .. }
+                    | fleet::sync::Ask::Scrub { .. }
+            ) =>
+        {
+            SHARE_TIMEOUT
+        }
+        _ => RESPONSE_TIMEOUT,
+    }
+}
+
 /// Sends one request and waits for its response. Blocking.
 pub fn request(address: &Path, request: &Request) -> Result<Response, Error> {
     let connection = sheprd_client::private_endpoint::Connection::connect(address, CONNECT_TIMEOUT)
         .map_err(Error::Connect)?;
     let (mut reader, writer, closer) = connection.split().map_err(Error::Connect)?;
     reader
-        .set_timeout(Some(RESPONSE_TIMEOUT))
+        .set_timeout(Some(response_timeout(request)))
         .map_err(Error::Connect)?;
     let mut writer = BufWriter::new(writer);
     write_frame(&mut writer, request)?;
@@ -102,21 +144,41 @@ pub fn request(address: &Path, request: &Request) -> Result<Response, Error> {
     }
 }
 
+/// How long a shared app's install link stays open on a relay after it is
+/// asked for, in seconds.
+pub const INSTALL_LINK_SECS: u64 = 60 * 60;
+
+/// A shared mobile app's install link, open on a relay for an hour: the
+/// page with its Install button, and the direct install URL (`itms-services`
+/// for iOS, `app.apk` for Android).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InstallLink {
+    pub page: String,
+    pub install: String,
+    pub title: String,
+    pub version: String,
+    /// When the relay closes the link, in seconds since the Unix epoch:
+    /// [`INSTALL_LINK_SECS`] after the daemon opened it. Older daemons
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
+}
+
 /// A pairing in progress, named by the daemon.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PairingId(pub String);
 
-/// A paired device, named by the daemon.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DeviceId(pub String);
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "request")]
 pub enum Request {
+    HostSharing(Box<host_sharing::Poll>),
     /// Whether the daemon runs, where it listens, and who is connected.
     Status,
+    /// Recheck one phone-selected workspace immediately before a queued run.
+    VerifyAutomationSpace {
+        space: Box<sheprd_automation::report::ConfirmedSpace>,
+    },
     /// Starts a pairing, or rotates the token of the open one: the QR the
     /// dialog shows. Each call voids the previous token.
     Pair,
@@ -135,6 +197,12 @@ pub enum Request {
         /// with too (`hosts`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hosts: Vec<hosts::HostId>,
+        /// The hosts the dialog listed and the user left unticked, which
+        /// stay asking (`hosts`), even ones this daemon no longer lists.
+        /// An older Sheprd sends none; the hosts listed here and not
+        /// ticked are declined either way.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        declined: Vec<hosts::HostId>,
         /// Whether the phone may borrow this computer's GitHub sign-in
         /// (`github`), as the dialog's switch says. On unless an approval
         /// says otherwise, as an older Sheprd's never does.
@@ -183,6 +251,53 @@ pub enum Request {
     /// The desktop's cached PR badges, fenced by daemon boot and workspace identity.
     PullRequests {
         snapshot: pull_requests::PullRequests,
+    },
+    /// The desktop's browser tabs, fenced by daemon boot, which phones list
+    /// in their workspaces and open through this daemon.
+    BrowserTabs {
+        snapshot: browser_tabs::BrowserTabs,
+    },
+    /// Active remote host displays and ADB-connected Android devices, fenced
+    /// by daemon boot, so paired phones can stream them in chat sessions.
+    Displays {
+        snapshot: displays::DisplaySessions,
+    },
+    /// Long-polls up to [`ASK_WAIT`] for phones' on-demand live display frame requests.
+    DisplayFrameAsks,
+    BrowserLiveAsk,
+    BrowserLiveAnswer {
+        boot: String,
+        id: changes::AskId,
+        answer: browser_live::Answer,
+    },
+    DeviceLiveAsk,
+    DeviceLiveAnswer {
+        boot: String,
+        id: changes::AskId,
+        answer: device_live::Answer,
+    },
+    /// Sheprd's answer to a phone's [`displays::DisplayFrameAsk`].
+    DisplayFrameAnswer {
+        id: changes::AskId,
+        answer: machines::FrameAnswer,
+    },
+    /// The desktop's local LLM provider plan usage snapshot, for phones'
+    /// Settings > LLM Providers screen. Answered with whether a phone asked to
+    /// refresh it.
+    Usage {
+        snapshot: usage::ProviderUsage,
+    },
+    /// Active virtual machine sessions on or borrowed by this computer, fenced
+    /// by daemon boot, so paired phones know which chats are using a VM.
+    Machines {
+        snapshot: machines::MachineSessions,
+    },
+    /// Long-polls up to [`ASK_WAIT`] for phones' on-demand live VM frame requests.
+    MachineFrameAsks,
+    /// Sheprd's answer to a phone's [`machines::FrameAsk`].
+    MachineFrameAnswer {
+        id: changes::AskId,
+        answer: machines::FrameAnswer,
     },
     /// A phone nearby starts pairing over Bluetooth, which Sheprd relays:
     /// the first step of the code exchange (`docs/ios-app-plan.md`,
@@ -282,6 +397,10 @@ pub enum Request {
     /// `herdr-remote-control enroll` asks. Sheprd never sends it to its
     /// own daemon.
     Enroll(hosts::Enroll),
+    /// On a host: adds a desktop another computer reached over SSH, as
+    /// `sheprd-remote-control desktop-enroll` asks. Sheprd never sends it to
+    /// its own daemon.
+    DesktopEnroll(Box<desktop::DesktopEnroll>),
     /// The fleet (`fleet::sync::Ask`): its state, founding it, admitting
     /// and removing members, sharing hosts, and operations carried from
     /// another member.
@@ -346,6 +465,11 @@ pub enum Request {
     /// went (`push`). Read-only, and it names no token, handle, or device.
     /// An older daemon closes without answering.
     PushStatus,
+    /// The pull request badges this daemon shows phones now, whether the
+    /// desktop's lookups or its own: what Sheprd on another computer shows
+    /// for this computer's workspaces, read with this computer's accounts.
+    /// Read-only. An older daemon closes without answering.
+    ShownPullRequests,
     /// Reserve a delegated chat on its coordinating Live Activity before its
     /// tab opens. An absent label withdraws a launch that failed.
     DelegatedLaunch {
@@ -358,6 +482,12 @@ pub enum Request {
     /// answers what came of each, within [`ASK_WAIT`]. An older daemon
     /// closes without answering.
     TestPush,
+    /// Opens the install link of the shared `.ipa` whose store key is
+    /// `file` (`sheprd://file/{file}`), on the nearest relay that serves
+    /// them, as a phone asking for it does: [`Response::InstallLink`].
+    InstallLink {
+        file: String,
+    },
     /// Agents driving a paired phone's app (`phone`): the phones that let
     /// them, or a drive, answered once the phone says what it did or
     /// [`ASK_WAIT`] passes. An older daemon closes without answering.
@@ -365,23 +495,52 @@ pub enum Request {
     /// Active read-only session shares on this host, without any secrets.
     ShareList,
     /// Runs the exact host-side allowlist projection for `pane` under the
-    /// chosen history/tool policy, without creating a share or grant.
+    /// chosen history/tool policy, without creating a share or grant, and
+    /// draws the card its link would show.
     SharePreview {
         pane: String,
+        #[serde(default)]
+        mode: sharing::ShareMode,
         #[serde(default)]
         history: sharing::ShareHistory,
         #[serde(default)]
         include_tools: bool,
+        #[serde(default)]
+        card: sharing::ShareCard,
+        /// How long the link would last, for the card's expiry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifetime_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<sheprd_chat_protocol::EndpointId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<sharing::ShareSource>,
     },
     /// Owner-confirmed creation of a read-only share for `pane` and its first
     /// single-relay HTTPS invitation link.
     ShareCreate {
         pane: String,
         #[serde(default)]
+        mode: sharing::ShareMode,
+        #[serde(default)]
         history: sharing::ShareHistory,
         #[serde(default)]
         include_tools: bool,
+        #[serde(default)]
+        card: sharing::ShareCard,
+        /// The previewed card to publish ([`sharing::CardImage::token`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card_token: Option<String>,
         lifetime_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<sheprd_chat_protocol::EndpointId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<sharing::ShareSource>,
+    },
+    /// Queries a configured HTTPS relay's `/v1/info` capabilities for sharing
+    /// (such as its static snapshot maximum duration).
+    ShareRelayInfo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         relay: Option<String>,
     },
@@ -395,12 +554,26 @@ pub enum Request {
     /// Owner kill switch: stops every active share and closes guest streams
     /// without touching agents or paired phones.
     ShareStopAll,
+    /// The `sheprd modal secret` cards open in Sheprd, for phones to answer
+    /// (`vault::Offer`). An older daemon closes without answering.
+    SecretRequests(vault::Offer),
+    /// A commit or tag to sign on a paired device (`signing`). An older
+    /// daemon closes without answering.
+    Signing(signing::Ask),
+    /// Public identity and relay route of this daemon, for headless server
+    /// bootstrapping (`sheprd-remote-control relay-info`).
+    RelayInfo,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "response")]
 pub enum Response {
+    HostSharing {
+        ask: Option<host_sharing::Ask>,
+    },
     Status(Status),
+    /// An install link opened for a shared app.
+    InstallLink(InstallLink),
     Offer(Offer),
     Pairing(PairingState),
     /// A pairing link, and how long it may be claimed.
@@ -442,6 +615,7 @@ pub enum Response {
         revokes: Vec<hosts::HostRevoke>,
     },
     Enrolled(hosts::Enrolled),
+    DesktopEnrolled(desktop::DesktopEnrolled),
     Fleet(Box<fleet::sync::Answer>),
     Tags(tags::ComputerTags),
     Labels {
@@ -454,9 +628,18 @@ pub enum Response {
     Relays {
         relays: Vec<String>,
     },
+    /// Which of the offered secret requests phones answered.
+    SecretRequests {
+        answered: Vec<vault::Answered>,
+    },
     AppUpdate {
         /// A phone asked to update since the last report. Taken by reading.
         requested: bool,
+    },
+    Usage {
+        /// A phone asked to refresh LLM provider usage since the last report.
+        /// Taken by reading.
+        refresh_requested: bool,
     },
     VoiceAsks {
         asks: Vec<voice::Ask>,
@@ -477,6 +660,7 @@ pub enum Response {
         asks: Vec<github::LeaseAsk>,
     },
     PushStatus(push::PushStatus),
+    ShownPullRequests(pull_requests::PullRequests),
     TestPushed(push::TestPushes),
     Phone(phone::Answer),
     Shares {
@@ -484,6 +668,35 @@ pub enum Response {
     },
     SharePreview(sharing::SharePreview),
     ShareCreated(sharing::ShareCreated),
+    ShareRelayInfo {
+        relay: String,
+        static_share_max_secs: Option<u32>,
+    },
+    BrowserLiveAsk {
+        ask: Option<Box<browser_live::Ask>>,
+    },
+    DeviceLiveAsk {
+        ask: Option<Box<device_live::Ask>>,
+    },
+    DisplayFrameAsks {
+        asks: Vec<displays::DisplayFrameAsk>,
+    },
+    MachineFrameAsks {
+        asks: Vec<machines::FrameAsk>,
+    },
+    RelayInfo(Box<RelayInfoReport>),
+    Signing(signing::Answer),
+}
+
+/// Public identity and relay info reported by `sheprd-remote-control relay-info`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RelayInfoReport {
+    pub computer: String,
+    pub fingerprint: String,
+    pub origins: Vec<String>,
+    pub identity: String,
+    pub route: String,
+    pub relays: Vec<String>,
 }
 
 /// The daemon's answer to a nearby phone's first step, the same JSON over
@@ -524,8 +737,11 @@ pub enum ErrorCode {
     Unsupported,
     /// Nearby pairing needs the pairing dialog open on the computer.
     NoPairing,
-    /// A pairing link needs this computer to listen on a relay.
+    /// A pairing link needs this computer to listen on a relay; an install
+    /// link, on one that serves them.
     NoRelays,
+    /// The shared file is not an iOS app that can be installed.
+    NotAnApp,
     /// The daemon could not write its state; nothing changed, and the
     /// same request may succeed later.
     Unsaved,
@@ -549,6 +765,11 @@ pub struct Status {
     pub version: String,
     /// The port HTTPS listens on.
     pub port: u16,
+    /// Who holds `port` while the daemon serves phones through its relays
+    /// alone, until the port frees; absent when it has the port, or the
+    /// daemon is older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_held_by: Option<String>,
     /// Every `https://` origin the certificate covers, Tailscale first, then LAN.
     pub addresses: Vec<String>,
     /// SHA-256 of the certificate authority, colon-separated hex.
@@ -572,6 +793,43 @@ pub struct Status {
     /// listens on none, or the daemon is older.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub relays: std::collections::BTreeMap<String, RelayStatus>,
+    /// Each pane this computer shares now, with how many guests read it;
+    /// absent when it shares none, or the daemon is older.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shares: std::collections::BTreeMap<String, usize>,
+    /// The web share (`[remote] web_share`), when it is on; an older daemon
+    /// leaves it out. Boxed, as it is rare and the status is kept by value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<Box<WebShareState>>,
+}
+
+/// Where the web share stands (`docs/web-share-plan.md`): this computer's
+/// own web app at a public HTTPS address under its relay's web zone.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum WebShareState {
+    /// Waiting for the first relay to answer.
+    Waiting,
+    /// The first relay offers no web shares.
+    NoZone { relay: String },
+    /// Getting the share's certificate from the ACME CA.
+    Issuing { url: String },
+    /// Browsers reach the web app at `url` until the certificate expires,
+    /// in seconds since the Unix epoch; it is renewed well before.
+    /// `warning` is set if Certificate Transparency lists an unexpired
+    /// certificate for this host that this computer did not request.
+    Ready {
+        url: String,
+        expires: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
+    /// The last attempt failed; another follows.
+    Failed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        error: String,
+    },
 }
 
 /// One relay as `sheprd remote status` shows it: where it stands, and the
@@ -586,6 +844,10 @@ pub struct RelayStatus {
     /// one shared with it. An older daemon leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub token: bool,
+    /// Longest lifetime (seconds) this relay holds static snapshots, when
+    /// known from `/v1/info`; absent on older daemons or relays without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_share_max_secs: Option<u32>,
 }
 
 impl From<RelayState> for RelayStatus {
@@ -594,6 +856,7 @@ impl From<RelayState> for RelayStatus {
             label: crate::relay_label::RelayLabel::default(),
             state,
             token: false,
+            static_share_max_secs: None,
         }
     }
 }
@@ -602,6 +865,9 @@ impl From<RelayState> for RelayStatus {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum RelayState {
+    /// Configured, not connected: no paired device can dial in yet, so the
+    /// daemon connects once one gives its relay keys or a pairing opens.
+    Standby,
     Connecting,
     Listening {
         /// The round trip to the relay, in milliseconds, which tells how
@@ -704,49 +970,8 @@ pub enum PairingState {
     Expired,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Device {
-    pub id: DeviceId,
-    pub name: String,
-    /// Milliseconds since the Unix epoch.
-    pub created_ms: u64,
-    pub last_seen_ms: Option<u64>,
-    /// Whether it receives push notifications.
-    pub push: bool,
-    /// Whether it has a stream open now.
-    pub connected: bool,
-    /// Whether it may borrow this computer's GitHub sign-in (`github`).
-    #[serde(default = "yes")]
-    pub share_github: bool,
-    /// The computer that vouched for it, when another computer's user
-    /// allowed it (`hosts`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// The other hosts it was paired with from here, or may be.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<hosts::HostLink>,
-}
-
-/// Serde's default for a switch that is on unless said otherwise.
-fn yes() -> bool {
-    true
-}
-
-/// Whether a switch is on, so it is left out; serde passes a reference.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_yes(value: &bool) -> bool {
-    *value
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_no(value: &bool) -> bool {
-    !*value
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_zero(value: &usize) -> bool {
-    *value == 0
-}
+mod defaults;
+use defaults::{is_no, is_yes, is_zero, yes};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

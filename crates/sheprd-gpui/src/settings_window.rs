@@ -1,5 +1,6 @@
 //! Independent native preferences window. Disk work never owns a window or a socket.
 // i18n: migrated
+mod appearance;
 mod catalog;
 #[cfg(feature = "cloud")]
 mod cloud_devices;
@@ -9,50 +10,71 @@ pub(crate) mod guidance;
 #[cfg_attr(test, allow(dead_code, unused_imports))]
 pub(crate) use cloud_devices::open as open_cloud;
 mod controls;
+#[cfg(feature = "mcp")]
+mod gateway;
 mod inputs;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod launch_at_login;
 mod layouts;
 mod navigation;
+mod open;
 mod pages;
+mod providers;
 pub(crate) use layouts::{apply_loaded_layout, layout_load_revision};
+pub(crate) use open::open;
+#[cfg(test)]
+use open::open_with;
+use open::{SettingsWindowHandle, open_now};
 pub(crate) use pages::fleet::{Pending as FleetPending, open as open_fleet};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use pages::machines::{
     Deletion as MachineDeletion, offer_new as offer_new_machine, open as open_machines,
 };
 pub(crate) use pages::remote_control::{offer_linked_relay, open as open_remote};
+pub(crate) use pages::server_deploy::open as open_server_deploy;
 pub(crate) use pages::text_shortcuts::open as open_text_shortcuts;
+pub(crate) use providers::ProviderTab;
+// The title bar records the request instead in unit tests.
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use providers::open as open_providers;
+// `sheprd secret open [NAME]` calls it through the control handler.
+#[allow(unused_imports)]
+pub(crate) use pages::vault::open as open_vault;
+pub(crate) use pages::voice::open as open_voice;
 #[cfg(all(feature = "integration-test", target_os = "macos"))]
 mod native;
 mod persistence;
+mod preview;
 mod remote_history;
+mod render;
 mod scrollbar;
 mod search;
+mod search_controls;
 mod section;
-use crate::window::main_window::MainWindow;
-use section::{Group, Section};
+use section::{Pane, Section};
 mod sidebar;
 #[cfg(test)]
 use persistence::SizeIo;
 use persistence::{Loaded, SaveCompletion};
 use sidebar::SidebarIntent;
 pub(crate) use sidebar::{apply_loaded_sidebar, sidebar_load_revision};
-mod themes;
+pub(crate) mod themes;
 mod ui;
 #[cfg(all(feature = "integration-test", target_os = "macos"))]
 pub(crate) use native::{verify_native, verify_native_close};
+#[cfg(any(target_os = "linux", test))]
+pub(crate) use themes::refresh_system_accent;
 pub(crate) use themes::{
     apply_loaded_theme, apply_theme_draft, theme_load_revision, theme_pending,
 };
 
-use crate::direction::Logical;
 use crate::{
     SheprdWindow,
     config::{Config, Theme, corners, mix},
+    direction::Logical,
     fonts::StyledFont,
     herdr_settings,
-    i18n::{Localize, fl},
+    i18n::fl,
 };
 use gpui::{prelude::*, *};
 
@@ -73,92 +95,6 @@ pub(crate) fn key_bindings() -> [KeyBinding; 2] {
     ]
 }
 
-#[derive(Default)]
-struct SettingsWindowHandle {
-    window: Option<WindowHandle<SettingsWindow>>,
-    model: Option<WeakEntity<SettingsWindow>>,
-}
-impl Global for SettingsWindowHandle {}
-
-pub(crate) fn open(source: WeakEntity<SheprdWindow>, cx: &mut App) {
-    cx.defer(move |cx| open_now(source, cx));
-}
-
-fn open_now(source: WeakEntity<SheprdWindow>, cx: &mut App) {
-    open_with(source, cx, |view, window, cx| {
-        view.initialize_theme_browser(window, cx);
-        view.initialize_controls(cx);
-        #[cfg(windows)]
-        view.refresh_launch_at_login(None, cx);
-        view.reload(cx);
-        view.watch_config(cx);
-    });
-}
-
-fn open_with(
-    source: WeakEntity<SheprdWindow>,
-    cx: &mut App,
-    initialize: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
-) {
-    if let Some(handle) = cx.default_global::<SettingsWindowHandle>().window
-        && handle
-            .update(cx, |view, window, cx| {
-                view.retarget_source(source.clone(), cx);
-                window.activate_window();
-            })
-            .is_ok()
-    {
-        return;
-    }
-    // A detached save retains this model after close. Reopening must not create
-    // a second editor with a stale baseline while that write is still running.
-    let retained = cx
-        .default_global::<SettingsWindowHandle>()
-        .model
-        .as_ref()
-        .and_then(WeakEntity::upgrade);
-    let bounds = Bounds::centered(None, size(px(960.), px(780.)), cx);
-    match cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(680.), px(560.))),
-            titlebar: Some(crate::titlebar::options(&fl!("settings-title"))),
-            app_owns_titlebar_drag: cfg!(target_os = "macos"),
-            ..Default::default()
-        },
-        move |window, cx| {
-            crate::taskbar::mark(window, cx);
-            let model = retained.unwrap_or_else(|| {
-                cx.new(|cx| {
-                    let mut view = SettingsWindow::new(source.clone(), cx);
-                    initialize(&mut view, window, cx);
-                    view
-                })
-            });
-            model.update(cx, |view, cx| {
-                view.retarget_source(source, cx);
-                #[cfg(windows)]
-                view.watch_launch_at_login(window, cx);
-                view._appearance = Some(cx.observe_window_appearance(window, |view, _, cx| {
-                    view.apply_window_appearance(cx);
-                }));
-            });
-            let weak = model.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                weak.update(cx, |view, cx| view.should_close(window, cx))
-                    .unwrap_or(true)
-            });
-            let focus = model.read(cx).focus.clone();
-            window.focus(&focus, cx);
-            cx.default_global::<SettingsWindowHandle>().model = Some(model.downgrade());
-            model
-        },
-    ) {
-        Ok(handle) => cx.default_global::<SettingsWindowHandle>().window = Some(handle),
-        Err(_) => tracing::error!("Unable to open Settings window"),
-    }
-}
-
 struct SettingsWindow {
     caption: crate::caption::Caption,
     _guidance: Option<Subscription>,
@@ -170,9 +106,13 @@ struct SettingsWindow {
     shared: Option<herdr_settings::Settings>,
     source: WeakEntity<SheprdWindow>,
     section: Section,
+    /// Visited sections for the toolbar's Back and Forward buttons.
+    nav_back: Vec<Section>,
+    nav_forward: Vec<Section>,
     /// Catalog indices matching the query in `nav_search`; the body shows
-    /// them in place of `section` while it is `Some`.
+    /// them in place of `section` while it is `Some` or a scope filter is active.
     search_results: Option<Vec<usize>>,
+    search_filter: search::Filter,
     nav_search: Entity<crate::search_input::SearchInput>,
     themes: themes::ThemeBrowser,
     controls: controls::Controls,
@@ -180,12 +120,17 @@ struct SettingsWindow {
     code: controls::code::CodeSettings,
     px0: controls::px0::Px0Settings,
     chat_env: controls::chat_env::ChatEnvSettings,
-    #[cfg(target_os = "macos")]
+    chat_agents: pages::chat::ChatAgentsState,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     machines: pages::machines::MachinesPage,
     remote: pages::remote_control::RemoteSettings,
     fleet: pages::fleet::FleetPage,
+    vault: pages::vault::VaultPage,
     voice: pages::voice::VoicePage,
     text_shortcuts: pages::text_shortcuts::TextShortcutsPage,
+    #[cfg(feature = "mcp")]
+    gateway: gateway::Page,
+    providers: providers::ProvidersPage,
     /// The open override dropdown, if any; its list renders inside its button.
     dropdown: Option<ui::Dropdown>,
     /// The number field being typed into, if any.
@@ -195,7 +140,7 @@ struct SettingsWindow {
     number_preview: Option<inputs::NumberPreview>,
     /// The colour being typed as hex, if any.
     hex_edit: Option<sidebar::HexEdit>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     launch_at_login: launch_at_login::LaunchAtLogin,
     error: Option<String>,
     status: Option<String>,
@@ -324,6 +269,12 @@ impl SettingsWindow {
                 }
             }
         });
+        // A main window takes the shortcut only once it has read the save.
+        crate::inbox::shortcut::observe(cx, |this, cx| {
+            if this.section == Section::Notifications {
+                cx.notify();
+            }
+        });
         let nav_search = cx.new(crate::search_input::SearchInput::new);
         nav_search.update(cx, |input, cx| {
             input.set_placeholder_with(|| fl!("settings-search-placeholder"), cx)
@@ -343,8 +294,11 @@ impl SettingsWindow {
             theme,
             shared,
             source,
-            section: Section::Theme,
+            section: Section::General,
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
             search_results: None,
+            search_filter: search::Filter::All,
             _search: search_changed,
             nav_search,
             themes: themes::ThemeBrowser::new(cx),
@@ -353,17 +307,22 @@ impl SettingsWindow {
             code: Default::default(),
             px0: Default::default(),
             chat_env: Default::default(),
-            #[cfg(target_os = "macos")]
+            chat_agents: Default::default(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             machines: Default::default(),
             remote: Default::default(),
             fleet: Default::default(),
+            vault: Default::default(),
             voice: pages::voice::VoicePage::new(cx),
             text_shortcuts: Default::default(),
+            #[cfg(feature = "mcp")]
+            gateway: Default::default(),
+            providers: Default::default(),
             dropdown: None,
             number_edit: None,
             number_preview: None,
             hex_edit: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             launch_at_login: Default::default(),
             error: appearance.error,
             status: None,
@@ -473,13 +432,17 @@ impl SettingsWindow {
     fn source_changed(&mut self, source: Entity<SheprdWindow>, cx: &mut Context<Self>) {
         #[cfg(feature = "cloud")]
         self.cloud_source_changed(&source, cx);
-        #[cfg(not(feature = "cloud"))]
-        let _ = source;
-        if matches!(self.section, Section::Integrations | Section::Plugins) {
+        if matches!(
+            self.section,
+            Section::Integrations | Section::Plugins | Section::Fleet
+        ) {
             cx.notify();
         }
         if matches!(self.section, Section::General | Section::Tabs) {
             self.sync_remote_history(false, cx);
+        }
+        if self.section == Section::Chat {
+            self.sync_chat_agents(&source, cx);
         }
     }
 
@@ -509,75 +472,10 @@ impl SettingsWindow {
         if matches!(self.section, Section::General | Section::Tabs) {
             self.sync_remote_history(false, cx);
         }
+        if self.section == Section::Chat {
+            self.sync_chat_agents(&owner, cx);
+        }
         cx.notify();
-    }
-
-    fn apply_window_appearance(&mut self, cx: &mut Context<Self>) {
-        self.follow_system_appearance(cx);
-        self.sync_appearance(cx);
-        self.drive_theme_intent(cx);
-        self.publish_appearance(cx);
-    }
-
-    fn sync_appearance(&mut self, cx: &mut Context<Self>) {
-        if self.config.theme == themes::FOLLOW
-            && self.theme_intent.is_none()
-            && let Some(shared) = &self.shared
-        {
-            let light = matches!(
-                cx.window_appearance(),
-                WindowAppearance::Light | WindowAppearance::VibrantLight
-            );
-            match shared.theme(light) {
-                Ok(theme) => self.theme = theme.styled_for(&self.config),
-                Err(error) => {
-                    self.error = Some(fl!(
-                        "settings-error-system-appearance",
-                        error = error.localize()
-                    ));
-                }
-            }
-        }
-        // The theme browser owns its unsaved preview; changing system chrome
-        // preserves its selected choice instead of selecting the applied theme.
-        self.sync_theme_browser(cx);
-        self.sync_controls(cx);
-        cx.notify();
-    }
-
-    fn publish_appearance(&self, cx: &mut Context<Self>) {
-        // An in-flight load/save will publish its validated result. In
-        // particular, initial source chrome may still be a picker preview.
-        if self.busy() {
-            return;
-        }
-        let previous = cx.try_global::<crate::app::InitialAppearance>();
-        let keys_changed =
-            previous.is_none_or(|previous| previous.config.keybindings != self.config.keybindings);
-        let menus_changed =
-            previous.is_some_and(|previous| crate::menus::changed(&previous.config, &self.config));
-        // Future windows inherit an explicit Settings draft, but not a main
-        // picker's cancellable hover preview. Logs follow live appearance.
-        let previewing = MainWindow::all(cx).into_iter().any(|window| {
-            window.read(cx).map_or(true, |source| {
-                source.menu.page == Some(crate::menu::Page::Themes) || source.theme_save_in_flight()
-            })
-        });
-        let mut appearance = crate::app::InitialAppearance {
-            config: self.config.clone(),
-            theme: self.theme.clone(),
-            error: None,
-        };
-        apply_theme_draft(&mut appearance.config, &mut appearance.theme, cx);
-        cx.set_global(appearance);
-        if !previewing {
-            crate::log_window::set_appearance(&self.config, &self.theme, cx);
-        }
-        if keys_changed {
-            crate::actions::rebind_keys(cx);
-        } else if menus_changed {
-            crate::menus::install(cx);
-        }
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -698,215 +596,6 @@ impl SettingsWindow {
                     .map(|endpoint| endpoint.connection.target.clone())
             })
             .or_else(|| self.new_window_target.clone())
-    }
-
-    pub(super) fn select_section(
-        &mut self,
-        section: Section,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.hover_theme(None, cx);
-        self.drop_number_preview(cx);
-        if !self.finish_number_edit(true, cx) {
-            self.finish_number_edit(false, cx);
-        }
-        if !self.finish_hex_edit(true, cx) {
-            if self.busy() {
-                return;
-            }
-            self.finish_hex_edit(false, cx);
-        }
-        if !self.finish_code_edit(true, cx) {
-            self.finish_code_edit(false, cx);
-        }
-        self.dropdown = None;
-        self.dismiss_control_font_picker(window, cx);
-        self.clear_search(cx);
-        if self.section == Section::Voice {
-            self.dismiss_voice_sheet(cx);
-        }
-        self.section = section;
-        // A page opened from search or elsewhere shows in a short list too.
-        self.navigation_scroll.scroll_to_item(section.nav_item());
-        if section == Section::Code {
-            self.open_code_page(window, cx);
-            self.open_px0_settings(cx);
-        }
-        if section == Section::General {
-            self.open_chat_env_settings(cx);
-        }
-        #[cfg(target_os = "macos")]
-        if section == Section::Machines {
-            self.open_machines(cx);
-        }
-        if section == Section::Voice {
-            self.open_voice(cx);
-        }
-        if section == Section::TextShortcuts {
-            self.open_text_shortcuts_page(cx);
-        }
-        if section == Section::RemoteControl {
-            self.open_remote_control(cx);
-        } else {
-            self.close_remote_control();
-        }
-        if section == Section::Fleet {
-            self.open_fleet(cx);
-        } else {
-            self.close_fleet();
-        }
-        self.body_scroll.set_offset(Point::default());
-        window.focus(&self.focus, cx);
-        if section == Section::Integrations {
-            let _ = self
-                .source
-                .update(cx, |source, cx| source.load_integrations(cx));
-        }
-        if matches!(section, Section::General | Section::Tabs) {
-            self.sync_remote_history(false, cx);
-        }
-        #[cfg(feature = "cloud")]
-        if section == Section::CloudDevices {
-            self.open_cloud_devices(cx);
-        }
-        cx.notify();
-    }
-}
-
-impl Render for SettingsWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.caption.sync(window, &self.theme);
-        let guide = self
-            .source
-            .upgrade()
-            .map(|source| source.read(cx).agent_guidance.clone());
-        if self._guidance.is_none()
-            && let Some(guide) = &guide
-        {
-            self._guidance = Some(cx.observe(guide, |_, _, cx| cx.notify()));
-        }
-        let searching = self.search_results.clone();
-        let heading = if searching.is_some() {
-            fl!("settings-results")
-        } else {
-            self.section.label()
-        };
-        let content = match &searching {
-            Some(_) => self.render_search_results(cx),
-            None => match self.section {
-                Section::Theme => self.render_theme(window, cx),
-                Section::Integrations => self.render_integration_controls(cx),
-                Section::Plugins => self.render_plugin_controls(cx),
-                Section::Code => self.render_code_controls(window, cx),
-                #[cfg(target_os = "macos")]
-                Section::Machines => self.render_machines(cx),
-                Section::RemoteControl => self.render_remote_control(cx),
-                Section::Fleet => self.render_fleet(cx),
-                #[cfg(feature = "cloud")]
-                Section::CloudDevices => self.render_cloud_devices(cx),
-                _ => self.render_controls(window, cx),
-            },
-        };
-        self.viewport_width = f32::from(window.viewport_size().width);
-        let navigation = self.navigation(cx);
-        let font_picker = self.render_control_font_picker(window, cx);
-        let this = cx.entity().downgrade();
-        let header = crate::titlebar::header(&self.theme, window, move |window, cx| {
-            let _ = this.update(cx, |view, cx| view.close(window, cx));
-        });
-        let theme = &self.theme;
-        let root = div()
-            .key_context("SettingsWindow")
-            .relative()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::settings_key))
-            .on_action(cx.listener(|this, action: &crate::RunCommand, window, cx| {
-                match action.command {
-                    // Its own close path, which saves pending edits first.
-                    crate::controls::Command::CloseWindow => this.close(window, cx),
-                    command if crate::window::run_window_command(command, window, cx) => {}
-                    crate::controls::Command::Settings => window.activate_window(),
-                    crate::controls::Command::NewWindow => {
-                        if let Some(target) = this.additional_window_target(cx) {
-                            crate::app::open_additional_window(target, cx);
-                        }
-                    }
-                    _ => {}
-                }
-                // Session commands never cross from this independent root to
-                // the integration source, even when it is still alive.
-                cx.stop_propagation();
-            }))
-            .on_action(cx.listener(|this, _: &Close, window, cx| {
-                cx.stop_propagation();
-                this.close(window, cx);
-            }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .text_font(&self.config.ui)
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .bg(rgb(theme.background))
-            .text_color(rgb(theme.foreground))
-            .text_start()
-            .children(header)
-            .child(
-                div().flex_none().h(px(guide
-                    .as_ref()
-                    .map_or(0., |guide| 92. * guide.read(cx).shown()))),
-            )
-            .child(
-                div().flex_1().min_h_0().row().child(navigation).child(
-                    self.scroll_area(
-                        scrollbar::Pane::Body,
-                        div()
-                            .id("settings-body")
-                            .debug_selector(|| "settings-body".into())
-                            .role(Role::TabPanel)
-                            .aria_label(heading.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.body_scroll)
-                            .p(px(28.))
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .line_height(px(26.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(heading),
-                            )
-                            .child(div().mb(px(16.)).when_some(
-                                self.section.lead().filter(|_| searching.is_none()),
-                                |header, lead| {
-                                    header.mt(px(2.)).child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(rgb(theme.subtext()))
-                                            .child(lead),
-                                    )
-                                },
-                            ))
-                            .child(content),
-                        cx,
-                    ),
-                ),
-            )
-            .child(self.footer(cx))
-            .children(font_picker);
-        let root = root.children(self.guidance_highlight(guide.as_ref(), cx));
-        let root = root.children(
-            guide
-                .as_ref()
-                .and_then(|guide| crate::agent_guidance::banner(guide, &self.theme, window, cx)),
-        );
-        let root = root.children(self.voice_sheet(window, cx));
-        let border = self.theme.active;
-        crate::titlebar::frame(window, border, root)
     }
 }
 

@@ -75,9 +75,12 @@ fn only_a_reachable_device_is_counted() {
     use crate::{devices_overview::online_tally, state::ConnectionStatus};
     let tally = |endpoint: &crate::endpoint::Endpoint, live: &crate::state::LiveState| {
         let sessions = crate::session_model::Sessions {
+            births: Default::default(),
+            order: Default::default(),
             core: None,
             core_answers: false,
             herdr_1: live.session(),
+            marks: Default::default(),
         };
         online_tally(endpoint, live, &sessions)
     };
@@ -160,9 +163,12 @@ fn herdr_2_agents_count_on_a_computer_without_herdr_1() {
         |_| Some(&info),
     );
     let sessions = crate::session_model::Sessions {
+        births: Default::default(),
+        order: Default::default(),
         core: Some(std::sync::Arc::new(core)),
         core_answers: true,
         herdr_1: None,
+        marks: Default::default(),
     };
     assert_eq!(
         online_tally(&endpoint, &live, &sessions).unwrap().blocked,
@@ -178,4 +184,20 @@ fn herdr_2_agents_count_on_a_computer_without_herdr_1() {
     let offline = Device::new(0, &endpoint, &live, &Default::default());
     assert_ne!(offline.link, Link::Online);
     assert!(offline.agents.is_empty());
+
+    // Even when Herdr 1 is installed (not marked unavailable) and disconnected,
+    // an answering herdr-core or tmux backend still counts the device as online.
+    let mut disconnected = crate::state::LiveState::default();
+    disconnected.status = crate::state::ConnectionStatus::Disconnected;
+    assert!(!disconnected.herdr_1_unavailable());
+    assert_eq!(
+        online_tally(&endpoint, &disconnected, &sessions)
+            .unwrap()
+            .blocked,
+        1
+    );
+    assert_eq!(
+        Device::new(0, &endpoint, &disconnected, &sessions).link,
+        Link::Online
+    );
 }

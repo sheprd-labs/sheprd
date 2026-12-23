@@ -21,6 +21,7 @@ fn hosted(identity: &str, fleet: bool, host: Option<&str>) -> Record {
         fleet,
         host: host.map(str::to_owned),
         opening: false,
+        direct: Vec::new(),
     }
 }
 
@@ -47,6 +48,116 @@ fn a_host_paired_after_the_fleet_wrote_it_is_kept() {
     assert_eq!(Record::load(dir.path(), &id).unwrap(), paired);
     grants::write_records(dir.path(), &[], &grants::Routes::default()).unwrap();
     assert_eq!(Record::load(dir.path(), &id).unwrap(), paired);
+}
+
+#[test]
+fn a_host_paired_here_follows_the_relays_its_signed_record_names() {
+    let dir = tempfile::tempdir().unwrap();
+    // Paired over Bluetooth while it listened on one relay, since banned.
+    let paired = record("identity-one", false);
+    let id = paired.id().unwrap();
+    paired.save(dir.path(), &keys()).unwrap();
+    let known_hosts = std::fs::read(sheprd_client::relay_host::known_hosts(
+        dir.path(),
+        &sheprd_client::relay_host::host_name(&id),
+    ))
+    .unwrap();
+    let relays: Vec<String> = [
+        "https://sfo3.relay.example.org",
+        "https://relay.example.org",
+        "https://ams3.relay.example.org",
+    ]
+    .map(str::to_owned)
+    .into();
+    let mut fleet = record("identity-one", true);
+    fleet.relays.clone_from(&relays);
+    fleet.direct = vec!["192.168.1.20:4443".to_owned()];
+    grants::write_records(
+        dir.path(),
+        &[(fleet.clone(), vec!["ssh-ed25519 OTHER".to_owned()])],
+        &grants::Routes::default(),
+    )
+    .unwrap();
+    let kept = Record::load(dir.path(), &id).unwrap();
+    // Only the relays and local addresses move: pairing still owns the
+    // record, its identity, and its host keys.
+    assert_eq!(kept.relays, relays);
+    assert_eq!(kept.direct, fleet.direct);
+    assert_eq!(
+        Record {
+            relays: paired.relays.clone(),
+            direct: Vec::new(),
+            ..kept
+        },
+        paired
+    );
+    assert_eq!(
+        std::fs::read(sheprd_client::relay_host::known_hosts(
+            dir.path(),
+            &sheprd_client::relay_host::host_name(&id),
+        ))
+        .unwrap(),
+        known_hosts
+    );
+
+    // Away from that network, the host lists no addresses: none are kept.
+    fleet.direct.clear();
+    grants::write_records(
+        dir.path(),
+        &[(fleet.clone(), keys())],
+        &grants::Routes::default(),
+    )
+    .unwrap();
+    let kept = Record::load(dir.path(), &id).unwrap();
+    assert!(kept.direct.is_empty());
+    assert_eq!(kept.relays, relays);
+
+    // Another identity on the route is not the machine paired here.
+    let mut other = record("identity-two", true);
+    other.relays = vec!["https://elsewhere.example.org".into()];
+    grants::write_records(dir.path(), &[(other, keys())], &grants::Routes::default()).unwrap();
+    assert_eq!(Record::load(dir.path(), &id).unwrap().relays, relays);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_paired_relay_write_is_reported_for_retry() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paired = record("identity-one", false);
+    let id = paired.save(dir.path(), &keys()).unwrap();
+    let mut fleet = record("identity-one", true);
+    fleet.relays = vec!["https://new.example.org".into()];
+    let records = [(fleet, keys())];
+    let apply = || grants::write_records(dir.path(), &records, &grants::Routes::default());
+
+    let hosts = sheprd_client::relay_host::directory(dir.path()).join("hosts");
+    let permissions = fs::metadata(&hosts).unwrap().permissions();
+    fs::set_permissions(&hosts, fs::Permissions::from_mode(0o500)).unwrap();
+    // Privileged users can still write to a read-only directory.
+    if tempfile::NamedTempFile::new_in(&hosts).is_ok() {
+        fs::set_permissions(&hosts, permissions).unwrap();
+        return;
+    }
+    let result = apply();
+    fs::set_permissions(&hosts, permissions).unwrap();
+    assert!(matches!(
+        result,
+        Err(Error::Desktop(crate::desktop::Error::File {
+            operation: "write",
+            ..
+        }))
+    ));
+    assert_eq!(Record::load(dir.path(), &id).unwrap(), paired);
+    apply().unwrap();
+    assert_eq!(
+        Record::load(dir.path(), &id).unwrap(),
+        Record {
+            relays: records[0].0.relays.clone(),
+            ..paired
+        }
+    );
 }
 
 #[test]
@@ -162,6 +273,7 @@ async fn a_host_claiming_another_hosts_route_changes_nothing() {
             fleet: true,
             host: None,
             opening: false,
+            direct: Vec::new(),
         };
         Record::load(node.dir.path(), &a_record.id().unwrap()).unwrap()
     };

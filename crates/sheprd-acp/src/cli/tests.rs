@@ -4,8 +4,13 @@ use super::*;
 
 mod briefs;
 mod choose;
+mod client;
 mod connect;
+mod daemon;
+mod find;
+mod library;
 mod mirror;
+mod pty;
 mod restore;
 mod session_helpers;
 mod t3;
@@ -159,4 +164,81 @@ fn resume_loads_a_session_and_requires_it() {
         parse(args(&["claude", "--resume"])),
         Err(Error::MissingValue("--resume"))
     );
+}
+
+#[test]
+fn mcp_servers_given_to_the_agent() {
+    let diagrams =
+        r#"{"name": "diagrams", "command": "/bin/moonframe", "args": ["mcp"], "env": []}"#;
+    let notes = r#"{"name": "notes", "command": "/bin/notes", "args": [], "env": []}"#;
+    let options = run(&[
+        "--headless",
+        "--mcp-server",
+        diagrams,
+        "--mcp-server",
+        notes,
+        "--choose",
+        "claude",
+    ]);
+    let names: Vec<&str> = options
+        .mcp_servers
+        .iter()
+        .map(|server| server.name.as_str())
+        .collect();
+    assert_eq!(names, ["diagrams", "notes"]);
+    assert_eq!(options.mcp_servers[0].args, ["mcp"]);
+    assert_eq!(
+        parse(args(&[
+            "--mcp-server",
+            diagrams,
+            "--mcp-server",
+            diagrams,
+            "claude"
+        ])),
+        Err(Error::DuplicateMcpServer("diagrams".to_owned()))
+    );
+    assert_eq!(
+        parse(args(&["claude", "--mcp-server"])),
+        Err(Error::MissingValue("--mcp-server"))
+    );
+    assert!(matches!(
+        parse(args(&["--mcp-server", "{}", "claude"])),
+        Err(Error::InvalidMcpServer(_))
+    ));
+    assert!(HELP.contains("--mcp-server JSON"));
+}
+
+#[test]
+fn gateway_context_is_bounded_and_reserved() {
+    assert!(
+        matches!(parse(args(&["mcp-gateway","codex"])),Ok(Parsed::Gateway(agent)) if agent=="codex")
+    );
+    assert!(parse(args(&["mcp-gateway", "bad/name"])).is_err());
+    assert!(parse(args(&["mcp-gateway", "codex", "extra"])).is_err());
+    assert!(
+        parse(args(&[
+            "--mcp-server",
+            r#"{"name":"sheprd-gateway","command":"x","args":[],"env":[]}"#,
+            "claude"
+        ]))
+        .is_err()
+    );
+}
+
+#[test]
+fn continuation_is_exclusive_to_fresh_chats() {
+    let id = sheprd_chat_protocol::thread::ThreadId::random();
+    let ticket = id.to_string();
+    assert_eq!(
+        run(&["--continuation", &ticket, "codex"]).continuation,
+        Some(id)
+    );
+    for other in [
+        &["--resume", "session"][..],
+        &["--acp"],
+        &["--load", "session"],
+    ] {
+        let argv = [&["--continuation", &ticket][..], other, &["codex"]].concat();
+        assert_eq!(parse(args(&argv)), Err(Error::Continuation));
+    }
 }

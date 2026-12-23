@@ -1,10 +1,47 @@
-//! Searching the Settings: the query in the section list's box swaps the body
-//! for a list of matching rows, and picking one opens its page at that row.
+//! Searching and filtering Settings: typing in the sidebar box or picking
+//! `Modified` swaps the body for a grouped card of matches with inline toggles
+//! and click-to-jump navigation.
 // i18n: migrated
 use super::{SettingsWindow, catalog, ui};
-use crate::{config::ThemeName, i18n::fl};
+use crate::direction::Logical;
+use crate::{
+    config::{Config, ThemeName},
+    i18n::{self, fl},
+};
 use gpui::{prelude::*, *};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
+
+fn default_config() -> &'static Config {
+    static DEFAULT: OnceLock<Config> = OnceLock::new();
+    DEFAULT.get_or_init(Config::default)
+}
+
+/// Scope filter tabs under the sidebar search box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    Modified,
+}
+
+impl Filter {
+    pub(super) const ALL: [Self; 2] = [Self::All, Self::Modified];
+
+    pub(super) const fn slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Modified => "modified",
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        let id = match self {
+            Self::All => "settings-filter-all",
+            Self::Modified => "settings-filter-modified",
+        };
+        i18n::message(id, &[])
+    }
+}
 
 /// Where each row was last painted, by row id, for scrolling to it.
 #[derive(Default)]
@@ -28,18 +65,34 @@ pub(super) fn track_bounds(id: SharedString) -> impl IntoElement {
 const SCROLL_MARGIN: f32 = 12.;
 
 impl SettingsWindow {
-    /// Shows the results for `query`, or the page again when it is empty.
+    /// Whether the body currently displays search or scope-filtered results.
+    pub(super) fn showing_search(&self) -> bool {
+        self.search_results.is_some() || self.search_filter != Filter::All
+    }
+
+    /// Shows the results for `query`, or the page again when empty and unfiltered.
     pub(super) fn set_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let results = (!query.trim().is_empty()).then(|| catalog::search(query));
         if results != self.search_results {
             if results.is_some() {
-                // The results replace the page and any slider being dragged.
                 self.drop_number_preview(cx);
             }
             self.search_results = results;
             self.body_scroll.set_offset(Point::default());
             cx.notify();
         }
+    }
+
+    pub(super) fn set_search_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if self.search_filter == filter {
+            return;
+        }
+        if filter != Filter::All {
+            self.drop_number_preview(cx);
+        }
+        self.search_filter = filter;
+        self.body_scroll.set_offset(Point::default());
+        cx.notify();
     }
 
     /// Whether the page renders a row needing `availability` right now.
@@ -49,29 +102,54 @@ impl SettingsWindow {
             catalog::Availability::FollowingSystemTheme => {
                 ThemeName::follows_system(self.drafted_theme())
             }
-            catalog::Availability::Windows => cfg!(windows),
+            catalog::Availability::LaunchAtLogin => cfg!(any(windows, target_os = "linux")),
+            catalog::Availability::MessageEffects => self.config.chat.message_effects,
             #[cfg(feature = "cloud")]
             catalog::Availability::CloudProviders => !crate::cloud::enabled().is_empty(),
+            #[cfg(feature = "reviews")]
+            catalog::Availability::ReviewServices => self.config.features.review_services,
         }
     }
 
-    /// The current results without rows the pages do not render now.
-    pub(super) fn visible_results(&self) -> Vec<usize> {
-        self.search_results
+    /// Number of currently available catalog settings differing from default.
+    pub(super) fn modified_count(&self) -> usize {
+        let default = default_config();
+        catalog::CATALOG
             .iter()
-            .flatten()
-            .copied()
+            .filter(|entry| {
+                self.available(entry.availability) && self.is_modified_against(entry.id, default)
+            })
+            .count()
+    }
+
+    /// Matching catalog indices after availability and scope-filter checks.
+    pub(super) fn visible_results(&self) -> Vec<usize> {
+        let candidates: Vec<usize> = match &self.search_results {
+            Some(results) => results.clone(),
+            None if self.search_filter != Filter::All => (0..catalog::CATALOG.len()).collect(),
+            None => return Vec::new(),
+        };
+        let default = (self.search_filter == Filter::Modified).then(default_config);
+        candidates
+            .into_iter()
             .filter(|index| {
-                catalog::CATALOG
-                    .get(*index)
-                    .is_some_and(|entry| self.available(entry.availability))
+                catalog::CATALOG.get(*index).is_some_and(|entry| {
+                    self.available(entry.availability)
+                        && match self.search_filter {
+                            Filter::All => true,
+                            Filter::Modified => {
+                                default.is_some_and(|d| self.is_modified_against(entry.id, d))
+                            }
+                        }
+                })
             })
             .collect()
     }
 
-    /// Drops the query and its results, leaving the selected page showing.
+    /// Drops the query, scope filter, and results, leaving the selected page showing.
     pub(super) fn clear_search(&mut self, cx: &mut Context<Self>) {
         self.search_results = None;
+        self.search_filter = Filter::All;
         self.nav_search.update(cx, |input, cx| input.clear(cx));
     }
 
@@ -84,8 +162,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let input = self.nav_search.read(cx);
-        if self.search_results.is_none() || input.is_composing() || !input.focus.is_focused(window)
-        {
+        if !self.showing_search() || input.is_composing() || !input.focus.is_focused(window) {
             return false;
         }
         match key {
@@ -114,7 +191,7 @@ impl SettingsWindow {
         cx.default_global::<RowBounds>().0.clear();
         self.select_section(entry.section, window, cx);
         let id = entry.id;
-        // The page paints in the next frame; its rows report their bounds then.
+        self.select_provider_for_row(id);
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |this, _, cx| this.scroll_to_row(id, cx));
         });
@@ -134,41 +211,64 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// The body while a query is typed: one row per match, in catalog order.
+    /// The body while a query or scope filter is active: one row per match in
+    /// a grouped card, with inline toggles where available and click-to-jump.
     pub(super) fn render_search_results(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let results = self.visible_results();
         if results.is_empty() {
-            return div()
-                .debug_selector(|| "settings-search-empty".into())
-                .text_color(rgb(theme.subtext()))
-                .child(fl!("settings-search-empty"));
+            return ui::card(theme).child(
+                div()
+                    .debug_selector(|| "settings-search-empty".into())
+                    .py(px(14.))
+                    .text_color(rgb(theme.subtext()))
+                    .child(fl!("settings-search-empty")),
+            );
         }
-        div().flex().flex_col().children(
-            results
-                .iter()
-                .copied()
-                .filter_map(|index| catalog::CATALOG.get(index).map(|entry| (index, entry)))
-                .enumerate()
-                .map(|(n, (index, entry))| {
-                    let id = format!("settings-search-result-{n}");
-                    let title = fl!(
-                        "settings-search-result",
-                        section = entry.section.label(),
-                        title = entry.title()
-                    );
-                    let description = entry.description();
-                    let mut row = ui::row(theme, id.clone(), title.clone());
-                    if !description.is_empty() {
-                        row = row.description(description.clone());
-                    }
-                    row.control(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.subtext()))
-                            .child(entry.section.label()),
-                    )
-                    .into_div()
+        let total = results.len();
+        let mut card =
+            ui::flush_card(theme).debug_selector(|| "settings-search-results-card".into());
+        for (n, index) in results.into_iter().enumerate() {
+            let Some(entry) = catalog::CATALOG.get(index) else {
+                continue;
+            };
+            let first = n == 0;
+            let last = n + 1 == total;
+            let id = format!("settings-search-result-{n}");
+            let title = fl!(
+                "settings-search-result",
+                section = entry.section.label(),
+                title = entry.title()
+            );
+            let description = entry.description();
+            let mut row = ui::row(theme, id.clone(), title.clone()).tag(entry.source);
+            if !description.is_empty() {
+                row = row.description(description.clone());
+            }
+            if last {
+                row = row.last();
+            }
+            if let Some(inline) = self.inline_search_control(entry.id, cx) {
+                row = row.control(inline);
+            } else {
+                row = row.control(
+                    div()
+                        .row()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme.subtext()))
+                        .child(fl!("settings-search-open"))
+                        .child(
+                            svg()
+                                .path("icons/chevron-right.svg")
+                                .size(px(12.))
+                                .text_color(rgb(theme.muted)),
+                        ),
+                );
+            }
+            card = card.child(
+                ui::flush_row(row.into_div(), 6., first, last)
                     .id(ElementId::Name(id.into()))
                     .role(Role::Button)
                     .aria_label(title)
@@ -179,8 +279,9 @@ impl SettingsWindow {
                     .hover(|row| row.bg(rgb(theme.active)))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_result(index, window, cx)),
-                    )
-                }),
-        )
+                    ),
+            );
+        }
+        card
     }
 }

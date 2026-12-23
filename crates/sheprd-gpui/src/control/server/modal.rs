@@ -1,12 +1,13 @@
 //! Control server handler for `sheprd modal ...` requests.
 
 use crate::agent_interactions::{
-    BlockDirective, EscalationLevel, InteractionStore, ParsedInteraction, Payload, SourceKey,
-    UpsertInteraction, sync_hud_deferred,
+    BlockDirective, Defaults as _, EscalationLevel, InteractionStore, ParsedInteraction, Payload,
+    SourceKey, UpsertInteraction, sync_hud_deferred,
 };
+use crate::control::origin;
 use crate::control::protocol::{
     Call, ErrorCode, Response,
-    modal::{MAX_BODY, MAX_TITLE, ModalOp, ModalScope, Reply},
+    modal::{HudSpaces, MAX_BODY, MAX_TITLE, ModalOp, ModalScope, Reply},
 };
 use crate::window::main_window::MainWindow;
 use gpui::App;
@@ -55,11 +56,11 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
             if let Err(response) = super::window_for(&caller, cx) {
                 return response;
             }
-            let pane = caller.pane_id.as_deref().or(caller.terminal_id.as_deref());
+            let pane = origin(caller.pane_id.as_deref(), caller.terminal_id.as_deref());
             let count = store.update(cx, |s, cx| {
                 let removed = if let Some(id) = id.as_deref() {
                     usize::from(s.dismiss(id))
-                } else if let Some(pane) = pane {
+                } else if let Some(pane) = pane.as_deref() {
                     s.clear_for_pane(pane)
                 } else {
                     s.clear_all()
@@ -83,7 +84,7 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
             };
             let volume = target_window
                 .read(cx)
-                .map_or(80, |view| view.config.sound.volume);
+                .map_or(0, |view| view.sound.cue_volume());
             store.update(cx, |s, cx| {
                 s.trigger_cue(cue, now, volume);
                 cx.notify();
@@ -96,12 +97,18 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
                 Ok(win) => win,
                 Err(response) => return response,
             };
+            // The key its chat has in the window, so receipts reach it.
+            let pane = origin(caller.pane_id.as_deref(), caller.terminal_id.as_deref())
+                .map(std::borrow::Cow::into_owned);
+            let endpoint = target_window.read(cx).ok().and_then(|view| {
+                let chat = view.chats.pane(pane.as_deref()?)?;
+                Some(chat.target.endpoint.clone())
+            });
             let (window_id, volume, window_ok, global_ok, pill_ok, workspace_label, workspace_root) =
                 target_window
                     .read(cx)
                     .map(|view| {
-                        let pane_ref = caller.pane_id.as_deref().or(caller.terminal_id.as_deref());
-                        let (label, root) = if let Some(pane) = pane_ref {
+                        let (label, root) = if let Some(pane) = pane.as_deref() {
                             view.workspace_info_for_pane(pane)
                         } else if let Some(ws_id) = caller.workspace_id.as_deref() {
                             (ws_id.to_owned(), view.workspace_path_for_id(ws_id))
@@ -110,7 +117,7 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
                         };
                         (
                             Some(target_window.window_id()),
-                            view.config.sound.volume,
+                            view.sound.cue_volume(),
                             view.config.chat.agent_modals,
                             view.config.chat.global_modals,
                             view.config.chat.progress_pill,
@@ -121,7 +128,7 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
                     .unwrap_or_else(|_| {
                         (
                             None,
-                            80,
+                            0,
                             true,
                             true,
                             true,
@@ -134,7 +141,7 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
                     });
             let source = SourceKey {
                 window_id,
-                pane_id: caller.pane_id.clone().or(caller.terminal_id.clone()),
+                pane_id: pane,
             };
             let parsed = match into_parsed(other) {
                 Ok(parsed) => parsed,
@@ -183,6 +190,9 @@ pub(super) fn serve(call: Call<ModalOp>, cx: &mut App) -> Response {
                     now,
                     volume,
                 });
+                if let Some(endpoint) = endpoint {
+                    s.offer_secret(&id, endpoint);
+                }
                 sync_hud_deferred(cx);
                 cx.notify();
                 id
@@ -215,6 +225,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             choices,
             quick_reply,
             cue,
+            spaces,
         } => {
             let directive = if scope == ModalScope::All {
                 BlockDirective::Urgent
@@ -224,6 +235,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             Ok(ParsedInteraction {
                 directive,
                 scope,
+                spaces: or_default(spaces, directive),
                 title: check_title(&title)?,
                 body: body.chars().take(MAX_BODY).collect(),
                 cue: cue.or_else(|| directive.default_cue()),
@@ -240,9 +252,11 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             title,
             body,
             seconds,
+            spaces,
         } => Ok(ParsedInteraction {
             directive: BlockDirective::Countdown,
             scope,
+            spaces: or_default(spaces, BlockDirective::Countdown),
             title: check_title(&title)?,
             body: body.chars().take(MAX_BODY).collect(),
             cue: BlockDirective::Countdown.default_cue(),
@@ -251,9 +265,14 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
                 seconds: seconds.clamp(1, 300),
             },
         }),
-        ModalOp::Otp { title, body } => Ok(ParsedInteraction {
+        ModalOp::Otp {
+            title,
+            body,
+            spaces,
+        } => Ok(ParsedInteraction {
             directive: BlockDirective::Otp,
             scope: ModalScope::All,
+            spaces: or_default(spaces, BlockDirective::Otp),
             title: check_title(&title)?,
             body: body.chars().take(MAX_BODY).collect(),
             cue: BlockDirective::Otp.default_cue(),
@@ -265,9 +284,11 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             body,
             url,
             code,
+            spaces,
         } => Ok(ParsedInteraction {
             directive: BlockDirective::Oauth,
             scope: ModalScope::All,
+            spaces: or_default(spaces, BlockDirective::Oauth),
             title: check_title(&title)?,
             body: body.chars().take(MAX_BODY).collect(),
             cue: BlockDirective::Oauth.default_cue(),
@@ -288,6 +309,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             Ok(ParsedInteraction {
                 directive: BlockDirective::Secret,
                 scope: ModalScope::Window,
+                spaces: BlockDirective::Secret.default_spaces(),
                 title: check_title(&title)?,
                 body: reason.chars().take(MAX_BODY).collect(),
                 cue: BlockDirective::Secret.default_cue(),
@@ -304,9 +326,11 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             percent,
             step,
             done,
+            spaces,
         } => Ok(ParsedInteraction {
             directive: BlockDirective::Progress,
             scope: ModalScope::All,
+            spaces: or_default(spaces, BlockDirective::Progress),
             title: check_title(&title)?,
             body: String::new(),
             cue: done.then_some(sheprd_control_protocol::protocol::modal::CueKind::Done),
@@ -320,6 +344,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
         ModalOp::Runbook { title, steps } => Ok(ParsedInteraction {
             directive: BlockDirective::Runbook,
             scope: ModalScope::Window,
+            spaces: BlockDirective::Runbook.default_spaces(),
             title: check_title(&title)?,
             body: String::new(),
             cue: None,
@@ -330,9 +355,11 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             scope,
             title,
             accept,
+            spaces,
         } => Ok(ParsedInteraction {
             directive: BlockDirective::Drop,
             scope,
+            spaces: or_default(spaces, BlockDirective::Drop),
             title: check_title(&title)?,
             body: String::new(),
             cue: None,
@@ -342,6 +369,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
         ModalOp::Diff { title, file, diff } => Ok(ParsedInteraction {
             directive: BlockDirective::Diff,
             scope: ModalScope::Window,
+            spaces: BlockDirective::Diff.default_spaces(),
             title: check_title(&title)?,
             body: String::new(),
             cue: BlockDirective::Diff.default_cue(),
@@ -359,6 +387,7 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
         } => Ok(ParsedInteraction {
             directive: BlockDirective::Spotlight,
             scope: ModalScope::Window,
+            spaces: BlockDirective::Spotlight.default_spaces(),
             title: check_title(&title)?,
             body: body.chars().take(MAX_BODY).collect(),
             cue: None,
@@ -369,4 +398,9 @@ fn into_parsed(op: ModalOp) -> Result<ParsedInteraction, &'static str> {
             Err("Unexpected modal operation")
         }
     }
+}
+
+/// Spaces requested by the caller, or the directive's default.
+fn or_default(spaces: Option<HudSpaces>, directive: BlockDirective) -> HudSpaces {
+    spaces.unwrap_or(directive.default_spaces())
 }

@@ -225,6 +225,44 @@ fn the_layout_is_read_and_saved_by_name() {
 }
 
 #[test]
+fn the_pi_program_is_read_and_saved_by_name() {
+    let config = crate::config::Config::parse("[chat]\npi_program = \"pi-bolt\"").unwrap();
+    assert_eq!(config.chat.pi_program, PiProgram::PiBolt);
+    assert!(crate::config::Config::parse("[chat]\npi_program = \"pig2\"").is_err());
+    assert_eq!(
+        crate::config::Config::parse("").unwrap().chat.pi_program,
+        PiProgram::Pi
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config-gpui.local.toml");
+    std::fs::write(&path, "[chat.env]\nGH_HOST = \"ghe.example\"\n").unwrap();
+    for &program in PiProgram::ALL {
+        crate::config::Config::save_preference_path(
+            crate::config::preferences::Preference::ChatPiProgram(program),
+            &path,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let config = crate::config::Config::parse(&text).unwrap();
+        assert_eq!(config.chat.pi_program, program);
+        assert_eq!(config.chat.env.get("GH_HOST").unwrap(), "ghe.example");
+    }
+}
+
+#[test]
+fn the_pi_program_variable_is_reserved_from_the_chat_env() {
+    let env = BTreeMap::from([(
+        sheprd_chat_protocol::PI_PROGRAM_ENV.to_owned(),
+        "pi-bolt".to_owned(),
+    )]);
+    assert!(matches!(
+        check_env(&env),
+        Err(crate::chat::Error::EnvironmentName { .. })
+    ));
+}
+
+#[test]
 fn chats_jump_to_new_output_unless_glide_is_on() {
     assert!(!crate::config::Config::parse("").unwrap().chat.glide);
     let dir = tempfile::tempdir().unwrap();
@@ -243,7 +281,9 @@ fn chats_jump_to_new_output_unless_glide_is_on() {
     }
 }
 
+mod agents;
 mod auto_accept;
+mod auto_rename_spaces;
 mod code;
 mod launcher;
 
@@ -285,4 +325,129 @@ fn message_effects_default_on_and_the_switch_persists() {
     Config::edit_key_at(&path, &daemon, key, None).unwrap();
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(Config::parse(&saved).unwrap().chat.message_effects);
+}
+
+#[test]
+fn wizz_shake_defaults_to_a_nudge_and_refuses_more_than_full() {
+    use crate::config::{Config, preferences::Preference};
+    assert_eq!(
+        Config::parse("").unwrap().chat.wizz_shake,
+        DEFAULT_WIZZ_SHAKE
+    );
+    for shake in [0, 55, MAX_WIZZ_SHAKE] {
+        let text = format!("[chat]\nwizz_shake = {shake}");
+        assert_eq!(Config::parse(&text).unwrap().chat.wizz_shake, shake);
+    }
+    for text in ["101", "300", "-1", "\"strong\""] {
+        assert!(Config::parse(&format!("[chat]\nwizz_shake = {text}")).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config-gpui.local.toml");
+    Config::save_preference_path(Preference::ChatWizzShake(0), &path).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(Config::parse(&saved).unwrap().chat.wizz_shake, 0);
+    assert!(Config::save_preference_path(Preference::ChatWizzShake(101), &path).is_err());
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(Config::parse(&saved).unwrap().chat.wizz_shake, 0);
+}
+
+#[test]
+fn long_text_rules_default_to_the_limits_chats_used_before_they_were_settings() {
+    let chat = ChatConfig::default();
+    // A paste attached past 10 lines or from 800 characters; a message
+    // showed as a file from 12 lines or 2048 characters.
+    let paste = chat.long_paste().unwrap();
+    assert!(!paste.matches(&"a\n".repeat(10)));
+    assert!(paste.matches(&"a\n".repeat(11)));
+    assert!(!paste.matches(&"x".repeat(799)));
+    assert!(paste.matches(&"x".repeat(800)));
+    let message = chat.long_message().unwrap();
+    assert!(!message.matches(&"line\r\n".repeat(11)));
+    assert!(message.matches(&"line\r\n".repeat(12)));
+    assert!(!message.matches(&"界".repeat(2047)));
+    assert!(message.matches(&"界".repeat(2048)));
+}
+
+#[test]
+fn a_long_text_rule_meets_either_limit_counting_characters_and_lines() {
+    let rule = LongText { chars: 5, lines: 3 };
+    assert!(!rule.matches(""));
+    assert!(!rule.matches("abcd"));
+    assert!(rule.matches("abcde"));
+    // Characters, not bytes.
+    assert!(!rule.matches("éééé"));
+    // A trailing newline ends a line rather than starting one.
+    assert!(!rule.matches("a\nb\n"));
+    assert!(rule.matches("a\nb\nc"));
+    let one = LongText { chars: 1, lines: 1 };
+    assert!(!one.matches(""));
+    assert!(one.matches("a"));
+}
+
+#[test]
+fn long_text_keys_parse_turn_off_and_refuse_limits_out_of_range() {
+    use crate::config::Config;
+    let config = Config::parse(
+        "[chat]\nlong_paste_as_file = false\nlong_paste_chars = 5\nlong_paste_lines = 2\n\
+         long_message_chars = 99999\nlong_message_lines = 1\n",
+    )
+    .unwrap();
+    assert!(config.unknown_keys.is_empty());
+    assert_eq!(config.chat.long_paste(), None);
+    assert_eq!(config.chat.long_paste_chars, 5);
+    assert_eq!(config.chat.long_paste_lines, 2);
+    assert_eq!(
+        config.chat.long_message(),
+        Some(LongText {
+            chars: 99_999,
+            lines: 1
+        })
+    );
+    for (key, value) in [
+        ("long_paste_chars", "0"),
+        ("long_paste_chars", "100000"),
+        ("long_message_chars", "-1"),
+        ("long_paste_lines", "0"),
+        ("long_message_lines", "1000"),
+        ("long_message_lines", "2.5"),
+    ] {
+        assert!(
+            Config::parse(&format!("[chat]\n{key} = {value}\n")).is_err(),
+            "{key} = {value}"
+        );
+    }
+}
+
+#[test]
+fn long_text_preferences_save_their_keys_and_refuse_limits_out_of_range() {
+    use crate::config::{Config, preferences::Preference};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("local.toml");
+    std::fs::write(&path, "# keep\n[chat]\nglide = true\n").unwrap();
+    for edit in [
+        Preference::ChatLongPaste(false),
+        Preference::ChatLongPasteChars(30),
+        Preference::ChatLongPasteLines(4),
+        Preference::ChatLongMessage(false),
+        Preference::ChatLongMessageChars(40),
+        Preference::ChatLongMessageLines(5),
+    ] {
+        Config::save_preference_path(edit, &path).unwrap();
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let chat = Config::parse(&text).unwrap().chat;
+    assert!(text.starts_with("# keep"));
+    assert!(chat.glide);
+    assert!(!chat.long_paste_as_file && !chat.long_message_as_file);
+    assert_eq!((chat.long_paste_chars, chat.long_paste_lines), (30, 4));
+    assert_eq!((chat.long_message_chars, chat.long_message_lines), (40, 5));
+    for edit in [
+        Preference::ChatLongPasteChars(0),
+        Preference::ChatLongPasteLines(1_000),
+        Preference::ChatLongMessageChars(100_000),
+        Preference::ChatLongMessageLines(0),
+    ] {
+        assert!(Config::save_preference_path(edit, &path).is_err());
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), text);
 }

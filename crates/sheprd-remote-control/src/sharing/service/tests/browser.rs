@@ -55,10 +55,21 @@ async fn browser_share_fixture() {
         .unwrap()
         .unwrap();
     fs::write(dir.join("http"), addr.port().to_string()).unwrap();
-    for scenario in ["revocation", "ended", "expiry"] {
+    for scenario in ["revocation", "ended", "history", "expiry"] {
         let endpoint = EndpointId::random();
         let mut cursor = Cursor::new_epoch();
         let mut transcript = sample_transcript();
+        if scenario == "history" {
+            // Several pages of history before the live window.
+            transcript.entries = (0..700)
+                .map(|n| Entry {
+                    id: EntryId(10 + n),
+                    kind: EntryKind::Agent {
+                        text: format!("History message {n}"),
+                    },
+                })
+                .collect();
+        }
         let snapshot = |cursor, transcript| {
             Some(Snapshot {
                 endpoint: endpoint.clone(),
@@ -74,9 +85,31 @@ async fn browser_share_fixture() {
                 tokio::spawn(std::future::pending()),
                 &relay,
                 client::connect(quic, pin).await.unwrap(),
+                // One long link keeps the fallback and its format covered.
+                Support {
+                    invitations: scenario != "ended",
+                    cards: scenario != "ended",
+                    static_max_secs: None,
+                },
                 &[],
-                ShareHistory::All,
-                true,
+                Policy {
+                    mode: ShareMode::Live,
+                    history: ShareHistory::All,
+                    include_tools: true,
+                    card: if scenario == "history" {
+                        ShareCard::Transcript
+                    } else {
+                        ShareCard::None
+                    },
+                },
+                // The image the owner approved in the preview.
+                (scenario == "history")
+                    .then(|| {
+                        card::png(&transcript, ShareCard::Transcript, None)
+                            .ok()
+                            .flatten()
+                    })
+                    .flatten(),
                 Duration::from_secs(if scenario == "expiry" { 6 } else { 120 }),
             )
             .await
@@ -87,7 +120,10 @@ async fn browser_share_fixture() {
         if scenario == "revocation" {
             signal(&dir, "update").await;
             transcript.entries.push(Entry { id:EntryId(5),kind:EntryKind::Agent {
-                text:"**Regression test passes.**\n![image](https://example.invalid/image)\n<img src=x>".into()
+                text:"**Regression test passes.**\n![image](https://example.invalid/image)\n<img src=x>\n\n\
+                    :::loud Rotate the :big[staging] key. :::\n\n:::modal Ship it?\nchoices: Yes | No\n:::\n\n\
+                    :::oauth Sign in\nurl: https://login.example.invalid/device\ncode: SIGN-IN-CODE\n:::\n\n\
+                    ::confetti\n::next Commit and open a PR".into()
             }});
             cursor.seq += 1;
             tx.send(snapshot(cursor, transcript.clone())).unwrap();
@@ -96,6 +132,7 @@ async fn browser_share_fixture() {
             signal(&dir, "end-session").await;
             transcript.status = sheprd_chat_protocol::Status::Exited {
                 message: "private".into(),
+                restarts: false,
             };
             cursor.seq += 1;
             tx.send(snapshot(cursor, transcript)).unwrap();
@@ -103,7 +140,7 @@ async fn browser_share_fixture() {
         signal(&dir, &format!("finish-{scenario}")).await;
         if scenario != "expiry" {
             service
-                .revoke(ShareId(created.share.share), None)
+                .revoke(None, ShareId(created.share.share), None)
                 .await
                 .unwrap();
         }

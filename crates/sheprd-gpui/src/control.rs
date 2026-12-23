@@ -10,14 +10,14 @@ pub(crate) mod brief;
 mod client;
 pub(crate) mod link_input;
 pub(crate) mod listen_token;
-mod server;
+pub(crate) mod server;
 
 use crate::browser::Location;
 pub(crate) use crate::cli::control::Placement;
 use crate::window::main_window::MainWindow;
 #[cfg(all(test, feature = "mcp"))]
 pub(crate) use client::relay;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use client::send_focus;
 #[cfg(feature = "mockup")]
 pub(crate) use client::send_notes;
@@ -42,7 +42,32 @@ pub(crate) use sheprd_control_protocol::protocol;
 use sheprd_control_protocol::socket;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(target_os = "macos", windows))]
+/// Removes all control characters (including ANSI/OSC/CSI escapes) and bounds
+/// length so untrusted daemon diagnostics cannot inject escape sequences into
+/// a caller's terminal.
+pub(crate) fn sanitize_daemon_message(text: &str, max_bytes: usize) -> String {
+    let mut cleaned = String::with_capacity(text.len().min(max_bytes));
+    for ch in text.chars() {
+        let ch = if matches!(ch, '\n' | '\r' | '\t') {
+            ' '
+        } else if ch.is_control() {
+            continue;
+        } else {
+            ch
+        };
+        if cleaned.len() + ch.len_utf8() > max_bytes {
+            break;
+        }
+        cleaned.push(ch);
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Daemon refused the request".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// The command that reloads a caller's pages, for the notes prompt.
 pub(crate) fn reload_command() -> String {
     static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -160,7 +185,7 @@ pub(crate) fn origin<'a>(
     }
 }
 
-fn main_windows(cx: &App) -> Vec<MainWindow> {
+pub(crate) fn main_windows(cx: &App) -> Vec<MainWindow> {
     let active = cx.active_window();
     let mut windows = MainWindow::all(cx);
     // The frontmost window wins a workspace that several windows show.
@@ -168,7 +193,7 @@ fn main_windows(cx: &App) -> Vec<MainWindow> {
     windows
 }
 
-pub(crate) use server::install;
+pub(crate) use server::{Claim, claim, install};
 
 #[cfg(test)]
 mod tests {

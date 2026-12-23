@@ -4,7 +4,9 @@ use crate::settings_window::inputs::NumberField;
 use core::prelude::v1::test;
 
 mod activity_bar;
+mod activity_counts;
 mod agents_placement;
+mod auto_workspace_groups;
 mod automations;
 mod backdrop;
 mod change_counts;
@@ -45,12 +47,11 @@ fn notification_rows_stack_inside_the_body_and_descriptions_wrap(cx: &mut TestAp
             // so the titles are what stack.
             for title_id in [
                 "notif-delivery-title",
+                "notif-when-closed-title",
                 "notif-finished-title",
-                "notif-show-title",
                 "notif-delay-title",
                 "notif-position-title",
                 "notif-sound-title",
-                "notif-volume-title",
             ] {
                 let title = cx.debug_bounds(title_id).unwrap();
                 assert!(
@@ -64,17 +65,9 @@ fn notification_rows_stack_inside_the_body_and_descriptions_wrap(cx: &mut TestAp
                 previous_top = title.top();
             }
             if width == 680. {
-                // The delay row is local, so it keeps its description on
-                // every platform. The shared delivery row shows it only where
-                // Herdr's file is writable; elsewhere its reason replaces it.
-                let mut wrapping = vec!["notif-delay-description"];
-                if cfg!(unix) {
-                    wrapping.push("notif-delivery-description");
-                } else {
-                    assert!(cx.debug_bounds("notif-delivery-description").is_none());
-                    assert!(cx.debug_bounds("notif-delivery-reason").is_some());
-                }
-                for id in wrapping {
+                // Both rows are Sheprd's own, so they keep their
+                // descriptions on every platform.
+                for id in ["notif-delay-description", "notif-delivery-description"] {
                     let note = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
                     assert!(note.size.height > px(18.), "narrow {id} must wrap");
                 }
@@ -240,11 +233,11 @@ fn sidebar_layout_draft_survives_other_save_failure(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn browser_skill_general_card_tracks_choice_without_a_source(cx: &mut TestAppContext) {
+fn browser_skill_card_tracks_choice_without_a_source(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(AgentSkill::unasked()));
     let (view, cx) = cx.add_window_view(skill_fixture);
     cx.simulate_resize(size(px(960.), px(1200.)));
-    view.update(cx, |view, _| view.section = Section::General);
+    view.update(cx, |view, _| view.section = Section::Browser);
     for choice in [None, Some(Choice::Installed), Some(Choice::Declined)] {
         cx.update(|window, cx| {
             if let Some(choice) = choice {
@@ -257,11 +250,11 @@ fn browser_skill_general_card_tracks_choice_without_a_source(cx: &mut TestAppCon
             window.draw(cx).clear(cx);
         });
         assert_eq!(
-            cx.debug_bounds("general-browser-skill-install").is_some(),
+            cx.debug_bounds("browser-skill-install").is_some(),
             choice != Some(Choice::Installed)
         );
         assert_eq!(
-            cx.debug_bounds("general-browser-skill-remove").is_some(),
+            cx.debug_bounds("browser-skill-remove").is_some(),
             choice == Some(Choice::Installed)
         );
     }
@@ -271,7 +264,7 @@ fn browser_skill_general_card_tracks_choice_without_a_source(cx: &mut TestAppCon
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let button = cx.debug_bounds("general-browser-skill-install").unwrap();
+    let button = cx.debug_bounds("browser-skill-install").unwrap();
     cx.simulate_click(button.center(), Modifiers::default());
     view.update(cx, |view, cx| {
         assert_eq!(AgentSkill::choice(cx), Some(Choice::Declined));

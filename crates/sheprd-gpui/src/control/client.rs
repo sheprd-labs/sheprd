@@ -4,20 +4,35 @@
 mod app;
 mod browser;
 mod chat;
+mod display;
 mod events;
 mod fleet;
 mod help;
 mod hosts;
 mod labels;
 mod local;
+mod locks;
 mod modal;
 mod mods;
+#[cfg(feature = "mockup")]
+mod notes;
 mod open;
 mod phone;
+mod rail;
 mod remote;
+mod reviews;
+mod secret;
 mod settings;
+mod share;
+mod spaces;
+mod suggest;
 mod tabs;
+mod traces;
 mod work;
+
+#[cfg(feature = "mockup")]
+pub(crate) use notes::send_notes;
+pub(super) use open::directory as open_directory;
 
 use super::{
     ErrorCode,
@@ -114,6 +129,12 @@ impl Output {
     /// failed: printed in full, exiting [`exit::REFUSED`].
     pub(crate) fn failed(mut self) -> Self {
         self.status = exit::REFUSED;
+        self
+    }
+
+    /// The status of a command this ran, which exits as it did.
+    pub(crate) fn exiting(mut self, status: u8) -> Self {
+        self.status = status;
         self
     }
 
@@ -268,8 +289,9 @@ fn send(request: &Request) -> crate::Result<Response> {
     Ok(socket::call(&path, &relayed)?)
 }
 
-/// Hands a `herdr-gpui://` link to the running app; what it did, for a
-/// person. [`crate::control::Error::Unavailable`] means no app is running.
+/// Hands a `sheprd://` (or legacy `herdr-gpui://`) link to the running app;
+/// what it did, for a person. [`crate::control::Error::Unavailable`] means no
+/// app is running.
 pub(crate) fn send_link(link: &crate::link::Link) -> crate::Result<String> {
     hand_off(&Request::Link(Call {
         caller: Caller::default(),
@@ -280,13 +302,13 @@ pub(crate) fn send_link(link: &crate::link::Link) -> crate::Result<String> {
 /// Brings the running app's window forward, for a plain launch while it
 /// runs; what it did, for a person. [`crate::control::Error::Unavailable`]
 /// means no app is running.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn send_focus() -> crate::Result<String> {
     hand_off(&focus_request())
 }
 
 /// `app focus` for no workspace in particular: the frontmost window.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn focus_request() -> Request {
     Request::App(Call {
         caller: Caller::default(),
@@ -335,28 +357,6 @@ pub(crate) fn unexpected(response: Response) -> crate::Error {
     crate::control::Error::NoResponse.into()
 }
 
-/// Sends the user's notes to the agent in this process's Herdr pane, through
-/// the running Sheprd. Blocking: call it off the UI thread.
-#[cfg(feature = "mockup")]
-pub(crate) fn send_notes(text: String) -> crate::Result<super::NotesTo> {
-    let mut caller = caller(None)?;
-    if caller.pane_id.is_none() {
-        return Err(crate::control::Error::Rejected {
-            code: ErrorCode::InvalidRequest,
-            message: "Not running in a Herdr pane".into(),
-        }
-        .into());
-    }
-    caller.daemon_socket = Some(notes_daemon()?);
-    match send(&Request::Notes(super::protocol::NotesRequest {
-        caller,
-        text,
-    }))? {
-        Response::NotesSent { to } => Ok(to),
-        response => Err(rejected(response)),
-    }
-}
-
 /// The exit status an error maps to.
 pub(crate) fn status(error: &crate::Error) -> u8 {
     match error {
@@ -369,6 +369,9 @@ pub(crate) fn status(error: &crate::Error) -> u8 {
         crate::Error::LinkInput(crate::control::link_input::Error::Read(_)) => exit::REFUSED,
         crate::Error::LinkInput(_) => exit::USAGE,
         crate::Error::Control(crate::control::Error::Unavailable { .. }) => exit::NOT_RUNNING,
+        // No demo to stop or read is nothing yet, not Sheprd missing.
+        crate::Error::Demo(crate::demo::Error::NotRunning) => exit::NOTHING,
+        crate::Error::Demo(crate::demo::Error::Unsupported) => exit::UNSUPPORTED,
         crate::Error::ChatPullRequests(error) => chat_pull_requests_status(error),
         // A file that could not be read is a failure; a brief that is not
         // one is the caller's to fix.
@@ -381,7 +384,9 @@ pub(crate) fn status(error: &crate::Error) -> u8 {
             ErrorCode::NotFound | ErrorCode::WorkspaceNotFound | ErrorCode::NoWindow => {
                 exit::NOT_FOUND
             }
-            ErrorCode::Busy | ErrorCode::WindowBusy | ErrorCode::TabLimit => exit::BUSY,
+            ErrorCode::Busy | ErrorCode::WindowBusy | ErrorCode::TabLimit | ErrorCode::Deadlock => {
+                exit::BUSY
+            }
             ErrorCode::Timeout => exit::TIMEOUT,
             ErrorCode::Unsupported => exit::UNSUPPORTED,
             ErrorCode::InvalidRequest | ErrorCode::Failed => exit::REFUSED,
@@ -398,14 +403,24 @@ fn chat_pull_requests_status(error: &crate::chat::pull_requests::Error) -> u8 {
     match error {
         Error::InvalidEndpoint
         | Error::InvalidUrl
+        | Error::ManyPaneChats(_)
         | Error::NoChat
-        | Error::Rejected(Rejection::InvalidPullRequest) => exit::USAGE,
+        | Error::NoRailTarget
+        | Error::Panel(_)
+        | Error::PanelJson(_)
+        | Error::Rejected(Rejection::InvalidPullRequest | Rejection::InvalidRailPanel) => {
+            exit::USAGE
+        }
+        Error::NoPaneChat(_) => exit::NOT_FOUND,
         Error::Connect(_) => exit::NOT_RUNNING,
         Error::Timeout => exit::TIMEOUT,
-        Error::Rejected(Rejection::Unsupported) => exit::UNSUPPORTED,
+        Error::Rejected(
+            Rejection::Unsupported | Rejection::AgentMissing | Rejection::AgentFixed,
+        ) => exit::UNSUPPORTED,
         Error::Closed
         | Error::Io(_)
         | Error::NoEndpointDir
+        | Error::Open { .. }
         | Error::Protocol(_)
         | Error::Refused
         | Error::Rejected(_) => exit::REFUSED,
@@ -414,6 +429,15 @@ fn chat_pull_requests_status(error: &crate::chat::pull_requests::Error) -> u8 {
 
 /// The error's code as JSON names it.
 pub(crate) fn code(error: &crate::Error) -> &'static str {
+    if matches!(
+        error,
+        crate::Error::Control(crate::control::Error::Rejected {
+            code: ErrorCode::Deadlock,
+            ..
+        })
+    ) {
+        return "deadlock";
+    }
     match status(error) {
         exit::USAGE => "usage",
         exit::NOT_RUNNING => "not_running",
@@ -535,6 +559,19 @@ pub(crate) fn run(invocation: Invocation) -> ExitCode {
         }
         #[cfg(feature = "mcp")]
         ControlCommand::Mcp(crate::cli::control::McpCommand::Serve) => return crate::mcp::serve(),
+        #[cfg(feature = "mcp")]
+        ControlCommand::Mcp(crate::cli::control::McpCommand::Gateway) => {
+            return match sheprd_mcp::gateway::forward("external".into()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("sheprd: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        ControlCommand::Lock(crate::cli::control::LockCommand::Hook(hook)) => {
+            return locks::hook::run(hook, &context);
+        }
         command => dispatch(command, &context),
     };
     finish(result, context.json)
@@ -571,11 +608,22 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         ControlCommand::Chat(command) => chat::chat(command, context),
         ControlCommand::Px0 => tabs::px0(context),
         ControlCommand::Labels(command) => labels::run(command),
+        ControlCommand::Lock(command) => locks::run(command, context),
         ControlCommand::Notes(command) => work::notes(command, context),
+        ControlCommand::Library(command) => work::library(command, context),
         ControlCommand::Memory(command) => work::memory(command, context),
+        ControlCommand::Traces(command) => traces::run(command),
+        #[cfg(feature = "mcp")]
+        ControlCommand::Mcp(crate::cli::control::McpCommand::Review { name, action }) => context
+            .act(
+                Request::Ui,
+                crate::control::protocol::app::UiOp::Mcp { name, action },
+            ),
         #[cfg(feature = "mcp")]
         ControlCommand::Mcp(command) => crate::mcp::command(command),
         ControlCommand::Worktree(command) => work::worktree(command, context),
+        ControlCommand::Space(command) => spaces::space(command, context),
+        ControlCommand::Progress(command) => work::progress(command, context),
         ControlCommand::Feedback { wait } => browser::feedback(wait, context),
         ControlCommand::Checkpoint(command) => work::checkpoint(command, context),
         ControlCommand::Scripts { kind } => work::scripts(kind, context),
@@ -590,15 +638,20 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         ControlCommand::Processes { pane, terminal } => {
             local::processes(pane.as_deref(), terminal.as_deref())
         }
+        ControlCommand::Notifications => local::notifications(),
         ControlCommand::Usage => hosts::usage(context),
         ControlCommand::UsagePick => hosts::usage_pick(context),
         ControlCommand::System => hosts::system(context),
+        ControlCommand::Capacity { range } => hosts::capacity(context, range),
         ControlCommand::Security(command) => hosts::security(command, context),
         ControlCommand::Automation(command) => hosts::automation(command, context),
         ControlCommand::Remote(command) => remote::remote(command, context),
         ControlCommand::Fleet(command) => fleet::fleet(command, context),
+        ControlCommand::Secret(op) => secret::secret(op, context),
         ControlCommand::Phone(command) => phone::phone(command, context),
+        ControlCommand::Share(command) => share::run(command, context),
         ControlCommand::Mod(command) => mods::run(command, context),
+        ControlCommand::ReviewService(command) => reviews::run(command),
         ControlCommand::Modal(command) => modal::run(command, context),
         ControlCommand::Search {
             files,
@@ -621,6 +674,9 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         } => events::events(after, follow, wait, kinds, context),
         ControlCommand::Wait { what, timeout } => events::wait(what, timeout, context),
         ControlCommand::Logs { path, lines } => local::logs(path, lines),
+        ControlCommand::Demo(command) => local::demo(command),
+        ControlCommand::Display(command) => display::display(command, context),
+        ControlCommand::Suggest(command) => suggest::run(command, context),
         ControlCommand::Update(command) => settings::update(command, context),
         ControlCommand::Diagnostics { output } => local::diagnostics(&output),
         ControlCommand::Integrations(command) => settings::integrations(command, context),

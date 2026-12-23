@@ -17,7 +17,7 @@ use crate::{
     harness::{
         Out, Translator, out,
         out::{failure, reply, to_value},
-        steer as steering,
+        reset, steer as steering,
     },
     project::{STOP_METHOD, Tag},
     rpc::Inbound,
@@ -90,7 +90,13 @@ pub(super) struct Bridge {
     progress: progress::Progress,
     /// The running `session/prompt`, answered by Claude's `result`.
     prompt: Option<wire::RequestId>,
+    /// Claude dropped the conversation and has not said which session it
+    /// continues in yet.
+    resetting: bool,
+    /// Claude's session now, which a reset replaces.
     session: String,
+    /// Claude answered the running turn that it is not signed in.
+    signed_out: bool,
     /// Prompts steered into the turn that Claude has not taken yet.
     steers: Vec<uuid::Uuid>,
     /// Messages whose text came in pieces, so the whole message that follows
@@ -114,7 +120,9 @@ impl Bridge {
             opening: None,
             progress: progress::Progress::default(),
             prompt: None,
+            resetting: false,
             session,
+            signed_out: false,
             steers: Vec::new(),
             streamed: HashSet::new(),
             tasks: Tasks::default(),
@@ -185,9 +193,21 @@ impl Translator for Bridge {
                 .get("event")
                 .map(|event| self.stream(event))
                 .unwrap_or_default(),
+            // Its "Please run /login" cannot be done in a chat; the turn's
+            // failure says how to sign in instead.
+            Some("assistant") if field("error") == Some(SIGNED_OUT) => {
+                self.signed_out = true;
+                Vec::new()
+            }
             Some("assistant") => self.assistant(message.get("message")),
             Some("user") => self.user(message),
             Some("result") => self.result(message),
+            // `/clear` and the like: the session id comes with the `init`
+            // that follows.
+            Some("conversation_reset") => {
+                self.resetting = true;
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -456,7 +476,8 @@ impl Bridge {
         let field = |key: &str| message.get(key).and_then(Value::as_str);
         match field("subtype") {
             Some("init") => {
-                let mut outs = self.mode_seen(field("permissionMode"));
+                let mut outs = self.session_seen(field("session_id"));
+                outs.extend(self.mode_seen(field("permissionMode")));
                 let options = match (field("model"), &mut self.handshake) {
                     (Some(model), Handshake::Ready(settings)) => {
                         settings.observe_model(model).then(|| settings.options())
@@ -494,6 +515,22 @@ impl Bridge {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Tells the session of a reset once Claude names the session it
+    /// continues in, which later messages and a resume name from then on.
+    fn session_seen(&mut self, session: Option<&str>) -> Vec<Out> {
+        if !std::mem::take(&mut self.resetting) {
+            return Vec::new();
+        }
+        let new = session.filter(|session| {
+            *session != self.session && sheprd_chat_protocol::restore::session_id_is_plain(session)
+        });
+        let out = reset::reset(&self.session, new);
+        if let Some(new) = new {
+            new.clone_into(&mut self.session);
+        }
+        vec![out]
     }
 
     /// Follows a mode Claude moved to by itself, such as after a plan was
@@ -753,10 +790,11 @@ impl Bridge {
     }
 
     fn result(&mut self, message: &Value) -> Vec<Out> {
-        let mut outs: Vec<Out> = usage(message)
-            .map(|usage| self.update(wire::SessionUpdate::UsageUpdate(usage)))
-            .into_iter()
-            .collect();
+        // A reset with no `init` after it keeps the session it had.
+        let mut outs = self.session_seen(None);
+        outs.extend(
+            usage(message).map(|usage| self.update(wire::SessionUpdate::UsageUpdate(usage))),
+        );
         let Some(id) = self.prompt.take() else {
             return outs;
         };
@@ -776,6 +814,7 @@ impl Bridge {
         };
         let continues = self.turn_continues();
         self.interrupted = false;
+        let signed_out = std::mem::take(&mut self.signed_out);
         // A background task can outlive this prompt; a call's heartbeat cannot.
         outs.extend(self.progress.flush(&self.session));
         for id in self.calls.keys() {
@@ -802,6 +841,7 @@ impl Bridge {
                 }
                 response
             }),
+            Err(message) if signed_out => Err(out::sign_in(signed_out_reason(&message))),
             Err(message) => Err(failure(message)),
         };
         outs.push(reply(id, result));
@@ -828,6 +868,19 @@ fn local_output(text: &str) -> Option<&str> {
         .strip_suffix("</local-command-stdout>")?
         .trim();
     (!inner.is_empty()).then_some(inner)
+}
+
+/// The `error` of the reply Claude makes up when it has no credentials, or
+/// they were refused.
+const SIGNED_OUT: &str = "authentication_failed";
+
+/// Why Claude is signed out, without its advice to run `/login`.
+fn signed_out_reason(text: &str) -> &str {
+    text.split(" · ")
+        .next()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("Not logged in")
 }
 
 fn error_text(message: &Value, subtype: Option<&str>) -> String {

@@ -1,7 +1,8 @@
-use super::*;
 use crate::naming::{
-    Answer, MARK, MAX_CHARS, Subject, answer, ask_prompt, marked, terminal_answer, title_from,
+    AUTO_RENAME_MAX_ROUND_TRIPS, AUTO_RENAME_MIN_ROUND_TRIPS, MAX_CHARS, SPACE_PROMPT, SpaceName,
+    completed_round_trips, render_space_prompt, space_title_from, title_from,
 };
+use crate::tests::*;
 
 fn entry(id: u64, kind: EntryKind) -> Entry {
     Entry {
@@ -30,6 +31,7 @@ fn turn(id: u64, end: TurnEnd) -> Entry {
     entry(
         id,
         EntryKind::Turn(TurnSummary {
+            patch: None,
             duration_ms: 1,
             ended_ms: None,
             end,
@@ -83,83 +85,152 @@ fn an_empty_answer_has_no_title() {
 }
 
 #[test]
-fn the_prompt_never_holds_the_mark_its_answer_starts_with() {
-    for subject in [Subject::Tab, Subject::Workspace] {
-        let prompt = ask_prompt(subject, "NAME: sneaky", 7);
-        assert!(!prompt.contains(MARK), "{prompt}");
-        assert!(marked(&prompt).is_empty());
+fn generated_workspace_names_match_placeholders_only() {
+    for name in [
+        "green-meadow-a5eb",
+        "worktree-green-forest-0c5b",
+        "worktree/calm-river-0042",
+        "sheprd/calm-river-0042",
+    ] {
+        assert!(crate::naming::generated_workspace(name), "{name}");
     }
-    assert!(ask_prompt(Subject::Workspace, "x", 7).contains("this workspace"));
-    assert!(ask_prompt(Subject::Tab, "x", 7).contains("this tab"));
+    for name in [
+        "herdr-gpui",
+        "Green-Meadow-a5eb",
+        "feat/ios-push",
+        "fix-tabs",
+        "green-meadow-123g",
+        "",
+    ] {
+        assert!(!crate::naming::generated_workspace(name), "{name}");
+    }
 }
 
 #[test]
-fn a_chat_answers_once_its_turn_ends_well() {
-    let prompt = ask_prompt(Subject::Workspace, "herdr", 7);
-    let mut chat = Transcript::new("Claude");
-    chat.entries = vec![user(1, "earlier"), agent(2, "done"), turn(3, TurnEnd::Done)];
-    assert_eq!(answer(&prompt, &chat, None), None, "not asked yet");
-    chat.entries.push(user(4, &prompt));
-    chat.entries.push(agent(5, "NAME: Push "));
-    assert_eq!(answer(&prompt, &chat, None), None, "still answering");
-    chat.entries.push(agent(6, "relay\nmore words"));
-    chat.entries.push(turn(7, TurnEnd::Done));
+fn prompt_label_strips_controls_and_cuts_to_max_chars() {
     assert_eq!(
-        answer(&prompt, &chat, None),
-        Some(Answer::Name("Push relay".into()))
+        crate::naming::prompt_label("fix \u{1b}]0;evil\u{7}\n  spaces").as_deref(),
+        Some("fix ]0;evil spaces")
+    );
+    assert_eq!(crate::naming::prompt_label("  \n\t "), None);
+    let long = crate::naming::prompt_label(&"word ".repeat(20)).unwrap();
+    assert!(long.chars().count() <= MAX_CHARS);
+    assert!(long.ends_with('\u{2026}'));
+}
+
+#[test]
+fn space_prompt_fills_context_once_and_preserves_unknown_placeholders() {
+    assert!(SPACE_PROMPT.contains("{{ context }}"));
+    let rendered = render_space_prompt(
+        "Name in 4 words ({{ other }}): {{ context }}",
+        "Person: fix {{ context }} bug",
+    );
+    assert_eq!(
+        rendered,
+        "Name in 4 words ({{ other }}): Person: fix {{ context }} bug"
+    );
+    assert_eq!(
+        render_space_prompt("Name: {{context}}", "hello"),
+        "Name: hello"
+    );
+    assert_eq!(
+        render_space_prompt("Give me a short name.", "Person: hi"),
+        "Give me a short name.\n\nPerson: hi"
+    );
+    assert_eq!(render_space_prompt("Name: {{ context }}", ""), "Name: ");
+}
+
+#[test]
+fn space_title_from_recognizes_none_as_not_enough_context() {
+    assert_eq!(space_title_from("NONE"), SpaceName::NotEnoughContext);
+    assert_eq!(space_title_from("\"none\"."), SpaceName::NotEnoughContext);
+    assert_eq!(
+        space_title_from("**Name:** None"),
+        SpaceName::NotEnoughContext
+    );
+    assert_eq!(space_title_from("  \"\" . "), SpaceName::Empty);
+    assert_eq!(
+        space_title_from("Fix OAuth redirect"),
+        SpaceName::Name("Fix OAuth redirect".into())
     );
 }
 
 #[test]
-fn a_stopped_or_empty_turn_gives_no_name() {
-    let prompt = ask_prompt(Subject::Tab, "1", 7);
+fn completed_round_trips_counts_only_finished_exchanges() {
     let mut chat = Transcript::new("Claude");
-    chat.entries = vec![
-        user(1, &prompt),
-        agent(2, "NAME: x"),
-        turn(3, TurnEnd::Cancelled),
+    chat.status = Status::Working;
+    assert_eq!(completed_round_trips(&chat), 0);
+
+    // In-flight first turn does not count yet.
+    chat.entries = vec![user(1, "one"), agent(2, "working")];
+    assert_eq!(completed_round_trips(&chat), 0);
+
+    // Turn 1 done.
+    chat.entries.push(turn(3, TurnEnd::Done));
+    chat.status = Status::Idle;
+    assert_eq!(completed_round_trips(&chat), AUTO_RENAME_MIN_ROUND_TRIPS);
+
+    // Cancelled turn does not count.
+    chat.entries.push(user(4, "abort"));
+    chat.entries.push(agent(5, "partial"));
+    chat.entries.push(turn(6, TurnEnd::Cancelled));
+    assert_eq!(completed_round_trips(&chat), 1);
+
+    // Turns 2 and 3 done.
+    chat.entries.push(user(7, "two"));
+    chat.entries.push(turn(8, TurnEnd::Done));
+    chat.entries.push(user(9, "three"));
+    chat.entries.push(agent(10, "done"));
+    chat.entries.push(turn(11, TurnEnd::Done));
+    assert_eq!(completed_round_trips(&chat), AUTO_RENAME_MAX_ROUND_TRIPS);
+
+    // Observed transcript without Turn summaries counts completed pairs when idle.
+    let mut observed = Transcript::new("Codex");
+    observed.status = Status::Working;
+    observed.entries = vec![
+        user(1, "a"),
+        agent(2, "b"),
+        user(3, "c"),
+        agent(4, "d"),
+        user(5, "e"),
+        agent(6, "f"),
     ];
-    assert_eq!(answer(&prompt, &chat, None), Some(Answer::NoName));
-    chat.entries = vec![user(1, &prompt), agent(2, " \"\" "), turn(3, TurnEnd::Done)];
-    assert_eq!(answer(&prompt, &chat, None), Some(Answer::NoName));
+    assert_eq!(completed_round_trips(&observed), 2);
+    observed.status = Status::Idle;
+    assert_eq!(completed_round_trips(&observed), 3);
 }
 
 #[test]
-fn only_a_prompt_after_the_last_entry_seen_counts() {
-    let prompt = ask_prompt(Subject::Tab, "1", 7);
-    let mut chat = Transcript::new("Claude");
-    chat.entries = vec![
-        user(1, &prompt),
-        agent(2, "NAME: Old"),
-        turn(3, TurnEnd::Done),
-    ];
-    assert_eq!(answer(&prompt, &chat, Some(EntryId(3))), None);
-    chat.entries.push(user(4, &prompt));
-    chat.entries.push(agent(5, "NAME: New one"));
-    chat.entries.push(turn(6, TurnEnd::Done));
+fn forwarded_prompts_get_the_full_title_budget() {
+    use crate::naming::prompt_label;
+
+    let prompt = "<hc from=\"t1jvr\">Keep implementing the Changes sidebar</hc>";
     assert_eq!(
-        answer(&prompt, &chat, Some(EntryId(3))),
-        Some(Answer::Name("New one".into()))
+        prompt_label(prompt).as_deref(),
+        Some("Keep implementing the Changes sidebar")
     );
+    let routed = "<hc from=\"t3 lead\" reach=\"hc send t3 when done or stuck\">Review\nx.rs</hc>";
+    assert_eq!(prompt_label(routed).as_deref(), Some("Review x.rs"));
+    let pasted = format!("<pasted_content>{prompt}</pasted_content>");
+    assert_eq!(prompt_label(&pasted), prompt_label(prompt));
 }
 
 #[test]
-fn a_terminal_answer_is_found_past_bullets_and_box_edges() {
-    let screen = "> Suggest a short name\n⏺ NAME: Relay metrics\n│ NAME: Push relay │\nNAME:\n";
-    assert_eq!(marked(screen), ["Relay metrics", "Push relay"]);
-    assert!(marked("the word NAME in capitals, a colon").is_empty());
-}
+fn saved_forwarded_titles_lose_only_the_leading_sender() {
+    use crate::naming::caption;
 
-#[test]
-fn a_terminal_answer_follows_its_own_request() {
-    let first = ask_prompt(Subject::Tab, "1", 41);
-    let screen = format!("> {first}\n⏺ NAME: Old name\n");
-    assert_eq!(terminal_answer(&screen, 41).as_deref(), Some("Old name"));
-    // Asked again: the earlier answer is not this request's.
-    let second = ask_prompt(Subject::Tab, "Old name", 42);
-    let asked = format!("{screen}> {second}\n");
-    assert_eq!(terminal_answer(&asked, 42), None);
-    let answered = format!("{asked}⏺ NAME: New name\n");
-    assert_eq!(terminal_answer(&answered, 42).as_deref(), Some("New name"));
-    assert_eq!(terminal_answer(&answered, 43), None);
+    assert_eq!(
+        caption("<hc from=\"t1jvr\">Keep implementing the…"),
+        Some("Keep implementing the…")
+    );
+    assert_eq!(caption("<hc from=\"t1jvr\"> </hc>"), None);
+    assert_eq!(caption("<hc from=\"t1jvr…"), None);
+    for text in [
+        "Explain <hc from=\"t1\">text</hc>",
+        "<hc from=\"t1\" other=\"value\">text",
+        "<hc from=\"\">text",
+        "<hc from=\"unfinished",
+    ] {
+        assert_eq!(caption(text), Some(text));
+    }
 }

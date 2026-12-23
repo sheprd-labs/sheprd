@@ -89,6 +89,29 @@ class CheckCi(unittest.TestCase):
                         CI.require_ci(SHA, wait=True)
                 self.assertEqual(gh.call_args.args[:3], ("run", "watch", "123"))
 
+    def test_wait_resumes_when_watch_drops_while_run_is_still_pending(self):
+        pending = {**run(), "status": "in_progress", "conclusion": None}
+        responses = [{"workflow_runs": [pending]},
+                     {"workflow_runs": [pending]},
+                     {"workflow_runs": [run()]},
+                     [{"jobs": jobs()}]]
+        with mock.patch.object(CI, "api", side_effect=responses), \
+                mock.patch.object(CI, "gh") as gh, \
+                mock.patch.object(CI.time, "sleep") as sleep:
+            CI.require_ci(SHA, wait=True)
+        self.assertEqual(gh.call_count, 2)
+        sleep.assert_called_once_with(CI.WATCH_RETRY_DELAY)
+
+    def test_wait_stops_after_retry_limit_when_watch_keeps_dropping(self):
+        pending = {**run(), "status": "in_progress", "conclusion": None}
+        with mock.patch.object(CI, "api", return_value={"workflow_runs": [pending]}), \
+                mock.patch.object(CI, "gh") as gh, \
+                mock.patch.object(CI.time, "sleep") as sleep, \
+                self.assertRaises(CI.CiError):
+            CI.require_ci(SHA, wait=True)
+        self.assertEqual(gh.call_count, CI.WATCH_RETRIES)
+        self.assertEqual(sleep.call_count, CI.WATCH_RETRIES - 1)
+
     def test_api_errors_fail_closed(self):
         with mock.patch.object(CI, "api", side_effect=OSError("network unavailable")):
             with self.assertRaises(OSError):
@@ -111,7 +134,7 @@ class CheckCi(unittest.TestCase):
         definitions = dict(zip(sections[1::2], sections[2::2]))
         expected = set()
         # build-macos runs on pull requests only, so main's runs never have it.
-        for key in ("zizmor", "commits", "checks-passed", "checks", "windows", "windows-native", "build"):
+        for key in ("zizmor", "commits", "source-checks", "checks-passed", "checks", "windows", "windows-native", "build"):
             definition = definitions[key]
             names = [re.search(r"^    name: (.+)$", definition, re.M)[1]]
             for dimension in ("runner", "features"):

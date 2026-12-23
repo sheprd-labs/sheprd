@@ -122,7 +122,7 @@ impl Fleet {
             .is_some_and(|this| !this.acting.is_empty() || this.holding(Instant::now()))
     }
 
-    fn holding(&self, now: Instant) -> bool {
+    pub(super) fn holding(&self, now: Instant) -> bool {
         self.pairing
             .is_some_and(|(_, since)| now.duration_since(since) < PAIRING_HOLD)
     }
@@ -144,11 +144,36 @@ impl Fleet {
         if !cx.has_global::<Self>() {
             return;
         }
-        cx.update_global::<Self, _>(|this, _| {
+        let released = cx.update_global::<Self, _>(|this, _| {
             if this.pairing.is_some_and(|(held, _)| held == attempt) {
                 this.pairing = None;
+                if let Some(fleet) = this.member_fleet().map(str::to_owned) {
+                    let now = Instant::now();
+                    let approved: Vec<String> = this
+                        .reached(now)
+                        .into_iter()
+                        .filter(|(_, machine)| this.merge_approved(&machine.target, &fleet, now))
+                        .map(|(id, _)| id)
+                        .collect();
+                    for id in approved {
+                        let Some(link) = this.links.get_mut(&id) else {
+                            continue;
+                        };
+                        if link.running {
+                            link.retry_merge = true;
+                        } else if matches!(link.standing, Standing::Outside | Standing::NoDaemon) {
+                            link.restart();
+                        }
+                    }
+                }
+                true
+            } else {
+                false
             }
         });
+        if released {
+            Self::tick(cx);
+        }
         cx.refresh_windows();
     }
 
@@ -184,7 +209,10 @@ impl Fleet {
             .into_iter()
             .filter(|(id, _)| {
                 !this.acting.contains(id)
-                    && this.links.get(id).is_none_or(|link| link.due(&[], now))
+                    && this
+                        .links
+                        .get(id)
+                        .is_none_or(|link| link.due(id, &[], now).is_some())
             })
             .collect();
         for (id, machine) in due {
@@ -280,7 +308,7 @@ fn discover(cx: &mut App, id: String, machine: Machine) {
                     }
                     Err(error) => {
                         tracing::debug!(%error, "Could not ask a machine for its fleet");
-                        link.standing = Standing::Failed;
+                        link.fail();
                         link.offer = None;
                     }
                 }
@@ -333,7 +361,15 @@ pub(crate) fn join(
             )
             .await?
             {
-                Answer::Bundle { bundle, signature } => Admission { bundle, signature },
+                Answer::Bundle {
+                    bundle,
+                    signature,
+                    level,
+                } => Admission {
+                    bundle,
+                    signature,
+                    level,
+                },
                 _ => return Err(Error::Unexpected),
             };
             let target = machine.target.clone();
@@ -368,26 +404,31 @@ async fn take_log(
     fleet: &str,
 ) -> Result<(), Error> {
     let mut ours = Vec::new();
+    let mut locators = Vec::new();
+    let mut pulled = sheprd_remote_control::control::fleet::sync::PageFrontier::default();
     for _ in 0..MAX_PARTS {
         let ask = Apply {
             fleet: Some(fleet.to_owned()),
-            heads: ours,
+            heads: pulled.heads(&ours, &locators),
             ..Apply::default()
         };
         let target = machine.target.clone();
         let part = executor
             .spawn(async move { remote::apply(&target, &ask, &AtomicBool::new(false)) })
             .await?;
-        if part.ops.is_empty() {
+        if part.ops.is_empty() && part.checkpoint.is_none() {
             return Ok(());
         }
         let more = part.more;
+        pulled.record_checkpoint(part.checkpoint.as_deref());
+        pulled.record_encoded(&part.ops);
         let kept = applied(
             client,
             Apply {
                 fleet: Some(fleet.to_owned()),
                 heads: part.heads,
                 ops: part.ops,
+                checkpoint: part.checkpoint,
                 ..Apply::default()
             },
         )
@@ -396,6 +437,7 @@ async fn take_log(
             return Ok(());
         }
         ours = kept.heads;
+        locators = kept.locators;
     }
     Err(Error::TooLarge)
 }

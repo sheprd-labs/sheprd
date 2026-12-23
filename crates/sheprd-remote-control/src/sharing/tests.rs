@@ -9,6 +9,7 @@ use tempfile::TempDir;
 use crate::sharing::{Clock, Content, Guest, History, Invitation, Source, Store};
 
 mod admission;
+mod pages;
 mod projection;
 mod storage;
 
@@ -39,6 +40,7 @@ impl Fixture {
             transcript: Transcript {
                 agent: "Example agent".into(),
                 session: Some(SessionInfo {
+                    restored_entries: Default::default(),
                     can_steer: false,
                     id: "stable-agent-session".into(),
                     cwd: Some("private-folder".into()),
@@ -74,9 +76,24 @@ impl Fixture {
         resume: Option<Cursor>,
         ms: u64,
     ) -> crate::sharing::Result<Update> {
+        self.request(guest, resume, None, ms)
+    }
+
+    fn request(
+        &mut self,
+        guest: &Guest,
+        resume: Option<Cursor>,
+        before: Option<EntryId>,
+        ms: u64,
+    ) -> crate::sharing::Result<Update> {
         self.store.read(
             guest,
-            &request(resume),
+            &serde_json::to_vec(&Read {
+                version: VERSION,
+                cursor: resume,
+                before,
+            })
+            .unwrap(),
             Source {
                 endpoint: &self.endpoint,
                 cursor: self.cursor,
@@ -99,6 +116,7 @@ fn request(cursor: Option<Cursor>) -> Vec<u8> {
     serde_json::to_vec(&Read {
         version: VERSION,
         cursor,
+        before: None,
     })
     .unwrap()
 }

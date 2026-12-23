@@ -41,11 +41,32 @@ pub(crate) struct Workspace {
     pub(crate) terminals: Vec<Terminal>,
 }
 
+/// The group of tmux chats no workspace holds.
+pub(super) const TMUX_UNLISTED: &str = "tmux:chats";
+
+/// The group of native Sheprd daemon terminals/chats no workspace holds.
+pub(super) const SHEPRD_UNLISTED: &str = "sheprd:chats";
+
 impl Workspace {
-    /// The unlisted core group takes its cwd from one terminal and can span checkouts.
+    /// A workspace id can survive a change of checkout or branch.
+    pub(crate) fn matches_pull(
+        &self,
+        entry: &crate::control::pull_requests::WorkspacePullRequest,
+    ) -> bool {
+        entry.workspace_id == self.id
+            && entry.cwd == self.cwd
+            && self.branch.as_deref() == Some(entry.branch.as_str())
+    }
+
+    /// The unlisted core and tmux groups take their cwd from one terminal
+    /// and can span checkouts.
     pub(crate) fn checkout_folder(&self) -> Option<&str> {
         let (_, id) = super::sessions::split_id(&self.id);
-        (id != super::core::UNLISTED && !self.cwd.is_empty()).then_some(self.cwd.as_str())
+        (id != super::core::UNLISTED
+            && id != TMUX_UNLISTED
+            && id != SHEPRD_UNLISTED
+            && !self.cwd.is_empty())
+        .then_some(self.cwd.as_str())
     }
 }
 
@@ -179,7 +200,7 @@ impl Layout {
 
 /// How much a status asks for attention, so a tab shows its most pressing
 /// agent: a question first, then work in progress, then finished work.
-fn urgency(status: AgentStatus) -> u8 {
+pub(super) fn urgency(status: AgentStatus) -> u8 {
     match status {
         AgentStatus::Unknown => 0,
         AgentStatus::Idle => 1,

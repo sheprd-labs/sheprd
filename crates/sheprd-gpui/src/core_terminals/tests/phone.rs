@@ -107,6 +107,7 @@ fn a_split_is_answered_once_its_pane_is_in_the_tab() {
         spawn: Spawn::default(),
         file: None,
         backend: crate::config::TerminalBackend::Core,
+        notify: None,
     }]);
     assert!(terminals.settled_phone_split(now).is_none());
     assert!(matches!(
@@ -150,6 +151,7 @@ fn a_split_that_never_lands_is_refused() {
         spawn: Spawn::default(),
         file: None,
         backend: crate::config::TerminalBackend::Core,
+        notify: None,
     }]);
     assert!(terminals.settled_phone_split(now).is_none());
     assert_eq!(
@@ -219,4 +221,60 @@ fn a_rename_names_the_tab_or_the_pane_as_its_menu_does() {
         terminals.phone_change(&ask(1, "t9", Op::RenamePane(Some("x".into())))),
         Some(Change::Answered(Answer::Failed(Failure::Gone)))
     ));
+}
+
+#[test]
+fn showing_makes_the_phones_pane_the_one_in_use_out_of_another_panes_zoom() {
+    let mut terminals = terminals();
+    terminals.phone_change(&ask(1, "t1", Op::Zoom));
+    assert_eq!(
+        terminals.phone_select(&ask(1, "t2", Op::Show)),
+        Some(TabId::test(1))
+    );
+    let shown = &terminals.tabs[&TabId::test(1)];
+    assert_eq!(shown.active, id("t2"));
+    assert!(!shown.zoom.is_open(), "the zoom hid the pane asked for");
+    // Another tab's terminal, or one gone, is not this window's to show.
+    assert_eq!(terminals.phone_select(&ask(1, "t3", Op::Show)), None);
+    assert_eq!(terminals.phone_select(&ask(9, "t1", Op::Show)), None);
+}
+
+#[test]
+fn a_show_is_the_windows_not_a_tab_change() {
+    let mut terminals = terminals();
+    assert!(matches!(
+        terminals.phone_change(&ask(1, "t1", Op::Show)),
+        Some(Change::Answered(Answer::Failed(Failure::Refused)))
+    ));
+}
+
+#[gpui::test]
+fn a_saved_tab_no_window_shows_yet_is_loaded_for_the_phone(cx: &mut gpui::TestAppContext) {
+    use crate::browser::{Location, Store, scope};
+    let (view, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
+    let tab = cx.update(|_, cx| {
+        let scope = scope(&view.read(cx).endpoints[0]);
+        let mut panes = Panes::single(id("t1"));
+        panes.split(&id("t1"), Axis::Row, id("t2")).unwrap();
+        let location = Location::core_terminal(panes, false);
+        // A workspace this window has not shown since it started.
+        Store::update(cx, |store| {
+            store.open(scope, "elsewhere", Some(location), None)
+        })
+        .unwrap()
+    });
+    let zoom = ask(tab.number(), "t2", Op::Zoom);
+    let made =
+        cx.update(|window, cx| view.update(cx, |view, cx| view.phone_layout(&zoom, window, cx)));
+    assert_eq!(made, None, "no window holds it before it is loaded");
+    let made = cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.load_core_tab(tab, cx);
+            view.phone_layout(&zoom, window, cx)
+        })
+    });
+    assert_eq!(made, Some(Some(Answer::Done)));
+    view.read_with(cx, |view, _| {
+        assert!(view.core_terminals.tabs[&tab].zoom.is_open());
+    });
 }

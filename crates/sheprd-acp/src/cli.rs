@@ -8,6 +8,14 @@ use std::{
 
 use crate::{agents::Agent, mirror::transcript::TranscriptAgent};
 
+pub(crate) use help::HELP;
+
+mod client;
+mod daemon;
+mod display;
+mod help;
+mod library;
+mod pty;
 mod session_helpers;
 mod traces;
 
@@ -33,12 +41,14 @@ pub enum Error {
     TranscriptAgent,
     #[error("observe needs a Codex/Claude session UUID, positive PID and process start ticks")]
     ObserveIdentity,
-    #[error("`--choose` starts a built-in agent without arguments, not a command")]
+    #[error("`--choose` starts a built-in agent, not a custom command")]
     ChooseCommand,
-    #[error("`--choose` starts a new conversation and cannot continue one")]
-    ChooseLoad,
     #[error("`{0}` is not a thread id")]
     InvalidThread(String),
+    #[error("usage: sheprd-acp rewind THREAD PROMPT_ENTRY [--files] [--apply]")]
+    Rewind,
+    #[error("--continuation needs a fresh built-in chat without a brief or adapter")]
+    Continuation,
     #[error("`--thread` continues a built-in agent's session named by `--load` or `--resume`")]
     ThreadWithoutLoad,
     #[error("terminal must be a nonempty local identifier without routing or whitespace")]
@@ -49,11 +59,34 @@ pub enum Error {
     T3Mode(#[from] sheprd_t3::launch::UnknownMode),
     #[error("`--branch` needs `--base`")]
     BranchWithoutBase,
+    #[error("`--mcp-server` takes an ACP McpServerStdio as JSON: {0}")]
+    InvalidMcpServer(String),
+    #[error("`--mcp-server` names `{0}` twice")]
+    DuplicateMcpServer(String),
+    #[error(
+        "unknown steer-pop format `{0}`; expected {names}",
+        names = crate::steer_hook::Format::NAMES
+    )]
+    InvalidSteerFormat(String),
+    #[error(
+        "unknown steer-install agent `{0}`; expected {names}",
+        names = crate::steer_hook::Target::NAMES
+    )]
+    InvalidSteerTarget(String),
+    #[error("`{0}` is not a valid bot slug")]
+    InvalidBotSlug(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
     Run(Options),
+    #[cfg(feature = "integration-test")]
+    Mockup {
+        file: PathBuf,
+        headless: bool,
+    },
+    #[cfg(feature = "integration-test")]
+    MockupServe(PathBuf),
     /// Carry a client connection to a running chat over stdin and stdout.
     Connect(sheprd_chat_protocol::EndpointId),
     /// Carry many client connections to this host's chats over stdin and
@@ -61,19 +94,58 @@ pub(crate) enum Parsed {
     Multiplex,
     /// Continue the exact chat belonging to this kept core terminal.
     Restore(sheprd_chat_protocol::EndpointId),
+    Rewind(crate::rewind::Command),
+    Turns(sheprd_chat_protocol::thread::ThreadId),
     /// Watch an existing CLI transcript without starting or driving an agent.
     Mirror(MirrorOptions),
     /// Project one verified running CLI process over standard streams.
     Observe(ObserveOptions),
     /// Follow and steer a T3 Code thread, without starting any agent.
     T3(T3Options),
-    /// List the agents installed here, one name per line.
-    Agents,
+    /// Run or manage the native `sheprd-acp` session daemon.
+    Daemon(crate::daemon::Command),
+    /// Interactive terminal/SSH client or scriptable daemon CLI command.
+    Client(crate::terminal_ux::ClientCommand),
+    /// List or stream this host's desktop displays and attached ADB Android devices.
+    Display(crate::display::Command),
+    /// List the agents installed here, one name per line or as JSON with
+    /// cached models, modes, and picks.
+    Agents {
+        json: bool,
+    },
+    Budget {
+        thread: sheprd_chat_protocol::thread::ThreadId,
+        json: bool,
+    },
+    Pod {
+        request: crate::pod::Request,
+        json: bool,
+    },
     Session(crate::session_helpers::Command),
+    /// What this host's chats sent, for the computers that read it.
+    Library(crate::library::Command),
     /// This host's index of agent sessions.
     Traces(crate::traces::Command),
     /// Serve a thread's transcript file to its agent over MCP on stdio.
     ThreadMcp(sheprd_chat_protocol::thread::ThreadId),
+    /// Serve right-sidebar panel tools for a chat endpoint over MCP on stdio.
+    RailMcp(sheprd_chat_protocol::EndpointId),
+    /// Serve coordinator-bot tools over MCP on stdio.
+    BotMcp(crate::bot_mcp::Options),
+    /// Print a coordinator bot's system preamble to stdout.
+    BotPreamble(crate::bot_mcp::PreambleOptions),
+    Gateway(String),
+    /// Pop any pending hook-steered prompts from the active chat endpoint.
+    SteerPop(crate::steer_hook::PopOptions),
+    /// Install or remove this host's hook-based steering integration.
+    SteerInstall(crate::steer_hook::InstallOptions),
+    /// Detached native PTY holder serving one shell over `private_endpoint`.
+    PtyHolder(crate::pty::HolderOptions),
+    /// Internal Unix session-leader exec shim for `pty-holder`.
+    PtyExec {
+        program: OsString,
+        args: Vec<OsString>,
+    },
     Help,
     Version,
 }
@@ -89,24 +161,59 @@ pub(crate) struct Options {
     /// A file holding the first prompt, another agent's brief, which this
     /// program reads, removes, and sends once the session opens.
     pub brief_file: Option<PathBuf>,
+    pub muted_brief: bool,
     /// The agent that wrote the brief.
     pub brief_from: Option<Agent>,
     /// Let a client switch to another installed agent until the first
     /// prompt reaches this one.
     pub choose: bool,
+    pub continuation: Option<sheprd_chat_protocol::thread::ThreadId>,
     pub cwd: Option<PathBuf>,
+    /// A file holding a search that found nothing and what its client
+    /// knows, which this program reads, removes, and looks with; the chat
+    /// is temporary.
+    pub find_file: Option<PathBuf>,
     /// Run without the in-pane chat view.
     pub headless: bool,
     /// The agent's session to continue instead of starting a new one.
     pub load: Option<String>,
+    /// Stdio MCP servers given to the agent besides the chat's own.
+    pub mcp_servers: Vec<crate::mcp::Server>,
     /// The display name for a custom command.
     pub name: Option<String>,
+    /// The pi-family program a Pi chat starts, overriding its environment
+    /// when set; a restore sets it from the record of the chat it continues.
+    pub pi_program: Option<sheprd_chat_protocol::PiProgram>,
     /// Stop rather than start a new session when the agent cannot continue
     /// `load`, as `--resume` asks.
     pub require_load: bool,
     /// The thread the continued session belongs to, kept on as that thread
     /// rather than a new one.
     pub thread: Option<sheprd_chat_protocol::thread::ThreadId>,
+}
+
+impl Options {
+    pub(crate) fn command(program: OsString, args: Vec<OsString>) -> Self {
+        Self {
+            adapter: false,
+            agent: AgentChoice::Command { program, args },
+            attach: true,
+            brief_file: None,
+            muted_brief: false,
+            brief_from: None,
+            choose: false,
+            continuation: None,
+            cwd: None,
+            find_file: None,
+            headless: false,
+            load: None,
+            mcp_servers: Vec::new(),
+            name: None,
+            pi_program: None,
+            require_load: false,
+            thread: None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -159,114 +266,6 @@ pub(crate) struct ObserveOptions {
     pub started: u64,
 }
 
-pub(crate) const HELP: &str = "\
-Runs an ACP agent in this terminal and shares the conversation with Sheprd.
-
-Usage:
-  sheprd-acp [OPTIONS] AGENT [-- AGENT_ARGS...]
-  sheprd-acp [OPTIONS] -- COMMAND [ARGS...]
-  sheprd-acp connect ID   Attach stdin and stdout to the running chat ID
-                         (Sheprd runs this over SSH for remote chats)
-  sheprd-acp multiplex    Carry many chats' connections over stdin and stdout
-                         at once (Sheprd runs this over one SSH channel)
-  sheprd-acp agents       List the agents installed here, one per line
-  sheprd-acp restore ID   Resume this kept Herdr 2 terminal's exact chat
-                         (run at its shell prompt after unexpected loss)
-  sheprd-acp session-report AGENT
-                        Report bounded session JSON from stdin for HC_TERMINAL_ID.
-  sheprd-acp session-install claude|codex|copilot|opencode|pi|omp|letta
-                        Explicitly install this host's session reporter (Linux/macOS).
-  sheprd-acp session-discover TERMINAL AGENT
-                        Print the local terminal's verified session binding as JSON.
-  sheprd-acp session-convert TERMINAL AGENT
-                        Move an idle local agent into a chat; print its endpoint.
-  sheprd-acp observe codex|claude SESSION_ID PID START_TICKS [--pane ID]
-                        Render the existing Linux agent over stdin/stdout.
-                        Starts no agent; input stays in its original terminal.
-  sheprd-acp traces index [--json]
-                        Index this host's Claude Code, Codex, Pi and omp sessions,
-                        reading only what changed; secrets are redacted.
-  sheprd-acp traces watch [--json]
-                        Index, then keep indexing as agents write; print each
-                        changed session (JSON lines with --json) until stopped.
-  sheprd-acp traces list [--agent AGENT] [--limit N] [--json]
-                        The most recently updated indexed sessions.
-  sheprd-acp traces overlap [--days N] [--agent NAME] [--host ID] [--at UNIX_MS] [--json]
-                        Recent count and daily peaks, or active sessions at an instant.
-  sheprd-acp traces activity [--days N] [--json]
-                        Sessions and messages per day and agent.
-  sheprd-acp traces peers [--json]
-                        Last acknowledged replication progress for each host route.
-  sheprd-acp traces exchange
-                        One bounded replication request on stdin and reply on stdout;
-                        used by connected Sheprd hosts over authenticated transport.
-  sheprd-acp thread-mcp --thread ID
-                        Serve thread ID's conversation to its agent over MCP
-                        on stdin/stdout, read-only (chats start it themselves).
-  sheprd-acp mirror codex|claude FILE [--pane ID] [--endpoint ID]
-                        Watch an existing JSONL transcript, read-only; starts
-                        no agent and changes no Herdr pane metadata. Prints
-                        its endpoint ID once ready. Stop with Ctrl+C.
-  sheprd-acp t3 THREAD|--new --token-file FILE [--server URL] [--pane ID]
-                [--endpoint ID]
-                        Follow a T3 Code thread live and pass on its chat's
-                        prompts, answers, stops, and model changes, with the
-                        token `sheprd-t3 pair` kept in FILE; starts no agent.
-                        Prints its endpoint ID once ready. Stop with Ctrl+C.
-                        With --new, first start a thread in a checkout, as
-                        `sheprd-t3 new` does: [--cwd PATH] [--prompt TEXT]
-                        [--title TEXT] [--provider ID] [--model SLUG]
-                        [--mode MODE] [--plan] [--base REF [--branch NAME]].
-
-Agents:
-  antigravity agy acp
-  claude     claude itself, or with --acp claude-agent-acp
-             (or npx @agentclientprotocol/claude-agent-acp)
-  codex      codex app-server, or with --acp codex-acp
-             (or npx @agentclientprotocol/codex-acp)
-  copilot    copilot --acp
-  gemini     gemini --acp
-  kimi       kimi acp
-  muse       muse acp
-  opencode   opencode acp
-  pi         pi --mode rpc, or with --acp pi-acp (or npx pi-acp)
-
-Options:
-  --acp          Use the agent's ACP adapter, not the agent itself
-                 (also HERDR_ACP_ADAPTER=1)
-  --choose       Let clients switch to another installed agent whenever
-                 the agent is idle (Ctrl+O here); the new agent gets the
-                 conversation; not with --load
-  --cwd DIR      Run the session in DIR instead of the current directory
-  --load ID      Continue the agent's session ID instead of starting a new one
-  --resume ID    Continue session ID, and stop rather than start a new one
-                 when the agent cannot (Sheprd restores chats with it)
-  --thread ID    Keep the continued session in thread ID, its transcript
-                 and agents, rather than a new thread
-  --name NAME    The name to show for a custom command
-  --brief-file FILE
-                 Send FILE's text as the first prompt, marked as another
-                 agent's brief, then remove FILE (sheprd chat new --prompt)
-  --brief-from AGENT
-                 The agent that wrote the brief
-  --headless     Draw nothing; clients such as Sheprd drive the session
-  --no-attach    Do not listen for Sheprd
-  -h, --help     Show this help
-  -V, --version  Show the version
-
-Keys:
-  Enter          Send the prompt, or queue it while the agent works
-  Alt+Enter      New line
-  Esc            Cancel the running turn
-  /              Complete the agent's commands: Tab takes one, Up/Down choose
-  Up/Down        Recall earlier prompts from an empty prompt
-  Shift+Tab      Next session mode
-  Ctrl+O         Settings: agent (with --choose), model, thinking level,
-                 mode (Left/Right change)
-  PgUp/PgDn, mouse wheel  Scroll the transcript
-  Ctrl+D         Quit when the prompt is empty
-";
-
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, Error> {
     let mut args = args.into_iter().peekable();
     // A subcommand word is consumed before its own arguments are parsed.
@@ -274,12 +273,81 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
         Some("session-report" | "session-discover" | "session-convert" | "session-install") => {
             return session_helpers::parse(args);
         }
+        #[cfg(feature = "integration-test")]
+        Some("mockup" | "mockup-serve") => {
+            let serve = args.next().is_some_and(|arg| arg == "mockup-serve");
+            let headless = !serve && args.next_if(|arg| arg == "--headless").is_some();
+            let file = args.next().ok_or(Error::MissingValue("mockup FILE"))?;
+            if file == "--help" || file == "-h" {
+                return Ok(Parsed::Help);
+            }
+            if let Some(extra) = args.next() {
+                return Err(Error::UnknownOption(extra));
+            }
+            return Ok(if serve {
+                Parsed::MockupServe(file.into())
+            } else {
+                Parsed::Mockup {
+                    file: file.into(),
+                    headless,
+                }
+            });
+        }
+        Some("daemon") => {
+            args.next();
+            return daemon::parse(args);
+        }
+        Some("a" | "attach") => {
+            args.next();
+            return client::parse_attach(args);
+        }
+        Some("ls") => {
+            args.next();
+            return client::parse_ls(args);
+        }
+        Some("new") => {
+            args.next();
+            return client::parse_new(args);
+        }
+        Some("capture") => {
+            args.next();
+            return client::parse_capture(args);
+        }
+        Some("send") => {
+            args.next();
+            return client::parse_send(args);
+        }
+        Some("wait") => {
+            args.next();
+            return client::parse_wait(args);
+        }
+        Some("kill") => {
+            args.next();
+            return client::parse_kill(args);
+        }
+        Some("pin") => {
+            args.next();
+            return client::parse_pin(args);
+        }
+        Some("ssh") => {
+            args.next();
+            return client::parse_ssh(args);
+        }
+        Some("display") => {
+            args.next();
+            return display::parse(args);
+        }
         Some("agents") => {
             args.next();
-            return match args.next() {
-                Some(extra) => Err(Error::UnknownOption(extra)),
-                None => Ok(Parsed::Agents),
-            };
+            let mut json = false;
+            for arg in args {
+                match arg.to_str() {
+                    Some("--json") => json = true,
+                    Some("-h" | "--help") => return Ok(Parsed::Help),
+                    _ => return Err(Error::UnknownOption(arg)),
+                }
+            }
+            return Ok(Parsed::Agents { json });
         }
         Some("multiplex") => {
             args.next();
@@ -287,6 +355,23 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
                 Some(extra) => Err(Error::UnknownOption(extra)),
                 None => Ok(Parsed::Multiplex),
             };
+        }
+        Some("turns") => {
+            args.next();
+            let id = utf8(args.next(), "turns THREAD")?;
+            if matches!(id.as_str(), "-h" | "--help") {
+                return Ok(Parsed::Help);
+            }
+            if let Some(extra) = args.next() {
+                return Err(Error::UnknownOption(extra));
+            }
+            return Ok(Parsed::Turns(
+                id.parse().map_err(|_| Error::InvalidThread(id))?,
+            ));
+        }
+        Some("rewind") => {
+            args.next();
+            return crate::rewind::parse(args);
         }
         Some("connect" | "restore") => {
             let restoring = args.next().is_some_and(|arg| arg == "restore");
@@ -313,6 +398,59 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
             args.next();
             return mirror(args);
         }
+        Some("library") => {
+            args.next();
+            return library::parse(args);
+        }
+        Some("budget") => {
+            args.next();
+            let Some(mut args) = unless_help(args) else {
+                return Ok(Parsed::Help);
+            };
+            let id = utf8(args.next(), "budget THREAD")?;
+            let json = args.as_slice().first().is_some_and(|arg| arg == "--json");
+            if json {
+                args.next();
+            }
+            if let Some(extra) = args.next() {
+                return Err(Error::UnknownOption(extra));
+            }
+            return Ok(Parsed::Budget {
+                thread: id.parse().map_err(|_| Error::InvalidThread(id))?,
+                json,
+            });
+        }
+        Some("pod") => {
+            args.next();
+            let Some(args) = unless_help(args) else {
+                return Ok(Parsed::Help);
+            };
+            let mut words = Vec::new();
+            let mut json = false;
+            for word in args {
+                if word == "--json" {
+                    json = true;
+                } else {
+                    words.push(utf8(Some(word), "pod")?);
+                }
+            }
+            let request = match words.as_slice() {
+                [] => crate::pod::Request::Status,
+                [word] if word == "status" => crate::pod::Request::Status,
+                [word] if word == "groups" => crate::pod::Request::Groups,
+                [word] if word == "exchange" && !json => crate::pod::Request::Exchange,
+                [word] if word == "staged" => crate::pod::Request::Staged,
+                [plan] if plan == "plan" => return Err(Error::MissingValue("pod plan PATH")),
+                [plan, path, ..] if plan == "plan" && words.len() <= 3 => {
+                    crate::pod::Request::Plan {
+                        path: path.clone(),
+                        symbol: words.get(2).cloned(),
+                    }
+                }
+                _ => return Err(Error::UnknownOption(words.join(" ").into())),
+            };
+            return Ok(Parsed::Pod { request, json });
+        }
         Some("traces") => {
             args.next();
             return traces::parse(args);
@@ -321,29 +459,56 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
             args.next();
             return crate::thread_mcp::parse(args).map(Parsed::ThreadMcp);
         }
+        Some("mcp-gateway") => {
+            args.next();
+            let agent = match args.next() {
+                Some(a) if a == "--help" || a == "-h" => return Ok(Parsed::Help),
+                Some(a) if a.to_str().is_some_and(sheprd_mcp::gateway::valid_name) => {
+                    a.to_string_lossy().into_owned()
+                }
+                Some(a) => return Err(Error::UnknownOption(a)),
+                None => "external".into(),
+            };
+            if let Some(extra) = args.next() {
+                return Err(Error::UnknownOption(extra));
+            }
+            return Ok(Parsed::Gateway(agent));
+        }
+        Some(crate::rail_mcp::COMMAND) => {
+            args.next();
+            return crate::rail_mcp::parse(args).map(Parsed::RailMcp);
+        }
+        Some(crate::bot_mcp::COMMAND) => {
+            args.next();
+            return crate::bot_mcp::parse(args);
+        }
+        Some(crate::bot_mcp::PREAMBLE_COMMAND) => {
+            args.next();
+            return crate::bot_mcp::parse_preamble(args);
+        }
+        Some(crate::steer_hook::POP_COMMAND) => {
+            args.next();
+            return crate::steer_hook::parse_pop(args);
+        }
+        Some(crate::steer_hook::INSTALL_COMMAND) => {
+            args.next();
+            return crate::steer_hook::parse_install(args);
+        }
         Some("observe") => {
             args.next();
             return observe(args);
         }
+        Some(crate::pty::HOLDER_SUBCOMMAND) => {
+            args.next();
+            return pty::parse_holder(args);
+        }
+        Some(crate::pty::EXEC_SUBCOMMAND) => {
+            args.next();
+            return pty::parse_exec(args);
+        }
         _ => {}
     }
-    let mut options = Options {
-        adapter: false,
-        agent: AgentChoice::Command {
-            program: OsString::new(),
-            args: Vec::new(),
-        },
-        attach: true,
-        brief_file: None,
-        brief_from: None,
-        choose: false,
-        cwd: None,
-        headless: false,
-        load: None,
-        name: None,
-        require_load: false,
-        thread: None,
-    };
+    let mut options = Options::command(OsString::new(), Vec::new());
     let mut agent = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -362,14 +527,38 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
                 options.require_load = true;
             }
             Some("--name") => options.name = Some(utf8(args.next(), "--name")?),
+            Some("--mcp-server") => {
+                let server = crate::mcp::Server::parse(&utf8(args.next(), "--mcp-server")?)?;
+                if options
+                    .mcp_servers
+                    .iter()
+                    .any(|given| given.name == server.name)
+                {
+                    return Err(Error::DuplicateMcpServer(server.name));
+                }
+                options.mcp_servers.push(server);
+            }
+            Some("--continuation") => {
+                let id = utf8(args.next(), "--continuation")?;
+                options.continuation = Some(id.parse().map_err(|_| Error::InvalidThread(id))?);
+            }
             Some("--thread") => {
                 let id = utf8(args.next(), "--thread")?;
                 options.thread = Some(id.parse().map_err(|_| Error::InvalidThread(id))?);
             }
-            Some("--brief-file") => {
-                options.brief_file = Some(
+            Some(flag @ ("--brief-file" | "--muted-brief-file")) => {
+                options.muted_brief = flag == "--muted-brief-file";
+                let option = if options.muted_brief {
+                    "--muted-brief-file"
+                } else {
+                    "--brief-file"
+                };
+                options.brief_file = Some(args.next().ok_or(Error::MissingValue(option))?.into());
+            }
+            Some("--find-file") => {
+                options.find_file = Some(
                     args.next()
-                        .ok_or(Error::MissingValue("--brief-file"))?
+                        .ok_or(Error::MissingValue("--find-file"))?
                         .into(),
                 );
             }
@@ -409,25 +598,39 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
     choosable(options)
 }
 
-/// `options`, unless `--choose` asks for a switch it could not make: to or
-/// from a command or extra arguments only one agent takes, or away from a
-/// conversation the agent already holds.
-fn choosable(options: Options) -> Result<Parsed, Error> {
-    if options.thread.is_some()
-        && (options.load.is_none() || matches!(options.agent, AgentChoice::Command { .. }))
+/// `options`, with agent switching enabled for every built-in agent and
+/// refused only for a custom command (`-- COMMAND`).
+fn choosable(mut options: Options) -> Result<Parsed, Error> {
+    if options.continuation.is_some()
+        && (options.load.is_some()
+            || options.thread.is_some()
+            || options.brief_file.is_some()
+            || options.find_file.is_some()
+            || options.adapter
+            || matches!(options.agent, AgentChoice::Command { .. }))
     {
-        return Err(Error::ThreadWithoutLoad);
+        return Err(Error::Continuation);
     }
-    if options.choose {
-        let AgentChoice::Builtin { args, .. } = &options.agent else {
-            return Err(Error::ChooseCommand);
+    if let Some(id) = options.thread {
+        use sheprd_chat_protocol::continuation::{self, Fence};
+        let incoming = || {
+            sheprd_chat_protocol::thread::threads_dir().is_some_and(|dir| {
+                matches!(
+                    continuation::read(&dir, id),
+                    Ok(Some(Fence::Receiving { .. } | Fence::Arrived { .. }))
+                )
+            })
         };
-        if !args.is_empty() {
-            return Err(Error::ChooseCommand);
+        if matches!(options.agent, AgentChoice::Command { .. })
+            || (options.load.is_none() && !options.headless && !incoming())
+        {
+            return Err(Error::ThreadWithoutLoad);
         }
-        if options.load.is_some() {
-            return Err(Error::ChooseLoad);
-        }
+    }
+    match &options.agent {
+        AgentChoice::Builtin { .. } => options.choose = true,
+        AgentChoice::Command { .. } if options.choose => return Err(Error::ChooseCommand),
+        AgentChoice::Command { .. } => options.choose = false,
     }
     Ok(Parsed::Run(options))
 }

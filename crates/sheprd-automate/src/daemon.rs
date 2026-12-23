@@ -18,7 +18,7 @@ use crate::{
 use jiff::Timestamp;
 use sheprd_automation::{
     Plan, Schedule, Source, due,
-    report::{Reason, RunState},
+    report::{InputKind, Reason, RunInput, RunState},
 };
 use std::{
     collections::HashMap,
@@ -26,7 +26,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -36,6 +36,11 @@ use std::{
 
 const TICK: Duration = Duration::from_secs(2);
 const SCAN_EVERY: i64 = 30;
+/// Try a non-blocking WAL truncate once the physical WAL file reaches 2 MiB.
+const WAL_CHECKPOINT_BYTES: u64 = 2 * 1024 * 1024;
+/// Minimum seconds between size-triggered WAL checkpoints so an active reader
+/// cannot cause a checkpoint flush on every two-second tick.
+const WAL_CHECKPOINT_COOLDOWN: i64 = 10;
 /// Failed runs in a row after which a script is paused.
 const FAILURES_TO_PAUSE: u32 = 3;
 /// How long shutdown waits for runs to stop.
@@ -109,10 +114,18 @@ struct Daemon<'a> {
     log: Logbook,
     settings: Settings,
     drive: Drive,
+    /// Every drive driven since the daemon started, `drive` last, which the
+    /// sampler reads so agents of an earlier backend are still seen to end.
+    sampled: Arc<Mutex<Vec<Drive>>>,
     loaded: HashMap<String, Loaded>,
     live: HashMap<String, Live>,
     slots: Arc<Slots>,
     done: mpsc::Sender<(String, i64, Result<Ended>)>,
+    /// `on_commit` debounce state, and when it next looks at the spaces.
+    commit_watch: crate::commits::Watch,
+    next_commit_poll: i64,
+    /// `on_pr`'s GitHub polls.
+    pr_polls: prs::Polls,
 }
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -127,6 +140,9 @@ pub fn serve(paths: &Paths) -> Result<()> {
         std::process::id()
     ));
     if interrupted > 0 {
+        if let Ok(ids) = store.interrupted_run_ids(64) {
+            crate::rail_progress::cleanup_interrupted(paths, &ids);
+        }
         log.warn(format!(
             "{interrupted} run(s) were interrupted by the previous daemon's exit"
         ));
@@ -135,10 +151,11 @@ pub fn serve(paths: &Paths) -> Result<()> {
     let drive = Drive::new(&settings);
     log.info(format!("driving {}", drive.terminals().name()));
     let stop_sampler = Arc::new(AtomicBool::new(false));
+    let sampled = Arc::new(Mutex::new(vec![drive.clone()]));
     let sampler = {
         let (paths, drive, log, stop) = (
             paths.clone(),
-            drive.clone(),
+            sampled.clone(),
             log.clone(),
             stop_sampler.clone(),
         );
@@ -151,30 +168,66 @@ pub fn serve(paths: &Paths) -> Result<()> {
         log,
         settings,
         drive,
+        sampled,
         loaded: HashMap::new(),
         live: HashMap::new(),
         slots: Arc::default(),
         done,
+        commit_watch: crate::commits::Watch::default(),
+        next_commit_poll: 0,
+        pr_polls: prs::Polls::default(),
     };
     let served = daemon.serve(started, &finished);
+    // Withdraw the heartbeat before shutdown waits for running scripts.
+    if let Some(base) = &paths.worktree_rail {
+        let _ = sheprd_chat_protocol::inbox::release(&base.with_file_name("chat-recovery"), 0, 0);
+    }
     daemon.shut_down(&finished)?;
     stop_sampler.store(true, Ordering::Relaxed);
     let _ = sampler.join();
     daemon.store.clear_beat()?;
+    if let Err(error) = daemon.store.wal_checkpoint_truncate_nowait() {
+        daemon
+            .log
+            .warn(format!("WAL checkpoint on exit failed: {error}"));
+    }
     served
 }
 
 impl Daemon<'_> {
+    fn recover_chats(&self, paused: bool) {
+        let Some(base) = &self.paths.worktree_rail else {
+            return;
+        };
+        let dir = base.with_file_name("chat-recovery");
+        let ms = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or_default();
+        match self
+            .slots
+            .recover(&self.store, &self.settings, &dir, ms, paused)
+        {
+            Ok(0) => {}
+            Ok(n) => self
+                .log
+                .info(format!("released {n} one-time chat recoveries")),
+            Err(e) => self.log.warn(format!("chat recovery: {e}")),
+        }
+    }
+
     fn serve(
         &mut self,
         started: i64,
         finished: &mpsc::Receiver<(String, i64, Result<Ended>)>,
     ) -> Result<()> {
+        // Account for still-running turns before manual requests can start agents.
+        self.recover_chats(true);
         let mut next_scan = 0;
+        let mut last_checkpoint_at = 0;
+        let mut bots = crate::bots::BotScheduler::default();
         loop {
             let now = runner::now();
             self.store
                 .beat(std::process::id(), version(), started, now)?;
+            let mut checkpoint_due = false;
             if now >= next_scan {
                 match Settings::read(&self.paths.settings()) {
                     Ok(read) => self.settings = read,
@@ -182,22 +235,64 @@ impl Daemon<'_> {
                         .log
                         .warn(format!("settings: {error}; keeping the previous ones")),
                 }
+                // A changed backend, here or in the desktop's settings,
+                // applies from the next run on.
+                if self.drive.follow(Drive::new(&self.settings)) {
+                    self.log
+                        .info(format!("driving {}", self.drive.terminals().name()));
+                    let mut sampled = self.sampled.lock().unwrap_or_else(PoisonError::into_inner);
+                    let terminals = self.drive.terminals();
+                    sampled.retain(|drive| drive.terminals() != terminals);
+                    sampled.push(self.drive.clone());
+                }
                 self.refresh(now)?;
                 next_scan = now + SCAN_EVERY;
+                checkpoint_due = true;
             }
             if self.handle_requests(now)? {
                 return Ok(());
             }
             let paused_all = self.store.paused_all()?;
+            self.recover_chats(paused_all);
+            if let Err(error) = self.tick_graphs(paused_all) {
+                self.log.error(format!("task graphs: {error}"));
+            }
+
             let paths = self.loaded.keys().cloned().collect::<Vec<_>>();
             for path in paths {
                 self.schedule(&path, paused_all, now)?;
             }
+            self.watch_commits(paused_all, now);
+            self.watch_prs(paused_all, now);
+            bots.tick(paused_all, self.settings.gh.as_deref(), &self.log, now);
             while let Ok((path, run, ended)) = finished.try_recv() {
                 self.live.remove(&path);
                 self.finish(&path, run, ended)?;
             }
+            let wal_over_limit = self.store.wal_size() >= WAL_CHECKPOINT_BYTES;
+            let size_checkpoint_due =
+                wal_over_limit && now.saturating_sub(last_checkpoint_at) >= WAL_CHECKPOINT_COOLDOWN;
+            if checkpoint_due || size_checkpoint_due {
+                self.checkpoint_wal(wal_over_limit);
+                last_checkpoint_at = now;
+            }
             thread::sleep(TICK);
+        }
+    }
+
+    /// Checkpoints the WAL without blocking interactive CLI readers or writers.
+    /// Uses zero-wait `TRUNCATE` (falling back immediately to `PASSIVE`) when
+    /// the physical WAL file exceeds [`WAL_CHECKPOINT_BYTES`] so the file
+    /// shrinks back to zero once readers finish instead of staying above the
+    /// threshold.
+    fn checkpoint_wal(&self, truncate: bool) {
+        let result = if truncate {
+            self.store.wal_checkpoint_truncate_nowait()
+        } else {
+            self.store.wal_checkpoint_passive()
+        };
+        if let Err(error) = result {
+            self.log.warn(format!("WAL checkpoint failed: {error}"));
         }
     }
 
@@ -216,9 +311,19 @@ impl Daemon<'_> {
         }
         for request in requests {
             match request.kind {
-                RequestKind::RunNow { path, trigger } => {
-                    match self.manual_trigger(&path, trigger.as_deref()) {
-                        Some(index) => self.start(&path, index, Reason::Manual, None),
+                RequestKind::RunNow {
+                    path,
+                    trigger,
+                    input,
+                } => {
+                    let index = match &input {
+                        Some(input) => self.loaded.get(&path).and_then(|script| {
+                            input_trigger(&script.plan, trigger.as_deref(), input)
+                        }),
+                        None => self.manual_trigger(&path, trigger.as_deref()),
+                    };
+                    match index {
+                        Some(index) => self.start(&path, index, Reason::Manual, None, input),
                         None => self.log.warn(format!(
                             "run-now: {path} has no such trigger or is not loaded"
                         )),
@@ -360,7 +465,10 @@ impl Daemon<'_> {
         let mut due_now = Vec::new();
         let at = |second: i64| Timestamp::from_second(second).unwrap_or(Timestamp::UNIX_EPOCH);
         for (index, trigger) in script.plan.triggers.iter().enumerate() {
-            if matches!(trigger.schedule, Schedule::Manual) {
+            if matches!(
+                trigger.schedule,
+                Schedule::Manual | Schedule::Commit { .. } | Schedule::PullRequest { .. }
+            ) {
                 continue;
             }
             let zone = trigger.zone.time_zone();
@@ -398,13 +506,32 @@ impl Daemon<'_> {
         }
         self.store.set_triggers(path, &statuses)?;
         for (index, reason, scheduled) in due_now {
-            self.start(path, index, reason, Some(scheduled));
+            self.start(path, index, reason, Some(scheduled), None);
         }
         Ok(())
     }
 
     /// Starts trigger `index` of the script at `path` on its own thread.
-    fn start(&mut self, path: &str, index: usize, reason: Reason, scheduled: Option<i64>) {
+    fn start(
+        &mut self,
+        path: &str,
+        index: usize,
+        reason: Reason,
+        scheduled: Option<i64>,
+        input: Option<RunInput>,
+    ) {
+        self.start_with_task(path, index, reason, scheduled, input, None);
+    }
+
+    fn start_with_task(
+        &mut self,
+        path: &str,
+        index: usize,
+        reason: Reason,
+        scheduled: Option<i64>,
+        input: Option<RunInput>,
+        task: Option<&crate::store::graph::Ready>,
+    ) {
         let Some(script) = self.loaded.get(path) else {
             return;
         };
@@ -441,8 +568,13 @@ impl Daemon<'_> {
             scheduled,
             hash: fingerprint.hash.clone(),
             started_at: runner::now(),
+            input: input.clone(),
         };
-        let run = match self.store.start_run(&new) {
+        let claim = match task {
+            Some(task) => self.store.claim_task(task, &new),
+            None => self.store.start_run(&new),
+        };
+        let run = match claim {
             Ok(Some(run)) => run,
             Ok(None) => return,
             Err(error) => {
@@ -465,6 +597,8 @@ impl Daemon<'_> {
             trigger: index,
             date: local.strftime("%Y-%m-%d").to_string(),
             time: local.strftime("%H:%M").to_string(),
+            input,
+            on_pr: reason == Reason::PullRequest,
             stop: stop.clone(),
         };
         self.live.insert(path.to_owned(), Live { run, stop });
@@ -549,6 +683,26 @@ pub(crate) fn manual_trigger(plan: &Plan, wanted: Option<&str>) -> Option<usize>
     }
 }
 
+/// The trigger a run with an input starts: one accepting the input's kind
+/// (or `pr` when a single `--pane` targets a `pr` trigger), by name or number
+/// when given, else the first matching trigger.
+pub(crate) fn input_trigger(plan: &Plan, wanted: Option<&str>, input: &RunInput) -> Option<usize> {
+    let find_for = |kind: InputKind| {
+        let index = match wanted {
+            Some(_) => manual_trigger(plan, wanted)?,
+            None => plan
+                .triggers
+                .iter()
+                .position(|trigger| trigger.for_each == Some(kind))?,
+        };
+        (plan.triggers.get(index)?.for_each == Some(kind)).then_some(index)
+    };
+    find_for(input.kind).or_else(|| input.single_pane_id().and_then(|_| find_for(InputKind::Pr)))
+}
+
+mod commits;
+mod graph;
+mod prs;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]
 mod tests;

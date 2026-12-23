@@ -1,21 +1,28 @@
 //! The behaviour pages: one module per Settings page, each rebuilt from the
 //! shared row and control builders in `ui`.
-mod chat;
+mod browser;
+pub(in crate::settings_window) mod chat;
 mod configuration;
 pub(in crate::settings_window) mod fleet;
 mod fonts;
 mod general;
+mod inbox;
 mod indicators;
+mod labs;
 mod language;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(in crate::settings_window) mod machines;
 pub(in crate::settings_window) mod notifications;
 pub(in crate::settings_window) mod remote_control;
+pub(in crate::settings_window) mod server_deploy;
 mod sidebar;
+mod sound;
 mod status_bar;
+mod suggestions;
 mod tabs;
 pub(in crate::settings_window) mod text_shortcuts;
 mod theme;
+pub(in crate::settings_window) mod vault;
 pub(in crate::settings_window) mod voice;
 mod window;
 
@@ -24,9 +31,12 @@ use crate::i18n::{self, fl};
 pub(super) use fonts::size_control;
 use gpui::{prelude::*, *};
 pub(super) use language::language_choices;
-pub(super) use notifications::quiet_hours_choices;
 pub(super) use sidebar::Spacing;
 pub(super) use window::padding_ids;
+pub(super) use {
+    inbox::{inbox_shortcuts, inbox_undos},
+    notifications::quiet_hours_choices,
+};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(in crate::settings_window) use configuration::open_path;
@@ -40,6 +50,45 @@ pub(super) fn override_label(shared_value: &str, local: Option<&str>) -> String 
 }
 
 impl SettingsWindow {
+    /// A grouped card of clickable macOS drill-down rows with full-width hover
+    /// highlights.
+    pub(in crate::settings_window) fn drill_card(
+        &self,
+        items: &[(&'static str, super::Section)],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let total = items.len();
+        let mut card = ui::flush_card(&self.theme);
+        for (index, &(id, target)) in items.iter().enumerate() {
+            card = card.child(self.drill_row(id, target, None, index == 0, index + 1 == total, cx));
+        }
+        card
+    }
+
+    /// A clickable macOS drill-down row that navigates to `target`.
+    fn drill_row(
+        &self,
+        id: &'static str,
+        target: super::Section,
+        summary: Option<String>,
+        first: bool,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        ui::nav_row(
+            &self.theme,
+            id,
+            target.icon(),
+            target.squircle_color(),
+            target.label(),
+            target.lead(),
+            summary,
+            first,
+            last,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| this.select_section(target, window, cx)))
+    }
+
     /// Disables a row that edits Herdr's shared file when that file cannot be
     /// written, saying why instead of showing the description.
     fn gate_shared(&self, row: ui::Row) -> ui::Row {

@@ -86,7 +86,7 @@ fn changed<T: PartialEq>(old: &Option<T>, new: &Option<T>) -> bool {
 
 impl WorkspaceTarget {
     /// A target for a workspace the app keeps.
-    fn kept(workspace: &sheprd_session::Workspace) -> Self {
+    pub(super) fn kept(workspace: &sheprd_session::Workspace) -> Self {
         Self {
             boot_id: String::new(),
             id: workspace.id.clone(),
@@ -97,9 +97,15 @@ impl WorkspaceTarget {
                 is_linked_worktree: tree.linked,
             }),
             close_members: vec![workspace.id.clone()],
-            heads_group: false,
+            fold_key: None,
             branch: workspace.branch.clone(),
-            base: None,
+            // A linked checkout's new worktree starts from its own branch:
+            // `HEAD` read through the repository, as dispatch to another host
+            // reads it, would be the main checkout's.
+            base: workspace
+                .branch
+                .clone()
+                .filter(|_| workspace.worktree.as_ref().is_some_and(|tree| tree.linked)),
             // Git reads and branches the repository through its folder.
             source: if workspace.cwd.is_empty() {
                 Source::Workspace
@@ -108,6 +114,8 @@ impl WorkspaceTarget {
             },
             keeper: Keeper::App,
             muted: false,
+            retained: false,
+            retained_pr: None,
         }
     }
 }
@@ -134,8 +142,10 @@ impl SheprdWindow {
         let muted = self.muted_on_selected(crate::notification_mutes::Scope::Workspace, id, cx);
         self.menu.target = Some(WorkspaceTarget {
             muted,
+            fold_key: self.sidebar_fold_key(id, cx),
             ..WorkspaceTarget::kept(workspace)
         });
+        self.menu.space_groupable = self.groupable_menu_workspace(cx).is_some();
         self.menu.anchor = anchor;
         self.menu.page = Some(Page::Workspace);
         self.refresh_workspace_pr();
@@ -213,19 +223,16 @@ impl SheprdWindow {
                     cx.notify();
                     return;
                 }
-                if self
+                if !self
                     .menu
-                    .input
+                    .close_check
                     .as_ref()
-                    .is_some_and(|input| input.marked.is_some())
-                    || !self.menu.close_check.as_ref().is_some_and(|check| {
-                        check.allows(&text, self.config.confirm_close_workspace)
-                    })
+                    .is_some_and(|check| check.ready())
                 {
                     return;
                 }
-                // A branch switched since the check makes its report, and
-                // any consent typed for it, stale: look again, start over.
+                // A branch switched since the check makes its report stale:
+                // look again, start over.
                 if let Some(seen) = &seen {
                     let fresh = match self.menu.target.as_ref().map(|target| &target.source) {
                         Some(Source::Directory(dir)) => seen.is_current(dir),
@@ -248,12 +255,16 @@ impl SheprdWindow {
                 self.close_kept_workspace(&id, window, cx);
             }
             WorkspaceAction::NewWorktree => {
+                let form_base = self.form_base();
                 let ask = self
                     .menu
                     .target
                     .as_ref()
                     .ok_or(crate::Error::StaleWorkspace)
-                    .and_then(|target| Ok((target.base_ref()?, text.trim())))
+                    .and_then(|target| {
+                        let base = form_base.map_or_else(|| target.base_ref(), Ok)?;
+                        Ok((base, text.trim()))
+                    })
                     .and_then(|(base, branch)| {
                         crate::worktree::validate_branch(branch)?;
                         Ok(Ask::Create {
@@ -272,6 +283,10 @@ impl SheprdWindow {
                 return;
             }
             WorkspaceAction::DeleteWorktree => {
+                let scope = crate::browser::scope(&self.endpoints[self.selected_endpoint]);
+                if self.kept_removal_pending(&scope, &id) {
+                    return;
+                }
                 let Some(deletion) = self
                     .menu
                     .deletion
@@ -293,13 +308,13 @@ impl SheprdWindow {
                     }
                     Some((launch, config))
                 });
-                let Some((launch, config)) = archive else {
-                    self.remove_kept_worktree(cx);
-                    return;
-                };
-                if let Err(error) = self.start_archive_script(launch, config, cx) {
-                    self.menu.error = Some(error.localize());
-                    cx.notify();
+                if let Some((launch, config)) = archive {
+                    if let Err(error) = self.start_archive_script(launch, config, cx) {
+                        self.menu.error = Some(error.localize());
+                        cx.notify();
+                        return;
+                    }
+                } else if !self.remove_kept_worktree(cx) {
                     return;
                 }
             }

@@ -10,8 +10,12 @@ version.workspace      = true
 workspace = true
 
 [dependencies]
+sheprd-automation.workspace = true
+sheprd-backend.workspace = true
 sheprd-client.workspace = true
+sheprd-credentials.workspace = true
 sheprd-github.workspace = true
+sheprd-machine-protocol.workspace = true
 # The remote control daemon's status and device types, never its server.
 sheprd-remote-control.workspace = true
 serde.workspace        = true

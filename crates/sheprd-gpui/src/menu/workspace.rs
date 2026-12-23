@@ -3,19 +3,32 @@
 //! requests to the daemon and report what came back.
 
 // i18n: migrated
+mod creations;
 mod dispatch;
+mod herdr_request;
 mod kept;
+mod kept_request;
 mod kept_worktrees;
+mod launch;
+mod new_worktree_form;
 pub(super) mod popover;
 mod removal_progress;
 mod render;
+pub(super) use render::create_label;
 mod requests;
+mod retained;
 mod reuse;
 #[cfg(feature = "cloud")]
 mod sandbox_images;
 mod scripts;
+mod shared_notice;
 mod source;
+mod target;
 
+pub(crate) use creations::SpaceCreationClaim;
+pub(crate) use kept_request::{
+    Answer as KeptAnswer, Created as KeptCreated, NotMade as KeptNotMade,
+};
 pub(super) use kept_worktrees::Ask;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use kept_worktrees::Landing as KeptLanding;
@@ -25,47 +38,14 @@ pub(super) use source::{Source, known_worktree};
 
 use super::{Page, WorkspaceAction, WorkspaceMenuAction, state::Deletion};
 use crate::{SheprdWindow, dialog_input::DialogInput, i18n::fl};
+pub(crate) use creations::Creations;
 use gpui::{prelude::*, *};
 use popover::Label;
 use sheprd_client::{
     Method,
     protocol::{ClientShellSnapshot, ClientShellWorkspace, ClientShellWorktree},
 };
-
-pub(crate) struct WorkspaceTarget {
-    pub(super) boot_id: String,
-    pub(super) id: String,
-    pub(super) label: String,
-    pub(super) worktree: Option<ClientShellWorktree>,
-    pub(super) close_members: Vec<String>,
-    /// Whether linked worktrees of this parent's repository are open, so its
-    /// row folds a group even when another parent closes on its own.
-    pub(super) heads_group: bool,
-    pub(super) branch: Option<String>,
-    /// The branch a new worktree starts from, when it is not this checkout's
-    /// `HEAD`: a linked checkout asks its main checkout, the only source the
-    /// daemon accepts, to branch from the linked checkout's branch instead.
-    pub(super) base: Option<String>,
-    /// How worktree requests name the repository to the daemon.
-    pub(super) source: Source,
-    /// Who carries out what the menu asks: Herdr 1's daemon, or the app for
-    /// a workspace it keeps for Herdr 2 (`kept.rs`).
-    pub(super) keeper: sheprd_session::Keeper,
-    /// Whether the user muted the workspace's notifications when the menu
-    /// opened, which picks what the toggle in its header does.
-    pub(super) muted: bool,
-}
-
-impl WorkspaceTarget {
-    pub(crate) fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// Who renames it: Herdr 1's daemon, or the app.
-    pub(crate) fn keeper(&self) -> sheprd_session::Keeper {
-        self.keeper
-    }
-}
+pub(crate) use target::WorkspaceTarget;
 
 impl WorkspaceTarget {
     pub(super) fn new(snapshot: &ClientShellSnapshot, workspace: &ClientShellWorkspace) -> Self {
@@ -75,12 +55,14 @@ impl WorkspaceTarget {
             label: workspace.label.clone(),
             worktree: known_worktree(workspace),
             close_members: close_members(snapshot, workspace),
-            heads_group: heads_group(snapshot, workspace),
+            fold_key: None,
             branch: workspace.branch.clone(),
             base: None,
             source: Source::of(snapshot, workspace),
             keeper: sheprd_session::Keeper::Herdr1,
             muted: false,
+            retained: false,
+            retained_pr: None,
         }
     }
 
@@ -223,14 +205,6 @@ impl WorkspaceTarget {
             return Err(crate::Error::WorkspaceRepositoryChanged);
         }
         Ok(())
-    }
-
-    /// The worktree key this workspace heads, when linked checkouts hang off it.
-    pub(super) fn group_key(&self) -> Option<&str> {
-        self.worktree
-            .as_ref()
-            .filter(|_| self.heads_group)
-            .map(|tree| tree.key.as_str())
     }
 
     pub(super) fn close_label(&self) -> Label {
@@ -441,21 +415,6 @@ fn close_members(snapshot: &ClientShellSnapshot, workspace: &ClientShellWorkspac
     members
 }
 
-/// Whether `workspace` is a parent with linked worktrees of its repository open.
-fn heads_group(snapshot: &ClientShellSnapshot, workspace: &ClientShellWorkspace) -> bool {
-    workspace
-        .worktree
-        .as_ref()
-        .filter(|tree| !tree.is_linked_worktree)
-        .is_some_and(|tree| {
-            snapshot.workspaces.iter().any(|w| {
-                w.worktree
-                    .as_ref()
-                    .is_some_and(|other| other.key == tree.key && other.is_linked_worktree)
-            })
-        })
-}
-
 impl SheprdWindow {
     /// The selected endpoint's workspace a workspace menu is open for. A
     /// hover menu can target a row that is not focused, so the row marks
@@ -497,8 +456,10 @@ impl SheprdWindow {
         let muted = self.muted_on_selected(crate::notification_mutes::Scope::Workspace, id, cx);
         self.menu.target = Some(WorkspaceTarget {
             muted,
+            fold_key: self.sidebar_fold_key(id, cx),
             ..WorkspaceTarget::new(snapshot, workspace)
         });
+        self.menu.space_groupable = self.groupable_menu_workspace(cx).is_some();
         self.menu.anchor = anchor;
         self.menu.page = Some(Page::Workspace);
         self.refresh_workspace_pr();
@@ -511,6 +472,11 @@ impl SheprdWindow {
     /// "New worktree" row would. When there is no source for one, a flash says
     /// why rather than the shortcut doing nothing visible.
     pub(crate) fn open_new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.luau_new_worktree_open() {
+            self.raise_worktree();
+            cx.notify();
+            return;
+        }
         if let Some(kept) = self.kept_in_front().map(str::to_owned) {
             self.open_workspace_menu(&kept, Point::default(), window, cx);
             let offered = self.workspace_items().iter().any(|(action, _)| {
@@ -620,15 +586,17 @@ impl SheprdWindow {
         true
     }
 
-    /// The actions this workspace offers, in the order the popover shows them
-    /// and arrow keys walk them: the header's mute toggle, the tile grid row
-    /// by row (work, then moving or leaving), the plain rows, and the
-    /// destructive action last.
+    /// Available commands. The popover layout determines display and keyboard order.
     pub(super) fn workspace_items(&self) -> Vec<(WorkspaceMenuAction, Label)> {
         use WorkspaceMenuAction::Dialog;
         let Some(target) = &self.menu.target else {
             return vec![];
         };
+        if target.retained {
+            let mut items: Vec<_> = self.workspace_fold_item(target).into_iter().collect();
+            items.push((WorkspaceMenuAction::RemoveProject, Label::REMOVE_PROJECT));
+            return items;
+        }
         if target.keeper == sheprd_session::Keeper::App {
             // Scripts run on the shown host, so only for a workspace it
             // keeps: remote ones through the host's POSIX shell, including
@@ -644,7 +612,9 @@ impl SheprdWindow {
                 self.checkpoint_checkout().is_some(),
                 self.fan_out_item(),
             );
+            items.extend(self.workspace_fold_item(target));
             items.extend(self.teleport_items());
+            self.add_workspace_launchers(&mut items);
             return items;
         }
         let mut items = vec![if target.muted {
@@ -692,21 +662,27 @@ impl SheprdWindow {
                 ));
             }
         }
-        // Only a workspace that heads a group of checkouts can fold anything.
-        if let Some(key) = target.group_key() {
-            items.push(if self.collapsed_repos_for_selection().contains(key) {
-                (WorkspaceMenuAction::Expand, Label::EXPAND_GROUP)
-            } else {
-                (WorkspaceMenuAction::Collapse, Label::COLLAPSE_GROUP)
-            });
-        }
+        items.extend(self.workspace_fold_item(target));
         if target.can_delete() {
             items.push((
                 Dialog(WorkspaceAction::DeleteWorktree),
                 Label::DELETE_WORKTREE,
             ));
         }
+        self.add_workspace_launchers(&mut items);
         items
+    }
+
+    fn workspace_fold_item(
+        &self,
+        target: &WorkspaceTarget,
+    ) -> Option<(WorkspaceMenuAction, Label)> {
+        let key = target.fold_key.as_deref()?;
+        Some(if self.collapsed_repos_for_selection().contains(key) {
+            (WorkspaceMenuAction::Expand, Label::EXPAND_GROUP)
+        } else {
+            (WorkspaceMenuAction::Collapse, Label::COLLAPSE_GROUP)
+        })
     }
 
     /// The collapsed set the sidebar paints for the selected endpoint.
@@ -719,7 +695,7 @@ impl SheprdWindow {
     }
 
     /// The collapsed set the sidebar paints for the selected endpoint.
-    pub(super) fn collapsed_repos_mut(&mut self) -> &mut std::collections::HashSet<String> {
+    pub(crate) fn collapsed_repos_mut(&mut self) -> &mut std::collections::HashSet<String> {
         if self.selected_endpoint == 0 {
             &mut self.collapsed_repos
         } else {
@@ -732,7 +708,7 @@ impl SheprdWindow {
             .menu
             .target
             .as_ref()
-            .and_then(|target| target.group_key())
+            .and_then(|target| target.fold_key.as_deref())
             .map(str::to_owned)
         else {
             return;
@@ -766,6 +742,12 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == WorkspaceAction::NewWorktree && self.menu.draft.is_some() {
+            self.dismiss_menu(window, cx);
+            self.raise_worktree();
+            cx.notify();
+            return;
+        }
         // Every listing and request of the dialog goes through the main
         // checkout; only the base remembers the linked checkout.
         // A linked checkout opens one only when its main checkout's shell has
@@ -778,7 +760,7 @@ impl SheprdWindow {
             self.menu.target = Some(target);
         }
         if action == WorkspaceAction::Rename {
-            self.offer_naming(crate::naming::Field::Workspace);
+            self.offer_naming(crate::naming::Field::Workspace, cx);
         }
         let note = (action == WorkspaceAction::Note).then(|| self.note_draft(cx));
         let Some(target) = &self.menu.target else {
@@ -839,8 +821,15 @@ impl SheprdWindow {
             return;
         }
         if action == WorkspaceAction::NewWorktree {
+            if let Some(picker) = &mut self.menu.dispatch {
+                picker.pin_local();
+            }
             self.menu.landing = self.open_landing(cx);
             self.open_worktree_source(window, cx);
+            if self.luau_new_worktree_open() {
+                self.menu.detach_worktree();
+                window.focus(&self.focus, cx);
+            }
             cx.notify();
             return;
         }
@@ -884,19 +873,69 @@ impl SheprdWindow {
             ));
             self.menu.error = result.err().map(|error| error.to_string());
         }
+        window.focus(&self.menu.focus, cx);
         cx.notify();
     }
 
     pub(super) fn workspace_menu_actions(&self) -> Vec<WorkspaceMenuAction> {
-        let mut actions: Vec<_> = self
-            .workspace_items()
-            .into_iter()
-            .map(|(action, _)| action)
-            .collect();
-        if self.pr_signed_in() && self.menu.pr.value.is_some() {
-            actions.push(WorkspaceMenuAction::PullRequest);
+        let items = self.workspace_items();
+        let retained = self.menu.target.as_ref().filter(|target| target.retained);
+        let pr = (self.pr_signed_in() || retained.is_some_and(|t| t.retained_pr.is_some()))
+            && self.menu.pr.value.is_some();
+        let card = pr.then_some(WorkspaceMenuAction::PullRequest);
+        let copy = self
+            .workspace_branch()
+            .map(|_| WorkspaceMenuAction::CopyBranch);
+        if retained.is_some() {
+            return copy
+                .into_iter()
+                .chain(items.into_iter().map(|item| item.0))
+                .chain(card)
+                .collect();
         }
-        actions
+        let (tiles, rows) = popover::layout(&items);
+        items
+            .into_iter()
+            .map(|item| item.0)
+            .filter(|a| a.in_header())
+            .chain(copy)
+            .chain(
+                tiles
+                    .into_iter()
+                    .filter(|tile| tile.enabled)
+                    .map(|tile| tile.action),
+            )
+            .chain(card)
+            .chain(rows.into_iter().map(|item| item.0))
+            .collect()
+    }
+
+    /// The rows an explicit close would leave behind: the closed workspaces'
+    /// projects are forgotten and never retained, so the close removes them
+    /// from Spaces. Opening the folder again brings its row back.
+    fn drop_closed_rows(&self, cx: &mut Context<Self>) {
+        let Some(target) = &self.menu.target else {
+            return;
+        };
+        let endpoint = &self.endpoints[self.selected_endpoint];
+        if endpoint.id != crate::endpoint::LOCAL || endpoint.connection.target.is_remote() {
+            return;
+        }
+        let scope = crate::browser::scope(endpoint);
+        if let Some(snapshot) = &self.live.snapshot {
+            crate::browser::Store::update(cx, |store| {
+                for row in &snapshot.workspaces {
+                    if target.close_members.contains(&row.workspace_id) {
+                        store.suppress_project_close(
+                            &scope,
+                            &snapshot.boot_id,
+                            &row.workspace_id,
+                            &row.new_workspace_cwd,
+                        );
+                    }
+                }
+            });
+        }
     }
 
     pub(super) fn activate_workspace_menu(
@@ -906,7 +945,21 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) {
         match action {
-            WorkspaceMenuAction::Dialog(action) => self.open_workspace_dialog(action, window, cx),
+            WorkspaceMenuAction::RemoveProject => {
+                if let Some(target) = &self.menu.target {
+                    let endpoint = &self.endpoints[self.selected_endpoint];
+                    let scope = crate::browser::scope(endpoint);
+                    let id = target.id.clone();
+                    crate::browser::Store::update(cx, |store| {
+                        store.forget_closed_project(&scope, &id);
+                    });
+                }
+                self.dismiss_menu(window, cx);
+            }
+            WorkspaceMenuAction::Dialog(action) => {
+                self.menu.inline_rename = action == WorkspaceAction::Rename;
+                self.open_workspace_dialog(action, window, cx);
+            }
             WorkspaceMenuAction::Collapse | WorkspaceMenuAction::Expand => {
                 self.toggle_selected_group(cx)
             }
@@ -923,6 +976,9 @@ impl SheprdWindow {
                 }
                 self.dismiss_menu(window, cx);
             }
+            WorkspaceMenuAction::CopyBranch => self.copy_workspace_branch(cx),
+            WorkspaceMenuAction::NewChat => self.launch_workspace_chat(window, cx),
+            WorkspaceMenuAction::RevealFolder => self.reveal_workspace_folder(window, cx),
             WorkspaceMenuAction::PullRequest => self.open_workspace_pr(cx),
             WorkspaceMenuAction::Teleport => self.open_teleport(window, cx),
             WorkspaceMenuAction::GoToTeleported => self.go_to_teleported(window, cx),
@@ -933,13 +989,8 @@ impl SheprdWindow {
             WorkspaceMenuAction::Script(kind) => self.run_workspace_script(kind, window, cx),
             #[cfg(feature = "cloud")]
             WorkspaceMenuAction::SandboxImages => self.build_workspace_sandbox_images(window, cx),
-            WorkspaceMenuAction::Orchestrator => {
-                if let Some(target) = &self.menu.target {
-                    let workspace = target.id.clone();
-                    let folder = self.workspace_folder(&workspace);
-                    self.open_orchestrator_in(workspace, folder, window, cx);
-                }
-            }
+            WorkspaceMenuAction::Orchestrator => self.open_menu_orchestrator(window, cx),
+            WorkspaceMenuAction::MoveToGroup => self.open_space_group_picker(window, cx),
         }
     }
 }

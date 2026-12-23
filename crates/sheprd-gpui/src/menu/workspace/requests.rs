@@ -4,7 +4,7 @@
 use super::chosen_label;
 use crate::{
     NavigationTarget, SheprdWindow,
-    dialog_input::DialogInput,
+    connection::DialogSlot,
     i18n::fl,
     menu::{Page, Removal, Submission, WorkspaceAction, endpoint_error},
 };
@@ -32,13 +32,12 @@ impl SheprdWindow {
             self.removal = None;
             return;
         }
-        let Some((id, Some(result))) = &self.live.dialog_response else {
+        let Some(pending) = removal.pending.clone() else {
             return;
         };
-        if removal.pending.as_deref() != Some(id.as_str()) {
+        let Some(result) = self.take_answer(crate::state::Answer::Removal, &pending) else {
             return;
-        }
-        let result = result.clone();
+        };
         let Some(removal) = self.removal.take() else {
             return;
         };
@@ -75,6 +74,10 @@ impl SheprdWindow {
                 )
             }
         };
+        let scope = crate::browser::scope(&self.endpoints[self.selected_endpoint]);
+        crate::browser::Store::update(cx, |store| {
+            store.unmark_closing_herdr_workspace(&scope, &removal.workspace)
+        });
         if dialog_open {
             if let Some(deletion) = &mut self.menu.deletion {
                 deletion.force = force;
@@ -101,7 +104,13 @@ impl SheprdWindow {
     /// and to a removal whose dialog has already closed.
     pub(crate) fn update_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_pending_removal(window, cx);
-        self.land_dismissed_creation(cx);
+        self.poll_creations(window, cx);
+        if self.menu.draft.is_some() {
+            self.with_worktree(|this| this.update_checkout_dialog(window, cx));
+        }
+        if self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx) {
+            return;
+        }
         if let Some(check) = &mut self.menu.close_check
             && check.poll()
         {
@@ -109,12 +118,6 @@ impl SheprdWindow {
                 // Submitting rechecks the connection and the group, so a
                 // refusal still shows in the dialog.
                 self.submit_workspace_dialog(window, cx);
-            } else if check
-                .report
-                .as_ref()
-                .is_some_and(|report| report.needs_consent())
-            {
-                self.menu.input = Some(DialogInput::new(String::new()));
             }
             cx.notify();
         }
@@ -134,6 +137,10 @@ impl SheprdWindow {
             }
             return;
         }
+        self.update_checkout_dialog(window, cx);
+    }
+
+    fn update_checkout_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_checkout_list(cx);
         if self.menu.deletion.is_none() && self.menu.creation.is_none() {
             return;
@@ -142,9 +149,12 @@ impl SheprdWindow {
         // its boot; only a change of shown host makes it stale.
         if self
             .menu
-            .target
-            .as_ref()
-            .is_some_and(|target| target.keeper == sheprd_session::Keeper::App)
+            .creation
+            .as_deref()
+            .is_some_and(|id| id.starts_with("kept-"))
+            || self.menu.target.as_ref().is_some_and(|target| {
+                target.keeper == sheprd_session::Keeper::App && target.boot_id.is_empty()
+            })
         {
             if !self.menu_target_current() {
                 self.menu.reset();
@@ -163,7 +173,7 @@ impl SheprdWindow {
             self.menu.reset();
             return;
         }
-        let Some((id, Some(result))) = &self.live.dialog_response else {
+        let Some((id, Some(result))) = self.checkout_slot().reply(&self.live) else {
             return;
         };
         if self.menu.deletion.is_some() {
@@ -180,101 +190,44 @@ impl SheprdWindow {
         self.apply_creation_response(result, window, cx);
     }
 
-    /// Send the dialog's `worktree.create` or `worktree.open`, correlated so
-    /// its answer reaches the dialog and, for a created checkout with a
-    /// landing to start, that landing too, even once the dialog has closed.
+    /// Send the dialog's `worktree.create` or `worktree.open`. A creation
+    /// goes to the background and returns `None`: the dialog closes and the
+    /// sidebar follows it. An opening returns the request the dialog awaits.
     pub(in crate::menu) fn request_checkout(
         &mut self,
         boot: &str,
         method: sheprd_client::Method,
         params: serde_json::Value,
         opens: bool,
-    ) -> crate::Result<String> {
-        if let Some(source) = &mut self.menu.worktree {
-            source.create_branch = (method == sheprd_client::Method::WorktreeCreate)
-                .then(|| {
-                    params["branch"]
-                        .as_str()
-                        .filter(|branch| !branch.is_empty())
-                        .map(str::to_owned)
-                })
-                .flatten();
-            source.reuse_notice = None;
+    ) -> crate::Result<Option<String>> {
+        if method == sheprd_client::Method::WorktreeCreate && !opens {
+            self.create_in_background(boot, params)?;
+            return Ok(None);
         }
-        self.request_checkout_direct(boot, method, params, opens)
+        self.request_checkout_direct(boot, method, params).map(Some)
     }
 
-    pub(super) fn request_checkout_direct(
-        &mut self,
+    pub(in crate::menu) fn checkout_slot(&self) -> DialogSlot {
+        if self.menu.worktree.is_some() && self.luau_new_worktree_open() {
+            DialogSlot::Worktree
+        } else {
+            DialogSlot::Main
+        }
+    }
+
+    pub(in crate::menu) fn request_checkout_direct(
+        &self,
         boot: &str,
         method: sheprd_client::Method,
         params: serde_json::Value,
-        opens: bool,
     ) -> crate::Result<String> {
-        let connection = &self.endpoints[self.selected_endpoint].connection;
-        let lands = !opens && self.menu.landing.is_some();
-        let id = if lands {
-            connection.request_creation(boot, method, params)?
-        } else {
-            connection.request_dialog(boot, method, params)?
-        };
-        self.arm_landing(&id, opens);
-        Ok(id)
+        self.endpoints[self.selected_endpoint]
+            .connection
+            .request_in_dialog(self.checkout_slot(), boot, method, params)
     }
 
-    /// Keep the open dialog's landing for creation request `request`. An
-    /// opened checkout keeps whatever it runs, so it has none.
-    pub(in crate::menu) fn arm_landing(&mut self, request: &str, opens: bool) {
-        self.landing_launch = self
-            .menu
-            .landing
-            .as_ref()
-            .zip(self.menu.target.as_ref())
-            .filter(|_| !opens)
-            .map(|(picker, target)| {
-                crate::worktree_landing::Launch::new(
-                    request,
-                    self.menu.endpoint_target,
-                    &target.boot_id,
-                    picker,
-                )
-            });
-    }
-
-    /// Land a checkout whose dialog closed before the daemon answered, once
-    /// the answer arrives. A newer connection or boot never receives it.
-    fn land_dismissed_creation(&mut self, cx: &mut Context<Self>) {
-        if self.menu.creation.is_some() {
-            return;
-        }
-        let Some(launch) = &self.landing_launch else {
-            return;
-        };
-        let endpoint = (
-            self.selection_epoch,
-            self.endpoints[self.selected_endpoint].generation,
-        );
-        let boot = self
-            .live
-            .snapshot
-            .as_ref()
-            .filter(|_| self.live.status.is_connected())
-            .map(|snapshot| snapshot.boot_id.as_str());
-        if !launch.current(endpoint, boot) {
-            self.landing_launch = None;
-            return;
-        }
-        let request = launch.request().to_owned();
-        let Some(answer) = self.take_answer(crate::state::Answer::Landing, &request) else {
-            return;
-        };
-        if let (Some(launch), Ok(response)) = (self.landing_launch.take(), answer) {
-            self.land(launch, &response, cx);
-        }
-    }
-
-    /// Follow the checkout the daemon created or opened. The daemon switches its own
-    /// session, but this client shell keeps its own location, so the new
+    /// Follow the checkout the daemon opened. The daemon switches its own
+    /// session, but this client shell keeps its own location, so the
     /// workspace is only selected (and revealed in the sidebar) once this
     /// client focuses it.
     pub(in crate::menu) fn apply_creation_response(
@@ -283,25 +236,11 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((branch, error)) = self
-            .menu
-            .worktree
-            .as_mut()
-            .and_then(|source| source.checking.take())
-        {
-            self.finish_checkout_check(branch, error, result, cx);
-            return;
-        }
-        // A refused creation leaves the dialog open, so the row it was for is
+        // A refused opening leaves the dialog open, so the row it was for is
         // released and the listing can be used again.
         let release = |this: &mut Self, error: String, cx: &mut Context<Self>| {
             if let Some(source) = &mut this.menu.worktree {
                 source.pending = None;
-                source.reuse_notice = None;
-            }
-            // Nothing was created, so the next submission arms its own landing.
-            if let Some(launch) = this.landing_launch.take() {
-                let _ = this.take_answer(crate::state::Answer::Landing, launch.request());
             }
             this.menu.error = Some(error);
             cx.notify();
@@ -312,50 +251,19 @@ impl SheprdWindow {
         };
         if let Some(error) = response.get("error") {
             let (code, message) = endpoint_error(error);
-            if code == "worktree_create_failed"
-                && self.recover_existing_checkout(format!("{code}: {message}"), cx)
-            {
-                return;
-            }
             return release(self, format!("{code}: {message}"), cx);
         }
         let result = &response["result"];
-        let opening = self.menu.page == Some(Page::Dialog(WorkspaceAction::OpenWorktree))
-            || self
-                .menu
-                .worktree
-                .as_ref()
-                .and_then(|source| source.pending.as_ref())
-                .is_some_and(|pending| pending.opens());
-        let expected = if opening {
-            "worktree_opened"
-        } else {
-            "worktree_created"
-        };
-        let created = (result["type"] == expected)
+        let opened = (result["type"] == "worktree_opened")
             .then(|| result["workspace"]["workspace_id"].as_str())
             .flatten()
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        let Some(created) = created else {
+        let Some(opened) = opened else {
             return release(self, fl!("workspace-dialog-unexpected"), cx);
         };
-        // The note names what the checkout is for, so it is taken from the
-        // dialog's own pending row before dismissal drops it.
-        if !opening {
-            self.write_worktree_note(result, cx);
-            // Staying put is a pick too, so the ranking learns it.
-            if let Some(repo) = self.menu.dispatch_repo() {
-                let endpoint = self.endpoints[self.selected_endpoint].id.clone();
-                crate::dispatch::History::update(cx, |history| history.record(&repo, &endpoint));
-            }
-        }
-        // Only a new checkout is set up; an opened one already exists as it is.
-        let setup = (!opening)
-            .then(|| self.setup_launch(result, &created))
-            .flatten();
         let endpoint = self.endpoints[self.selected_endpoint].id.clone();
-        // A folded group would hide the new checkout the sidebar is about to select.
+        // A folded group would hide the checkout the sidebar is about to select.
         let group = self
             .menu
             .target
@@ -370,70 +278,33 @@ impl SheprdWindow {
                     .as_ref()
                     .map(|source| source.repo_key.clone())
             });
-        let notice = self
-            .menu
-            .worktree
-            .as_ref()
-            .and_then(|source| source.reuse_notice.clone());
         self.dismiss_menu(window, cx);
-        if let Some(notice) = notice {
-            self.local_transfer_notice(&fl!("worktree-source-already-exists"), notice, cx);
-        }
         if let Some(group) = group {
             self.collapsed_repos_mut().remove(&group);
         }
-        // Navigate to the pane when creating (the new shell), to the workspace
-        // when opening (an existing checkout whose pane is already focused).
-        let pane = result["root_pane"]["pane_id"]
-            .as_str()
-            .filter(|id| !id.is_empty());
-        if let Some(pane_id) = pane {
-            self.navigate_endpoint(&endpoint, NavigationTarget::Pane(pane_id), cx);
-        } else {
-            self.navigate_endpoint(&endpoint, NavigationTarget::Workspace(&created), cx);
-        }
-        self.land_created(&response, cx);
-        if let Some(launch) = setup
-            && let Err(error) = self.start_worktree_script(launch, cx)
-        {
-            self.local_error = Some(fl!(
-                "workspace-dialog-setup-failed",
-                error = error.to_string()
-            ));
-            cx.notify();
-        }
+        self.navigate_endpoint(&endpoint, NavigationTarget::Workspace(&opened), cx);
     }
 
-    pub(in crate::menu) fn submit_workspace_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(Page::Dialog(action)) = self.menu.page else {
+    pub(crate) fn submit_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Page::Dialog(action)) = self.workspace_dialog_page() else {
             return;
         };
+        if action == WorkspaceAction::DeleteWorktree
+            && (self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx))
+        {
+            return;
+        }
         if action == WorkspaceAction::Note {
             self.save_worktree_note(window, cx);
             return;
         }
-        if self
-            .menu
-            .target
-            .as_ref()
-            .is_some_and(|target| target.keeper == sheprd_session::Keeper::App)
-        {
-            // Sent to another host, a kept workspace's new worktree is a
-            // dispatch, as a Herdr 1 workspace's is.
-            if let Some(target) = self.dispatch_choice(action) {
-                let name = self.worktree_name(cx);
-                match self.submit_dispatch(action, &target, name) {
-                    Ok(()) => self.local_error = None,
-                    Err(error) => self.menu.error = Some(error.to_string()),
-                }
-                cx.notify();
-                return;
-            }
-            self.submit_kept_workspace_dialog(action, window, cx);
+        let new_form = action == WorkspaceAction::NewWorktree && !self.worktree_listing();
+        if new_form && (self.menu.creation.is_some() || self.dispatch_job.is_some()) {
+            return;
+        }
+        // A base a command asked for is chosen once it is listed; creating
+        // before then would start from `HEAD` instead.
+        if new_form && (self.worktree_base_pending() || !self.worktree_backend_available()) {
             return;
         }
         if action == WorkspaceAction::OpenWorktree
@@ -459,12 +330,39 @@ impl SheprdWindow {
             return;
         }
         let name = self.worktree_name(cx);
+        // What the agent is asked first, read once, as the dialog may close
+        // before the checkout exists.
+        let prompt = new_form.then(|| self.worktree_prompt(cx)).flatten();
+        if let Some(picker) = &mut self.menu.landing {
+            picker.prompt = prompt;
+        }
         if let Some(target) = self.dispatch_choice(action) {
             match self.submit_dispatch(action, &target, name) {
-                Ok(()) => self.local_error = None,
+                Ok(()) => {
+                    self.local_error = None;
+                    if let Some(backend) = self
+                        .dispatch_job
+                        .as_ref()
+                        .and_then(|job| job.worktree_backend)
+                    {
+                        self.remember_worktree_backend(backend, cx);
+                    }
+                }
                 Err(error) => self.menu.error = Some(error.to_string()),
             }
             cx.notify();
+            return;
+        }
+        let kept = if new_form {
+            self.worktree_backend() != sheprd_backend::WorktreeBackend::HERDR
+        } else {
+            self.menu
+                .target
+                .as_ref()
+                .is_some_and(|target| target.keeper == sheprd_session::Keeper::App)
+        };
+        if kept {
+            self.submit_kept_workspace_dialog(action, window, cx);
             return;
         }
         let result = (|| {
@@ -499,12 +397,22 @@ impl SheprdWindow {
                     .map(|input| input.text.as_str())
                     .unwrap_or("")
             };
-            let (method, mut params) = target.request(snapshot, action, text)?;
+            let from_kept = new_form && target.keeper == sheprd_session::Keeper::App;
+            let (method, mut params) = if from_kept {
+                self.herdr_create_from_kept(text)?
+            } else {
+                target.request(snapshot, action, text)?
+            };
             // The daemon names the workspace as it creates it, so no rename follows.
             if action == WorkspaceAction::NewWorktree
                 && let Some(name) = name
             {
                 params["label"] = name.into();
+            }
+            // The commit the form showed, so a branch that moved or went
+            // since cannot change where the checkout starts.
+            if new_form && let Some(base) = self.form_base() {
+                params["base"] = base.into();
             }
             if matches!(
                 action,
@@ -522,7 +430,7 @@ impl SheprdWindow {
                 if !check.current(snapshot, target) {
                     return Err(crate::Error::WorkspaceGroupChanged);
                 }
-                if !check.allows(text, self.config.confirm_close_workspace) {
+                if !check.ready() {
                     return Ok(Submission::Awaiting {
                         focus_changed: false,
                     });
@@ -574,6 +482,7 @@ impl SheprdWindow {
                         }),
                         force,
                         requested: true,
+                        focus: true,
                     };
                     let config = config.clone();
                     self.start_archive_script(launch, config, cx)?;
@@ -581,9 +490,9 @@ impl SheprdWindow {
                         focus_changed: true,
                     });
                 }
-                self.queue_worktree_removal(&boot, &workspace, force)?;
+                self.queue_worktree_removal(&boot, &workspace, force, cx)?;
                 self.menu.error = None;
-                return Ok(Submission::Awaiting {
+                return Ok(Submission::Queued {
                     focus_changed: true,
                 });
             }
@@ -598,9 +507,21 @@ impl SheprdWindow {
                 }
                 // Correlated, so the daemon's failure reaches the dialog and the
                 // created checkout can be focused once it exists.
-                let boot = target.boot_id.clone();
+                let boot = snapshot.boot_id.clone();
+                if from_kept && let Some(target) = &mut self.menu.target {
+                    target.boot_id.clone_from(&boot);
+                }
                 let opens = action == WorkspaceAction::OpenWorktree;
                 let id = self.request_checkout(&boot, method, params, opens)?;
+                if !opens {
+                    self.remember_worktree_backend(sheprd_backend::WorktreeBackend::HERDR, cx);
+                }
+                let Some(id) = id else {
+                    // Created in the background: the sidebar follows it.
+                    return Ok(Submission::Queued {
+                        focus_changed: false,
+                    });
+                };
                 self.menu.creation = Some(id);
                 self.menu.error = None;
                 if let Some(source) = &mut self.menu.worktree {
@@ -610,21 +531,52 @@ impl SheprdWindow {
                     focus_changed: true,
                 });
             }
-            let handle = self.endpoints[self.selected_endpoint]
-                .connection
-                .handle
-                .as_ref()
-                .ok_or(crate::Error::NotConnected)?;
-            handle
-                .request(&target.boot_id, method, params)
-                .map(|_| Submission::Queued {
-                    focus_changed: action != WorkspaceAction::Rename,
-                })
-                .map_err(|source| crate::Error::Request { method, source })
+            let close_members =
+                (action == WorkspaceAction::Close).then(|| target.close_members.clone());
+            let rename_target = (action == WorkspaceAction::Rename).then(|| {
+                (
+                    self.endpoints[self.selected_endpoint].id.clone(),
+                    target.boot_id.clone(),
+                    target.id.clone(),
+                )
+            });
+            let boot_id = target.boot_id.clone();
+            let queued = {
+                let handle = self.endpoints[self.selected_endpoint]
+                    .connection
+                    .handle
+                    .as_ref()
+                    .ok_or(crate::Error::NotConnected)?;
+                handle.request(&boot_id, method, params)
+            };
+            queued.map_err(|source| crate::Error::Request { method, source })?;
+            if let Some((endpoint_id, boot_id, workspace_id)) = rename_target {
+                self.note_manual_herdr_rename(&endpoint_id, &boot_id, &workspace_id, cx);
+            }
+            if let Some(members) = close_members {
+                let scope = crate::browser::scope(&self.endpoints[self.selected_endpoint]);
+                crate::browser::Store::update(cx, |store| {
+                    store.mark_closing_herdr_workspaces(&scope, &members)
+                });
+            }
+            if action == WorkspaceAction::NewWorkspace {
+                crate::worktree_landing::Remembered::record_space_backend(
+                    crate::config::TerminalBackend::Herdr,
+                    cx,
+                );
+            }
+            Ok(Submission::Queued {
+                focus_changed: action != WorkspaceAction::Rename,
+            })
         })();
         match result {
             Ok(submission) => {
                 self.local_error = None;
+                if matches!(submission, Submission::Queued { .. })
+                    && action == WorkspaceAction::Close
+                {
+                    self.drop_closed_rows(cx);
+                }
                 if submission.focus_changed() {
                     self.fence_focus_change(None);
                 }

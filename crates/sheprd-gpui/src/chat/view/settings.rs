@@ -25,10 +25,10 @@ const AT_HAND: [OptionCategory; 3] = [
 /// The share of the context window past which the meter warns, then alarms.
 const WARN: u8 = 75;
 const ALARM: u8 = 90;
-const METER: f32 = 48.;
+const METER: f32 = 24.;
 /// The narrowest any footer setting gets once its label is truncated away:
 /// a switch's track and mark. Its tooltip still names the value.
-pub(super) const SHRUNK: f32 = 58.;
+const SHRUNK: f32 = 58.;
 /// A setting with this many choices, other than the model, is a switch
 /// between them rather than a menu: build or plan, say.
 const SWITCH: usize = 2;
@@ -55,15 +55,16 @@ pub(in crate::chat) fn matching<'a>(
     })
 }
 
+pub(super) fn bypass(id: &str, name: &str) -> bool {
+    [id, name]
+        .iter()
+        .any(|text| text.to_ascii_lowercase().contains("bypass"))
+}
+
 /// Whether the agent's own modes already include not asking for
 /// permission, such as Claude's "Bypass permissions"; the composer then
 /// leaves out its auto-accept button rather than offer the same twice.
 pub(super) fn agent_bypasses(transcript: &Transcript) -> bool {
-    let bypass = |id: &str, name: &str| {
-        [id, name]
-            .iter()
-            .any(|text| text.to_ascii_lowercase().contains("bypass"))
-    };
     let options = transcript
         .options
         .iter()
@@ -123,7 +124,7 @@ impl SheprdWindow {
             .flex()
             .items_center()
             .gap(px(4.))
-            .px(px(if compact { 7. } else { 8. }))
+            .px(px(6.))
             .h(px(26.))
             .rounded(px(corners::CONTROL))
             .bg(rgb(theme.active))
@@ -198,28 +199,60 @@ impl SheprdWindow {
                     matches!(&option.kind, OptionKind::Select { choices, .. }
                         if choices.len() > SEARCHABLE)
                 }),
-            Menu::Shortcuts => true,
-            Menu::Agent | Menu::Modes | Menu::Settings => false,
+            Menu::Shortcuts | Menu::Drafts | Menu::Resume | Menu::Suggestions(_) => true,
+            Menu::Agent
+            | Menu::HomeHosts
+            | Menu::HomeModes
+            | Menu::Modes
+            | Menu::Settings
+            | Menu::Automations => false,
         };
+        let was_shortcuts = pane.menu == Some(Menu::Shortcuts);
         let shortcuts = opening && menu == Menu::Shortcuts;
-        // The shortcuts' popover keeps its field while it fades out.
-        let keep_search = !opening && menu == Menu::Shortcuts;
+        let drafts = opening && menu == Menu::Drafts;
+        let resume = menu == Menu::Resume;
+        let suggestions = matches!(menu, Menu::Suggestions(_));
+        // Animated popovers keep their field while they fade out.
+        let keep_search = !opening && matches!(menu, Menu::Shortcuts | Menu::Drafts);
+        let now = crate::motion::now();
+        if shortcuts {
+            pane.palette = Default::default();
+            pane.palette.focus = Some(cx.focus_handle());
+            pane.completion = 0;
+        } else if was_shortcuts {
+            pane.palette.dismissed = true;
+        }
         pane.menu = opening.then_some(menu);
-        pane.shortcuts.set(shortcuts, crate::motion::now(), false);
+        pane.shortcuts.set(shortcuts, now, false);
+        pane.drafts_menu.set(drafts, now, false);
         let search = (opening && long).then(|| {
             let input = cx.new(|cx| {
                 let mut input = SearchInput::new(cx);
                 // The menu draws the field's frame.
                 input.set_frameless(cx);
                 input.set_appearance(font, theme, cx);
-                if shortcuts {
-                    input.set_placeholder_with(|| fl!("chat-shortcuts-search"), cx);
+                if drafts {
+                    input.set_placeholder_with(|| fl!("chat-drafts-search"), cx);
+                } else if suggestions {
+                    input.set_placeholder_with(|| fl!("chat-suggestions-search"), cx);
+                } else if resume {
+                    input.set_placeholder_with(|| fl!("chat-resume-search"), cx);
                 } else {
                     input.set_placeholder_with(|| fl!("chat-settings-search"), cx);
                 }
                 input
             });
-            let redraw = cx.observe(&input, |this, _, cx| this.redraw_terminal(cx));
+            let key = pane_id.to_owned();
+            let redraw = cx.subscribe(
+                &input,
+                move |this, _, _: &crate::search_input::Changed, cx| {
+                    if shortcuts && let Some(pane) = this.chats.pane_mut(&key) {
+                        pane.palette.submenu_active = true;
+                        pane.reset_palette_selection();
+                    }
+                    this.redraw_terminal(cx);
+                },
+            );
             (input, redraw)
         });
         let Some(pane) = self.chats.pane_mut(pane_id) else {
@@ -228,15 +261,22 @@ impl SheprdWindow {
         if !keep_search {
             pane.menu_search = search;
         }
-        let focus = match pane.menu_search.as_ref().filter(|_| pane.menu.is_some()) {
-            Some((input, _)) => Some(input.read(cx).focus.clone()),
-            None => pane
-                .composer
-                .as_ref()
-                .map(|input| input.read(cx).focus.clone()),
+        let focus = if shortcuts {
+            pane.palette.focus.clone()
+        } else {
+            match pane.menu_search.as_ref().filter(|_| pane.menu.is_some()) {
+                Some((input, _)) => Some(input.read(cx).focus.clone()),
+                None => pane
+                    .composer
+                    .as_ref()
+                    .map(|input| input.read(cx).focus.clone()),
+            }
         };
         if let Some(focus) = focus {
             window.focus(&focus, cx);
+        }
+        if was_shortcuts != shortcuts {
+            self.flush_chat_shortcut_uses(pane_id, cx);
         }
         cx.notify();
     }
@@ -250,9 +290,30 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.chats.pane(pane_id).and_then(|pane| pane.menu.clone()) else {
+        let Some(pane) = self.chats.pane(pane_id) else {
             return;
         };
+        let Some(menu) = pane.menu.clone() else {
+            return;
+        };
+        // The slash command the picker cleared as it opened.
+        let emptied = pane
+            .composer
+            .as_ref()
+            .is_some_and(|input| input.read(cx).text().is_empty());
+        if matches!(menu, Menu::Resume | Menu::Suggestions(_) | Menu::Setting(_)) && emptied {
+            return;
+        }
+        // Staging shortcuts into the composer keeps the palette open
+        // while its search field holds focus.
+        if menu == Menu::Shortcuts
+            && pane
+                .composer
+                .as_ref()
+                .is_none_or(|input| !input.read(cx).focus.is_focused(window))
+        {
+            return;
+        }
         self.toggle_chat_menu(pane_id, menu, window, cx);
     }
 
@@ -349,8 +410,8 @@ impl SheprdWindow {
             .min_w(px(36.))
             .flex()
             .items_center()
-            .gap(px(5.))
-            .px(px(8.))
+            .gap(px(4.))
+            .px(px(7.))
             .h(px(26.))
             .rounded(px(corners::CONTROL))
             .cursor_pointer()
@@ -407,7 +468,11 @@ impl SheprdWindow {
             .render_chat_agent_button(chat, cx)
             .into_iter()
             .collect();
+        let home_mode = chat.shows_home() && super::home::modes(transcript).next().is_some();
         for category in AT_HAND {
+            if home_mode && category == OptionCategory::Mode {
+                continue;
+            }
             let Some(option) = transcript.option(category) else {
                 continue;
             };
@@ -442,10 +507,14 @@ impl SheprdWindow {
                 .chat_header_button(selector.clone().into())
                 .tooltip(self.chat_setting_hint(&option.name, &option.current_name()))
                 .child(self.chat_setting_icon(&selector, category_icon(category)))
-                // A button squeezed by a single-line footer, or alone on a
-                // wrapped line narrower than it, truncates its label; the
-                // mark and tooltip still say what it sets.
-                .flex_shrink_1()
+                // A button squeezed by a single-line footer truncates its label;
+                // the model yields width first while short labels like High or
+                // Auto stay readable.
+                .flex_shrink(if category == OptionCategory::Model {
+                    4.
+                } else {
+                    0.25
+                })
                 .min_w(px(46.))
                 .child(
                     div()
@@ -475,7 +544,8 @@ impl SheprdWindow {
                 )),
             });
         }
-        if transcript.option(OptionCategory::Mode).is_none()
+        if !home_mode
+            && transcript.option(OptionCategory::Mode).is_none()
             && let Some(modes) = &transcript.modes
         {
             let name = modes
@@ -523,7 +593,8 @@ impl SheprdWindow {
                 );
             }
         }
-        if !others(transcript).is_empty() {
+        if !others(transcript).is_empty() || transcript.inbox.and_then(|s| s.push_enabled).is_some()
+        {
             let pane = pane_id.clone();
             buttons.push(
                 self.chat_header_button("chat-more-settings".into())
@@ -558,23 +629,24 @@ impl SheprdWindow {
             WARN.. => hues.yellow,
             _ => hues.green,
         };
-        let meter = if layout_for(self.config.chat.layout).compact_settings() {
-            34.
-        } else {
-            METER
-        };
-        let filled = meter * f32::from(percent) / 100.;
+        let compact = layout_for(self.config.chat.layout).compact_settings();
+        let filled = METER * f32::from(percent) / 100.;
         Some(
             div()
                 .debug_selector(|| "chat-usage".into())
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(5.))
+                .text_size(if compact {
+                    px((self.config.terminal.size - 1.).max(10.))
+                } else {
+                    self.chat_small_text()
+                })
                 .text_color(rgb(theme.subtext()))
                 .child(
                     div()
-                        .w(px(meter))
+                        .w(px(METER))
                         .h(px(4.))
                         .rounded_full()
                         .bg(rgb(theme.active))
@@ -584,11 +656,13 @@ impl SheprdWindow {
         )
     }
 
-    /// The menu `menu` opens, over the top of the chat.
+    /// The menu `menu` opens, anchored to the composer.
     pub(super) fn render_chat_menu(
         &self,
         chat: &ChatPane,
         menu: &Menu,
+        below: bool,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = &self.theme;
@@ -598,6 +672,7 @@ impl SheprdWindow {
             div()
                 .id(("chat-menu-row", index))
                 .debug_selector(move || format!("chat-menu-row-{index}"))
+                .flex_none()
                 .flex()
                 .flex_col()
                 .px(px(8.))
@@ -610,6 +685,7 @@ impl SheprdWindow {
         };
         let heading = |text: &str| {
             div()
+                .flex_none()
                 .px(px(8.))
                 .pt(px(6.))
                 .pb(px(2.))
@@ -627,11 +703,20 @@ impl SheprdWindow {
                 }),
             )
         };
+        let mut header: Vec<AnyElement> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
         match menu {
             Menu::Agent => rows.extend(self.chat_agent_rows(chat, row, cx)),
-            // Drawn by `render_chat_shortcuts`, which animates it.
-            Menu::Shortcuts => return div().into_any_element(),
+            // These have their own popovers over the composer.
+            Menu::HomeHosts
+            | Menu::HomeModes
+            | Menu::Shortcuts
+            | Menu::Drafts
+            | Menu::Automations
+            | Menu::Resume
+            | Menu::Suggestions(_) => {
+                return div().into_any_element();
+            }
             Menu::Modes => {
                 let Some(modes) = &transcript.modes else {
                     return div().into_any_element();
@@ -662,15 +747,16 @@ impl SheprdWindow {
                 let OptionKind::Select { choices, current } = &option.kind else {
                     return div().into_any_element();
                 };
-                rows.push(heading(&option.name).into_any_element());
+                header.push(heading(&option.name).into_any_element());
                 let query = chat
                     .menu_search
                     .as_ref()
                     .map(|(search, _)| search.read(cx).text().to_owned())
                     .unwrap_or_default();
                 if let Some(search) = chat.menu_search.as_ref().map(|(search, _)| search.clone()) {
-                    rows.push(
+                    header.push(
                         div()
+                            .flex_none()
                             .debug_selector(|| "chat-menu-search".into())
                             .mx(px(4.))
                             .mb(px(4.))
@@ -715,9 +801,17 @@ impl SheprdWindow {
                             id: choice.id.clone(),
                         },
                     };
+                    let factor = self.render_chat_choice_factor(transcript, option, choice, cx);
                     rows.push(
                         row(index, &choice.id == current)
-                            .child(name)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(name.flex_1())
+                                    .children(factor),
+                            )
                             .children(description)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
@@ -729,7 +823,34 @@ impl SheprdWindow {
                 }
             }
             Menu::Settings => {
-                for (index, option) in others(transcript).into_iter().enumerate() {
+                let options = others(transcript);
+                if let Some(state) = transcript.inbox
+                    && let Some(enabled) = state.push_enabled
+                {
+                    let pane = pane_id.clone();
+                    let edit = sheprd_chat_protocol::inbox::Edit {
+                        session: state.session,
+                        revision: state.revision,
+                        action: sheprd_chat_protocol::inbox::Action::push(!enabled),
+                        until_ms: None,
+                    };
+                    rows.push(
+                        row(options.len(), false)
+                            .debug_selector(|| "chat-push-setting".into())
+                            .child(if enabled {
+                                fl!("chat-settings-mute-push")
+                            } else {
+                                fl!("chat-settings-unmute-push")
+                            })
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_chat_menu(&pane, Menu::Settings, window, cx);
+                                this.chat_send(&pane, Command::Inbox { edit }, cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                for (index, option) in options.into_iter().enumerate() {
                     let pane = pane_id.clone();
                     let id = option.id.clone();
                     let value = match &option.kind {
@@ -779,29 +900,45 @@ impl SheprdWindow {
                 }
             }
         }
-        // Over the composer, whose foot holds the buttons that open it.
+        let max = super::composer::popover_max_height(chat, below, height, px(360.), cx);
         div()
             .absolute()
-            .bottom(relative(1.))
+            .when(below, |frame| frame.top_0().max_h_full().flex().flex_col())
+            .when(!below && chat.long_form.open, |frame| frame.bottom(px(66.)))
+            .when(!below && !chat.long_form.open, |frame| {
+                frame.bottom(relative(1.))
+            })
             .left(px(12.))
-            .w(px(360.))
+            .right(px(12.))
+            .max_w(px(360.))
             .child(
                 div()
                     .id("chat-menu")
                     .debug_selector(|| "chat-menu".into())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .min_h_0()
                     .flex()
                     .flex_col()
                     .p(px(4.))
-                    .max_h(px(360.))
-                    .overflow_y_scroll()
+                    .max_h(max)
+                    .overflow_hidden()
                     .rounded(px(corners::CONTROL))
                     .border_1()
                     .border_color(rgb(theme.active))
                     .bg(rgb(theme.surface))
                     .shadow_md()
-                    .children(rows),
+                    .children(header)
+                    .child(
+                        div()
+                            .id("chat-menu-rows")
+                            .debug_selector(|| "chat-menu-rows".into())
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
             )
             .into_any_element()
     }

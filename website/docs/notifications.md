@@ -17,26 +17,30 @@ How the dots are drawn (dots, tiles, braille, and other sets) is covered in [App
 
 ## Toasts and system notifications
 
-Notifications fire when an agent finishes, when one needs your attention, and for custom and update notices. Where they go follows Herdr's shared `[ui.toast]` setting in `~/.config/herdr/config.toml`, so the Herdr TUI and Sheprd agree:
+Notifications fire when an agent finishes, when one needs your attention, and for custom and update notices. Where they go is Sheprd's own setting, **Settings > Notifications > Deliver agent notifications**, or `delivery` in the `[notifications]` table of `config-gpui.local.toml`:
 
-- `delivery = "herdr"` shows in-app toasts.
-- `delivery = "system"` posts them to the OS notification center instead.
-- `"off"` and `"terminal"` show neither; Sheprd has no outer terminal to hand them to.
+- `delivery = "system"` (the default) posts them to the OS notification center.
+- `delivery = "app"` shows in-app toasts.
+- `delivery = "off"` shows neither.
 
-**Settings > Notifications** edits delivery, the delay, and **Finished notifications**. To override the shared setting for Sheprd alone, use `[notifications]` in `config-gpui.local.toml`; each key overrides on its own:
+Herdr's own `[ui.toast]` setting decides nothing for Sheprd once `delivery` is set, and Sheprd never changes it. If Herdr's terminal client is also open with `delivery = "system"` there, it posts its own notifications too; set Herdr's to `"herdr"` or `"off"` to see each event once.
+
+Each key overrides on its own:
 
 ```toml
 [notifications]
-enabled = false
+delivery = "system"
+when_closed = true
 delay_seconds = 1
 position = "bottom-right"
 finished = true
 ```
 
-- `enabled = true` shows in-app toasts even when shared delivery is `system`.
+- `when_closed = false` stops system notifications while Sheprd is closed (see below).
 - `delay_seconds` is 0 to 3600 (default 1). Custom notifications are always immediate.
-- `position` is `top-left`, `top-right`, `bottom-left`, or `bottom-right`.
+- `position` is where in-app toasts appear: `top-left`, `top-right`, `bottom-left`, or `bottom-right`.
 - `finished = false` stops "finished" toasts and OS notifications while keeping "needs attention" and custom ones, for example when an agent hook posts its own summary with `herdr notification show`. Sounds are not affected.
+- A setup from before `delivery` existed keeps what it chose until `delivery` is set: `enabled = true` keeps in-app toasts, `enabled = false` keeps notifications off (unless Herdr's shared delivery was `system`), and otherwise Herdr's shared `[ui.toast] delivery` decides one last time. Only a setup that never chose starts with `system`.
 
 ```sh
 sheprd config set notifications.finished false
@@ -44,7 +48,21 @@ sheprd config set notifications.finished false
 
 A notification for the active tab of the selected host is skipped only while the window is focused; background tabs, other hosts, and unfocused windows always post. With several windows on one host, an event posts once. When the window has more than one host, the first line names the host.
 
-Clicking a notification brings the app forward and opens the pane, tab, or workspace it is about. Clicks are handled only while Sheprd runs.
+Clicking a notification brings the app forward and opens the pane, tab, or workspace it is about.
+
+### While Sheprd is closed
+
+With delivery set to `system`, agents on this computer still raise system notifications after you quit Sheprd: "Claude finished", "Codex needs you", with the same title, text, sender, and icon as while it runs. Clicking one starts Sheprd and opens that agent.
+
+A small background service, `sheprd-notify`, posts them. Sheprd installs it as a user service (a launch agent on macOS, a systemd user unit on Linux, a logon task on Windows) while delivery is `system` and **When Sheprd is closed** is on, and removes it when you turn either off. It needs no administrator rights and listens on no network port.
+
+It follows the same rules as the app: the delivery, finished, delay, and quiet hours settings, device, workspace, and tab mutes, and only agents Sheprd shows in its Herdr 2 tabs. While any Sheprd window runs it stays quiet and the app posts, so no event shows twice. It covers Herdr 2 agents on this computer; agents in Herdr 1 sessions and on other devices notify only while Sheprd runs. Its notifications are silent, as the app's are.
+
+The **When Sheprd is closed** row says whether the service is running, or why its last notification failed. `sheprd notifications` (add `--json` for scripts) says the same, with the settings it follows; Sheprd need not run.
+
+Uninstalling Sheprd on Windows removes the service. On macOS and Linux, once Sheprd has been gone for ten minutes, the service removes itself.
+
+On macOS the background service posts through Sheprd itself, so it uses Sheprd's notification permission: it never asks for it. Choosing system notifications in Settings asks for it at once; if you denied it, allow notifications for Sheprd in **System Settings > Notifications**.
 
 ### Per platform
 
@@ -53,6 +71,55 @@ Clicking a notification brings the app forward and opens the pane, tab, or works
 - **Windows.** Uses Windows toasts. With the installer's link registration, clicking a toast, even later in the notification center, opens its pane; a click after the app quit only starts it.
 
 System notifications are silent: sounds follow the sound settings below.
+
+## Answering from the Overview
+
+When a [native chat](chat.md) waits on a permission or a question, its Overview row shows what it asks with every answer the agent offers. Click one to send it without leaving the page.
+
+With the keyboard, **J** and **K** move between the agents waiting on you. The panel at the foot of the page numbers the answers: press **1** to **9** to send one.
+
+An answer goes only to the request you see. If the chat has moved on since, Sheprd sends nothing and opens the chat. Questions that take several answers, requests that cannot be shown whole (an edit, or a long command), and prompts from guests are answered in the chat itself.
+
+An agent in a terminal names no answers Sheprd can send, so open it to answer. Text typed in the row's **Send when it is free…** field waits until the agent is back at its prompt.
+
+### Taking an answer back
+
+An answer from the Overview or the [floating inbox](#the-floating-inbox) waits a second and a half before it goes to the agent. Until then, click **Undo** or press **Escape** to take it back. Once sent, it cannot be recalled.
+
+If the agent asks something else meanwhile, or is answered in its chat or on your phone, Sheprd drops the answer and says so. Closing the floating inbox does not stop an answer, but closing Sheprd's window or quitting does: nothing is sent, and the agent keeps waiting.
+
+Change the wait, or turn it off, with **Undo answers** under **Settings > Notifications > Inbox**, or in the config, in milliseconds:
+
+```toml
+[inbox]
+undo_ms = 1500
+```
+
+Suggested replies, and answers given in the chat itself or from a notification, are sent at once.
+
+## The floating inbox
+
+The inbox lists every agent waiting on you in a small panel that opens over any app. Press **Ctrl-Cmd-I** on macOS, or **Ctrl+Alt+Shift+I** on Windows, wherever you are. **View > Floating Inbox**, the command palette, and `sheprd run floating_inbox` open it too. The same shortcut closes it.
+
+Agents waiting for you come first, the longest wait on top, then those that finished. The right side shows what the chosen agent last said, what it asks, and its answers:
+
+- **1** to **9** send an answer, or a finished agent's suggested reply. The next agent waiting then comes up.
+- The arrow keys, or **J** and **K**, choose another agent.
+- **Enter** opens the agent in Sheprd. An agent in a terminal, or a request that cannot be shown whole, is answered there.
+- **Escape** [takes back](#taking-an-answer-back) the answer just given. Otherwise it closes the panel, as does clicking elsewhere. On macOS the keyboard goes back to the app you came from.
+
+Answers follow the same rules as [on the Overview](#answering-from-the-overview): one goes only to the request you see.
+
+Pick another shortcut, or none, under **Settings > Notifications > Inbox**, or set your own:
+
+```toml
+[inbox]
+shortcut = "ctrl-cmd-i"
+```
+
+It needs Ctrl, Alt, or Cmd, or a function key, and names the key by its place on a US keyboard. An empty `shortcut` takes none. Settings says when another app already uses it. On macOS it needs no Accessibility permission.
+
+On Linux no shortcut is taken until you pick one, and only X11 lets apps take one. On Wayland, add a shortcut that runs `sheprd run floating_inbox` in your desktop's keyboard settings.
 
 ## Muting a device, workspace, or tab
 
@@ -98,10 +165,23 @@ delay_seconds = 1
 - Custom sounds must be MP3 files of at most 16 MiB. A file that cannot be read or decoded falls back to the built-in sound.
 - `HERDR_DISABLE_SOUND`, when set, turns playback off.
 
-Volume is Sheprd's own, since Herdr's `[ui.sound]` has none. Set it in `config-gpui.local.toml` or **Settings > Notifications > Volume**, from 0 to 100 (default 50):
+In **Settings > Sound**, turn off **Play sounds in Sheprd** to mute automatic agent sounds and chat cues on this computer. Your theme and volume stay saved. Herdr's shared switch under **Notifications** and per-agent rules still apply.
+
+Use **Done** and **Needs you** to preview a theme, even while muted. Click **Select** to use it.
+
+| Theme | What you hear |
+| --- | --- |
+| Classic (default) | Your custom MP3s or the original chimes |
+| Orc Foreman | “Job smashed!” or “Orders, boss?” |
+| Rubber Duck | One squeak for success, two for help |
+| Arcade | An 8-bit victory tune or a rising chirp |
+
+Sheprd saves these choices in `config-gpui.local.toml`. **Volume** runs from 0 to 100 (default 50). Zero silences previews too.
 
 ```toml
 [sound]
+enabled = true
+theme = "orc" # classic, orc, duck, arcade
 volume = 30
 ```
 
@@ -133,6 +213,6 @@ On **Windows**, the taskbar button carries a red overlay with the same count, `9
 
 **Linux** shows no badge.
 
-> **Note.** The badge and notifications work only while Sheprd runs. Quitting stops them; it is not a background service.
+> **Note.** The badge works only while Sheprd runs. System notifications go on after you quit; see [While Sheprd is closed](#while-sheprd-is-closed).
 
 To preview the badge, choose **QA > Enable badge** (on Windows, in the window's menu). It shows at least `2` until you choose **QA > Disable badge preview** or quit.

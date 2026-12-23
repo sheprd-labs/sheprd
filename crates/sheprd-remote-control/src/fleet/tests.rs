@@ -36,11 +36,17 @@ mod bluetooth;
 #[cfg(unix)]
 mod catch_up;
 #[cfg(unix)]
+mod checkpoint;
+#[cfg(unix)]
+mod direct;
+#[cfg(unix)]
 mod earlier_shapes;
 #[cfg(unix)]
 mod flood;
 #[cfg(unix)]
 mod folding;
+#[cfg(unix)]
+mod full;
 #[cfg(unix)]
 mod handover;
 #[cfg(unix)]
@@ -53,6 +59,7 @@ mod leaving;
 mod link_intents;
 #[cfg(unix)]
 mod link_recovery;
+mod moved;
 #[cfg(unix)]
 mod no_fleet;
 #[cfg(unix)]
@@ -82,6 +89,8 @@ mod retry;
 #[cfg(unix)]
 mod route_claims;
 #[cfg(unix)]
+mod scale;
+#[cfg(unix)]
 mod scrub;
 #[cfg(unix)]
 mod scrub_links;
@@ -93,6 +102,8 @@ mod sessions;
 mod settling;
 #[cfg(unix)]
 mod shared_records;
+#[cfg(unix)]
+mod spread;
 #[cfg(unix)]
 mod startup;
 #[cfg(unix)]
@@ -174,6 +185,7 @@ impl Node {
         let (stop, stopped) = watch::channel(false);
         self.relays
             .start(served(self.dir.path(), &self.state).0, stopped);
+        self.relays.listen_without_devices();
         listening(&self.relays).await;
         tokio::spawn(grants::follow(self.state.clone()));
         tokio::spawn(removals::flood(self.fleet.clone()));
@@ -219,7 +231,10 @@ impl Node {
 /// fleet, `by` admits it, and `by`'s log is handed to it.
 fn join(by: &Node, joiner: &Node) {
     let fleet = by.view().fleet;
-    let Answer::Bundle { bundle, signature } = joiner.ask(Ask::Bundle { fleet }) else {
+    let Answer::Bundle {
+        bundle, signature, ..
+    } = joiner.ask(Ask::Bundle { fleet })
+    else {
         panic!("no bundle");
     };
     assert_eq!(
@@ -227,6 +242,7 @@ fn join(by: &Node, joiner: &Node) {
             bundle,
             signature,
             method: crate::control::fleet::Method::Ssh,
+            level: crate::control::fleet::exchange::LEVEL,
         }),
         Answer::Done
     );

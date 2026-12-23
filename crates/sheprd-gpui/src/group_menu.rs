@@ -17,7 +17,10 @@ use crate::{
     menu::Page,
 };
 use gpui::{prelude::*, *};
+use sheprd_backend::WorktreeBackend as Backend;
 use sheprd_chat_protocol::Agent;
+
+mod spaces;
 
 /// The most a port's process name takes in its row. Names run to 32
 /// characters, and the address beside it is what tells ports apart.
@@ -29,6 +32,7 @@ const ICON_SIZE: f32 = 14.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
+    Space(Backend),
     NewBrowserTab,
     /// The review tab of the checkout the Git chip tracks.
     Review,
@@ -39,10 +43,10 @@ enum Action {
     /// A new tab running a `herdr-acp` chat with the agent.
     Chat(Agent),
     /// A virtual Mac in a tab of this group.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Machine(crate::machine::Name),
     /// Settings > Virtual Macs, which makes one.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     NewMachine,
     Px0,
     /// One of the focused workspace's listening ports and where it opens.
@@ -65,15 +69,21 @@ impl Action {
     /// The row's text, which for a port is where its page opens.
     fn label(&self) -> SharedString {
         match self {
+            Self::Space(Backend::T3) => fl!("workspace-dialog-backend-t3").into(),
+            Self::Space(Backend::Terminal(backend)) => {
+                crate::window::backend_label::WorkspaceBackend::Single(*backend)
+                    .label()
+                    .into()
+            }
             Self::NewBrowserTab => fl!("group-menu-new-browser-tab").into(),
             Self::Review => fl!("group-menu-review").into(),
             Self::Orchestrator => fl!("group-menu-orchestrator").into(),
             // A product's name.
             Self::VsCode => "VS Code".into(), // i18n: data
             Self::Chat(agent) => agent.display_name().into(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machine(name) => name.to_string().into(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::NewMachine => fl!("group-menu-new-machine").into(),
             Self::Px0 => "px0".into(),
             Self::Port { link, .. } => link.label().into(),
@@ -86,6 +96,7 @@ impl Action {
 
     fn icon(&self) -> Option<&'static str> {
         match self {
+            Self::Space(_) => Some("icons/plus.svg"),
             Self::NewBrowserTab => Some("icons/globe.svg"),
             Self::Review => Some("icons/diff-unified.svg"),
             Self::Orchestrator => Some("icons/issue.svg"),
@@ -95,9 +106,9 @@ impl Action {
                 Some(crate::icons::AgentIcon::from_identity(Some(agent.name())).path())
             }
             Self::Port { .. } => Some("icons/arrow-right.svg"),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machine(_) => Some("icons/computer.svg"),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::NewMachine => Some("icons/plus.svg"),
             Self::Split => Some("icons/split.svg"),
             Self::Close | Self::CloseOthers | Self::CloseGroup => None,
@@ -107,9 +118,10 @@ impl Action {
     /// Stable for tests: `Port5173` rather than the port's whole value.
     fn selector(&self) -> String {
         match self {
+            Self::Space(backend) => format!("new-space-{}", backend.name()),
             Self::Port { number, .. } => format!("group-menu-Port{number}"), // i18n: data
             Self::Chat(agent) => format!("group-menu-Chat-{agent}"),         // i18n: data
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machine(name) => format!("group-menu-Machine-{name}"), // i18n: data
             action => format!("group-menu-{action:?}"),
         }
@@ -119,8 +131,9 @@ impl Action {
     fn section(&self) -> u8 {
         match self {
             Self::NewBrowserTab | Self::Review | Self::Orchestrator | Self::VsCode | Self::Px0 => 0,
+            Self::Space(_) => 6,
             Self::Chat(_) => 1,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machine(_) | Self::NewMachine => 5,
             Self::Port { .. } => 2,
             Self::Close | Self::CloseOthers | Self::CloseGroup => 3,
@@ -131,17 +144,23 @@ impl Action {
     /// The heading over the rows of this one's section, if it has one.
     fn heading(&self) -> Option<String> {
         match self {
+            Self::Space(_) => Some(fl!("sidebar-new-workspace")),
             Self::Chat(_) => Some(fl!("group-menu-new-chat")),
             Self::Port { .. } => Some(fl!("group-menu-listening")),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machine(_) | Self::NewMachine => Some(fl!("group-menu-machines")),
             _ => None,
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum Target {
+    Tabs(GroupId),
+}
+
 pub(crate) struct GroupMenu {
-    group: GroupId,
+    target: Target,
     selected: Option<usize>,
     /// The panel's own scroll, so a row the keyboard selects past a long
     /// list of ports scrolls into view.
@@ -178,11 +197,11 @@ impl SheprdWindow {
         if self.code_offered(cx) {
             actions.push(Action::VsCode);
         }
-        if crate::browser::EMBEDDED && self.px0_root().is_some() {
+        if crate::browser::embedded() && self.px0_root().is_some() {
             actions.push(Action::Px0);
         }
         actions.extend(self.chat_agents().into_iter().map(Action::Chat));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             actions.extend(
                 crate::machine::known::known()
@@ -231,30 +250,31 @@ impl SheprdWindow {
         self.menu.anchor = anchor;
         self.menu.page = Some(Page::Group);
         // Its rows name the machines; a read finishing after this redraws it.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         crate::machine::known::refresh(cx);
         self.menu.group = Some(GroupMenu {
-            group,
+            target: Target::Tabs(group),
             selected: None,
             scroll: ScrollHandle::new(),
         });
     }
 
     fn activate_group_menu(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(group) = self.menu.group.as_ref().map(|menu| menu.group) else {
+        let Some(Target::Tabs(group)) = self.menu.group.as_ref().map(|menu| menu.target) else {
             return;
         };
         self.dismiss_menu(window, cx);
         self.activate_group(group, window, cx);
         match action {
+            Action::Space(_) => {}
             Action::NewBrowserTab => self.open_browser_tab_in(group, window, cx),
             Action::Review => self.open_review(window, cx),
             Action::Orchestrator => self.open_orchestrator(window, cx),
             Action::VsCode => self.open_code(Some(group), window, cx),
             Action::Chat(agent) => self.start_chat_or_flash(agent, cx),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Action::Machine(name) => self.open_machine(name, window, cx),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             Action::NewMachine => self.offer_new_machine(cx),
             Action::Px0 => {
                 self.open_px0(Some(group), window, cx);
@@ -304,10 +324,10 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(group) = self.menu.group.as_ref().map(|menu| menu.group) else {
+        let Some(target) = self.menu.group.as_ref().map(|menu| menu.target) else {
             return;
         };
-        let actions = self.group_actions(group, cx);
+        let actions = self.menu_actions_for(target, cx);
         let Some(menu) = &mut self.menu.group else {
             return;
         };
@@ -317,7 +337,7 @@ impl SheprdWindow {
         let count = actions.len();
         match key {
             "escape" => self.dismiss_menu(window, cx),
-            "up" | "down" => {
+            "up" | "down" if count > 0 => {
                 let selected = match (menu.selected, key) {
                     (None, "up") => count - 1,
                     (None, _) => 0,
@@ -350,7 +370,11 @@ impl SheprdWindow {
         let theme = &self.theme;
         let mut panel = panel.track_scroll(&menu.scroll).flex().flex_col();
         let mut section = None;
-        for (index, action) in self.group_actions(menu.group, cx).into_iter().enumerate() {
+        for (index, action) in self
+            .menu_actions_for(menu.target, cx)
+            .into_iter()
+            .enumerate()
+        {
             let starts_section = section.is_some_and(|last| last != action.section());
             let heading = action
                 .heading()
@@ -384,7 +408,7 @@ impl SheprdWindow {
                 // It has no default key; one bound to open_code shows.
                 Action::VsCode => self.keymap().primary(Command::OpenCode).to_owned().into(),
                 Action::Px0 => self.keymap().primary(Command::OpenPx0).to_owned().into(),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 Action::NewMachine => self.keymap().primary(Command::NewMachine).to_owned().into(),
                 Action::Port { process, .. } => process.clone().into(),
                 _ => "".into(),

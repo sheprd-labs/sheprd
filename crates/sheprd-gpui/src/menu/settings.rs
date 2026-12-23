@@ -16,20 +16,11 @@ fn paste_label() -> String {
 }
 
 impl SheprdWindow {
+    /// Applies Herdr's shared settings again once they change: only the
+    /// sounds follow them now; where notices go is Sheprd's own setting.
     pub(crate) fn reload_notification_config(&mut self, cx: &mut Context<Self>) {
         self.sound.reload();
-        use crate::config::NotificationDelivery::Off;
-        let was_off = self.config.notifications.delivery() == Off;
-        if let Some(shared) = &self.settings.shared {
-            self.config.apply_shared_notifications(shared);
-        }
         let now = std::time::Instant::now();
-        for endpoint in &mut self.endpoints {
-            // Turning delivery on, in-app or system, never replays the backlog.
-            if was_off && self.config.notifications.delivery() != Off {
-                endpoint.toasts.enabled_since = Some(now);
-            }
-        }
         self.tick_toasts(self.menu.page.is_some() || self.toasts_hidden, now, cx);
         cx.notify();
     }
@@ -184,9 +175,6 @@ impl SheprdWindow {
                         crate::settings_window::apply_loaded_layout(&mut config, layout_revision, cx);
                         crate::settings_window::apply_loaded_sidebar(&mut config, sidebar_revision, cx);
                         crate::settings_window::apply_loaded_theme(&mut config, &mut theme, theme_revision, cx);
-                        if let Some(shared) = &this.settings.shared {
-                            config.apply_shared_notifications(shared);
-                        }
                         // A reload discards session zoom.
                         this.configured_terminal_size = config.terminal.size;
                         cx.set_global(crate::app::InitialAppearance {
@@ -195,6 +183,7 @@ impl SheprdWindow {
                             error: None,
                         });
                         crate::caffeine::set_scope(config.status_bar.keep_awake_scope, cx);
+                        crate::motion::set_power_policy(config.power.still_motion, cx);
                         crate::i18n::follow_config(&config.language, cx);
                         let menus_changed = crate::menus::changed(&this.config, &config);
                         if config.keybindings != this.config.keybindings {
@@ -205,6 +194,11 @@ impl SheprdWindow {
                         if menus_changed {
                             this.close_stale_application_menu(cx);
                         }
+                        crate::window::system_notifications::follow_settings(
+                            &this.config.notifications,
+                            &config.notifications,
+                            cx,
+                        );
                         if this.config.notifications.delivery() == crate::config::NotificationDelivery::Off
                             && config.notifications.delivery() != crate::config::NotificationDelivery::Off
                         {
@@ -226,7 +220,9 @@ impl SheprdWindow {
                         }
                         this.apply_shared_theme(cx);
                         this.theme_light = light;
-                        if light != crate::app::light_appearance(cx) {
+                        if light != crate::app::light_appearance(cx)
+                            || this.theme.contrast != this.config.contrast.or_system()
+                        {
                             this.apply_system_theme(cx);
                         }
                         crate::settings_window::apply_loaded_theme(&mut this.config, &mut this.theme, theme_revision, cx);
@@ -236,7 +232,7 @@ impl SheprdWindow {
                             error: None,
                         });
                         this.config = config;
-                        this.sound.set_volume(this.config.sound.volume);
+                        this.sound.configure(this.config.sound);
                         this.gui_config_diagnostic.sync_own(this.config.diagnostic().as_deref());
                         crate::settings_window::apply_loaded_theme(&mut this.config, &mut this.theme, theme_revision, cx);
                         this.tick_toasts(
@@ -248,6 +244,8 @@ impl SheprdWindow {
                         this.wheel = Default::default();
                         this.last_queued_options = None;
                         this.local_error = None;
+                        // An open new worktree dialog follows `[chat] agents`.
+                        this.refresh_landing_chats();
                     }
                     Err(error) => {
                         tracing::warn!(%error, "Could not load GUI config; keeping current settings");
@@ -402,16 +400,19 @@ impl SheprdWindow {
                 | Command::ToggleMenuBar
                 | Command::ToggleModPanel
                 | Command::ToggleAllHosts
+                | Command::TogglePauseRemoteHosts
                 | Command::FocusNextRegion
                 | Command::FocusPreviousRegion
                 | Command::ToggleZenMode
                 | Command::DevicesOverview
+                | Command::FloatingInbox
                 | Command::NotificationHistory
                 | Command::ClearAllNotifications
                 | Command::NewTmuxTerminal
                 | Command::NewCoreTerminal
                 | Command::MirrorCorePane
                 | Command::ConvertToChat
+                | Command::ResumeChat
                 | Command::IncreaseFontSize
                 | Command::DecreaseFontSize
                 | Command::ResetFontSize
@@ -426,11 +427,14 @@ impl SheprdWindow {
                 | Command::Quit
                 | Command::Logs
                 | Command::About
+                | Command::TakeTour
                 | Command::InstallBrowserSkill
                 | Command::ToggleFullScreen
                 | Command::CycleWindows
                 | Command::CloseWindow
-                | Command::ReloadConfig => 2,
+                | Command::ReloadConfig
+                | Command::TryDemo
+                | Command::DemoJournal => 2,
                 Command::OpenNotificationTarget => 1,
             };
             groups[group].1.push((

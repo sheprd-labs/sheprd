@@ -1,4 +1,4 @@
-use super::*;
+use crate::dispatch::tests::*;
 use std::time::{Duration, Instant};
 
 fn hosts() -> Vec<Candidate> {
@@ -147,4 +147,56 @@ fn spreading_uses_the_settled_scores_and_current_reachability() {
     dropped[1].online = false;
     picker.update(dropped, now);
     assert_eq!(picker.spread(2), ["studio", "studio"]);
+}
+
+#[test]
+fn worktree_pins_local_and_keeps_the_selected_host_visible() {
+    let now = Instant::now();
+    let mut candidates = hosts();
+    candidates.push(host("local", 2, 2.));
+    let mut picker = Picker::new("laptop", now);
+    picker.update(candidates.clone(), now);
+    picker.pin_local();
+    // Opened on a remote host: that host stays preselected and visible alongside Local.
+    assert_eq!(picker.picked().unwrap().endpoint_id, "laptop");
+    assert!(picker.dispatched().is_none());
+    assert_eq!(names(picker.best()), ["local", "beelink", "laptop"]);
+    assert_eq!(names(picker.rest()), ["studio", "mini", "nuc", "farm"]);
+    assert!(picker.choose("nuc"));
+    candidates[1].working = 3;
+    picker.update(candidates, now);
+    assert_eq!(names(picker.best()), ["local", "beelink", "nuc"]);
+    assert_eq!(names(picker.rest()), ["studio", "mini", "laptop", "farm"]);
+    assert_eq!(picker.dispatched().unwrap().endpoint_id, "nuc");
+    assert!(picker.choose("local"));
+    assert_eq!(picker.picked().unwrap().endpoint_id, "local");
+    assert_eq!(names(picker.best()), ["local", "beelink", "studio"]);
+    assert_eq!(picker.dispatched().unwrap().endpoint_id, "local");
+}
+
+#[test]
+fn worktree_on_local_starts_on_local_first() {
+    let now = Instant::now();
+    let mut candidates = hosts();
+    candidates[0].current = false;
+    candidates.push(current(host("local", 2, 2.)));
+    let mut picker = Picker::new("local", now);
+    picker.update(candidates, now);
+    picker.pin_local();
+    assert_eq!(picker.picked().unwrap().endpoint_id, "local");
+    assert!(picker.dispatched().is_none());
+    assert_eq!(names(picker.best()), ["local", "beelink", "studio"]);
+    assert_eq!(names(picker.rest()), ["mini", "nuc", "laptop", "farm"]);
+}
+
+#[test]
+fn unavailable_local_leaves_the_current_host_selected() {
+    let now = Instant::now();
+    let mut picker = Picker::new("box", now);
+    picker.update(vec![current(host("box", 8, 1.)), offline("local")], now);
+    picker.pin_local();
+    assert_eq!(picker.picked().unwrap().endpoint_id, "box");
+    assert_eq!(names(picker.best()), ["box"]);
+    assert_eq!(names(picker.rest()), ["local"]);
+    assert!(picker.dispatched().is_none());
 }

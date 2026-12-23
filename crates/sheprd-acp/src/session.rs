@@ -5,20 +5,42 @@
 //! have one order and a client's catch-up can never interleave with a change.
 
 mod agent;
+mod auth_flow;
 mod briefs;
+pub(crate) mod budget;
 mod carry;
 mod checkpoint;
 mod commands;
+mod compact;
+mod component;
+mod delta;
+pub(crate) mod durable;
 mod guests;
 mod harness;
+mod idle;
+mod inbox;
 mod keep;
 mod known;
+mod library;
+pub(crate) mod media;
+pub(crate) mod network;
 mod picks;
 mod pictures;
+mod pod;
 mod pull_requests;
+mod rail_panels;
+mod rail_tabs;
+mod repositories;
+mod reset;
+mod sign_in;
 mod steer;
+mod temporary;
 mod thread;
 mod watchdog;
+mod worktree_rail;
+
+pub(crate) use compact::entry_size;
+use compact::{change_size, entry_media};
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -26,19 +48,18 @@ use std::{
 };
 
 use acp::v1 as wire;
-use crossbeam_channel::{Sender, TrySendError};
+use crossbeam_channel::Sender;
 use sheprd_chat_protocol::{
-    Agent, ByeReason, Change, Command, CommandId, Cursor, Harnesses, Origin, PermissionId, Queued,
-    Rejection, ServerMessage, Status, Transcript, VERSION,
+    Agent, ByeReason, Change, Command, CommandId, Cursor, Draft, Harnesses, Origin, PermissionId,
+    Queued, Rejection, ServerMessage, Standing, Status, Transcript,
 };
 use uuid::Uuid;
 
 use crate::{context::Context, project::Projector, rpc};
 
 pub(crate) use keep::Start as ThreadStart;
+pub(crate) use media::ClientCaps;
 
-/// Changes kept for clients that reconnect with a cursor.
-const LOG: usize = 8192;
 /// Bytes of logged changes kept, so a run of pictures cannot pin the log's
 /// memory; a client older than the log gets a snapshot.
 const LOG_BYTES: usize = 32 * 1024 * 1024;
@@ -60,6 +81,18 @@ pub(crate) const MAX_TRANSCRIPT_MEDIA: usize = 8 * 1024 * 1024;
 /// A connection to the session: the in-pane view or an attached client.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct ConnId(pub u64);
+
+/// Owns command admission and its eventual correlated acknowledgement.
+/// Returning from submit alone never means a provider accepted the command.
+pub(crate) trait ConversationBackend {
+    fn submit(&mut self, conn: ConnId, id: CommandId, command: Command);
+}
+
+impl<R: FnMut(Update)> ConversationBackend for Session<R> {
+    fn submit(&mut self, conn: ConnId, id: CommandId, command: Command) {
+        self.command(conn, id, command);
+    }
+}
 
 /// One started agent process. A chat that switches agents starts another,
 /// and what the one before says from then on is ignored.
@@ -83,6 +116,18 @@ pub(crate) enum Input {
     },
     Detach(ConnId),
     Shutdown,
+    /// A hook process asking to lease pending hook-steered prompts for
+    /// `session_id` (bounded to fit one protocol frame).
+    SteerPop {
+        reply: Sender<SteerLease>,
+        session_id: Option<String>,
+    },
+    /// Confirms whether a leased `SteerPop` batch was delivered to the hook.
+    SteerConfirm {
+        delivered: bool,
+        epoch: u64,
+        ids: Vec<CommandId>,
+    },
     /// A command this version does not know, from a newer client: refused
     /// with an acknowledgement rather than by dropping the connection.
     Unsupported {
@@ -91,9 +136,21 @@ pub(crate) enum Input {
     },
 }
 
+/// Pending hook-steered prompts leased to one `steer-pop` socket exchange
+/// until delivery is confirmed.
+#[derive(Debug, Default)]
+pub(crate) struct SteerLease {
+    pub epoch: u64,
+    pub ids: Vec<CommandId>,
+    pub messages: Vec<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Attach {
+    pub caps: ClientCaps,
     pub conn: ConnId,
+    /// Whether this client decodes `ServerMessage::DeltaSnapshot` (revision 16+).
+    pub delta: bool,
     /// The program's own view, which does not count as an attached client.
     pub local: bool,
     pub outbox: Sender<ServerMessage>,
@@ -115,18 +172,11 @@ pub(crate) enum Flow {
     },
 }
 
-/// What Herdr is told about the pane.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Activity {
-    Idle,
-    Working,
-    Blocked,
-}
-
 /// What the session passes on for Herdr.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Update {
-    Activity(Activity),
+    /// Where the chat stands now, which Herdr shows for the pane.
+    Standing(Standing),
     /// The chat switched to another built-in agent, which starts next.
     Harness(Agent),
     /// The agent's session opened with this id, new or continued.
@@ -153,8 +203,9 @@ pub(crate) struct Config {
     pub exit_with_agent: bool,
     /// The ACP auth method Gemini tries when `session/new` asks for sign-in.
     pub gemini_auth_method: Option<String>,
-    /// How the agent running gets the server that reads the chat's thread.
-    pub given: crate::thread_mcp::Given,
+    /// How the agent running gets the chat's MCP servers, the one reading
+    /// its thread among them.
+    pub given: crate::mcp::Given,
     /// The built-in agent running, or `None` for a custom command.
     pub harness: Option<Agent>,
     /// The conversation so far, for a continued session whose agent does
@@ -201,9 +252,21 @@ enum Pending {
     Steer(CommandId),
 }
 
+impl Pending {
+    fn changes_settings(&self) -> bool {
+        matches!(self, Self::SetMode(_) | Self::SetModel(_) | Self::SetOption)
+    }
+}
+
 struct Subscriber {
+    caps: ClientCaps,
     conn: ConnId,
+    /// Oldest entry id sent to a slim-tail subscriber; mutations to older
+    /// entries are replaced with a no-op cursor advance until paged in.
+    floor: Option<sheprd_chat_protocol::EntryId>,
     local: bool,
+    media_budget: media::MediaBudget,
+    virtual_pods: bool,
     outbox: Sender<ServerMessage>,
 }
 
@@ -216,19 +279,27 @@ pub(crate) struct Session<R: FnMut(Update)> {
     /// What the agent takes in a prompt besides text, from its handshake.
     accepts: crate::files::Accepts,
     acp_session: Option<wire::SessionId>,
-    activity: Option<Activity>,
+    standing: Option<Standing>,
     asked: HashMap<PermissionId, Asked>,
     /// Whether this harness already sent ACP `authenticate`.
     auth_attempted: bool,
     /// ACP authentication methods advertised in `initialize`.
     auth_methods: Vec<wire::AuthMethod>,
+    /// Active interactive sign-in subprocess or API-key flow.
+    auth_runner: Option<crate::agent_auth::AuthRunner>,
     briefs: briefs::Briefs,
+    budget: budget::State,
+    /// Interactive browser sign-in wait and completion feedback state.
+    sign_in: sign_in::State,
     /// Whether this harness advertised `loadSession` in `initialize`.
     can_load_session: bool,
     /// Whether this harness takes prompts into a running turn.
     can_steer: bool,
     /// The whole commands of shell calls, which their titles cut short.
     commands: pull_requests::Commands,
+    /// Whether old tool output is being clipped, so the replacements that
+    /// clip it do not start clipping again.
+    compacting: bool,
     checkpoint: Option<checkpoint::Checkpoint>,
     config: Config,
     /// What the agent has been told besides the person's words.
@@ -239,30 +310,49 @@ pub(crate) struct Session<R: FnMut(Update)> {
     /// its first session opens and kept for the chat's life, whichever
     /// agent it switches to; `None` until then.
     divider: Option<Option<sheprd_chat_protocol::EntryId>>,
+    entry_seqs: delta::EntrySeqs,
     epoch: Uuid,
+    inbox: inbox::Local,
     /// Guest prompts waiting for the person, and the connections relaying them.
     guests: guests::Guests,
     handled: VecDeque<(CommandId, Option<Rejection>)>,
     /// The agent process heard now.
     harness: HarnessId,
+    /// Hook-based mid-turn steering state for ACP agents without native steering.
+    hook_steer: steer::HookSteer,
+    idle: idle::Idle,
+    journal: durable::Journal,
+    /// Both stores need exclusivity, even if transcript writes stop.
+    thread_lock: Option<sheprd_chat_protocol::thread::Lock>,
     /// The thread kept on disk, while it can be.
     keep: Option<keep::Keep>,
     /// Why the thread stopped being kept, until the chat says so.
     keep_failure: Option<String>,
     /// An agent to start once the input that chose it is handled.
     launch: Option<Agent>,
+    /// Where the history a `session/load` replays begins, until it answers.
+    loading: Option<harness::Replay>,
     /// Whether the `model` config option came from legacy `models` and uses
     /// `session/set_model` rather than `session/set_config_option`.
     legacy_model_option: bool,
     log: VecDeque<(u64, Change)>,
     /// What the logged changes weigh, by [`change_size`].
     log_bytes: usize,
+    media: media::MediaIndex,
     next_permission: u64,
+    next_pod: Option<std::time::Instant>,
     next_request: i64,
     outbox: rpc::Outbox,
     pending: HashMap<i64, Pending>,
+    pending_model: Option<String>,
+    pending_switch: Option<harness::PendingSwitch>,
     picks: picks::Picks,
     pictures: pictures::Pictures,
+    pod: Option<crate::pod::Pod>,
+    pod_chat: Option<sheprd_chat_protocol::EndpointId>,
+    /// Where tab files live (`rail_tab::dir`); `None` keeps no tabs.
+    rail_tabs_dir: Option<PathBuf>,
+    pod_opted_out: bool,
     projector: Projector,
     /// Where each queued prompt was typed, by its command; the transcript's
     /// queue does not carry it, as no client needs it.
@@ -272,22 +362,34 @@ pub(crate) struct Session<R: FnMut(Update)> {
     /// for their words that comes next takes.
     replayed_note: Option<String>,
     report: R,
+    /// The repositories of the folders this turn's commands ran in.
+    repositories: repositories::Repositories,
     seq: u64,
+    /// What the chat sends, kept in the host's library.
+    shared: library::Shared,
     /// Prompts steered into the running turn, as sent, until the agent
     /// takes them or they go as the next prompt.
     steering: HashMap<CommandId, commands::Outgoing>,
     subscribers: Vec<Subscriber>,
+    temporary: temporary::Temporary,
     thread: thread::Thread,
     transcript: Transcript,
     turn: Option<i64>,
+    recovery: network::Recovery,
     /// The pull requests the running turn created or pushed to.
     turn_pulls: pull_requests::TurnPulls,
     watchdog: watchdog::Watchdog,
+    /// Watches and updates host-side worktree-scoped right-sidebar panels.
+    components: component::Shown,
+    worktree_rail: worktree_rail::Watcher,
 }
 
 impl<R: FnMut(Update)> Session<R> {
     pub(crate) fn new(mut config: Config, outbox: rpc::Outbox, report: R) -> Self {
         let mut transcript = Transcript::new(config.agent.clone());
+        transcript.prompt_delivery_v1 = true;
+        transcript.inbox = Some(sheprd_chat_protocol::inbox::State::new());
+        transcript.draft = Some(Draft::default());
         // The saved conversation keeps Sheprd's notes; the chat shows the
         // person's words only, and the notes say what not to tell again.
         let mut told = crate::context::Told::default();
@@ -309,7 +411,40 @@ impl<R: FnMut(Update)> Session<R> {
             current: config.harness,
         });
         known::seed(&config.known, config.harness, &mut transcript);
-        let thread = thread::Thread::new(config.harness, &transcript.entries);
+        use sheprd_chat_protocol::continuation::{self, Fence};
+        let mut incoming = None;
+        if let Some(start) = &config.thread {
+            match continuation::read(&start.dir, start.id) {
+                Ok(None) => {}
+                Ok(Some(Fence::Receiving { history, job })) => {
+                    transcript.read_only = true;
+                    transcript.auto_accept = false;
+                    transcript.entries = history;
+                    incoming = Some(job);
+                }
+                Ok(Some(Fence::Arrived { history, job })) => {
+                    transcript.auto_accept = false;
+                    transcript.entries = history;
+                    incoming = Some(job);
+                }
+                _ => transcript.read_only = true,
+            }
+        }
+        let budget = budget::State::new(config.thread.as_ref());
+        let mut thread = thread::Thread::new(config.harness, &transcript.entries);
+        if let Some(job) = incoming
+            && let Some(context) = sheprd_chat_protocol::handoff::build(
+                &transcript.entries,
+                sheprd_chat_protocol::handoff::Scope::Full {
+                    first_prompt: None,
+                    first_guest: None,
+                },
+                &[],
+                sheprd_chat_protocol::handoff::BUDGET,
+            )
+        {
+            thread.arrive(job, context.text);
+        }
         let opened = config
             .thread
             .take()
@@ -324,13 +459,16 @@ impl<R: FnMut(Update)> Session<R> {
                 )
             });
         let mut last = transcript.last_entry_id();
-        let keep = opened.map(|opened| {
-            transcript.thread = Some(opened.thread);
-            // The thread's file goes on from its newest entry, so ids never
-            // repeat in it.
-            last = last.max(opened.last);
-            opened.keep
-        });
+        let (keep, thread_lock) = opened
+            .map(|opened| {
+                transcript.thread = Some(opened.thread);
+                transcript.truncated |= opened.has_earlier;
+                // The thread's file goes on from its newest entry, so ids never
+                // repeat in it.
+                last = last.max(opened.last);
+                (opened.keep, opened.lock)
+            })
+            .unzip();
         let projector = last.map_or_else(Projector::default, Projector::after);
         let facts = crate::context::Facts {
             agent: config.agent.clone(),
@@ -343,16 +481,16 @@ impl<R: FnMut(Update)> Session<R> {
         // notes whenever Antigravity is active.
         let direct = config.harness == Some(Agent::Antigravity);
         let may_annotate = !direct || config.choices.is_some();
-        let recall = if may_annotate {
-            config
-                .sheprd
-                .as_ref()
-                .and_then(|_| crate::context::Recall::open(&config.cwd))
+        let (recall, starts) = if may_annotate && config.sheprd.is_some() {
+            let new = config.load.is_none() && crate::context::unprompted(&transcript.entries);
+            crate::context::open_memory(&config.cwd, new)
         } else {
-            None
+            (None, None)
         };
         let mut context = Context::new(std::mem::take(&mut config.prompts), facts, told)
             .with_memory(config.sheprd.as_deref(), recall)
+            .with_starts(starts)
+            .with_signing(crate::signing::Signing::find().is_some())
             .with_pull_requests(config.sheprd.as_deref().filter(|_| config.listens))
             .with_launch(
                 config
@@ -361,51 +499,89 @@ impl<R: FnMut(Update)> Session<R> {
                     .filter(|_| config.harness.is_some()),
             );
         context.set_direct(direct);
-        Self {
+        let worktree_rail = worktree_rail::Watcher::disabled(&config.cwd);
+        let mut session = Self {
             accepts: crate::files::Accepts::default(),
             acp_session: None,
             checkpoint: None,
-            activity: None,
+            standing: None,
             asked: HashMap::new(),
             auth_attempted: false,
             auth_methods: Vec::new(),
+            auth_runner: None,
             briefs: briefs::Briefs::default(),
+            budget,
+            sign_in: sign_in::State::Idle,
             can_load_session: false,
             can_steer: false,
             commands: pull_requests::Commands::default(),
+            compacting: false,
             config,
             context,
             deferred: Vec::new(),
             divider: None,
+            entry_seqs: delta::EntrySeqs::default(),
             epoch: Uuid::new_v4(),
+            inbox: inbox::Local::default(),
             guests: guests::Guests::default(),
             handled: VecDeque::new(),
             harness: HarnessId::default(),
+            hook_steer: steer::HookSteer::default(),
+            idle: idle::Idle::default(),
+            journal: durable::Journal::default(),
+            thread_lock,
             keep,
             keep_failure: None,
             launch: None,
+            loading: None,
             legacy_model_option: false,
             log: VecDeque::new(),
             log_bytes: 0,
+            media: media::MediaIndex::default(),
             next_permission: 0,
+            next_pod: None,
             next_request: 0,
             outbox,
             pending: HashMap::new(),
+            pending_model: None,
+            pending_switch: None,
             picks: picks::Picks::default(),
             pictures: pictures::Pictures::default(),
+            pod: None,
+            pod_chat: None,
+            rail_tabs_dir: None,
+            pod_opted_out: false,
             projector,
             queued_origins: HashMap::new(),
             ready: false,
             replayed_note: None,
             report,
+            repositories: repositories::Repositories::default(),
             seq: 0,
+            shared: library::Shared::default(),
             steering: HashMap::new(),
             subscribers: Vec::new(),
+            temporary: temporary::Temporary::default(),
             thread,
             transcript,
             turn: None,
+            recovery: network::Recovery::default(),
             turn_pulls: pull_requests::TurnPulls::default(),
             watchdog: watchdog::Watchdog::default(),
+            components: component::Shown::new(),
+            worktree_rail,
+        };
+        session.restore_turns();
+        session
+    }
+
+    /// Loads and watches worktree-scoped right-sidebar panels stored under `dir`.
+    pub(crate) fn keep_worktree_rail(&mut self, dir: PathBuf) {
+        let panels = self
+            .worktree_rail
+            .enable(dir, &self.config.cwd, std::time::Instant::now());
+        if panels != self.transcript.worktree_rail_panels {
+            self.emit(Change::WorktreeRailPanels { panels });
         }
     }
 
@@ -420,6 +596,33 @@ impl<R: FnMut(Update)> Session<R> {
         self.emit(notice);
     }
 
+    pub(crate) fn continue_from(
+        &mut self,
+        launch: sheprd_chat_protocol::thread::continuation::Launch,
+    ) {
+        if let Some(thread) = &mut self.transcript.thread {
+            thread.parent = launch.parent;
+        }
+        if launch.fork.is_some() {
+            self.notice(
+                sheprd_chat_protocol::NoticeLevel::Info,
+                format!(
+                    "Codex fork requested · Visible excerpt only · No prompt sent\n{}",
+                    launch.quote
+                ),
+            );
+            return;
+        }
+        self.notice(
+            sheprd_chat_protocol::NoticeLevel::Info,
+            format!(
+                "Quoted context for your first message · No prompt sent\n{}",
+                launch.quote
+            ),
+        );
+        self.thread.restore_handoff(launch.quote);
+    }
+
     /// Opens the ACP connection.
     pub(crate) fn start(&mut self) {
         let mut request = wire::InitializeRequest::new(acp::ProtocolVersion::V1).client_info(
@@ -430,11 +633,19 @@ impl<R: FnMut(Update)> Session<R> {
             serde_json::Value::Bool(true),
         )]));
         self.request("initialize", &request, Pending::Initialize);
-        self.report_activity();
+        self.report_standing();
     }
 
     pub(crate) fn handle(&mut self, input: Input) -> Flow {
         let turning = self.turn.is_some();
+        if turning || matches!(input, Input::Command { .. }) {
+            self.temporary.used(std::time::Instant::now());
+        }
+        if matches!(&input, Input::Command { .. })
+            || matches!(&input, Input::Agent(id, _) if *id == self.harness)
+        {
+            self.idle.used(std::time::Instant::now());
+        }
         match input {
             Input::Agent(harness, inbound) if harness == self.harness => self.agent(inbound),
             Input::AgentExited {
@@ -449,11 +660,20 @@ impl<R: FnMut(Update)> Session<R> {
                     return Flow::Exit;
                 }
             }
+            Input::AgentExited { harness, .. } if self.idle.retiring == Some(harness) => {
+                self.idle.retiring = None;
+            }
             // An agent the chat switched away from.
             Input::Agent(..) | Input::AgentExited { .. } => {}
             Input::Attach(attach) => self.attach(attach),
-            Input::Command { command, conn, id } => self.command(conn, id, command),
+            Input::Command { command, conn, id } => self.submit(conn, id, command),
             Input::Detach(conn) => self.detach(conn),
+            Input::SteerPop { reply, session_id } => self.steer_pop(session_id.as_deref(), reply),
+            Input::SteerConfirm {
+                delivered,
+                epoch,
+                ids,
+            } => self.steer_confirm(epoch, ids, delivered),
             Input::Unsupported { conn, id } => {
                 self.ack(conn, id, Some(Rejection::Unsupported));
             }
@@ -464,26 +684,46 @@ impl<R: FnMut(Update)> Session<R> {
                 return Flow::Exit;
             }
         }
+        // Detach and a full subscriber outbox can both revoke the last opt-in.
+        self.release_unused_pod();
         self.save_history(turning != self.turn.is_some());
-        match self.launch.take() {
-            Some(agent) => Flow::Launch {
-                agent,
-                harness: self.harness,
-                load: self.config.load.clone(),
-            },
-            None => Flow::Continue,
-        }
+        self.take_launch().unwrap_or(Flow::Continue)
     }
 
     /// The next time the session thread should call [`Self::tick`], if any.
     pub(crate) fn next_tick(&self) -> Option<std::time::Instant> {
-        self.watchdog
-            .next_deadline(self.antigravity_quiet_after_reply())
+        let watchdog = self
+            .watchdog
+            .next_deadline(self.antigravity_quiet_after_reply());
+        watchdog
+            .into_iter()
+            .chain(self.recovery.deadline())
+            .chain(self.idle.deadline())
+            .chain(self.sign_in.next_tick())
+            .chain(self.auth_poll_deadline())
+            .chain(self.next_pod)
+            .chain(self.worktree_rail.next_tick())
+            .chain(self.inbox.next)
+            .chain(self.temporary.deadline())
+            .chain(self.briefs.worker_deadline())
+            .min()
     }
 
     /// Runs periodic session checks (such as the Antigravity silent-turn
-    /// watchdog) as of `now`.
+    /// watchdog and worktree rail panel sync) as of `now`.
     pub(crate) fn tick(&mut self, now: std::time::Instant) {
+        self.release_unused_pod();
+        self.retry_network(now);
+        self.poll_pod(now, false);
+        self.poll_inbox(now);
+        self.poll_auth_runner();
+        self.report_to_creator(now);
+        self.explain_sign_in(now);
+        if let Some(panels) = self.worktree_rail.poll(now)
+            && panels != self.transcript.worktree_rail_panels
+        {
+            self.emit(Change::WorktreeRailPanels { panels });
+        }
         let eligible = self.antigravity_quiet_after_reply();
         match self.watchdog.poll(now, eligible) {
             Some(watchdog::Action::Warn(after)) => {
@@ -510,6 +750,7 @@ impl<R: FnMut(Update)> Session<R> {
                     ),
                 );
                 self.emit(notice);
+                self.recovery.clear();
                 // Cancel the stuck turn without dropping any follow-up prompts
                 // the person queued behind it.
                 if let Some(session) = self.acp_session.clone()
@@ -522,43 +763,6 @@ impl<R: FnMut(Update)> Session<R> {
             }
             None => {}
         }
-    }
-
-    /// Whether an Antigravity turn has already streamed a reply and has no
-    /// pending permission or in-progress foreground tool call.
-    fn antigravity_quiet_after_reply(&self) -> bool {
-        if self.config.harness != Some(Agent::Antigravity)
-            || self.turn.is_none()
-            || !self.asked.is_empty()
-        {
-            return false;
-        }
-        let mut last_reply = false;
-        for entry in self.transcript.entries.iter().rev() {
-            match &entry.kind {
-                sheprd_chat_protocol::EntryKind::User { .. }
-                | sheprd_chat_protocol::EntryKind::Turn(_) => break,
-                sheprd_chat_protocol::EntryKind::Notice { .. } => continue,
-                sheprd_chat_protocol::EntryKind::Tool(tool)
-                    if matches!(
-                        tool.status,
-                        sheprd_chat_protocol::ToolStatus::Pending
-                            | sheprd_chat_protocol::ToolStatus::InProgress
-                    ) =>
-                {
-                    return false;
-                }
-                sheprd_chat_protocol::EntryKind::Agent { .. } if !last_reply => {
-                    last_reply = true;
-                }
-                _ => {
-                    if !last_reply {
-                        return false;
-                    }
-                }
-            }
-        }
-        last_reply
     }
 
     pub(crate) fn cursor(&self) -> Cursor {
@@ -574,6 +778,9 @@ impl<R: FnMut(Update)> Session<R> {
         if let Change::Truncate { before } = &change {
             self.keep_before_truncate(*before);
         }
+        // Clipped output is only the transcript's copy: the kept thread
+        // holds the whole entry, written before it was clipped.
+        self.keep_clipping(&change, self.compacting);
         if self.transcript.apply(&change).is_err() {
             // The session only emits changes made from its own transcript, so
             // one that does not fit is a bug; dropping it keeps every client
@@ -582,33 +789,32 @@ impl<R: FnMut(Update)> Session<R> {
         }
         if let Change::Truncate { before } = &change {
             self.projector.forget_before(*before);
+            let keep = self.keep.as_ref();
+            self.media
+                .prune_live_before(*before, |entry_id| keep.map(|k| k.saved_id(entry_id)));
         }
         if let Some(checkpoint) = &mut self.checkpoint {
             checkpoint.changed(&change);
         }
-        self.keep_mark(&change);
+        if !self.compacting {
+            self.keep_mark(&change);
+        }
         self.seq += 1;
+        self.entry_seqs.record(&change, self.seq);
         let size = change_size(&change);
-        while self.log.len() == LOG || (self.log_bytes + size > LOG_BYTES && !self.log.is_empty()) {
+        while self.log.len() == CATCH_UP as usize
+            || (self.log_bytes + size > LOG_BYTES && !self.log.is_empty())
+        {
             if let Some((_, old)) = self.log.pop_front() {
                 self.log_bytes -= change_size(&old);
             }
         }
         self.log_bytes += size;
         self.log.push_back((self.seq, change.clone()));
-        let message = ServerMessage::Change {
-            change: change.clone(),
-            cursor: self.cursor(),
-        };
         let before = self.remote_clients();
         // A client that cannot keep up is dropped; its connection closes and
         // it reconnects with its cursor.
-        self.subscribers.retain(
-            |subscriber| match subscriber.outbox.try_send(message.clone()) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            },
-        );
+        self.fan_out_change(&change);
         if matches!(
             change,
             Change::Push { .. } | Change::Append { .. } | Change::Replace { .. }
@@ -620,11 +826,17 @@ impl<R: FnMut(Update)> Session<R> {
                 count: self.remote_clients(),
             });
         }
-        self.report_activity();
+        self.report_standing();
         self.pictures_after(&change);
-        self.find_pull_requests(&change);
+        self.share(&change);
+        // Clipping an old call is no new work: it announces no pull request.
+        if !self.compacting {
+            self.observe_tool(&change);
+        }
         self.keep_after(&change);
         self.find_brief(&change);
+        self.observe_inbox(&change);
+        self.observe_worker(&change);
     }
 
     fn emit_all(&mut self, changes: impl IntoIterator<Item = Change>) {
@@ -633,8 +845,23 @@ impl<R: FnMut(Update)> Session<R> {
         }
     }
 
-    /// Drops the oldest entries once the transcript holds too many or too much.
+    /// Keeps the transcript within its bounds: clips old tool output first,
+    /// then drops the oldest entries if it still holds too many or too much.
     fn bound(&mut self) {
+        if self.compacting {
+            return;
+        }
+        let clipped = compact::compacted(&self.transcript.entries);
+        if let Some(last) = clipped.last() {
+            // The kept thread holds every entry whole: those still waiting
+            // to be written go before their output is clipped.
+            self.keep_before_truncate(sheprd_chat_protocol::EntryId(last.id.0 + 1));
+            self.compacting = true;
+            for entry in clipped {
+                self.emit(Change::Replace { entry });
+            }
+            self.compacting = false;
+        }
         let drop = keep_from(&self.transcript.entries);
         if drop > 0 {
             let before = self.transcript.entries[drop].id;
@@ -647,17 +874,11 @@ impl<R: FnMut(Update)> Session<R> {
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
-    fn report_activity(&mut self) {
-        let activity = if self.transcript.is_blocked() {
-            Activity::Blocked
-        } else if matches!(self.transcript.status, Status::Working) {
-            Activity::Working
-        } else {
-            Activity::Idle
-        };
-        if self.activity != Some(activity) {
-            self.activity = Some(activity);
-            (self.report)(Update::Activity(activity));
+    fn report_standing(&mut self) {
+        let standing = self.transcript.standing();
+        if self.standing != Some(standing) {
+            self.standing = Some(standing);
+            (self.report)(Update::Standing(standing));
         }
     }
 
@@ -674,68 +895,8 @@ impl<R: FnMut(Update)> Session<R> {
         // it was prepared with.
         self.steering
             .retain(|id, _| queued.iter().any(|waiting| waiting.id == *id));
+        self.hook_steer.retain_queued(&queued);
         self.emit(Change::Queue { queued });
-    }
-
-    fn attach(&mut self, attach: Attach) {
-        let Attach {
-            conn,
-            local,
-            outbox,
-            since,
-        } = attach;
-        let welcome = ServerMessage::Welcome {
-            agent: self.config.agent.clone(),
-            pane: self.config.pane.clone(),
-            version: VERSION,
-        };
-        if outbox.try_send(welcome).is_err() {
-            return;
-        }
-        let first = self.log.front().map_or(self.seq + 1, |(seq, _)| *seq);
-        let catch_up = since.filter(|since| {
-            since.epoch == self.epoch
-                && since.seq <= self.seq
-                && since.seq + 1 >= first
-                && self.seq - since.seq <= CATCH_UP
-        });
-        let sent = match catch_up {
-            Some(since) => {
-                self.log
-                    .iter()
-                    .filter(|(seq, _)| *seq > since.seq)
-                    .all(|(seq, change)| {
-                        outbox
-                            .try_send(ServerMessage::Change {
-                                change: change.clone(),
-                                cursor: Cursor {
-                                    epoch: self.epoch,
-                                    seq: *seq,
-                                },
-                            })
-                            .is_ok()
-                    })
-            }
-            None => outbox
-                .try_send(ServerMessage::Snapshot {
-                    cursor: self.cursor(),
-                    transcript: Box::new(self.transcript.clone()),
-                })
-                .is_ok(),
-        };
-        if !sent {
-            return;
-        }
-        self.subscribers.push(Subscriber {
-            conn,
-            local,
-            outbox,
-        });
-        if !local {
-            self.emit(Change::Clients {
-                count: self.remote_clients(),
-            });
-        }
     }
 
     fn detach(&mut self, conn: ConnId) {
@@ -777,6 +938,9 @@ impl<R: FnMut(Update)> Session<R> {
         let id = self.next_request;
         match self.outbox.request(id, method, params) {
             Ok(()) => {
+                if pending.changes_settings() {
+                    self.inbox_settings_requested();
+                }
                 self.pending.insert(id, pending);
                 true
             }
@@ -789,22 +953,19 @@ impl<R: FnMut(Update)> Session<R> {
 
     /// The session cannot continue: say why, and stop taking prompts.
     fn fail(&mut self, message: &str) {
+        self.recovery.clear();
+        self.cancel_sign_in();
         let notice = self
             .projector
             .notice(sheprd_chat_protocol::NoticeLevel::Error, message);
         self.emit(notice);
+        let restarts = self.restarts();
         self.status(Status::Failed {
             message: message.to_owned(),
+            restarts,
         });
         self.clear_queue();
         self.drop_guests(Rejection::NotReady);
-    }
-
-    fn clear_queue(&mut self) {
-        self.steering.clear();
-        if !self.transcript.queued.is_empty() {
-            self.queue_changed(Vec::new());
-        }
     }
 }
 
@@ -832,74 +993,6 @@ pub(crate) fn keep_from(entries: &[sheprd_chat_protocol::Entry]) -> usize {
         drop += 1;
     }
     drop
-}
-
-/// Roughly how many bytes an entry adds to a snapshot.
-pub(crate) fn entry_size(entry: &sheprd_chat_protocol::Entry) -> usize {
-    use sheprd_chat_protocol::{EntryKind, ToolContent};
-    match &entry.kind {
-        EntryKind::Notice {
-            answers,
-            details,
-            text,
-            ..
-        } => {
-            text.len()
-                + details.as_ref().map_or(0, String::len)
-                + answers
-                    .iter()
-                    .map(|answer| answer.question.len() + answer.answer.len())
-                    .sum::<usize>()
-        }
-        EntryKind::Tool(tool) => {
-            tool.title.len()
-                + tool.locations.iter().map(String::len).sum::<usize>()
-                + tool
-                    .content
-                    .iter()
-                    .map(|content| match content {
-                        ToolContent::Text { text } => text.len(),
-                        ToolContent::Diff { new, old, path } => {
-                            new.len() + old.as_ref().map_or(0, String::len) + path.len()
-                        }
-                        ToolContent::Terminal { id } => id.len(),
-                        ToolContent::Image { .. } => 0,
-                    })
-                    .sum::<usize>()
-        }
-        EntryKind::Turn(_) => 32,
-        // What went ahead of the person's words travels with them.
-        EntryKind::User { text, note, .. } => text.len() + note.as_ref().map_or(0, String::len),
-        kind => kind.text().map_or(0, str::len),
-    }
-}
-
-/// The image data an entry adds to a snapshot, counted apart from its text.
-fn entry_media(entry: &sheprd_chat_protocol::Entry) -> usize {
-    use sheprd_chat_protocol::{EntryKind, ToolContent};
-    match &entry.kind {
-        EntryKind::Image { image, .. } => image.data.len(),
-        EntryKind::Tool(tool) => tool
-            .content
-            .iter()
-            .map(|content| match content {
-                ToolContent::Image { image } => image.data.len(),
-                _ => 0,
-            })
-            .sum(),
-        _ => 0,
-    }
-}
-
-/// Roughly how many bytes a logged change holds.
-fn change_size(change: &Change) -> usize {
-    match change {
-        Change::Push { entry } | Change::Replace { entry } => {
-            entry_size(entry) + entry_media(entry)
-        }
-        Change::Append { text, .. } => text.len(),
-        _ => 64,
-    }
 }
 
 #[cfg(test)]

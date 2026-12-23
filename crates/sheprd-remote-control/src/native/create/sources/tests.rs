@@ -159,6 +159,7 @@ fn only_a_listed_linked_checkout_can_be_opened() {
         let status = sheprd_client::new_command("git")
             .current_dir(&repository)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -190,6 +191,9 @@ fn only_a_listed_linked_checkout_can_be_opened() {
     ));
     let sources = read_sources(&repository, &[]).unwrap();
     assert_eq!(sources.branches, vec!["free"]);
+    assert_eq!(sources.bases[0].name, "HEAD");
+    assert!(sources.bases.iter().any(|base| base.name == "side"));
+    assert!(sources.bases.iter().all(|base| valid_commit(&base.commit)));
     assert_eq!(sources.checkouts.len(), 1);
     let open = [linked.to_str().unwrap()];
     assert!(

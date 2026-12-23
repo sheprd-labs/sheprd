@@ -106,6 +106,13 @@ impl Remembered {
         self.modes.get(agent).map(String::as_str)
     }
 
+    /// The mode last chosen in any chat with `agent`, by its display name,
+    /// for a chat started with its first prompt already given, which
+    /// [`settle`] leaves alone, such as one the orchestrator dispatches.
+    pub(crate) fn of(agent: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.mode(agent).map(str::to_owned)
+    }
+
     /// Remembers `mode` for `agent`'s next chats.
     fn set(&mut self, agent: &str, mode: &str) {
         if !valid(agent, mode)
@@ -144,7 +151,7 @@ impl Remembered {
 
 /// The mode `command` chooses in a chat showing `transcript`, if it
 /// chooses one: through the agent's mode setting, or its older modes.
-fn chosen<'a>(transcript: &Transcript, command: &'a Command) -> Option<&'a str> {
+pub(super) fn chosen<'a>(transcript: &Transcript, command: &'a Command) -> Option<&'a str> {
     match command {
         Command::SetMode { id } => Some(id),
         Command::SetOption {
@@ -181,7 +188,7 @@ fn fresh(transcript: &Transcript) -> bool {
 
 /// The command that puts the chat in `mode`, unless it is in it already or
 /// its agent offers no such mode.
-fn switch_to(transcript: &Transcript, mode: &str) -> Option<Command> {
+pub(super) fn switch_to(transcript: &Transcript, mode: &str) -> Option<Command> {
     if let Some(option) = transcript.option(OptionCategory::Mode) {
         let OptionKind::Select { choices, current } = &option.kind else {
             return None;

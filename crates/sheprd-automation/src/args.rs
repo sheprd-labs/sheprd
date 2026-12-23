@@ -107,6 +107,70 @@ impl Site {
         Ok(number as u64)
     }
 
+    /// An optional whole number in `min..=max`, from a Luau number.
+    pub(crate) fn optional_whole(
+        self,
+        table: &Table,
+        field: &'static str,
+        min: u64,
+        max: u64,
+        range: &'static str,
+    ) -> mlua::Result<Option<u64>> {
+        match table.raw_get::<Value>(field)? {
+            Value::Nil => Ok(None),
+            _ => self.whole(table, field, min, max, range).map(Some),
+        }
+    }
+
+    /// An optional sequential list of up to `max_items` strings.
+    pub(crate) fn optional_text_list(
+        self,
+        table: &Table,
+        rule: Text,
+        max_items: usize,
+        range: &'static str,
+    ) -> mlua::Result<Option<Vec<String>>> {
+        let value = table.raw_get::<Value>(rule.field)?;
+        if matches!(value, Value::Nil) {
+            return Ok(None);
+        }
+        let Value::Table(list) = value else {
+            return Err(self.refuse(Problem::Type {
+                field: rule.field,
+                expected: "a list of strings, as in { \"...\" }",
+            }));
+        };
+        let mut count = 0usize;
+        for pair in list.pairs::<Value, Value>() {
+            let (key, _) = pair?;
+            let valid_index = match key {
+                Value::Integer(index) => index >= 1,
+                Value::Number(index) => index.fract() == 0. && index >= 1.,
+                _ => false,
+            };
+            if !valid_index {
+                return Err(self.refuse(Problem::Type {
+                    field: rule.field,
+                    expected: "a list of strings, as in { \"...\" }",
+                }));
+            }
+            count += 1;
+        }
+        let len = list.raw_len();
+        if count == 0 || count != len || count > max_items {
+            return Err(self.refuse(Problem::Range {
+                field: rule.field,
+                range,
+            }));
+        }
+        let mut items = Vec::with_capacity(count);
+        for index in 1..=count {
+            let entry = list.raw_get::<Value>(index)?;
+            items.push(self.text(entry, rule)?);
+        }
+        Ok(Some(items))
+    }
+
     /// A duration such as `30m`, between `min` and `max`.
     pub(crate) fn duration(
         self,
@@ -209,7 +273,7 @@ impl Text {
         if text.chars().any(|c| c.is_control() && !allowed(c)) {
             return Err(site.refuse(Problem::Control(self.field)));
         }
-        if text.chars().any(invisible) {
+        if text.chars().any(crate::invisible) {
             return Err(site.refuse(Problem::Format(self.field)));
         }
         let fits = match self.form {
@@ -245,49 +309,4 @@ fn is_reference(text: &str) -> bool {
         && !filled.contains("..")
         && !filled.contains("//")
         && !filled.contains("/.")
-}
-
-/// A line as it must be reviewed: in full, with control and invisible
-/// characters written as `\u{…}` so a terminal or label cannot hide or
-/// restyle them.
-pub fn visible(line: &str) -> String {
-    line.chars()
-        .map(|c| {
-            if (c.is_control() && c != '\t') || invisible(c) {
-                format!("\\u{{{:04x}}}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
-/// Characters that change how text reads without showing, or show as
-/// anything: format controls such as bidi overrides and zero-width joiners,
-/// line and paragraph separators, private use, unassigned code points, and
-/// the default-ignorable marks outside those categories. A plan must read
-/// as what runs.
-pub fn invisible(c: char) -> bool {
-    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
-    matches!(
-        c.general_category(),
-        GeneralCategory::Format
-            | GeneralCategory::LineSeparator
-            | GeneralCategory::ParagraphSeparator
-            | GeneralCategory::PrivateUse
-            | GeneralCategory::Surrogate
-            | GeneralCategory::Unassigned
-    ) || matches!(
-        c,
-        '\u{034f}'
-            | '\u{115f}'
-            | '\u{1160}'
-            | '\u{17b4}'
-            | '\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
 }

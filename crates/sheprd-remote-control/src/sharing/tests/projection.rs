@@ -6,6 +6,7 @@ use sheprd_chat_protocol::{
 
 use crate::sharing::{
     Content, History, Source,
+    projection::FIRST_ID,
     tests::{Fixture, agent, clock, snapshot},
 };
 
@@ -43,7 +44,7 @@ fn from_now_excludes_old_entries_even_after_their_content_changes_and_on_reconne
     assert_eq!(
         live.entries,
         [Entry {
-            id: EntryId(1),
+            id: EntryId(FIRST_ID),
             kind: agent("new reply")
         }]
     );
@@ -100,22 +101,33 @@ fn only_explicit_text_crosses_the_boundary() {
             image: Image {
                 data: "private-image".into(),
                 kind: ImageType::Png,
+                id: None,
+                byte_len: None,
             },
             caption: None,
         },
     );
     f.push(4, tool("private-tool-output"));
     f.push(5, agent("visible response"));
+    f.push(
+        6,
+        agent(
+            "Sign in first.\n:::oauth Sign in\nurl: https://private-login.test\n\
+             Then enter it.\ncode: private-code\n:::\n:::secret Key\nkey: private-key\n\
+             dest: private-dest\n:::",
+        ),
+    );
     f.transcript.auto_accept = true;
     f.transcript.clients = 99;
     f.transcript.status = Status::Failed {
         message: "private-diagnostic".into(),
+        restarts: false,
     };
     let (_, guest) = f.share(History::All, Content::default());
     let (cursor, transcript) = snapshot(f.read(&guest, None, 0).unwrap());
     assert_ne!(cursor.epoch, f.cursor.epoch);
     assert!(transcript.read_only);
-    assert_eq!(transcript.entries.len(), 2);
+    assert_eq!(transcript.entries.len(), 3);
     assert!(!transcript.auto_accept);
     assert_eq!(transcript.clients, 0);
     let bytes = serde_json::to_string(&transcript).unwrap();
@@ -123,6 +135,7 @@ fn only_explicit_text_crosses_the_boundary() {
     assert!(!bytes.contains("stable-agent-session"));
     assert!(bytes.contains("question"));
     assert!(bytes.contains("visible response"));
+    assert!(bytes.contains("Then enter it."));
 }
 
 #[test]
@@ -146,7 +159,7 @@ fn tools_require_opt_in_and_never_carry_local_file_or_terminal_handles() {
     let (_, transcript) = snapshot(f.read(&guest, None, 0).unwrap());
     let bytes = serde_json::to_string(&transcript).unwrap();
     assert!(bytes.contains("visible tool output"));
-    assert!(bytes.contains("shared-1"));
+    assert!(bytes.contains(r#""call_id":"shared-"#));
     assert!(!bytes.contains("private-"));
     assert!(!bytes.contains("920"));
 }
@@ -164,6 +177,7 @@ fn apply(current: &mut Transcript, update: Update) -> Cursor {
             cursor
         }
         Update::Unchanged { cursor } => cursor,
+        Update::Page { .. } => panic!("unrequested page"),
     }
 }
 
@@ -223,7 +237,7 @@ fn a_hidden_entry_becoming_visible_resets_the_public_id_space() {
     assert_ne!(cursor.epoch, next.epoch);
     assert_eq!(
         transcript.entries.iter().map(|e| e.id).collect::<Vec<_>>(),
-        [EntryId(1), EntryId(2)]
+        [EntryId(FIRST_ID), EntryId(FIRST_ID + 1)]
     );
 }
 
@@ -240,6 +254,22 @@ fn encoded_response_and_unicode_text_stay_bounded() {
     assert!(transcript.truncated);
     assert!(!transcript.entries.is_empty());
     assert!(transcript.entries.len() < f.transcript.entries.len());
+}
+
+#[test]
+fn large_luau_component_fences_survive_projection_up_to_component_limit() {
+    let mut f = Fixture::new();
+    let filler = "-- ".to_owned() + &"a".repeat(22 * 1024);
+    let source = format!(
+        "local ui = require(\"@sheprd/ui\")\n{filler}\nreturn sheprd.mod {{ view = function() return ui.text(\"ok\") end }}"
+    );
+    let message = sheprd_chat_protocol::component::message(&source);
+    assert!(message.len() > 16 * 1024 && message.len() < 32 * 1024);
+    f.push(1, agent(&message));
+    let (_, guest) = f.share(History::All, Content::default());
+    let (_, projected) = snapshot(f.read(&guest, None, 0).unwrap());
+    assert_eq!(projected.entries.len(), 1);
+    assert_eq!(projected.entries[0].kind, agent(&message));
 }
 
 #[test]

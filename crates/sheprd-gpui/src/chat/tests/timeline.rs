@@ -75,6 +75,7 @@ fn avatars_mark_where_the_speaker_changes(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let _stream = attach_with(&view, &program, conversation(false), cx);
+    overlay::show_tool_card(&view, &program, 3, cx);
     // The selector is borrowed for as long as the window, so it is leaked.
     let mut drawn = |selector: String| cx.debug_bounds(selector.leak()).is_some();
     for id in [1, 2] {
@@ -118,7 +119,7 @@ fn the_rail_shows_the_plan_and_changed_files_and_hides(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn nothing_to_show_means_no_rail(cx: &mut TestAppContext) {
+fn empty_chat_keeps_rail_toggle_available_on_demand(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let mut transcript = Transcript::new("Claude");
@@ -130,7 +131,17 @@ fn nothing_to_show_means_no_rail(cx: &mut TestAppContext) {
     };
     let _stream = attach_with(&view, &program, snapshot, cx);
     assert!(cx.debug_bounds("chat-rail").is_none());
-    assert!(cx.debug_bounds("chat-rail-toggle").is_none());
+    let toggle = cx.debug_bounds("chat-rail-toggle").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-rail").is_some());
+    assert!(cx.debug_bounds("chat-rail-empty").is_some());
+    // The header's panel button closes it; the rail has no close of its own.
+    assert!(cx.debug_bounds("chat-rail-close").is_none());
+    let toggle = cx.debug_bounds("chat-rail-toggle").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-rail").is_none());
 }
 
 #[gpui::test]

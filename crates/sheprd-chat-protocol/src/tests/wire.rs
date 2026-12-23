@@ -9,6 +9,11 @@ fn messages_use_stable_tagged_json() {
         revision: REVISION,
         since: None,
         version: VERSION,
+        drafts: false,
+        auth: false,
+        initial_tail: 0,
+        lazy_media: false,
+        viewed: false,
     };
     assert_eq!(
         serde_json::to_value(&hello).unwrap(),
@@ -96,6 +101,7 @@ fn a_snapshot_round_trips_every_entry_kind() {
     transcript.permissions = vec![permission(1)];
     transcript.status = Status::Failed {
         message: "boom".to_owned(),
+        restarts: false,
     };
     let message = ServerMessage::Snapshot {
         cursor: Cursor {
@@ -127,4 +133,111 @@ fn a_tool_start_is_optional_either_way() {
     };
     let sent = serde_json::to_value(&tool).unwrap();
     assert_eq!(serde_json::from_value::<Tool>(sent).unwrap(), tool);
+}
+
+#[test]
+fn load_history_command_and_history_page_round_trip() {
+    let id = CommandId::random();
+    let request = ClientMessage::Command {
+        command: Command::LoadHistory {
+            before: EntryId(42),
+            limit: 100,
+        },
+        id,
+    };
+    let encoded = encode_frame(&request).unwrap();
+    assert_eq!(
+        read_frame::<_, ClientMessage>(&mut encoded.as_slice()).unwrap(),
+        Some(request)
+    );
+
+    let default_limit: Command =
+        serde_json::from_value(json!({"command": "load_history", "before": 7})).unwrap();
+    assert_eq!(
+        default_limit,
+        Command::LoadHistory {
+            before: EntryId(7),
+            limit: 0,
+        }
+    );
+
+    let reply = ServerMessage::History {
+        id,
+        entries: vec![user(1, "hello"), agent(2, "world")],
+        has_more: true,
+        trimmed: false,
+    };
+    let value = serde_json::to_value(&reply).unwrap();
+    assert!(value.get("trimmed").is_none());
+    let encoded = encode_frame(&reply).unwrap();
+    assert_eq!(
+        read_frame::<_, ServerMessage>(&mut encoded.as_slice()).unwrap(),
+        Some(reply)
+    );
+}
+
+#[test]
+fn a_snapshot_keeps_the_restored_entries_of_a_resumed_session() {
+    // JSON writes the map's keys as text. Inside the tagged message serde
+    // buffers the frame, and before the fix it rejected the key "1".
+    let mut transcript = Transcript::new("Claude");
+    transcript.session = Some(SessionInfo {
+        restored_entries: [(EntryId(1), EntryId(7)), (EntryId(195), EntryId(9))]
+            .into_iter()
+            .collect(),
+        can_steer: false,
+        continued: None,
+        cwd: None,
+        id: "s".to_owned(),
+        title: None,
+    });
+    let message = ServerMessage::Snapshot {
+        cursor: Cursor {
+            epoch: uuid::Uuid::new_v4(),
+            seq: 1,
+        },
+        transcript: Box::new(transcript),
+    };
+    let bytes = encode_frame(&message).unwrap();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains(r#""restored_entries":{"1":7,"195":9}"#),
+        "the wire format stays the same"
+    );
+    assert_eq!(
+        read_frame::<_, ServerMessage>(&mut bytes.as_slice()).unwrap(),
+        Some(message)
+    );
+}
+
+#[test]
+fn restored_entry_keys_must_be_the_digits_of_an_id() {
+    let snapshot = |keys: &str| {
+        let mut transcript = serde_json::to_value(Transcript::new("Claude")).unwrap();
+        transcript["session"] =
+            serde_json::from_str(&format!(r#"{{"id":"s","restored_entries":{{{keys}}}}}"#))
+                .unwrap();
+        let message = json!({
+            "type": "snapshot",
+            "cursor": {"epoch": uuid::Uuid::nil(), "seq": 1},
+            "transcript": transcript,
+        });
+        serde_json::from_value::<ServerMessage>(message)
+    };
+    let restored = |message: ServerMessage| match message {
+        ServerMessage::Snapshot { transcript, .. } => transcript.session.unwrap().restored_entries,
+        other => panic!("not a snapshot: {other:?}"),
+    };
+    let map = restored(snapshot(r#""0":1,"18446744073709551615":2"#).unwrap());
+    assert_eq!(map.get(&EntryId(0)), Some(&EntryId(1)));
+    assert_eq!(map.get(&EntryId(u64::MAX)), Some(&EntryId(2)));
+    for keys in [
+        r#""1":7,"01":9"#,
+        r#""+1":9"#,
+        r#""-1":9"#,
+        r#""":9"#,
+        r#"" 1":9"#,
+        r#""18446744073709551616":9"#,
+    ] {
+        assert!(snapshot(keys).is_err(), "accepted {keys}");
+    }
 }

@@ -36,25 +36,24 @@ impl SheprdWindow {
             .enumerate()
             .map(|(index, endpoint)| {
                 let selected = index == self.selected_endpoint;
-                // The selected host's live state is the window's own.
-                let status = match endpoint.status() {
-                    "online" | "connecting" if selected => {
-                        if self.live.status.is_connected() {
-                            "online"
-                        } else {
-                            "connecting"
-                        }
-                    }
-                    status => status,
-                };
+                let (route, routes) = endpoint
+                    .routes
+                    .as_ref()
+                    .map(|routes| {
+                        let (active, candidates) = routes.to_protocol_info();
+                        (Some(active), candidates)
+                    })
+                    .unwrap_or_else(|| (None, Vec::new()));
                 HostInfo {
                     id: endpoint.id.clone(),
                     label: endpoint.label.clone(),
-                    status: status.to_owned(),
+                    status: self.endpoint_status(index).to_owned(),
                     selected,
                     muted: mutes.is_some_and(|mutes| mutes.host(&endpoint.id)),
                     tags: self.device_tags.of(&endpoint.id).to_vec(),
                     update: self.remote_update_offer(endpoint),
+                    route,
+                    routes,
                 }
             })
             .collect()
@@ -95,7 +94,7 @@ pub(super) fn status(_: &Caller, cx: &mut App) -> Response {
         version: APP_VERSION.to_owned(),
         protocol: PROTOCOL_VERSION,
         pid: std::process::id(),
-        browser_tabs: crate::browser::EMBEDDED,
+        browser_tabs: crate::browser::embedded(),
         windows: windows(cx),
     })
 }
@@ -128,7 +127,7 @@ pub(super) fn app(call: Call<AppOp>, cx: &mut App) -> Response {
             let timer = cx.background_executor().clone();
             cx.spawn(async move |cx| {
                 timer.timer(QUIT_DELAY).await;
-                cx.update(|cx| cx.quit());
+                cx.update(crate::machine::request_quit);
             })
             .detach();
             Response::done("Quitting Sheprd; Herdr and its terminals keep running")
@@ -287,20 +286,34 @@ pub(super) fn window(call: Call<WindowOp>, cx: &mut App) -> Response {
     }
 }
 
-pub(super) fn ui(call: Call<UiOp>, cx: &mut App) -> Response {
-    if matches!(call.op, UiOp::Settings { .. } | UiOp::Guide { .. }) {
-        let handle = match window_for(&call.caller, cx) {
-            Ok(handle) => handle,
-            Err(response) => return response,
-        };
-        let source = match handle.update(cx, |_, _, cx| cx.entity().downgrade()) {
-            Ok(source) => source,
-            Err(_) => return Response::error(ErrorCode::NoWindow, "The window closed"),
-        };
-        return crate::settings_window::guidance::apply(source, call.op, cx);
+/// Answers `incoming`, for Settings once its window is open.
+pub(super) fn serve_ui(call: Call<UiOp>, incoming: super::socket::Incoming, cx: &mut App) {
+    if !matches!(
+        call.op,
+        UiOp::Settings { .. } | UiOp::Guide { .. } | UiOp::Mcp { .. }
+    ) {
+        return incoming.respond(ui(call, cx));
     }
+    let source = window_for(&call.caller, cx).and_then(|handle| {
+        handle
+            .update(cx, |_, _, cx| cx.entity().downgrade())
+            .map_err(|_| Response::error(ErrorCode::NoWindow, "The window closed"))
+    });
+    match source {
+        Ok(source) => crate::settings_window::guidance::apply(
+            source,
+            call.op,
+            |response| incoming.respond(response),
+            cx,
+        ),
+        Err(response) => incoming.respond(response),
+    }
+}
+
+/// Answers what needs no other window opened first.
+fn ui(call: Call<UiOp>, cx: &mut App) -> Response {
     in_window(&call.caller, cx, |view, window, cx| match call.op {
-        UiOp::Settings { .. } | UiOp::Guide { .. } => {
+        UiOp::Settings { .. } | UiOp::Guide { .. } | UiOp::Mcp { .. } => {
             Response::error(ErrorCode::InvalidRequest, "Invalid UI operation")
         }
         UiOp::Traces {} => traces_reply(view),
@@ -362,6 +375,28 @@ pub(super) fn ui(call: Call<UiOp>, cx: &mut App) -> Response {
             }
             view.show_activity_panel(panel, window, cx);
             Response::done(format!("Showing {}", panel.name()))
+        }
+        UiOp::Tour { chapter } => {
+            let chapter = chapter.unwrap_or_default();
+            if !view.config.features.onboarding_tour {
+                return Response::error(
+                    ErrorCode::Unsupported,
+                    "The welcome tour is turned off: [features] onboarding_tour = false",
+                );
+            }
+            if view.hosted {
+                return Response::error(
+                    ErrorCode::Unsupported,
+                    "The tour shows in the classic window, not in Moonframe",
+                );
+            }
+            if !view.open_tour(chapter, window, cx) {
+                return Response::error(
+                    ErrorCode::WindowBusy,
+                    "A dialog or an agent's card is open in the window",
+                );
+            }
+            Response::done(format!("Showing the tour at {}", chapter.name()))
         }
         UiOp::AgentGroups => agent_groups(view),
         UiOp::AgentGroup { name } => pick_agent_group(view, name, cx),

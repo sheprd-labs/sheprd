@@ -1,11 +1,11 @@
-//! Where a relay is: the default ones Sheprd ships or a private one the
-//! user runs. Parsed once at the boundary (a setting, a pairing payload),
+//! Where a relay is: one an app ships with, or a private one its user
+//! runs. Parsed once at the boundary (a setting, a pairing payload),
 //! then used to build the relay's URLs.
 //!
 //! Accepted forms, all normalized to `https://HOST[:PORT][/PREFIX/]`:
 //!
 //! - `relay.example.org` or `relay.example.org:8443` (https implied)
-//! - `https://relay.example.org/sheprd`, behind a proxy that strips the
+//! - `https://relay.example.org/acme`, behind a proxy that strips the
 //!   prefix
 //! - `wss://relay.example.org`, the same as `https://`
 //! - `http://` or `ws://` only for this computer, a private address, or a
@@ -135,6 +135,29 @@ impl Endpoint {
     #[must_use]
     pub fn info(&self) -> Url {
         self.http("v1/info")
+    }
+
+    /// An install link's page ([`crate::install`]): `secret` is its 32
+    /// bytes, base64url, and `query` the app's ([`crate::install::App::query`]).
+    #[must_use]
+    pub fn install(&self, route: &RouteId, secret: &str, query: &str) -> Url {
+        let mut url = self.http(&format!("install/{route}/{secret}"));
+        url.set_query(Some(query));
+        url
+    }
+
+    /// The manifest an install link's page points iOS at.
+    #[must_use]
+    pub fn install_manifest(&self, route: &RouteId, secret: &str, query: &str) -> Url {
+        let mut url = self.http(&format!("install/{route}/{secret}/manifest.plist"));
+        url.set_query(Some(query));
+        url
+    }
+
+    /// The package an Android install link's page points the browser at.
+    #[must_use]
+    pub fn install_apk(&self, route: &RouteId, secret: &str) -> Url {
+        self.http(&format!("install/{route}/{secret}/app.apk"))
     }
 
     /// The listener's control socket.
@@ -286,9 +309,25 @@ impl<'de> Deserialize<'de> for Endpoint {
 /// saving it, and learn how to reach it over QUIC.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Info {
+    /// This relay holds shared sessions' sealed invitations
+    /// ([`crate::wire::Message::Invitation`]), so their links can be short.
+    #[serde(default)]
+    pub invitations: bool,
+    /// This relay holds shared sessions' link-preview cards
+    /// ([`crate::wire::Message::Card`]) and names them to link previewers.
+    #[serde(default)]
+    pub cards: bool,
+    /// This relay serves install links, which install an iOS app a
+    /// computer shares over the air ([`crate::install`]).
+    #[serde(default)]
+    pub install_links: bool,
     /// This relay serves the same-origin v0 browser guest.
     #[serde(default)]
     pub share_viewer: bool,
+    /// Longest lifetime (in seconds) this relay holds encrypted static session
+    /// snapshots, when enabled (`None` when disabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_share_max_secs: Option<u32>,
     /// Whether listeners must present the operator's token. Dialers never
     /// need one.
     pub listen_token: bool,
@@ -304,6 +343,16 @@ pub struct Info {
     /// its own public name.
     #[serde(default)]
     pub websocket: bool,
+    /// Where this relay's web shares are reached, when it offers them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<WebInfo>,
+}
+
+/// The relay's web shares: browsers reach a listener's share at
+/// `SHARE.HOST.ZONE` ([`crate::web_share`]).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WebInfo {
+    pub zone: String,
 }
 
 /// The relay's QUIC side: the UDP port on the endpoint's host, and the
@@ -334,4 +383,18 @@ pub fn encode_pin(pin: &[u8; 32]) -> String {
 pub const PROTOCOL: u8 = 1;
 
 /// On HTTP 403, distinguishes an address ban from a proxy or origin policy.
+/// The relay sends it beside [`NEUTRAL_BAN_HEADER`]; it is the deprecated
+/// alias, kept because existing clients look for it alone.
 pub const BAN_HEADER: &str = "sheprd-relay-banned";
+/// The ban marker new clients look for. Relays older than it send only
+/// [`BAN_HEADER`], so a client checks both ([`is_ban`]).
+pub const NEUTRAL_BAN_HEADER: &str = "relay-banned";
+
+/// Whether an HTTP 403's headers mark an address ban: either header set
+/// to `1`. `header` looks a header up by its lowercase name.
+#[must_use]
+pub fn is_ban<'a>(header: impl Fn(&str) -> Option<&'a str>) -> bool {
+    [NEUTRAL_BAN_HEADER, BAN_HEADER]
+        .into_iter()
+        .any(|name| header(name).is_some_and(|value| value.trim() == "1"))
+}

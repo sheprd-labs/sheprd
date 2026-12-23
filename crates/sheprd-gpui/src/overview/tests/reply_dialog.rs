@@ -172,3 +172,48 @@ fn a_reply_written_before_its_pane_changed_hands_is_not_queued(cx: &mut gpui::Te
     click(cx, "overview-reply-submit");
     assert!(cx.update(|_, cx| view.read(cx).overview.replies.is_empty()));
 }
+
+#[gpui::test]
+fn a_queued_reply_shows_on_its_card_and_in_the_inspector(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    let blocked = write_reply(&view, cx, "use the second option");
+    click(cx, "overview-reply-submit");
+    click(cx, "overview-mode-board");
+    let card = bounds(cx, format!("overview-card-{blocked}")).unwrap();
+    let notes = bounds(cx, format!("overview-card-notes-{blocked}")).unwrap();
+    assert!(card.contains(&notes.center()));
+    click(cx, format!("overview-card-{blocked}"));
+    let inspector = cx.debug_bounds("overview-inspector").unwrap();
+    let cancel = bounds(cx, "overview-reply-cancel-0").unwrap();
+    assert!(
+        card.contains(&cancel.center()) || inspector.contains(&cancel.center()),
+        "it can be cancelled where it was queued"
+    );
+    let _ = view;
+}
+
+#[gpui::test]
+fn inline_reply_in_peek_drawer_queues_without_opening_modal(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = fixture(cx);
+    let blocked = row(&view, cx, State::Blocked);
+    set_target(&view, cx, ConnectTarget::Local);
+    click(cx, format!("overview-row-{blocked}"));
+    cx.update(|_, cx| {
+        let input = view.read(cx).overview.inline_reply.clone();
+        input.update(cx, |field, cx| field.set_text_at("ship it", 7, cx));
+    });
+    draw(cx);
+    click(cx, "overview-inspector-reply");
+    assert!(cx.debug_bounds("overview-reply-dialog").is_none());
+    assert!(bounds(cx, "overview-reply-0").is_some());
+    assert_eq!(
+        cx.update(|_, cx| view
+            .read(cx)
+            .overview
+            .inline_reply
+            .read(cx)
+            .text()
+            .to_owned()),
+        ""
+    );
+}

@@ -26,6 +26,43 @@ fn show(view: &Entity<SettingsWindow>, section: Section, cx: &mut VisualTestCont
 }
 
 #[gpui::test]
+fn transcription_providers_ask_for_an_address_only_when_compatible(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    cx.simulate_resize(size(px(960.), px(1000.)));
+    show(&view, Section::Voice, cx);
+    assert!(cx.debug_bounds("voice-transcription-key").is_none());
+    // OpenAI, then OpenAI-compatible.
+    for (selector, address) in [
+        ("voice-transcriber-0", false),
+        ("voice-transcriber-6", true),
+    ] {
+        let point = cx
+            .debug_bounds("voice-transcription-change")
+            .unwrap()
+            .center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        let point = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("voice-transcription-key").is_some());
+        assert!(cx.debug_bounds("voice-transcription-model").is_some());
+        assert_eq!(
+            cx.debug_bounds("voice-transcription-address").is_some(),
+            address
+        );
+        assert!(cx.debug_bounds("voice-transcription-save").is_some());
+        let point = cx.debug_bounds("voice-sheet-close").unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("voice-transcription-key").is_none());
+    }
+}
+
+#[gpui::test]
 fn voice_providers_show_their_account_controls(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
     cx.simulate_resize(size(px(960.), px(1000.)));
@@ -36,9 +73,11 @@ fn voice_providers_show_their_account_controls(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     draw(cx);
     assert!(cx.debug_bounds("voice-option-0").is_none());
+    // ElevenLabs, OpenAI, Gemini, Deepgram, OpenRouter, in `Provider::ALL`'s order.
     for (selector, sign_in, voices) in [
-        ("voice-option-3", true, false),
+        ("voice-option-4", true, false),
         ("voice-option-0", false, true),
+        ("voice-option-3", false, false),
         ("voice-option-2", false, false),
         ("voice-option-1", false, false),
     ] {
@@ -62,12 +101,66 @@ fn voice_providers_show_their_account_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_custom_speaking_voice_asks_for_its_address_and_model(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    cx.simulate_resize(size(px(960.), px(1000.)));
+    show(&view, Section::Voice, cx);
+    // OpenAI, then a service at an address of the user's own, in
+    // `Provider::ALL`'s order.
+    for (selector, named) in [("voice-option-1", false), ("voice-option-5", true)] {
+        let point = cx.debug_bounds("voice-change").unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        let point = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("voice-key").is_some());
+        assert_eq!(cx.debug_bounds("voice-address").is_some(), named);
+        assert_eq!(cx.debug_bounds("voice-model").is_some(), named);
+        // Discover queries a service at an address of the user's own, and only
+        // for such a provider; it now sits above the Model field it fills.
+        assert_eq!(cx.debug_bounds("voice-discover").is_some(), named);
+        if named {
+            // The Custom dialog makes Model and Voice editable comboboxes and
+            // drops the separate voice picker button.
+            let discover_y = cx.debug_bounds("voice-discover").unwrap().center().y;
+            let model_y = cx.debug_bounds("voice-model-combo").unwrap().center().y;
+            assert!(discover_y < model_y, "Discover should sit above Model");
+            assert!(cx.debug_bounds("voice-combo").is_some());
+            assert!(cx.debug_bounds("voice-choice").is_none());
+        } else {
+            // Other providers keep the plain model input and the voice picker.
+            assert!(cx.debug_bounds("voice-model-combo").is_none());
+            assert!(cx.debug_bounds("voice-combo").is_none());
+            assert!(cx.debug_bounds("voice-choice").is_some());
+        }
+        let point = cx.debug_bounds("voice-sheet-close").unwrap().center();
+        cx.simulate_click(point, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("voice-key").is_none());
+    }
+}
+
+#[gpui::test]
 fn behaviour_pages_route_every_row_to_its_preference(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
     let edits = view.update(cx, |view, _| recording(view));
     cx.simulate_resize(size(px(960.), px(2000.)));
     let delay = view.read_with(cx, |view, _| view.config.notifications.delay_seconds);
     for (section, selector, expected) in [
+        (
+            Section::Sound,
+            "sound-enabled-toggle",
+            Preference::SoundEnabled(false),
+        ),
+        (
+            Section::Sound,
+            "sound-orc-select",
+            Preference::SoundTheme(crate::config::SoundTheme::Orc),
+        ),
         (
             Section::StatusBar,
             "status-system-load-toggle",
@@ -82,6 +175,12 @@ fn behaviour_pages_route_every_row_to_its_preference(cx: &mut TestAppContext) {
             Section::General,
             "general-ports-toggle",
             Preference::ShowListeningPorts(false),
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            Section::General,
+            "general-xwayland-toggle",
+            Preference::UseXwayland(true),
         ),
         (
             Section::General,
@@ -296,16 +395,15 @@ fn shared_rows_say_why_they_are_disabled(cx: &mut TestAppContext) {
                 "tabs-pane-history-reason",
             ],
         ),
-        (
-            Section::Notifications,
-            &["notif-delivery-reason", "notif-sound-reason"],
-        ),
+        // Delivery is Sheprd's own setting, so only the sound waits.
+        (Section::Notifications, &["notif-sound-reason"]),
     ] {
         show(&view, section, cx);
         for id in ids {
             assert!(cx.debug_bounds(id).is_some(), "{id}");
         }
     }
+    assert!(cx.debug_bounds("notif-delivery-reason").is_none());
     view.update(cx, |view, _| {
         view.shared = Some(herdr_settings::Settings::parse_text("").unwrap());
     });
@@ -382,4 +480,24 @@ fn shared_controls_hold_while_a_save_is_in_flight(cx: &mut TestAppContext) {
         assert!(view.save_completion.is_none());
         assert!(!view.shared.as_ref().unwrap().copy_on_select);
     });
+}
+
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+#[gpui::test]
+fn the_inbox_shortcut_row_follows_what_became_of_the_shortcut(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    show(&view, Section::Notifications, cx);
+    let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = redraws.clone();
+    let _changes = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    // A main window takes the shortcut after the save was drawn.
+    cx.update(|_, cx| crate::inbox::shortcut::unsupported(cx));
+    cx.run_until_parked();
+    assert!(redraws.get() > 0);
+    show(&view, Section::General, cx);
+    cx.run_until_parked();
+    redraws.set(0);
+    cx.update(|_, cx| crate::inbox::shortcut::unsupported(cx));
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 0);
 }

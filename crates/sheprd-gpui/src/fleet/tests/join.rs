@@ -108,9 +108,9 @@ fn the_member_named_leads_and_the_others_keep_their_order() {
 #[test]
 fn a_machine_in_another_fleet_is_asked_rarely() {
     let (elsewhere, now) = link(Standing::Elsewhere, Duration::from_secs(600), &[]);
-    assert!(!elsewhere.due(&[], now));
+    assert!(!elsewhere.due("m", &[], now).is_some());
     let (elsewhere, now) = link(Standing::Elsewhere, OUTSIDE, &[]);
-    assert!(elsewhere.due(&[], now));
+    assert!(elsewhere.due("m", &[], now).is_some());
 }
 
 #[test]
@@ -166,14 +166,12 @@ fn a_proven_live_host_with_no_log_triggers_handover_while_removed_hosts_do_not()
     let applied = |fleet: &str, heads: Vec<String>, signer: Option<&str>| Applied {
         fleet: fleet.to_owned(),
         heads,
-        ops: Vec::new(),
-        refused: 0,
-        more: false,
         proof: signer.map(|id| Proof {
             certificate: id.to_owned(),
             key: String::new(),
             signature: String::new(),
         }),
+        ..Applied::default()
     };
     let prove = |theirs: &Applied, _nonce: &str, hosts: &[String]| {
         let id = &theirs.proof.as_ref()?.certificate;
@@ -188,26 +186,43 @@ fn a_proven_live_host_with_no_log_triggers_handover_while_removed_hosts_do_not()
             &our_fleet,
             std::slice::from_ref(&host),
             &[],
+            &[],
             prove,
         )
         .unwrap(),
         Asked::MissingLog(host.clone())
     );
-    // Removed host answering with no fleet -> NotInFleet (never handed log).
-    assert!(matches!(
+    // Removed host answering with no fleet -> Removed (never handed log or auto-invited).
+    assert_eq!(
         classify_answer_with(
             empty.clone(),
             "n1",
             &our_fleet,
             &[],
             std::slice::from_ref(&host),
+            &[],
             prove,
-        ),
-        Err(Error::NotInFleet)
-    ));
+        )
+        .unwrap(),
+        Asked::Removed(host.clone())
+    );
+    // Removed member answering with no fleet -> Removed (never handed log or auto-invited).
+    assert_eq!(
+        classify_answer_with(
+            empty.clone(),
+            "n1",
+            &our_fleet,
+            &[],
+            &[],
+            std::slice::from_ref(&host),
+            prove,
+        )
+        .unwrap(),
+        Asked::Removed(host.clone())
+    );
     // Stranger answering with no fleet -> NotInFleet.
     assert!(matches!(
-        classify_answer_with(empty, "n1", &our_fleet, &["other".into()], &[], prove),
+        classify_answer_with(empty, "n1", &our_fleet, &["other".into()], &[], &[], prove),
         Err(Error::NotInFleet)
     ));
     // Live host answering for our fleet -> Fleet.
@@ -219,10 +234,11 @@ fn a_proven_live_host_with_no_log_triggers_handover_while_removed_hosts_do_not()
             &our_fleet,
             std::slice::from_ref(&host),
             &[],
+            &[],
             prove,
         )
         .unwrap(),
-        Asked::Fleet(joined, host.clone())
+        Asked::Fleet(Box::new(joined), host.clone())
     );
     // Unproven host claiming our fleet -> Unproven.
     let unproven = applied(&our_fleet, vec!["h1".into()], None);
@@ -233,6 +249,7 @@ fn a_proven_live_host_with_no_log_triggers_handover_while_removed_hosts_do_not()
             &our_fleet,
             std::slice::from_ref(&host),
             &[],
+            &[],
             prove,
         )
         .unwrap(),
@@ -241,7 +258,7 @@ fn a_proven_live_host_with_no_log_triggers_handover_while_removed_hosts_do_not()
     // Another fleet -> OtherFleet.
     let elsewhere = applied(&"e".repeat(64), vec!["h2".into()], Some(&host));
     assert!(matches!(
-        classify_answer_with(elsewhere, "n3", &our_fleet, &[host], &[], prove),
+        classify_answer_with(elsewhere, "n3", &our_fleet, &[host], &[], &[], prove),
         Err(Error::OtherFleet)
     ));
 }

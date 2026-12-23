@@ -7,13 +7,29 @@ import Testing
 struct RepositoriesTests {
     @Test func decodesLoadAndWorktrees() throws {
         guard case let .home(home) = try WireTests.event("home") else { Issue.record("not home"); return }
-        #expect(home.load == Home.Load(cores: 10, cpu: 47, load5Tenths: 42, memory: 67))
+        #expect(home.load == Home.Load(cores: 10, cpu: 47, load5Tenths: 42, memory: 67, memoryBytes: 34_359_738_368))
+        #expect(home.load?.memoryTotal?.hasPrefix("32") == true)
+        #expect(Home.Load(cpu: 1, memory: 1).memoryTotal == nil)
         #expect(home.working == 2)
         let agents = home.workspaces.flatMap(\.terminals).compactMap(\.agent)
         #expect(agents.contains { $0.changedMs == 1_770_000_000_000 })
         #expect(home.workspaces[0].worktree == Home.Worktree(key: "/work/.git", label: "work", linked: false))
         #expect(home.workspaces[1].worktree == nil)
         #expect(home.workspaces[2].worktree?.linked == true)
+    }
+
+    @Test func homeDiskSpace() throws {
+        let json = #"{"cpu":10,"memory":50,"disk":{"available":40000000000,"total":1000000000000}}"#
+        let load = try JSONDecoder().decode(Home.Load.self, from: Data(json.utf8))
+        let disk = try #require(load.disk)
+        #expect(disk.usedPercent == 96)
+        #expect(disk.freeSpace.hasPrefix("40"))
+        #expect(Home.Load.Disk(available: 0, total: 1000).usedPercent == 100)
+        #expect(Home.Load.Disk(available: 1, total: 1000).usedPercent == 99)
+        #expect(Home.Load.Disk(available: 1000, total: 1000).usedPercent == 0)
+        #expect(Home.Load.Disk(available: 0, total: 0).usedPercent == nil)
+        #expect(Home.Load.Disk(available: 2, total: 1).usedPercent == nil)
+        #expect(Home.Load.Disk(available: -1, total: 1).usedPercent == nil)
     }
 
     @Test func groupsTheFixturesWorktreesUnderTheirRepository() throws {
@@ -67,7 +83,7 @@ struct RepositoriesTests {
         #expect(groups[1].repositories.map(\.label) == ["moltis"])
     }
 
-    @Test func keepsARepositoryInTwoSessionsApartAndHerdr2First() {
+    @Test func keepsARepositoryInTwoSessionsApartAndHerdr2WithThePrimary() {
         let worktree = Home.Worktree(key: "k", label: "repo", linked: false)
         let home = Self.home([
             Self.workspace("a", worktree: worktree, session: "coding"),
@@ -75,8 +91,20 @@ struct RepositoriesTests {
             Self.workspace("c", worktree: worktree, session: "pilots"),
         ])
         let groups = home.sessionGroups
-        #expect(groups.map(\.name) == [nil, "coding", "pilots"])
-        #expect(groups.map { $0.repositories.flatMap(\.workspaces).map(\.id) } == [["b"], ["a"], ["c"]])
+        #expect(groups.map(\.name) == ["coding", "pilots"])
+        #expect(groups.map { $0.repositories.flatMap(\.workspaces).map(\.id) } == [["a", "b"], ["c"]])
+    }
+
+    @Test func listsAHerdr2WorktreeUnderItsHerdr1RepositoryWithSeveralSessions() {
+        let home = Self.home([
+            Self.workspace("main", worktree: .init(key: "k", label: "repo", linked: false), session: "default"),
+            Self.workspace("other", session: "pilots"),
+            Self.workspace("space", worktree: .init(key: "k", label: "repo", linked: true)),
+        ])
+        let groups = home.sessionGroups
+        #expect(groups.map(\.name) == ["default", "pilots"])
+        #expect(groups[0].repositories.map(\.label) == ["repo"])
+        #expect(groups[0].repositories[0].workspaces.map(\.id) == ["main", "space"])
     }
 
     @Test func aNewWorktreeStartsInItsCheckoutsSessionUnderNoHeader() {
@@ -120,10 +148,27 @@ struct RepositoriesTests {
     @Test func tellsALoadChangeFromAWorkspaceChange() throws {
         guard case let .home(home) = try WireTests.event("home") else { Issue.record("not home"); return }
         var busier = home
-        busier.load = Home.Load(cpu: 90, memory: 67)
+        busier.load?.cpu = 90
+        busier.load?.load5Tenths = 80
+        busier.load?.memory = 70
         #expect(home.sameApartFromLoad(busier))
         busier.workspaces.removeLast()
         #expect(!home.sameApartFromLoad(busier))
+    }
+
+    /// The hardware sizes are kept for the computer's page offline, so a
+    /// home that first brings them, or changes them, is saved.
+    @Test func tellsAHardwareChangeFromAUsageChange() throws {
+        guard case let .home(home) = try WireTests.event("home") else { Issue.record("not home"); return }
+        var unread = home
+        unread.load = nil
+        #expect(!unread.sameApartFromLoad(home))
+        var resized = home
+        resized.load?.memoryBytes = 68_719_476_736
+        #expect(!home.sameApartFromLoad(resized))
+        resized = home
+        resized.load?.cores = 12
+        #expect(!home.sameApartFromLoad(resized))
     }
 
     static func home(_ workspaces: [Home.Workspace]) -> Home {

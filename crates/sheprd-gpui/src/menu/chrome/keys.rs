@@ -4,11 +4,64 @@
 
 use crate::{
     SheprdWindow, actions,
+    config::Theme,
     menu::{Page, WorkspaceAction},
 };
-use gpui::*;
+use gpui::{prelude::*, *};
+
+/// [`SheprdWindow::explicit_confirmation`] for any view: `button` takes
+/// `confirm`, which F6 focuses, and gives focus back to `owner` on click.
+pub(crate) fn explicit_confirmation(
+    button: Stateful<Div>,
+    theme: &Theme,
+    confirm: &FocusHandle,
+    owner: FocusHandle,
+) -> Stateful<Div> {
+    let ring = rgb(theme.primary());
+    button
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_color(rgb(theme.muted))
+                .child(crate::i18n::fl!("menu-chrome-confirm-shortcut")),
+        )
+        .aria_keyshortcuts("F6")
+        .track_focus(confirm)
+        .capture_key_down(|event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && (event.is_held || event.keystroke.modifiers != Modifiers::default())
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        })
+        .focus_visible(move |style| {
+            style.shadow(vec![BoxShadow {
+                color: ring.into(),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: true,
+            }])
+        })
+        // Return focus before the action replaces or removes this button.
+        .on_click(move |_, window, cx| window.focus(&owner, cx))
+}
 
 impl SheprdWindow {
+    /// A prompt that can appear while someone is typing must receive a deliberate
+    /// F6 before its affirmative button can be activated from the keyboard.
+    pub(crate) fn explicit_confirmation(&self, button: Stateful<Div>) -> Stateful<Div> {
+        explicit_confirmation(
+            button,
+            &self.theme,
+            &self.menu.confirm_focus,
+            self.menu.focus.clone(),
+        )
+    }
+
     /// An Edit menu item while a menu page holds focus. Only the targets the
     /// overlay's key handler gives these shortcuts to are reached: a dialog's
     /// text draft, and the GitHub page's device code for Copy. Search fields
@@ -33,7 +86,7 @@ impl SheprdWindow {
         }
     }
 
-    pub(super) fn menu_key_down(
+    pub(in crate::menu) fn menu_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
@@ -71,6 +124,11 @@ impl SheprdWindow {
         {
             return;
         }
+        // The prompt edits itself; Enter creates and Shift-Enter breaks the
+        // line there, so only Escape is left for the dialog.
+        if self.worktree_prompt_focused(window, cx) && self.worktree_prompt_key(event, window, cx) {
+            return;
+        }
         // The name field edits itself; only Escape and Enter are left
         // for the dialog, and neither may reach the branch draft.
         let naming = self.worktree_name_focused(window, cx);
@@ -84,7 +142,13 @@ impl SheprdWindow {
         {
             return;
         }
-        if let Some(input) = self.menu.input.as_mut().filter(|_| !listing && !naming) {
+        let prompting = self.worktree_prompt_focused(window, cx);
+        if let Some(input) = self
+            .menu
+            .input
+            .as_mut()
+            .filter(|_| !listing && !naming && !prompting)
+        {
             if input.key(&event.keystroke, cx) {
                 cx.stop_propagation();
                 window.prevent_default();
@@ -96,6 +160,37 @@ impl SheprdWindow {
             {
                 return;
             }
+        }
+        // The palette owns its Enter shortcuts, including Shift+Enter for a split.
+        if self.menu.page == Some(Page::Palette) {
+            self.palette_key(event, window, cx);
+            return;
+        }
+        // A key held across a page or button change cannot confirm the next action.
+        if event.keystroke.key == "enter"
+            && (event.is_held || event.keystroke.modifiers != Modifiers::default())
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        let confirm = &self.menu.confirm_focus;
+        let modifiers = event.keystroke.modifiers;
+        if event.keystroke.key == "f6"
+            && modifiers == Modifiers::default()
+            && self.menu.focus.contains(confirm, window)
+        {
+            if !event.is_held {
+                window.focus(confirm, cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+        if confirm.is_focused(window) && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            // The focused button owns activation on release.
+            cx.stop_propagation();
+            return;
         }
         if self.menu.page == Some(Page::Git) {
             self.git_key(event, window, cx);
@@ -117,16 +212,27 @@ impl SheprdWindow {
             self.fan_out_key(event, window, cx);
             return;
         }
-        if self.menu.page == Some(Page::RemoteControl) {
-            self.remote_pairing_key(event, window, cx);
-            return;
-        }
         if self.menu.page == Some(Page::ShareSession) {
             self.share_session_key(event, window, cx);
             return;
         }
+        if self.menu.page == Some(Page::ContinueShare) {
+            self.continue_share_key(event, window, cx);
+            return;
+        }
+        if self.menu.page == Some(Page::DeviceRoute) {
+            self.device_route_key(event, window, cx);
+            return;
+        }
         if self.menu.page == Some(Page::DeviceTheme) {
             self.device_theme_key(event, window, cx);
+            return;
+        }
+        if matches!(
+            self.menu.page,
+            Some(Page::SpaceGroups | Page::SpaceGroupMenu)
+        ) {
+            self.space_group_key(event, window, cx);
             return;
         }
         if self.menu.page == Some(Page::DeviceTags) {
@@ -158,6 +264,17 @@ impl SheprdWindow {
             self.group_menu_key(event, window, cx);
             return;
         }
+        if self.menu.page == Some(Page::NavigationHistory) {
+            self.navigation_history_menu_key(event, window, cx);
+            return;
+        }
+        if self.menu.page == Some(Page::NewSpace) {
+            if self.new_space_key(event, window, cx) {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         if matches!(
             self.menu.page,
             Some(
@@ -178,25 +295,6 @@ impl SheprdWindow {
             window.prevent_default();
             return;
         }
-        if self
-            .menu
-            .page
-            .and_then(crate::menu::devices::rail::Source::of)
-            .is_some()
-            && self.add_device_rail_key(event, window, cx)
-        {
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        if self.menu.page == Some(Page::AddWsl) {
-            self.add_wsl_key(event, window, cx);
-            return;
-        }
-        if self.menu.page == Some(Page::AddNearby) {
-            self.add_nearby_key(event, window, cx);
-            return;
-        }
         if self.menu.page == Some(Page::RemoveMerged) {
             self.merged_sweep_key(event, window, cx);
             return;
@@ -209,30 +307,8 @@ impl SheprdWindow {
             self.sessions_key(event, window, cx);
             return;
         }
-        if matches!(self.menu.page, Some(Page::Devices | Page::AddDevice)) {
+        if self.menu.page == Some(Page::Devices) {
             self.devices_key(event, window, cx);
-            return;
-        }
-        #[cfg(feature = "cloud")]
-        if let Some(Page::AddCloud(provider)) = self.menu.page {
-            self.add_cloud_key(provider, event, window, cx);
-            return;
-        }
-        #[cfg(feature = "cloud")]
-        if self.menu.page == Some(Page::AddProvider) {
-            self.add_provider_key(event, window, cx);
-            return;
-        }
-        #[cfg(feature = "coder")]
-        if self.menu.page == Some(Page::AddCoder) {
-            if self.coder_key(event, window, cx) {
-                cx.stop_propagation();
-                window.prevent_default();
-            }
-            return;
-        }
-        if self.menu.page == Some(Page::Palette) {
-            self.palette_key(event, window, cx);
             return;
         }
         if self.menu.page == Some(Page::CodeSearch) {
@@ -267,7 +343,7 @@ impl SheprdWindow {
                 .is_some_and(|search| search.read(cx).is_composing())
                 || !matches!(
                     event.keystroke.key.as_str(),
-                    "escape" | "up" | "down" | "pageup" | "pagedown"
+                    "enter" | "escape" | "up" | "down" | "pageup" | "pagedown"
                 ))
         {
             // Printable input and IME commands must reach the native text handler.
@@ -296,34 +372,15 @@ impl SheprdWindow {
                     cx.notify();
                 }
             }
-            // A held key can outlive a dirty-worktree refusal and the switch
-            // to Force remove. Destructive consent requires a fresh press.
-            "enter"
-                if event.is_held
-                    && matches!(
-                        self.menu.page,
-                        Some(Page::Dialog(
-                            WorkspaceAction::Close | WorkspaceAction::DeleteWorktree
-                        ))
-                    ) => {}
             "enter" if matches!(self.menu.page, Some(Page::Dialog(_))) => {
                 self.submit_workspace_dialog(window, cx)
             }
-            // Rewriting history, merging, and queueing also take a fresh
-            // press: the one that opened the dialog may still be held.
-            "enter"
-                if event.is_held
-                    && matches!(
-                        self.menu.page,
-                        Some(Page::GitRestack | Page::PrMerge | Page::PrQueue)
-                    ) => {}
             "enter" if self.menu.page == Some(Page::GitCommit) => self.submit_git_commit(cx),
             "enter" if self.menu.page == Some(Page::GitRestack) => self.submit_git_restack(cx),
             "enter" if self.menu.page == Some(Page::PrComment) => self.submit_pr_comment(cx),
-            // A dialog a command opened confirms only by a click.
             "enter"
-                if matches!(self.menu.page, Some(Page::PrMerge | Page::PrQueue))
-                    && self.menu.asked_by_command => {}
+                if matches!(self.menu.page, Some(Page::PrQueue | Page::PrMerge))
+                    && self.menu.opened_without_user_gesture => {}
             "enter" if self.menu.page == Some(Page::PrMerge) => self.submit_pr_merge(cx),
             "enter" if self.menu.page == Some(Page::PrQueue) => self.submit_pr_queue(cx),
             "enter" if self.menu.page == Some(Page::OverviewReply) => {
@@ -398,6 +455,9 @@ impl SheprdWindow {
             "enter" if self.menu.page == Some(Page::PortSignal) => {
                 self.confirm_port_signal(window, cx);
             }
+            "enter" if self.menu.page == Some(Page::LockUnlock) => {
+                self.confirm_lock_unlock(window, cx);
+            }
             "enter" if self.menu.page == Some(Page::RemoteUpdate) => {
                 self.remote_update_enter(window, cx);
             }
@@ -415,13 +475,42 @@ impl SheprdWindow {
             "enter" if self.menu.page == Some(Page::OpenCheckout) => {
                 self.confirm_open_checkout(window, cx);
             }
-            "enter" if self.menu.page == Some(Page::VersionMismatch) => {
+            "enter"
+                if self.menu.page == Some(Page::VersionMismatch)
+                    && !self.menu.opened_without_user_gesture =>
+            {
                 self.act_on_version_mismatch(window, cx);
             }
             "enter" if self.menu.page == Some(Page::Install) => {
-                cx.open_url(crate::about::WEBSITE);
+                cx.open_url(crate::constants::HERDR_WEBSITE);
             }
-            "enter" if self.menu.page == Some(Page::About) => {
+            "enter"
+                if self.menu.page == Some(Page::Keybinds)
+                    && self.menu.shortcut_editor.is_none() =>
+            {
+                self.dismiss_menu(window, cx)
+            }
+            "enter" if self.menu.page == Some(Page::PurgeLibrary) => {
+                self.confirm_library_purge(window, cx);
+            }
+            "enter"
+                if self.menu.page == Some(Page::RevokeDevice)
+                    && !self.menu.opened_without_user_gesture =>
+            {
+                self.confirm_revoke(window, cx)
+            }
+            "enter"
+                if self.menu.page == Some(Page::Automation)
+                    && !self.automation_has_confirmation() =>
+            {
+                self.dismiss_menu(window, cx);
+            }
+            "enter"
+                if matches!(
+                    self.menu.page,
+                    Some(Page::About | Page::Update | Page::LockInspect)
+                ) =>
+            {
                 self.dismiss_menu(window, cx);
             }
             "enter" if self.menu.page == Some(Page::Menu) => {

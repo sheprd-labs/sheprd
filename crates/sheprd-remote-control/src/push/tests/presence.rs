@@ -11,12 +11,14 @@ fn notification(pane: &str, body: &str) -> Notification {
         clear: false,
         event: EventId::new(),
         kind: Kind::Question,
+        next: Vec::new(),
         pane: pane.to_owned(),
         permission: None,
         subtitle: String::new(),
         pr: None,
         tag: format!("chat-{pane}"),
         title: "t".to_owned(),
+        transcript: false,
         urgency: Urgency::High,
         wizz: false,
     }
@@ -70,4 +72,13 @@ fn a_hold_is_bounded_and_drops_the_oldest() {
     let released = hold.release();
     assert_eq!(released.len(), MAX_HELD);
     assert_eq!(released[0].body, "1");
+}
+
+#[test]
+fn push_mute_drops_only_the_workers_held_alert() {
+    let mut hold = Hold::default();
+    hold.hold(notification("worker", "done"));
+    hold.hold(notification("parent", "summary"));
+    hold.discard("worker");
+    assert_eq!(bodies(&hold.release()), ["summary"]);
 }

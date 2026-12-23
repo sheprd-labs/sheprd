@@ -8,12 +8,14 @@ use crate::{
         Program,
         start::{self, AgentChoice, PROGRAM_ENV, command_line, locate_in, tab_params},
     },
-    sidebar::layout_tests::fixture_window,
+    sidebar::layout_tests::{
+        assert_operation_status_visible, fixture_window, full_draw, status_bar_fixture,
+    },
     window::MockPeer,
     worktree_scripts::tests::connect,
 };
 use serde_json::json;
-use sheprd_chat_protocol::Agent;
+use sheprd_chat_protocol::{Agent, PiProgram};
 use sheprd_client::protocol::{ClientMessage as DaemonMessage, ClientPaneInputEvent};
 use std::path::Path;
 
@@ -73,27 +75,27 @@ fn a_file_that_cannot_run_is_not_the_program() {
 #[test]
 fn the_typed_line_names_only_the_agent() {
     for agent in Agent::ALL {
-        let line = command_line(*agent, AgentChoice::Open, None);
+        let line = command_line(*agent, AgentChoice::Open, None, None);
         assert!(line.contains(PROGRAM_ENV));
         assert!(line.ends_with(&format!("{agent}'")) || line.ends_with(agent.name()));
         assert!(!line.contains('/'), "{line}");
     }
     if cfg!(unix) {
         assert_eq!(
-            command_line(Agent::Claude, AgentChoice::Open, None),
+            command_line(Agent::Claude, AgentChoice::Open, None, None),
             r#" sh -c 'exec "$HERDR_ACP" --choose claude'"#
         );
         assert_eq!(
-            command_line(Agent::Antigravity, AgentChoice::Open, None),
+            command_line(Agent::Antigravity, AgentChoice::Open, None, None),
             r#" sh -c 'exec "$HERDR_ACP" --choose antigravity'"#
         );
     } else {
         assert_eq!(
-            command_line(Agent::Claude, AgentChoice::Open, None),
+            command_line(Agent::Claude, AgentChoice::Open, None, None),
             "& $env:HERDR_ACP --choose claude"
         );
         assert_eq!(
-            command_line(Agent::Antigravity, AgentChoice::Open, None),
+            command_line(Agent::Antigravity, AgentChoice::Open, None, None),
             "& $env:HERDR_ACP --choose antigravity"
         );
     }
@@ -162,8 +164,8 @@ fn the_chat_environment_goes_with_every_chat_tab() {
 
 #[test]
 fn a_remote_line_finds_the_hosts_own_program() {
-    let line = start::remote_command_line(Agent::Opencode);
-    assert!(line.starts_with(" sh -c '"));
+    let line = start::remote_command_line(Agent::Opencode, None, PiProgram::PiBolt);
+    assert!(line.starts_with(" env SHEPRD_PI_PROGRAM=pi-bolt sh -c '"));
     assert!(line.ends_with("exit 127'"));
     assert!(line.contains("$HOME/.herdr/bin/herdr-acp"));
     assert!(line.contains("exec \"$p\" opencode"));
@@ -186,12 +188,96 @@ pub(super) fn local_window(
     view.live.local_daemon_peer = true;
     view.endpoints[0].live = view.live.clone();
     view.chats.program = Program::Found(PathBuf::from("/opt/herdr-acp"));
+    view.chats.program_briefs = true;
+}
+
+#[gpui::test]
+fn worktree_chat_uses_the_clicked_checkout_not_an_inactive_shell(cx: &mut gpui::TestAppContext) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            let id = view.endpoints[0].id.clone();
+            view.chats.agents.record(&id, vec![Agent::Claude]);
+            let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
+            let mut checkout = crate::sidebar::layout_tests::snapshot(5)
+                .workspaces
+                .remove(4);
+            checkout.active_tab_id = "active".into();
+            snapshot.workspaces.push(checkout);
+            for (tab, cwd) in [
+                ("active", "/trees/sidebar-child/src"),
+                ("inactive", "/other-repo"),
+            ] {
+                let mut pane = snapshot.panes[0].clone();
+                pane.workspace_id = "w4".into();
+                pane.pane_id = format!("w4:{tab}");
+                pane.tab_id = tab.into();
+                pane.focused = false;
+                pane.foreground_cwd = Some(cwd.into());
+                snapshot.panes.push(pane);
+            }
+            view.open_workspace_menu("w4", Default::default(), window, cx);
+        });
+        full_draw(window, cx).clear(cx);
+    });
+    let chat = cx.debug_bounds("workspace-menu-New Chat").unwrap();
+    cx.simulate_click(chat.center(), Default::default());
+    let tab = peer.request();
+    assert_eq!(tab["params"]["workspace_id"], "w4");
+    assert_eq!(tab["params"]["cwd"], "/trees/sidebar-child");
+}
+
+#[gpui::test]
+fn a_chat_carries_the_configured_pi_program_in_its_environment(cx: &mut gpui::TestAppContext) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = status_bar_fixture(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            view.config.chat.pi_program = PiProgram::PiBolt;
+            view.start_chat(Agent::Claude, None, None).unwrap();
+        })
+    });
+    let tab = peer.request();
+    assert_eq!(tab["params"]["env"]["SHEPRD_PI_PROGRAM"], json!("pi-bolt"));
+}
+
+#[gpui::test]
+fn a_dispatched_chat_carries_the_pi_program_choice(cx: &mut gpui::TestAppContext) {
+    let peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = status_bar_fixture(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            // The orchestrator's Run-in-Chat dispatch starts its chats from
+            // the same environment every other launch path carries.
+            let chats = view.orchestrator_chats().unwrap();
+            assert_eq!(
+                chats
+                    .env
+                    .get(sheprd_chat_protocol::PI_PROGRAM_ENV)
+                    .map(String::as_str),
+                Some("pi")
+            );
+            view.config.chat.pi_program = PiProgram::Pig;
+            let chats = view.orchestrator_chats().unwrap();
+            assert_eq!(
+                chats
+                    .env
+                    .get(sheprd_chat_protocol::PI_PROGRAM_ENV)
+                    .map(String::as_str),
+                Some("pig")
+            );
+        })
+    });
 }
 
 #[gpui::test]
 fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext) {
     let mut peer = MockPeer::advertising(&["tab.create"]);
-    let (view, cx) = cx.add_window_view(fixture_window);
+    let (view, cx) = status_bar_fixture(cx);
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             local_window(view, &peer, cx);
@@ -199,18 +285,24 @@ fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext
             view.start_chat(Agent::Claude, None, None).unwrap();
             // One tab opens at a time, a script's included.
             assert!(view.script_slot_busy());
+            assert_eq!(
+                view.script_slot_status().as_deref(),
+                Some("Opening chat tab...")
+            );
             assert!(matches!(
                 view.start_chat(Agent::Codex, None, None),
                 Err(start::Error::SlotBusy)
             ));
         })
     });
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    assert_operation_status_visible(&view, cx);
     let tab = peer.request();
     assert_eq!(tab["method"], "tab.create");
     assert_eq!(
         tab["params"],
         json!({"workspace_id": "w1", "label": "Claude", "focus": true, "cwd": "/repo",
-            "env": {"HERDR_ACP": "/opt/herdr-acp"}})
+            "env": {"HERDR_ACP": "/opt/herdr-acp", "SHEPRD_PI_PROGRAM": "pi"}})
     );
     let created = json!({"result":{"type":"tab_created",
         "tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}});
@@ -220,6 +312,7 @@ fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext
             view.live.script_response = Some((id, Some(Ok(created))));
             view.poll_chat_start(cx);
             assert!(!view.chat_starting());
+            assert!(view.script_slot_status().is_none());
             assert!(view.flash.is_none(), "{:?}", view.flash);
             // Shown at once on a ready surface, or once it is ready.
             assert!(
@@ -228,6 +321,8 @@ fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext
             );
         })
     });
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    assert!(cx.debug_bounds("tab-operation-status").is_none());
     let typed = std::iter::repeat_with(|| peer.receive())
         .take(8)
         .find(|message| matches!(message, DaemonMessage::ClientShellPaneInput { .. }));
@@ -240,12 +335,75 @@ fn a_new_chat_opens_a_tab_and_types_the_fixed_line(cx: &mut gpui::TestAppContext
                 ClientPaneInputEvent::TextCommit(command_line(
                     Agent::Claude,
                     AgentChoice::Fixed,
+                    None,
                     None
                 )),
                 crate::menu::enter_key(),
             ],
         }
     );
+}
+
+#[gpui::test]
+fn a_refused_chat_explains_the_tab_operation_is_still_pending(cx: &mut gpui::TestAppContext) {
+    let peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+            view.start_chat(Agent::Claude, None, None).unwrap();
+            view.start_chat_or_flash(Agent::Antigravity, cx);
+            let (flash, _) = view.flash.as_ref().unwrap();
+            assert_eq!(flash, &crate::window::Flash::hint(flash.text.clone()));
+            assert!(flash.text.contains("This chat has not started"));
+        })
+    });
+}
+
+#[gpui::test]
+fn starting_and_finishing_a_chat_notifies_the_window_for_status_bar_redraws(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = status_bar_fixture(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            local_window(view, &peer, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let count = notified.clone();
+    let _observer = cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.start_chat_or_flash(Agent::Claude, cx);
+        })
+    });
+    let after_start = notified.get();
+    assert!(
+        after_start > 0,
+        "starting a chat must notify the window to show status"
+    );
+    assert_operation_status_visible(&view, cx);
+
+    let tab = peer.request();
+    let created = json!({"result":{"type":"tab_created",
+        "tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}});
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            let id = tab["id"].as_str().unwrap().to_owned();
+            view.live.script_response = Some((id, Some(Ok(created))));
+            view.poll_chat_start(cx);
+        })
+    });
+    assert!(
+        notified.get() > after_start,
+        "completing a chat start must notify the window to clear status"
+    );
+    assert!(cx.debug_bounds("tab-operation-status").is_none());
 }
 
 #[gpui::test]
@@ -324,7 +482,7 @@ fn an_agent_the_host_lacks_does_not_start(cx: &mut gpui::TestAppContext) {
 fn a_fixed_choice_starts_the_agent_alone() {
     if cfg!(unix) {
         assert_eq!(
-            command_line(Agent::Codex, AgentChoice::Fixed, None),
+            command_line(Agent::Codex, AgentChoice::Fixed, None, None),
             r#" sh -c 'exec "$HERDR_ACP" codex'"#
         );
     }

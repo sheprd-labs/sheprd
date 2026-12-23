@@ -44,6 +44,15 @@ pub(super) struct RowContext<'a> {
 }
 
 impl RowContext<'_> {
+    /// The same inputs for one row that shows `mark` in place of its
+    /// status's own, and whose status word is `quiet`.
+    pub(super) fn marked(&self, mark: Option<super::ChatMark>, quiet: bool) -> Self {
+        Self {
+            indicators: self.indicators.marked(mark).worded(quiet),
+            ..*self
+        }
+    }
+
     /// The indicators for a status mark in one of these rows: faded with
     /// the row's own fade and the host's dimming, which a mark drawn in the
     /// window's mark layer does not inherit.
@@ -70,6 +79,10 @@ pub(super) struct WorkspaceRow<'a> {
     pub(super) workspace: &'a Workspace,
     /// What the row is called: a child's branch unless the user renamed it.
     pub(super) label: &'a str,
+    /// Optional muted host suffix drawn on the same line as `label`, used for
+    /// standalone remote rows in merged-hosts mode so single-line layouts stay
+    /// one line tall.
+    pub(super) inline_host: Option<&'a str>,
     pub(super) tree: RowTree,
     pub(super) icon: RowIcon,
     pub(super) repository: Option<&'a str>,
@@ -80,10 +93,19 @@ pub(super) struct WorkspaceRow<'a> {
     pub(super) badge: Option<RowBadge>,
     /// The checkout is being deleted.
     pub(super) removing: bool,
+    /// A retained folder whose last terminal tab closed; clicking reopens it.
+    pub(super) closed: bool,
+    /// A local checkout untouched for a week with no active sessions on it.
+    pub(super) dormant: bool,
     /// Status the row shows. A collapsed group's head takes its most urgent member.
     pub(super) status: AgentStatus,
     /// Daemon token rows, painted in the layout's own frame. Empty keeps its native lines.
     pub(super) lines: Vec<Vec<super::tokens::ResolvedToken>>,
+    /// Progress an agent reported on the space with `sheprd progress`.
+    pub(super) progress: Option<&'a crate::control::protocol::work::Progress>,
+    /// Monitors its chats run, which a pulse in its status slot counts; none
+    /// while the slot has something more pressing to show (`monitors::shown`).
+    pub(super) monitors: usize,
 }
 
 impl<'a> WorkspaceRow<'a> {
@@ -128,7 +150,7 @@ pub(super) struct AgentRow<'a> {
 
 /// What a row shows.
 pub(super) enum RowData<'a> {
-    Workspace(WorkspaceRow<'a>),
+    Workspace(Box<WorkspaceRow<'a>>),
     Agent(AgentRow<'a>),
 }
 
@@ -159,6 +181,12 @@ pub(super) trait RowLayout {
     /// guides have one to continue.
     fn trunk_below(&self, _key: &str, _tree: RowTree, _cx: &RowContext<'_>) -> Option<Div> {
         None
+    }
+    /// How far a child row steps in past its parent: one tree level. A
+    /// deeper row adds it to its parent's nest, so its guide hangs from the
+    /// parent's mark as a child's hangs from a top-level row's.
+    fn child_step(&self, cx: &RowContext<'_>) -> f32 {
+        cx.look.density.child_indent() + cx.indicators.width(cx.font) - super::STATUS_WIDTH
     }
 }
 
@@ -206,6 +234,7 @@ impl<'a> Cell<'a> {
     pub(super) fn row(self) -> Div {
         let (row, rail) = match self.data {
             RowData::Workspace(row) => {
+                let row = *row;
                 let rail = (!row.removing)
                     .then(|| self.cx.indicators.rail(row.status, row.label))
                     .flatten();

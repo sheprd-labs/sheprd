@@ -1,4 +1,4 @@
-use super::*;
+use crate::context::tests::*;
 
 const SHEPRD: &str = "/Applications/Herdr.app/Contents/MacOS/sheprd";
 
@@ -84,7 +84,12 @@ fn the_first_note_shows_what_memory_holds_and_later_prompts_recall_new_entries()
             ..Default::default()
         },
     );
-    let recall = Recall::with(sheprd_memory::Memory::open(&path).unwrap(), checkout);
+    let recall = Recall::with(
+        sheprd_memory::Memory::open_read_only(&path)
+            .unwrap()
+            .unwrap(),
+        checkout,
+    );
     let mut context = Context::default().with_memory(Some(Path::new(SHEPRD)), Some(recall));
 
     let first = context
@@ -131,7 +136,12 @@ fn recall_needs_the_sheprd_command_too() {
             ..Default::default()
         },
     );
-    let recall = Recall::with(sheprd_memory::Memory::open(&path).unwrap(), checkout);
+    let recall = Recall::with(
+        sheprd_memory::Memory::open_read_only(&path)
+            .unwrap()
+            .unwrap(),
+        checkout,
+    );
     let mut context = Context::default().with_memory(None, Some(recall));
     assert_eq!(
         context.before_prompt(None, "Why do the snapshot tests fail with this TMPDIR?"),
@@ -147,6 +157,7 @@ fn the_pull_request_line_goes_with_the_memory_guide_when_the_chat_listens() {
     let note = context.before(None).unwrap();
     assert!(note.contains("side rail"), "{note}");
     assert!(note.contains(&format!("`{SHEPRD} chat pr add URL`")));
+    assert!(note.contains(&format!("`{SHEPRD} chat rail run --name NAME --`")));
     let (_, after_memory) = note.split_once("</memory>\n").unwrap();
     assert!(
         after_memory.contains("chat pr add"),
@@ -160,4 +171,41 @@ fn the_pull_request_line_goes_with_the_memory_guide_when_the_chat_listens() {
     assert!(!silent.before(None).unwrap().contains("chat pr add"));
     let guide = pull_requests_guide(Path::new("C:/Program Files/Sheprd/sheprd.exe"));
     assert!(guide.contains("`\"C:/Program Files/Sheprd/sheprd.exe\" chat pr add URL`"));
+}
+
+#[test]
+fn merge_requests_use_sheprd_on_desktop_and_phone() {
+    for origin in [DESKTOP, PHONE] {
+        let mut context = Context::default()
+            .with_memory(Some(Path::new(SHEPRD)), None)
+            .with_pull_requests(Some(Path::new(SHEPRD)));
+        let note = context.before_prompt(Some(origin), "merge").unwrap();
+        assert!(note.contains("`request_pull_request_merge`"));
+        assert!(note.contains(&format!("{SHEPRD} chat rail add merge-N")));
+        assert!(note.contains("Merge=merge:URL"));
+        assert!(note.contains("where to confirm"));
+    }
+}
+
+#[test]
+fn shared_worktree_guide_tells_agents_to_use_locks_and_traces() {
+    let mut context = Context::default().with_memory(Some(Path::new(SHEPRD)), None);
+    let note = context.before(None).unwrap();
+    assert!(
+        note.contains("Never ask the person who is editing this worktree"),
+        "{note}"
+    );
+    assert!(
+        note.contains(&format!("`{SHEPRD} lock list --recent`")),
+        "{note}"
+    );
+    assert!(
+        note.contains(&format!("`{SHEPRD} traces files [PATH...]`")),
+        "{note}"
+    );
+    assert!(
+        note.contains("never revert, reset, checkout, or overwrite"),
+        "{note}"
+    );
+    assert_eq!(context.before(None), None, "told once with first prompt");
 }

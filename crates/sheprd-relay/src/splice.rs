@@ -4,6 +4,13 @@
 //!
 //! When either side ends, the session ends: a WebSocket has no half-close,
 //! and the peers' own protocol says goodbye before closing.
+//!
+//! A session idles out when nothing crosses it for the idle timeout. A
+//! WebSocket ping or pong from either peer counts as something: the relay
+//! answers it as any WebSocket does, never forwards it, and charges it to
+//! no bandwidth budget. QUIC has no ping a stream carries (its PINGs keep
+//! the connection, not one stream), so a QUIC peer keeps a quiet session
+//! with bytes of its own.
 
 mod peer;
 
@@ -27,30 +34,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// How often the watchdog checks for idleness.
 const WATCH: Duration = Duration::from_secs(1);
 
-/// WebSocket close codes a peer may see from the relay, in the private
-/// range. QUIC peers get [`crate::wire::code`] instead.
-pub mod code {
-    /// The other side closed or broke.
-    pub const PEER_GONE: u16 = 4000;
-    /// No route by that name, or no listener on it.
-    pub const OFFLINE: u16 = 4404;
-    /// Nothing crossed the session for the idle timeout.
-    pub const IDLE: u16 = 4408;
-    /// Another socket proved the same key and took over the route.
-    pub const REPLACED: u16 = 4409;
-    /// The session reached its longest allowed length.
-    pub const EXPIRED: u16 = 4410;
-    /// A text frame, or a frame larger than allowed.
-    pub const PROTOCOL: u16 = 4400;
-    /// The listener's proof or token was refused.
-    pub const REFUSED: u16 = 4401;
-    /// The relay holds as many listeners as it may.
-    pub const FULL: u16 = 4503;
-    /// The listener stopped allowing the dial key this session used.
-    pub const REVOKED: u16 = 4403;
-    /// One side's address was banned for misbehaving.
-    pub const BANNED: u16 = 4429;
-}
+/// WebSocket close codes a peer may see from the relay.
+pub use crate::socket::code;
 
 /// Bounds one session runs under.
 #[derive(Clone, Copy, Debug)]
@@ -91,8 +76,8 @@ struct Lane<'a> {
 /// side's bytes are charged to its hourly transfer budget.
 pub async fn splice(dialer: Peer, listener: Peer, session: Session) {
     let bounds = session.bounds();
-    let (from_dialer, mut to_dialer) = dialer.split();
-    let (from_listener, mut to_listener) = listener.split();
+    let (mut from_dialer, mut to_dialer) = dialer.split();
+    let (mut from_listener, mut to_listener) = listener.split();
     let last = AtomicU64::new(0);
     let ledger = Ledger::default();
     let started = Instant::now();
@@ -102,7 +87,7 @@ pub async fn splice(dialer: Peer, listener: Peer, session: Session) {
     let slow_down = Throttle::new(SLOW);
     let end = {
         let pump_up = pump(
-            from_dialer,
+            &mut from_dialer,
             &mut to_listener,
             Direction::FromDialer,
             Lane {
@@ -116,7 +101,7 @@ pub async fn splice(dialer: Peer, listener: Peer, session: Session) {
             bounds.chunk,
         );
         let pump_down = pump(
-            from_listener,
+            &mut from_listener,
             &mut to_dialer,
             Direction::FromListener,
             Lane {
@@ -138,17 +123,17 @@ pub async fn splice(dialer: Peer, listener: Peer, session: Session) {
         }
     };
     settle(&session, &ledger);
-    let _ = tokio::join!(
-        timeout(CLOSE_TIMEOUT, to_dialer.finish(end)),
-        timeout(CLOSE_TIMEOUT, to_listener.finish(end)),
-    );
     session.metrics().ended(end, session.started.elapsed());
+    let _ = tokio::join!(
+        timeout(CLOSE_TIMEOUT, to_dialer.finish(end, from_dialer)),
+        timeout(CLOSE_TIMEOUT, to_listener.finish(end, from_listener)),
+    );
 }
 
 /// Moves bytes from `from` to `to` until either side ends.
 #[allow(clippy::too_many_arguments)]
 async fn pump(
-    mut from: Source,
+    from: &mut Source,
     to: &mut Sink,
     direction: Direction,
     lane: Lane<'_>,
@@ -162,9 +147,21 @@ async fn pump(
         Direction::FromListener => &session.traffic.from_listener,
     };
     let metrics = session.metrics();
+    let heard = || {
+        let since = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        last.store(since, Relaxed);
+    };
     loop {
         let bytes = match from.next(chunk).await {
             Next::Data(bytes) => bytes,
+            // A ping keeps the session from idling, so peers need no
+            // keepalive of their own inside it. It carries nothing, so no
+            // throttle or budget is charged for it.
+            Next::Alive => {
+                heard();
+                continue;
+            }
+            Next::DecodeError => return End::Protocol,
             Next::Violation => {
                 // Only the side that broke the protocol is counted.
                 let culprit = match direction {
@@ -196,12 +193,14 @@ async fn pump(
             }
         }
         if !to.send(bytes).await {
+            // STOP_SENDING need not mean EOF in the other direction. Keep
+            // polling the opposite pump (and revocation) for the last bytes.
+            tokio::time::sleep(CLOSE_TIMEOUT).await;
             return End::Closed;
         }
         counter.fetch_add(length as u64, Relaxed);
         metrics.carried(direction, length);
-        let since = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        last.store(since, Relaxed);
+        heard();
     }
 }
 

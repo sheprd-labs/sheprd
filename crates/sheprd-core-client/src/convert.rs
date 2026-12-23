@@ -39,11 +39,18 @@ const PANE_ENV: &str = "HERDR_PANE_ID";
 /// keeps the label once its chat ends and its shell is back in front.
 pub fn chat_endpoint(info: &TerminalInfo) -> Option<EndpointId> {
     let endpoint = info.labels.get(TOKEN)?.parse().ok()?;
-    let chat = info.foreground.as_ref().is_some_and(|process| {
-        let name = process.name.strip_suffix(".exe").unwrap_or(&process.name);
-        CHAT_PROGRAMS.contains(&name)
-    });
+    let chat = info
+        .foreground
+        .as_ref()
+        .is_some_and(|process| chat_program(&process.name));
     chat.then_some(endpoint)
+}
+
+/// Whether `name` is a chat program's, as the OS or its status reports
+/// name it: never an agent's own.
+pub(crate) fn chat_program(name: &str) -> bool {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    CHAT_PROGRAMS.contains(&name)
 }
 
 /// Whether the terminal's agent is one that can move at all, however busy
@@ -58,6 +65,17 @@ pub fn movable(info: &TerminalInfo) -> Result<Agent, convert::Error> {
         .parse()
         .map_err(|_| convert::Error::Unknown(kind.name().to_owned()))?;
     if !convert::convertible(agent) {
+        return Err(convert::Error::Unsupported(agent));
+    }
+    Ok(agent)
+}
+
+/// [`movable`] for a tmux pane, where only Claude Code moves: tmux reports
+/// no agent status, and only Claude keeps a record of its own that says
+/// whether it is between turns.
+pub fn movable_in_tmux(info: &TerminalInfo) -> Result<Agent, convert::Error> {
+    let agent = movable(info)?;
+    if agent != Agent::Claude {
         return Err(convert::Error::Unsupported(agent));
     }
     Ok(agent)
@@ -112,6 +130,13 @@ fn agent_is_program(record: &Terminal, agent: Agent) -> bool {
         .pid
         .zip(record.foreground.as_ref())
         .is_some_and(|(pid, front)| front.pid == pid && front_runs(front, agent))
+}
+
+/// The flags a chat keeps of `kind`'s CLI command line `argv`: Claude's own,
+/// and the server flags others' CLI flags map to. A flag no chat can carry
+/// refuses the move before anything is touched.
+pub fn chat_flags(kind: AgentKind, argv: &[String]) -> Result<Vec<String>, convert::Error> {
+    flags::chat(kind, argv)
 }
 
 /// The line that starts `program` on `resume`'s session at `endpoint` in a

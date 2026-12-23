@@ -32,12 +32,18 @@ public struct TermEcho: Sendable {
     public init() {}
 
     /// What the strip shows: the typed characters, with backspaces taking
-    /// back the ones before them, and `⌫` for one that reaches further.
-    public var text: String {
+    /// back the ones before them. Backspaces reaching past what is on the
+    /// line show nothing, rather than cluttering the strip with `⌫`.
+    public var text: String { Self.shown(entries) }
+
+    /// The part of `text` that has not left the phone.
+    public var waitingText: String { Self.shown(entries.filter { $0.state == .queued }) }
+
+    private static func shown(_ entries: [Entry]) -> String {
         var shown: [Character] = []
         for entry in entries {
             guard let glyph = entry.glyph else {
-                if let last = shown.last, last != "⌫" { shown.removeLast() } else { shown.append("⌫") }
+                if !shown.isEmpty { shown.removeLast() }
                 continue
             }
             shown.append(contentsOf: glyph)
@@ -76,6 +82,19 @@ public struct TermEcho: Sendable {
         }
     }
 
+    /// The request out never left the phone: its input waits again.
+    public mutating func unsent() {
+        for index in entries.indices where entries[index].state == .sent {
+            entries[index].state = .queued
+        }
+    }
+
+    /// The request out may or may not have arrived: its input is no longer
+    /// this line's to show.
+    public mutating func lost() {
+        entries.removeAll { $0.state == .sent }
+    }
+
     /// Clears the line when the computer took all of it and nothing was
     /// typed for `quiet` before `now`.
     public mutating func settle(at now: Instant) {
@@ -83,9 +102,30 @@ public struct TermEcho: Sendable {
         entries.removeAll()
     }
 
-    /// A request failed: what followed it is dropped too.
+    /// Cancels the last unsent entry when it is still queued, so a following
+    /// plain backspace removes an unsent character locally rather than
+    /// sending both. Returns whether a queued entry was removed.
+    @discardableResult
+    public mutating func cancelLastQueued(at now: Instant) -> Bool {
+        guard let last = entries.last, last.state == .queued else { return false }
+        entries.removeLast()
+        typedAt = now
+        return true
+    }
+
+    /// What is on the line was dropped: refused, or discarded.
     public mutating func clear() {
         entries.removeAll()
+    }
+
+    /// Whether a queued `key` is a single printable character that a
+    /// following plain backspace can cancel locally before it leaves.
+    public static func isCancellableKey(_ key: String) -> Bool {
+        if key.count == 1 { return true }
+        switch key {
+        case "space", "plus", "minus", "slash", "backtick": return true
+        default: return false
+        }
     }
 
     /// What a key in Herdr's syntax shows.

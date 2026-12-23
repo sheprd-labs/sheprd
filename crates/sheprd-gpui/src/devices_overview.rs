@@ -11,7 +11,11 @@
 
 mod chart;
 pub(crate) mod history;
+#[cfg(feature = "diagram")]
+pub(crate) mod map;
 mod model;
+pub(crate) mod network;
+mod route;
 mod table;
 mod view;
 
@@ -20,6 +24,7 @@ mod tests;
 
 pub(crate) use chart::{padded, sparkline};
 pub(crate) use model::{Device, Link, Tally, online_tally};
+pub(crate) use route::Route;
 pub(crate) use view::Look;
 
 use crate::i18n::fl;
@@ -41,6 +46,12 @@ pub(crate) struct Page {
     pub(crate) lanes: bool,
     /// The devices whose rows are open on their agents, by endpoint id.
     pub(crate) expanded: std::collections::HashSet<String>,
+    /// Whether the devices show as a map rather than a table.
+    pub(crate) map_shown: bool,
+    #[cfg(feature = "diagram")]
+    pub(crate) map: map::Map,
+    /// Active section (Overview / Network / Pairing) and topology selections.
+    pub(crate) network: network::State,
     _changed: Subscription,
 }
 
@@ -64,6 +75,20 @@ impl SheprdWindow {
     /// Opens the Devices overview in a tab of the focused workspace, or
     /// brings back the one already open there.
     pub(crate) fn open_devices_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_devices_section(None, window, cx);
+    }
+
+    /// Opens the Devices overview directly on the Network topology tab.
+    pub(crate) fn open_devices_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_devices_section(Some(network::Section::Network), window, cx);
+    }
+
+    fn open_devices_section(
+        &mut self,
+        section: Option<network::Section>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((scope, workspace)) = self.browser_key() else {
             self.show_flash(Flash::warning(fl!("devices-overview-no-workspace")), cx);
             return;
@@ -85,6 +110,9 @@ impl SheprdWindow {
         };
         self.dismiss_menu(window, cx);
         self.ensure_overview_page(id, cx);
+        if let (Some(section), Some(page)) = (section, self.devices_overview.pages.get_mut(&id)) {
+            page.network.section = section;
+        }
         self.show_browser_tab(id, window, cx);
         if let Some(page) = self.devices_overview.pages.get(&id) {
             window.focus(&page.focus, cx);
@@ -127,6 +155,10 @@ impl SheprdWindow {
                 scroll: ScrollHandle::new(),
                 lanes: false,
                 expanded: Default::default(),
+                map_shown: false,
+                #[cfg(feature = "diagram")]
+                map: Default::default(),
+                network: network::State::default(),
                 _changed: changed,
             },
         );
@@ -237,7 +269,13 @@ impl SheprdWindow {
                 } else {
                     &endpoint.live
                 };
-                Device::new(index, endpoint, live, &self.sessions(index))
+                Device::with_online(
+                    index,
+                    endpoint,
+                    live,
+                    &self.shown_sessions(index),
+                    self.endpoint_online(index),
+                )
             })
             .collect()
     }

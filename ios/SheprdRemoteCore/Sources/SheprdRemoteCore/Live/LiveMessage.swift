@@ -25,19 +25,33 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
     /// answers `chat_resumed` instead of a snapshot; `size` asks for a
     /// terminal at the phone's size. A `background` chat is followed while
     /// no screen shows it: the computer neither marks its answers seen nor
-    /// lets it keep a view on screen from starting.
+    /// lets it keep a view on screen from starting. A chat is always
+    /// followed with its shared draft (`"drafts": true`): without it the
+    /// computer turns each draft change into a `clients` one, which older
+    /// builds of this app, unable to read a draft, decode. Home is always
+    /// followed with `"changes": true`, so after the first `home` the
+    /// computer sends only what changed, which `LiveHome` reads back as
+    /// whole homes.
     case subscribe(LiveView, since: Cursor? = nil, size: TermSize? = nil, background: Bool = false)
     case unsubscribe(LiveView)
     /// Scrolls a terminal held at the phone's size, as a mouse wheel
     /// would: `lines` above zero go back into its history.
     case termScroll(pane: String, lines: Int)
+    /// Follows a terminal as raw output (`term_bytes`) instead of
+    /// `term_screen`, held at `size` meanwhile; sent again, it resizes and
+    /// paints afresh. Only to a computer whose home lists `term_bytes`.
+    case termAttach(pane: String, size: TermSize)
+    /// Stops a terminal followed with `termAttach`.
+    case termDetach(pane: String)
+    /// The `term_bytes` through `seq` were applied, which returns credit.
+    case termAck(pane: String, seq: UInt64)
     /// Whether agents on the computer may drive this app (`drive`), as
     /// its person set for that computer.
     case agentControl(allowed: Bool)
     /// What the app did with the `drive` numbered `id`.
     case driven(id: UInt64, outcome: AgentOutcome)
 
-    enum CodingKeys: String, CodingKey { case type, view, pane, since, size, lines, background, allowed, id, outcome, state, reason, report, upload }
+    enum CodingKeys: String, CodingKey { case type, view, pane, since, size, lines, columns, rows, seq, background, drafts, auth, changes, allowed, id, outcome, state, reason, report, upload, links }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -49,6 +63,11 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
             try c.encodeIfPresent(since, forKey: .since)
             try c.encodeIfPresent(size, forKey: .size)
             if background { try c.encode(true, forKey: .background) }
+            if case .chat = subscribed {
+                try c.encode(true, forKey: .drafts)
+                try c.encode(true, forKey: .auth)
+            }
+            if case .home = subscribed { try c.encode(true, forKey: .changes) }
         case let .unsubscribe(unsubscribed):
             try c.encode("unsubscribe", forKey: .type)
             view = unsubscribed
@@ -56,6 +75,21 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
             try c.encode("term_scroll", forKey: .type)
             try c.encode(pane, forKey: .pane)
             try c.encode(lines, forKey: .lines)
+            return
+        case let .termAttach(pane, size):
+            try c.encode("term_attach", forKey: .type)
+            try c.encode(pane, forKey: .pane)
+            try c.encode(size.cols, forKey: .columns)
+            try c.encode(size.rows, forKey: .rows)
+            return
+        case let .termDetach(pane):
+            try c.encode("term_detach", forKey: .type)
+            try c.encode(pane, forKey: .pane)
+            return
+        case let .termAck(pane, seq):
+            try c.encode("term_ack", forKey: .type)
+            try c.encode(pane, forKey: .pane)
+            try c.encode(seq, forKey: .seq)
             return
         case let .agentControl(allowed):
             try c.encode("agent_control", forKey: .type)
@@ -77,6 +111,9 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
             case let .snapshot(upload):
                 try c.encode("snapshot", forKey: .outcome)
                 try c.encode(upload, forKey: .upload)
+            case let .links(links):
+                try c.encode("links", forKey: .outcome)
+                try c.encode(links, forKey: .links)
             }
             return
         }
@@ -117,6 +154,10 @@ public enum LiveEvent: Decodable, Hashable, Sendable {
     case chatChanges(pane: String, changes: [CursorChange])
     case chatConnection(pane: String, connected: Bool)
     case termScreen(TermScreen)
+    /// A terminal's raw output, for one followed with `termAttach`.
+    case termBytes(TermBytes)
+    /// The terminal asked for with `termAttach` has no raw output.
+    case termUnsupported(pane: String)
     /// The phone lagged or the view went away: fetch it again.
     case reload(LiveView)
     case error(String)
@@ -149,6 +190,8 @@ public enum LiveEvent: Decodable, Hashable, Sendable {
         case "chat_connection":
             self = .chatConnection(pane: try c.decode(String.self, forKey: .pane), connected: try c.decode(Bool.self, forKey: .connected))
         case "term_screen": self = .termScreen(try TermScreen(from: decoder))
+        case "term_bytes": self = .termBytes(try TermBytes(from: decoder))
+        case "term_unsupported": self = .termUnsupported(pane: try c.decode(String.self, forKey: .pane))
         case "reload":
             self = .reload(Self.view(try c.decode(String.self, forKey: .view), pane: try c.decodeIfPresent(String.self, forKey: .pane)))
         case "error":

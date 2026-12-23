@@ -7,6 +7,7 @@ struct ChatSettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(RowLines.key) private var rowLines = RowLines.detailDefault
     @AppStorage(RowLines.titleKey) private var titleLines = RowLines.titleDefault
+    @AppStorage(OpenNearby.key) private var openNearby = OpenNearby.fallback
 
     var body: some View {
         List {
@@ -22,9 +23,30 @@ struct ChatSettingsView: View {
                 Text("How much of a chat's title, and of its latest reply or summary, its row shows in the lists.")
             }
             Section {
-                NavigationLink(value: AgentSettingsPage.textShortcuts) {
-                    LabeledContent("Text Shortcuts", value: "\(model.shortcuts.shortcuts.count)")
+                Picker("Open on Your Computer", selection: $openNearby) {
+                    ForEach(OpenNearby.allCases) { Text($0.title).tag($0) }
                 }
+            } footer: {
+                Text("When you are near the computer a chat runs on, Offer shows a button over the composer to open the chat in Sheprd there. Automatically opens it there as you open the chat or sit down, while that computer is in use. Needs Hold Alerts at the Desk on for that computer.")
+            }
+            Section {
+                NavigationLink(value: AgentSettingsPage.textShortcuts) {
+                    LabeledContent("Text Shortcuts", value: "\(model.shortcuts.visible.count)")
+                }
+            }
+            Section {
+                NavigationLink {
+                    IssuePromptSettingsView()
+                } label: {
+                    LabeledContent("Issue Worktree") {
+                        Text(model.shortcuts.customIssuePrompt == nil ? LocalizedStringKey("Default") : "Custom")
+                    }
+                }
+                .accessibilityIdentifier("issue-prompt")
+            } header: {
+                Text("Prompts")
+            } footer: {
+                Text("The first prompt a worktree made from a GitHub issue starts with.")
             }
         }
         .agentGuideScrolling()
@@ -42,6 +64,7 @@ struct VoiceSettingsView: View {
     var body: some View {
         List {
             SpeakingVoiceSettings()
+            TranscriptionSettings()
             Section {
                 Toggle("Speak Results", isOn: $voiceSpeaks).agentHighlight(.speakResults)
             }
@@ -94,7 +117,11 @@ struct SoundsSettingsView: View {
 struct PrivacySettingsView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppLock.setting, store: AppLock.store) private var requireFaceID = false
-    @State private var cacheSize = 0
+    @State private var cacheSize: CacheStorage.Size?
+
+    private func formatted(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
 
     var body: some View {
         List {
@@ -117,17 +144,26 @@ struct PrivacySettingsView: View {
                 Text("Asks for Face ID when the app opens and hides it in the app switcher. \"Always\" answers ask either way.")
             }
             Section("Storage") {
-                LabeledContent("Cached chats and lists", value: ByteCountFormatter.string(fromByteCount: Int64(cacheSize), countStyle: .file)).agentHighlight(.storage)
-                Button("Clear Cache", role: .destructive) {
+                LabeledContent("Local Cache", value: cacheSize.map { formatted($0.total) } ?? "…").agentHighlight(.storage)
+                if let cacheSize {
+                    LabeledContent("Chats", value: formatted(cacheSize.chats))
+                    LabeledContent("Library Previews", value: formatted(cacheSize.previews))
+                    LabeledContent("Lists, Drafts & Search", value: formatted(cacheSize.other))
+                }
+                Button("Clear Cache and Drafts", role: .destructive) {
                     model.fleet.clearCache()
                     model.drafts = [:]
-                    cacheSize = 0
+                    cacheSize = CacheStorage.Size()
                 }
             }
         }
         .agentGuideScrolling()
         .navigationTitle("Privacy & Storage")
         .navigationBarTitleDisplayMode(.inline)
-        .task { cacheSize = model.fleet.cache.size() }
+        .task {
+            let cache = model.fleet.cache
+            let size = await Task.detached(priority: .utility) { cache.size() }.value
+            if cacheSize == nil { cacheSize = size }
+        }
     }
 }

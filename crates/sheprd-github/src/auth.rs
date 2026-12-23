@@ -46,6 +46,9 @@ pub struct Auth {
     pub(super) initialized: bool,
     pub(super) signed_out: bool,
     pub(super) reload_pending: bool,
+    /// The last look for the saved sign-in failed without GitHub refusing
+    /// it, so one may still exist.
+    pub(super) load_failed: bool,
     pub(super) store: Store,
     pub(super) account: Account,
     pub(super) profile_incoming: Option<mpsc::Receiver<Result<Option<Profile>>>>,
@@ -65,6 +68,10 @@ pub struct Auth {
     /// without a credential store reads it; the others keep a marker.
     pub(super) github_cli: bool,
     pub(super) stopping_github_cli: bool,
+    /// For a saved SSH device's account, the SSH target whose own GitHub CLI
+    /// it may use. `None` for every other account, and until the window
+    /// names the device's target.
+    pub(super) cli_host: Option<String>,
 }
 
 impl Auth {
@@ -74,6 +81,19 @@ impl Auth {
             account,
             ..Self::default()
         }
+    }
+
+    /// Name the SSH target of the device a host account belongs to, so it
+    /// can offer and read that device's own GitHub CLI. Ignored for every
+    /// other account: the local GitHub CLI is this computer's.
+    pub fn set_github_cli_host(&mut self, target: Option<&str>) {
+        if !matches!(self.account, Account::Host(_)) || self.cli_host.as_deref() == target {
+            return;
+        }
+        self.cli_host = target.map(str::to_owned);
+        // A probe of another target says nothing about this one.
+        self.cli_available = None;
+        self.cli_probe = None;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -100,12 +120,27 @@ impl Auth {
             ..Self::default()
         }
     }
+    /// An account looked for and found to hold no sign-in.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn no_account_fixture() -> Self {
+        Self {
+            initialized: true,
+            ..Self::default()
+        }
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn access_recheck_scheduled_fixture(&self) -> bool {
         self.next_session_check.is_some()
     }
     pub fn connected(&self) -> bool {
         self.profile.is_some()
+    }
+    /// Whether it is certain that no account is signed in: none was saved,
+    /// GitHub refused the saved one, or the user signed out. False while the
+    /// saved sign-in is looked for, and after a look that did not reach
+    /// GitHub.
+    pub fn has_no_account(&self) -> bool {
+        self.initialized && self.profile.is_none() && !self.loading_profile() && !self.load_failed
     }
     pub fn loading_profile(&self) -> bool {
         !self.signed_out && (self.reload_pending || self.profile_incoming.is_some())
@@ -139,6 +174,7 @@ impl Auth {
         load: impl FnOnce(Option<Arc<SecretString>>, Store) -> Result<Option<Profile>> + Send + 'static,
     ) {
         self.failed = false;
+        self.load_failed = false;
         let store = self.store;
         let (tx, rx) = mpsc::sync_channel(1);
         match thread::Builder::new()
@@ -150,6 +186,7 @@ impl Auth {
             Err(error) => {
                 tracing::error!(category = "github_worker", error_kind = ?error.kind(), "Could not start GitHub profile worker");
                 self.failed = true;
+                self.load_failed = true;
                 self.message = Some("Could not start GitHub profile worker.".into());
             }
         }
@@ -197,6 +234,16 @@ impl Auth {
             ),
             ..Self::default()
         }
+    }
+    /// A saved device's account whose GitHub CLI on `target` answered,
+    /// with a sign-in this app can read when `ready`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn host_github_cli_fixture(account: Account, target: &str, ready: bool) -> Self {
+        let mut auth = Self::for_account(account);
+        auth.initialized = true;
+        auth.set_github_cli_host(Some(target));
+        auth.cli_available = Some((Instant::now(), ready));
+        auth
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn requesting_fixture() -> Self {
@@ -325,22 +372,53 @@ impl Auth {
             Ok(Reply::Device(device, client, started))
         });
     }
-    /// Whether to offer the GitHub CLI's sign-in: the main account only, as
-    /// the local CLI is this computer's account, and only once it answered.
+    /// Whether to offer the GitHub CLI's sign-in, once it answered: the
+    /// main account's is this computer's CLI, and a saved SSH device's
+    /// account's is the CLI on that device.
     pub fn github_cli_available(&self) -> bool {
-        self.account == Account::Main && self.cli_available.is_some_and(|(_, ready)| ready)
+        self.reads_github_cli() && self.cli_available.is_some_and(|(_, ready)| ready)
+    }
+    /// Whether this account has a GitHub CLI of its own to read.
+    fn reads_github_cli(&self) -> bool {
+        match self.account {
+            Account::Main => true,
+            Account::Host(_) => self.cli_host.is_some(),
+            Account::Additional(_) | Account::Enterprise(..) => false,
+        }
+    }
+    /// Whether this account's GitHub CLI answered without a sign-in this
+    /// app can read, so signing it in is worth offering.
+    pub fn github_cli_unavailable(&self) -> bool {
+        self.reads_github_cli() && self.cli_available.is_some_and(|(_, ready)| !ready)
+    }
+    /// Whether the GitHub CLI this account reads is on a saved SSH device.
+    pub fn github_cli_on_host(&self) -> bool {
+        matches!(self.account, Account::Host(_)) && self.cli_host.is_some()
+    }
+    /// The SSH target whose GitHub CLI a host account reads.
+    fn cli_target(&self) -> Result<Option<String>> {
+        match self.account {
+            Account::Host(_) => self.cli_host.clone().map(Some).ok_or(Error::Token),
+            _ => Ok(None),
+        }
     }
     /// Ask the GitHub CLI whether it is signed in to github.com, at most every
     /// 30 seconds while signed out. The token it prints is dropped unread.
     pub fn probe_github_cli(&mut self, now: Instant) {
-        self.probe_github_cli_with(now, || cli::token().is_ok());
+        match self.cli_target() {
+            Ok(Some(target)) => {
+                self.probe_github_cli_with(now, move || cli::host::token(&target).is_ok());
+            }
+            Ok(None) => self.probe_github_cli_with(now, || cli::token().is_ok()),
+            Err(_) => {}
+        }
     }
     pub(super) fn probe_github_cli_with(
         &mut self,
         now: Instant,
         probe: impl FnOnce() -> bool + Send + 'static,
     ) {
-        if self.account != Account::Main
+        if !self.reads_github_cli()
             || self.connected()
             || self.busy()
             || self.loading_profile()
@@ -364,13 +442,22 @@ impl Auth {
             }
         }
     }
-    /// Use the GitHub CLI's sign-in for the main account. The worker reads
-    /// and verifies its token, then saves only a marker, never the token.
+    /// Use the GitHub CLI's sign-in for this account: this computer's for
+    /// the main account, the device's own for a saved SSH device's. The
+    /// worker reads and verifies its token, then saves only a marker, never
+    /// the token.
     pub fn use_github_cli(&mut self, config: &crate::config::GitHubConfig) {
         let store = super::store::select(config);
+        let Ok(target) = self.cli_target() else {
+            return;
+        };
+        let account = self.account.clone();
         self.use_github_cli_with(store, move || {
-            let profile = cli::verify(cli::token()?)?;
-            save_github_cli(store)?;
+            let profile = match &target {
+                Some(target) => cli::host::profile(target)?,
+                None => cli::profile()?,
+            };
+            save_github_cli(store, &account)?;
             Ok(Reply::GitHubCli(profile))
         });
     }
@@ -379,11 +466,7 @@ impl Auth {
         store: Store,
         work: impl FnOnce() -> Result<Reply> + Send + 'static,
     ) {
-        if self.account != Account::Main
-            || self.busy()
-            || self.connected()
-            || self.loading_profile()
-        {
+        if !self.reads_github_cli() || self.busy() || self.connected() || self.loading_profile() {
             return;
         }
         self.store = store;
@@ -467,6 +550,7 @@ impl Auth {
                 .is_some_and(|profile| profile.source.github_cli());
         self.github_cli = false;
         self.failed = false;
+        self.load_failed = false;
         self.initialized = true;
         self.signed_out = true;
         self.next_session_check = None;
@@ -504,6 +588,13 @@ impl Auth {
         }
     }
     pub fn poll(&mut self) -> bool {
+        self.poll_showing_quota(true)
+    }
+
+    /// [`Self::poll`], where the quota's counts matter only while `shown`:
+    /// they move with every request, and each change redraws the window.
+    /// Gaining, losing, or waiting out a depleted quota always counts.
+    pub fn poll_showing_quota(&mut self, shown: bool) -> bool {
         let store = self.store;
         let account = self.account.clone();
         let changed = self.poll_with_store(move |token| save(token, store, &account));
@@ -525,7 +616,12 @@ impl Auth {
             .and_then(|quota| quota.retry_after(chrono::Utc::now()))
             .map(|wait| wait.as_secs().div_ceil(60).max(1));
         let previous_minutes = std::mem::replace(&mut self.quota_minutes, minutes);
-        changed || previous != self.quota || previous_minutes != minutes
+        let quota = if shown {
+            previous != self.quota
+        } else {
+            previous.is_some() != self.quota.is_some()
+        };
+        changed || quota || previous_minutes != minutes
     }
 
     pub fn quota(&self) -> Option<crate::quota::Quota> {
@@ -558,10 +654,13 @@ impl Auth {
     ) -> bool {
         let account = self.account.clone();
         let github_cli = self.github_cli;
+        let cli_host = self.cli_host.clone();
         self.poll_with(persist, move |token, store| {
             let loaded = match token {
                 Some(token) => profile_on(account.server(), token).map(Some),
-                None => super::store::load_profile(store, &account, github_cli),
+                None => {
+                    super::store::load_profile(store, &account, github_cli, cli_host.as_deref())
+                }
             }?;
             Ok(loaded.map(|profile| complete(profile, &account)))
         })
@@ -649,7 +748,7 @@ impl Auth {
                         Err(error) => {
                             log::failure("profile", &error);
                             self.credential_cleanup = true;
-                            if matches!(
+                            let refused = matches!(
                                 error,
                                 Error::Authentication
                                     | Error::Expired
@@ -660,9 +759,11 @@ impl Auth {
                                             | cli::Error::SignedOut
                                             | cli::Error::Rejected
                                     )
-                            ) {
+                            );
+                            if refused {
                                 self.profile = None;
                             }
+                            self.load_failed = !refused;
                             self.failed = true;
                             self.message = Some(error.to_string());
                         }
@@ -750,6 +851,7 @@ impl Auth {
                             self.message = Some(match self.account {
                                 Account::Main if github_cli => "Stopped using GitHub CLI authentication. GitHub CLI stays signed in; run `gh auth logout` to sign it out. Environment tokens are suppressed until app restart.",
                                 Account::Main => "Signed out for this app session. Saved credential removed. Environment tokens are suppressed until app restart; GitHub grants are not revoked.",
+                                Account::Host(_) if github_cli => "Stopped using this device's GitHub CLI. It stays signed in there; pull requests here use your main account.",
                                 Account::Host(_) => "Signed out of this device's account. Saved credential removed; GitHub grants are not revoked. Pull requests here use your main account.",
                                 Account::Additional(_) => "Signed out of this account. Saved credential removed; GitHub grants are not revoked. Its repositories use your main account.",
                                 Account::Enterprise(..) => "Signed out of this account. Saved credential removed; the token is not revoked. Its server's repositories use another account there, if any.",

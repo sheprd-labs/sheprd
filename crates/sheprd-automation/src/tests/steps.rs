@@ -1,11 +1,11 @@
 use super::*;
 
 fn calls(handler: &str) -> Vec<Call> {
-    record(&format!("herdr.manual(function(fire)\n{handler}\nend)"), 0).0
+    record(&format!("sheprd.manual(function(fire)\n{handler}\nend)"), 0).0
 }
 
 fn run_refusal(handler: &str) -> Refusal {
-    let script = load(&format!("herdr.manual(function(fire)\n{handler}\nend)")).unwrap();
+    let script = load(&format!("sheprd.manual(function(fire)\n{handler}\nend)")).unwrap();
     refusal(script.run::<Infallible>(0, |_| Verdict::Succeeded))
 }
 
@@ -39,10 +39,16 @@ fn each_step_reads_its_arguments() {
         },
         Step::Agent {
             harness: "claude".to_owned(),
+            mode: AgentMode::Terminal,
             prompt: "line one\nline two".to_owned(),
+            follow_ups: Vec::new(),
             worktree: Some("fix".to_owned()),
             base: None,
+            space: None,
+            cwd: None,
             wait: true,
+            reuse: false,
+            read_only: false,
         },
         Step::Notify {
             text: "done".to_owned(),
@@ -59,6 +65,63 @@ fn each_step_reads_its_arguments() {
     assert!(!run.check);
     assert_eq!(run.timeout, Some(std::time::Duration::from_secs(1_800)));
     assert!(steps.first().unwrap().check);
+}
+
+#[test]
+fn usage_check_reads_its_options() {
+    let steps = calls(
+        "usage_check(\"claude\")\n\
+         usage_check(\"codex\", { window = \"weekly\", spare = 20, max_used = 90, check = false })",
+    );
+    assert_eq!(
+        steps
+            .iter()
+            .map(|call| call.step.clone())
+            .collect::<Vec<_>>(),
+        [
+            Step::UsageCheck {
+                provider: "claude".to_owned(),
+                window: UsageWindow::All,
+                spare: 0,
+                max_used: None,
+            },
+            Step::UsageCheck {
+                provider: "codex".to_owned(),
+                window: UsageWindow::Weekly,
+                spare: 20,
+                max_used: Some(90),
+            },
+        ]
+    );
+    assert_eq!(
+        steps.get(1).unwrap().to_string(),
+        "usage_check codex: the weekly window keeps 20% spare at its reset at the current pace, \
+         at most 90% used · the script handles failure"
+    );
+    assert_eq!(
+        steps.first().unwrap().to_string(),
+        "usage_check claude: every window lasts until its reset at the current pace"
+    );
+    assert_eq!(
+        run_refusal("usage_check(\"claude\", { window = \"yearly\" })"),
+        invalid(
+            "usage_check",
+            Problem::Range {
+                field: "window",
+                range: "`all`, `session`, `daily`, `weekly`, or `monthly`",
+            }
+        )
+    );
+    assert_eq!(
+        run_refusal("usage_check(\"claude\", { spare = 100 })"),
+        invalid(
+            "usage_check",
+            Problem::Range {
+                field: "spare",
+                range: "0 to 99 percent",
+            }
+        )
+    );
 }
 
 #[test]
@@ -183,7 +246,7 @@ fn run_takes_only_worktree_scripts() {
 
 #[test]
 fn a_checked_failure_stops_the_run() {
-    let script = load("herdr.manual(function() pull(\"main\") notify(\"never\") end)").unwrap();
+    let script = load("sheprd.manual(function() pull(\"main\") notify(\"never\") end)").unwrap();
     let mut seen = 0;
     let end = script
         .run::<Infallible>(0, |_| {
@@ -198,7 +261,7 @@ fn a_checked_failure_stops_the_run() {
 #[test]
 fn an_unchecked_failure_reaches_the_script_as_tokens() {
     let script = load(
-        "herdr.manual(function()\n\
+        "sheprd.manual(function()\n\
            local v = run(\"run\", { check = false })\n\
            assert(v.exit == nil and v.duration == nil)\n\
            if not v.ok then notify(\"failed: \" .. v.log_tail) end\n\
@@ -221,7 +284,7 @@ fn an_unchecked_failure_reaches_the_script_as_tokens() {
 
 #[test]
 fn the_runner_can_halt_a_run() {
-    let script = load("herdr.manual(function() notify(\"a\") notify(\"b\") end)").unwrap();
+    let script = load("sheprd.manual(function() notify(\"a\") notify(\"b\") end)").unwrap();
     let end = script
         .run(0, |call| match &call.step {
             Step::Notify { text } if text == "b" => Verdict::Halt("over the cap"),

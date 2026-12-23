@@ -111,6 +111,7 @@ async fn a_worktree_of_a_herdr_1_repository_is_made_there_with_its_chat_in_its_r
             agent: Agent::Claude,
             branch: Some("topic"),
             cwd,
+            separate: false,
             session: None,
             title: Some("Review"),
         })
@@ -154,6 +155,7 @@ async fn a_new_core_workspace_carries_its_title_for_sheprd_to_keep() {
         agent: Agent::Claude,
         branch: None,
         cwd: "/code/one",
+        separate: false,
         session: None,
         title: Some("Review"),
     })
@@ -163,6 +165,57 @@ async fn a_new_core_workspace_carries_its_title_for_sheprd_to_keep() {
     let labels = &params["labels"];
     assert_eq!(labels[sheprd_session::NEW_WORKSPACE_LABEL], "/code/one");
     assert_eq!(labels[sheprd_session::NEW_WORKSPACE_TITLE_LABEL], "Review");
+    drop((hub, source));
+    fake.server.join().unwrap();
+}
+
+#[tokio::test]
+async fn explicit_herdr_one_uses_its_shell_even_when_core_answers() {
+    let dir = tempfile::Builder::new()
+        .prefix("hw")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let herdr = herdr_1(
+        dir.path(),
+        vec![json!({
+            "workspace": {"workspace_id": "w1"}, "root_pane": {"pane_id": "w1:p1"}
+        })],
+    );
+    let (source, fake) = fake_with_doc(false, Value::Null, chat_records());
+    source.poll().unwrap();
+    let mut hub = Hub::offline_in(
+        Layout {
+            connected: true,
+            ..Layout::default()
+        },
+        None,
+        Some(dir.path().join("h-client.sock")),
+    );
+    hub.core = Some(source.clone());
+    let new = NewWorkspace {
+        base: None,
+        checkout: None,
+        shell: true,
+        agent: Agent::Claude,
+        branch: None,
+        cwd: "/code/project",
+        separate: false,
+        session: None,
+        title: None,
+    };
+    let created = hub
+        .create_finder(
+            new,
+            None,
+            Some(sheprd_backend::WorktreeBackend::HERDR),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.pane, "w1:p1");
+    let requests = herdr.join().unwrap();
+    assert_eq!(requests[0]["method"], "workspace.create");
+    assert_eq!(requests[0]["params"]["focus"], false);
     drop((hub, source));
     fake.server.join().unwrap();
 }

@@ -5,15 +5,21 @@
 pub mod app;
 pub mod chat;
 pub mod cloud;
+pub mod demo;
+pub mod display;
 pub mod events;
 pub mod fleet;
 pub mod hosts;
 pub mod lend;
+pub mod locks;
 pub mod modal;
 pub mod mods;
 pub mod phone;
 pub mod remote;
+pub mod secret;
 pub mod settings;
+pub mod share;
+pub mod suggest;
 pub mod tabs;
 pub mod work;
 
@@ -44,7 +50,28 @@ pub enum Placement {
 /// `via` `lend`, and `lending`.
 /// 23: `modal` (persistent window/global modals, secret vault, progress pill,
 /// runbooks, drop-zones, mini-diffs, spotlights, and semantic cues).
-pub const PROTOCOL_VERSION: u32 = 23;
+/// 24: scoped `tab list --workspace` with per-pane lifecycle metadata and
+/// `tab close-finished` (local and remote Herdr 2).
+/// 25: path-scoped tab file locks (`lock` family, `ErrorCode::Deadlock`,
+/// `EventKind::Lock`).
+/// 26: `host` `automation_run` (triggering approved automations with
+/// `--selection` or explicit typed inputs).
+/// 27: `work` `closed_list` and `closed_forget` (closed Spaces rows).
+/// 28: `work` `space_create` (create a space on the last-used, most-used, or
+/// requested backend).
+/// 29: `demo` (`tick`, `set`, `stats`) and `TabKind::DemoJournal`.
+/// 30: `share` (`catalog` and `dispatch` for the macOS share sheet and CLI).
+/// 31: `share` existing-worktree catalog and dispatch targets.
+/// 32: `display` (`list`, `open`, `close`, `screenshot`) for remote host displays and ADB Android devices.
+/// 33: `work` `space_list` and `space_close` (list and close other kept spaces).
+/// 34: `suggest` (`list`, `add`, `dismiss`, `show`).
+/// 35: `chat` `new_space` (a space with a chat as its only tab).
+/// 36: `chat` `suggestions` (previous suggested prompts).
+/// 37: `via` `mcp` `session`, owning the virtual machines an MCP client
+/// reserves.
+/// 38: `machine` `scroll`, `drag`, `move`, and `wait`.
+/// 39: `secret` (held copies, vault metadata, Settings, audit, removal status).
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// Older apps and clients know only tabs, so a tab is left off the wire.
 fn is_tab(placement: &Placement) -> bool {
@@ -76,13 +103,19 @@ macro_rules! relay {
             Request::Settings(call) => $($borrow)+ call.caller.via,
             Request::Events(call) => $($borrow)+ call.caller.via,
             Request::Link(call) => $($borrow)+ call.caller.via,
+            Request::Lock(call) => $($borrow)+ call.caller.via,
             Request::Chat(call) => $($borrow)+ call.caller.via,
             Request::Cloud(call) => $($borrow)+ call.caller.via,
             Request::Remote(call) => $($borrow)+ call.caller.via,
             Request::Fleet(call) => $($borrow)+ call.caller.via,
+            Request::Secret(call) => $($borrow)+ call.caller.via,
             Request::Phone(call) => $($borrow)+ call.caller.via,
             Request::Mod(call) => $($borrow)+ call.caller.via,
             Request::Modal(call) => $($borrow)+ call.caller.via,
+            Request::Demo(call) => $($borrow)+ call.caller.via,
+            Request::Share(call) => $($borrow)+ call.caller.via,
+            Request::Display(call) => $($borrow)+ call.caller.via,
+            Request::Suggest(call) => $($borrow)+ call.caller.via,
         }
     };
 }
@@ -120,6 +153,8 @@ pub enum Request {
     Events(Call<events::EventsOp>),
     #[serde(rename = "link")]
     Link(Call<LinkOp>),
+    #[serde(rename = "lock")]
+    Lock(Call<locks::LockOp>),
     #[serde(rename = "chat")]
     Chat(Call<chat::ChatOp>),
     #[serde(rename = "cloud")]
@@ -132,8 +167,18 @@ pub enum Request {
     Modal(Call<modal::ModalOp>),
     #[serde(rename = "fleet")]
     Fleet(Call<fleet::FleetOp>),
+    #[serde(rename = "secret")]
+    Secret(Call<secret::SecretOp>),
     #[serde(rename = "phone")]
     Phone(Call<phone::Ask>),
+    #[serde(rename = "demo")]
+    Demo(Call<demo::DemoOp>),
+    #[serde(rename = "share")]
+    Share(Call<share::ShareOp>),
+    #[serde(rename = "display")]
+    Display(Call<display::DisplayOp>),
+    #[serde(rename = "suggest")]
+    Suggest(Call<suggest::SuggestOp>),
 }
 
 /// A `herdr-gpui://` link the shell started a second copy of the app with.
@@ -158,14 +203,20 @@ impl Request {
     pub fn wait_seconds(&self) -> u64 {
         let wait = match self {
             Self::Feedback(request) => request.wait_seconds,
+            Self::Chat(call) => call.op.wait_seconds(),
             Self::Events(call) => call.op.wait_seconds(),
+            Self::Lock(call) => call.op.wait_seconds(),
             Self::Tab(call) => call.op.wait_seconds(),
             Self::Host(call) => call.op.wait_seconds(),
             Self::Settings(call) => call.op.wait_seconds(),
             Self::Cloud(call) => call.op.wait_seconds(),
             Self::Remote(call) => call.op.wait_seconds(),
             Self::Fleet(call) => call.op.wait_seconds(),
+            Self::Secret(call) => call.op.wait_seconds(),
             Self::Phone(_) => phone::WAIT_SECONDS,
+            Self::Share(call) => call.op.wait_seconds(),
+            Self::Work(call) => call.op.wait_seconds(),
+            Self::Display(call) => call.op.wait_seconds(),
             _ => 0,
         };
         wait.min(MAX_WAIT_SECONDS)
@@ -234,6 +285,11 @@ pub enum Via {
         /// [`MAX_CLIENT_NAME`] bytes, for dialogs to say who asks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
+        /// The `sheprd mcp` process's own id, [`MAX_MCP_SESSION`] bytes of
+        /// ASCII letters, digits, and `-` at most. It owns the virtual
+        /// machines the client reserves, apart from any pane's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
     /// `sheprd machine lend`, run over SSH by another computer's Sheprd
     /// that borrows a virtual Mac here. `borrower` names that computer and
@@ -246,6 +302,8 @@ pub enum Via {
 
 /// The longest MCP client name a request carries.
 pub const MAX_CLIENT_NAME: usize = 64;
+/// The longest MCP session id a request carries.
+pub const MAX_MCP_SESSION: usize = 64;
 /// The longest borrower or owner name a lent request carries.
 pub const MAX_LEND_NAME: usize = 128;
 
@@ -261,9 +319,15 @@ impl Via {
     /// Whether the relay respects the bounds above.
     pub fn is_valid(&self) -> bool {
         match self {
-            Self::Mcp { client } => client.as_deref().is_none_or(|name| {
-                name.len() <= MAX_CLIENT_NAME && !name.chars().any(char::is_control)
-            }),
+            Self::Mcp { client, session } => {
+                client.as_deref().is_none_or(|name| {
+                    name.len() <= MAX_CLIENT_NAME && !name.chars().any(char::is_control)
+                }) && session.as_deref().is_none_or(|id| {
+                    !id.is_empty()
+                        && id.len() <= MAX_MCP_SESSION
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            }
             Self::Lend { borrower, owner } => [borrower, owner].iter().all(|name| {
                 !name.is_empty()
                     && name.len() <= MAX_LEND_NAME
@@ -326,6 +390,10 @@ pub enum OpenedIn {
     Tab,
     /// The system browser, on a platform whose build cannot show pages.
     SystemBrowser,
+    /// Asked of the windows on other computers that show the caller's
+    /// terminal, where the person was last; whether one opened it is not
+    /// known.
+    Elsewhere,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,6 +413,8 @@ pub enum ErrorCode {
     Failed,
     /// A dialog or menu holds the window, so it takes no commands now.
     WindowBusy,
+    /// Waiting for a file lock would form a cycle in the Wait-For Graph.
+    Deadlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -360,6 +430,10 @@ pub enum Response {
     },
     Reloaded {
         tabs: usize,
+        /// Also asked of the windows on other computers that show the
+        /// caller's terminal.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forwarded: bool,
     },
     /// Notes the user sent to the caller, or `None` when there are none.
     Feedback {
@@ -391,6 +465,9 @@ pub enum Response {
     Events {
         reply: events::Reply,
     },
+    Lock {
+        reply: locks::Reply,
+    },
     Chat {
         reply: chat::Reply,
     },
@@ -409,8 +486,23 @@ pub enum Response {
     Fleet {
         reply: fleet::Reply,
     },
+    Secret {
+        reply: secret::Reply,
+    },
     Phone {
         answer: phone::Answer,
+    },
+    Demo {
+        reply: demo::Reply,
+    },
+    Share {
+        reply: share::Reply,
+    },
+    Display {
+        reply: display::Reply,
+    },
+    Suggest {
+        reply: suggest::Reply,
     },
     Error {
         code: ErrorCode,
@@ -557,7 +649,19 @@ mod tests {
                 placement: Placement::Beside,
             },
             Response::error(ErrorCode::WorkspaceNotFound, "No window shows w_9"),
-            Response::Reloaded { tabs: 2 },
+            Response::Reloaded {
+                tabs: 2,
+                forwarded: false,
+            },
+            Response::Reloaded {
+                tabs: 0,
+                forwarded: true,
+            },
+            Response::Opened {
+                opened_in: OpenedIn::Elsewhere,
+                workspace_id: None,
+                placement: Placement::Tab,
+            },
             Response::Feedback {
                 text: Some("1. Note".into()),
             },

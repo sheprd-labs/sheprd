@@ -2,13 +2,12 @@
 //! a message smaller does not leave its formulas at full size.
 
 use super::*;
-use crate::chat::visual::{DiagramStyle, Drawn, Output, Source};
+use crate::chat::visual::{Drawn, MathStyle, Output, Source};
 use core::prelude::v1::test;
 use std::sync::Arc;
 
 #[gpui::test]
 fn a_formula_scales_with_its_message(cx: &mut TestAppContext) {
-    let renderer = cx.update(|cx| cx.svg_renderer());
     let (view, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
     view.update(cx, |view, cx| {
         let mut visuals = Visuals::default();
@@ -18,9 +17,10 @@ fn a_formula_scales_with_its_message(cx: &mut TestAppContext) {
             Source::Math {
                 source: "x".into(),
                 mode: crate::chat::rich::MathMode::Inline,
+                scale: Scale::ONE,
             },
         );
-        for job in visuals.jobs(&DiagramStyle::of(&view.theme, &view.config.ui), &renderer) {
+        for job in visuals.jobs(&MathStyle::of(&view.theme, &view.config.ui)) {
             let drawn = Drawn {
                 texture: Arc::new(RenderImage::new(vec![image::Frame::new(
                     image::RgbaImage::new(1, 1),
@@ -28,12 +28,13 @@ fn a_formula_scales_with_its_message(cx: &mut TestAppContext) {
                 width: 40.,
                 height: 20.,
                 baseline: Some(16.),
+                encoded: None,
             };
             assert!(visuals.finish(job.id, job.ticket, Ok(Output::Image(drawn))));
         }
         let full = view.chat_text_size();
         let width = |size: f32| {
-            view.rich_math(math, "x", &visuals, true, size, cx)
+            view.rich_math(math, "x", &visuals, Some(Scale::ONE), size, cx)
                 .style()
                 .size
                 .width
@@ -45,5 +46,20 @@ fn a_formula_scales_with_its_message(cx: &mut TestAppContext) {
             Some(px(22.).into()),
             "half the text, half the formula"
         );
+        // A formula drawn at twice the text, as `:huge` asks, is shown as
+        // drawn rather than stretched.
+        let huge = view
+            .rich_math(
+                math,
+                "x",
+                &visuals,
+                Some(Scale::of(None, Some(Size::Huge))),
+                full * 2.,
+                cx,
+            )
+            .style()
+            .size
+            .width;
+        assert_eq!(huge, Some(px(42.).into()));
     });
 }

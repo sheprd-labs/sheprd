@@ -7,6 +7,11 @@ use super::*;
 fn the_name_field_keeps_its_keys(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(sidebar::layout_tests::fixture_window);
     cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(700.)));
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.core_terminals.hub = crate::core_terminals::Hub::without_core_for_test();
+        })
+    });
     open_dialog(&view, cx, false, Tab::New);
     let name = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -150,6 +155,7 @@ fn a_typed_name_labels_the_created_worktree(cx: &mut gpui::TestAppContext) {
             view.update(cx, |view, cx| {
                 view.menu.reset();
                 view.open_workspace_menu("w3", Default::default(), window, cx);
+                view.core_terminals.hub = crate::core_terminals::Hub::without_core_for_test();
                 view.open_workspace_dialog(WorkspaceAction::NewWorktree, window, cx);
                 let source = view.menu.worktree.as_ref().unwrap();
                 source
@@ -163,9 +169,14 @@ fn a_typed_name_labels_the_created_worktree(cx: &mut gpui::TestAppContext) {
         let branch = cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.menu.creation = None;
+                // The dialog closes once the creation is asked for.
+                let branch = view.menu.input.as_ref().unwrap().text.clone();
                 view.submit_workspace_dialog(window, cx);
                 assert!(view.menu.error.is_none(), "{:?}", view.menu.error);
-                view.menu.input.as_ref().unwrap().text.clone()
+                // Answered on the wire below, never polled: forget it so the
+                // next creation is not refused as a second one at a time.
+                view.creations = Default::default();
+                branch
             })
         });
         if name.trim().is_empty() {
@@ -199,7 +210,7 @@ fn a_typed_name_labels_the_created_worktree(cx: &mut gpui::TestAppContext) {
                 break request;
             }
         };
-        let mut params = json!({"workspace_id": "w3", "base": "HEAD", "focus": true,
+        let mut params = json!({"workspace_id": "w3", "base": "HEAD", "focus": false,
             "trust_repository": false, "branch": branch});
         if !name.trim().is_empty() {
             params["label"] = json!("Login work");

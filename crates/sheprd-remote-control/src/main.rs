@@ -5,22 +5,32 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use sheprd_remote_control::{
-    app::{enroll, favorites, presence, push_status, read, relay_enroll, shortcuts, tags},
+    app::{
+        enroll, favorites, presence, pull_requests, push_status, read, relay_enroll, relay_info,
+        share, shortcuts, tags,
+    },
     control::{self, DeviceId},
     desktop, fleet,
     server::{self, FleetAction, Invocation},
-    shared_relays,
+    shared_relays, sharing, signing,
 };
-use std::{io::Read, path::PathBuf, process::ExitCode};
+use std::{io::Read, path::PathBuf, process::ExitCode, time::Duration};
 
 /// The largest `enroll` request read: a key and names, or, from an older
 /// Sheprd, those and its APNs files, which are ignored.
 const MAX_INPUT: u64 = 64 * 1024;
+/// How long Tokio waits for leftover blocking tasks when the daemon exits so
+/// a wedged blocking call cannot prevent a restart.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
+    // Before anything opens a file in the state directory.
+    let migration = sheprd_client::state_migration::migrate_state();
     let options = match server::parse(std::env::args_os()) {
         Ok(Invocation::Serve(options)) => *options,
+        Ok(Invocation::Secret(command)) => return command.run(),
         Ok(Invocation::Enroll { state_dir }) => return host(state_dir, run_enroll),
+        Ok(Invocation::Call { name }) => return call(&name),
         Ok(Invocation::RelayEnroll { state_dir }) => {
             return host(state_dir, |state_dir| {
                 let mut text = String::new();
@@ -37,6 +47,33 @@ fn main() -> ExitCode {
                 None => Ok(()),
             });
         }
+        Ok(Invocation::PullRequests { state_dir }) => {
+            // As `push-status`: nothing printed when no daemon answers.
+            return host(state_dir, |state_dir| {
+                match pull_requests::read(state_dir) {
+                    Some(shown) => print_json(&shown),
+                    None => Ok(()),
+                }
+            });
+        }
+        Ok(Invocation::RelayInfo { state_dir }) => {
+            return host(state_dir, |state_dir| match relay_info::read(state_dir) {
+                Some(report) => print_json(&report),
+                None => Ok(()),
+            });
+        }
+        Ok(Invocation::Share { state_dir }) => {
+            return host(state_dir, |state_dir| {
+                let mut text = String::new();
+                std::io::stdin().take(MAX_INPUT).read_to_string(&mut text)?;
+                let request = serde_json::from_str(&text).map_err(std::io::Error::from)?;
+                match share::run(state_dir, request) {
+                    Some(response) => print_json(&response),
+                    None => Ok(()),
+                }
+            });
+        }
+        Ok(Invocation::ShareOpen) => return share_open(),
         Ok(Invocation::Presence {
             state_dir,
             device,
@@ -114,8 +151,12 @@ fn main() -> ExitCode {
                     let apply = serde_json::from_str(&text).map_err(std::io::Error::from)?;
                     print_json(&fleet::run_apply(state_dir, apply)?)
                 }
-                FleetAction::Bundle { fleet: id } => {
-                    let ask = control::fleet::sync::Ask::Bundle { fleet: id };
+                FleetAction::Bundle { fleet: id, auto } => {
+                    let ask = if auto {
+                        control::fleet::sync::Ask::AutoBundle { fleet: id }
+                    } else {
+                        control::fleet::sync::Ask::Bundle { fleet: id }
+                    };
                     print_json(&fleet::run_ask(state_dir, ask)?)
                 }
                 FleetAction::Intro => print_json(&fleet::run_ask(
@@ -137,6 +178,10 @@ fn main() -> ExitCode {
                     fleet::run_scrub(state_dir)?;
                     print_json(&serde_json::json!({ "scrubbed": true }))
                 }
+                FleetAction::Checkpoint => {
+                    let pruned = fleet::run_checkpoint(state_dir)?;
+                    print_json(&serde_json::json!({ "pruned": pruned }))
+                }
             });
         }
         Ok(Invocation::DesktopPair {
@@ -146,9 +191,23 @@ fn main() -> ExitCode {
         }) => {
             return desktop::run_pair(state_dir.as_deref(), name, link);
         }
+        Ok(Invocation::DesktopKeys { state_dir }) => {
+            return desktop::run_keys(state_dir.as_deref());
+        }
+        Ok(Invocation::DesktopSave { state_dir }) => {
+            return desktop::run_save(state_dir.as_deref());
+        }
+        Ok(Invocation::DesktopEnroll { state_dir }) => {
+            return host(state_dir, run_desktop_enroll);
+        }
         Ok(Invocation::RelayConnect { state_dir, host }) => {
             return desktop::run_connect(state_dir.as_deref(), &host);
         }
+        Ok(Invocation::RelayBroker { state_dir }) => {
+            return desktop::run_broker(state_dir.as_deref());
+        }
+        Ok(Invocation::SignGit(args)) => return signing::helper::run(&args),
+        Ok(Invocation::SigningKey) => return signing::helper::print_key(),
         Ok(Invocation::Help) => {
             print!("{}", server::USAGE);
             return ExitCode::SUCCESS;
@@ -168,6 +227,8 @@ fn main() -> ExitCode {
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
+    sheprd_client::state_migration::log(&migration);
+    server::raise_nofile();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("herdr-remote-control")
@@ -179,7 +240,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(server::run(options)) {
+    let result = runtime.block_on(server::run(options));
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
@@ -212,6 +275,16 @@ fn run_enroll(state_dir: &std::path::Path) -> sheprd_remote_control::Result<()> 
         serde_json::to_string(&enrolled).map_err(std::io::Error::from)?
     );
     Ok(())
+}
+
+fn run_desktop_enroll(state_dir: &std::path::Path) -> sheprd_remote_control::Result<()> {
+    let mut text = String::new();
+    std::io::stdin().take(MAX_INPUT).read_to_string(&mut text)?;
+    let input: control::desktop::DesktopEnroll =
+        serde_json::from_str(&text).map_err(std::io::Error::from)?;
+    let program = std::env::current_exe()?;
+    let enrolled = enroll::enroll_desktop(&input, state_dir, program)?;
+    print_json(&enrolled)
 }
 
 /// `relays`: shares `offer` with the daemon, or with no offer reads what it
@@ -252,6 +325,23 @@ fn print_json(value: &impl serde::Serialize) -> sheprd_remote_control::Result<()
     Ok(())
 }
 
+/// `share-open`: the link comes on stdin, as its fragment is the secret.
+/// Failures print one line without the link or its causes, which could
+/// quote it, and exit with the code the error names.
+fn share_open() -> ExitCode {
+    let opened = sharing::open::read_link(std::io::stdin().lock())
+        .and_then(|link| sharing::open::run(&link));
+    let error = match opened {
+        Ok(opened) => match print_json(&opened) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(error) => return fail(&error),
+        },
+        Err(error) => error,
+    };
+    eprintln!("herdr-remote: share-open: {error}");
+    ExitCode::from(error.exit_code())
+}
+
 /// Prints `error` with its causes and fails.
 fn fail(error: &dyn std::error::Error) -> ExitCode {
     let mut message = error.to_string();
@@ -262,4 +352,22 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
     }
     eprintln!("herdr-remote: {message}");
     ExitCode::FAILURE
+}
+
+/// `call NAME`: one operation for a client's `Link`. The reply, an answer or
+/// a refusal, is always printed; only a broken pipe fails the command.
+fn call(name: &str) -> ExitCode {
+    let mut request = Vec::new();
+    if std::io::stdin()
+        .take(sheprd_remote_control::ops::MAX_REQUEST)
+        .read_to_end(&mut request)
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    let reply = sheprd_remote_control::ops::call(name, &request);
+    match std::io::Write::write_all(&mut std::io::stdout().lock(), &reply) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }

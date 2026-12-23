@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod cookies;
+mod demo;
 mod error;
 pub mod model;
 pub mod pick;
@@ -65,6 +66,11 @@ const REJECTED_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
 const MANUAL_SPACING: Duration = Duration::from_secs(10);
 /// Hosts are few; an unbounded catalog still cannot grow the cache past this.
 const HOST_LIMIT: usize = 16;
+/// The least time between a host's read and a [`Usage::snapshot`] read, so
+/// reads asked for as work ends stay well under the services' limits.
+const SNAPSHOT_SPACING: Duration = Duration::from_secs(5 * 60);
+/// Answers kept for [`Usage::take_fresh`] until the app takes them.
+const FRESH_LIMIT: usize = 64;
 
 /// One provider on the shown host: its last good report, and why the latest
 /// refresh failed if it did. The error stays typed, so each window shows it
@@ -183,6 +189,7 @@ struct Job {
     granted: HashSet<Provider>,
     retry: HashSet<Provider>,
     held: HashSet<Provider>,
+    manual_refresh: bool,
 }
 
 struct Worker {
@@ -196,6 +203,9 @@ pub struct Usage {
     entries: HashMap<Host, Entry>,
     worker: Option<Worker>,
     busy: Option<Host>,
+    /// One-shot explicit refresh target (e.g. local host requested by a paired
+    /// phone while the desktop window tracks another host or is unfocused).
+    queued: Option<Host>,
     minute: u64,
     revision: Option<u64>,
     /// The provider last picked in the panel, which leads the status bar on
@@ -207,6 +217,22 @@ pub struct Usage {
     /// Providers denied in a macOS prompt, for the window to take back the
     /// saved grant.
     denied: Vec<Provider>,
+    /// Whether the next dispatched read was requested manually, so cached
+    /// missing keyring entries are retried immediately.
+    manual_refresh: bool,
+    /// A read asked for at a boundary of work, and when it may start.
+    snapshot: Option<(Host, Instant)>,
+    /// Answers since [`Usage::take_fresh`] last ran, newest last.
+    fresh: Vec<Fresh>,
+}
+
+/// One provider's answer as it came, for the app to keep in the credit
+/// ledger.
+#[derive(Clone, Debug)]
+pub struct Fresh {
+    pub host: Host,
+    pub report: Report,
+    pub at: SystemTime,
 }
 
 impl Usage {
@@ -251,6 +277,11 @@ impl Usage {
         self.host.is_some() && self.busy == self.host
     }
 
+    /// Whether `host` is currently being read or queued for an explicit refresh.
+    pub fn busy_host(&self, host: &Host) -> bool {
+        self.busy.as_ref() == Some(host) || self.queued.as_ref() == Some(host)
+    }
+
     /// The user pressed Allow for `provider`: read the tracked host on the
     /// next poll, even if it was just read, so macOS asks right away.
     pub fn allow(&mut self, provider: Provider, now: Instant) {
@@ -267,11 +298,78 @@ impl Usage {
         std::mem::take(&mut self.denied)
     }
 
+    /// Answers that came since the last call, oldest first; made-up demo
+    /// answers are left out.
+    pub fn take_fresh(&mut self) -> Vec<Fresh> {
+        std::mem::take(&mut self.fresh)
+    }
+
+    /// Reads `host` because work there just ended or changed its model or
+    /// thinking level, so the credit ledger has a reading at that moment.
+    /// The read starts [`SNAPSHOT_SPACING`] after the host's last one at the
+    /// earliest, also while the window is in the background, and never
+    /// while the host waits out a rate limit.
+    pub fn snapshot(&mut self, host: Host, now: Instant) {
+        let start = self
+            .entries
+            .get(&host)
+            .and_then(|entry| entry.requested)
+            .map_or(now, |requested| (requested + SNAPSHOT_SPACING).max(now));
+        if self
+            .snapshot
+            .as_ref()
+            .is_none_or(|(_, pending)| start < *pending)
+        {
+            self.snapshot = Some((host, start));
+        }
+    }
+
+    /// Starts the boundary read [`Self::snapshot`] asked for once it is due.
+    fn dispatch_snapshot(
+        &mut self,
+        config: &UsageConfig,
+        granted: &HashSet<Provider>,
+        now: Instant,
+    ) -> bool {
+        let Some((host, start)) = self.snapshot.clone() else {
+            return false;
+        };
+        if start > now {
+            return false;
+        }
+        self.snapshot = None;
+        let entry = self.entries.entry(host.clone()).or_default();
+        // A read since the request answers it already, and a service that
+        // limited the last read is left alone until its wait is over.
+        let since = entry
+            .requested
+            .map(|requested| now.duration_since(requested));
+        if since.is_some_and(|since| {
+            since < SNAPSHOT_SPACING || (entry.rate_limited && since < RATE_LIMITED)
+        }) {
+            return false;
+        }
+        entry.due = Some(now);
+        self.dispatch_host(host, config, granted, now)
+    }
+
     /// Reads the tracked host on the next poll, unless it was just read.
     pub fn refresh(&mut self, now: Instant) {
         let Some(host) = self.host.clone() else {
             return;
         };
+        self.mark_refresh(host, now);
+    }
+
+    /// Reads `host` on the next poll even when another host is currently
+    /// tracked or the window is inactive, respecting [`MANUAL_SPACING`].
+    pub fn refresh_host(&mut self, host: Host, now: Instant) {
+        if self.mark_refresh(host.clone(), now) {
+            self.queued = Some(host);
+        }
+    }
+
+    fn mark_refresh(&mut self, host: Host, now: Instant) -> bool {
         let entry = self.entries.entry(host).or_default();
         if entry
             .requested
@@ -280,7 +378,10 @@ impl Usage {
             // Asked for by hand, so a rejected sign-in is tried again too.
             entry.rejected.clear();
             entry.due = Some(now);
+            self.manual_refresh = true;
+            return true;
         }
+        false
     }
 
     /// Follows `host` (None hides usage), takes finished answers, and starts
@@ -334,21 +435,41 @@ impl Usage {
                 .current()
                 .is_some_and(|entry| !entry.readings.is_empty());
         }
-        if active && self.busy.is_none() {
-            changed |= self.dispatch(config, granted, now);
+        if !config.show {
+            self.queued = None;
+            self.manual_refresh = false;
+        }
+        if !config.show {
+            self.snapshot = None;
+        }
+        if self.busy.is_none() && config.show {
+            if self.dispatch_snapshot(config, granted, now) {
+                changed = true;
+            } else if let Some(queued) = self.queued.take() {
+                if self.dispatch_host(queued.clone(), config, granted, now) {
+                    changed = true;
+                } else if self
+                    .entries
+                    .get(&queued)
+                    .and_then(|entry| entry.due)
+                    .is_none_or(|due| due <= now)
+                {
+                    self.queued = Some(queued);
+                }
+            } else if active && let Some(host) = self.host.clone() {
+                changed |= self.dispatch_host(host, config, granted, now);
+            }
         }
         changed
     }
 
-    fn dispatch(
+    fn dispatch_host(
         &mut self,
+        host: Host,
         config: &UsageConfig,
         granted: &HashSet<Provider>,
         now: Instant,
     ) -> bool {
-        let Some(host) = self.host.clone() else {
-            return false;
-        };
         if self
             .entries
             .get(&host)
@@ -374,10 +495,12 @@ impl Usage {
                 .get(&host)
                 .map(|entry| entry.held(now))
                 .unwrap_or_default(),
+            manual_refresh: self.manual_refresh,
         };
         match worker.requests.try_send(job) {
             Ok(()) => {
                 self.retry.clear();
+                self.manual_refresh = false;
                 self.begin(host, now);
                 true
             }
@@ -432,6 +555,20 @@ impl Usage {
                     .readings
                     .iter()
                     .position(|reading| reading.provider == provider);
+                // Made-up demo numbers never reach the ledger.
+                if let Ok(report) = &report
+                    && host != Host::Demo
+                    && !demo()
+                {
+                    if self.fresh.len() >= FRESH_LIMIT {
+                        self.fresh.remove(0);
+                    }
+                    self.fresh.push(Fresh {
+                        host: host.clone(),
+                        report: report.clone(),
+                        at: SystemTime::now(),
+                    });
+                }
                 let reading = match report {
                     Ok(report) => Reading {
                         provider,
@@ -513,6 +650,9 @@ fn spawn() -> Option<Worker> {
             // browser asks for Keychain access once.
             let mut cookies = CookieJar::default();
             for job in incoming {
+                if job.manual_refresh {
+                    cookies.forget_missing();
+                }
                 for provider in &job.retry {
                     cookies.forgive(*provider);
                 }
@@ -543,6 +683,19 @@ fn spawn() -> Option<Worker> {
     }
 }
 
+static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Answers every read in this process with the demo's made-up reports,
+/// whatever host it names: Sheprd's demo turns it on before anything reads,
+/// so no sign-in, cookie, or network is ever touched there.
+pub fn demo_only() {
+    DEMO.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn demo() -> bool {
+    DEMO.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Reads every provider on `host`, reporting each through `report` as it
 /// answers. A provider the config lists but the host has no sign-in for
 /// answers with what to set up, or that it waits on Keychain access. A
@@ -553,9 +706,25 @@ fn read(
     granted: &HashSet<Provider>,
     held: &HashSet<Provider>,
     cookies: &mut CookieJar,
-    report: impl FnMut(Provider, Result<Report>) -> bool,
+    mut report: impl FnMut(Provider, Result<Report>) -> bool,
 ) -> Result<()> {
     let mut exec = match host {
+        _ if demo() => {
+            for (provider, answer) in demo::reports(SystemTime::now()) {
+                if !report(provider, answer) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        Host::Demo => {
+            for (provider, answer) in demo::reports(SystemTime::now()) {
+                if !report(provider, answer) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         Host::Local => Exec::Local,
         Host::Ssh(target) => Exec::Remote(Shell::connect(target)?),
         // A distribution is read as a Linux host, its sign-ins its own.
@@ -565,6 +734,29 @@ fn read(
     };
     read_with(&mut exec, config, granted, held, cookies, report);
     Ok(())
+}
+
+/// Reads one provider on this machine as a background process may: only
+/// what needs no permission, so macOS never asks, as for a detected
+/// provider. Claude Code's and Codex's own sign-ins are read this way.
+/// `None` when this machine has no sign-in for it.
+pub fn read_quietly(provider: Provider, config: &UsageConfig) -> Option<Result<Report>> {
+    if demo() {
+        return demo::reports(SystemTime::now())
+            .into_iter()
+            .find(|(found, _)| *found == provider)
+            .map(|(_, report)| report);
+    }
+    let mut exec = Exec::Local;
+    let mut cookies = CookieJar::default();
+    let mut probe = Probe::new(
+        &mut exec,
+        provider,
+        config.settings(provider),
+        &mut cookies,
+        Consent::Quiet,
+    );
+    provider.service().fetch(&mut probe)
 }
 
 /// Asks each provider through `exec`, the provider loop of [`read`].

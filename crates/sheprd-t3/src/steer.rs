@@ -231,6 +231,17 @@ pub fn dispatch(
             ..
         }
         | Command::GuestPrompt { .. } => return Err(Rejection::Unsupported),
+        // T3 threads keep no drafts, and their transcripts offer none.
+        Command::Inbox { .. }
+        | Command::EditQueued { .. }
+        | Command::AnswerWithFile { .. }
+        | Command::BoundPrompt { .. }
+        | Command::DeliverPrompt { .. }
+        | Command::SetDraft { .. }
+        | Command::StartAuth { .. }
+        | Command::SubmitAuthCode { .. }
+        | Command::CancelAuth
+        | Command::Restart => return Err(Rejection::Unsupported),
         Command::Prompt {
             text, attachments, ..
         } => {
@@ -297,8 +308,27 @@ pub fn dispatch(
         Command::StopActivity { .. } => return Err(Rejection::UnknownActivity),
         Command::SetAutoAccept { .. }
         | Command::SetAgent { .. }
-        | Command::AddPullRequest { .. } => {
+        | Command::SwitchAgent { .. }
+        | Command::AddPullRequest { .. }
+        | Command::ReportWorker { .. }
+        | Command::SetVirtualPods { .. }
+        | Command::ShowComponent { .. }
+        | Command::WriteRailTab { .. }
+        | Command::CloseRailTab { .. }
+        | Command::ReopenRailTab { .. }
+        | Command::SetRailTabs { .. }
+        | Command::UpsertRailPanel { .. }
+        | Command::RemoveRailPanel { .. }
+        | Command::UpsertWorktreeRailPanel { .. }
+        | Command::RemoveWorktreeRailPanel { .. } => {
             return Err(Rejection::NotReady);
+        }
+        Command::SyncHandoff { .. }
+        | Command::LoadHistory { .. }
+        | Command::LoadMedia { .. }
+        | Command::LoadRailTab { .. }
+        | Command::LoadOutline { .. } => {
+            return Err(Rejection::Unsupported);
         }
     };
     Ok(Dispatch {

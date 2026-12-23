@@ -35,6 +35,11 @@ A segment that names a macOS shortcut also carries `shortcut`, the Windows
 and Linux keys (`"ctrl-shift-p"`, from `crates/sheprd-commands`), shown on
 screen in the narration's language while it plays.
 
+For a clip with typed prompts and streaming replies, start a
+[scripted chat](../../crates/sheprd-acp/README.md#scripted-chats-for-recordings)
+in the recording machine's pane. The [example fixture](fixtures/chat.json)
+includes two prompts and a configurable playback speed.
+
 ## Voices
 
 Chosen by listening to tryouts on 2026-11-22. The model is `eleven_v4`, with

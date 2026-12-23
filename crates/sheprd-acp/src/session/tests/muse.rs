@@ -26,7 +26,7 @@ fn a_signed_out_muse_session_points_to_the_cli_login() {
         id,
         wire::Error::new(-32000, "log in to Muse before opening a session"),
     );
-    let Status::Failed { message } = &harness.transcript().status else {
+    let Status::Failed { message, .. } = &harness.transcript().status else {
         panic!("expected login guidance");
     };
     assert!(message.contains("muse login"), "{message}");
@@ -40,7 +40,7 @@ fn muse_exiting_with_a_closed_acp_gate_explains_the_build_check() {
         harness: HarnessId(0),
         stderr: vec!["muse acp is not available in this build".into()],
     });
-    let Status::Exited { message } = &harness.transcript().status else {
+    let Status::Exited { message, .. } = &harness.transcript().status else {
         panic!("expected exit guidance");
     };
     assert!(message.contains("muse acp --help"), "{message}");

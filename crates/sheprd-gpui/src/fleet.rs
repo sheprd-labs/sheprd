@@ -6,6 +6,7 @@
 //!
 //! - [`remote`]: the halves run on another machine over SSH.
 //! - [`flows`]: syncing a machine, inviting a computer, sharing a host.
+//! - [`pace`]: how often, and how many at once, machines are synced.
 //! - [`join`]: while this computer is in no fleet, the fleets of the
 //!   computers it reaches, and joining one of them.
 //! - [`saved`]: each fleet host this computer may reach, kept as a saved
@@ -25,9 +26,12 @@ mod error;
 pub(crate) mod flows;
 pub(crate) mod join;
 pub(crate) mod joins;
+mod pace;
 pub(crate) mod plain;
 mod remote;
+pub(crate) mod restart;
 pub(crate) mod saved;
+pub(crate) mod stuck;
 
 pub use error::Error;
 
@@ -38,7 +42,7 @@ use sheprd_client::ConnectTarget;
 use sheprd_remote_control::control::{
     Request, Response,
     fleet::{
-        View,
+        HostKind, View,
         sync::{Answer, Ask},
     },
 };
@@ -47,16 +51,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How often a machine in the fleet is synced when nothing changed.
-const REFRESH: Duration = Duration::from_secs(600);
 /// How soon a machine that is in no fleet, or another, is asked again.
 const OUTSIDE: Duration = Duration::from_secs(3600);
-/// How soon a machine whose sync failed is tried again.
-const RETRY: Duration = Duration::from_secs(120);
 /// How often the view is read again while nothing asks for it.
 const VIEW: Duration = Duration::from_secs(60);
 /// How long a window's report counts.
 const WINDOW_SILENCE: Duration = Duration::from_secs(30);
+/// How long an explicit per-target merge approval (from Add Device or
+/// Settings > Fleet) stays valid while waiting for the host to connect or
+/// a pairing hold / relay startup to finish.
+const MERGE_APPROVAL_TTL: Duration = Duration::from_secs(10 * 60);
+/// Most pending per-target merge approvals kept at once.
+const MAX_MERGE_APPROVALS: usize = 64;
 
 /// A machine some window reaches: its target and the name it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,11 +81,24 @@ pub(crate) struct Link {
     synced: Vec<String>,
     last: Option<Instant>,
     running: bool,
+    /// A pairing hold ended or relays arrived while a sync ran with auto-merge
+    /// disabled: retry once it finishes if it settles to `Outside` or `NoDaemon`.
+    retry_merge: bool,
     /// The host it last proved to be.
     host: Option<String>,
+    /// `(proven_host, verified_frontier_heads)` saved when a paginated pull
+    /// paused at `MAX_SYNC_ROUNDS` or hit a transient error mid-pull, so the
+    /// next retry resumes past already-verified pages instead of restarting.
+    pub(super) pull_resume: Option<(String, Vec<String>)>,
     pub(crate) standing: Standing,
     /// The fleet it is a member of, while this computer is in none.
     pub(crate) offer: Option<join::Offer>,
+    /// Syncs in a row that could not ask it, which space its retries.
+    failures: u32,
+    /// It refused this computer's changes for a full log ([`stuck`]).
+    full: bool,
+    /// Since when each sync has left it behind this computer ([`stuck`]).
+    behind_since: Option<Instant>,
 }
 
 /// What a machine said about the fleet.
@@ -122,12 +141,21 @@ impl Link {
         host: Option<String>,
     ) {
         self.running = false;
-        self.standing = standing;
-        self.heads = heads;
-        self.synced = synced;
+        self.failures = 0;
         if host.is_some() {
             self.host = host;
         }
+        let retry = std::mem::take(&mut self.retry_merge);
+        if retry && matches!(standing, Standing::Outside | Standing::NoDaemon) {
+            let host = self.host.take();
+            self.restart();
+            self.host = host;
+            return;
+        }
+        self.standing = standing;
+        self.heads = heads;
+        self.synced = synced;
+        self.pull_resume = None;
     }
 
     /// Starts over, as for a machine never asked; a sync running for it
@@ -139,22 +167,48 @@ impl Link {
         };
     }
 
-    fn due(&self, mine: &[String], now: Instant) -> bool {
+    /// Keeps that a sync could not ask it: tried again after a wait that
+    /// doubles with each failure in a row ([`pace::backoff`]).
+    pub(super) fn fail(&mut self) {
+        self.running = false;
+        self.standing = Standing::Failed;
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    /// Whether this computer's daemon keeps this member's log current
+    /// inside the relay tunnel (`tunneled`, its hosts) and Sheprd synced it
+    /// over SSH within [`OUTSIDE`]: Sheprd then leaves it alone.
+    fn left_to_daemon(&self, tunneled: &BTreeSet<&str>, now: Instant) -> bool {
+        self.standing == Standing::Member
+            && self
+                .host
+                .as_deref()
+                .is_some_and(|host| tunneled.contains(host))
+            && self
+                .last
+                .is_some_and(|last| now.duration_since(last) < OUTSIDE)
+    }
+
+    /// Whether `id`, this link's machine, is due given this computer's
+    /// heads `mine`, and why.
+    fn due(&self, id: &str, mine: &[String], now: Instant) -> Option<pace::Due> {
         if self.running {
-            return false;
+            return None;
         }
         let since = |wait| {
             self.last
                 .is_none_or(|last| now.duration_since(last) >= wait)
         };
+        let refresh = |wait| since(wait).then_some(pace::Due::Refresh);
         match self.standing {
-            Standing::Unknown => true,
-            Standing::Member | Standing::Agent => self.synced != mine || since(REFRESH),
+            Standing::Unknown => Some(pace::Due::Change),
+            Standing::Member | Standing::Agent => refresh(pace::refresh(id))
+                .or_else(|| (self.synced != mine).then_some(pace::Due::Change)),
             Standing::Outside | Standing::Elsewhere | Standing::NoDaemon | Standing::Unchecked => {
-                since(OUTSIDE)
+                refresh(OUTSIDE)
             }
-            Standing::Failed => since(RETRY),
-            Standing::Removed => false,
+            Standing::Failed => refresh(pace::backoff(id, self.failures)),
+            Standing::Removed => None,
         }
     }
 }
@@ -186,15 +240,28 @@ pub(crate) struct Fleet {
     saving: saved::Saving,
     /// Fleet hosts the last update could not save as devices.
     unsaved: Option<saved::Unsaved>,
+    /// Fleet hosts a device a person saved stands for, as the last update
+    /// of the saved devices found ([`saved::Plan::covered`]).
+    covered: BTreeMap<String, String>,
     error: Option<String>,
     /// Why the fleet's part of a Bluetooth pairing failed: kept apart from
     /// `error`, which the next good read clears, until a pairing's fleet
     /// step succeeds.
     pairing_error: Option<String>,
+    /// The last plain-host share's notice: set when the share left linger
+    /// off because the account has a systemd-homed home, whose agent stops
+    /// at logout — the only notice today; the next plain-host share
+    /// replaces or clears it.
+    notice: Option<String>,
     windows: HashMap<EntityId, Reached>,
     links: HashMap<String, Link>,
     /// Machines an invitation or share runs for.
     acting: BTreeSet<String>,
+    /// SSH targets a person here explicitly approved to merge into this fleet
+    /// (via Add Device's "Add to your fleet" choice or Settings > Fleet),
+    /// keyed by target -> `(fleet_id, approved_at)`. Consumed once the merge
+    /// starts, never reused for unapproved SSH sessions.
+    approved_merges: HashMap<String, (String, Instant)>,
     /// The Nearby pairing whose claim carries the fleet, by attempt, and
     /// since when: busy like `acting` until its fleet step ends, or
     /// [`join::PAIRING_HOLD`] after it began, should its page close first.
@@ -203,6 +270,9 @@ pub(crate) struct Fleet {
     expected: joins::Expected,
     /// Joins waiting for a person.
     joins: Vec<sheprd_remote_control::control::fleet::sync::Join>,
+    /// This computer's heads, and how many fleet computers were told of
+    /// them at once ([`pace::PUSH_FANOUT`]).
+    pushed: (Vec<String>, usize),
 }
 
 impl Global for Fleet {}
@@ -261,6 +331,19 @@ impl Fleet {
         fleet.error.clone().or_else(|| fleet.pairing_error.clone())
     }
 
+    /// The last plain-host share's notice to show, if any: a share that
+    /// left linger off for a systemd-homed account, whose agent stops at
+    /// logout.
+    pub(crate) fn notice(cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.notice.clone()
+    }
+
+    /// Records the last plain-host share's notice, `None` clearing it.
+    pub(crate) fn set_notice(cx: &mut App, notice: Option<String>) {
+        cx.update_global::<Self, _>(|fleet, _| fleet.notice = notice);
+        cx.refresh_windows();
+    }
+
     /// Every machine a window reaches now, by id.
     pub(crate) fn machines(cx: &App) -> BTreeMap<String, Machine> {
         cx.try_global::<Self>()
@@ -273,6 +356,37 @@ impl Fleet {
         cx.try_global::<Self>()
             .and_then(|fleet| fleet.links.get(machine))
             .map_or(Standing::Unknown, |link| link.standing)
+    }
+
+    /// The fleet host ID `machine` last proved to be, if known.
+    pub(crate) fn host_id(cx: &App, machine: &str) -> Option<String> {
+        cx.try_global::<Self>()
+            .and_then(|fleet| fleet.links.get(machine))
+            .and_then(|link| link.host.clone())
+    }
+
+    /// Verified `endpoint_id -> fleet_host_id` mappings from cryptographically
+    /// proven sync links and SSH host-key-matched saved devices (`covered`).
+    pub(crate) fn proven_host_ids(cx: &App) -> BTreeMap<String, String> {
+        let Some(fleet) = cx.try_global::<Self>() else {
+            return BTreeMap::new();
+        };
+        let mut map = BTreeMap::new();
+        if let Some(view) = &fleet.view {
+            for host in &view.hosts {
+                if let Some(saved_id) = saved::device_id(&host.id)
+                    && let Some(endpoint_id) = fleet.covered.get(&saved_id)
+                {
+                    map.insert(endpoint_id.clone(), host.id.clone());
+                }
+            }
+        }
+        for (machine, link) in &fleet.links {
+            if let Some(host_id) = &link.host {
+                map.insert(machine.clone(), host_id.clone());
+            }
+        }
+        map
     }
 
     /// Whether an invitation or share runs for `machine`.
@@ -351,17 +465,59 @@ impl Fleet {
         };
         let mine = view.heads.clone();
         let fleet = view.fleet.clone();
-        let due: Vec<(String, Machine)> = this
+        // Fleet computers, whose Sheprd passes a change on.
+        let spreading: BTreeSet<&str> = view
+            .hosts
+            .iter()
+            .filter(|host| host.kind == HostKind::Member)
+            .map(|host| host.id.as_str())
+            .collect();
+        // Members this computer's daemon syncs inside the relay tunnel: left
+        // to it, but for an hourly check over SSH.
+        let tunneled: BTreeSet<&str> = view.tunneled.iter().map(String::as_str).collect();
+        let holding = this.holding(now);
+        let running = this.links.values().filter(|link| link.running).count();
+        let candidates: Vec<pace::Candidate<(String, Machine, bool)>> = this
             .reached(now)
             .into_iter()
-            .filter(|(id, _)| {
-                !this.acting.contains(id)
-                    && this.links.get(id).is_none_or(|link| link.due(&mine, now))
+            .filter(|(id, _)| !this.acting.contains(id))
+            .filter_map(|(id, machine)| {
+                let link = this.links.get(&id);
+                if link.is_some_and(|link| link.left_to_daemon(&tunneled, now)) {
+                    return None;
+                }
+                let due = link.map_or(Some(pace::Due::Change), |link| link.due(&id, &mine, now))?;
+                let spreads = link
+                    .and_then(|link| link.host.as_deref())
+                    .is_some_and(|host| spreading.contains(host));
+                let approved = !holding && this.merge_approved(&machine.target, &fleet, now);
+                Some(pace::Candidate {
+                    item: (id, machine, approved),
+                    due,
+                    last: link.and_then(|link| link.last),
+                    spreads,
+                })
             })
             .collect();
-        for (id, machine) in due {
-            flows::sync(cx, id, machine, fleet.clone());
+        let due = cx.update_global::<Self, _>(|this, _| {
+            if this.pushed.0 != mine {
+                this.pushed = (mine, 0);
+            }
+            pace::pick(candidates, running, &mut this.pushed.1)
+        });
+        for (id, machine, auto_merge) in due {
+            flows::sync(cx, id, machine, fleet.clone(), auto_merge);
         }
+    }
+
+    /// Tells relay sharing the hosts the fleet lets this computer reach,
+    /// under the devices that stand for them.
+    pub(crate) fn share_relays(cx: &mut App) {
+        let Some(this) = cx.try_global::<Self>() else {
+            return;
+        };
+        let hosts = crate::relay_sharing::fleet_hosts(this.view.as_ref(), &this.covered);
+        crate::relay_sharing::RelaySharing::fleet(cx, hosts);
     }
 
     /// Asks the daemon for the view now.
@@ -394,6 +550,10 @@ impl Fleet {
                     Self::read_joins(cx);
                 }
                 if changed {
+                    // Relay sharing hears the fleet's hosts at once, so a
+                    // host held or flagged now hears nothing more; again
+                    // once the saved devices are kept.
+                    Self::share_relays(cx);
                     saved::keep(cx);
                     Self::tick(cx);
                 }
@@ -454,20 +614,52 @@ impl Fleet {
     }
 
     /// Forgets what machines said when it no longer holds under `view`:
-    /// every link once this computer is in another fleet or none, and the
-    /// stop on a removed host the fleet shares again.
+    /// every link once this computer is in another fleet or none, approved
+    /// plain hosts waiting for this computer to have relays, and the stop on
+    /// a removed host the fleet shares again.
     fn forget_stale_links(&mut self, view: Option<&View>) {
         let fleet = |view: Option<&View>| view.map(|view| view.fleet.clone());
         let other = fleet(self.view.as_ref()) != fleet(view);
-        for link in self.links.values_mut() {
+        if other {
+            self.approved_merges.clear();
+        }
+        let gained_relays = self
+            .view
+            .as_ref()
+            .is_some_and(|old| plain::relays(old).is_empty())
+            && view.is_some_and(|new| !plain::relays(new).is_empty());
+        let now = Instant::now();
+        let reached = if gained_relays {
+            self.reached(now)
+        } else {
+            BTreeMap::new()
+        };
+        let new_fleet = view.map(|view| view.fleet.as_str());
+        for (id, link) in &mut self.links {
             let shared_again = link.standing == Standing::Removed
                 && view.is_some_and(|view| {
                     view.hosts
                         .iter()
                         .any(|host| Some(&host.id) == link.host.as_ref())
                 });
-            if other || shared_again {
+            let approved_for_plain = gained_relays
+                && new_fleet.is_some_and(|fleet| {
+                    reached.get(id).is_some_and(|machine| {
+                        self.approved_merges
+                            .get(match &machine.target {
+                                ConnectTarget::Ssh { target, .. } => target.as_str(),
+                                _ => "",
+                            })
+                            .is_some_and(|(f, at)| {
+                                f == fleet && now.duration_since(*at) < MERGE_APPROVAL_TTL
+                            })
+                    })
+                });
+            let ready_for_plain = approved_for_plain && link.standing == Standing::NoDaemon;
+            if other || shared_again || ready_for_plain {
                 link.restart();
+            } else if approved_for_plain && link.running {
+                link.retry_merge = true;
             }
         }
     }
@@ -538,11 +730,134 @@ impl Fleet {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_merge_approval(cx: &App, target: &str) -> bool {
+        let Some(fleet) = Self::member_of(cx) else {
+            return false;
+        };
+        let target = ConnectTarget::Ssh {
+            target: target.to_owned(),
+            session: "default".into(),
+        };
+        cx.try_global::<Self>()
+            .is_some_and(|this| this.merge_approved(&target, &fleet, Instant::now()))
+    }
+
     fn set_link(cx: &mut App, id: &str, change: impl FnOnce(&mut Link)) {
         cx.update_global::<Self, _>(|this, _| change(this.links.entry(id.to_owned()).or_default()));
     }
 
-    fn set_acting(cx: &mut App, id: &str, acting: bool) {
+    pub(super) fn link_host(cx: &App, id: &str) -> Option<String> {
+        cx.try_global::<Self>()
+            .and_then(|this| this.links.get(id)?.host.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_link_host(cx: &mut App, machine: &str, host: Option<String>) {
+        Self::set_link(cx, machine, |link| link.host = host);
+    }
+
+    /// Records that a person here explicitly approved merging the SSH host
+    /// `target` into this computer's fleet (from Add Device or Settings >
+    /// Fleet), and kicks off a sync if the host is already connected.
+    pub(crate) fn approve_merge(cx: &mut App, target: String) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        let now = Instant::now();
+        let recorded = cx.update_global::<Self, _>(|this, _| {
+            let Some(fleet) = this.member_fleet().map(str::to_owned) else {
+                return false;
+            };
+            this.approved_merges.retain(|_, (approved_fleet, at)| {
+                approved_fleet == &fleet && now.duration_since(*at) < MERGE_APPROVAL_TTL
+            });
+            if !this.approved_merges.contains_key(&target)
+                && this.approved_merges.len() >= MAX_MERGE_APPROVALS
+                && let Some(oldest) = this
+                    .approved_merges
+                    .iter()
+                    .min_by_key(|(_, (_, at))| *at)
+                    .map(|(key, _)| key.clone())
+            {
+                this.approved_merges.remove(&oldest);
+            }
+            this.approved_merges.insert(target.clone(), (fleet, now));
+            let reached = this.reached(now);
+            for (id, machine) in reached {
+                if matches!(&machine.target, ConnectTarget::Ssh { target: t, .. } if t == &target)
+                    && let Some(link) = this.links.get_mut(&id)
+                {
+                    if link.running {
+                        link.retry_merge = true;
+                    } else if matches!(link.standing, Standing::Outside | Standing::NoDaemon) {
+                        link.restart();
+                    }
+                }
+            }
+            true
+        });
+        if recorded {
+            Self::tick(cx);
+            cx.refresh_windows();
+        }
+    }
+
+    pub(super) fn merge_approved(&self, target: &ConnectTarget, fleet: &str, now: Instant) -> bool {
+        let ConnectTarget::Ssh { target, .. } = target else {
+            return false;
+        };
+        self.approved_merges
+            .get(target)
+            .is_some_and(|(approved_fleet, at)| {
+                approved_fleet == fleet && now.duration_since(*at) < MERGE_APPROVAL_TTL
+            })
+    }
+
+    /// Drops any pending merge approval for `target` once its standing is
+    /// settled (already in a fleet, removed, unchecked, etc.).
+    pub(super) fn clear_merge_approval(cx: &mut App, target: &ConnectTarget) {
+        let ConnectTarget::Ssh { target, .. } = target else {
+            return;
+        };
+        if cx.has_global::<Self>() {
+            cx.update_global::<Self, _>(|this, _| {
+                this.approved_merges.remove(target);
+            });
+        }
+    }
+
+    /// Atomically consumes an explicit merge approval for `target` and marks
+    /// `id` as acting in `fleet`, unless this computer is no longer a live
+    /// member of `fleet`, a pairing holds the fleet, no valid approval exists,
+    /// or `id` is already acting.
+    fn begin_auto_merge(cx: &mut App, id: &str, target: &ConnectTarget, fleet: &str) -> bool {
+        if !cx.has_global::<Self>() {
+            return false;
+        }
+        let ConnectTarget::Ssh { target: ssh, .. } = target else {
+            return false;
+        };
+        let now = Instant::now();
+        let started = cx.update_global::<Self, _>(|this, _| {
+            if this.member_fleet() != Some(fleet)
+                || this.holding(now)
+                || !this.merge_approved(target, fleet, now)
+                || this.acting.contains(id)
+            {
+                return false;
+            }
+            this.approved_merges.remove(ssh);
+            this.acting.insert(id.to_owned());
+            true
+        });
+        if started {
+            cx.refresh_windows();
+        }
+        started
+    }
+
+    pub(super) fn set_acting(cx: &mut App, id: &str, acting: bool) {
         cx.update_global::<Self, _>(|this, _| {
             if acting {
                 this.acting.insert(id.to_owned());
@@ -551,6 +866,14 @@ impl Fleet {
             }
         });
         cx.refresh_windows();
+    }
+
+    pub(super) fn resync_machine(cx: &mut App, id: &str) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        Self::set_link(cx, id, |link| link.restart());
+        Self::tick(cx);
     }
 }
 

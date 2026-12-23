@@ -13,6 +13,9 @@ fn parse(value: serde_json::Value) -> Option<ClientMessage> {
 pub(super) fn term(size: Option<TermSize>) -> ClientMessage {
     ClientMessage::Subscribe {
         background: false,
+        drafts: false,
+        auth: false,
+        changes: false,
         view: View::Term { pane: "p2".into() },
         since: None,
         size,

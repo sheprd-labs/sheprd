@@ -19,6 +19,16 @@ impl SheprdWindow {
             .then(|| self.endpoints.get(self.selected_endpoint))
             .flatten()
             .and_then(|endpoint| crate::usage::Host::of(&endpoint.connection.target));
+        let now = std::time::Instant::now();
+        let remote_refresh = crate::remote::Supervisor::take_usage_refresh(cx);
+        if remote_refresh && self.config.usage.show {
+            self.usage.refresh_host(crate::usage::Host::Local, now);
+        }
+        // A chat's turn ended or its model or thinking level changed: read
+        // this computer's plans for the credit ledger.
+        if crate::usage::ledger::take_boundary() && self.config.usage.show {
+            self.usage.snapshot(crate::usage::Host::Local, now);
+        }
         let granted = crate::usage::KeychainGrants::granted(cx);
         let changed = self.usage.poll(
             host,
@@ -26,22 +36,28 @@ impl SheprdWindow {
             &granted,
             self.config_load_revision,
             self.active,
-            std::time::Instant::now(),
+            now,
         );
         // A denied prompt takes the grant back, so a later launch does not
         // ask again in the background.
         for provider in self.usage.take_denied() {
             crate::usage::KeychainGrants::revoke(provider, cx);
         }
+        let fresh = self.usage.take_fresh();
+        crate::usage::ledger::write(crate::usage::ledger::rows(&fresh), cx);
+        crate::usage::credit::poll(cx);
         changed
     }
 
-    /// CPU, memory and GPU are sampled for every enabled host, while they
-    /// are shown, a Devices overview is open, or a host picker ranks hosts by
-    /// them.
+    /// CPU, memory, GPU and disk space are sampled for every enabled host,
+    /// while they are shown, recorded for the capacity history, a Devices
+    /// overview is open, or a host picker ranks hosts by them.
     pub(super) fn update_system_load(&mut self) -> bool {
+        crate::capacity::set_recording(self.config.record_capacity);
         if !self.config.show_system_load
+            && !self.config.record_capacity
             && !self.config.gpu_sampled()
+            && !self.config.disk_shown()
             && !self.devices_overview_open()
             && !self.overview_shown()
             && !self.dispatch_sampling()
@@ -125,18 +141,8 @@ impl SheprdWindow {
             .iter()
             .enumerate()
             .filter(|(index, endpoint)| {
-                let live = if *index == self.selected_endpoint {
-                    &self.live
-                } else {
-                    &endpoint.live
-                };
-                // A host whose core answers while its Herdr 1 does not
-                // keeps workspaces too, with ports and load of its own.
-                let core = crate::core_terminals::Host::of(&crate::browser::scope(endpoint));
                 endpoint.enabled
-                    && (live.status.is_connected()
-                        || !endpoint.connection.target.is_remote()
-                        || self.core_terminals.answers(&core))
+                    && (!endpoint.connection.target.is_remote() || self.endpoint_online(*index))
             })
             .filter_map(|(_, endpoint)| host(&endpoint.connection.target))
             .collect()
@@ -193,7 +199,9 @@ impl SheprdWindow {
         }
         self.checkpoints
             .retain_endpoints(|endpoint| watched.iter().any(|watched| watched == endpoint));
+        self.bind_chat_checkpoints();
         let (changed, restored) = self.checkpoints.poll();
+        let changed = self.refresh_chat_history() || changed;
         for restored in restored {
             let flash = match restored.result {
                 Ok(()) => Flash::success(fl!(
@@ -215,12 +223,9 @@ impl SheprdWindow {
     pub(crate) fn update_port_forwards(&mut self, cx: &mut Context<Self>) {
         let endpoints = &self.endpoints;
         let mut changed = self.port_forwards.retain_hosts(|target| {
-            endpoints.iter().any(|endpoint| {
-                endpoint.enabled
-                    && endpoint
-                        .saved_ssh()
-                        .is_some_and(|(saved, _)| saved == target)
-            })
+            endpoints
+                .iter()
+                .any(|endpoint| endpoint.enabled && endpoint.all_ssh_targets().contains(&target))
         });
         let notices = self.port_forwards.poll();
         if let Some(notice) = notices.last() {

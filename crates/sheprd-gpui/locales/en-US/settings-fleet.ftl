@@ -8,6 +8,7 @@ settings-fleet-needs-remote = Fleet needs Remote control
 settings-fleet-needs-remote-off = Remote control is off. Its service on this computer keeps and signs the fleet, so turn it on to create or join one.
 settings-fleet-needs-remote-down = Remote control is on, but its service is not answering: { $error }
 settings-fleet-needs-remote-open = Open Remote control
+settings-fleet-needs-remote-restart = Restart
 
 settings-fleet-none = Not in a fleet
 settings-fleet-none-description = Create a fleet to share hosts between your computers and phones. Computers join it from this page, once this Sheprd reaches them over SSH.
@@ -15,6 +16,21 @@ settings-fleet-none-failed = Could not read the fleet: { $error }
 settings-fleet-reading = Reading the fleet…
 settings-fleet-create = Create a fleet
 settings-fleet-failed = The fleet did not do that
+
+# The title of the notice on the fleet page after sharing a plain host
+# whose account has a systemd-homed home: its relay agent runs only while
+# that person is logged in.
+settings-fleet-homed-notice = The relay agent stops at logout
+
+# The notice's detail after sharing plain hosts: $count is how many
+# machines were shared with such an account and $hosts names them (names
+# users chose, never a message). Their homes stay encrypted until those
+# people log in, so linger is not enabled (systemd/systemd#34151) and the
+# relay agents run only while those people are logged in.
+settings-fleet-homed-notice-detail = { $count ->
+    [one] The account on { $hosts } has a systemd-homed home: it stays encrypted until that person logs in, so linger is not enabled (systemd/systemd#34151) and the relay agent runs only while they are logged in.
+   *[other] The { $count } accounts on { $hosts } have systemd-homed homes: they stay encrypted until those people log in, so linger is not enabled (systemd/systemd#34151) and the relay agents run only while those people are logged in.
+}
 
 settings-fleet-members = Members
 settings-fleet-hosts = Hosts
@@ -49,6 +65,14 @@ settings-fleet-host-line = Added by { $member } · { $allowed ->
 }
 settings-fleet-host-held = Two members added it with different keys: open it from a computer that can check them.
 settings-fleet-host-member = Allow { $member }
+settings-fleet-host-access = Access
+settings-fleet-host-access-hide = Hide access
+settings-fleet-host-version = Sheprd { $version }
+settings-fleet-host-up-to-date = up to date
+settings-fleet-host-update-available = update available
+settings-fleet-host-update-to = update available ({ $latest })
+settings-fleet-host-updating = updating…
+settings-fleet-host-update-failed = update failed
 settings-fleet-remove-host = Remove everywhere
 settings-fleet-remove-host-ask = Every computer loses its access to this host.
 
@@ -66,6 +90,11 @@ settings-fleet-machine-failed = Could not be asked
 settings-fleet-machine-removed = Removed from your fleet
 settings-fleet-machine-unknown = Checking…
 settings-fleet-machine-working = Working…
+settings-fleet-restart-daemon = Restart
+settings-fleet-restart-daemon-label = Restart daemon on { $machine }
+settings-fleet-restart-all = Restart all daemons
+settings-fleet-restart-all-description = Restarts the remote control daemon or relay agent on every reachable machine in this list. Terminals and agents keep running.
+settings-fleet-restart-all-button = Restart all
 settings-fleet-invite = Invite
 settings-fleet-invite-ask = Invite this computer? It will open terminals on your hosts, and your computers on it.
 settings-fleet-share = Share
@@ -116,7 +145,76 @@ settings-fleet-invite-card-invite = { $count ->
 }
 settings-fleet-invite-card-later = Not now
 
+settings-fleet-share-plain-card = { $count ->
+    [one] A plain SSH host you reach is not in your fleet
+   *[other] { $count } plain SSH hosts you reach are not in your fleet
+}
+settings-fleet-share-plain-card-description = { $machines }. Sharing installs sheprd-relay-agent on { $count ->
+    [one] it
+   *[other] them
+} as a user service on this computer's relays, so your fleet can reach { $count ->
+    [one] it
+   *[other] them
+} over SSH.
+settings-fleet-share-plain-card-share = { $count ->
+    [one] Share it
+   *[other] Share all { $count }
+}
+
 settings-fleet-joins = Waiting to join
 settings-fleet-join-line = Phone · asked through { $device }
 settings-fleet-join-ask = Admit this phone? It will reach every Sheprd host in the fleet, and may approve computers joining it.
 settings-fleet-admit = Admit
+
+settings-fleet-update-card-title = { $count ->
+    [one] A Sheprd update is available in your fleet
+   *[other] Sheprd updates are available on { $count } fleet computers
+}
+settings-fleet-update-card-description = { $machines }. Each downloads the signed release, installs it, and restarts (this computer last). Terminals and agents keep running.
+settings-fleet-update-running-title = { $count ->
+    [one] Updating Sheprd on 1 fleet computer
+   *[other] Updating Sheprd on { $count } fleet computers
+}
+settings-fleet-update-running-description = Each computer downloads and installs the release, then restarts. Terminals and agents keep running.
+settings-fleet-update-failed-title = { $count ->
+    [one] A fleet Sheprd update did not finish
+   *[other] { $count } fleet Sheprd updates did not finish
+}
+settings-fleet-update-working = Updating…
+settings-fleet-update-confirm = { $count ->
+    [one] Update 1 computer
+   *[other] Update all { $count }
+}
+settings-fleet-update-row-title = Update Sheprd across your fleet
+settings-fleet-update-row-description = { $count ->
+    [one] Check and update 1 reachable fleet computer in one step.
+   *[other] Check and update { $count } reachable fleet computers in one step.
+}
+settings-fleet-update-row-ask = Check and update { $machines }? Each downloads the signed release, installs it, and restarts (this computer last). Terminals and agents keep running.
+settings-fleet-update-row-none = No fleet computers can update right now.
+settings-fleet-update-button = Update all…
+settings-fleet-stuck-title = { $count ->
+    [one] A computer stopped syncing the fleet
+   *[other] { $count } computers stopped syncing the fleet
+}
+settings-fleet-stuck-full-here = This computer's fleet log is full.
+settings-fleet-stuck-full = { $machine }'s fleet log is full.
+settings-fleet-stuck-behind = { $machine } has not taken the fleet's changes for { $duration }.
+settings-fleet-stuck-description = Until they catch up, they miss new computers and refuse their connections. Restarting a daemon loads its current build, which trims a full log; terminals and agents keep running.
+settings-fleet-stuck-restart = { $count ->
+    [1] Restart
+    [2] Restart both
+   *[other] Restart all { $count }
+}
+settings-fleet-stuck-minutes = { $count ->
+    [one] a minute
+   *[other] { $count } minutes
+}
+settings-fleet-stuck-hours = { $count ->
+    [one] an hour
+   *[other] { $count } hours
+}
+settings-fleet-stuck-days = { $count ->
+    [one] a day
+   *[other] { $count } days
+}

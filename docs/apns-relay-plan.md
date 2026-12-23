@@ -97,7 +97,8 @@ Built (`sheprd-push-relay`, `attest`): the app sends `POST /v1/challenge`, makes
 an App Attest key, attests it with the SHA-256 of the challenge's text as the
 client data hash, and sends `POST /v1/attest` with the key id, attestation, and
 challenge. The relay checks the chain to Apple's App Attest root, the nonce,
-the key and credential ids, the app (`TEAM_ID.so.pen.herdr.remote`), counter
+the key and credential ids, the app (`TEAM_ID.so.pen.herdr.remote`, or any
+app in the relay's list, found from the attestation's RP ID hash), counter
 zero, and that the build's App Attest environment is this relay's: Xcode builds
 attest in development and push through the sandbox relay. It answers with the
 credential, its expiry, and the relay's key and key id. Challenges and device
@@ -134,7 +135,11 @@ other. The relay:
 4. Checks the payload is JSON within `MAX_PAYLOAD` (4,096 bytes).
 5. Applies rate limits per device and per handle id.
 6. Sets the topic and host itself, from its own config and the credential's
-   environment. Callers never supply either.
+   environment. Callers never supply either. A relay may push for several
+   apps (`deploy/push-relay/README.md`, Several apps): the credential names
+   its app, under the relay's MAC, so a push uses that app's topic and key
+   and no other. A credential from before the list names none, and belongs
+   to the first app.
 7. Posts to APNs and maps the reply: success, `gone` (the daemon forgets the
    handle), `limited`, or `unavailable`.
 
@@ -204,6 +209,13 @@ Every step can be repeated, so recovery needs no coordination:
 
 Unpairing a computer revokes that computer's handles for the device. Deleting
 the app lets the credential expire, and APNs reports the tokens gone.
+
+The phone makes separate handles for each pairing (computer fingerprint and the
+device id it gave the phone) and for its own self tests, because the relay
+revokes by handle. A handle shared between pairings would stop working for
+all of them once any computer dropped its record of the phone. When the relay
+answers `gone` to a test push, the phone forgets that handle and makes a
+new one.
 
 ## Opt-in
 
@@ -473,7 +485,7 @@ per-user labels, and devices attested and active in the last day and week,
 counted in memory by credential device id and never named. `/metrics` and a
 read-only dashboard serve them behind the operator's `dashboard-token`
 (`deploy/push-relay/README.md`, Monitoring), on the dashboard the relay
-shares through `sheprd-dashboard`. Still to build: the relay key signed by
+shares through `sheprd-relay`'s `ops` module. Still to build: the relay key signed by
 the offline root, and renewal by assertion with the `devices` table (until
 then a phone attests a new key when its credential runs out). Stores and
 `RelayClient` are built; the daemon uses the client once `Delivery` lands in
@@ -606,8 +618,9 @@ selected slot, decrypts its state, and checks the focused computer against
 that pairing before displaying a link or permission action.
 
 Coordination lives in one relay process per APNs environment. No coordination
-state goes to disk or logs. The cache admits up to 1,024 generations of
-32 slots and expires idle entries after eight hours on access. A restart
+state goes to disk or logs. The cache admits up to 1,024 generations of 32 slots
+for each app, and as many for Android, so one app cannot fill another's.
+It expires idle entries after eight hours on access. A restart
 loses pending reports and tokens. A subsequent active snapshot can start
 a replacement card. Changes to grouping membership and entering Private
 retire the previous phone generation, invalidate its widget content, and

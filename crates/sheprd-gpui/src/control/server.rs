@@ -6,18 +6,26 @@ mod app;
 mod browser;
 mod chat;
 mod cloud;
+mod demo;
+mod display;
 mod events;
 mod fleet;
 mod hosts;
 mod links;
+pub(crate) mod locks;
 mod modal;
 mod mods;
 mod phone;
 mod relay;
 mod remote;
+mod secret;
 mod settings;
+mod share;
+mod suggest;
 mod tabs;
 mod work;
+
+pub(crate) use work::{RemoteCreation, RemoteServed};
 
 use super::{
     Target, main_windows, plain,
@@ -29,7 +37,7 @@ use crate::{
     SheprdWindow,
     browser::{Feedback, FeedbackKey, Scope},
 };
-use browser::{feedback, notes, open_browser, reload, serve_waiters};
+use browser::{feedback, notes, open, reload_everywhere, serve_waiters};
 use gpui::{App, Context, Window};
 use std::{
     path::Path,
@@ -38,7 +46,7 @@ use std::{
 
 /// Requests parked at once, besides feedback waiters; the socket's own
 /// connection bound keeps the real number lower.
-const MAX_WATCHES: usize = 16;
+const MAX_WATCHES: usize = 64;
 
 /// Looks for a parked request's answer; `None` keeps it waiting.
 type Check = Box<dyn FnMut(&mut App) -> Option<Response>>;
@@ -121,6 +129,7 @@ fn deadline(wait: Duration, now: Instant) -> Instant {
 struct State {
     waiters: Vec<browser::Waiter>,
     watches: Watches,
+    share: share::TickState,
 }
 
 fn not_found(message: impl Into<String>) -> Response {
@@ -138,6 +147,9 @@ pub(super) fn window_for(caller: &Caller, cx: &mut App) -> Result<MainWindow, Re
         ));
     }
     let windows = main_windows(cx);
+    if let Some(terminal) = &caller.terminal_id {
+        adopt_core_terminal(&windows, caller.window, terminal, cx);
+    }
     if let Some(id) = caller.window {
         return windows
             .into_iter()
@@ -223,6 +235,33 @@ pub(super) fn window_for(caller: &Caller, cx: &mut App) -> Result<MainWindow, Re
         .ok_or_else(|| Response::error(ErrorCode::NoWindow, "Sheprd has no window open"))
 }
 
+/// Makes sure a window knows the tab holding the caller's herdr-core
+/// `terminal`, whatever workspace or host it shows: windows read a tab only
+/// once they show its workspace. When none knows it, the window `--window`
+/// names takes it up, else the frontmost that keeps its host. Nothing on
+/// screen changes.
+fn adopt_core_terminal(windows: &[MainWindow], named: Option<u64>, terminal: &str, cx: &mut App) {
+    let holds = |handle: &MainWindow, cx: &mut App| {
+        handle
+            .read_with(cx, |view, _| view.holds_core_terminal(terminal))
+            .unwrap_or(false)
+    };
+    if windows.iter().any(|handle| holds(handle, cx)) {
+        return;
+    }
+    for handle in windows {
+        if named.is_some_and(|id| handle.window_id().as_u64() != id) {
+            continue;
+        }
+        let adopted = handle
+            .update(cx, |view, _, cx| view.adopt_core_terminal(terminal, cx))
+            .unwrap_or(false);
+        if adopted {
+            return;
+        }
+    }
+}
+
 pub(super) fn target(caller: &Caller) -> Target<'_> {
     Target {
         daemon: caller.daemon_socket.as_deref().map(Path::new),
@@ -289,13 +328,19 @@ fn named_window(request: &Request) -> Option<u64> {
         Request::Settings(call) => call.caller.window,
         Request::Events(call) => call.caller.window,
         Request::Link(call) => call.caller.window,
+        Request::Lock(call) => call.caller.window,
         Request::Chat(call) => call.caller.window,
         Request::Cloud(call) => call.caller.window,
         Request::Remote(call) => call.caller.window,
         Request::Mod(call) => call.caller.window,
         Request::Modal(call) => call.caller.window,
         Request::Fleet(call) => call.caller.window,
+        Request::Secret(call) => call.caller.window,
         Request::Phone(call) => call.caller.window,
+        Request::Demo(call) => call.caller.window,
+        Request::Share(call) => call.caller.window,
+        Request::Display(call) => call.caller.window,
+        Request::Suggest(call) => call.caller.window,
     }
 }
 
@@ -307,15 +352,25 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
             | Request::Host(_)
             | Request::Settings(_)
             | Request::Events(_)
+            | Request::Lock(_)
             | Request::Cloud(_)
             | Request::Remote(_)
             | Request::Fleet(_)
+            | Request::Secret(_)
             | Request::Phone(_)
+            | Request::Share(_)
+            | Request::Display(_)
             | Request::Chat(super::protocol::Call {
                 op: super::protocol::chat::ChatOp::New {
                     prompt: Some(_),
                     ..
-                },
+                } | super::protocol::chat::ChatOp::NewSpace { .. }
+                    | super::protocol::chat::ChatOp::Switch { agent: Some(_), .. }
+                    | super::protocol::chat::ChatOp::Inbox {
+                        action: Some(_),
+                        ..
+                    }
+                    | super::protocol::chat::ChatOp::Switch { model: Some(_), .. },
                 ..
             })
     );
@@ -327,11 +382,9 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
         incoming.respond(not_found(format!("Sheprd has no window {id}")));
         return;
     }
-    if let Some(refusal) = incoming
-        .request
-        .via()
-        .and_then(|via| relay::refusal(via, cx))
+    if let Some(refusal) = relay::refusal(&incoming.request, cx)
         .or_else(|| relay::lent(&incoming.request, cx))
+        .or_else(|| relay::mcp_machines(&incoming.request, cx))
     {
         incoming.respond(refusal);
         return;
@@ -344,14 +397,14 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
         return;
     }
     match incoming.request.clone() {
-        Request::Open(request) => incoming.respond(open_browser(&request, cx)),
-        Request::Reload(caller) => incoming.respond(reload(&caller, cx)),
+        Request::Open(request) => open(&request, incoming, cx),
+        Request::Reload(caller) => reload_everywhere(&caller, incoming, cx),
         Request::Feedback(request) => feedback(&request, incoming, &mut state.waiters, cx),
         Request::Notes(request) => incoming.respond(notes(&request, cx)),
         Request::Status(caller) => incoming.respond(app::status(&caller, cx)),
         Request::App(call) => incoming.respond(app::app(call, cx)),
         Request::Window(call) => incoming.respond(app::window(call, cx)),
-        Request::Ui(call) => incoming.respond(app::ui(call, cx)),
+        Request::Ui(call) => app::serve_ui(call, incoming, cx),
         Request::Command(call) => incoming.respond(app::command(call, cx)),
         Request::Tab(call) => tabs::serve(call, incoming, &mut state.watches, cx),
         Request::Work(call) => work::serve(call, incoming, &mut state.watches, cx),
@@ -359,13 +412,19 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
         Request::Settings(call) => settings::serve(call, incoming, &mut state.watches, cx),
         Request::Events(call) => events::serve(call, incoming, &mut state.watches, cx),
         Request::Link(call) => incoming.respond(links::serve(call, cx)),
+        Request::Lock(call) => locks::serve(call, incoming, &mut state.watches, cx),
         Request::Chat(call) => chat::serve_parked(call, incoming, &mut state.watches, cx),
         Request::Cloud(call) => cloud::serve(call, incoming, &mut state.watches, cx),
         Request::Remote(call) => remote::serve(call, incoming, &mut state.watches, cx),
         Request::Fleet(call) => fleet::serve(call, incoming, &mut state.watches, cx),
+        Request::Secret(call) => secret::serve(call, incoming, &mut state.watches, cx),
         Request::Phone(call) => phone::serve(call, incoming, &mut state.watches, cx),
+        Request::Share(call) => share::serve(call, incoming, &mut state.watches, cx),
         Request::Mod(call) => incoming.respond(mods::serve(call, cx)),
         Request::Modal(call) => incoming.respond(modal::serve(call, cx)),
+        Request::Demo(call) => incoming.respond(demo::serve(call)),
+        Request::Display(call) => display::serve(call, incoming, &mut state.watches, cx),
+        Request::Suggest(call) => incoming.respond(suggest::serve(call, cx)),
     }
 }
 
@@ -383,15 +442,54 @@ fn keep_undelivered(request: super::protocol::FeedbackRequest, text: String, cx:
         });
 }
 
-/// Starts answering requests. A second app instance leaves the first one's
-/// socket alone and simply does not listen.
-pub(crate) fn install(cx: &mut App) {
-    let server = match socket_path().and_then(|path| Ok(socket::Server::bind(&path)?)) {
-        Ok(server) => server,
+/// What claiming the control socket found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// This app listens; [`install`] serves it.
+    Bound,
+    /// Another live app listens there.
+    Taken,
+    /// Neither: no state directory, or the socket could not be made.
+    Unavailable,
+}
+
+/// The socket [`claim`] bound, until [`install`] serves it.
+static CLAIMED: std::sync::Mutex<Option<socket::Server>> = std::sync::Mutex::new(None);
+
+/// Binds the control socket before the app starts, so the app knows whether
+/// another one already runs before it reads any state. See
+/// [`crate::instance`].
+pub(crate) fn claim() -> Claim {
+    match socket_path().and_then(|path| Ok(socket::Server::bind(&path)?)) {
+        Ok(server) => {
+            if let Ok(mut claimed) = CLAIMED.lock() {
+                *claimed = Some(server);
+            }
+            Claim::Bound
+        }
+        Err(crate::Error::Control(super::Error::SocketInUse { .. })) => Claim::Taken,
         Err(error) => {
             tracing::warn!(%error, "Control socket unavailable");
-            return;
+            Claim::Unavailable
         }
+    }
+}
+
+/// Starts answering requests on the socket [`claim`] bound, or binds it now
+/// when nothing claimed it first. A secondary app leaves the primary's
+/// socket alone and simply does not listen.
+pub(crate) fn install(cx: &mut App) {
+    let claimed = CLAIMED.lock().ok().and_then(|mut claimed| claimed.take());
+    let server = match claimed {
+        Some(server) => server,
+        None if crate::instance::is_secondary() => return,
+        None => match socket_path().and_then(|path| Ok(socket::Server::bind(&path)?)) {
+            Ok(server) => server,
+            Err(error) => {
+                tracing::warn!(%error, "Control socket unavailable");
+                return;
+            }
+        },
     };
     tracing::info!(path = %server.path().display(), "Control socket listening");
     let path = server.path().to_owned();
@@ -407,6 +505,8 @@ pub(crate) fn install(cx: &mut App) {
         loop {
             timer.timer(Duration::from_millis(50)).await;
             cx.update(|cx| {
+                locks::tick(cx);
+                share::tick(&mut state.share, &mut state.watches, cx);
                 events::record(cx);
                 serve_waiters(&mut state.waiters, cx);
                 for event in server.drain() {
@@ -422,6 +522,7 @@ pub(crate) fn install(cx: &mut App) {
                 }
                 serve_waiters(&mut state.waiters, cx);
                 state.watches.serve(cx);
+                events::record(cx);
             });
         }
     })

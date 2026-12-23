@@ -2,35 +2,44 @@
 //! inbox, so retired workers can never publish into a replacement connection.
 // i18n: migrated
 use super::{
-    LiveState, NavigationTarget, SheprdWindow, WheelAccumulator, connection::ConnectionBridge,
+    LiveState, SheprdWindow, WheelAccumulator, connection::ConnectionBridge,
     state::ConnectionStatus,
 };
-use crate::i18n::{Localize, fl};
+use crate::i18n::fl;
 use gpui::Context;
 use sheprd_client::{
     ClientHandle, ConnectOptions, ConnectTarget, SshFailure, TailscaleCheck, VersionMismatch,
 };
+#[cfg(test)]
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::{
     collections::HashSet,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
 
 mod catalog;
 mod config_reload;
 mod follow;
-mod history;
+mod online;
 mod order;
 pub(crate) mod origin;
 mod polling;
+mod release;
+pub(crate) mod routes;
+mod selection;
+mod status;
 mod tailscale;
 mod wake;
 
 pub(super) use catalog::Catalog;
-pub(crate) use history::Step;
+/// Direction along a navigation trail or MRU cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Back,
+    Forward,
+}
+pub(super) use release::{Release, ReleasePhase};
 use tailscale::PendingCheck;
 pub(super) use wake::WakeClock;
 pub(crate) use wake::watch_network;
@@ -42,6 +51,11 @@ const SAVED_PREFIX: &str = "ssh:";
 /// Saved WSL distributions are keyed `wsl:<distribution>`; a distribution is
 /// saved at most once.
 pub(crate) const WSL_PREFIX: &str = "wsl:";
+
+/// The endpoint ID of the saved SSH profile `profile`.
+pub(crate) fn saved_endpoint_id(profile: &str) -> String {
+    format!("{SAVED_PREFIX}{profile}")
+}
 
 /// The catalog profile ID behind a saved SSH endpoint's ID, which is what the
 /// `herdr machine` commands and per-device credentials are keyed by.
@@ -67,80 +81,6 @@ pub(super) enum Redraw {
     Window,
 }
 
-pub(super) struct Release {
-    inbox: Arc<Mutex<LiveState>>,
-    drained: Arc<AtomicBool>,
-    phase: ReleasePhase,
-    boot: String,
-}
-
-enum ReleasePhase {
-    Deferred(ClientHandle),
-    Sent(String),
-    Disconnecting,
-}
-
-impl Release {
-    fn resolved(&mut self) -> bool {
-        // Disconnect() requests shutdown; only the event receiver closing proves
-        // that this generation's transport is gone. Catalog removal alone is not
-        // sufficient evidence to let another surface take ownership.
-        if self.drained.load(Ordering::Acquire) {
-            return true;
-        }
-        let Ok(mut state) = self.inbox.try_lock() else {
-            return false;
-        };
-        if let ReleasePhase::Deferred(handle) = &self.phase {
-            // Queue and register under the same lock, but never wait for that lock
-            // on the UI thread. The destination stays fenced until acknowledgement.
-            if !state.status.is_connected()
-                || state
-                    .snapshot
-                    .as_ref()
-                    .is_none_or(|s| s.boot_id != self.boot)
-            {
-                handle.disconnect();
-                self.phase = ReleasePhase::Disconnecting;
-                return false;
-            }
-            state.set_outer_focus(false);
-            state.invalidate_surface();
-            state.dirty = true;
-            let result = handle
-                .set_focus(&self.boot, false)
-                .and_then(|()| handle.set_surface_active(&self.boot, false));
-            match result {
-                Ok(request) => {
-                    state.activation = Some(super::state::SurfaceActivation {
-                        request: request.clone(),
-                        boot: self.boot.clone(),
-                        revision: None,
-                        failed: false,
-                        focus: None,
-                        active: false,
-                    });
-                    self.phase = ReleasePhase::Sent(request);
-                }
-                Err(_) => {
-                    handle.disconnect();
-                    self.phase = ReleasePhase::Disconnecting;
-                }
-            }
-        }
-        match &self.phase {
-            ReleasePhase::Sent(request) => state.activation.as_ref().is_some_and(|a| {
-                a.request == *request
-                    && a.boot == self.boot
-                    && !a.active
-                    && !a.failed
-                    && a.revision.is_some()
-            }),
-            _ => false,
-        }
-    }
-}
-
 pub(super) struct Endpoint {
     pub id: String,
     pub label: String,
@@ -151,13 +91,14 @@ pub(super) struct Endpoint {
     /// since, so a catalog change can only be told from such a pick by
     /// remembering what the catalog said.
     saved: Option<ConnectTarget>,
+    /// Multi-route transport state for SSH hosts (saved, merged, fleet relay,
+    /// and auto-discovered LAN/Tailscale routes with latency readings).
+    pub(crate) routes: Option<routes::HostRoutes>,
     pub collapsed: bool,
     pub collapsed_repos: HashSet<String>,
     pub live: LiveState,
     /// Each tab's last frame before `live` moved on, for Go To's preview.
     pub(crate) last_seen: crate::palette::LastSeen,
-    /// Back and Forward through the panes `live` has focused.
-    pub(crate) history: history::History,
     pub generation: u64,
     pub(crate) toasts: crate::notifications::Toasts,
     /// Derived from `live.snapshot`; refreshed by `sync_live` whenever `live` changes.
@@ -178,8 +119,14 @@ pub(super) struct Endpoint {
     /// Why the last connection ended, from the drop until a replacement has a
     /// snapshot. Each retry replaces `live`, so the outage outlives it here.
     outage: Option<String>,
+    /// The connection ended and its route has not been judged for it yet: the
+    /// handle stops before the reason reaches the inbox.
+    route_failed: bool,
     detached: bool,
     initial_surface: bool,
+    /// When each correlated request ahead of activation was first seen
+    /// waiting; see [`polling::holds_activation`].
+    answer_clocks: Vec<(String, Instant)>,
     /// A `server.reload_config` waiting for this connection's surface; see
     /// [`Self::reload_config`]. It outlives a reconnection, since a dropped
     /// link can come back to the same daemon process.
@@ -190,6 +137,10 @@ pub(super) struct Endpoint {
     /// When the window last stopped showing this host.
     left_at: Option<Instant>,
     sounds: crate::sound::Policy,
+    /// What this host's own daemon last reported of its checkouts' pull
+    /// requests, as copied into the store; `None` while none is shown and
+    /// this computer looks them up itself.
+    pub(crate) reported_prs: Option<crate::remote::host_pull_requests::apply::Shown>,
 }
 
 impl Endpoint {
@@ -238,12 +189,6 @@ impl Endpoint {
         if let Some(warning) = self.live.local_peer_warning.take() {
             self.toasts.receive([warning.notice(Instant::now())]);
         }
-        // Without surface support there is no navigation fence to watch, so
-        // a travel waits for the next focus change instead.
-        let navigating = self.live.snapshot.is_some()
-            && (self.live.activation_pending() || !self.live.supports_surface);
-        self.history
-            .observe(self.live.snapshot.as_deref(), navigating);
         self.config_diagnostic.sync(
             self.live
                 .snapshot
@@ -252,17 +197,21 @@ impl Endpoint {
         );
     }
     pub fn new(id: String, label: String, target: ConnectTarget, enabled: bool) -> Self {
+        let routes = match &target {
+            ConnectTarget::Ssh { target, .. } => Some(routes::HostRoutes::new(target)),
+            _ => None,
+        };
         Self {
             id,
             label,
             connection: ConnectionBridge::new(target),
             enabled,
             saved: None,
+            routes,
             collapsed: false,
             collapsed_repos: HashSet::new(),
             live: LiveState::default(),
             last_seen: Default::default(),
-            history: Default::default(),
             generation: 0,
             toasts: Default::default(),
             config_diagnostic: Default::default(),
@@ -273,12 +222,15 @@ impl Endpoint {
             recovery: None,
             online_since: None,
             outage: None,
+            route_failed: false,
             detached: false,
             initial_surface: false,
+            answer_clocks: Vec::new(),
             config_reload_pending: false,
             focus_requested: false,
             left_at: None,
             sounds: Default::default(),
+            reported_prs: None,
         }
     }
 
@@ -294,8 +246,10 @@ impl Endpoint {
         self.toasts.entries.clear();
         self.connection.detach(false);
         self.initial_surface = false;
+        self.answer_clocks.clear();
         self.focus_requested = false;
         self.online_since = None;
+        self.route_failed = false;
         self.generation += 1;
         self.live = self.connection.take_update().unwrap_or_default();
         self.sync_live();
@@ -325,7 +279,11 @@ impl Endpoint {
     fn retarget(&mut self, target: ConnectTarget) {
         self.stop();
         self.outage = None;
+        let notifier = self.connection.notifier();
         self.connection = ConnectionBridge::new(target);
+        if let Some(notifier) = notifier {
+            self.connection.set_notifier(notifier);
+        }
         self.detached = false;
         self.attempts = 0;
         self.version_mismatch = None;
@@ -341,12 +299,22 @@ impl Endpoint {
         if self.suspended() {
             return;
         }
+        // The folders are the same ones the last connection named.
+        let folders = std::mem::take(&mut self.live.folder_checkouts);
         self.stop();
         self.detached = false;
         self.initial_surface = active;
+        // No failed attempts behind it means a new reason to expect an answer
+        // (the user asked, the network came back), so no earlier wait applies.
+        if self.attempts == 0
+            && let ConnectTarget::Ssh { target, .. } = &self.connection.target
+        {
+            sheprd_client::forget_ssh_failures(target);
+        }
         self.attempts = self.attempts.saturating_add(1);
         self.connection.reconnect(options, false, active);
         self.live = self.connection.take_update().unwrap_or_default();
+        self.live.folder_checkouts = folders;
         self.sync_live();
         self.toasts.receive(self.live.notifications.drain(..));
         // Remember the check for as long as it is pending. A retry empties the
@@ -359,6 +327,9 @@ impl Endpoint {
 
     fn poll(&mut self, now: Instant) -> Redraw {
         let mut changed = Redraw::None;
+        // Read before the inbox, so an update taken after it holds everything
+        // the ended connection had to say.
+        let drained = self.connection.drained.load(Ordering::Acquire);
         if let Some(mut state) = self.connection.take_update() {
             changed = if self.live.only_surface_changed(&state) {
                 Redraw::Terminal
@@ -411,6 +382,9 @@ impl Endpoint {
                 // address a check named has done its work.
                 self.tailscale.clear();
             }
+            // What Git found for its folders is the window's, not the
+            // connection's, and lasts until the window asks again.
+            state.folder_checkouts = std::mem::take(&mut self.live.folder_checkouts);
             self.live = state;
             self.sync_live();
             if !self.live.status.is_connected() {
@@ -443,7 +417,12 @@ impl Endpoint {
                     .clone()
                     .unwrap_or_else(|| fl!("endpoint-connection-lost")),
             );
+            self.route_failed = true;
             changed = Redraw::Window;
+        }
+        if self.route_failed && drained && !self.connection.has_update() {
+            self.route_failed = false;
+            self.handle_route_failure(now);
         }
         if let Some(trigger) = self.recovery
             && self.recover(trigger, now)
@@ -502,6 +481,9 @@ impl Endpoint {
         }
         if thorough {
             self.attempts = 0;
+            if let Some(routes) = &mut self.routes {
+                routes.unanswered.clear();
+            }
         }
         match &self.connection.handle {
             Some(handle) => handle.check_liveness(trigger.suspicion()),
@@ -542,56 +524,17 @@ impl Endpoint {
         self.tailscale.observe(&self.live, self.outage.as_deref());
     }
 
-    fn retry_delay(&self) -> Duration {
+    /// Doubles from half a second to [`MAX_RETRY_DELAY`].
+    fn base_retry_delay(&self) -> Duration {
         Duration::from_millis(500u64 << self.attempts.min(8)).min(MAX_RETRY_DELAY)
     }
 
-    fn suspended(&self) -> bool {
-        #[cfg(feature = "container")]
-        if crate::container::lifecycle::suspended(&self.connection.target) {
-            return true;
-        }
-        false
-    }
-
-    /// The endpoint's state as `herdr-gpui` commands report it, in English.
-    pub fn status(&self) -> &'static str {
-        match self.state() {
-            "daemon-outdated" => "Herdr update needed", // i18n: data
-            "client-outdated" => "app update needed",   // i18n: data
-            state => state,
-        }
-    }
-
-    /// The endpoint's state as the device picker shows it.
-    pub fn status_label(&self) -> String {
-        fl!("endpoint-status", state = self.state())
-    }
-
-    /// Which of `endpoint-status`'s cases the endpoint is in.
-    fn state(&self) -> &'static str {
-        if !self.enabled {
-            "disabled"
-        } else if self.suspended() {
-            "stopped"
-        } else if self.detached {
-            "detached"
-        } else if let Some(mismatch) = &self.version_mismatch {
-            // A refused handshake is an outage too, but says what fixes it.
-            match mismatch {
-                VersionMismatch::DaemonOutdated { .. } => "daemon-outdated",
-                VersionMismatch::ClientOutdated { .. } => "client-outdated",
-            }
-        } else if self.outage.is_some() {
-            // Before `live`: a stopped handle can precede its disconnect state.
-            "reconnecting"
-        } else if self.live.status.is_connected() {
-            "online"
-        } else if self.live.error.is_some() {
-            "reconnecting"
-        } else {
-            "connecting"
-        }
+    /// After the first attempt each host takes up to a quarter off the base
+    /// delay, so hosts that dropped together do not all dial on one frame.
+    fn retry_delay(&self) -> Duration {
+        let delay = self.base_retry_delay();
+        let share = (self.attempts > 0).then(|| crate::stagger::share(&(&self.id, self.attempts)));
+        delay - delay.mul_f32(share.unwrap_or(0.) / 4.)
     }
 }
 
@@ -653,7 +596,26 @@ impl SheprdWindow {
         self.endpoints[index].connection.start_local_herdr =
             self.endpoints[index].starts_herdr(self.config.terminal_backend, cx);
         self.endpoints[index].connect(self.options, index == 0);
+        // The host's herdr-core is asked again too: one found missing is
+        // otherwise never dialed until an install from this app, so a core
+        // the user installed there another way would stay unseen.
+        if self.endpoints[index].connection.target.is_remote() {
+            let host =
+                crate::core_terminals::Host::of(&crate::browser::scope(&self.endpoints[index]));
+            self.core_installed(&host);
+        }
         self.reset_selected(cx);
+    }
+
+    /// The user says the check they were asked to answer in a browser is done.
+    /// Its address is retired first: the retry below reads back the sentence this
+    /// endpoint still holds, and a spent address coming back is a prompt nobody
+    /// can close. Dialling now, rather than at the end of the delay a refusal only
+    /// the user can answer waits for, is the other half.
+    pub(super) fn finish_tailscale(&mut self, cx: &mut Context<Self>) {
+        let endpoint = &mut self.endpoints[self.selected_endpoint];
+        endpoint.tailscale.retire(&endpoint.live);
+        self.reconnect(cx);
     }
 
     pub(super) fn detach_endpoint(&mut self, cx: &mut Context<Self>) {
@@ -679,6 +641,7 @@ impl SheprdWindow {
             image.cancel();
         }
         self.clear_pending_input();
+        self.menu.close_standalone_worktree();
         self.menu.reset();
         self.selection_epoch += 1;
         self.discard_composition(cx);
@@ -706,262 +669,6 @@ impl SheprdWindow {
             .then(|| Instant::now() + ACTIVATION_TIMEOUT);
         self.pending_navigation = None;
         self.pending_toast = None;
-    }
-
-    pub(crate) fn select_endpoint(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if !self.switch_endpoint(id, cx) {
-            return false;
-        }
-        self.catalog.choose(id);
-        if let Some(error) = self.catalog.poll_write() {
-            self.local_error = Some(fl!(
-                "endpoint-save-selection-failed",
-                error = error.localize()
-            ));
-            cx.notify();
-        }
-        true
-    }
-
-    /// The installation this window's local endpoint belongs to. A development
-    /// target lists the development catalog's sessions, not the release ones.
-    pub(super) fn local_development(&self) -> bool {
-        matches!(
-            self.endpoints[0].connection.target,
-            ConnectTarget::Session {
-                development: true,
-                ..
-            }
-        )
-    }
-
-    /// Attach this window to another named local session. The local endpoint
-    /// keeps its identity, so the session changes its target rather than adding
-    /// an endpoint for every session on the machine.
-    pub(super) fn select_local_session(&mut self, name: &str, cx: &mut Context<Self>) {
-        let target = ConnectTarget::Session {
-            name: name.to_owned(),
-            development: self.local_development(),
-        };
-        if self.selected_endpoint == 0 && self.endpoints[0].connection.target == target {
-            return;
-        }
-        // Retarget before selecting: the poll loop reconnects endpoint zero, so
-        // it must never still name the session it is leaving.
-        if self.endpoints[0].connection.target != target {
-            self.endpoints[0].retarget(target);
-        }
-        if self.selected_endpoint != 0 && !self.switch_endpoint(LOCAL, cx) {
-            return;
-        }
-        // This is a deliberate move off any remote selection, which must not be
-        // restored over it on the next launch.
-        self.catalog.choose(LOCAL);
-        self.reconnect(cx);
-        // After the reconnect: resetting the connection clears the error slot.
-        if let Some(error) = self.catalog.poll_write() {
-            self.local_error = Some(fl!(
-                "endpoint-save-selection-failed",
-                error = error.localize()
-            ));
-        }
-        cx.notify();
-    }
-
-    /// Attach this window to another session of a saved device. The device keeps
-    /// its identity, so the session changes that endpoint's target rather than
-    /// adding an endpoint for every session the host has.
-    pub(super) fn select_device_session(
-        &mut self,
-        id: &str,
-        session: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self
-            .endpoints
-            .iter()
-            .position(|endpoint| endpoint.id == id && endpoint.enabled)
-        else {
-            return;
-        };
-        // Only a remote device has a session to name; the local endpoint has
-        // its own path through `select_local_session`.
-        let Some(host) = self.endpoints[index].connection.target.remote_host() else {
-            return;
-        };
-        let target = host.target(session);
-        if self.selected_endpoint == index && self.endpoints[index].connection.target == target {
-            return;
-        }
-        // Retarget before switching, exactly as attaching to a local session
-        // does: the poll loop reconnects this endpoint, so it must never still
-        // name the session the window is leaving.
-        let retargeted = self.endpoints[index].connection.target != target;
-        if retargeted {
-            self.endpoints[index].retarget(target);
-        }
-        if self.selected_endpoint != index && !self.switch_endpoint(id, cx) {
-            return;
-        }
-        self.catalog.choose(id);
-        // Only a session this device was not already on needs a new connection:
-        // choosing the device itself keeps the transport it has, the way choosing
-        // it from the picker does.
-        if retargeted {
-            self.reconnect(cx);
-        }
-        // After the reconnect: resetting the connection clears the error slot.
-        if let Some(error) = self.catalog.poll_write() {
-            self.local_error = Some(fl!(
-                "endpoint-save-selection-failed",
-                error = error.localize()
-            ));
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn can_switch_endpoint(&self, index: usize) -> bool {
-        let Some(endpoint) = self.endpoints.get(index) else {
-            return false;
-        };
-        endpoint.enabled
-            && (index == self.selected_endpoint
-                || !(index != 0
-                    && self.endpoints[self.selected_endpoint]
-                        .live
-                        .status
-                        .is_connected()
-                    && self.endpoints[self.selected_endpoint]
-                        .connection
-                        .handle
-                        .as_ref()
-                        .is_some_and(|handle| !handle.is_disconnected())
-                    && !self.endpoints[self.selected_endpoint].live.supports_surface))
-    }
-
-    fn switch_endpoint(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(index) = self.endpoints.iter().position(|e| e.id == id && e.enabled) else {
-            return false;
-        };
-        if index == self.selected_endpoint {
-            return true;
-        }
-        if !self.can_switch_endpoint(index) {
-            self.local_error = Some(fl!("endpoint-surface-switching-unsupported"));
-            cx.notify();
-            return false;
-        }
-        self.leave_selected(Instant::now());
-        self.release_selected();
-        if index == 0 {
-            // Local is the escape hatch and never waits on a remote release. An
-            // unsent release must still retire its exact source transport.
-            for release in &self.pending_releases {
-                if let ReleasePhase::Deferred(handle) = &release.phase {
-                    handle.disconnect();
-                }
-            }
-            self.pending_releases.clear();
-        }
-        self.selected_endpoint = index;
-        self.device_filter.follow(id);
-        self.reset_selected(cx);
-        // The picture kept for an outage is the previous endpoint's.
-        self.presentation.clear();
-        self.activation_deadline =
-            (!self.endpoints[index].detached).then(|| Instant::now() + ACTIVATION_TIMEOUT);
-        cx.notify();
-        true
-    }
-
-    fn release_selected(&mut self) {
-        let endpoint = &mut self.endpoints[self.selected_endpoint];
-        // A handshake started with an active surface cannot be demoted without
-        // its boot ID. Retire that attempt rather than let it finish in background.
-        if endpoint.initial_surface
-            && (endpoint.connection.handle.is_none() || endpoint.live.snapshot.is_none())
-        {
-            endpoint.stop();
-            endpoint.retry_at = Instant::now();
-            return;
-        }
-        if endpoint.initial_surface
-            && let (Some(handle), Some(snapshot)) =
-                (&endpoint.connection.handle, &endpoint.live.snapshot)
-        {
-            let mut release = Release {
-                inbox: endpoint.connection.inbox.clone(),
-                drained: endpoint.connection.drained.clone(),
-                phase: ReleasePhase::Deferred(handle.clone()),
-                boot: snapshot.boot_id.clone(),
-            };
-            if !release.resolved() {
-                self.pending_releases.push(release);
-            }
-        } else if let Ok(mut state) = endpoint.connection.inbox.try_lock() {
-            state.set_outer_focus(false);
-            state.invalidate_surface();
-        }
-        endpoint.initial_surface = false;
-        endpoint.live.invalidate_surface();
-    }
-
-    pub(super) fn navigate_endpoint(
-        &mut self,
-        endpoint: &str,
-        target: NavigationTarget<&str>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.menu.page.is_some() {
-            return false;
-        }
-        if !self.select_endpoint(endpoint, cx) {
-            return false;
-        }
-        self.pending_toast = None;
-        self.pending_navigation = None;
-        // A workspace the app keeps for Herdr 2 needs no daemon to answer.
-        if let NavigationTarget::Workspace(id) = target
-            && self.focus_kept_workspace(id, cx)
-        {
-            return true;
-        }
-        if self.input_ready() {
-            self.navigate(target, cx);
-        } else {
-            self.pending_navigation = Some((&target).into());
-        }
-        true
-    }
-
-    pub(super) fn input_ready(&self) -> bool {
-        self.pending_toast.is_none() && self.navigation_ready()
-    }
-
-    // A coherent surface permits the deferred navigation attempt, not terminal
-    // input while its toast target is still waiting for inbox validation.
-    pub(crate) fn navigation_ready(&self) -> bool {
-        self.surface_activation_ready() && self.surface_matches_options()
-    }
-
-    /// Whether the daemon's frame is the size this client asked for. A
-    /// mismatch means someone else resized the tab (a CLI, or another
-    /// window): the size has to be asked for again, not only waited on.
-    pub(crate) fn surface_matches_options(&self) -> bool {
-        self.live.surface.as_ref().is_some_and(|surface| {
-            surface.frame.width == self.options.surface_size.cols
-                && surface.frame.height == self.options.surface_size.rows
-        })
-    }
-
-    pub(crate) fn surface_activation_ready(&self) -> bool {
-        self.endpoints[self.selected_endpoint]
-            .connection
-            .handle
-            .is_some()
-            && self.endpoints[self.selected_endpoint].surface_requested()
-            && self.pending_releases.is_empty()
-            && self.live.surface_ready()
     }
 }
 

@@ -11,9 +11,12 @@
 // i18n: migrated
 
 pub(crate) mod changes;
-mod dialog;
+pub(crate) mod continue_share;
+pub(crate) mod dialog;
 pub(crate) use dialog::{Tone as DialogTone, button as dialog_button};
+mod firewall_dialog;
 pub(crate) mod host_presence;
+pub(crate) mod host_pull_requests;
 pub(crate) mod host_push;
 mod indicator;
 pub(crate) use indicator::MENU_WIDTH;
@@ -24,11 +27,13 @@ pub(crate) mod public_relays;
 pub(crate) mod relay_token;
 mod revoke;
 mod share;
+#[cfg(feature = "integration-test")]
+pub(crate) use share::native as share_native;
 pub(crate) mod supervisor;
 
-pub(crate) use dialog::{PairingDialog, addresses};
+pub(crate) use dialog::{addresses, key_bindings as pairing_key_bindings};
 pub(crate) use revoke::Revoke;
-pub(crate) use share::ShareDialog;
+pub(crate) use share::{ShareDialog, pane_key as share_pane_key};
 pub use sheprd_remote_control::app::Error;
 pub(crate) use sheprd_remote_control::app::{Result, pairing, qr, service};
 use sheprd_remote_control::control::Device;
@@ -54,13 +59,14 @@ fn host(state_dir: PathBuf) -> crate::Result<service::Host> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    Ok(service::Host {
+    let host = service::Host {
         file: manager.file(&home, &config_home, &state_dir),
         manager,
         state_dir,
         program: crate::bundled::locate(service::PROGRAM),
         release: crate::RELEASE_BUILD.then(|| crate::APP_VERSION.to_owned()),
-    })
+    };
+    Ok(host.newer_install(&home).unwrap_or(host))
 }
 
 /// "Last seen 2 h ago · notifications on".

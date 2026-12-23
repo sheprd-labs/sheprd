@@ -123,6 +123,111 @@ impl ChangeCounts {
     }
 }
 
+/// How workspaces from multiple hosts are grouped in the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeHosts {
+    /// Separate top-level section per host (`false` or `"by-host"`).
+    ByHost,
+    /// Unified projects with foldable host/backend sub-groups (`true` or `"merged"`).
+    #[default]
+    Merged,
+    /// Unified projects listing every worktree directly with host headings hidden (`"hide-host"`).
+    HideHost,
+}
+
+impl MergeHosts {
+    pub(crate) const fn is_merged(self) -> bool {
+        !matches!(self, Self::ByHost)
+    }
+
+    pub(crate) const fn hides_host(self) -> bool {
+        matches!(self, Self::HideHost)
+    }
+
+    pub(crate) const fn cycle(self) -> Self {
+        match self {
+            Self::ByHost => Self::Merged,
+            Self::Merged => Self::HideHost,
+            Self::HideHost => Self::ByHost,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MergeHosts {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = MergeHosts;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                // i18n: data
+                formatter.write_str("a boolean or \"by-host\", \"merged\", or \"hide-host\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                value: bool,
+            ) -> std::result::Result<MergeHosts, E> {
+                Ok(if value {
+                    MergeHosts::Merged
+                } else {
+                    MergeHosts::ByHost
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(
+                self,
+                value: &str,
+            ) -> std::result::Result<MergeHosts, E> {
+                match value {
+                    "by-host" => Ok(MergeHosts::ByHost),
+                    "merged" => Ok(MergeHosts::Merged),
+                    "hide-host" => Ok(MergeHosts::HideHost),
+                    other => Err(E::unknown_variant(
+                        other,
+                        &["by-host", "merged", "hide-host"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// Which open folders head a foldable group of the projects opened directly
+/// beneath them on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceGroups {
+    /// `workspace_groups`: folders that always group their direct children.
+    pub roots: Vec<String>,
+    /// `auto_workspace_groups`: whether other folders group themselves once
+    /// two Git projects, or two `<folder>_` names, are open beneath them.
+    /// On unless turned off; listed roots group either way.
+    pub automatic: bool,
+}
+
+impl Default for WorkspaceGroups {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            automatic: true,
+        }
+    }
+}
+
+impl From<Vec<String>> for WorkspaceGroups {
+    fn from(roots: Vec<String>) -> Self {
+        Self {
+            roots,
+            ..Self::default()
+        }
+    }
+}
+
 /// Sidebar styling the config file adds to a layout preset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SidebarStyle {
@@ -138,13 +243,25 @@ pub struct SidebarStyle {
     /// `-coord`. Unset leaves the agents list without roles or groups.
     pub coordinator_suffix: Option<String>,
     pub device_footer: DeviceFooter,
+    /// Show the tab label alongside agents nested under a workspace.
+    pub show_agent_tab_names: bool,
     /// A colour per host, keyed by the host's display name, as `0xRRGGBB`.
     pub hosts: BTreeMap<String, u32>,
+    /// `merge_hosts`: how workspaces from multiple hosts are grouped (`by-host` /
+    /// `false`, `merged` / `true`, or `hide-host`). Defaults to `Merged`.
+    pub merge_hosts: MergeHosts,
+    pub workspace_groups: WorkspaceGroups,
     pub overrides: SidebarOverrides,
     /// `ports_count`: the number of the user's servers on the bar's Ports
     /// icon, which keeps a light scan of this computer's ports running.
     /// On unless turned off.
     pub ports_count: bool,
+    /// `pull_requests_count`: the number of open pull requests on the bar's
+    /// Pull requests icon. On unless turned off.
+    pub pull_requests_count: bool,
+    /// `issues_count`: the number of open issues on the bar's Issues icon.
+    /// On unless turned off.
+    pub issues_count: bool,
     pub select: SelectMode,
 }
 
@@ -154,10 +271,15 @@ impl Default for SidebarStyle {
             activity_bar: true,
             automations: true,
             ports_count: true,
+            pull_requests_count: true,
+            issues_count: true,
             change_counts: ChangeCounts::default(),
             coordinator_suffix: None,
             device_footer: DeviceFooter::default(),
+            show_agent_tab_names: false,
             hosts: BTreeMap::new(),
+            merge_hosts: MergeHosts::default(),
+            workspace_groups: WorkspaceGroups::default(),
             overrides: SidebarOverrides::default(),
             select: SelectMode::default(),
         }
@@ -187,12 +309,18 @@ pub(super) struct SidebarSettings {
     pub(super) overrides: SidebarOverrides,
     pub(super) select: SelectMode,
     pub(super) device_footer: DeviceFooter,
+    pub(super) show_agent_tab_names: bool,
     pub(super) change_counts: ChangeCounts,
     pub(super) coordinator_suffix: Option<String>,
     pub(super) hosts: BTreeMap<String, String>,
+    pub(super) merge_hosts: Option<MergeHosts>,
+    pub(super) workspace_groups: Vec<String>,
+    pub(super) auto_workspace_groups: Option<bool>,
     pub(super) activity_bar: Option<bool>,
     pub(super) automations: Option<bool>,
     pub(super) ports_count: Option<bool>,
+    pub(super) pull_requests_count: Option<bool>,
+    pub(super) issues_count: Option<bool>,
 }
 
 impl SidebarSettings {
@@ -215,6 +343,8 @@ impl SidebarSettings {
             activity_bar: self.activity_bar.unwrap_or(true),
             automations: self.automations.unwrap_or(true),
             ports_count: self.ports_count.unwrap_or(true),
+            pull_requests_count: self.pull_requests_count.unwrap_or(true),
+            issues_count: self.issues_count.unwrap_or(true),
             change_counts: self.change_counts,
             coordinator_suffix: self
                 .coordinator_suffix
@@ -223,7 +353,18 @@ impl SidebarSettings {
                 .filter(|suffix| !suffix.is_empty())
                 .map(str::to_owned),
             device_footer: self.device_footer,
+            show_agent_tab_names: self.show_agent_tab_names,
             hosts,
+            merge_hosts: self.merge_hosts.unwrap_or_default(),
+            workspace_groups: WorkspaceGroups {
+                roots: self
+                    .workspace_groups
+                    .iter()
+                    .map(|root| root.trim().trim_end_matches(['/', '\\']).to_owned())
+                    .filter(|root| !root.is_empty())
+                    .collect(),
+                automatic: self.auto_workspace_groups.unwrap_or(true),
+            },
             overrides: self.overrides,
             select: self.select,
         })
@@ -260,6 +401,9 @@ impl<'de> Deserialize<'de> for SidebarSettings {
                         "host_gap" => settings.overrides.host_gap = Some(map.next_value()?),
                         "select" => settings.select = map.next_value()?,
                         "device_footer" => settings.device_footer = map.next_value()?,
+                        "show_agent_tab_names" => {
+                            settings.show_agent_tab_names = map.next_value()?
+                        }
                         "change_counts" => settings.change_counts = map.next_value()?,
                         "coordinator_suffix" => {
                             settings.coordinator_suffix = Some(map.next_value()?);
@@ -267,7 +411,16 @@ impl<'de> Deserialize<'de> for SidebarSettings {
                         "activity_bar" => settings.activity_bar = Some(map.next_value()?),
                         "automations" => settings.automations = Some(map.next_value()?),
                         "ports_count" => settings.ports_count = Some(map.next_value()?),
+                        "pull_requests_count" => {
+                            settings.pull_requests_count = Some(map.next_value()?);
+                        }
+                        "issues_count" => settings.issues_count = Some(map.next_value()?),
                         "hosts" => settings.hosts = map.next_value()?,
+                        "merge_hosts" => settings.merge_hosts = Some(map.next_value()?),
+                        "workspace_groups" => settings.workspace_groups = map.next_value()?,
+                        "auto_workspace_groups" => {
+                            settings.auto_workspace_groups = Some(map.next_value()?);
+                        }
                         _ => {
                             map.next_value::<serde::de::IgnoredAny>()?;
                         }

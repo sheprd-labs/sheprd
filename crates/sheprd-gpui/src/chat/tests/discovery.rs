@@ -2,6 +2,7 @@ use super::*;
 
 #[cfg(unix)]
 mod installed;
+mod lanes;
 use crate::{chat::discovery, state::LiveState};
 use sheprd_client::{ConnectTarget, protocol::ClientShellSnapshot};
 
@@ -175,12 +176,8 @@ fn a_chat_on_screen_attaches_past_the_bound() {
     let bounded = discovery::bounded(targets, |pane| u8::from(pane != last));
     let kept: Vec<_> = bounded.iter().map(|t| t.pane_id.as_str()).collect();
     assert_eq!(kept.len(), MAX_CHATS);
-    assert_eq!(kept[..MAX_CHATS - 1], panes[..MAX_CHATS - 1]);
-    assert_eq!(
-        kept[MAX_CHATS - 1],
-        last,
-        "order is kept, the shown chat last"
-    );
+    assert_eq!(kept[0], last, "the shown chat is ordered first");
+    assert_eq!(kept[1..], panes[..MAX_CHATS - 1]);
 }
 
 #[test]
@@ -216,8 +213,10 @@ fn an_ssh_host_limit_counts_only_that_hosts_chats() {
     // The local chats are on screen; the host's fill the rest.
     let kept = discovery::bounded(targets, |pane| u8::from(!pane.starts_with('l')));
     let on_host = kept.iter().filter(|target| target.route == route).count();
-    assert!(on_host <= route.max_chats());
-    assert_eq!(kept.len(), MAX_CHATS);
+    // Without a multiplexer up, the host keeps to its shared logins' room.
+    assert_eq!(on_host, route.max_chats());
+    assert_eq!(on_host, 16);
+    assert_eq!(kept.len(), on_host + local.len());
     for pane in &local {
         assert!(kept.iter().any(|target| &target.pane_id == pane));
     }
@@ -380,7 +379,7 @@ fn hidden_chats_holding_files_never_crowd_out_the_one_on_screen() {
     let kept = discovery::bounded(targets, |pane| if pane == shown { 0 } else { 1 });
     assert_eq!(kept.len(), MAX_CHATS);
     assert_eq!(
-        kept.last().map(|t| t.pane_id.as_str()),
+        kept.first().map(|t| t.pane_id.as_str()),
         Some(shown.as_str())
     );
 }

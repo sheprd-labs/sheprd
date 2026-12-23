@@ -3,6 +3,7 @@
 //! any number may show the same terminal, as observers.
 
 mod accessibility;
+mod cells;
 mod copy_mode;
 mod find;
 mod history;
@@ -26,8 +27,8 @@ use crate::{
     config::{FontConfig, OptionAsAlt, Padding, Theme},
     herdr_settings::RightClickPassthrough,
     i18n::fl,
-    terminal::{HeldKeys, key_input, viewport},
-    terminal_painter::{Ground, ImageTarget, PlacedImages, TerminalPainter},
+    terminal::{HeldKeys, viewport},
+    terminal_painter::{Ground, TerminalPainter},
 };
 use gpui::{prelude::*, *};
 use sheprd_backend::{ClientPaneInputEvent, FrameData, Size, TerminalId};
@@ -100,9 +101,16 @@ pub(crate) struct PaneLook {
 }
 
 pub(crate) struct CoreTerminalView {
+    /// Foreground push-wake task driven by the worker's mailbox notifier.
+    _wake: Task<()>,
     /// Where the cells were last painted, for the IME's candidate window.
     bounds: Option<Bounds<Pixels>>,
+    /// Cached cell painter invalidated only when painted terminal state changes.
+    cells: Entity<cells::CellsView>,
     copy_mode: Option<copy_mode::CopyModeState>,
+    /// A chat covers the pane: its cells and ground are not painted, so on
+    /// macOS a page in the chat shows from beneath the window's drawing.
+    covered: bool,
     /// The history read whose text goes to the clipboard.
     copying: Option<history::Reading>,
     /// The selection whose copy landed, to be said on the next poll.
@@ -122,6 +130,9 @@ pub(crate) struct CoreTerminalView {
     /// The query the find bar last held, for the next one.
     find_query: String,
     focus: FocusHandle,
+    /// Incremented every time `screen.frame` changes (including in-place row
+    /// patches), so the cached cell painter knows when to repaint.
+    frame_generation: u64,
     /// Releases for keys pressed while the program asked for them.
     held_keys: HeldKeys,
     /// Where the pointer is while it drags a selection, which scrolls the
@@ -145,7 +156,6 @@ pub(crate) struct CoreTerminalView {
     next_request: u64,
     /// A mirror's view: it watches and never types.
     observe: bool,
-    painter: Rc<RefCell<TerminalPainter>>,
     /// Set while the view is a pane of a split.
     pane: Option<PaneLook>,
     paste_error: Option<crate::Error>,
@@ -188,6 +198,28 @@ impl CoreTerminalView {
         &self.id
     }
 
+    fn spawn_wake(link: &Link, cx: &mut Context<Self>) -> Task<()> {
+        // GPUI's `TestScheduler` rejects waking a foreground task from an
+        // OS thread; tests drive updates explicitly via `poll()`.
+        if cx.is_test() {
+            return Task::ready(());
+        }
+        let (tx, rx) = crate::wake::pair();
+        link.mailbox.set_notifier(tx);
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await {
+                if this
+                    .update(cx, |view, cx| {
+                        view.poll_screen(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
     pub(crate) fn new(
         id: TerminalId,
         link: Link,
@@ -196,9 +228,15 @@ impl CoreTerminalView {
         observe: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let wake = Self::spawn_wake(&link, cx);
+        let owner = cx.weak_entity();
+        let cells = cx.new(|_| cells::CellsView::new(owner, painter));
         Self {
+            _wake: wake,
             bounds: None,
+            cells,
             copy_mode: None,
+            covered: false,
             copying: None,
             copied: None,
             dropped: std::cell::Cell::new(false),
@@ -210,6 +248,7 @@ impl CoreTerminalView {
             find: None,
             find_query: String::new(),
             focus: cx.focus_handle(),
+            frame_generation: 0,
             held_keys: HeldKeys::default(),
             hovered: None,
             id,
@@ -221,7 +260,6 @@ impl CoreTerminalView {
             marked: String::new(),
             next_request: 0,
             observe,
-            painter,
             pane: None,
             paste_error: None,
             paste_pending: RefCell::new(None),
@@ -267,6 +305,7 @@ impl CoreTerminalView {
     pub(crate) fn relink(&mut self, link: Link, cx: &mut Context<Self>) {
         self.paste_pending.borrow_mut().take();
         self.link = link;
+        self._wake = Self::spawn_wake(&self.link, cx);
         // The old link's answers never arrive: copy mode stops waiting on
         // its motion or search and drops the keys queued behind it, and a
         // copy or an editor's read asked of it is dropped.
@@ -330,6 +369,10 @@ impl CoreTerminalView {
         self.screen.title.as_deref()
     }
 
+    pub(crate) fn preview_frame(&self) -> (u64, Option<&Arc<FrameData>>) {
+        (self.screen.revision, self.screen.frame.as_ref())
+    }
+
     pub(crate) fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
@@ -360,6 +403,17 @@ impl CoreTerminalView {
         self.pane = pane;
     }
 
+    /// Whether a chat covers the whole view; read by this frame's render,
+    /// as [`Self::set_pane`] is.
+    pub(crate) fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn covered(&self) -> bool {
+        self.covered
+    }
+
     /// The frame to paint: a veiled pane's with its cursor hidden.
     fn frame_to_paint(&mut self) -> Option<Arc<FrameData>> {
         let frame = self.screen.frame.clone()?;
@@ -380,46 +434,62 @@ impl CoreTerminalView {
         Some(hidden)
     }
 
+    #[cfg(test)]
     pub(crate) fn changed(&self) -> bool {
         self.link.mailbox.changed()
     }
 
-    /// Takes what the worker produced; true when there was a new screen.
-    /// The answers come with the screen, never made from a newer one, so
-    /// a copy checks its rows against text at least as new as it read.
-    pub(crate) fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.poll_paste(window, cx) {
-            cx.notify();
-        }
-        let (screen, answers) = self.link.mailbox.take_with_answers();
-        let changed = screen.is_some();
-        if let Some(mut screen) = screen {
-            // Attached again, the last frame stays until a new one comes.
-            if screen.frame.is_none() {
-                screen.frame = self.screen.frame.take();
+    /// Drains pending worker deltas and answers immediately on push-wake
+    /// without needing a `Window` or running unrelated window polls.
+    pub(crate) fn poll_screen(&mut self, cx: &mut Context<Self>) -> bool {
+        let (pending, answers) = self.link.mailbox.take_with_answers();
+        let mut changed = false;
+        if let Some(pending) = pending
+            && !pending.is_empty()
+        {
+            changed = true;
+            let before_offset = self.screen.history.offset;
+            let before_revision = self.screen.revision;
+            let before_history = self.screen.history.history;
+            let before_grid = self.screen.grid();
+            // Only clone the `Arc` pointer when a full frame will replace it,
+            // keeping `strong_count == 1` on incremental row patches so typing
+            // mutates `FrameData` in place without cloning the entire grid.
+            let before_frame = pending
+                .replaces_frame()
+                .then(|| self.screen.frame.clone())
+                .flatten();
+            let touched_frame = pending.touches_frame();
+            let (bells, clipboard) = self.screen.apply_pending(pending);
+            let notification = self.screen.notification.take();
+            if touched_frame {
+                self.frame_generation = self.frame_generation.wrapping_add(1);
+                self.sleeping = None;
             }
-            // A mirror only watches; the tab driving the terminal rings and
-            // copies.
+            // A mirror only watches; the tab driving the terminal rings,
+            // notifies, and copies.
             if !self.observe {
                 self.effects.merge(Effects {
-                    bells: screen.bells,
-                    clipboard: screen.clipboard.take(),
+                    bells,
+                    clipboard,
+                    notification,
                 });
             }
-            let before = std::mem::replace(&mut self.screen, screen);
-            if self.screen.failure.is_some() && self.terminal().is_tmux() {
+            if self.screen.failure.is_some()
+                && (self.terminal().is_tmux() || self.terminal().is_sheprd())
+            {
                 self.stale = true;
                 self.tmux_retry =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
             }
-            self.slide_from(&before);
+            self.slide_from(before_offset, before_revision, before_frame);
             // Output into a full history drops its oldest lines, a clear
             // drops them all, and a resize rewraps them, so the rows a
             // selection or copy mode's mark holds now hold other text.
-            if self.screen.revision != before.revision
+            if self.screen.revision != before_revision
                 && (self.screen.history.full
-                    || self.screen.history.history < before.history.history
-                    || self.screen.grid() != before.grid())
+                    || self.screen.history.history < before_history
+                    || self.screen.grid() != before_grid)
             {
                 self.selection = None;
                 if let Some(state) = &mut self.copy_mode {
@@ -430,6 +500,17 @@ impl CoreTerminalView {
             cx.notify();
         }
         self.take_answers(answers, cx);
+        changed
+    }
+
+    /// Takes what the worker produced; true when there was a new screen.
+    /// The answers come with the screen, never made from a newer one, so
+    /// a copy checks its rows against text at least as new as it read.
+    pub(crate) fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.poll_paste(window, cx) {
+            cx.notify();
+        }
+        let changed = self.poll_screen(cx);
         if let Some(copied) = self.copied.take() {
             self.finish_copy(copied, window, cx);
         }
@@ -490,111 +571,6 @@ impl CoreTerminalView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Typing in the find bar or copy mode's prompt is the field's, not
-        // the terminal's.
-        if self.find_focused(window, cx) || self.copy_search_focused(window, cx) {
-            return;
-        }
-        if self.copy_mode_active() {
-            self.copy_mode_key(event, window, cx);
-            return;
-        }
-        let modifiers = event.keystroke.modifiers;
-        if event.keystroke.key == "escape" && self.cancel_paste() {
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // Cmd-C copies a selection, as the window's copy does a Herdr pane's.
-        // Ctrl-C does too only while `copy_on_select` is off, as in Herdr,
-        // where the highlight waits for that copy; a selection the release
-        // already copied must not stop Ctrl-C from interrupting the program.
-        let copies = if modifiers.platform {
-            !modifiers.control && !modifiers.shift
-        } else {
-            modifiers.control && (modifiers.shift || !self.look.copy_on_select)
-        };
-        if copies
-            && !modifiers.alt
-            && event.keystroke.key.eq_ignore_ascii_case("c")
-            && self.copy_selection()
-        {
-            self.announce_copy();
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        if self.remote
-            && modifiers.control
-            && !modifiers.platform
-            && !modifiers.shift
-            && !modifiers.alt
-            && !modifiers.function
-            && event.keystroke.key.eq_ignore_ascii_case("v")
-        {
-            self.paste_control_v(key_input(event, false), window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // Pasting reads the clipboard here, as the window does for a Herdr
-        // pane; the Herdr pane behind this one must not take it.
-        let has_text = || {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .is_some_and(|text| !text.is_empty())
-        };
-        if paste::pastes(
-            &event.keystroke,
-            cfg!(any(windows, target_os = "linux")),
-            has_text,
-        ) {
-            self.paste_clipboard(window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // The window's own shortcuts keep working over the terminal.
-        self.held_keys.forget(&event.keystroke.key);
-        if modifiers.platform {
-            return;
-        }
-        // Typing ends a selection.
-        if self.selection.take().is_some() {
-            cx.notify();
-        }
-        let option_keys = match event.keystroke.modifiers.alt {
-            true => crate::input::held_option_keys(),
-            false => crate::config::OptionKeys::LEFT,
-        };
-        let alt_keys = self
-            .look
-            .option_as_alt
-            .sends_alt(cx.keyboard_layout().id(), option_keys);
-        if !self.marked.is_empty() {
-            return;
-        }
-        // Printable text must bubble on: macOS calls the input handler only
-        // for a key nothing handled. The window ignores keys while this view
-        // holds focus, so none reach a Herdr 1 pane behind it. A program that
-        // asked for every key gets printable keys as key events instead.
-        let keys = self.screen.keys;
-        let input = key_input(event, alt_keys).or_else(|| {
-            keys.every_key
-                .then(|| keys::printable_key(&event.keystroke, event.is_held))
-                .flatten()
-        });
-        if let Some(input) = input {
-            let input = self
-                .held_keys
-                .press(&event.keystroke.key, input, keys.releases);
-            self.send(input);
-            window.prevent_default();
-            cx.stop_propagation();
-        }
-    }
-
     fn report_focus(&mut self, window: &Window) {
         let focused = self.focus.is_focused(window);
         if self.sent_focus != Some(focused) && !self.stale {
@@ -629,11 +605,6 @@ impl Render for CoreTerminalView {
         self.report_focus(window);
         let entity = cx.entity();
         let fitting = entity.clone();
-        let painter = self.painter.clone();
-        let look = self.look.clone();
-        let frame = self.frame_to_paint();
-        let graphics = self.screen.graphics.clone();
-        let images = self.screen.images.0.clone();
         let mut highlights = self.find_highlights();
         highlights.extend(self.copy_mode_highlights());
         highlights.extend(self.highlights());
@@ -651,12 +622,41 @@ impl Render for CoreTerminalView {
         if sliding.is_some() {
             window.request_animation_frame();
         }
+        let paint_key = cells::PaintKey {
+            frame_generation: self.frame_generation,
+            graphics_ptr: Arc::as_ptr(&self.screen.graphics) as *const () as usize,
+            images_ptr: Arc::as_ptr(&self.screen.images.0) as usize,
+            look: self.look.clone(),
+            highlights,
+            link_rows,
+            veiled: pane.is_some_and(|pane| pane.veil.is_some()),
+            sliding: sliding.is_some(),
+        };
+        // Notifying a cached child while the parent renders only marks it for
+        // the next frame; replacing it with a fresh view paints on this frame
+        // while keeping unchanged panes cached.
+        if self.cells.read(cx).needs_repaint(&paint_key) {
+            let owner = cx.weak_entity();
+            let painter = self.cells.read(cx).painter();
+            self.cells = cx.new(|_| cells::CellsView::with_key(owner, painter, paint_key, sliding));
+        }
         let body = div()
             .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .when(!self.covered, |body| {
+                body.child(
+                    self.cells.clone().cached(
+                        StyleRefinement::default()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    ),
+                )
+            })
             .child(
                 canvas(
                     move |bounds, _, cx| fitting.update(cx, |view, _| view.fit(bounds)),
@@ -676,57 +676,6 @@ impl Render for CoreTerminalView {
                             crate::input::TerminalInputHandler::new(bounds, entity, false),
                             cx,
                         );
-                        let Some(frame) = &frame else {
-                            return;
-                        };
-                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                            let row = |rows: f32| point(px(0.), px(rows * look.cell_height));
-                            let mut origin = bounds.origin;
-                            if let Some(sliding) = &sliding {
-                                origin -= row(sliding.lift);
-                                painter.borrow_mut().paint_frame(
-                                    &sliding.behind,
-                                    origin + row(sliding.behind_at),
-                                    Some(bounds.size),
-                                    look.ground,
-                                    look.cell_width,
-                                    &look.font,
-                                    &[],
-                                    &[],
-                                    None,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            }
-                            painter.borrow_mut().paint_frame(
-                                frame,
-                                origin,
-                                Some(bounds.size),
-                                look.ground,
-                                look.cell_width,
-                                &look.font,
-                                &highlights,
-                                &[],
-                                None,
-                                (!graphics.is_empty()).then_some(PlacedImages {
-                                    placements: &graphics,
-                                    images: &images,
-                                    target: ImageTarget::Main,
-                                }),
-                                window,
-                                cx,
-                            );
-                            if !link_rows.is_empty() {
-                                painter.borrow().paint_link(
-                                    frame,
-                                    bounds.origin,
-                                    look.cell_width,
-                                    &link_rows,
-                                    window,
-                                );
-                            }
-                        });
                     },
                 )
                 .size_full(),
@@ -772,7 +721,7 @@ impl Render for CoreTerminalView {
             .min_h_0()
             .min_w_0()
             .size_full()
-            .bg(self.look.background)
+            .when(!self.covered, |root| root.bg(self.look.background))
             // A hand marks the verified link a click opens.
             .when(on_link, |root| root.cursor_pointer())
             .when_some(pane, |root, pane| {
@@ -805,6 +754,16 @@ impl Render for CoreTerminalView {
                     this.paste_clipboard(window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectAll, window, cx| {
+                    if !this.find_focused(window, cx)
+                        && !this.copy_search_focused(window, cx)
+                        && !this.copy_mode_active()
+                    {
+                        this.select_all(cx);
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_files(paths, window, cx);
             }))
@@ -864,8 +823,10 @@ impl EntityInputHandler for CoreTerminalView {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked.clear();
-        cx.notify();
+        if !self.marked.is_empty() {
+            self.marked.clear();
+            cx.notify();
+        }
     }
 
     fn replace_text_in_range(
@@ -875,6 +836,7 @@ impl EntityInputHandler for CoreTerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let had_marked = !self.marked.is_empty();
         self.marked.clear();
         if self.copy_mode_active() {
             self.copy_mode_text(text, window, cx);
@@ -884,7 +846,9 @@ impl EntityInputHandler for CoreTerminalView {
         if !text.is_empty() {
             self.send(ClientPaneInputEvent::TextCommit(text.into()));
         }
-        cx.notify();
+        if had_marked {
+            cx.notify();
+        }
     }
 
     fn replace_and_mark_text_in_range(

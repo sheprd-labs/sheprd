@@ -1,4 +1,4 @@
-use super::*;
+use crate::chat::shortcuts::*;
 use core::prelude::v1::test;
 
 fn shortcut(id: &str, title: &str, text: &str) -> TextShortcut {
@@ -6,6 +6,8 @@ fn shortcut(id: &str, title: &str, text: &str) -> TextShortcut {
         id: id.into(),
         title: title.into(),
         text: text.into(),
+        uses: 0,
+        pinned: false,
     }
 }
 
@@ -22,33 +24,57 @@ fn transcript(commands: &[&str]) -> Transcript {
     transcript
 }
 
+fn completions<'a>(
+    shortcuts: &'a [TextShortcut],
+    transcript: &'a Transcript,
+    text: &str,
+    resume: bool,
+) -> Vec<Completion<'a>> {
+    let Some(query) = slash_query(text) else {
+        return Vec::new();
+    };
+    choices(
+        shortcuts,
+        transcript,
+        Filter {
+            query,
+            category: None,
+            inline: true,
+            resume,
+            suggestions: true,
+            live: true,
+        },
+    )
+}
+
 #[test]
-fn a_slash_lists_shortcuts_before_the_agents_commands() {
+fn a_slash_groups_agent_commands_before_shortcuts() {
     let shortcuts = [
         shortcut("a", "Carry on", "Please continue"),
         shortcut("b", "Review", "Review the diff"),
     ];
     let transcript = transcript(&["review", "compact"]);
-    let found = completions(&shortcuts, &transcript, "/");
+    let found = completions(&shortcuts, &transcript, "/", false);
     assert_eq!(
         found,
         [
-            Completion::Shortcut(&shortcuts[0]),
-            Completion::Shortcut(&shortcuts[1]),
             Completion::Command(&transcript.commands[0]),
             Completion::Command(&transcript.commands[1]),
+            Completion::Suggestions,
+            Completion::Shortcut(&shortcuts[0]),
+            Completion::Shortcut(&shortcuts[1]),
         ]
     );
-    let found = completions(&shortcuts, &transcript, "/rev");
+    let found = completions(&shortcuts, &transcript, "/rev", false);
     assert_eq!(
         found,
         [
-            Completion::Shortcut(&shortcuts[1]),
             Completion::Command(&transcript.commands[0]),
+            Completion::Shortcut(&shortcuts[1]),
         ]
     );
     // The query matches a shortcut's text as well as its label.
-    let found = completions(&shortcuts, &transcript, "/continue");
+    let found = completions(&shortcuts, &transcript, "/continue", false);
     assert_eq!(found, [Completion::Shortcut(&shortcuts[0])]);
 }
 
@@ -56,20 +82,23 @@ fn a_slash_lists_shortcuts_before_the_agents_commands() {
 fn only_a_lone_slash_word_opens_the_list() {
     let shortcuts = [shortcut("a", "Carry on", "Please continue")];
     let transcript = transcript(&["review"]);
-    assert!(completions(&shortcuts, &transcript, "").is_empty());
-    assert!(completions(&shortcuts, &transcript, "carry").is_empty());
-    assert!(completions(&shortcuts, &transcript, "/carry on").is_empty());
+    assert!(completions(&shortcuts, &transcript, "", false).is_empty());
+    assert!(completions(&shortcuts, &transcript, "carry", false).is_empty());
+    assert!(completions(&shortcuts, &transcript, "/carry on", false).is_empty());
 }
 
 #[test]
-fn the_slash_list_shows_a_bounded_number_of_shortcuts() {
-    let shortcuts: Vec<_> = (0..SLASH_SHORTCUTS + 4)
+fn the_slash_list_returns_all_matching_shortcuts_without_truncation() {
+    let shortcuts: Vec<_> = (0..12)
         .map(|index| shortcut(&format!("s{index}"), "", "text"))
         .collect();
     let transcript = transcript(&[]);
     assert_eq!(
-        completions(&shortcuts, &transcript, "/").len(),
-        SLASH_SHORTCUTS
+        completions(&shortcuts, &transcript, "/", false)
+            .iter()
+            .filter(|row| matches!(row, Completion::Shortcut(_)))
+            .count(),
+        12
     );
 }
 
@@ -92,13 +121,139 @@ fn the_popover_finds_shortcuts_in_order() {
 }
 
 #[test]
-fn a_shortcut_sends_alone_or_joins_the_draft() {
-    assert_eq!(applied("", true, "carry on"), ("carry on".into(), true));
-    assert_eq!(applied("  ", true, "carry on"), ("carry on".into(), true));
-    // Files waiting to go keep it in the draft, as on the phone.
-    assert_eq!(applied("", false, "carry on"), ("carry on".into(), false));
+fn skills_are_distinct_deduplicated_and_searchable_by_name_hint_or_description() {
+    let mut t = transcript(&[
+        "review",
+        "skill:review",
+        "skill:review",
+        "skill:",
+        "",
+        "skill:ship",
+        "skill:test",
+    ]);
+    t.commands[1].description = "Inspect changes".into();
+    t.commands[1].hint = Some("branch".into());
     assert_eq!(
-        applied("look at", true, "carry on"),
-        ("look at carry on".into(), false)
+        completions(&[], &t, "/review", false),
+        [
+            Completion::Command(&t.commands[0]),
+            Completion::Command(&t.commands[1])
+        ]
+    );
+    assert_eq!(
+        completions(&[], &t, "/skill:rev", false),
+        [Completion::Command(&t.commands[1])]
+    );
+    for (query, count) in [("", 3), ("inspect", 1), ("BRANCH", 1)] {
+        let rows = choices(
+            &[],
+            &t,
+            Filter {
+                query,
+                category: Some(Category::Skills),
+                inline: false,
+                resume: true,
+                suggestions: true,
+                live: true,
+            },
+        );
+        assert_eq!(rows.len(), count);
+        assert!(rows.iter().all(|r| r.category() == Category::Skills));
+    }
+    assert!(
+        choices(
+            &[],
+            &t,
+            Filter {
+                query: "",
+                category: Some(Category::Skills),
+                inline: false,
+                resume: true,
+                suggestions: true,
+                live: false
+            }
+        )
+        .is_empty()
+    );
+    assert!(completions(&[], &t, "/review/file", false).is_empty());
+}
+
+#[test]
+fn resume_comes_after_the_agents_commands_and_replaces_its_own() {
+    let transcript = transcript(&["review", "resume", "clear"]);
+    // Tab on `/re` still completes the agent's first command.
+    assert_eq!(
+        completions(&[], &transcript, "/re", true),
+        [
+            Completion::Command(&transcript.commands[0]),
+            Completion::Resume
+        ]
+    );
+    assert_eq!(
+        completions(&[], &transcript, "/res", true),
+        [Completion::Resume]
+    );
+    // Where no session can be resumed, the agent's own `/resume` stays.
+    assert_eq!(
+        completions(&[], &transcript, "/res", false),
+        [Completion::Command(&transcript.commands[1])]
+    );
+    assert!(
+        completions(&[], &transcript, "/cl", true)
+            .iter()
+            .all(|row| *row != Completion::Resume)
+    );
+}
+
+#[test]
+fn the_reserved_issue_prompt_is_never_offered() {
+    use sheprd_remote_control::control::shortcuts::ISSUE_PROMPT_ID;
+    let shortcuts = [
+        shortcut(ISSUE_PROMPT_ID, "Issue worktree prompt", "Work on {url}"),
+        shortcut("a", "Carry on", "Please continue"),
+    ];
+    let transcript = transcript(&[]);
+    assert_eq!(
+        completions(&shortcuts, &transcript, "/", false),
+        [Completion::Suggestions, Completion::Shortcut(&shortcuts[1])]
+    );
+    assert!(completions(&shortcuts, &transcript, "/issue", false).is_empty());
+    let ids: Vec<_> = found(&shortcuts, "").map(|own| own.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(found(&shortcuts, "worktree").count(), 0);
+}
+
+#[test]
+fn suggestions_opens_locally_even_with_a_matching_command_or_shortcut() {
+    let shortcuts = [shortcut("a", "Review", "Review my suggestions")];
+    let transcript = transcript(&["suggestions"]);
+    assert_eq!(
+        completions(&[], &transcript, "/sug", false),
+        [Completion::Suggestions]
+    );
+    assert_eq!(
+        completions(&shortcuts, &transcript, "/suggestions", false),
+        [Completion::Suggestions]
+    );
+    assert!(completions(&[], &transcript, "/suggestions extra", true).is_empty());
+}
+
+#[test]
+fn applied_sends_a_shortcut_only_when_nothing_else_is_drafted() {
+    assert_eq!(
+        applied("", true, "Please continue"),
+        ("Please continue".into(), true)
+    );
+    assert_eq!(
+        applied("   ", true, "Please continue"),
+        ("Please continue".into(), true)
+    );
+    assert_eq!(
+        applied("", false, "Please continue"),
+        ("Please continue".into(), false)
+    );
+    assert_eq!(
+        applied("Look at main.rs.", true, "Please continue"),
+        ("Look at main.rs. Please continue".into(), false)
     );
 }

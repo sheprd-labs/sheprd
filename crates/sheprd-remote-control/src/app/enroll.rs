@@ -6,7 +6,7 @@
 //! [`Enrolled`] answer as JSON. On the way it:
 //! - reads this host's Sheprd settings, refusing ones it could not change;
 //! - makes sure the daemon runs: it installs the user service unless one is
-//!   installed already, as Sheprd on this host would;
+//!   installed already, upgrading older Sheprd-managed Linux units;
 //! - asks the running daemon to add the phone, so `devices.json` keeps one
 //!   writer;
 //! - turns on `[remote]` in those settings, creating them when there are
@@ -96,6 +96,48 @@ pub fn enroll(input: &Input, state_dir: &Path, program: PathBuf) -> super::Resul
     )
 }
 
+/// Adds the desktop `input` names to this host's daemon so it can reach this
+/// host over SSH through its relays, starting the daemon first when it does
+/// not run. Blocking.
+pub fn enroll_desktop(
+    input: &control::desktop::DesktopEnroll,
+    state_dir: &Path,
+    program: PathBuf,
+) -> super::Result<control::desktop::DesktopEnrolled> {
+    match add_desktop(input, state_dir) {
+        Ok(enrolled) => return Ok(enrolled),
+        Err(super::Error::Control(control::Error::Connect(_))) => {}
+        Err(error) => return Err(error),
+    }
+    let settings = settings_path();
+    let plan = settings.as_deref().map(plan_settings).transpose()?;
+    match &plan {
+        Some(plan) => ensure_running(&plan.config, state_dir, program)?,
+        None => ensure_running(&enabled(RemoteConfig::default()), state_dir, program)?,
+    }
+    let enrolled = add_desktop(input, state_dir)?;
+    if let (Some(path), Some(plan)) = (settings.as_deref(), plan)
+        && let Err(error) = enable_settings_at(path, SETTINGS_LOCK_WAIT)
+        && plan.state != State::Fresh
+    {
+        return Err(error);
+    }
+    Ok(enrolled)
+}
+
+fn add_desktop(
+    input: &control::desktop::DesktopEnroll,
+    state_dir: &Path,
+) -> super::Result<control::desktop::DesktopEnrolled> {
+    let address = control::address(state_dir);
+    match control::request(&address, &Request::DesktopEnroll(Box::new(input.clone()))) {
+        Ok(Response::DesktopEnrolled(enrolled)) => Ok(enrolled),
+        Ok(_) => Err(Error::Unexpected.into()),
+        Err(control::Error::NoAnswer | control::Error::Frame(_)) => Err(Error::Outdated.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// `start`s the daemon with the settings at `path` and `add`s the phone,
 /// then turns those settings on. Settings that cannot be changed stop it
 /// before anything starts.
@@ -179,8 +221,7 @@ fn ensure_running(config: &RemoteConfig, state_dir: &Path, program: PathBuf) -> 
         manager,
         state_dir: state_dir.to_owned(),
         program: Some(program.clone()),
-        // A daemon from another release than this program is restarted, so
-        // the copy Sheprd just put here is the one serving.
+        // A newer enrolled release may supersede this copy below.
         release: Some(
             option_env!("HERDR_RELEASE_VERSION")
                 .unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -189,27 +230,140 @@ fn ensure_running(config: &RemoteConfig, state_dir: &Path, program: PathBuf) -> 
     };
     let address = control::address(state_dir);
     let send = |request: &Request| control::request(&address, request);
-    // Sheprd on this host installed its own service: keep it, and only
-    // start it.
-    let theirs = fs::read_to_string(&host.file)
-        .is_ok_and(|text| !text.contains(&*program.to_string_lossy()));
-    if theirs {
-        if send(&Request::Status).is_err() {
-            for step in host.manager.start(&host.file) {
-                service::run(&step)?;
+    let host = host.newer_install(&home).unwrap_or(host);
+    let expected = host.release.as_deref();
+    if let Ok(unit) = fs::read_to_string(&host.file)
+        && !ours(&unit, &program)
+    {
+        // Start a package service before comparing versions. A custom
+        // service stays with its owner even when it runs an older build.
+        let running = match send(&Request::Status) {
+            Ok(Response::Status(status)) => status.version,
+            Ok(_) => return Err(Error::Unexpected.into()),
+            Err(_) => {
+                for step in host.manager.start(&host.file) {
+                    service::run(&step)?;
+                }
+                wait_for_daemon(&address, None)?
             }
+        };
+        if host.manager == Manager::Systemd
+            && !host.file.is_symlink()
+            && let Some(release) = expected
+            && let Some(updated) =
+                service::upgrade::replacement(&unit, &home, state_dir, &program, release, &running)
+        {
+            switch_unit(
+                &host,
+                &unit,
+                &updated,
+                || service::stop_for_reload(&host, &send),
+                service::run,
+                || wait_for_daemon(&address, expected).map(drop),
+            )?;
         }
-    } else {
-        service::reconcile(config, &host, send, service::run)?;
+        return Ok(());
     }
-    wait_for_daemon(&address)
+    service::reconcile(config, &host, send, service::run)?;
+    wait_for_daemon(&address, expected).map(drop)
+}
+
+/// systemd restarts only this user service. Restore the previous unit on
+/// failure so the phone can still reach the machine after a bad update.
+fn switch_unit(
+    host: &Host,
+    original: &str,
+    updated: &str,
+    mut stop: impl FnMut(),
+    mut run: impl FnMut(&service::Step) -> super::Result<()>,
+    verify: impl FnOnce() -> super::Result<()>,
+) -> super::Result<()> {
+    let mut load = |text: &str| -> super::Result<()> {
+        settings_files::replace(&host.file, text).map_err(io_error("write", &host.file))?;
+        // A manually started daemon can still own the port. Stop it only
+        // after the write succeeds, including when restoring the old unit.
+        stop();
+        for step in host.manager.load(&host.file) {
+            run(&step)?;
+        }
+        Ok(())
+    };
+    if fs::read_to_string(&host.file).map_err(io_error("read", &host.file))? != original {
+        return Err(Error::Outdated.into());
+    }
+    if let Err(error) = load(updated).and_then(|()| verify()) {
+        if fs::read_to_string(&host.file).as_deref().ok() == Some(updated)
+            && let Err(rollback) = load(original)
+        {
+            tracing::warn!(%rollback, "Could not restore the previous remote control service");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Whether a service file's `text` was written for `program` by Sheprd: it
+/// names `program`, or the release folder `program` sits in,
+/// `.../herdr-remote-control/bin/VERSION/NAME`, with any release, since a
+/// unit an older release wrote names that release's folder. Paths are
+/// matched as the service writers escape them.
+fn ours(text: &str, program: &Path) -> bool {
+    if service::files::mentions(text, &program.to_string_lossy()) {
+        return true;
+    }
+    let Some(bin) = program.parent().and_then(Path::parent) else {
+        return false;
+    };
+    if bin.file_name().is_none_or(|name| name != "bin")
+        || bin
+            .parent()
+            .and_then(Path::file_name)
+            .is_none_or(|name| name != "herdr-remote-control")
+    {
+        return false;
+    }
+    let mut prefix = bin.to_string_lossy().into_owned();
+    prefix.push(std::path::MAIN_SEPARATOR);
+    service::files::mentions(text, &prefix)
 }
 
 /// Sheprd's settings on this host, `None` when it has no configuration
 /// root.
 fn settings_path() -> Option<PathBuf> {
-    let root = sheprd_client::local_path::config_root().ok()?;
-    Some(root.join("herdr/config-gpui.toml"))
+    let dir = sheprd_client::local_path::config_dir().ok()?;
+    Some(dir.join("config-gpui.toml"))
+}
+
+/// If `path` is `<root>/sheprd/config-gpui.toml` and neither it nor its
+/// overrides exist yet while `<root>/herdr/` still holds Sheprd settings,
+/// target the legacy path so a running older Sheprd sees the change and an
+/// upgraded Sheprd migrates it with remote control enabled.
+fn effective_settings_path(path: &Path) -> PathBuf {
+    let local = settings_files::overrides_path(path);
+    if fs::symlink_metadata(path).is_ok() || fs::symlink_metadata(&local).is_ok() {
+        return path.to_owned();
+    }
+    let Some(legacy_dir) = path
+        .parent()
+        .and_then(sheprd_client::local_path::legacy_config_dir_for)
+    else {
+        return path.to_owned();
+    };
+    let legacy = legacy_dir.join("config-gpui.toml");
+    let legacy_local = settings_files::overrides_path(&legacy);
+    if fs::symlink_metadata(&legacy_local).is_ok() {
+        return legacy;
+    }
+    let has_legacy_non_managed = match settings_files::read(&legacy) {
+        Ok(Some(text)) => settings_files::personal(&text).is_some(),
+        Ok(None) => fs::symlink_metadata(&legacy).is_ok(),
+        Err(_) => true,
+    };
+    if has_legacy_non_managed {
+        legacy
+    } else {
+        path.to_owned()
+    }
 }
 
 /// What turning on the settings at a path takes, worked out before any of
@@ -249,6 +403,10 @@ impl SettingsChange {
 /// missing. A personal `path` from before overrides, which Sheprd moves
 /// into them, takes it instead. Writes nothing. Blocking.
 fn plan_settings(path: &Path) -> super::Result<SettingsPlan> {
+    plan_settings_for(&effective_settings_path(path))
+}
+
+fn plan_settings_for(path: &Path) -> super::Result<SettingsPlan> {
     let local = settings_files::overrides_path(path);
     let original = settings_files::read(path).map_err(io_error("read", path))?;
     let personal = original.as_deref().and_then(settings_files::personal);
@@ -308,23 +466,38 @@ fn plan_settings(path: &Path) -> super::Result<SettingsPlan> {
 /// Sheprd's own lock, waited for up to `wait`, keeps its saves and moves
 /// apart from this. Blocking.
 fn enable_settings_at(path: &Path, wait: Duration) -> super::Result<RemoteConfig> {
-    let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(io_error("create", parent))?;
-    let _lock = lock_settings(path, wait)?;
-    let plan = plan_settings(path)?;
-    for change in &plan.changes {
-        change.apply()?;
+    let deadline = Instant::now() + wait;
+    for _ in 0..4 {
+        let effective = effective_settings_path(path);
+        let parent = effective.parent().unwrap_or(Path::new("."));
+        sheprd_client::config_migration::create_config_dir(parent)
+            .map_err(io_error("create", parent))?;
+        let lock = lock_settings_until(&effective, deadline)?;
+        // Recheck against the canonical `path` under the lock: if Sheprd
+        // migrated `herdr/` into `sheprd/` while we waited, retry against the
+        // current location instead of creating fresh legacy overrides.
+        if effective_settings_path(path) != effective {
+            drop(lock);
+            continue;
+        }
+        let plan = plan_settings_for(&effective)?;
+        for change in &plan.changes {
+            change.apply()?;
+        }
+        return Ok(plan.config);
     }
-    Ok(plan.config)
+    Err(Error::SettingsLocked {
+        path: settings_files::lock_path(path),
+    }
+    .into())
 }
 
 /// Takes Sheprd's lock on the settings at `path`, held until the file
 /// returned is dropped. Sheprd may be stopped while holding it, so this
-/// gives up after `wait` rather than outlasting the SSH job that ran it.
-fn lock_settings(path: &Path, wait: Duration) -> super::Result<fs::File> {
+/// gives up after `deadline` rather than outlasting the SSH job that ran it.
+fn lock_settings_until(path: &Path, deadline: Instant) -> super::Result<fs::File> {
     let lock_path = settings_files::lock_path(path);
     let lock = settings_files::open_lock(&lock_path).map_err(io_error("open", &lock_path))?;
-    let deadline = Instant::now() + wait;
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
@@ -386,11 +559,21 @@ fn enabled(config: RemoteConfig) -> RemoteConfig {
     }
 }
 
-fn wait_for_daemon(address: &Path) -> super::Result<()> {
+fn checked_version(running: String, expected: Option<&str>) -> super::Result<String> {
+    if expected.is_some_and(|version| version != running) {
+        return Err(Error::Outdated.into());
+    }
+    Ok(running)
+}
+
+fn wait_for_daemon(address: &Path, expected: Option<&str>) -> super::Result<String> {
     let deadline = Instant::now() + START_WAIT;
     loop {
         match control::request(address, &Request::Status) {
-            Ok(_) => return Ok(()),
+            Ok(Response::Status(status)) => {
+                return checked_version(status.version, expected);
+            }
+            Ok(_) => return Err(Error::Unexpected.into()),
             Err(error) if Instant::now() >= deadline => {
                 return Err(Error::NotStarted(error).into());
             }

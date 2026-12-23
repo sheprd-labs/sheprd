@@ -11,8 +11,20 @@ use crate::{
     route::prove,
     wire::{Key, Message, Status},
 };
+#[cfg(feature = "quic-server")]
+use crate::{
+    hub::snapshots::{DeleteOutcome, StaticReservation},
+    wire::{DeleteToken, InvitationId},
+};
 use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::time::timeout;
+
+fn warn_proof() {
+    static WARN: std::sync::Once = std::sync::Once::new();
+    WARN.call_once(|| {
+        tracing::warn!("proof refused; check --public-host against the name WebSocket clients sign")
+    });
+}
 
 /// Checks a listen request: the address's rate, the token, and the proof
 /// over `signed`; then registers the listener. `token` is empty when none
@@ -38,12 +50,11 @@ pub fn listen(
         return Err(refuse(Status::Limited, Listen::Limited, offense));
     }
     let Some(admitted) = hub.access.admit((!token.is_empty()).then_some(token)) else {
-        let offense = Some(Offense::BadProof);
-        return Err(refuse(Status::Forbidden, Listen::Forbidden, offense));
+        return Err(refuse(Status::Forbidden, Listen::Forbidden, None));
     };
     let Ok(route) = prove(key, signature, signed) else {
-        let offense = Some(Offense::BadProof);
-        return Err(refuse(Status::Refused, Listen::BadProof, offense));
+        warn_proof();
+        return Err(refuse(Status::Refused, Listen::BadProof, None));
     };
     let registration =
         hub.register_with(route, address, admitted)
@@ -71,8 +82,8 @@ fn limited(outcome: Outcome) -> Option<Option<Offense>> {
     }
 }
 
-/// Applies what a listener says about who may dial it, unless it says too
-/// much too fast.
+/// Applies what a listener says about who may dial it, or an invitation it
+/// asks the relay to hold, unless it says too much too fast.
 pub fn apply(hub: &Arc<Hub>, registration: &Registration, message: Message) -> Status {
     if !registration.allow_message() {
         hub.offend(registration.address, Offense::Limited);
@@ -91,6 +102,31 @@ pub fn apply(hub: &Arc<Hub>, registration: &Registration, message: Message) -> S
                 Status::TooMany
             }
         }
+        Message::Invitation { .. } | Message::Card { .. } if !hub.share_viewer => {
+            Status::Unsupported
+        }
+        Message::Invitation {
+            id,
+            seconds,
+            sealed,
+        } => {
+            let lifetime = Duration::from_secs(u64::from(seconds));
+            if registration.add_invitation(id, sealed, lifetime) {
+                Status::Ok
+            } else {
+                Status::TooMany
+            }
+        }
+        Message::Card { id, seconds, png } => {
+            let lifetime = Duration::from_secs(u64::from(seconds));
+            if registration.add_card(id, png, lifetime) {
+                Status::Ok
+            } else {
+                Status::TooMany
+            }
+        }
+        Message::Web(on) => registration.set_web(on),
+        Message::AcmeTxt(value) => registration.set_acme(value),
     }
 }
 
@@ -151,8 +187,8 @@ pub async fn dial(
         None => refuse(status, outcome, offense),
     };
     if prove(key, signature, signed).is_err() {
-        let offense = Some(Offense::BadProof);
-        return Err(unproven(Status::Offline, Dial::Unauthorized, offense));
+        warn_proof();
+        return Err(unproven(Status::Offline, Dial::Unauthorized, None));
     }
     let waiting = match hub.dial(route, *key, address) {
         Ok(Ok(waiting)) => {
@@ -172,13 +208,18 @@ pub async fn dial(
         Ok(Err(DialRefusal::Unauthorized)) => {
             return Err(unproven(Status::Offline, Dial::Unauthorized, None));
         }
-        Ok(Err(DialRefusal::Busy)) | Err(_) => {
+        Ok(Err(DialRefusal::Busy)) => {
+            return Err(unproven(Status::Busy, Dial::Busy, None));
+        }
+        Err(error) => {
+            tracing::error!(error = ?error, "could not allocate a relay session id");
             return Err(unproven(Status::Busy, Dial::Busy, None));
         }
     };
     let accepted = match timeout(hub.limits.accept_timeout, waiting.accepted).await {
         Ok(Ok(accepted)) => accepted,
-        Ok(Err(_)) | Err(_) => return Err(refuse(Status::Timeout, Dial::Timeout, None)),
+        Ok(Err(_)) => return Err(refuse(Status::Busy, Dial::Busy, None)),
+        Err(_) => return Err(refuse(Status::Timeout, Dial::Timeout, None)),
     };
     drop(waiting.pending);
     let Some(session) = hub.open(waiting.slot) else {
@@ -187,4 +228,73 @@ pub async fn dial(
     };
     hub.metrics.dial(Dial::Spliced);
     Ok((accepted, session))
+}
+
+/// Validates a static snapshot publish header and reserves per-IP, wide-block,
+/// and global snapshot quota before reading the payload bytes.
+#[cfg(feature = "quic-server")]
+#[allow(clippy::too_many_arguments)]
+pub fn check_publish_static(
+    hub: &Arc<Hub>,
+    address: IpAddr,
+    token: &[u8],
+    id: InvitationId,
+    seconds: u32,
+    payload_len: usize,
+    card_id: Option<InvitationId>,
+    card_len: usize,
+) -> Result<StaticReservation, Status> {
+    if let Some(offense) = limited(hub.allow_static_publish(address)) {
+        if let Some(offense) = offense {
+            hub.offend(address, offense);
+        }
+        return Err(Status::Limited);
+    }
+    if hub
+        .access
+        .admit((!token.is_empty()).then_some(token))
+        .is_none()
+    {
+        return Err(Status::Forbidden);
+    }
+    let max_secs = hub.static_share_max_secs();
+    if max_secs == 0 || seconds == 0 || seconds > max_secs {
+        return Err(Status::Refused);
+    }
+    let total = payload_len.saturating_add(card_len);
+    hub.reserve_static(address, id, card_id, total)
+        .ok_or(Status::TooMany)
+}
+
+/// Validates and performs an owner-authenticated early deletion of a static
+/// snapshot (and its card).
+#[cfg(feature = "quic-server")]
+pub fn delete_static(
+    hub: &Arc<Hub>,
+    address: IpAddr,
+    token: &[u8],
+    id: &InvitationId,
+    delete_token: &DeleteToken,
+) -> Status {
+    if let Some(offense) = limited(hub.allow_static_publish(address)) {
+        if let Some(offense) = offense {
+            hub.offend(address, offense);
+        }
+        return Status::Limited;
+    }
+    if hub
+        .access
+        .admit((!token.is_empty()).then_some(token))
+        .is_none()
+    {
+        return Status::Forbidden;
+    }
+    match hub.delete_static(id, delete_token) {
+        DeleteOutcome::Deleted => Status::Ok,
+        DeleteOutcome::NotFound => Status::Offline,
+        DeleteOutcome::Denied => {
+            hub.offend(address, Offense::BadProof);
+            Status::Refused
+        }
+    }
 }

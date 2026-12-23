@@ -106,6 +106,55 @@ fn unknown_sidebar_keys_are_still_reported() -> anyhow::Result<()> {
 }
 
 #[test]
+fn workspace_groups_keep_configured_roots_and_drop_blanks() -> anyhow::Result<()> {
+    let config = Config::parse(
+        "[sidebar]\nworkspace_groups = [\"~/Projects/Chrome/\", \"  \", \"/work/Web\"]",
+    )?;
+    assert_eq!(
+        config.sidebar_style.workspace_groups.roots,
+        ["~/Projects/Chrome", "/work/Web"]
+    );
+    assert!(config.sidebar_style.workspace_groups.automatic);
+    let groups = Config::default().sidebar_style.workspace_groups;
+    assert!(groups.roots.is_empty() && groups.automatic);
+    Ok(())
+}
+
+#[test]
+fn auto_workspace_groups_can_be_turned_off() -> anyhow::Result<()> {
+    let config = Config::parse("[sidebar]\nauto_workspace_groups = false")?;
+    assert!(!config.sidebar_style.workspace_groups.automatic);
+    Ok(())
+}
+
+#[test]
+fn merge_hosts_defaults_on_and_accepts_booleans_and_mode_strings() -> anyhow::Result<()> {
+    use crate::config::{MergeHosts, preferences::Preference};
+    assert_eq!(
+        Config::default().sidebar_style.merge_hosts,
+        MergeHosts::Merged
+    );
+    for (raw, expected) in [
+        ("false", MergeHosts::ByHost),
+        ("true", MergeHosts::Merged),
+        ("\"by-host\"", MergeHosts::ByHost),
+        ("\"merged\"", MergeHosts::Merged),
+        ("\"hide-host\"", MergeHosts::HideHost),
+    ] {
+        let config = Config::parse(&format!("[sidebar]\nmerge_hosts = {raw}"))?;
+        assert_eq!(config.sidebar_style.merge_hosts, expected, "{raw}");
+    }
+    let directory = TempDirectory::new()?;
+    let path = directory.0.join("config-gpui.local.toml");
+    for mode in [MergeHosts::ByHost, MergeHosts::Merged, MergeHosts::HideHost] {
+        Config::save_preference_path(Preference::SidebarMergeHosts(mode), &path)?;
+        let parsed = Config::parse(&fs::read_to_string(&path)?)?;
+        assert_eq!(parsed.sidebar_style.merge_hosts, mode);
+    }
+    Ok(())
+}
+
+#[test]
 fn saving_a_layout_keeps_sidebar_style_keys() -> anyhow::Result<()> {
     let directory = TempDirectory::new()?;
     let path = directory.0.join("config-gpui.toml");

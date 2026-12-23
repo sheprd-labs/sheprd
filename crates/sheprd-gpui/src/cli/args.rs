@@ -94,6 +94,30 @@ impl Args {
         Ok(values)
     }
 
+    /// Every `--flag VALUE` of `flags`, in the order given, for flags whose
+    /// order across each other matters.
+    pub(crate) fn ordered_options(
+        &mut self,
+        flags: &[&'static str],
+    ) -> Result<Vec<(&'static str, String)>, CliError> {
+        let mut values = Vec::new();
+        let mut at = 0;
+        while let Some(arg) = self.rest.get(at) {
+            let Some(flag) = flags.iter().copied().find(|flag| arg == flag) else {
+                at += 1;
+                continue;
+            };
+            let _ = self.rest.remove(at);
+            let value = self
+                .rest
+                .remove(at)
+                .filter(|value| !value.is_empty() && !is_flag(value))
+                .ok_or(CliError::MissingValue(flag))?;
+            values.push((flag, utf8(value)?));
+        }
+        Ok(values)
+    }
+
     pub(crate) fn text_option(&mut self, flag: &'static str) -> Result<Option<String>, CliError> {
         self.option(flag)?.map(utf8).transpose()
     }
@@ -133,6 +157,39 @@ impl Args {
 
     pub(crate) fn required_text(&mut self, what: &'static str) -> Result<String, CliError> {
         utf8(self.required(what)?)
+    }
+
+    /// The next positional signed integer within `range`, accepting a leading
+    /// `-` followed by digits (such as `-5`) without treating it as a flag.
+    pub(crate) fn required_signed(
+        &mut self,
+        what: &'static str,
+        range: std::ops::RangeInclusive<i32>,
+    ) -> Result<i32, CliError> {
+        let is_signed_token = |arg: &OsString| {
+            !is_flag(arg)
+                || arg
+                    .as_encoded_bytes()
+                    .get(1)
+                    .is_some_and(u8::is_ascii_digit)
+        };
+        let at = self
+            .rest
+            .iter()
+            .position(is_signed_token)
+            .ok_or(CliError::MissingArgument {
+                command: self.command,
+                what,
+            })?;
+        let raw = self.rest.remove(at).ok_or(CliError::MissingArgument {
+            command: self.command,
+            what,
+        })?;
+        utf8(raw)?
+            .parse::<i32>()
+            .ok()
+            .filter(|value| range.contains(value))
+            .ok_or(CliError::InvalidValue(what))
     }
 
     pub(crate) fn optional_text(&mut self) -> Result<Option<String>, CliError> {

@@ -3,12 +3,12 @@
 //! a daemon request. A kept workspace (Herdr 2) on this computer sends its
 //! new worktree to another host the same way.
 
-use super::chosen_label;
 use crate::{
     SheprdWindow,
     dispatch::{Destination, Job, Target},
-    menu::WorkspaceAction,
-    teleport::Naming,
+    menu::{WorkspaceAction, workspace::chosen_label, worktree_backend::Backend},
+    teleport::{Host, Naming},
+    worktree_landing::Launch,
 };
 
 impl SheprdWindow {
@@ -54,7 +54,19 @@ impl SheprdWindow {
             .worktree
             .as_ref()
             .ok_or(crate::Error::WorkspaceRepositoryChanged)?;
-        let destination = self.dispatch_destination(endpoint_id);
+        let backend = (action == WorkspaceAction::NewWorktree).then(|| self.worktree_backend());
+        let destination = match backend {
+            Some(backend)
+                if self
+                    .endpoints
+                    .iter()
+                    .any(|e| e.id == endpoint_id && e.enabled) =>
+            {
+                self.destination_of(endpoint_id, backend != Backend::HERDR)
+            }
+            Some(_) => None,
+            None => self.dispatch_destination(endpoint_id),
+        };
         let origin = self.dispatch_origin(&target.id, &tree.key, &tree.label);
         let (Some(origin), Some(destination)) = (origin, destination) else {
             let label = self
@@ -65,9 +77,28 @@ impl SheprdWindow {
             return Err(crate::dispatch::Error::HostUnavailable(label).into());
         };
         let then = self.dispatch_then(action, name)?;
-        self.dispatch_job = Some(Job::on_host(origin, destination, then));
+        let launch = self.dispatch_launch(backend, &destination.place.host)?;
+        let mut job = Job::on_host(origin, destination, then);
+        job.worktree_backend = backend;
+        job.launch = launch;
+        self.dispatch_job = Some(job);
         self.menu.error = None;
         Ok(())
+    }
+
+    pub(in crate::menu) fn dispatch_launch(
+        &self,
+        backend: Option<Backend>,
+        host: &Host,
+    ) -> crate::Result<Option<Launch>> {
+        if !matches!(backend, Some(Backend::Terminal(_))) {
+            return Ok(None);
+        }
+        let launch = self.menu.worktree_agent().map(Launch::new);
+        if launch.as_ref().is_some_and(|launch| &launch.host != host) {
+            return Err(crate::Error::StaleWorkspace);
+        }
+        Ok(launch)
     }
 
     /// What the open dialog asks for, from its fields.
@@ -92,7 +123,7 @@ impl SheprdWindow {
                 crate::worktree::validate_branch(text)?;
             }
             crate::dispatch::Then::Worktree {
-                base: target.base_ref()?,
+                base: self.form_base().map_or_else(|| target.base_ref(), Ok)?,
                 naming: Naming {
                     branch: (!text.is_empty()).then(|| text.to_owned()),
                     label: name,
@@ -132,14 +163,18 @@ impl SheprdWindow {
                 )
             })?;
         let then = self.dispatch_then(action, name)?;
-        let then = if self.new_workspaces_use_core() {
-            then.kept()
-        } else {
-            then
-        };
+        let backend = (action == WorkspaceAction::NewWorktree).then(|| self.worktree_backend());
+        let then =
+            if backend.map_or_else(|| self.new_workspaces_use_core(), |b| b != Backend::HERDR) {
+                then.kept()
+            } else {
+                then
+            };
         #[cfg(feature = "cloud")]
         {
-            self.dispatch_job = Some(Job::sandboxed(sandbox, origin, then)?);
+            let mut job = Job::sandboxed(sandbox, origin, then)?;
+            job.worktree_backend = backend;
+            self.dispatch_job = Some(job);
             self.menu.error = None;
             Ok(())
         }

@@ -1,7 +1,9 @@
 use super::*;
 use gpui::TestAppContext;
 
+mod agent_activity;
 mod connection;
+mod device_disk;
 mod device_gpu;
 mod device_load;
 mod drafted;
@@ -10,6 +12,9 @@ mod focus;
 mod host_colors;
 mod icons;
 mod nest;
+/// Without Moonframe the feed carries no group.
+#[cfg(feature = "moonframe")]
+mod placed_group;
 mod sidebar_size;
 mod status_buttons;
 mod unread;

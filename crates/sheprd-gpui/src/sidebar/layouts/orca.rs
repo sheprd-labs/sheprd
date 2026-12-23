@@ -10,7 +10,9 @@ use super::{
         cell::{AgentRow, RowContext, RowLayout, RowState, WorkspaceRow},
         line_height,
         repository::Tile,
-        row::{Elbow, RowBadge, RowKind, RowTree, TokenLook, guide, left_behind, token_column},
+        row::{
+            Elbow, RowBadge, RowKind, RowTree, TokenLook, guide, token_column, workspace_name_color,
+        },
         scaled,
         tokens::ResolvedToken,
         wash::HostMark,
@@ -18,6 +20,7 @@ use super::{
     parts::{self, Line, glyph_at, wash},
 };
 use crate::config::Theme;
+use crate::control::protocol::work::Progress;
 use crate::direction::Logical;
 use crate::i18n::fl;
 use gpui::{prelude::*, *};
@@ -118,10 +121,11 @@ fn status_width(cx: &RowContext<'_>) -> f32 {
 fn configured_status(
     lines: &[Vec<ResolvedToken>],
     status: AgentStatus,
-    removing: bool,
+    (removing, closed): (bool, bool),
+    monitors: (&str, usize),
     cx: &RowContext<'_>,
 ) -> (Option<Div>, f32) {
-    match parts::configured_status(lines, status, removing, cx) {
+    match parts::configured_status(lines, status, (removing, closed), monitors, cx) {
         Some(mark) => (
             Some(
                 status_column(mark, cx)
@@ -140,6 +144,13 @@ fn status_column(child: impl IntoElement, cx: &RowContext<'_>) -> Div {
         .flex()
         .justify_center()
         .child(child)
+}
+
+/// The reported amount drawn at text `size`, and the room it takes at it.
+fn amount(key: &str, progress: &Progress, size: f32, cx: &RowContext<'_>) -> (f32, Div) {
+    let width = super::super::progress::amount_width(progress.state, cx.font, size);
+    let text = super::super::progress::amount_text(key, progress.state, (cx.font, size), cx.theme);
+    (width, text)
 }
 
 /// A card being removed fades to this while its worktree goes.
@@ -163,7 +174,11 @@ impl RowLayout for Orca {
             grouped,
             badge,
             removing,
+            closed,
+            dormant,
             lines,
+            progress,
+            monitors,
             ..
         } = row;
         let (theme, font) = (cx.theme, cx.font);
@@ -177,12 +192,29 @@ impl RowLayout for Orca {
                 cx.look.density.card_indent()
             };
         let width = inner(cx, indent);
+        // Reported progress runs along the card's foot, in its bottom
+        // padding, under the text column.
+        let foot = progress.map(|progress| {
+            div()
+                .absolute()
+                .bottom(px(2.))
+                .inset_s(px(GAP + status_width(cx) + GAP))
+                .w(px(width))
+                .child(super::super::progress::bar(
+                    label,
+                    progress.state,
+                    2.,
+                    theme,
+                ))
+        });
         // Children are named by their branch already; repeating it is noise.
         let branch = branch.filter(|branch| *branch != label);
         let pr = badge.as_ref().and_then(|badge| badge.pr.as_ref());
         let dirty = badge.as_ref().is_some_and(|badge| badge.dirty);
         let teleported = badge.as_ref().is_some_and(|badge| badge.teleported);
         let muted = badge.as_ref().is_some_and(|badge| badge.muted);
+        let shared = badge.as_ref().and_then(|badge| badge.shared.as_ref());
+        let read_only = badge.as_ref().is_some_and(|badge| badge.read_only);
         let dirty_size = (line * 0.7).round();
         let worktree = parts::worktree(label, &icon, dirty_size);
         let meta = branch.is_some()
@@ -203,7 +235,8 @@ impl RowLayout for Orca {
                 .child(super::super::label_text(&fl!("sidebar-primary")))
         });
         if !lines.is_empty() {
-            let (mark, room) = configured_status(&lines, status, removing, cx);
+            let (mark, room) =
+                configured_status(&lines, status, (removing, closed), (label, monitors), cx);
             let text = Line::new(width + room, GAP)
                 .when_some(worktree, |text, glyph| {
                     text.fixed(dirty_size, parts::first_line(dirty_size, glyph, cx))
@@ -217,10 +250,20 @@ impl RowLayout for Orca {
                             status,
                             focused: state.selected,
                             teleported,
+                            closed,
+                            dormant,
                         },
                         width,
                         cx,
                     )
+                })
+                .when(read_only, |text| {
+                    let mark = parts::read_only(label, dirty_size, theme);
+                    text.fixed(dirty_size, parts::first_line(dirty_size, mark, cx))
+                })
+                .when_some(shared, |text, shared| {
+                    let mark = shared.element(label, dirty_size, theme);
+                    text.fixed(dirty_size, parts::first_line(dirty_size, mark, cx))
                 })
                 .when(muted, |text| {
                     let mark = parts::muted(label, dirty_size, theme);
@@ -238,9 +281,13 @@ impl RowLayout for Orca {
                     let mark = parts::dirty(label, dirty_size, theme);
                     text.fixed(dirty_size, parts::first_line(dirty_size, mark, cx))
                 })
-                .when_some(pr, |text, pr| {
-                    let (width, number) = parts::pr_number(label, pr, small, glyph);
+                .when_some(pr.filter(|_| progress.is_none()), |text, pr| {
+                    let (width, number) = parts::pr_number(label, pr, small, glyph, closed);
                     text.shrink(width, number.h(px(line)).text_size(px(small)))
+                })
+                .when_some(progress, |text, progress| {
+                    let (width, amount) = amount(label, progress, small, cx);
+                    text.fixed(width, parts::first_line(width, amount, cx))
                 })
                 .when_some(fold, |text, fold| {
                     let size = scaled(font, 14.);
@@ -252,6 +299,7 @@ impl RowLayout for Orca {
                 .py(px(5.))
                 .when(removing, |card| card.opacity(REMOVING_OPACITY))
                 .children(card_guide(label, tree, indent, 5., cx))
+                .children(foot)
                 .children(mark)
                 .child(text.into_div().items_start());
         }
@@ -261,18 +309,32 @@ impl RowLayout for Orca {
                 div()
                     .debug_selector(|| format!("name-{label}"))
                     .h(px(line))
-                    .text_color(rgb(if teleported {
-                        left_behind(theme.foreground, theme)
-                    } else {
-                        theme.foreground
-                    }))
+                    .text_color(rgb(workspace_name_color(
+                        theme.foreground,
+                        state.selected,
+                        teleported,
+                        closed,
+                        dormant,
+                        theme,
+                    )))
                     .when(state.selected, |title| {
                         title.font_weight(FontWeight::SEMIBOLD)
                     }),
                 label,
             )
+            // A card with no meta line keeps one: the amount ends its title.
+            .when_some(progress.filter(|_| !meta), |title, progress| {
+                let (width, amount) = amount(label, progress, small, cx);
+                title.fixed(width, amount)
+            })
             .when_some(repository.filter(|_| !meta), |title, name| {
                 title.shrink(line * 1.4, Tile::new(name, theme).chip(label, line))
+            })
+            .when(read_only, |line| {
+                line.fixed(dirty_size, parts::read_only(label, dirty_size, theme))
+            })
+            .when_some(shared, |line, shared| {
+                line.fixed(dirty_size, shared.element(label, dirty_size, theme))
             })
             .when(muted, |line| {
                 line.fixed(dirty_size, parts::muted(label, dirty_size, theme))
@@ -293,12 +355,15 @@ impl RowLayout for Orca {
                 let chip = div().rounded(px(4.)).bg(rgb(theme.active));
                 line.padded(chip, host, glyph, 1. / 3., 5.)
             })
-            .map(|line| match branch {
-                Some(branch) => {
-                    line.fill(div().debug_selector(|| format!("detail-{label}")), branch)
-                }
-                None => line.spacer(),
-            })
+            // A reported label takes the branch's place while work runs.
+            .map(
+                |line| match progress.and_then(|p| p.label.as_deref()).or(branch) {
+                    Some(detail) => {
+                        line.fill(div().debug_selector(|| format!("detail-{label}")), detail)
+                    }
+                    None => line.spacer(),
+                },
+            )
             .when_some(upstream, |line, upstream| {
                 line.fixed(upstream.width(glyph), upstream.element(label, glyph, theme))
             })
@@ -308,9 +373,13 @@ impl RowLayout for Orca {
             .when(dirty, |line| {
                 line.fixed(dirty_size, parts::dirty(label, dirty_size, theme))
             })
-            .when_some(pr, |line, pr| {
-                let (width, number) = parts::pr_number(label, pr, small, glyph);
+            .when_some(pr.filter(|_| progress.is_none()), |line, pr| {
+                let (width, number) = parts::pr_number(label, pr, small, glyph, closed);
                 line.shrink(width, number)
+            })
+            .when_some(progress, |line, progress| {
+                let (width, amount) = amount(label, progress, small, cx);
+                line.fixed(width, amount)
             });
         let padding = if meta { 5. } else { 7. };
         card(label, state, indent, 8., (theme, cx.mark))
@@ -318,8 +387,10 @@ impl RowLayout for Orca {
             .py(px(padding))
             .when(removing, |card| card.opacity(REMOVING_OPACITY))
             .children(card_guide(label, tree, indent, padding, cx))
+            .children(foot)
             .child({
-                let column = status_column(parts::status(status, removing, cx), cx);
+                let mark = parts::workspace_status((label, monitors), status, removing, closed, cx);
+                let column = status_column(mark, cx);
                 if cx.indicators.centered() {
                     column.self_center()
                 } else {
@@ -348,6 +419,10 @@ impl RowLayout for Orca {
         super::super::row::trunk_below(key, tree, gutter(cx), cx)
     }
 
+    fn child_step(&self, cx: &RowContext<'_>) -> f32 {
+        cx.look.density.card_indent()
+    }
+
     fn agent(&self, agent: AgentRow<'_>, state: RowState, cx: &RowContext<'_>) -> Div {
         let (theme, font) = (cx.theme, cx.font);
         let key = agent.key.as_str();
@@ -359,7 +434,8 @@ impl RowLayout for Orca {
             theme.subtext()
         };
         if !agent.lines.is_empty() {
-            let (mark, room) = configured_status(&agent.lines, agent.status, false, cx);
+            let (mark, room) =
+                configured_status(&agent.lines, agent.status, (false, false), (key, 0), cx);
             let column = token_column(
                 key,
                 &agent.lines,
@@ -368,6 +444,8 @@ impl RowLayout for Orca {
                     status: agent.status,
                     focused: state.selected,
                     teleported: false,
+                    closed: false,
+                    dormant: false,
                 },
                 inner(cx, 0.) - icon - GAP + room,
                 cx,
@@ -412,7 +490,7 @@ impl RowLayout for Orca {
                 line.keep(
                     div()
                         .debug_selector(|| format!("status-{key}"))
-                        .text_color(rgb(cx.indicators.color(agent.status))),
+                        .text_color(rgb(cx.indicators.word_color(agent.status))),
                     text,
                     glyph_at(font, font.size),
                     0.3,
@@ -421,7 +499,10 @@ impl RowLayout for Orca {
         card(key, state, 0., 4., (theme, cx.mark))
             .h(px(line + 8.))
             .items_center()
-            .child(status_column(parts::status(agent.status, false, cx), cx))
+            .child(status_column(
+                parts::status(agent.status, false, false, cx),
+                cx,
+            ))
             .child(parts::icon(agent.icon.path(), icon, color))
             .child(text.into_div())
     }

@@ -28,10 +28,28 @@ fn pull_requests(boot: &str, branch: &str) -> PullRequests {
             number: 7,
             url: "https://github.com/o/r/pull/7".into(),
             tone: Tone::Ready,
+            title: String::new(),
+            state: Default::default(),
+            details: None,
+            facts: None,
+            head_oid: String::new(),
         }],
         unopened: Vec::new(),
         uncommitted: Vec::new(),
+        rail: Default::default(),
+        recap_seen: None,
+        absent: Vec::new(),
     }
+}
+
+#[test]
+fn only_the_current_desktop_can_suppress_a_phone_recap() {
+    let mut snapshot = pull_requests("b", "main");
+    assert_eq!(project(HashMap::new(), &snapshot).recap_seen, None);
+    snapshot.recap_seen = Some(42);
+    assert_eq!(project(HashMap::new(), &snapshot).recap_seen, Some(42));
+    snapshot.boot_id = "old".into();
+    assert_eq!(project(HashMap::new(), &snapshot).recap_seen, None);
 }
 
 fn project(summaries: HashMap<String, Summary>, pull_requests: &PullRequests) -> Home {
@@ -115,6 +133,9 @@ fn commits_without_a_pull_request_show_only_for_the_same_boot_and_branch() {
             commits: 4,
         }],
         uncommitted: Vec::new(),
+        rail: Default::default(),
+        recap_seen: None,
+        absent: Vec::new(),
     };
     let commits =
         |update: &PullRequests| project(HashMap::new(), update).workspaces[0].unopened_commits;
@@ -184,4 +205,103 @@ fn a_terminal_names_the_pane_its_menu_may_move_into_a_chat() {
     none.convert = None;
     let wire = serde_json::to_value(&none).unwrap();
     assert!(wire.get("convert").is_none());
+}
+
+#[test]
+fn browser_tabs_are_listed_in_their_workspace_for_the_same_boot() {
+    use crate::control::browser_tabs::{BrowserTab, BrowserTabs, TabPage};
+    let tab = |id, page| BrowserTab {
+        id,
+        workspace_id: "w1".into(),
+        title: String::new(),
+        page,
+    };
+    let tabs = BrowserTabs {
+        live: false,
+        boot_id: "b".into(),
+        tabs: vec![
+            tab(
+                3,
+                TabPage::File {
+                    root: "/tmp/mocks".into(),
+                    entry: "v1/My Mock.html".into(),
+                },
+            ),
+            tab(
+                4,
+                TabPage::Web {
+                    url: "http://localhost:5173/app?x=1#/settings".into(),
+                },
+            ),
+            tab(
+                5,
+                TabPage::Web {
+                    url: "https://docs.rs/".into(),
+                },
+            ),
+        ],
+        theme_css: String::new(),
+    };
+    let mut home = project(HashMap::new(), &PullRequests::default());
+    home.list_browsers(&tabs, "other boot");
+    assert!(home.workspaces[0].browsers.is_empty());
+    home.list_browsers(&tabs, "b");
+    let json = serde_json::to_value(&home.workspaces[0].browsers).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {"tab": "3", "title": "My Mock.html", "kind": "file", "start": "/v1/My%20Mock.html"},
+            {"tab": "4", "title": "localhost", "kind": "web",
+             "url": "http://localhost:5173/app?x=1#/settings", "start": "/app?x=1#/settings"},
+            {"tab": "5", "title": "docs.rs", "kind": "web", "url": "https://docs.rs/"},
+        ])
+    );
+}
+
+#[test]
+fn live_recommendations_require_a_matching_lookup_and_checkout() {
+    let boot = layout(EndpointId::random()).boot;
+    let mut report = PullRequests {
+        boot_id: boot.clone(),
+        uncommitted: vec![UncommittedCheckout {
+            workspace_id: "w1".into(),
+            cwd: "/work".into(),
+            branch: "main".into(),
+        }],
+        ..Default::default()
+    };
+    let next = |update: &PullRequests| {
+        project(HashMap::new(), update).workspaces[0].chats[0]
+            .recommendations
+            .clone()
+    };
+    assert!(next(&report).is_none());
+    report
+        .absent
+        .push(crate::control::pull_requests::AbsentPullRequest {
+            workspace_id: "w1".into(),
+            cwd: "/work".into(),
+            branch: "main".into(),
+        });
+    assert_eq!(
+        next(&report).unwrap().hints[0].label,
+        "Commit and open a PR"
+    );
+    report.absent[0].branch = "other".into();
+    assert!(next(&report).is_none());
+    report.absent[0].branch = "main".into();
+    report.boot_id = "old".into();
+    assert!(next(&report).is_none());
+}
+
+#[test]
+fn live_recommendations_include_chat_tests_without_a_desktop_report() {
+    let mut chat = summary(0);
+    chat.failed_tests = Some(7);
+    let home = project([("p1".to_owned(), chat)].into(), &PullRequests::default());
+    let next = home.workspaces[0].chats[0]
+        .recommendations
+        .as_ref()
+        .unwrap();
+    assert_eq!(next.hints[0].label, "Fix failing tests");
 }

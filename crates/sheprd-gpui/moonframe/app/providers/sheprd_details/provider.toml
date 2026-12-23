@@ -1,0 +1,5 @@
+kind = "native"
+# Ticks often only to notice another focused worktree, which is read at once;
+# an unchanged folder is read every few seconds (`REFRESH` in details.rs).
+interval = 0.25
+start = "always"

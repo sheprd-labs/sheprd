@@ -4,6 +4,8 @@ use std::path::Path;
 
 #[cfg(unix)]
 mod checkout;
+mod library_commands;
+mod memory_commands;
 mod memory_lines;
 
 #[test]
@@ -47,6 +49,7 @@ fn script_listings_show_first_lines_and_whole_scripts() {
 #[test]
 fn a_mute_says_what_silences_the_worktree() {
     let mute = |muted, host_muted| MuteInfo {
+        backend: None,
         host: "studio".into(),
         workspace: "herdr".into(),
         muted,
@@ -61,5 +64,39 @@ fn a_mute_says_what_silences_the_worktree() {
     assert_eq!(
         describe_mute(&mute(true, true)),
         "herdr is muted, and so is its host studio"
+    );
+}
+
+#[test]
+fn progress_reads_as_the_space_then_how_far_it_has_come() {
+    let info = |state: Option<ProgressState>, label: Option<&str>| ProgressInfo {
+        host: "local".into(),
+        workspace: "herdr".into(),
+        progress: state.map(|state| crate::control::protocol::work::Progress {
+            state,
+            label: label.map(str::to_owned),
+        }),
+    };
+    assert_eq!(
+        describe_progress(&info(None, None)),
+        "herdr shows no progress"
+    );
+    assert_eq!(
+        describe_progress(&info(
+            Some(ProgressState::Running { percent: 15 }),
+            Some("Running tests")
+        )),
+        "herdr: 15%, Running tests"
+    );
+    assert_eq!(
+        describe_progress(&info(Some(ProgressState::Busy), None)),
+        "herdr: busy"
+    );
+    assert_eq!(
+        describe_progress(&info(
+            Some(ProgressState::Failed { percent: Some(42) }),
+            None
+        )),
+        "herdr: failed at 42%"
     );
 }

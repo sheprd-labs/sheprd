@@ -15,16 +15,18 @@ Actions > Variables) holding a JSON list of runner labels:
 ["self-hosted", "macOS", "ARM64", "tart"]
 ```
 
-When it is set, `.github/workflows/ci.yml` sends the `checks` macOS legs and
-`build-macos` to runners with every label in it. `CI_LINUX_ARM_RUNNER` does
-the same for the `checks` legs on `ubuntu-24.04-arm`, for example with
+When it is set, `.github/workflows/ci.yml` sends the `checks` macOS legs,
+`relay-agent` on macOS, and `build-macos` to runners with every label in it.
+`CI_LINUX_ARM_RUNNER` does the same for the `checks` and `relay-agent` legs on
+`ubuntu-24.04-arm`, for example with
 `["self-hosted", "Linux", "ARM64", "tart-linux"]`, on Ubuntu 24.04 VMs. The
-x86_64 `ubuntu-24.04` legs stay hosted. The jobs every run waits for
-(`zizmor`, `commits`, `website`, and the `checks-passed` gate) follow
-`CI_LINUX_ARM_RUNNER` too: hosted runners are shared with every repository
-of the account, and a run whose first job waits for one leaves our machines
-idle meanwhile. Both follow one rule, members' code
-only:
+x86_64 `ubuntu-24.04` legs stay hosted. Lightweight metadata and gate jobs
+(`zizmor`, `commits`, `source-checks`, `website`, and `checks-passed`) stay on
+GitHub-hosted `ubuntu-24.04` runners: they take seconds to a few minutes, need no warm `target/`
+directory, and previously queued for 6–16 minutes behind 14-minute Rust builds
+on the small self-hosted Linux VM pool (stalling every downstream job on
+`commits` and delaying mergeability on `checks-passed`). Both runner variables
+follow one rule, members' code only:
 
 | Run | macOS runner |
 |---|---|
@@ -37,17 +39,45 @@ The author must be one GitHub lists as `OWNER`, `MEMBER`, or `COLLABORATOR`
 on the pull request, so a fork's code never reaches our machines, nor does a
 bot's: Dependabot's branches live here too, but bring in new dependencies'
 build scripts. A member whose organization membership is private may be
-listed otherwise, and then runs hosted. Windows, Nix, the
-release workflow, and the iOS workflow stay hosted, as does x86_64 Linux.
+listed otherwise, and then runs hosted. The iOS workflow's Swift tests and
+simulator build run here too, on the macOS 27 VMs with Xcode 27; its
+TestFlight upload stays hosted, since it imports signing keys. Windows, Nix,
+and the release workflow stay hosted, as does x86_64 Linux.
+
+Android's JVM tests and debug APK builds share one macOS slot under the
+same `CI_MACOS_RUNNER` rule. The first build on each guest installs the
+Android SDK, NDK, CMake and cargo-ndk. The guest keeps them, Gradle's local
+dependency and build caches, and Cargo's `target/` between jobs. The
+self-hosted job skips GitHub's Gradle cache transfers.
+
+To check cache persistence, compare the **first** Gradle step on successive
+runs on the same guest. The Android job summary reports whether the pinned
+Kotlin plugin JAR and (for unit tests) Robolectric SDK JAR were present in
+Gradle's dependency cache before the step. A miss after a version bump or on a
+new guest is expected. `FROM-CACHE` means a task reused its output, not that
+its Maven dependencies were cached.
+
+CI tries Google's Maven Central mirror before Central for plugins and libraries.
+The summary lists repositories that returned HTTP 429 in Gradle failure reports
+and the number of wrapper retries. A warning remains even if a retry succeeds.
+If limits recur, check for repeated cache misses before rerunning jobs:
+[Sonatype warns that repeated overuse can extend blocks](https://central.sonatype.org/faq/429-error/#how-long-do-blocks-last).
+
+[Tart supports nested virtualization only in Linux guests](https://tart.run/faq/).
+After the build, a GitHub-hosted Ubuntu runner downloads the Play debug and
+instrumentation APKs and runs them on an accelerated x86_64 emulator. It
+doesn't need Gradle or Maven Central. Release builds, signing and Google
+Play uploads stay on GitHub-hosted Ubuntu.
 
 A members' pull request runs its Linux checks on ARM64 rather than x86_64,
 so they land on our VMs too; x86_64 Linux runs on main and in the merge
 queue. Windows, hosted and the slowest platform, runs on a pull request only
 for what a Windows build reads (`scripts/ci-scope.py`).
 
-Every pull request runs the macOS default-features leg. One that needs every
-platform (`scripts/ci-scope.py`) also runs the all-features leg on our Macs;
-a fork's skips it, as it runs on the account's few hosted macOS runners.
+Every pull request runs the macOS default-features leg. The all-features leg
+runs on `main`, in the merge queue, and on a member's pull request labeled
+`full-ci`; a fork's never runs it, as its jobs use the account's few hosted
+macOS runners.
 
 Unset or empty, every job uses hosted runners, so deleting the variable is
 the way back.
@@ -60,6 +90,34 @@ doctored `target/`, a binary in `~/.cargo/bin`, or a LaunchAgent for the
 next run. Only members' code runs on these runners, the same trust `main`
 has. A runner that starts each job in a fresh Tart VM keeps nothing between
 jobs, at the cost of building cold.
+
+`runs-on` alone does not hold that line: a pull request runs its own copy
+of the workflows, so a fork can name these runners' labels in it. Each
+runner therefore has a job-started hook, `~/actions-runner/job-started.sh`
+(`scripts/ci-runners/guest-job-started.sh`, set as
+`ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` by `setup`), which
+fails a job before its first step unless it comes from a push, the merge
+queue, a manual or scheduled run, or a pull request from a branch here by
+the owner, a member, or a collaborator, not a bot. A pull request cannot
+change a file on the runner. The hook reads the event the runner wrote into
+its own work folder rather than trusting the job's `GITHUB_*` variables,
+and runs only jobs of the repositories listed in
+`~/actions-runner/job-started.repositories` (this one, written by `setup`),
+whatever repositories the runner group lets reach the runners. `setup` refuses a runner too old for job
+hooks (one that would ignore the variable and run every job) and checks
+that the installed hook refuses a fork's pull request and lets a member's
+run; `status` shows whether each runner has loaded the hook and when it
+last ran it.
+
+The merge queue is the one way an outside contributor's code still reaches
+these runners: a merge group's event does not say whose pull requests it
+carries, and its workflow files include their changes. Only someone with
+write access can queue a pull request, and queueing it is merging it: the
+push to `main` that follows runs the same code here anyway. So review an
+outsider's pull request before it enters the queue, as before merging it. Behind it, the repository asks for approval
+before running any outside contributor's workflows (Settings > Actions >
+General > Approval for running fork pull request workflows > Require
+approval for all external contributors).
 
 ## Organization runners and a public repository
 
@@ -107,8 +165,10 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
   the hosts compressing memory.
 - `setup` installs what the Cirrus Labs base images lack
   (`guest-setup.sh`): Rust through `rustup`, `openssl@3` and a recent
-  Python on macOS, build tools and an 8 GB swap file on Ubuntu, and the
-  runner's `.path` and `.env`. The Ubuntu image has no swap, and one
+  Python on macOS, build tools and an 8 GB swap file on Ubuntu, the
+  runner's `.path` and `.env`, and the job-started hook (see Trust). A
+  runner busy with a job is not restarted, so it picks the hook up only at
+  the next `setup`. The Ubuntu image has no swap, and one
   compiler process of the app takes over 5 GB: without swap the kernel kills
   compilers, and the Tart guest agent with them.
 - `warm` builds `main` once in the runner's own checkout with the commands

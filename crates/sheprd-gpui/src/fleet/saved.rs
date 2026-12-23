@@ -9,13 +9,13 @@ use gpui::{App, BorrowAppContext};
 use sheprd_client::SavedHost;
 use sheprd_remote_control::control::fleet::View;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
 };
 
 /// The session saved devices use.
-const SESSION: &str = "default";
+pub(crate) const SESSION: &str = "default";
 /// The ids of the devices the fleet saved.
 const FILE: &str = "fleet-saved.json";
 const MAX_FILE: u64 = 64 * 1024;
@@ -66,15 +66,74 @@ pub(super) struct Plan {
     pub(super) forget: Vec<String>,
     /// The fleet's devices afterwards.
     pub(super) kept: BTreeSet<String>,
+    /// Fleet hosts a device a person saved stands for, by the id each
+    /// would have had: the saved device's id.
+    pub(super) covered: BTreeMap<String, String>,
+}
+
+/// One fleet host the fleet could save as a device, together with its SSH user
+/// and trusted SSH host keys so we never write a duplicate beside a saved SSH
+/// profile for the same machine and account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WantedHost {
+    pub(super) host: SavedHost,
+    pub(super) user: Option<String>,
+    pub(super) ssh_host_keys: Vec<String>,
+}
+
+/// Locally resolved SSH identity (user + trusted host keys) for a non-fleet
+/// saved profile, used to prevent cross-account deduplication.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SavedIdentity {
+    pub(super) user: Option<String>,
+    pub(super) keys: Vec<String>,
+}
+
+/// Whether two lists of trusted `TYPE BASE64` SSH host keys share any key.
+pub(crate) fn keys_intersect(left: &[String], right: &[String]) -> bool {
+    !left.is_empty()
+        && left
+            .iter()
+            .any(|key| right.iter().any(|other| other == key))
 }
 
 /// The plan from `before`, the ids the fleet saved, `saved`, every saved
-/// device, and `wanted`. A device a person saved under a wanted id is left
-/// alone and never becomes the fleet's.
-pub(super) fn plan(before: &BTreeSet<String>, saved: &[SavedHost], wanted: &[SavedHost]) -> Plan {
+/// device, `saved_identities`, the resolved SSH user and trusted host keys of
+/// non-fleet saved devices, and `wanted`. A device a person saved under a
+/// wanted id is left alone and never becomes the fleet's. A wanted fleet host
+/// whose SSH user and host keys already match a non-fleet saved device is
+/// skipped (and any earlier fleet duplicate for it is forgotten), while its
+/// relay target remains available as a verified route on that host.
+pub(super) fn plan(
+    before: &BTreeSet<String>,
+    saved: &[SavedHost],
+    saved_identities: &HashMap<String, SavedIdentity>,
+    wanted: &[WantedHost],
+) -> Plan {
     let mut plan = Plan::default();
-    for host in wanted {
+    let mut active_wanted_ids = BTreeSet::new();
+    for entry in wanted {
+        let host = &entry.host;
         let ours = before.contains(&host.id);
+        let covered_by_existing = saved.iter().find(|saved| {
+            !before.contains(&saved.id)
+                && saved.id != host.id
+                && saved.session == host.session
+                && (saved.target == host.target
+                    || saved_identities.get(&saved.id).is_some_and(|identity| {
+                        identity.user.is_some()
+                            && identity.user == entry.user
+                            && keys_intersect(&identity.keys, &entry.ssh_host_keys)
+                    }))
+        });
+        if let Some(existing) = covered_by_existing {
+            plan.covered.insert(host.id.clone(), existing.id.clone());
+            if ours && saved.iter().any(|existing| existing.id == host.id) {
+                plan.forget.push(host.id.clone());
+            }
+            continue;
+        }
+        active_wanted_ids.insert(host.id.as_str());
         match saved.iter().find(|saved| saved.id == host.id) {
             Some(saved) if saved.target == host.target && saved.session == host.session => {
                 if ours {
@@ -93,19 +152,23 @@ pub(super) fn plan(before: &BTreeSet<String>, saved: &[SavedHost], wanted: &[Sav
             }
         }
     }
-    plan.forget.extend(
-        before
-            .iter()
-            .filter(|id| !wanted.iter().any(|host| host.id == **id))
-            .cloned(),
-    );
+    let stale: Vec<String> = before
+        .iter()
+        .filter(|id| {
+            !active_wanted_ids.contains(id.as_str())
+                && !plan.forget.contains(id)
+                && saved.iter().any(|existing| existing.id == **id)
+        })
+        .cloned()
+        .collect();
+    plan.forget.extend(stale);
     plan
 }
 
 /// The devices the fleet wants saved: each host in `view` this computer
 /// may reach. None in no fleet, so a fleet this computer left has all its
 /// devices forgotten.
-pub(super) fn wanted(view: Option<&View>) -> Vec<SavedHost> {
+pub(super) fn wanted(view: Option<&View>) -> Vec<WantedHost> {
     let Some(view) = view else {
         return Vec::new();
     };
@@ -113,13 +176,63 @@ pub(super) fn wanted(view: Option<&View>) -> Vec<SavedHost> {
         .iter()
         .filter(|host| !host.held)
         .filter_map(|host| {
-            Some(SavedHost {
-                id: device_id(&host.id)?,
-                label: host.name.clone(),
-                target: host.target.clone()?,
-                session: SESSION.to_owned(),
-                enabled: true,
+            let user = (!host.user.is_empty()).then(|| host.user.clone());
+            Some(WantedHost {
+                host: SavedHost {
+                    id: device_id(&host.id)?,
+                    label: host.name.clone(),
+                    target: host.target.clone()?,
+                    session: SESSION.to_owned(),
+                    enabled: true,
+                },
+                user,
+                ssh_host_keys: host.ssh_host_keys.clone(),
             })
+        })
+        .collect()
+}
+
+/// The SSH identity of each fleet host the fleet withholds from this
+/// computer (held), which [`wanted`] leaves out: a device a person saved
+/// for one must be withheld from relay sharing too ([`held_covers`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HeldHost {
+    pub(super) id: String,
+    pub(super) user: Option<String>,
+    pub(super) ssh_host_keys: Vec<String>,
+}
+
+pub(super) fn held(view: Option<&View>) -> Vec<HeldHost> {
+    let Some(view) = view else {
+        return Vec::new();
+    };
+    view.hosts
+        .iter()
+        .filter(|host| host.held)
+        .filter_map(|host| {
+            Some(HeldHost {
+                id: device_id(&host.id)?,
+                user: (!host.user.is_empty()).then(|| host.user.clone()),
+                ssh_host_keys: host.ssh_host_keys.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Which device a person saved stands for each held host: same SSH user
+/// and a shared trusted host key. A held host has no relay target to match.
+pub(super) fn held_covers(
+    saved_identities: &HashMap<String, SavedIdentity>,
+    held: &[HeldHost],
+) -> BTreeMap<String, String> {
+    held.iter()
+        .filter_map(|host| {
+            let (saved, _) = saved_identities.iter().find(|(_, identity)| {
+                identity.user.is_some()
+                    && identity.user == host.user
+                    && keys_intersect(&identity.keys, &host.ssh_host_keys)
+            })?;
+            Some((host.id.clone(), saved.clone()))
         })
         .collect()
 }
@@ -139,6 +252,7 @@ pub(crate) struct Unsaved {
 /// could not be read.
 pub(super) fn keep(cx: &mut App) {
     let wanted = wanted(Fleet::view(cx));
+    let held = held(Fleet::view(cx));
     let (saving, number) = cx.update_global::<Fleet, _>(|fleet, _| {
         fleet.saving.started += 1;
         (fleet.saving.clone(), fleet.saving.started)
@@ -146,38 +260,86 @@ pub(super) fn keep(cx: &mut App) {
     let task = cx.background_executor().spawn(async move {
         let mut outcome = None;
         saving.run(number, || {
-            outcome = Some(keep_blocking(&wanted).unwrap_or_else(|error| {
+            outcome = Some(keep_blocking(&wanted, &held).unwrap_or_else(|error| {
                 tracing::warn!(%error, "Could not keep the fleet's saved devices");
-                Some(Unsaved {
+                let unsaved = Unsaved {
                     count: wanted.len(),
                     reason: error.to_string(),
-                })
+                };
+                (Some(unsaved), BTreeMap::new())
             }));
         });
         outcome
     });
     cx.spawn(async move |cx| {
         // An update a newer one overtook says nothing.
-        let Some(unsaved) = task.await else {
+        let Some((unsaved, covered)) = task.await else {
             return;
         };
-        cx.update(|cx| Fleet::set_unsaved(cx, unsaved));
+        cx.update(|cx| {
+            Fleet::set_unsaved(cx, unsaved);
+            // Each host the fleet lets this computer reach hears its
+            // relays and their listen tokens, under the device it shows as.
+            cx.update_global::<Fleet, _>(|fleet, _| fleet.covered = covered);
+            Fleet::share_relays(cx);
+        });
     })
     .detach();
 }
 
 /// Saves and forgets as [`plan`] says. The fleet's devices afterwards are
 /// those saved, so one that could not be saved is tried again on the next
-/// change rather than counted as saved. Says which could not be saved.
-fn keep_blocking(wanted: &[SavedHost]) -> crate::Result<Option<Unsaved>> {
+/// change rather than counted as saved. Says which could not be saved, and
+/// which fleet hosts a device a person saved stands for.
+fn keep_blocking(
+    wanted: &[WantedHost],
+    held: &[HeldHost],
+) -> crate::Result<(Option<Unsaved>, BTreeMap<String, String>)> {
     let Some(file) = file() else {
-        return Ok(None);
+        return Ok((None, BTreeMap::new()));
     };
     let before: BTreeSet<String> = crate::state_file::read(&file, MAX_FILE)?
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let saved = sheprd_client::load_saved_hosts(false)?;
-    let mut plan = plan(&before, &saved, wanted);
+    // Fill in any missing SSH host keys from the daemon's known_hosts.d file
+    // (for older daemons whose Fleet View does not carry `ssh_host_keys` yet).
+    let wanted: Vec<WantedHost> = wanted
+        .iter()
+        .map(|entry| {
+            let ssh_host_keys = if entry.ssh_host_keys.is_empty() {
+                sheprd_client::known_host_keys(&entry.host.target).unwrap_or_default()
+            } else {
+                entry.ssh_host_keys.clone()
+            };
+            let user = entry.user.clone().or_else(|| {
+                sheprd_client::resolve_destination(&entry.host.target)
+                    .ok()
+                    .map(|destination| destination.user)
+            });
+            WantedHost {
+                host: entry.host.clone(),
+                user,
+                ssh_host_keys,
+            }
+        })
+        .collect();
+    let saved_identities: HashMap<String, SavedIdentity> = saved
+        .iter()
+        .filter(|host| !before.contains(&host.id) && host.session == SESSION)
+        .filter_map(|host| {
+            let keys = sheprd_client::known_host_keys(&host.target).ok()?;
+            if keys.is_empty() {
+                return None;
+            }
+            let user = sheprd_client::resolve_destination(&host.target)
+                .ok()
+                .map(|destination| destination.user);
+            Some((host.id.clone(), SavedIdentity { user, keys }))
+        })
+        .collect();
+    let mut plan = plan(&before, &saved, &saved_identities, &wanted);
+    plan.covered.extend(held_covers(&saved_identities, held));
     for id in &plan.forget {
         if let Err(error) = crate::menu::devices::setup::remove(id) {
             tracing::warn!(%error, "Could not forget a fleet host");
@@ -198,5 +360,5 @@ fn keep_blocking(wanted: &[SavedHost]) -> crate::Result<Option<Unsaved>> {
         }
     }
     crate::state_file::write(&file, &plan.kept)?;
-    Ok(unsaved)
+    Ok((unsaved, plan.covered))
 }

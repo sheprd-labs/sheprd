@@ -106,6 +106,14 @@ The server reads only its own thread, cannot send commands, and ends with
 the chat. Agents whose harness takes no MCP servers get the handoff without
 the tool, and the handoff says so instead of naming it.
 
+The program that starts a chat can add its own stdio servers with
+`--mcp-server JSON` (ACP's `McpServerStdio`, repeatable). They travel
+beside `sheprd-thread` every way it does: in each new or loaded ACP
+session, on native Claude's `--mcp-config` and native Codex's `-c
+mcp_servers.*`, and to every agent a `--choose` switch starts. Restore
+records do not keep them, so a chat Sheprd restores in a pane starts
+without them.
+
 ## Protocol
 
 Revision 5 of the attach wire (4 went to briefs):
@@ -131,8 +139,9 @@ field, as revision 2 did for `Change::Harnesses`.
   `EntryKind::Handoff`, which replaced the notice phase 2 pushed; older
   clients get that notice instead. `sheprd-acp --thread ID` continues a
   thread, and both restore paths (Herdr 1's typed line, Herdr 2's recovery
-  relaunch) pass it. The remote control daemon still reads revision 4, so
-  phones keep seeing notices until phase 6.
+  relaunch) pass it. The remote control daemon reads revision 5 so it can
+  identify the saved thread for [a move](chat-continuation.md). It keeps
+  thread metadata on the host and sends phones the same notices as before.
 
 - `thread_read` (`feat/threads-read`): `sheprd-acp thread-mcp --thread ID`
   serves `thread_read` and `thread_search` over `crates/sheprd-mcp`, reading

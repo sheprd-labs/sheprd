@@ -64,8 +64,10 @@ fn ui_panel_shows_the_overview_automations_and_usage_across_the_window(
     for panel in [
         ActivityPanel::Overview,
         ActivityPanel::Automations,
+        ActivityPanel::Bots,
         ActivityPanel::Usage,
         ActivityPanel::Traces,
+        ActivityPanel::Memory,
     ] {
         let shown = cx.cx.update(|cx| ui(call(UiOp::Panel { panel }), cx));
         assert!(matches!(shown, Response::Done { .. }), "{shown:?}");

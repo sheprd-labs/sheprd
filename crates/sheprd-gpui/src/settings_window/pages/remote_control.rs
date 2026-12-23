@@ -7,14 +7,16 @@
 
 use super::{SettingsWindow, on_value, ui};
 use crate::direction::Logical;
-use crate::window::main_window::MainWindow;
 use crate::{
     config::{
         preferences::Preference,
         remote::{ActivityDetail, Bind, Certificate, Edit, Privacy},
     },
     i18n::{Localize, fl},
-    remote::{Health, Supervisor, supervisor::Lease},
+    remote::{
+        Health, Supervisor,
+        supervisor::{Lease, Notice},
+    },
     search_input::SearchInput,
     settings_window::{
         Section,
@@ -28,6 +30,7 @@ use std::path::PathBuf;
 mod push_relay;
 mod relays;
 mod test_push;
+mod web_share;
 
 #[cfg(test)]
 pub(in crate::settings_window) use push_relay::{
@@ -35,10 +38,14 @@ pub(in crate::settings_window) use push_relay::{
 };
 pub(in crate::settings_window) use relays::Offered;
 #[cfg(test)]
+pub(in crate::settings_window) use relays::share_line;
+#[cfg(test)]
 pub(in crate::settings_window) use relays::{Standing, public_title, relay_line};
 pub(in crate::settings_window) use test_push::TestPushState;
 #[cfg(test)]
 pub(in crate::settings_window) use test_push::{answered, test_push_lines};
+#[cfg(test)]
+pub(in crate::settings_window) use web_share::web_share_line;
 
 /// The page's state while it shows.
 #[derive(Default)]
@@ -64,27 +71,25 @@ pub(in crate::settings_window) struct RemoteSettings {
     pub(in crate::settings_window) pins_pending: bool,
     /// A private relay's listen token being asked for or linked.
     pub(in crate::settings_window) token: relays::TokenPrompt,
+    /// Follows relay sharing while the page shows.
+    sharing: Option<Subscription>,
     /// The push relay's explanation, asked before it turns on.
     pub(in crate::settings_window) push_relay: push_relay::Ask,
     /// The last Send Test Push.
     pub(in crate::settings_window) test_push: TestPushState,
+    /// Full DigitalOcean Sheprd server + relay deployment state.
+    pub(in crate::settings_window) server_deploy: super::server_deploy::ServerDeployState,
 }
 
 /// Opens Settings at Remote control, as the status bar's phone does.
 pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(|cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        |view, window, cx| {
             view.select_section(Section::RemoteControl, window, cx);
-        });
-    });
+        },
+        cx,
+    );
 }
 
 /// Opens Settings at Remote control offering `relay` and its listen token
@@ -96,16 +101,10 @@ pub(crate) fn offer_linked_relay(
     cx: &mut App,
 ) {
     open(source, cx);
-    // Queued after `open`'s own, so the page shows by now.
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, _, cx| view.offer_linked_relay(relay, token, cx));
-    });
+    crate::settings_window::open::once_open(
+        move |view, _, cx| view.offer_linked_relay(relay, token, cx),
+        cx,
+    );
 }
 
 /// "All interfaces", then each address the daemon serves on, then the
@@ -173,6 +172,7 @@ impl SettingsWindow {
         if self.remote.lease.is_none() {
             self.remote.lease = Supervisor::lease(cx);
         }
+        self.watch_relay_sharing(cx);
         let (cert, key) = match &self.config.remote.certificate {
             Certificate::Files { cert, key } => {
                 (cert.display().to_string(), key.display().to_string())
@@ -211,6 +211,7 @@ impl SettingsWindow {
     /// The page went away.
     pub(in crate::settings_window) fn close_remote_control(&mut self) {
         self.remote.lease = None;
+        self.remote.sharing = None;
         self.remote.revoking = None;
         self.remote.relay_invalid = false;
         self.remote.push_relay = push_relay::Ask::default();
@@ -228,7 +229,7 @@ impl SettingsWindow {
         }
     }
 
-    fn save_remote(&mut self, edit: Edit, cx: &mut Context<Self>) {
+    pub(super) fn save_remote(&mut self, edit: Edit, cx: &mut Context<Self>) {
         self.save_preference(Preference::Remote(edit), cx);
     }
 
@@ -316,6 +317,8 @@ impl SettingsWindow {
         let health = Supervisor::health(cx);
         let busy = Supervisor::busy(cx);
         let failure = Supervisor::failure(cx);
+        let firewall_notice = Supervisor::firewall_notice(cx);
+        let firewall_applying = Supervisor::firewall_applying(cx);
         let status = match &health {
             Health::Running(status) => Some(status),
             _ => None,
@@ -340,6 +343,20 @@ impl SettingsWindow {
                 ui::button(theme, "remote-retry", fl!("settings-remote-retry"), !busy)
                     .on_click(cx.listener(|_, _, _, cx| Supervisor::retry(cx))),
             );
+        } else if enabled && matches!(health, Health::NotRunning(_)) {
+            switch_row = switch_row.control(
+                ui::button(
+                    theme,
+                    "remote-status-restart",
+                    fl!("settings-remote-restart-button"),
+                    !busy,
+                )
+                .when(!busy, |button| {
+                    button.on_click(cx.listener(|_, _, _, cx| {
+                        Supervisor::restart(cx);
+                    }))
+                }),
+            );
         }
         let files = self.remote.files || matches!(remote.certificate, Certificate::Files { .. });
         let certificate_note = match (files, status) {
@@ -350,20 +367,55 @@ impl SettingsWindow {
             ),
             (false, _) => fl!("settings-remote-certificate-own-note"),
         };
-        div()
-            .flex()
-            .flex_col()
-            .child(self.remote_pair_card(enabled, cx))
-            .child(ui::section(
-                theme,
-                &fl!("settings-remote-section-service"),
-                None,
-            ))
+        let service_card = ui::card(theme)
             .child(switch_row)
-            .when(Supervisor::approval_per_build(cx), |page| {
-                page.child(
+            .when(Supervisor::approval_per_build(cx), |card| {
+                card.child(
                     ui::row(theme, "remote-firewall", fl!("settings-remote-firewall"))
                         .description(fl!("settings-remote-firewall-note")),
+                )
+            })
+            .when(firewall_applying, |card| {
+                // The approved change carries out; Settings says so while
+                // the rule runs.
+                card.child(ui::row(
+                    theme,
+                    "remote-firewalld-applying",
+                    fl!("settings-remote-firewalld-applying"),
+                ))
+            })
+            .when(firewall_notice.is_some(), |card| {
+                // A failed change says what firewalld answered; a declined
+                // one says what is missing and how to ask again.
+                let row = match firewall_notice.as_ref() {
+                    Some(Notice::Failed(error)) => {
+                        let error = crate::notifications::safe_text(&error.to_string(), 300);
+                        ui::row(theme, "remote-firewalld", fl!("settings-remote-firewalld"))
+                            .description(fl!(
+                                "settings-remote-firewalld-note",
+                                error = error,
+                                port = remote.port.to_string(),
+                            ))
+                    }
+                    Some(Notice::Declined) | None => {
+                        ui::row(theme, "remote-firewalld", fl!("settings-remote-firewalld"))
+                            .description(fl!("settings-remote-firewalld-declined"))
+                    }
+                };
+                card.child(
+                    row.control(
+                        ui::button(
+                            theme,
+                            "remote-firewalld-retry",
+                            fl!("settings-remote-retry"),
+                            !busy,
+                        )
+                        .when(!busy, |button| {
+                            button.on_click(cx.listener(|_, _, _, cx| {
+                                Supervisor::retry(cx);
+                            }))
+                        }),
+                    ),
                 )
             })
             .child(
@@ -422,11 +474,27 @@ impl SettingsWindow {
                         })),
                     ),
             )
-            .child(ui::section(
-                theme,
-                &fl!("settings-remote-section-connection"),
-                None,
-            ))
+            .child(
+                ui::row(
+                    theme,
+                    "remote-server-deploy",
+                    fl!("server-deploy-remote-row"),
+                )
+                .description(fl!("server-deploy-remote-row-note"))
+                .last()
+                .control(
+                    ui::button(
+                        theme,
+                        "remote-server-deploy-open",
+                        fl!("server-deploy-open-button"),
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.select_section(Section::ServerDeploy, window, cx);
+                    })),
+                ),
+            );
+        let connection_card = ui::card(theme)
             .child(self.remote_number_row(
                 NumberField::RemotePort,
                 ("remote-port", fl!("settings-remote-port")),
@@ -453,6 +521,7 @@ impl SettingsWindow {
                     fl!("settings-remote-certificate"),
                 )
                 .description(certificate_note)
+                .last()
                 .control(ui::segmented(
                     theme,
                     "remote-certificate-control",
@@ -470,14 +539,8 @@ impl SettingsWindow {
                         cx.notify();
                     }),
                 )),
-            )
-            .when(files, |page| page.child(self.remote_files(cx)))
-            .child(self.remote_relays(&health, cx))
-            .child(ui::section(
-                theme,
-                &fl!("settings-remote-section-notifications"),
-                None,
-            ))
+            );
+        let notifications_card = ui::card(theme)
             .child(
                 ui::row(
                     theme,
@@ -526,12 +589,8 @@ impl SettingsWindow {
                     }),
                 )),
             )
-            .child(self.remote_push_relay(cx))
-            .child(ui::section(
-                theme,
-                &fl!("settings-remote-section-devices"),
-                None,
-            ))
+            .child(self.remote_push_relay(cx));
+        let devices_card = ui::card(theme)
             .child(
                 ui::row(theme, "remote-idle", fl!("settings-remote-idle"))
                     .description(fl!("settings-remote-idle-note"))
@@ -551,7 +610,38 @@ impl SettingsWindow {
                         }),
                     )),
             )
-            .child(self.remote_devices(cx))
+            .child(self.remote_devices(cx));
+        div()
+            .flex()
+            .flex_col()
+            .child(self.remote_pair_card(enabled, cx))
+            .child(ui::section(
+                theme,
+                &fl!("settings-remote-section-service"),
+                None,
+            ))
+            .child(service_card)
+            .child(ui::section(
+                theme,
+                &fl!("settings-remote-section-connection"),
+                None,
+            ))
+            .child(connection_card)
+            .when(files, |page| page.child(self.remote_files(cx)))
+            .child(self.remote_relays(&health, cx))
+            .child(self.remote_web_share(&health, cx))
+            .child(ui::section(
+                theme,
+                &fl!("settings-remote-section-notifications"),
+                None,
+            ))
+            .child(notifications_card)
+            .child(ui::section(
+                theme,
+                &fl!("settings-remote-section-devices"),
+                None,
+            ))
+            .child(devices_card)
     }
 
     /// Pairing first, where it cannot be missed: what the page is for most
@@ -710,30 +800,47 @@ impl SettingsWindow {
                         .child(input.clone())
                 }))
         };
-        self.control_card(&fl!("settings-remote-files"))
-            .child(field(
-                fl!("settings-remote-files-certificate"),
-                "remote-cert-path",
-                &self.remote.cert,
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(ui::section(
+                &self.theme,
+                &fl!("settings-remote-files"),
+                None,
             ))
-            .child(field(
-                fl!("settings-remote-files-key"),
-                "remote-key-path",
-                &self.remote.key,
-            ))
-            .when(self.remote.invalid, |card| {
-                card.child(self.control_note(fl!("settings-remote-files-invalid")))
-            })
             .child(
-                ui::button(
-                    &self.theme,
-                    "remote-files-apply",
-                    fl!("settings-remote-files-apply"),
-                    !self.busy(),
-                )
-                .when(!self.busy(), |button| {
-                    button.on_click(cx.listener(|this, _, _, cx| this.apply_remote_files(cx)))
-                }),
+                ui::card(&self.theme)
+                    .gap(px(10.))
+                    .py(px(12.))
+                    .child(field(
+                        fl!("settings-remote-files-certificate"),
+                        "remote-cert-path",
+                        &self.remote.cert,
+                    ))
+                    .child(field(
+                        fl!("settings-remote-files-key"),
+                        "remote-key-path",
+                        &self.remote.key,
+                    ))
+                    .when(self.remote.invalid, |card| {
+                        card.child(self.control_note(fl!("settings-remote-files-invalid")))
+                    })
+                    .child(
+                        div().row().justify_end().child(
+                            ui::button(
+                                &self.theme,
+                                "remote-files-apply",
+                                fl!("settings-remote-files-apply"),
+                                !self.busy(),
+                            )
+                            .when(!self.busy(), |button| {
+                                button.on_click(
+                                    cx.listener(|this, _, _, cx| this.apply_remote_files(cx)),
+                                )
+                            }),
+                        ),
+                    ),
             )
     }
 
@@ -743,7 +850,9 @@ impl SettingsWindow {
             .map(<[Device]>::to_vec)
             .unwrap_or_default();
         let now = crate::remote::now_ms();
+        let total = devices.len();
         let rows = devices.iter().enumerate().map(|(index, device)| {
+            let is_last = index + 1 == total;
             let id = device.id.clone();
             let sharing = (device.id.clone(), device.share_github);
             let asking = self.remote.revoking.as_ref() == Some(&device.id);
@@ -807,6 +916,7 @@ impl SettingsWindow {
                 fl!("remote-github-share"),
             )
             .description(fl!("remote-github-share-note"))
+            .when(is_last, ui::Row::last)
             .control(
                 ui::toggle(theme, format!("remote-device-{index}-github"), shared, true)
                     .aria_label(fl!("remote-github-share"))
@@ -831,30 +941,19 @@ impl SettingsWindow {
             .flex_col()
             .child(
                 ui::row(theme, "remote-devices", fl!("settings-remote-devices"))
-                    .description(summary),
+                    .description(summary)
+                    .when(total == 0, ui::Row::last),
             )
             .children(rows)
     }
 
-    /// Opens the pairing dialog in the window these settings came from.
+    /// Opens the pairing window for the window these settings came from.
     fn pair_remote(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.source.upgrade() else {
             self.error = Some(fl!("settings-remote-pair-no-window"));
             cx.notify();
             return;
         };
-        let target = source.entity_id();
-        for handle in MainWindow::all(cx) {
-            let _ = handle.update(cx, |view, window, cx| {
-                if cx.entity_id() != target {
-                    return;
-                }
-                window.activate_window();
-                if !view.open_remote_pairing(window, cx) {
-                    view.local_error = Some(fl!("settings-remote-pair-dialog-open"));
-                    cx.notify();
-                }
-            });
-        }
+        source.update(cx, |view, cx| view.open_remote_pairing(cx));
     }
 }

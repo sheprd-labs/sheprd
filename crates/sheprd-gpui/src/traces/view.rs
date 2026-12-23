@@ -34,6 +34,9 @@ impl SheprdWindow {
         let Some(page) = &self.traces.page else {
             return note(&look, fl!("traces-starting")).p_5().into_any_element();
         };
+        if self.config.features.virtual_pods && page.pods.visible {
+            return self.pods_view(&look, &page.pods, cx);
+        }
         let body = match &self.traces.status {
             Status::Starting => note(&look, fl!("traces-starting")).into_any_element(),
             Status::Failed(error) => {
@@ -64,7 +67,7 @@ impl SheprdWindow {
                             .flex()
                             .flex_col()
                             .gap_5()
-                            .child(header(&look, page))
+                            .child(header(&look, page, self.config.features.virtual_pods, cx))
                             .child(replication(&look, &self.traces.peers))
                             .child(body),
                     ),
@@ -120,10 +123,17 @@ impl SheprdWindow {
         } else {
             shown
         };
-        let selected = page
-            .selected
-            .as_deref()
-            .and_then(|selected| shown.iter().copied().find(|session| session.id == selected));
+        let selected = page.selected.as_deref().and_then(|selected| {
+            shown
+                .iter()
+                .copied()
+                .find(|session| session.id == selected)
+                .or_else(|| {
+                    page.selected_session
+                        .as_ref()
+                        .filter(|session| session.id == selected)
+                })
+        });
         div()
             .flex()
             .flex_col()
@@ -300,7 +310,7 @@ impl SheprdWindow {
     }
 }
 
-fn header(look: &Look, page: &Page) -> Div {
+fn header(look: &Look, page: &Page, pods: bool, cx: &mut Context<SheprdWindow>) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -325,6 +335,13 @@ fn header(look: &Look, page: &Page) -> Div {
                         .child(fl!("traces-subtitle")),
                 ),
         )
+        .when(pods, |row| {
+            row.child(
+                look.button("traces-pods", fl!("traces-pods-title"), false)
+                    .debug_selector(|| "traces-pods".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_pods(window, cx))),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -499,7 +516,7 @@ pub(super) fn agent_color(look: &Look, agent: AgentKind) -> u32 {
     look.hue(index)
 }
 
-pub(super) fn agent_label(agent: AgentKind) -> String {
+pub(crate) fn agent_label(agent: AgentKind) -> String {
     match agent {
         AgentKind::Claude => fl!("traces-agent-claude"),
         AgentKind::Codex => fl!("traces-agent-codex"),

@@ -1,6 +1,7 @@
 //! What the status bar shows and how much room each item takes. Whether
-//! usage, CPU/memory and the GPU appear at all stays with `[usage] show`,
-//! `show_system_load` and `show_gpu_load`, which also gate their sampling.
+//! usage, CPU/memory, the GPU and disk space appear at all stays with
+//! `[usage] show`, `show_system_load`, `show_gpu_load` and `show_disk_space`,
+//! which also gate their sampling.
 use serde::Deserialize;
 
 /// How much of a reading an item spells out.
@@ -60,6 +61,27 @@ impl Button {
     }
 }
 
+/// What a full bar does with the items that no longer fit.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Overflow {
+    /// The least important items leave the bar for a shelf behind a "+N"
+    /// button, which lists them grouped by what they are about.
+    #[default]
+    Shelf,
+    /// Every item stays: labelled buttons shrink and the bar clips the rest.
+    Shrink,
+}
+
+impl Overflow {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Shelf => "shelf",
+            Self::Shrink => "shrink",
+        }
+    }
+}
+
 impl Detail {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -78,11 +100,25 @@ pub struct StatusBar {
     pub system_load: Detail,
     /// The selected host's GPU and video memory, while `show_gpu_load` is on.
     pub gpu_detail: Detail,
+    /// The selected host's home disk space, while `show_disk_space` is on.
+    pub disk_detail: Detail,
+    /// Every other device's link as a dot, with how many are connected,
+    /// while the window lists two or more.
+    pub hosts: bool,
+    /// The suggestions chip, while suggestions wait.
+    pub suggestions: bool,
+    /// How device tags stand with paired phones ("Tags synced · 2 phones").
+    pub device_tags: bool,
     pub keep_awake: bool,
     pub keep_awake_scope: AwakeScope,
+    /// Start an indefinite keep-awake hold when the personal app launches.
+    pub keep_awake_on_launch: bool,
+    /// Hidden by default to keep the bar short; Settings > Status bar shows it.
     pub theme: Button,
+    /// Hidden by default to keep the bar short; Settings > Status bar shows it.
     pub shortcuts: Button,
     pub report_issue: Button,
+    pub overflow: Overflow,
 }
 
 impl Default for StatusBar {
@@ -92,11 +128,17 @@ impl Default for StatusBar {
             usage: Detail::default(),
             system_load: Detail::default(),
             gpu_detail: Detail::default(),
+            disk_detail: Detail::default(),
+            hosts: true,
+            suggestions: true,
+            device_tags: true,
             keep_awake: true,
             keep_awake_scope: AwakeScope::default(),
-            theme: Button::default(),
-            shortcuts: Button::default(),
+            keep_awake_on_launch: false,
+            theme: Button::Hidden,
+            shortcuts: Button::Hidden,
             report_issue: Button::default(),
+            overflow: Overflow::default(),
         }
     }
 }
@@ -107,11 +149,17 @@ pub(crate) enum Edit {
     Usage(Detail),
     SystemLoad(Detail),
     GpuDetail(Detail),
+    DiskDetail(Detail),
+    Hosts(bool),
+    Suggestions(bool),
+    DeviceTags(bool),
     KeepAwake(bool),
     KeepAwakeScope(AwakeScope),
+    KeepAwakeOnLaunch(bool),
     Theme(Button),
     Shortcuts(Button),
     ReportIssue(Button),
+    Overflow(Overflow),
 }
 
 impl Edit {
@@ -120,11 +168,17 @@ impl Edit {
             Self::Usage(detail) => ("usage", detail.name().into()),
             Self::SystemLoad(detail) => ("system_load", detail.name().into()),
             Self::GpuDetail(detail) => ("gpu_detail", detail.name().into()),
+            Self::DiskDetail(detail) => ("disk_detail", detail.name().into()),
+            Self::Hosts(shown) => ("hosts", shown.into()),
+            Self::Suggestions(shown) => ("suggestions", shown.into()),
+            Self::DeviceTags(shown) => ("device_tags", shown.into()),
             Self::KeepAwake(shown) => ("keep_awake", shown.into()),
             Self::KeepAwakeScope(scope) => ("keep_awake_scope", scope.name().into()),
+            Self::KeepAwakeOnLaunch(enabled) => ("keep_awake_on_launch", enabled.into()),
             Self::Theme(button) => ("theme", button.name().into()),
             Self::Shortcuts(button) => ("shortcuts", button.name().into()),
             Self::ReportIssue(button) => ("report_issue", button.name().into()),
+            Self::Overflow(overflow) => ("overflow", overflow.name().into()),
         }
     }
 }

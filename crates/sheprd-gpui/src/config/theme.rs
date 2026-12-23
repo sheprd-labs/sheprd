@@ -85,7 +85,11 @@ impl<'a> ThemeName<'a> {
 
 fn theme_directories() -> Result<Vec<PathBuf>> {
     let root = config_root()?;
-    let mut directories = vec![root.join("herdr/themes"), root.join("ghostty/themes")];
+    let mut directories = vec![
+        root.join("sheprd/themes"),
+        root.join("herdr/themes"),
+        root.join("ghostty/themes"),
+    ];
     if let Some(resources) = env::var_os("GHOSTTY_RESOURCES_DIR").filter(|value| !value.is_empty())
     {
         directories.push(PathBuf::from(resources).join("themes"));
@@ -176,8 +180,13 @@ impl Config {
     /// The theme for the system appearance: `light` picks a side of a
     /// `light:…,dark:…` value, and Herdr's light palette for `Follow Herdr`.
     pub fn theme(&self, light: bool) -> Result<Theme> {
+        self.theme_raw(light).map(|theme| self.styled(theme))
+    }
+
+    /// Unstyled theme for the system appearance, before contrast and accent
+    /// are applied. Used when caching raw palettes across contrast changes.
+    pub(crate) fn theme_raw(&self, light: bool) -> Result<Theme> {
         self.theme_with_directories(light, theme_directories)
-            .map(|theme| self.styled(theme))
     }
 
     /// Resolves every side, so a pair is refused before it is saved rather
@@ -419,6 +428,7 @@ bundled_themes![
     "Nightfox",              // i18n: data
     "One Half Dark",         // i18n: data
     "One Half Light",        // i18n: data
+    "PK",                    // i18n: data
     "Rose Pine",             // i18n: data
     "Rose Pine Dawn",        // i18n: data
     "Rose Pine Moon",        // i18n: data
@@ -517,8 +527,9 @@ impl Theme {
         )
     }
 
-    /// The theme as `config` shows it: its contrast, raised while a Windows
-    /// contrast theme is on, and the system accent when `accent = "system"`.
+    /// The theme as `config` shows it: its contrast, raised while the system
+    /// asks for high contrast (Windows contrast themes or Linux High Contrast),
+    /// and the system accent when `accent = "system"`.
     /// Every theme the app paints goes through this, whatever loaded it, so
     /// a shared Herdr theme or a Settings draft looks as a configured one.
     pub(crate) fn styled_for(self, config: &Config) -> Self {

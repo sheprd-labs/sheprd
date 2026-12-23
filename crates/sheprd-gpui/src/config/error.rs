@@ -34,8 +34,12 @@ pub enum Error {
     InvalidFontWeight(&'static str),
     #[error("sidebar.hosts.{host:?} must be a #rgb or #rrggbb colour, not {value:?}")]
     InvalidHostColor { host: String, value: String },
+    #[error("inbox.undo_ms must be between 0 and 10000")]
+    InvalidInboxUndo,
     #[error("{0}.line_height must be a finite number between 1 and 2 times the font size")]
     InvalidLineHeight(&'static str),
+    #[error("chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999")]
+    InvalidLongText,
     #[error("layout.sidebar_gap must be finite and between 0 and 64 logical pixels")]
     InvalidSidebarGap,
     #[error("sidebar.{key} must be finite and between 0 and {max} logical pixels")]
@@ -54,6 +58,8 @@ pub enum Error {
     InvalidUndoCloseSeconds,
     #[error("usage must be a TOML table")]
     InvalidUsageTable,
+    #[error("chat.wizz_shake must be between 0 and 100")]
+    InvalidWizzShake,
     #[error("zen.font_size must be finite and between 8 and 48 logical pixels")]
     InvalidZenFontSize,
     #[error("zen.width must be 20 to 1000 columns, or a percentage from \"10%\" to \"100%\"")]

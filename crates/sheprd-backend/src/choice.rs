@@ -1,6 +1,6 @@
 /// The user's choice for new terminals. With no explicit
 /// choice the older herdr_2_terminals setting still selects Herdr 1 or 2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TerminalBackend {
     #[serde(rename = "herdr")]
     Herdr,
@@ -8,6 +8,8 @@ pub enum TerminalBackend {
     Core,
     #[serde(rename = "tmux")]
     Tmux,
+    #[serde(rename = "sheprd")]
+    Sheprd,
 }
 
 impl TerminalBackend {
@@ -23,7 +25,19 @@ impl TerminalBackend {
     }
 
     pub fn owner(id: &crate::TerminalId) -> Self {
-        if id.is_tmux() { Self::Tmux } else { Self::Core }
+        if id.is_sheprd() {
+            Self::Sheprd
+        } else if id.is_tmux() {
+            Self::Tmux
+        } else {
+            Self::Core
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Herdr, Self::Core, Self::Tmux, Self::Sheprd]
+            .into_iter()
+            .find(|choice| choice.name() == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -31,6 +45,48 @@ impl TerminalBackend {
             Self::Herdr => "herdr",
             Self::Core => "herdr-core",
             Self::Tmux => "tmux",
+            Self::Sheprd => "sheprd",
+        }
+    }
+}
+
+/// The provider for the first pane of a new checkout. T3 starts a thread
+/// served by sheprd-acp on the host's terminal transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WorktreeBackend {
+    #[serde(rename = "t3code")]
+    T3,
+    #[serde(untagged)]
+    Terminal(TerminalBackend),
+}
+
+impl WorktreeBackend {
+    pub const HERDR: Self = Self::Terminal(TerminalBackend::Herdr);
+    pub const CORE: Self = Self::Terminal(TerminalBackend::Core);
+    pub const TMUX: Self = Self::Terminal(TerminalBackend::Tmux);
+    pub const SHEPRD: Self = Self::Terminal(TerminalBackend::Sheprd);
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::HERDR, Self::CORE, Self::TMUX, Self::SHEPRD, Self::T3]
+            .into_iter()
+            .find(|choice| choice.name() == name)
+    }
+
+    /// The name [`Self::parse`] reads back.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Terminal(terminal) => terminal.name(),
+            Self::T3 => "t3code",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HERDR => "Herdr 1",
+            Self::CORE => "Herdr 2",
+            Self::TMUX => "tmux",
+            Self::SHEPRD => "Sheprd",
+            Self::T3 => "T3 Code",
         }
     }
 }

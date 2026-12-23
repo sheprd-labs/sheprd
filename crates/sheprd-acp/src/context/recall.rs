@@ -34,7 +34,7 @@ impl Recall {
             let path = sheprd_memory::path(&checkout.common_dir)
                 .ok_or(sheprd_memory::Error::NoStateDirectory)?;
             Ok(Self {
-                memory: Memory::open(&path)?,
+                memory: Memory::open_for_read(&path)?,
                 checkout,
                 offered: HashSet::new(),
             })
@@ -51,6 +51,11 @@ impl Recall {
         }
     }
 
+    /// The checkout the chat is in.
+    pub(crate) fn checkout(&self) -> &Checkout {
+        &self.checkout
+    }
+
     /// Pinned entries, this branch's, and the most recently used, one line
     /// each, or `None` when the repository has none.
     pub(crate) fn index(&mut self) -> Option<String> {
@@ -61,6 +66,11 @@ impl Recall {
         }
         self.offered.extend(&index.ids);
         Some(index.text())
+    }
+
+    /// The conversation started over: every entry may be offered again.
+    pub(crate) fn forget(&mut self) {
+        self.offered.clear();
     }
 
     /// Lines for the entries that bear on `prompt` and were not offered

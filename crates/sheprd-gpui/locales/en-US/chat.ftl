@@ -19,9 +19,15 @@ chat-launcher-button = One button
 chat-launcher-off = Off
 
 # How an agent's HTML block starts out (Settings > Chat).
+# The looks of the views agents show in a chat.
+chat-component-look-auto = Auto
+chat-component-look-quiet = Quiet
+chat-component-look-card = Card
+chat-component-look-tiles = Tiles
+chat-component-look-instrument = Instrument
 chat-html-render-always = Always
 chat-html-render-never = Never
-chat-html-render-default = Default
+chat-html-render-default = On click
 
 # A chat pane's header: the agent's state, the clients watching it, and the
 # button back to the chat from the agent's own terminal.
@@ -37,8 +43,34 @@ chat-needs-input = Needs input
 # $count is how many windows show this chat.
 chat-watching = { $count } watching
 chat-reconnecting = Reconnecting…
+# Shown in the header while a rested or cached transcript catches up to live.
+chat-syncing = Syncing…
 chat-share = Share
 chat-sharing = Sharing
+chat-sharing-watching = Sharing · { $count } watching
+chat-vm-live = Live
+# $kb is the size of the latest compressed frame in kilobytes.
+chat-vm-live-size = Live · { $kb } KB
+chat-vm-idle = Live · idle
+chat-vm-slow = Eco
+chat-vm-slow-size = Eco · { $kb } KB
+chat-vm-paused = Paused
+chat-vm-starting = Starting…
+chat-vm-stopped = Stopped
+chat-vm-mode-live = Live
+chat-vm-mode-slow = Eco
+chat-vm-pause = Pause
+chat-vm-resume = Resume
+chat-vm-expand = Expand
+chat-vm-compact = Compact
+# $kb is the size of the latest compressed frame in kilobytes.
+chat-vm-frame-size = { $kb } KB
+chat-vm-open-tab = Open Tab
+# $name is the virtual machine's name.
+chat-vm-connecting = Connecting to { $name }…
+chat-display-offline = { $name } is offline
+chat-display-unauthorized = Tap Allow USB Debugging on { $name }
+chat-display-update-acp = Update sheprd-acp on this host to stream displays
 chat-show-chat = Chat
 chat-jump-to-end = Scroll to the latest message
 chat-jump-waiting = New output below
@@ -51,6 +83,34 @@ chat-empty-working-title = Your agent is working
 chat-empty-working-hint = Its first reply will appear here.
 chat-empty-ended-title = No conversation yet
 chat-empty-ended-hint = The agent stopped before the conversation began.
+chat-home-title = What should we work on?
+chat-home-local = This computer
+chat-home-here = Here
+chat-home-worktree = New worktree
+chat-home-hosts = Run on
+chat-home-pair = Pair another computer…
+chat-home-online = Online
+chat-home-base = From { $branch }
+chat-home-main-checkout = Main checkout
+chat-home-creating = Creating worktree…
+chat-home-setup = Setting up worktree…
+chat-home-setup-failed = Worktree setup did not complete. Check the destination before trying again.
+chat-home-starting = Starting { $agent }…
+chat-home-sending = Sending prompt…
+chat-home-unavailable = This checkout or chat is unavailable on the selected computer.
+chat-home-launch-failed = Created { $path } but the chat failed to start. { $reason }
+chat-home-timeout = Launch timed out. Check the destination before sending again.
+chat-home-mode-mismatch = The new chat has different permissions. Your prompt was kept here.
+chat-home-permissions = Permissions
+chat-home-changing = Switching to { $mode }…
+chat-home-cycle = Shift+Tab cycles modes
+chat-home-ci = Fix failing CI
+chat-home-fix = Investigate and fix the failing CI checks on { $branch } at { $commit }.
+chat-home-review = Review PR { $id }
+chat-home-review-prompt = Review pull request { $id } and summarize the findings here.
+chat-home-handoff = Pick up handoff
+chat-home-continue = Read handoff #{ $id } with `sheprd memory get { $id }` and pick up where it left off.
+chat-home-recent = Recent in { $repo }
 chat-empty-title = Start a conversation
 chat-empty-prompt-hint = Ask a question or describe a task in the composer below.
 chat-empty-terminal-hint = Type in the agent's terminal to begin a conversation.
@@ -59,8 +119,16 @@ chat-empty-read-only-hint = This chat cannot take prompts; its conversation will
 # The composer.
 chat-composer-placeholder = Message the agent — / for commands, Shift-Enter for a new line
 chat-composer-closed = The agent cannot take prompts
+chat-composer-restart = { $agent } exited — send a prompt to start it again
 chat-read-only-hint = Continue this conversation in its terminal.
 chat-reply-in-terminal = Reply in terminal
+# The agent's suggested next messages, as chips above the composer.
+chat-next-label = Next
+chat-next-hint = ⌥-click to edit
+# Offered after another agent took over the chat, which is handed the
+# conversation only with a prompt, or after the person stopped a turn:
+# sent as that prompt.
+chat-next-continue = Continue where you left off
 # Files copying to an SSH host before the prompt is sent. $host is its name.
 chat-copying-files = { $count ->
     [one] Copying a file to { $host }…
@@ -121,6 +189,27 @@ chat-working-hidden = { $count ->
     [one] { $count } more step not shown
    *[other] { $count } more steps not shown
 }
+# A step that waits on something by checking it again and again, such as a
+# loop that sleeps between runs of `gh pr checks`, says what it waits for.
+chat-poll-checks = Waiting for CI checks on #{ $number }
+chat-poll-checks-any = Waiting for CI checks
+# $run is a CI run's number.
+chat-poll-run = Waiting for CI run { $run }
+chat-poll-run-any = Waiting for a CI run
+chat-poll-pull = Waiting on pull request #{ $number }
+# $address is a server's host and path, such as localhost:8080/health.
+chat-poll-address = Waiting for { $address }
+chat-poll-path = Waiting for { $path }
+# $command is the check the agent repeats, in its own words.
+chat-poll-command = Waiting on { $command }
+# Nothing says what for: the step only pauses.
+chat-poll-pause = Waiting
+# How often it checks, as "every 1m".
+chat-poll-every = every { $interval }
+# How long it has waited of the most the command lets it, as "8m 25s of 9m".
+chat-poll-progress = { $elapsed } of { $limit }
+chat-poll-minutes = { $minutes }m
+chat-poll-hours = { $hours }h
 chat-answer-cut = The rest of this answer is too long to show here; Copy takes all of it.
 
 # Copy buttons and what their flash says.
@@ -198,19 +287,35 @@ chat-page-html-lines = { $count ->
     [one] HTML page · { $count } line
    *[other] HTML page · { $count } lines
 }
+# An HTML page the agent is still writing in its reply.
+chat-page-html-writing = { $count ->
+    [one] Writing HTML page · { $count } line
+   *[other] Writing HTML page · { $count } lines
+}
 chat-page-opening = Opening the page…
 chat-page-opened = Opened the page in your browser
 # $host is an SSH host's name.
 chat-page-remote = That page is on { $host }; open it there to see it
 chat-page-failed = The page could not be shown: { $error }
+chat-page-add-result = Add result to message
+chat-result-added = Added a result to your message; send it when ready
+chat-result-no-composer = A result came in, but this chat has no message box to put it in
+chat-luau-title = Luau component
+chat-luau-run = Run component
+chat-luau-starting = Starting…
+chat-luau-paused = Paused to make room for other components
+chat-luau-restart = Run again
+chat-luau-failed = The component stopped: { $error }
 chat-picture = Picture
 chat-picture-web = A picture on the web
 # $host is the web server the picture comes from.
 chat-picture-web-warning = Loading it tells { $host } this machine's address
 chat-picture-load = Load from { $host }
-chat-visual-drawing = Drawing diagram…
 chat-visual-loading = Loading image…
-chat-visual-not-drawn = Not drawn: { $error }
+# The two halves of a Mermaid or Graphviz diagram's switch: the drawn
+# diagram, and the text it was drawn from.
+chat-diagram-show-diagram = Diagram
+chat-diagram-show-source = Source
 chat-visual-image-failed = [image] { $error }
 # A code block with no language named.
 chat-code = Code
@@ -224,14 +329,21 @@ chat-summary-hide = Hide
 
 # The side rail: the agent's plan, the files it changed, and the pull
 # requests it worked on.
+chat-rail-mode-luau = Session (Luau)
+chat-rail-mode-classic = Classic
 chat-rail-plan = Plan
 chat-rail-changed = Changed
 chat-rail-pull-requests = Pull requests
 chat-rail-subagents = Sub-agents
 chat-rail-shells = Shells
+chat-rail-tasks = Tasks
 chat-rail-monitors = Monitors
 chat-rail-running = { $count } running
 chat-rail-ended = { $count } ended
+chat-rail-status-working = working
+chat-rail-status-running = running
+chat-rail-status-watching = watching
+chat-rail-status-done = done
 chat-rail-stop = Stop { $what }
 chat-rail-files = { $count ->
     [one] { $count } file
@@ -246,8 +358,8 @@ chat-running-subagents = { $count ->
    *[other] { $count } sub-agents
 }
 chat-running-shells = { $count ->
-    [one] { $count } background shell
-   *[other] { $count } background shells
+    [one] { $count } shell
+   *[other] { $count } shells
 }
 chat-running-monitors = { $count ->
     [one] { $count } monitor
@@ -289,13 +401,82 @@ chat-form-not-ready = The agent is not ready to receive this form
 chat-form-busy = Finish your current message before sending this form
 
 chat-file-open = Open
+chat-file-opening = Opening…
 # Selects the attachment in Finder (macOS) or its folder elsewhere.
 chat-file-reveal = Show in Finder
 chat-file-reveal-folder = Show in Folder
+chat-file-download = Download
+chat-file-copy = Copy
+chat-file-copied = File copied
 chat-file-on-host = File on the agent’s computer
 
 chat-viewer-previous = Previous
 chat-viewer-next = Next
+chat-viewer-copy = Copy
+chat-viewer-download = Download
+chat-viewer-copied = Image copied
+chat-viewer-position = { $index } / { $total }
+chat-asset-saved = Saved { $name }
+chat-asset-save-failed = Could not save file: { $error }
+chat-asset-no-save-dialog = Could not open the save dialog
+chat-asset-copy-failed = Could not copy to the clipboard
 
 chat-open-message-text = Open full message as a text file
 chat-message-file-error = Could not save the message as a text file: { $error }
+# A long message shown as a file: its line count, the toggle that unfolds
+# its excerpt in place, and the lines only opening the file shows.
+chat-message-lines = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+chat-message-show-more = Show more
+chat-message-show-less = Show less
+chat-message-more-lines = { $count ->
+    [one] { $count } more line in the file
+   *[other] { $count } more lines in the file
+}
+
+## The sign-in card over the composer when a chat's agent needs signing in.
+chat-sign-in-title = Sign in to { $agent }
+chat-sign-in-progress = Signing in to { $agent }…
+chat-sign-in-failed = Signing in to { $agent } failed
+chat-sign-in-open = Open sign-in page
+chat-sign-in-cancel = Cancel
+chat-sign-in-copy = Copy code
+chat-sign-in-code = Code
+chat-sign-in-untrusted = The sign-in page is not on the agent's own sites, so it was not opened: { $url }
+chat-sign-in-cleared = The sign-in stopped waiting, so what you pasted for it was cleared from the message box.
+chat-sign-in-paste = Paste the { $label } in the message box and press Enter.
+
+# An action button whose link has expired, read by screen readers.
+chat-button-expired = { $label }, expired
+# The tooltip of an action button whose link has expired.
+chat-button-expired-hint = This link has expired
+
+chat-record-start = Record
+chat-record-stop = Stop { $time }
+chat-record-saving = Saving…
+chat-record-saved = Recording saved
+chat-record-failed = Recording failed
+chat-record-reveal = Show file
+chat-record-retry = Retry recording
+
+chat-text-save = Save
+chat-text-saving = Saving…
+chat-text-modified = Unsaved changes
+chat-text-open-error = Couldn’t open the text editor.
+chat-text-conflict = The file changed on disk. Copy your edits before reopening it.
+chat-text-save-error = Couldn’t save the file. { $error }
+chat-text-edit-limit = Edit skipped. Text must fit within 128 KiB and contain no null characters.
+chat-text-close = Discard unsaved changes?
+chat-text-cancel = Keep editing
+chat-text-discard = Discard
+chat-file-outside = Open externally
+chat-audio-play = Play
+chat-audio-pause = Pause
+chat-audio-error = Couldn’t play this audio. Try opening it externally.
+chat-push-approval = Allow a command to change push notifications?
+chat-push-approval-detail = This affects { $agent } in pane { $pane } on every paired device, including permission requests and errors. The request expires in one minute.
+chat-push-cancel = Cancel
+chat-settings-mute-push = Mute push notifications
+chat-settings-unmute-push = Unmute push notifications

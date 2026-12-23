@@ -153,15 +153,24 @@ impl SettingsWindow {
     pub(in crate::settings_window) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let ready = !self.quitting && self.closing.is_none();
-        let mut page = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .child(ui::section(
-                theme,
-                &fl!("settings-sidebar-section-layout"),
-                None,
-            ))
+        let preview = self.render_mini_preview();
+        let drill_card = self
+            .drill_card(
+                &[
+                    ("workspace-drill-tabs", super::super::Section::Tabs),
+                    (
+                        "workspace-drill-status-bar",
+                        super::super::Section::StatusBar,
+                    ),
+                    (
+                        "workspace-drill-indicators",
+                        super::super::Section::Indicators,
+                    ),
+                ],
+                cx,
+            )
+            .debug_selector(|| "workspace-drill-card".into());
+        let layout_card = ui::card(theme)
             .child(
                 ui::row(theme, "sidebar-layout", fl!("settings-sidebar-layout"))
                     .tag(ui::Source::Sheprd)
@@ -227,6 +236,48 @@ impl SettingsWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mut intent = SidebarIntent::of(&this.config);
                         intent.style.ports_count = !intent.style.ports_count;
+                        this.commit_sidebar(intent, cx);
+                    })),
+                ),
+            )
+            .child(
+                ui::row(
+                    theme,
+                    "sidebar-pull-requests-count",
+                    fl!("settings-sidebar-pull-requests-count-title"),
+                )
+                .description(fl!("settings-sidebar-pull-requests-count-hint"))
+                .switch(
+                    ui::toggle(
+                        theme,
+                        "sidebar-pull-requests-count-toggle",
+                        self.config.sidebar_style.pull_requests_count,
+                        ready,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut intent = SidebarIntent::of(&this.config);
+                        intent.style.pull_requests_count = !intent.style.pull_requests_count;
+                        this.commit_sidebar(intent, cx);
+                    })),
+                ),
+            )
+            .child(
+                ui::row(
+                    theme,
+                    "sidebar-issues-count",
+                    fl!("settings-sidebar-issues-count-title"),
+                )
+                .description(fl!("settings-sidebar-issues-count-hint"))
+                .switch(
+                    ui::toggle(
+                        theme,
+                        "sidebar-issues-count-toggle",
+                        self.config.sidebar_style.issues_count,
+                        ready,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut intent = SidebarIntent::of(&this.config);
+                        intent.style.issues_count = !intent.style.issues_count;
                         this.commit_sidebar(intent, cx);
                     })),
                 ),
@@ -303,6 +354,63 @@ impl SettingsWindow {
                         this.commit_sidebar(intent, cx);
                     }),
                 )),
+            )
+            .when(self.config.features.moonframe_layouts, |card| {
+                card.child(
+                    ui::row(
+                        theme,
+                        "sidebar-merge-hosts",
+                        fl!("settings-sidebar-merge-hosts-title"),
+                    )
+                    .description(fl!("settings-sidebar-merge-hosts-hint"))
+                    .control(ui::segmented(
+                        theme,
+                        "sidebar-merge-hosts-control",
+                        &[
+                            (
+                                crate::config::MergeHosts::ByHost,
+                                fl!("sidebar-merge-hosts-by-host"),
+                            ),
+                            (
+                                crate::config::MergeHosts::Merged,
+                                fl!("sidebar-merge-hosts-merged"),
+                            ),
+                            (
+                                crate::config::MergeHosts::HideHost,
+                                fl!("sidebar-merge-hosts-hide-host"),
+                            ),
+                        ],
+                        Some(self.config.sidebar_style.merge_hosts),
+                        ready,
+                        on_value(cx, |this, mode, _, cx| {
+                            let mut intent = SidebarIntent::of(&this.config);
+                            intent.style.merge_hosts = mode;
+                            this.commit_sidebar(intent, cx);
+                        }),
+                    )),
+                )
+            })
+            .child(
+                ui::row(
+                    theme,
+                    "sidebar-auto-workspace-groups",
+                    fl!("settings-sidebar-auto-workspace-groups-title"),
+                )
+                .description(fl!("settings-sidebar-auto-workspace-groups-hint"))
+                .switch(
+                    ui::toggle(
+                        theme,
+                        "sidebar-auto-workspace-groups-toggle",
+                        self.config.sidebar_style.workspace_groups.automatic,
+                        ready,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut intent = SidebarIntent::of(&this.config);
+                        let groups = &mut intent.style.workspace_groups;
+                        groups.automatic = !groups.automatic;
+                        this.commit_sidebar(intent, cx);
+                    })),
+                ),
             )
             .child(
                 ui::row(
@@ -382,6 +490,22 @@ impl SettingsWindow {
             .child(
                 ui::row(
                     theme,
+                    "sidebar-agent-tab-names",
+                    fl!("settings-sidebar-agent-tab-names"),
+                )
+                .description(fl!("settings-sidebar-agent-tab-names-description"))
+                .switch(self.preference_toggle(
+                    "sidebar-agent-tab-names-toggle",
+                    self.config.sidebar_style.show_agent_tab_names,
+                    Preference::SidebarAgentTabNames(
+                        !self.config.sidebar_style.show_agent_tab_names,
+                    ),
+                    cx,
+                )),
+            )
+            .child(
+                ui::row(
+                    theme,
                     "sidebar-show-search",
                     fl!("settings-sidebar-show-search"),
                 )
@@ -432,8 +556,23 @@ impl SettingsWindow {
                     )),
             )
             .child(
+                ui::row(
+                    theme,
+                    "sidebar-disk-space",
+                    fl!("settings-sidebar-disk-space"),
+                )
+                .description(fl!("settings-sidebar-disk-space-description"))
+                .switch(self.preference_toggle(
+                    "sidebar-disk-space-toggle",
+                    self.config.show_sidebar_disk_space,
+                    Preference::ShowSidebarDiskSpace(!self.config.show_sidebar_disk_space),
+                    cx,
+                )),
+            )
+            .child(
                 ui::row(theme, "sidebar-load", fl!("settings-sidebar-load"))
                     .description(fl!("settings-sidebar-load-description"))
+                    .last()
                     .control(ui::segmented(
                         theme,
                         "sidebar-load-detail",
@@ -447,29 +586,22 @@ impl SettingsWindow {
                             this.save_preference(Preference::SidebarLoad(detail), cx)
                         }),
                     )),
-            )
-            .child(ui::section(
-                theme,
-                &fl!("settings-sidebar-section-spacing"),
-                None,
-            ));
-        for spacing in Spacing::ALL {
-            page = page.child(self.spacing_row(spacing, ready, cx));
+            );
+        let mut spacing_card = ui::card(theme);
+        for (index, spacing) in Spacing::ALL.into_iter().enumerate() {
+            let mut row = self.spacing_row(spacing, ready, cx);
+            if index + 1 == Spacing::ALL.len() {
+                row = row.last();
+            }
+            spacing_card = spacing_card.child(row);
         }
-        page = page.child(
-            ui::section(theme, &fl!("settings-sidebar-host-colours"), None)
-                .relative()
-                .debug_selector(|| "sidebar-host-colours".into())
-                .child(super::super::search::track_bounds(
-                    "sidebar-host-colours".into(),
-                )),
-        );
+        let mut hosts_card = ui::card(theme);
         let rows = self.host_rows(cx);
         if rows.is_empty() {
-            page = page.child(
+            hosts_card = hosts_card.child(
                 div()
                     .debug_selector(|| "sidebar-host-colours-empty".into())
-                    .py(px(6.))
+                    .py(px(8.))
                     .text_size(px(12.))
                     .text_color(rgb(theme.muted))
                     .child(fl!("settings-sidebar-hosts-empty")),
@@ -494,7 +626,7 @@ impl SettingsWindow {
                 .filter(|edit| matches!(&edit.target, super::super::sidebar::HexTarget::Host(label) if label == &host))
                 .map(|edit| (edit.input.clone(), edit.invalid));
             let (changed, editing) = (host.clone(), host.clone());
-            page = page.child(ui::swatch_row(
+            hosts_card = hosts_card.child(ui::swatch_row(
                 theme,
                 &host,
                 index,
@@ -518,6 +650,34 @@ impl SettingsWindow {
                 },
             ));
         }
+        let page = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(preview)
+            .child(ui::section(
+                theme,
+                &fl!("settings-sidebar-section-layout"),
+                None,
+            ))
+            .child(layout_card)
+            .child(ui::section(
+                theme,
+                &fl!("settings-sidebar-section-spacing"),
+                None,
+            ))
+            .child(spacing_card)
+            .child(ui::section(theme, &fl!("settings-drill-surfaces"), None))
+            .child(drill_card)
+            .child(
+                ui::section(theme, &fl!("settings-sidebar-host-colours"), None)
+                    .relative()
+                    .debug_selector(|| "sidebar-host-colours".into())
+                    .child(super::super::search::track_bounds(
+                        "sidebar-host-colours".into(),
+                    )),
+            )
+            .child(hosts_card);
         #[cfg(all(feature = "integration-test", target_os = "macos"))]
         let page = page.child(super::super::native::probe(
             super::super::native::SIDEBAR_PAGE,

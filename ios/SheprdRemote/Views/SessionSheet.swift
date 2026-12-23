@@ -1,7 +1,7 @@
 import SheprdRemoteCore
 import SwiftUI
 
-/// Session C: the chat's name, cards for the context, the mode, effort,
+/// Session C: the chat's name, cards for the context, the mode, thinking,
 /// the session's other settings, and auto-accept, then closing the chat.
 struct SessionSheet: View {
     @Environment(AppModel.self) private var model
@@ -9,18 +9,34 @@ struct SessionSheet: View {
     let store: ChatStore
     /// The chat's name as the lists show it.
     let name: String
+    /// The terminal backend the chat runs on, such as `Herdr 2`; `nil`
+    /// from older computers. Shown with the service owning the
+    /// conversation, such as T3 Code, when there is one.
+    let backend: String?
+    /// The chat's plan credit, for each other choice's factor.
+    var credit: ChatCreditFeed?
     /// The chat's pane is gone; the chat screen leaves with the sheet.
+    var history: (() -> Void)?
     let onClosed: () -> Void
     @State private var problem: String?
-    @State private var effort: Double?
     @State private var confirmingClose = false
     @State private var closing = false
+    @State private var pendingPush: Bool?
+    @State private var confirmedPush: ChatInbox?
     /// The name being typed; `nil` until the field is edited.
     @State private var draft: String?
     @State private var renaming = false
-    /// Claude, run once on its own, is reading the chat for a name.
+    /// A separate agent session is reading the chat for a name.
     @State private var suggesting = false
     @FocusState private var naming: Bool
+    /// Share This Session is open.
+    @State private var sharing = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var favoriteTarget: FavoriteTarget? {
+        guard let item = model.fleet.chatItems.first(where: { $0.key == key }) else { return nil }
+        return FavoriteTarget(key: item.key, favorite: item.chat.favorite == true)
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,26 +46,63 @@ struct SessionSheet: View {
                     VStack(spacing: 14) {
                         nameCard()
                         contextCard(transcript)
-                        if let harnesses = transcript.harnesses, harnesses.available.count > 1 {
-                            // A prompt this phone sent starts a turn before its echo arrives.
-                            agentTiles(harnesses, idle: !transcript.answering && store.outgoing.isEmpty)
+                        if let history, !transcript.readOnly {
+                            Button("Agent history and related chats", systemImage: "clock.arrow.circlepath", action: history)
                         }
-                        if let modes = transcript.modes, !modes.available.isEmpty { modeTiles(modes) }
-                        if let option = transcript.options.first(where: { $0.category == .thoughtLevel }),
-                           case let .select(choices, current) = option.kind, choices.count > 1 {
-                            effortCard(option, choices: choices, current: current)
+                        if key.pane.hasPrefix("core:") {
+                            NavigationLink {
+                                ContinueChat(key: key, store: store, closeSession: { dismiss() })
+                            } label: {
+                                Label(transcript.readOnly ? "View move" : "Continue on another computer", systemImage: "arrow.left.arrow.right")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .card()
                         }
-                        let others = transcript.options.filter { $0.category != .thoughtLevel }
-                        if !others.isEmpty { optionsCard(others) }
-                        autoAcceptCard(transcript)
-                        closeButton(transcript)
+                        if !transcript.readOnly {
+                            shareCard()
+                            if let harnesses = transcript.harnesses, harnesses.available.count > 1 {
+                                // A prompt this phone sent starts a turn before its echo arrives.
+                                agentTiles(harnesses, in: transcript, idle: !transcript.answering && store.outgoing.isEmpty)
+                            }
+                            let settings = SessionSettings(transcript)
+                            if let mode = settings.mode { choiceCard(mode) }
+                            if let thinking = settings.thinking { choiceCard(thinking) }
+                            if !settings.others.isEmpty { optionsCard(settings.others) }
+                            if let live = model.fleet.chatItems.first(where: { $0.key == key })?.chat.summary?.inbox {
+                                pushSetting(live)
+                            }
+                            autoAcceptCard(transcript)
+                            closeButton(transcript)
+                        }
                         if let problem { Text(problem).font(.footnote).foregroundStyle(.red) }
                     }
                     .padding(16)
                 }
             }
             .navigationTitle("Session")
+            .navigationDestination(isPresented: $sharing) {
+                ShareSessionView(key: key).environment(model)
+            }
+            #if DEBUG
+            // `-session YES -share YES` opens it on the sample chat.
+            .onAppear { if UserDefaults.standard.bool(forKey: "share") { sharing = true } }
+            #endif
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let favorite = favoriteTarget {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            toggleFavorite(favorite)
+                        } label: {
+                            FavoriteStarIcon(favorite: favorite.favorite)
+                        }
+                        .haptic(.selection, trigger: favorite.favorite)
+                        .accessibilityIdentifier("session-favorite-button")
+                        .accessibilityLabel(favorite.favorite ? "Remove from Favorites" : "Add to Favorites")
+                        .accessibilityAddTraits(favorite.favorite ? .isSelected : [])
+                    }
+                }
+            }
             .overlay(alignment: .top) { SyncBar().ignoresSafeArea(edges: .top) }
         }
     }
@@ -107,48 +160,97 @@ struct SessionSheet: View {
                 if let host = model.shownComputers.displayName(forDevice: key.device) {
                     Label(host, systemImage: "desktopcomputer").font(.subheadline).foregroundStyle(.secondary)
                 }
+                if let runsOn = transcript.runsOn(backend: backend) {
+                    Label(runsOn, systemImage: "terminal").font(.subheadline).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 0)
         }
         .card()
     }
 
+    /// Opens Share This Session: a read-only link to the chat, made by its
+    /// computer, as the desktop's chat header offers it.
+    private func shareCard() -> some View {
+        Button { sharing = true } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Share This Session", systemImage: "square.and.arrow.up").font(.headline)
+                    Text("A read-only link anyone can open in a browser.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .card()
+    }
+
     /// The agents the chat may hand its conversation to, as the desktop's
-    /// agent button offers them. The daemon refuses a switch mid-turn, so
-    /// the tiles dim and say so while the agent answers.
-    private func agentTiles(_ harnesses: Harnesses, idle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// agent button offers them. While the agent answers, a pick waits for
+    /// the turn to end and is marked for the next prompt.
+    private func agentTiles(_ harnesses: Harnesses, in transcript: Transcript, idle: Bool) -> some View {
+        let next = model.nextAgents[key]?.waiting(in: transcript)
+        let chosen = next ?? harnesses.current
+        return VStack(alignment: .leading, spacing: 10) {
             Text("Agent").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 10)], spacing: 10) {
                 ForEach(harnesses.available, id: \.self) { agent in
-                    let selected = agent == harnesses.current
+                    let selected = agent == chosen
                     Button {
-                        if !selected { send(.setAgent(agent)) }
+                        // Mid-turn every pick is sent: another client may have
+                        // changed the scheduled switch since.
+                        if !selected || !idle { pickAgent(agent, in: transcript, idle: idle) }
                     } label: {
                         VStack(spacing: 6) {
                             AgentIcon(agent: agent, size: 32)
                             Text(Self.agentName(agent)).font(.caption.weight(.medium)).lineLimit(1)
+                            if agent == next {
+                                Text("Next prompt").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 10)
                         .background(selected ? AnyShapeStyle(.tint.opacity(0.16)) : AnyShapeStyle(.fill.quinary), in: .rect(cornerRadius: 14))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 1.5)
+                            RoundedRectangle(cornerRadius: 14)
+                                .strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear),
+                                              style: StrokeStyle(lineWidth: 1.5, dash: agent == next ? [4, 3] : []))
                         }
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(Self.agentName(agent))
+                    .accessibilityValue(agent == next ? "Next prompt" : "")
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .disabled(!idle)
-            // Plain buttons with their own backgrounds do not dim themselves.
-            .opacity(idle ? 1 : 0.45)
-            .animation(.snappy, value: idle)
-            .haptic(.selection, trigger: harnesses.current)
-            Text(idle ? "The new agent picks up this conversation with your next message." : "Can't be changed during a response.")
+            .animation(.snappy, value: chosen)
+            .haptic(.selection, trigger: chosen)
+            Text(agentCaption(next: next, idle: idle))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .card()
+    }
+
+    private func agentCaption(next: String?, idle: Bool) -> String {
+        if let next { return "Switches to \(Self.agentName(next)) when this response finishes, for your next prompt." }
+        if idle { return "The new agent picks up this conversation with your next message." }
+        return "A new pick applies to your next prompt, once this response finishes."
+    }
+
+    /// Switches at once while the agent is idle, else once its turn ends;
+    /// picking the running agent again cancels a scheduled switch.
+    private func pickAgent(_ agent: String, in transcript: Transcript, idle: Bool) {
+        let command: ChatCommand = idle ? .setAgent(agent) : .switchAgentWhenIdle(agent)
+        let next = idle || agent == transcript.harnesses?.current
+            ? nil : NextAgent(picking: agent, in: transcript)
+        // Queued now, in the order of the taps.
+        let sending = model.agentPicks.send(command, next: next, to: key, model: model)
+        Task {
+            problem = await sending.value
+            if problem == nil { model.recentAgent = agent }
+        }
     }
 
     /// An agent's name as Sheprd shows it (`sheprd_chat_protocol::Agent`).
@@ -161,62 +263,11 @@ struct SessionSheet: View {
         }
     }
 
-    private func modeTiles(_ modes: Modes) -> some View {
+    private func choiceCard(_ setting: SessionSettings.Picker) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Mode").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                ForEach(modes.available, id: \.id) { mode in
-                    let selected = mode.id == modes.current
-                    Button {
-                        send(.setMode(mode.id))
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(mode.name).font(.subheadline.weight(.semibold))
-                            if let description = mode.description {
-                                Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                                    .multilineTextAlignment(.leading)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
-                        .padding(12)
-                        .background(selected ? AnyShapeStyle(.tint.opacity(0.18)) : AnyShapeStyle(.fill.quinary), in: .rect(cornerRadius: 14))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 1.5)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .haptic(.selection, trigger: modes.current)
-                }
-            }
-        }
-        .card()
-    }
-
-    private func effortCard(_ option: ConfigOption, choices: [Choice], current: String) -> some View {
-        let index = Double(choices.firstIndex { $0.id == current } ?? 0)
-        let shown = Int((effort ?? index).rounded())
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(option.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text(choices[min(max(shown, 0), choices.count - 1)].name).font(.subheadline.weight(.semibold))
-            }
-            Slider(
-                value: Binding(get: { effort ?? index }, set: { effort = $0 }),
-                in: 0...Double(choices.count - 1),
-                step: 1
-            ) { editing in
-                guard !editing, let effort else { return }
-                let choice = choices[min(max(Int(effort.rounded()), 0), choices.count - 1)]
-                self.effort = nil
-                if choice.id != current { send(.setOption(id: option.id, value: .choice(choice.id))) }
-            }
-            .accessibilityLabel(option.name)
-            HStack {
-                Text(choices.first?.name ?? "").font(.caption2).foregroundStyle(.tertiary)
-                Spacer()
-                Text(choices.last?.name ?? "").font(.caption2).foregroundStyle(.tertiary)
+            Text(setting.name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            SessionChoicePicker(setting: setting, factors: setting.option.flatMap { credit?.credit?.factors[$0] } ?? [:]) {
+                send(setting.command($0))
             }
         }
         .card()
@@ -235,7 +286,9 @@ struct SessionSheet: View {
                                 Button {
                                     send(.setOption(id: option.id, value: .choice(choice.id)))
                                 } label: {
-                                    if choice.id == current { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
+                                    // A menu row takes no pill: the factor follows the name.
+                                    let name = credit?.credit?.label(choice.name, option: option.id, choice: choice.id) ?? choice.name
+                                    if choice.id == current { Label(choice.name, systemImage: "checkmark") } else { Text(verbatim: name) }
                                 }
                             }
                         } label: {
@@ -254,6 +307,32 @@ struct SessionSheet: View {
             }
         }
         .card()
+    }
+
+    @ViewBuilder
+    private func pushSetting(_ live: ChatInbox) -> some View {
+        let state = confirmedPush.flatMap { $0.session == live.session && $0.revision > live.revision ? $0 : nil } ?? live
+        if let enabled = state.pushEnabled {
+            Toggle(isOn: Binding(get: { pendingPush ?? enabled }, set: { on in
+                guard pendingPush == nil else { return }
+                pendingPush = on
+                problem = nil
+                Task {
+                    defer { pendingPush = nil }
+                    do {
+                        confirmedPush = try await model.fleet.updateInbox(key, edit: state.edit(on ? .unmutePush : .mutePush))
+                    } catch { problem = error.localizedDescription }
+                }
+            })) {
+                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                    Label("Push notifications", systemImage: "bell").font(.headline)
+                    Text(pendingPush == nil ? "Includes questions and errors on all paired devices." : "Updating push notifications…")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(pendingPush != nil)
+            .card()
+        }
     }
 
     private func autoAcceptCard(_ transcript: Transcript) -> some View {
@@ -292,6 +371,17 @@ struct SessionSheet: View {
     }
 
     // MARK: Actions
+
+    private func toggleFavorite(_ target: FavoriteTarget) {
+        Task {
+            do {
+                try await model.fleet.setFavorite(!target.favorite, for: target.key)
+                problem = nil
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
 
     private func close() {
         closing = true
@@ -347,7 +437,9 @@ struct SessionSheet: View {
         let save = model.pickStart(command, agent: store.transcript?.agent ?? "")
         Task {
             problem = await model.fleet.send(command, to: key)
-            if problem == nil { save?() }
+            if problem == nil {
+                save?()
+            }
         }
     }
 
@@ -366,5 +458,23 @@ private extension View {
         padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(tint.map { AnyShapeStyle($0.opacity(0.12)) } ?? AnyShapeStyle(.background.secondary), in: .rect(cornerRadius: 20))
+    }
+}
+
+struct ContextRing: View {
+    /// How full the context is; nil, an empty ring, before the agent says.
+    var percent: Int?
+    var size: CGFloat = 20
+    var lineWidth: CGFloat = 3
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.quaternary, lineWidth: lineWidth)
+            Circle().trim(from: 0, to: Double(percent ?? 0) / 100)
+                .stroke((percent ?? 0) > 80 ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel(percent.map { "Context \($0) percent full" } ?? "Session")
     }
 }

@@ -16,7 +16,18 @@ fn fleet_apply_and_bundle_parse() {
         Invocation::Fleet {
             state_dir: None,
             action: FleetAction::Bundle {
-                fleet: FLEET.to_owned()
+                fleet: FLEET.to_owned(),
+                auto: false,
+            },
+        }
+    );
+    assert_eq!(
+        parse(args(&["fleet", "bundle", "--fleet", FLEET, "--auto"])).unwrap(),
+        Invocation::Fleet {
+            state_dir: None,
+            action: FleetAction::Bundle {
+                fleet: FLEET.to_owned(),
+                auto: true,
             },
         }
     );
@@ -60,6 +71,17 @@ fn fleet_status_and_admit_parse() {
         parse(args(&["fleet", "admit", "--fleet", FLEET])),
         Err(ParseError::Unknown(_))
     ));
+    assert_eq!(
+        parse(args(&["fleet", "checkpoint", "--state-dir", "/tmp/s"])).unwrap(),
+        Invocation::Fleet {
+            state_dir: Some("/tmp/s".into()),
+            action: FleetAction::Checkpoint,
+        }
+    );
+    assert!(matches!(
+        parse(args(&["fleet", "checkpoint", "--fleet", FLEET])),
+        Err(ParseError::Unknown(_))
+    ));
 }
 
 #[test]
@@ -77,11 +99,15 @@ fn fleet_refuses_what_it_does_not_take() {
         Err(ParseError::Unknown(_))
     ));
     assert!(matches!(
+        parse(args(&["fleet", "apply", "--auto"])),
+        Err(ParseError::Unknown(_))
+    ));
+    assert!(matches!(
         parse(args(&["fleet", "join"])),
         Err(ParseError::Unknown(_))
     ));
     assert_eq!(
         parse(args(&["fleet"])).unwrap_err(),
-        ParseError::Missing("apply, bundle, intro, scrub, status, or admit")
+        ParseError::Missing("apply, bundle, checkpoint, intro, scrub, status, or admit")
     );
 }

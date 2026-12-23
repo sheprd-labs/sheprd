@@ -17,7 +17,9 @@ impl Page {
             | Self::Group
             | Self::Host
             | Self::Menu
+            | Self::NavigationHistory
             | Self::Pane
+            | Self::SpaceAutomations
             | Self::Tab
             | Self::Workspace => Role::Menu,
             _ => Role::Dialog,
@@ -38,7 +40,7 @@ impl Page {
             Self::AgentSkill => fl!("menu-page-install-the-agent-skill"),
             Self::Application => fl!("menu-page-menu"),
             Self::AppRename => fl!("menu-page-rename-the-app"),
-            Self::AppUpdate | Self::Update => fl!("menu-page-update"),
+            Self::Update => fl!("menu-page-update"),
             Self::BorrowMachine => fl!("menu-page-borrow-machine"),
             Self::Automation => fl!("menu-page-automations"),
             Self::AzureDevOps => fl!("menu-page-azure-devops-tokens"),
@@ -52,6 +54,7 @@ impl Page {
             Self::CreateCloud => fl!("menu-page-create-cloud-machines"),
             #[cfg(feature = "cloud")]
             Self::DestroyCloud => fl!("menu-page-destroy-cloud-devices"),
+            Self::DeviceRoute => fl!("menu-page-device-route"),
             Self::Devices => fl!("menu-page-devices"),
             Self::DeviceTags => fl!("device-tags-page"),
             Self::DeviceTheme => fl!("menu-page-device-theme"),
@@ -77,9 +80,13 @@ impl Page {
             Self::Install => fl!("menu-page-install"),
             Self::Keybinds => fl!("menu-page-keyboard-shortcuts"),
             Self::KillProcesses => fl!("menu-page-end-processes"),
+            Self::LockInspect => fl!("menu-page-file-locks"),
+            Self::LockUnlock => fl!("menu-page-file-locks"),
             Self::Menu => fl!("menu-page-menu"),
             Self::MovePane => fl!("menu-page-move-pane"),
             Self::MoveTab => fl!("menu-page-move-tab"),
+            Self::NavigationHistory => fl!("menu-page-navigation-history"),
+            Self::NewSpace => fl!("menu-page-new-space"),
             Self::OpenCheckout => fl!("menu-page-open-checkout"),
             Self::OpenLink => fl!("menu-page-open-link"),
             Self::OverviewReply => fl!("overview-reply"),
@@ -91,9 +98,9 @@ impl Page {
             Self::PrMerge => fl!("menu-page-merge-pull-request"),
             Self::PrQueue => fl!("menu-page-merge-queue"),
             Self::PrReview => fl!("menu-page-pull-request"),
-            Self::RemoteControl => fl!("menu-page-remote-control"),
             Self::RemoteDevices => fl!("menu-page-remote-control-phones"),
             Self::RemoteHostAsk => fl!("menu-page-pair-another-machine"),
+            Self::PurgeLibrary => fl!("menu-page-purge-library"),
             Self::RemoteUpdate => fl!("menu-page-update-remote-sheprd"),
             Self::RemoveDevice => fl!("menu-page-remove-device"),
             Self::RemoveMerged => fl!("menu-page-remove-merged"),
@@ -104,6 +111,10 @@ impl Page {
             Self::RenameTab => fl!("menu-page-rename-tab"),
             Self::RevokeDevice => fl!("menu-page-revoke-device"),
             Self::ShareSession => fl!("menu-page-share-session"),
+            Self::ContinueShare => fl!("menu-page-continue-share"),
+            Self::SpaceAutomations => fl!("menu-page-space-automations"),
+            Self::SpaceGroupMenu => fl!("menu-page-space-group"),
+            Self::SpaceGroups => fl!("menu-page-space-groups"),
             Self::Tab => fl!("menu-page-tab"),
             Self::Teleport => fl!("menu-page-teleport"),
             Self::Themes => fl!("menu-page-themes"),

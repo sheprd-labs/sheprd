@@ -8,7 +8,8 @@ use super::{
 };
 use crate::{
     config::{
-        Axis, FONT_SIZE_RANGE, FontFace, MAX_PADDING, Side, SoundConfig, preferences::Preference,
+        Axis, FONT_SIZE_RANGE, FontFace, MAX_PADDING, PiProgram, Side, SoundConfig,
+        preferences::Preference,
     },
     search_input::SearchInput,
 };
@@ -19,6 +20,11 @@ use std::ops::RangeInclusive;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::settings_window) enum NumberField {
     ChatMaxWidth,
+    LongPasteChars,
+    LongPasteLines,
+    LongMessageChars,
+    LongMessageLines,
+    WizzShake,
     EdgeLightWidth,
     EdgeLightTrail,
     Spacing(Spacing),
@@ -33,6 +39,11 @@ impl NumberField {
     pub(in crate::settings_window) fn selector(self) -> &'static str {
         match self {
             Self::ChatMaxWidth => "chat-width-control",
+            Self::LongPasteChars => "chat-long-paste-chars-control",
+            Self::LongPasteLines => "chat-long-paste-lines-control",
+            Self::LongMessageChars => "chat-long-message-chars-control",
+            Self::LongMessageLines => "chat-long-message-lines-control",
+            Self::WizzShake => "chat-wizz-shake-control",
             Self::EdgeLightWidth => "edge-light-width-control",
             Self::EdgeLightTrail => "edge-light-trail-control",
             Self::Spacing(spacing) => spacing.control(),
@@ -51,6 +62,15 @@ impl NumberField {
                 let range = crate::config::chat::MAX_WIDTH_RANGE;
                 f32::from(*range.start())..=f32::from(*range.end())
             }
+            Self::LongPasteChars | Self::LongMessageChars => {
+                let range = crate::config::chat::LONG_TEXT_CHARS;
+                *range.start() as f32..=*range.end() as f32
+            }
+            Self::LongPasteLines | Self::LongMessageLines => {
+                let range = crate::config::chat::LONG_TEXT_LINES;
+                *range.start() as f32..=*range.end() as f32
+            }
+            Self::WizzShake => 0.0..=f32::from(crate::config::chat::MAX_WIZZ_SHAKE),
             Self::EdgeLightWidth | Self::EdgeLightTrail => {
                 let range = if self == Self::EdgeLightWidth {
                     crate::config::EdgeLight::WIDTH
@@ -84,11 +104,18 @@ pub(in crate::settings_window) enum DropdownField {
     ClipboardEnabled,
     ClipboardPosition,
     Language,
-    ToastEnabled,
     ToastPosition,
     QuietHours,
+    InboxShortcut,
+    InboxUndo,
     SpeechVoice,
+    SpeechModel,
+    TranscriptionModel,
     RemoteBind,
+    PiProgram,
+    /// What kind of virtual machine Settings > Virtual Machines makes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    NewMachine,
 }
 
 impl DropdownField {
@@ -98,11 +125,17 @@ impl DropdownField {
             Self::ClipboardEnabled => "general-copied-toast-control",
             Self::ClipboardPosition => "general-clipboard-position-control",
             Self::Language => "general-language-control",
-            Self::ToastEnabled => "notif-show-control",
             Self::ToastPosition => "notif-position-control",
             Self::SpeechVoice => "voice-choice",
+            Self::SpeechModel => "voice-model-choice",
+            Self::TranscriptionModel => "voice-transcription-model-choice",
             Self::QuietHours => "notif-quiet-hours-control",
+            Self::InboxShortcut => "notif-inbox-shortcut-control",
+            Self::InboxUndo => "notif-inbox-undo-control",
             Self::RemoteBind => "remote-bind-control",
+            Self::PiProgram => "chat-pi-program-control",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::NewMachine => "machine-create-menu",
         }
     }
 }
@@ -119,7 +152,37 @@ impl SettingsWindow {
         if self.quitting {
             return;
         }
-        self.dropdown = Some(ui::Dropdown::open(field, options, selected, window, cx));
+        self.dropdown = Some(ui::Dropdown::open(
+            field,
+            options,
+            selected,
+            self.config.ui.font(),
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    /// Opens a list whose options carry a second, quieter line.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn open_dropdown_choices(
+        &mut self,
+        field: DropdownField,
+        choices: Vec<crate::dropdown::Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quitting {
+            return;
+        }
+        self.dropdown = Some(ui::Dropdown::open_choices(
+            field,
+            choices,
+            0,
+            self.config.ui.font(),
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -161,6 +224,19 @@ impl SettingsWindow {
                 self.pick_voice(index, cx);
                 return;
             }
+            DropdownField::SpeechModel => {
+                self.pick_model(index, cx);
+                return;
+            }
+            DropdownField::TranscriptionModel => {
+                self.pick_transcription_model(index, cx);
+                return;
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            DropdownField::NewMachine => {
+                self.pick_new_machine(index, cx);
+                return;
+            }
             DropdownField::RemoteBind => {
                 self.pick_remote_bind(index, cx);
                 cx.notify();
@@ -185,19 +261,93 @@ impl SettingsWindow {
                 };
                 Preference::NotificationQuietHours(*hours)
             }
+            DropdownField::InboxShortcut => {
+                let choices = super::pages::inbox_shortcuts(&self.config.inbox.shortcut);
+                let Some(shortcut) = choices.into_iter().nth(index) else {
+                    cx.notify();
+                    return;
+                };
+                Preference::InboxShortcut(shortcut)
+            }
+            DropdownField::InboxUndo => {
+                let choices = super::pages::inbox_undos(self.config.inbox.undo_ms);
+                let Some(ms) = choices.get(index).and_then(|ms| u32::try_from(*ms).ok()) else {
+                    cx.notify();
+                    return;
+                };
+                Preference::InboxUndo(ms)
+            }
             DropdownField::ClipboardEnabled => Preference::ClipboardEnabled(flag),
             DropdownField::ClipboardPosition => Preference::ClipboardPosition(
                 local
                     .and_then(|i| CLIPBOARD_POSITIONS.get(i))
                     .map(|(p, _)| *p),
             ),
-            DropdownField::ToastEnabled => Preference::NotificationEnabled(flag),
             DropdownField::ToastPosition => Preference::NotificationPosition(
                 local.and_then(|i| TOAST_POSITIONS.get(i)).map(|(p, _)| *p),
             ),
+            DropdownField::PiProgram => {
+                let Some(program) = PiProgram::ALL.get(index) else {
+                    cx.notify();
+                    return;
+                };
+                // The row can turn off while its list is open — the Pi
+                // agent's switch does — and a disabled picker saves nothing.
+                if !self.chat_pi_program_on(cx) {
+                    cx.notify();
+                    return;
+                }
+                Preference::ChatPiProgram(*program)
+            }
         };
         self.save_preference(edit, cx);
         cx.notify();
+    }
+
+    /// A settings row whose control is a dropdown over `options`, with
+    /// `selected` marked: picking saves through the field's mapping. The
+    /// control needs `enabled` plus the window's ready state; a row with no
+    /// gate of its own passes `true`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dropdown_row(
+        &self,
+        cx: &mut Context<Self>,
+        field: DropdownField,
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        description: impl Into<SharedString>,
+        options: Vec<SharedString>,
+        selected: usize,
+        enabled: bool,
+    ) -> ui::Row {
+        let current = options.get(selected).cloned().unwrap_or_default();
+        let view = cx.entity().downgrade();
+        let (opener, picker, dismisser) = (view.clone(), view.clone(), view);
+        ui::row(&self.theme, id, title)
+            .description(description)
+            .control(ui::dropdown(
+                &self.theme,
+                field.selector(),
+                current,
+                false,
+                enabled && !self.quitting && self.closing.is_none(),
+                self.dropdown.as_ref().filter(|open| open.field == field),
+                move |window, cx| {
+                    let options = options.clone();
+                    let _ = opener.update(cx, |this, cx| {
+                        this.open_dropdown(field, options, selected, window, cx)
+                    });
+                },
+                move |index, window, cx| {
+                    let _ = picker.update(cx, |this, cx| {
+                        this.pick_dropdown(field, index, cx);
+                        window.focus(&this.focus, cx);
+                    });
+                },
+                move |window, cx| {
+                    let _ = dismisser.update(cx, |this, cx| this.close_dropdown(window, cx));
+                },
+            ))
     }
 
     pub(super) fn begin_number_edit(
@@ -293,6 +443,7 @@ impl SettingsWindow {
                 if matches!(
                     field,
                     NumberField::ChatMaxWidth
+                        | NumberField::WizzShake
                         | NumberField::EdgeLightWidth
                         | NumberField::EdgeLightTrail
                         | NumberField::SoundVolume
@@ -318,6 +469,21 @@ impl SettingsWindow {
             match field {
                 NumberField::ChatMaxWidth => {
                     self.save_preference(Preference::ChatMaxWidth(value as u16), cx);
+                }
+                NumberField::LongPasteChars => {
+                    self.save_preference(Preference::ChatLongPasteChars(value as u32), cx)
+                }
+                NumberField::LongPasteLines => {
+                    self.save_preference(Preference::ChatLongPasteLines(value as u32), cx)
+                }
+                NumberField::LongMessageChars => {
+                    self.save_preference(Preference::ChatLongMessageChars(value as u32), cx)
+                }
+                NumberField::LongMessageLines => {
+                    self.save_preference(Preference::ChatLongMessageLines(value as u32), cx)
+                }
+                NumberField::WizzShake => {
+                    self.save_preference(Preference::ChatWizzShake(value as u8), cx)
                 }
                 NumberField::EdgeLightWidth => {
                     self.save_preference(Preference::EdgeLightWidth(value as u8), cx)
@@ -393,12 +559,12 @@ impl SettingsWindow {
             cx.stop_propagation();
             let field = open.field;
             match open.key(event) {
-                Some(usize::MAX) => self.close_dropdown(window, cx),
-                Some(index) => {
+                crate::dropdown::Key::Dismissed => self.close_dropdown(window, cx),
+                crate::dropdown::Key::Picked(index) => {
                     self.pick_dropdown(field, index, cx);
                     window.focus(&self.focus, cx);
                 }
-                None => cx.notify(),
+                crate::dropdown::Key::Moved | crate::dropdown::Key::Ignored => cx.notify(),
             }
             return;
         }

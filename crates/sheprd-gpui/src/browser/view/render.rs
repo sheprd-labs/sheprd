@@ -53,6 +53,7 @@ impl SheprdWindow {
                     (_, Some(Location::Code { .. })) => "icons/code.svg",
                     (_, Some(Location::Orchestrator { .. })) => "icons/pulse.svg",
                     (_, Some(Location::Devices)) => "icons/devices.svg",
+                    (_, Some(Location::DemoJournal)) => "icons/pulse.svg",
                     (_, Some(Location::CoreTerminal { .. })) => "icons/terminal.svg",
                     (_, Some(Location::Machine { .. })) => "icons/computer.svg",
                     _ => GLOBE,
@@ -76,11 +77,16 @@ impl SheprdWindow {
                     .as_ref()
                     .map_or((false, false), |core| (core.zoomed, core.muted));
                 let core = core.is_some();
+                let label = tab_label(&tab.label());
+                #[cfg(target_os = "macos")]
+                let label = crate::browser::live::tab_label(id, label, cx);
+                let lock = self.core_tab_lock_badge(&tab, label.as_ref(), cx);
                 let face = TabFace {
-                    label: tab_label(&tab.label()),
+                    label,
                     mark,
                     zoomed,
                     muted,
+                    lock,
                     probe: Probe::Page(id),
                     // Split, the page closes in its group alone.
                     close: Box::new(cx.listener(move |this, _, window, cx| {
@@ -165,12 +171,27 @@ impl SheprdWindow {
         let id = tab.id;
         let code = tab.place.is_editor();
         let loaded = tab.location.is_some();
+        let attachment = match &tab.location {
+            Some(Location::Local { file }) => file.attachment().map(ToOwned::to_owned),
+            _ => None,
+        };
         let external = match &tab.location {
             Some(Location::Web { url }) => Some(url.clone()),
             _ => None,
         };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let external_local = match &tab.location {
+            Some(Location::Local { file }) => {
+                Some((file.clone(), tab.scope.clone(), tab.origin.clone()))
+            }
+            _ => None,
+        };
         #[cfg(any(target_os = "macos", windows))]
-        let (annotate_button, panel) = {
+        let external_enabled = attachment.is_some() || external.is_some();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let external_enabled =
+            attachment.is_some() || external.is_some() || external_local.is_some();
+        let (annotate_button, panel) = if crate::browser::embedded() {
             let annotating = self.browser.annotations.armed(id);
             // The panel slides open and closed beside the page: its content
             // keeps its width and the edge moves.
@@ -188,9 +209,9 @@ impl SheprdWindow {
                     .into_any_element()
             });
             let button = {
-                // Annotating needs the page itself, so a blank tab or a
-                // build without pages has nothing to annotate.
-                let enabled = loaded && crate::browser::EMBEDDED;
+                // Annotating needs the page itself, so a blank tab has nothing
+                // to annotate.
+                let enabled = loaded && crate::browser::embedded();
                 let color = if annotating {
                     self.theme.text_on(self.theme.primary_wash())
                 } else if enabled {
@@ -229,19 +250,38 @@ impl SheprdWindow {
                     })
             };
             (Some(button), panel)
+        } else {
+            (None, None)
         };
-        // Linux builds show no pages, so there is nothing to annotate.
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let (annotate_button, panel): (Option<Stateful<Div>>, Option<AnyElement>) = (None, None);
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(target_os = "macos")]
+        let sharing = self.live_banner(id, cx);
+        #[cfg(not(target_os = "macos"))]
+        let sharing: Option<Div> = None;
+        #[cfg(target_os = "macos")]
+        if crate::browser::live::controlled(id, cx) {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .children(sharing)
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(fl!("browser-phone-in-use")),
+                )
+                .into_any_element();
+        }
         let page = self.browser.pages.element(id);
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let page: Option<AnyView> = None;
         let failure = self.browser.failed.get(&id).cloned();
         let placeholder: SharedString = match (&failure, loaded) {
             (Some(message), _) => fl!("browser-page-failed", error = message.to_string()).into(),
             (None, false) => fl!("browser-page-empty").into(),
-            (None, true) if !crate::browser::EMBEDDED => fl!("browser-page-unsupported").into(),
+            (None, true) if !crate::browser::embedded() => self
+                .xwayland_hint(cx)
+                .unwrap_or_else(|| fl!("browser-page-unsupported").into()),
             (None, true) => fl!("browser-page-loading").into(),
         };
         let toolbar = div()
@@ -263,10 +303,7 @@ impl SheprdWindow {
                 loaded,
                 cx,
                 move |this, _, _| {
-                    #[cfg(any(target_os = "macos", windows))]
                     this.browser.pages.back(id);
-                    #[cfg(not(any(target_os = "macos", windows)))]
-                    let _ = this;
                 },
             ))
             .child(self.toolbar_button(
@@ -276,10 +313,7 @@ impl SheprdWindow {
                 loaded,
                 cx,
                 move |this, _, _| {
-                    #[cfg(any(target_os = "macos", windows))]
                     this.browser.pages.forward(id);
-                    #[cfg(not(any(target_os = "macos", windows)))]
-                    let _ = this;
                 },
             ))
             .child(self.toolbar_button(
@@ -289,10 +323,7 @@ impl SheprdWindow {
                 loaded,
                 cx,
                 move |this, _, _| {
-                    #[cfg(any(target_os = "macos", windows))]
                     this.browser.pages.reload(id);
-                    #[cfg(not(any(target_os = "macos", windows)))]
-                    let _ = this;
                 },
             ))
             .child(
@@ -316,31 +347,59 @@ impl SheprdWindow {
                     .child(self.group_address(slot.id, cx)),
             )
             // A split shows the window's flash once, in the group in use.
-            .children(
-                self.flash_shown()
-                    .filter(|_| Some(slot.id) == self.active_group())
-                    .map(|(flash, shown)| {
-                        div()
-                            .flex_none()
-                            .opacity(shown)
-                            .max_w(px(240.))
-                            .truncate()
-                            .text_color(rgb(flash.accent(&self.theme)))
-                            .child(flash.text.clone())
-                    }),
-            )
+            .children(self.inline_flash_shown(slot).map(|(flash, shown)| {
+                div()
+                    .flex_none()
+                    .opacity(shown)
+                    .max_w(px(240.))
+                    .truncate()
+                    .text_color(rgb(flash.accent(&self.theme)))
+                    .child(flash.inline_text())
+            }))
             .children(self.zoom_chip(slot, tab, cx))
             .children(annotate_button)
             .child(self.toolbar_button(
                 slot,
                 "browser-external",
                 "icons/external.svg",
-                external.is_some(),
+                external_enabled,
                 cx,
-                move |_, _, cx| {
+                move |this, window, cx| {
+                    if let Some(path) = &attachment {
+                        this.open_in_system_app(path.clone(), cx);
+                        return;
+                    }
                     if let Some(url) = &external {
                         cx.open_url(url.as_str());
+                        return;
                     }
+                    #[cfg(not(any(target_os = "macos", windows)))]
+                    if let Some((file, scope, origin)) = &external_local {
+                        let page = crate::browser::loopback::ServedPage {
+                            file: file.clone(),
+                            recipient: origin.clone().map(|pane_id| crate::browser::FeedbackKey {
+                                scope: scope.clone(),
+                                pane_id,
+                            }),
+                            daemon: None,
+                            window: Some(window.window_handle().window_id().as_u64()),
+                        };
+                        let theme = this.theme.clone();
+                        let url = {
+                            let loopback =
+                                cx.default_global::<crate::browser::loopback::Loopback>();
+                            loopback.set_theme(&theme);
+                            loopback.register(page)
+                        };
+                        match url {
+                            Ok(url) => cx.open_url(&url),
+                            Err(error) => {
+                                tracing::warn!(%error, "Could not serve local page over loopback");
+                            }
+                        }
+                    }
+                    #[cfg(any(target_os = "macos", windows))]
+                    let _ = (this, window);
                 },
             ));
         let content = match (page, &failure, tab.place.editor()) {
@@ -383,6 +442,12 @@ impl SheprdWindow {
             // VS Code fills its tab: it is an editor, not a page to browse,
             // so it has no address, navigation, or notes of a browser's.
             .when(!code, |browser| browser.child(toolbar))
+            .children(sharing)
+            // A sticky flash wants a full read and a close button, which the
+            // toolbar's one line has no room for.
+            .when(!code, |browser| {
+                browser.children(self.render_sticky_flash(slot, cx))
+            })
             .child(
                 div()
                     .flex()
@@ -491,8 +556,7 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) {
         Store::update(cx, |store| store.visited(id, Some(location.clone()), None));
-        #[cfg(any(target_os = "macos", windows))]
-        {
+        if crate::browser::embedded() {
             // A page still being built goes there once built.
             self.browser.pages.load(id, &location);
             self.browser.pages.focus(id);

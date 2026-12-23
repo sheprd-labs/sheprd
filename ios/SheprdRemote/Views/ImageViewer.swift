@@ -39,6 +39,9 @@ struct ImageViewer: View {
     /// opens that tab.
     var openTab: ((GalleryPicture) -> Void)?
     @State private var selection: String
+    /// Where the pages start: on `selection`. After that, `selection`
+    /// follows the page on screen.
+    @State private var scrolled: ScrollPosition
     @State private var chromeHidden = false
     /// The viewer's height, which bounds an opened caption.
     @State private var height: CGFloat = 0
@@ -51,29 +54,44 @@ struct ImageViewer: View {
         self.pictures = pictures
         self.openTab = openTab
         _selection = State(initialValue: selection)
+        _scrolled = State(initialValue: ScrollPosition(id: selection))
         _decoded = State(initialValue: first.map { [selection: $0] } ?? [:])
     }
 
     var body: some View {
-        TabView(selection: $selection) {
-            ForEach(pictures) { picture in
-                Group {
-                    if let image = decoded[picture.id] {
-                        ZoomableImage(image: image, tapped: { chromeHidden.toggle() }, closed: { dismiss() })
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A paging scroll view, not a paged `TabView`: that one could leave
+        // a swipe resting between two pictures. Paging here always lands on
+        // a page, each exactly as wide as the screen.
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(pictures) { picture in
+                    Group {
+                        if let image = decoded[picture.id] {
+                            ZoomableImage(image: image, tapped: { chromeHidden.toggle() }, closed: { dismiss() })
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .containerRelativeFrame([.horizontal, .vertical])
+                    .id(picture.id)
+                    // Again once `forgetFarPictures` let it go and it comes
+                    // back into view.
+                    .task(id: decoded[picture.id] == nil) {
+                        guard decoded[picture.id] == nil, let image = await picture.image.decoded() else { return }
+                        decoded[picture.id] = image
                     }
                 }
-                .tag(picture.id)
-                // Again once `forgetFarPictures` let it go and it comes
-                // back into view.
-                .task(id: decoded[picture.id] == nil) {
-                    guard decoded[picture.id] == nil, let image = await picture.image.decoded() else { return }
-                    decoded[picture.id] = image
-                }
             }
+            .scrollTargetLayout()
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
+        .scrollTargetBehavior(.paging)
+        .scrollPosition($scrolled)
+        // The page more than half on screen is the one shown, whatever the
+        // scroll position says once the person has scrolled.
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.5) { visible in
+            if let id = visible.first { selection = id }
+        }
+        .scrollIndicators(.hidden)
         .ignoresSafeArea()
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(.black)
@@ -215,7 +233,7 @@ private struct PictureCaption: View {
 /// bounce as Photos has them. SwiftUI's scroll view does not zoom. Pulling
 /// the whole picture down past a threshold closes the viewer; zoomed in, a
 /// drag moves around the picture instead.
-private struct ZoomableImage: UIViewRepresentable {
+struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
     let tapped: () -> Void
     let closed: () -> Void
@@ -246,7 +264,13 @@ private struct ZoomableImage: UIViewRepresentable {
     }
 
     func updateUIView(_ scroll: FittingScrollView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        let resized = coordinator.parent.image.size != image.size
+        coordinator.parent = self
+        if coordinator.imageView?.image !== image {
+            coordinator.imageView?.image = image
+            if resized { coordinator.fit(scroll) }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -312,7 +336,7 @@ private struct ZoomableImage: UIViewRepresentable {
 
 /// A scroll view that reports when its size changes, so the picture can be
 /// fit again.
-private final class FittingScrollView: UIScrollView {
+final class FittingScrollView: UIScrollView {
     var onResize: ((UIScrollView) -> Void)?
     private var laidOutSize: CGSize = .zero
 

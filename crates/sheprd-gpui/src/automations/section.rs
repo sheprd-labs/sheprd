@@ -36,6 +36,7 @@ impl SheprdWindow {
                 .child(match self.automations.mode {
                     Mode::Hosts => self.automations_hosts(cx),
                     Mode::Timeline => self.automations_timeline(cx),
+                    Mode::Samples => self.automations_samples(cx),
                 })
                 .into_any_element(),
         };
@@ -108,10 +109,12 @@ impl SheprdWindow {
                     .rounded(px(corners::CONTROL))
                     .bg(rgb(theme.active))
                     .child(toggle(Mode::Hosts, cx))
-                    .child(toggle(Mode::Timeline, cx)),
+                    .child(toggle(Mode::Timeline, cx))
+                    .child(toggle(Mode::Samples, cx)),
             )
             .child(div().flex_1())
-            .children(self.automations_meter())
+            .child(self.automations_repos(cx))
+            .children(self.automations_caps(cx))
             .child(
                 self.automation_button(
                     "automations-refresh",
@@ -128,64 +131,6 @@ impl SheprdWindow {
                     cx.notify();
                 })),
             )
-    }
-
-    /// Today's tokens across machines against the sum of their caps.
-    fn automations_meter(&self) -> Option<Div> {
-        let theme = &self.theme;
-        let statuses: Vec<&Status> = self
-            .automations
-            .hosts
-            .iter()
-            .filter_map(HostState::status)
-            .collect();
-        if statuses.is_empty() {
-            return None;
-        }
-        let used: u64 = statuses.iter().map(|status| status.today.total()).sum();
-        let cap: u64 = statuses
-            .iter()
-            .map(|status| status.caps.max_tokens_per_day)
-            .sum();
-        let share = if cap == 0 {
-            0.
-        } else {
-            (used as f32 / cap as f32).clamp(0., 1.)
-        };
-        let fill = if share >= 0.9 {
-            theme.ink(theme.palette[1])
-        } else {
-            theme.primary()
-        };
-        Some(
-            div()
-                .debug_selector(|| "automations-meter".into())
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(self.automation_small())
-                .text_color(rgb(theme.muted))
-                .child(
-                    div()
-                        .w(px(80.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(rgb(theme.active))
-                        .child(
-                            div()
-                                .w(px(80. * share))
-                                .h_full()
-                                .rounded_full()
-                                .bg(rgb(fill)),
-                        ),
-                )
-                .child(fl!(
-                    "automations-meter",
-                    used = format::tokens(used),
-                    cap = format::tokens(cap)
-                )),
-        )
     }
 
     fn automations_hosts(&self, cx: &mut Context<Self>) -> Div {
@@ -277,9 +222,29 @@ impl SheprdWindow {
                     .py(px(6.))
                     .border_t_1()
                     .border_color(rgb(theme.active))
-                    .text_size(small)
-                    .text_color(rgb(theme.muted))
-                    .child(fl!("automations-no-scripts")),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(small)
+                            .text_color(rgb(theme.muted))
+                            .child(fl!("automations-no-scripts")),
+                    )
+                    .child(
+                        self.automation_button(
+                            format!("automations-browse-samples-{index}"),
+                            "icons/plus.svg",
+                            fl!("automations-browse-samples"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.automations.mode = Mode::Samples;
+                            this.automations.opened = None;
+                            cx.notify();
+                        })),
+                    ),
             );
         }
         let now = format::now();
@@ -391,6 +356,11 @@ impl SheprdWindow {
             .as_ref()
             .map_or_else(|| "—".to_owned(), |run| model::result(run, now));
         let hover = theme.active;
+        let primary = theme.primary();
+        let drop_machine = host.machine.clone();
+        let drop_path = script.path.clone();
+        let drop_path_int = script.path.clone();
+        let active_drop = script.state == sheprd_automation::report::ScriptState::Active;
         div()
             .id(SharedString::from(format!(
                 "automations-script-{}-{}",
@@ -405,6 +375,29 @@ impl SheprdWindow {
             .border_color(rgb(theme.active))
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(hover)))
+            .when(active_drop, |row| {
+                row.drag_over::<ExternalPaths>(move |style, _, _, _| {
+                    style.bg(rgb(hover)).border_color(rgb(primary))
+                })
+                .drag_over::<super::DraggedDroplet>(move |style, _, _, _| {
+                    style.bg(rgb(hover)).border_color(rgb(primary))
+                })
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    let items = this.external_paths_context(paths, cx);
+                    this.drop_items_onto_script(&drop_machine, &drop_path, None, &items, cx);
+                }))
+                .on_drop(cx.listener(
+                    move |this, dragged: &super::DraggedDroplet, _, cx| {
+                        this.drop_items_onto_script(
+                            &dragged.machine,
+                            &drop_path_int,
+                            None,
+                            &dragged.items,
+                            cx,
+                        );
+                    },
+                ))
+            })
             .child(self.automation_icon(look, 14.))
             .child(
                 div()

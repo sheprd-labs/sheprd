@@ -18,11 +18,15 @@ The status dot in the status bar pulses amber while the local daemon starts and 
 
 Closing the window or quitting the app only detaches. Your terminals and agents keep running in the daemon, and Sheprd reopens the windows you had open, at the same size and position.
 
+The first launch also opens a short welcome tour, as does the first launch after updating from a version without it. Its chapters cover workspaces, chats, worktrees, pull requests, machines, the phone app, and customizing Sheprd, and **Show me** lights up the part of the window a chapter talks about. Skip it whenever you like. **Help › Take the Tour**, or **Take the Tour** in the command palette, brings it back.
+
 ## Open a project
 
 Each repository or folder you work in is a workspace in the sidebar.
 
-- Click **+ New Workspace** in the sidebar, or use **File > New Workspace**.
+- Click **new** in the sidebar or use **File > New Workspace** to use your default terminal.
+- To choose a backend for one workspace, click the arrow next to **new** (or right-click **+** in the collapsed sidebar). Choose Herdr 1, Herdr 2, Sheprd, T3 Code or tmux where supported. T3 Code needs a paired host. This leaves your terminal setting unchanged.
+- Pick an installed agent under **New Chat** in the same menu to open a workspace with just that ACP chat. To add a chat to an existing workspace, use its tab strip. The chat follows the selected terminal’s backend.
 - Or open the [command palette](#the-command-palette) on **Projects** and pick a folder.
 - From a terminal, run `sheprd open DIR`. It focuses the workspace already rooted in that folder or starts one, and starts the app first when it is not running.
 

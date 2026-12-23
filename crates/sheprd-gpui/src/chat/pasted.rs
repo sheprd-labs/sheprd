@@ -17,15 +17,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Pasted text this long, in characters, attaches as a file.
-pub(crate) const LONG_TEXT_CHARS: usize = 800;
-/// Pasted text with more lines than this attaches as a file.
-pub(crate) const LONG_TEXT_LINES: usize = 10;
-
-/// Whether pasted `text` is long enough to attach as a `.txt` file rather
-/// than fill the composer.
-pub(crate) fn is_long_text(text: &str) -> bool {
-    text.lines().nth(LONG_TEXT_LINES).is_some() || text.chars().nth(LONG_TEXT_CHARS - 1).is_some()
+/// Whether pasted `text` meets `[chat]`'s rule for attaching as a `.txt`
+/// file rather than filling the composer.
+pub(crate) fn is_long_text(text: &str, chat: &crate::config::chat::ChatConfig) -> bool {
+    chat.long_paste().is_some_and(|rule| rule.matches(text))
 }
 
 /// What was pasted, to be saved as a file.
@@ -80,11 +75,13 @@ impl SheprdWindow {
         cx.spawn_in(window, async move |this, cx| {
             let saved = save.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(pane) = this
+                let attached = this
                     .chats
-                    .pane_mut(&pane_id)
-                    .filter(|pane| pane.target == target)
-                else {
+                    .pane(&pane_id)
+                    .is_some_and(|pane| pane.target.same_chat(&target));
+                // A chat resting while its host reconnects still counts
+                // the paste as done, or it could never send again.
+                let Some(pane) = this.chats.chat_mut(&target) else {
                     return;
                 };
                 pane.uploading = pane.uploading.saturating_sub(1);
@@ -94,19 +91,23 @@ impl SheprdWindow {
                     this.redraw_terminal(cx);
                     return;
                 }
-                match saved {
-                    Ok(path) => this.attach_chat_files(&pane_id, vec![path], window, cx),
-                    Err(error) => {
-                        let error = error.localize();
-                        pane.error = Some(if is_image {
-                            fl!("chat-image-not-attached", error = error)
-                        } else {
-                            fl!("chat-text-not-attached", error = error)
-                        });
-                        this.redraw_terminal(cx);
-                        cx.notify();
+                let error = match saved {
+                    Ok(path) if attached => {
+                        return this.attach_chat_files(&pane_id, vec![path], window, cx);
                     }
-                }
+                    // Nothing to copy to this computer's own chat.
+                    Ok(path) if target.is_local() => return pane.take_files(vec![path]),
+                    // Its host is away: the file cannot be copied there yet.
+                    Ok(_) => fl!("chat-reconnecting"),
+                    Err(error) => error.localize(),
+                };
+                pane.error = Some(if is_image {
+                    fl!("chat-image-not-attached", error = error)
+                } else {
+                    fl!("chat-text-not-attached", error = error)
+                });
+                this.redraw_terminal(cx);
+                cx.notify();
             });
         })
         .detach();

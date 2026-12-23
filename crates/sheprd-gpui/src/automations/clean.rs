@@ -6,7 +6,7 @@
 
 use crate::notifications::unsafe_char;
 use sheprd_automation::report::{
-    RunDetail, RunSummary, ScriptStatus, Status, StepRecord, TriggerStatus,
+    ItemRef, RunDetail, RunInput, RunSummary, ScriptStatus, Status, StepRecord, TriggerStatus,
 };
 
 /// A name: a script's, a trigger's, a step kind.
@@ -61,6 +61,11 @@ pub(crate) fn status(status: Status) -> Status {
     Status {
         version: line(&status.version, SHORT),
         daemon,
+        repos: status
+            .repos
+            .into_iter()
+            .map(|repo| line(&repo, PATH))
+            .collect(),
         scripts: status.scripts.into_iter().map(script).collect(),
         runs: status.runs.into_iter().map(run).collect(),
         ..status
@@ -84,6 +89,7 @@ fn script(script: ScriptStatus) -> ScriptStatus {
 fn trigger(trigger: TriggerStatus) -> TriggerStatus {
     TriggerStatus {
         name: opt(trigger.name, NAME),
+        title: opt(trigger.title, NAME),
         schedule: line(&trigger.schedule, NAME),
         zone: line(&trigger.zone, SHORT),
         ..trigger
@@ -96,8 +102,53 @@ fn run(run: RunSummary) -> RunSummary {
         name: line(&run.name, NAME),
         trigger_name: opt(run.trigger_name, NAME),
         detail: opt(run.detail, REASON),
+        input: run.input.map(input),
         ..run
     }
+}
+
+/// What a run was started for: each item's fields cut short.
+fn input(input: RunInput) -> RunInput {
+    RunInput {
+        kind: input.kind,
+        commit: input.commit,
+        // A display report needs the selected item, not the private queue guard.
+        confirmed: None,
+        items: input
+            .items
+            .into_iter()
+            .map(|item| match item {
+                ItemRef::Space { id, path, name } => ItemRef::Space {
+                    id: opt(id, SHORT),
+                    path: opt(path, PATH),
+                    name: opt(name, NAME),
+                },
+                ItemRef::Pane { id } => ItemRef::Pane {
+                    id: line(&id, SHORT),
+                },
+                ItemRef::Pr { repo, number, pane } => ItemRef::Pr {
+                    repo: opt(repo, PATH),
+                    number,
+                    pane: opt(pane, SHORT),
+                },
+                ItemRef::Issue { repo, number } => ItemRef::Issue {
+                    repo: opt(repo, PATH),
+                    number,
+                },
+                ItemRef::Repo { path } => ItemRef::Repo {
+                    path: line(&path, PATH),
+                },
+                ItemRef::File { path } => ItemRef::File {
+                    path: line(&path, PATH),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// `runs SCRIPT --json`: each run made safe as a status's are.
+pub(crate) fn runs(runs: Vec<RunSummary>) -> Vec<RunSummary> {
+    runs.into_iter().map(run).collect()
 }
 
 pub(crate) fn detail(detail: RunDetail) -> RunDetail {

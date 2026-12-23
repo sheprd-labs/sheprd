@@ -16,15 +16,16 @@ use crate::direction::Logical;
 use crate::{SheprdWindow, endpoint::Endpoint};
 use gpui::{prelude::*, *};
 
-/// Where the device runs and how it is reached, named again by its tooltip.
+/// Where the device runs and how it is reached now, spelled out by `text`.
 fn origin_mark(
     origin: crate::endpoint::origin::Origin,
+    text: String,
     id: String,
     size: f32,
     color: u32,
     theme: &crate::config::Theme,
 ) -> Stateful<Div> {
-    let text = SharedString::from(origin.describe());
+    let text = SharedString::from(text);
     let (foreground, surface) = (theme.foreground, theme.surface);
     div()
         .id(SharedString::from(id.clone()))
@@ -50,7 +51,7 @@ impl SheprdWindow {
     pub(super) fn host_row(
         &self,
         endpoint: &Endpoint,
-        selected: bool,
+        (selected, mark): (bool, wash::HostMark),
         look: SidebarLook,
         width: f32,
         pinned: bool,
@@ -72,10 +73,14 @@ impl SheprdWindow {
         let collapse_id = endpoint_id.clone();
         let select_id = endpoint_id.clone();
         let menu_id = endpoint_id.clone();
+        let new_id = endpoint_id.clone();
+        let show_new = endpoint.enabled && self.config.layout.mode.lists_workspaces();
+        let new_btn_size = scaled(font, 18.).min(line_height(font) + 2.);
+        let new_targeted = self.new_space_target_host() == Some(endpoint.id.as_str());
         let removing = self.device_removing(endpoint);
         let endpoint_collapsed = endpoint.collapsed;
         let endpoint_label = endpoint.label.clone();
-        let connected = endpoint.live.status.is_connected();
+        let connected = self.host_online(endpoint);
         // Of cloud machines, only Azure's load is read so far.
         let host = crate::usage::Host::load_of(&endpoint.connection.target);
         let reading = host.as_ref().and_then(|host| self.system_load.get(host));
@@ -90,9 +95,13 @@ impl SheprdWindow {
                     .latest()
                     .is_some_and(|sample| sample.gpu.is_some_and(|gpu| gpu.busy.is_some()))
             });
+        let disk_gauge = self.config.show_sidebar_disk_space
+            && reading.is_some_and(|reading| {
+                reading.latest().is_some_and(|sample| sample.disk.is_some())
+            });
         let gauges = reading
             .filter(|_| !layout.workspace_details())
-            .filter(|_| self.config.show_system_load || gpu_gauge)
+            .filter(|_| self.config.show_system_load || gpu_gauge || disk_gauge)
             .map(|reading| {
                 let (width, gauges) = crate::system_load::gauges(
                     reading,
@@ -101,6 +110,7 @@ impl SheprdWindow {
                     (font.size * 0.8).round(),
                     self.config.show_system_load,
                     self.config.show_sidebar_gpu_load,
+                    self.config.show_sidebar_disk_space,
                 );
                 (width, gauges, reading)
             });
@@ -126,6 +136,11 @@ impl SheprdWindow {
         let label_width = (host_label_width
             - if removing { dot + host_gap } else { 0. }
             - if muted { muted_size + host_gap } else { 0. }
+            - if show_new {
+                new_btn_size + host_gap
+            } else {
+                0.
+            }
             - update.as_ref().map_or(0., |(width, _)| width + host_gap)
             - working_width
             - gauges.as_ref().map_or(0., |(width, ..)| width + host_gap))
@@ -145,15 +160,37 @@ impl SheprdWindow {
                 )?;
                 Some((line, reading, host.clone()))
             });
+        let disk_line = host
+            .as_ref()
+            .filter(|_| self.config.show_sidebar_disk_space && layout.workspace_details())
+            .and_then(|host| {
+                let reading = self.system_load.get(host)?;
+                let line = crate::system_load::disk_line(
+                    reading,
+                    theme,
+                    Some(super::metrics::glyph_width(font)),
+                    crate::config::status_bar::Detail::Detailed,
+                )?;
+                Some((line, reading, host.clone()))
+            });
         let lines = 1.
             + if load_line.is_some() { 1. } else { 0. }
-            + if gpu_line.is_some() { 1. } else { 0. };
+            + if gpu_line.is_some() { 1. } else { 0. }
+            + if disk_line.is_some() { 1. } else { 0. };
         // The layout decides whether headers have a mark; the setting turns it off.
         let origin = (self.config.show_device_icons && self.config.layout.mode.device_icons())
-            .then(|| crate::endpoint::origin::Origin::of(&endpoint.connection.target));
+            .then(|| crate::endpoint::origin::Origin::of_endpoint(endpoint));
         let icon_size = (font.size * 0.9).round();
         let icon_room = origin.map_or(0., |_| icon_size + host_gap);
-        let label_width = (label_width - icon_room).max(0.);
+        let drop_key = super::DropRowKey::Host(endpoint_id.clone());
+        let drop_bg = (!pinned).then(|| self.inline_drop_bg(&drop_key)).flatten();
+        let drop_controls = (!pinned)
+            .then(|| self.inline_drop_controls(&drop_key, cx))
+            .flatten();
+        let drop_room = drop_controls
+            .as_ref()
+            .map_or(0., |(width, _)| width + host_gap);
+        let label_width = (label_width - icon_room - drop_room).max(0.);
         div()
             .id(SharedString::from(format!("{prefix}host-{endpoint_id}")))
             .debug_selector(|| format!("{prefix}host-{endpoint_id}"))
@@ -203,12 +240,6 @@ impl SheprdWindow {
             // hover group.
             // A carried header is a card lifted over the headers it passes.
             .map(|row| {
-                let mark = wash::HostMark::resolve(
-                    &self.config.sidebar_style,
-                    &endpoint.label,
-                    selected,
-                    theme,
-                );
                 let key = format!("{prefix}host-{endpoint_id}");
                 if !pinned
                     && self
@@ -247,6 +278,7 @@ impl SheprdWindow {
                     this.menu.opening_right_click = this.menu.page == Some(crate::menu::Page::Host);
                 }),
             )
+            .children(drop_bg)
             .child(
                 div()
                     .row()
@@ -285,6 +317,7 @@ impl SheprdWindow {
                     .when_some(origin, |row, origin| {
                         row.child(origin_mark(
                             origin,
+                            origin.tooltip(endpoint),
                             format!("{prefix}host-origin-{endpoint_id}"),
                             icon_size,
                             if endpoint.enabled {
@@ -336,6 +369,7 @@ impl SheprdWindow {
                         },
                     )
                     .when_some(update, |row, (_, pill)| row.child(pill))
+                    .when_some(drop_controls, |row, (_, controls)| row.child(controls))
                     .when(muted, |row| {
                         row.child(
                             crate::icons::muted(theme, muted_size)
@@ -348,12 +382,66 @@ impl SheprdWindow {
                             .size(px(dot))
                             .flex_none()
                             .rounded_full()
-                            .bg(rgb(if endpoint.live.status.is_connected() {
+                            .bg(rgb(if connected {
                                 crate::menu::online(theme)
                             } else {
                                 theme.muted
                             })),
-                    ),
+                    )
+                    .when(show_new, |row| {
+                        let accent = theme.primary();
+                        let hint: SharedString =
+                            crate::i18n::fl!("new-space-on-host", host = endpoint_label.as_str())
+                                .into();
+                        let (foreground, surface) = (theme.foreground, theme.surface);
+                        let plus_size = (font.size * 0.85).round().max(10.);
+                        let targeted_bg =
+                            crate::config::mix(theme.sidebar_background(), accent, 18);
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "{prefix}host-new-{endpoint_id}"
+                                )))
+                                .debug_selector(|| format!("{prefix}host-new-{endpoint_id}"))
+                                .role(Role::Button)
+                                .aria_label(hint.clone())
+                                .size(px(new_btn_size))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(crate::config::corners::SMALL))
+                                .when(new_targeted, |btn| btn.bg(rgb(targeted_bg)))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme.active)))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::usage::Hint {
+                                        text: hint.clone(),
+                                        foreground,
+                                        surface,
+                                    })
+                                    .into()
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_new_space_modal(Some(&new_id), window, cx);
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/plus.svg")
+                                        .size(px(plus_size))
+                                        .flex_none()
+                                        .text_color(rgb(if new_targeted {
+                                            accent
+                                        } else {
+                                            theme.muted
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .when_some(load_line.zip(host), |row, (reading, host)| {
                 row.child(
@@ -382,6 +470,22 @@ impl SheprdWindow {
                             "{prefix}host-gpu-{endpoint_id}"
                         )))
                         .debug_selector(|| format!("{prefix}host-gpu-{endpoint_id}"))
+                        .h(px(line_height(font)))
+                        .row()
+                        .items_center()
+                        .ps(px(arrow_width + host_gap + icon_room))
+                        .overflow_hidden()
+                        .child(line)
+                        .tooltip(crate::system_load::tooltip(reading, &host, theme)),
+                )
+            })
+            .when_some(disk_line, |row, (line, reading, host)| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "{prefix}host-disk-{endpoint_id}"
+                        )))
+                        .debug_selector(|| format!("{prefix}host-disk-{endpoint_id}"))
                         .h(px(line_height(font)))
                         .row()
                         .items_center()
@@ -474,7 +578,8 @@ impl SheprdWindow {
         } else {
             &endpoint.live
         };
-        let tally = crate::devices_overview::online_tally(endpoint, live, &self.sessions(index))?;
+        let tally =
+            crate::devices_overview::online_tally(endpoint, live, &self.shown_sessions(index))?;
         Some(format!("{}/{}", tally.working, tally.total()))
     }
 
@@ -511,9 +616,11 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let endpoint = self.endpoints.get(pinned.host)?;
+        let selected = pinned.host == self.selected_endpoint;
+        let host_mark = self.sidebar_host_marks();
         let row = self.host_row(
             endpoint,
-            pinned.host == self.selected_endpoint,
+            (selected, host_mark(endpoint, selected)),
             look,
             width,
             true,

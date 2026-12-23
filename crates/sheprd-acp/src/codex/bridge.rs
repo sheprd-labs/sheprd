@@ -9,7 +9,7 @@ use std::{
 use acp::v1 as wire;
 use serde_json::{Value, json};
 
-use super::{approval, background, background::Background, items, settings::Settings};
+use crate::codex::{approval, background, background::Background, items, settings::Settings};
 use crate::{
     harness::{Out, Translator, out, steer},
     project::{STOP_METHOD, Tag},
@@ -17,16 +17,19 @@ use crate::{
 };
 
 mod commands;
+mod slash;
 
 /// What a request to Codex is waiting for.
 #[derive(Debug)]
 enum Pending {
     Initialize,
     Models,
+    Skills,
     /// `thread/start` or `thread/resume`, answering `session/new` or `load`.
     Thread(wire::RequestId),
-    /// `turn/start`, answering nothing itself: the turn ends the prompt.
-    Turn,
+    /// A turn ends the prompt. Only an accepted start can name its thread.
+    Turn(Option<String>),
+    SetName,
     /// `turn/steer`, answering the session's steered prompt `prompt`.
     Steer {
         acp: wire::RequestId,
@@ -47,20 +50,27 @@ struct Opening {
 
 #[derive(Debug, Default)]
 pub(super) struct Bridge {
+    fork: Option<sheprd_chat_protocol::thread::continuation::CodexPoint>,
     asks: HashMap<i64, approval::Ask>,
     background: Background,
     commands: commands::Commands,
+    cwd: String,
+    skills: HashSet<String>,
     /// Codex's `model/list`, kept until the thread opens.
     models: Option<Value>,
+    /// Only a fresh, unnamed thread may take its first prompt's title.
+    needs_name: bool,
     next_id: i64,
     next_request: i64,
     opening: Option<Opening>,
+    patch: Option<String>,
     pending: HashMap<i64, Pending>,
     /// A thread opened before `model/list` answered, finished once it has.
     opened: Option<(wire::RequestId, Value)>,
     /// The running `session/prompt`, answered when its turn completes.
     prompt: Option<wire::RequestId>,
     ready: bool,
+    reset_ms: Option<u64>,
     settings: Settings,
     /// Items whose text came in pieces, so their whole text is not shown
     /// again.
@@ -107,9 +117,8 @@ impl Translator for Bridge {
                 };
                 self.asks
                     .remove(&id)
-                    .map(|ask| Out::Harness(ask.answer(&result)))
-                    .into_iter()
-                    .collect()
+                    .map(|ask| ask.answer(self.session(), &result))
+                    .unwrap_or_default()
             }
             Inbound::Notification { .. } | Inbound::Closed(_) => Vec::new(),
         }
@@ -129,6 +138,13 @@ impl Translator for Bridge {
 }
 
 impl Bridge {
+    pub(super) fn for_fork(point: sheprd_chat_protocol::thread::continuation::CodexPoint) -> Self {
+        Self {
+            fork: Some(point),
+            ..Self::default()
+        }
+    }
+
     fn call(&mut self, method: &str, params: Value, pending: Pending) -> Out {
         self.next_id += 1;
         self.pending.insert(self.next_id, pending);
@@ -189,12 +205,23 @@ impl Bridge {
         if self.models.is_none() {
             outs.push(self.call("model/list", json!({}), Pending::Models));
         }
+        self.cwd.clone_from(&opening.cwd);
+        self.needs_name = opening.resume.is_none() && self.fork.is_none();
         let (method, params) = match &opening.resume {
             Some(thread) => (
                 "thread/resume",
                 json!({"threadId": thread, "cwd": opening.cwd}),
             ),
-            None => ("thread/start", json!({"cwd": opening.cwd})),
+            None => match self.fork {
+                Some(point) => (
+                    "thread/fork",
+                    json!({
+                        "threadId":point.session, "lastTurnId":point.turn,
+                        "cwd":opening.cwd, "excludeTurns":false,
+                    }),
+                ),
+                None => ("thread/start", json!({"cwd": opening.cwd})),
+            },
         };
         outs.push(self.call(method, params, Pending::Thread(opening.acp)));
         outs
@@ -210,17 +237,30 @@ impl Bridge {
                 Err(out::failure("A turn is already running.")),
             )];
         }
-        let Ok(request) = serde_json::from_value::<wire::PromptRequest>(params.clone()) else {
+        let Ok(mut request) = serde_json::from_value::<wire::PromptRequest>(params.clone()) else {
             return vec![out::reply(id, Err(wire::Error::invalid_params()))];
         };
         self.prompt = Some(id);
+        self.reset_ms = None;
         self.interrupting = false;
         self.tokens = None;
+        self.patch = None;
+        if let Some(out) = self.slash(&mut request.prompt) {
+            return vec![out];
+        }
         let input: Vec<Value> = request.prompt.iter().filter_map(input).collect();
         let mut turn = self.settings.turn();
         turn.insert("threadId".to_owned(), json!(thread));
         turn.insert("input".to_owned(), Value::Array(input));
-        vec![self.call("turn/start", Value::Object(turn), Pending::Turn)]
+        let title = match request
+            .meta
+            .as_mut()
+            .and_then(|meta| meta.remove(crate::codex::PROMPT_TITLE))
+        {
+            Some(Value::String(title)) => Some(title),
+            _ => None,
+        };
+        vec![self.call("turn/start", Value::Object(turn), Pending::Turn(title))]
     }
 
     /// Adds a prompt to the running turn, which Codex reads at its next
@@ -322,8 +362,8 @@ impl Bridge {
                 self.models = Some(result.unwrap_or(Value::Null));
                 self.opened
                     .take()
-                    .map(|(acp, thread)| self.thread_opened(acp, &thread))
                     .into_iter()
+                    .flat_map(|(acp, thread)| self.thread_opened(acp, &thread))
                     .collect()
             }
             Pending::Thread(acp) => match result {
@@ -331,11 +371,26 @@ impl Bridge {
                     self.opened = Some((acp, thread));
                     Vec::new()
                 }
-                Ok(thread) => vec![self.thread_opened(acp, &thread)],
+                Ok(thread) => self.thread_opened(acp, &thread),
                 Err(message) => vec![out::reply(acp, Err(out::failure(message)))],
             },
-            Pending::Turn => match result {
-                Ok(started) => self.turn_started(started.pointer("/turn/id")),
+            Pending::Skills => vec![self.palette(&result.unwrap_or(Value::Null))],
+            Pending::SetName => Vec::new(), // Older servers may not support naming.
+            Pending::Turn(title) => match result {
+                Ok(started) => {
+                    let mut outs = self.turn_started(started.pointer("/turn/id"));
+                    if self.needs_name
+                        && let Some(name) = title
+                    {
+                        self.needs_name = false;
+                        outs.push(self.call(
+                            "thread/name/set",
+                            json!({"threadId": self.session(), "name": name}),
+                            Pending::SetName,
+                        ));
+                    }
+                    outs
+                }
                 Err(message) => {
                     self.commands.clear();
                     self.prompt
@@ -369,18 +424,46 @@ impl Bridge {
         }
     }
 
-    fn thread_opened(&mut self, acp: wire::RequestId, thread: &Value) -> Out {
+    fn thread_opened(&mut self, acp: wire::RequestId, thread: &Value) -> Vec<Out> {
         let id = thread
             .pointer("/thread/id")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if let Some(point) = self.fork {
+            let last = thread
+                .pointer("/thread/turns")
+                .and_then(Value::as_array)
+                .and_then(|turns| turns.last());
+            if id
+                .parse::<uuid::Uuid>()
+                .is_ok_and(|child| child != point.session)
+                && thread.pointer("/thread/forkedFromId") == Some(&json!(point.session))
+                && last.is_some_and(|turn| {
+                    turn["id"] == json!(point.turn) && turn["status"] == "completed"
+                })
+            {
+                self.fork = None;
+            } else {
+                return vec![out::reply(
+                    acp,
+                    Err(out::failure(
+                        "Codex did not confirm the selected response. The fork cannot be used.",
+                    )),
+                )];
+            }
+        }
         self.thread = Some(id.to_owned());
+        self.needs_name &= thread["thread"]["name"].is_null();
         self.commands.clear();
         self.settings = Settings::new(self.models.as_ref().unwrap_or(&Value::Null), thread);
-        out::reply(
-            acp,
-            out::opened(id, Some(self.settings.modes()), &self.settings.options()),
-        )
+        vec![
+            out::reply(
+                acp,
+                out::opened(id, Some(self.settings.modes()), &self.settings.options()),
+            ),
+            self.palette(&Value::Null),
+            self.list_skills(),
+        ]
     }
 
     fn turn_started(&mut self, turn: Option<&Value>) -> Vec<Out> {
@@ -389,6 +472,7 @@ impl Bridge {
         };
         if self.turn.as_deref() != Some(turn) {
             self.commands.clear();
+            self.patch = None;
             self.turn = Some(turn.to_owned());
         }
         if std::mem::take(&mut self.interrupting) {
@@ -405,8 +489,9 @@ impl Bridge {
             }))];
         };
         self.next_request += 1;
+        let request = wire::RequestPermissionRequest::new(self.session().to_owned(), call, options)
+            .meta(ask.meta());
         self.asks.insert(self.next_request, ask);
-        let request = wire::RequestPermissionRequest::new(self.session().to_owned(), call, options);
         vec![out::ask(
             self.next_request,
             "session/request_permission",
@@ -415,6 +500,25 @@ impl Bridge {
     }
 
     fn notification(&mut self, method: &str, params: &Value) -> Vec<Out> {
+        if method == "skills/changed"
+            && self.thread.is_some()
+            && !self.pending.values().any(|p| matches!(p, Pending::Skills))
+        {
+            return vec![self.list_skills()];
+        }
+        if method == "account/updated" {
+            // A new login cannot inherit consent for the previous account.
+            self.reset_ms = None;
+            return vec![limit_update(None)];
+        }
+        if method == "account/rateLimits/updated" {
+            self.reset_ms = quota_reset(&params["rateLimits"]);
+            return if self.prompt.is_none() {
+                vec![limit_update(self.reset_ms)]
+            } else {
+                Vec::new()
+            };
+        }
         let thread = params.get("threadId").and_then(Value::as_str);
         if let Some(thread) = thread.filter(|thread| Some(*thread) != self.thread.as_deref()) {
             return self.child(method, params, thread);
@@ -422,6 +526,10 @@ impl Bridge {
         let session = self.session().to_owned();
         let text = |key: &str| params.get(key).and_then(Value::as_str);
         match method {
+            "thread/name/updated" => {
+                self.needs_name = false;
+                Vec::new()
+            }
             "item/agentMessage/delta"
             | "item/reasoning/summaryTextDelta"
             | "item/reasoning/textDelta" => {
@@ -439,7 +547,20 @@ impl Bridge {
             "item/started" => self.item_started(params),
             "item/completed" => self.item_completed(params),
             "turn/started" => self.turn_started(params.pointer("/turn/id")),
-            "turn/completed" if self.ends_turn(params) => self.turn_completed(params.get("turn")),
+            "turn/completed" if self.ends_turn(params) => self.turn_completed(params),
+            "turn/diff/updated" => {
+                // Each update replaces the entire patch. An oversized replacement
+                // must invalidate the previous one instead of showing a stale diff.
+                if self.prompt.is_some()
+                    && self.turn.is_some()
+                    && text("turnId") == self.turn.as_deref()
+                {
+                    self.patch = text("diff")
+                        .filter(|patch| patch.len() <= crate::project::MAX_ENTRY_TEXT)
+                        .map(str::to_owned);
+                }
+                Vec::new()
+            }
             "turn/plan/updated" => vec![out::update(
                 &session,
                 wire::SessionUpdate::Plan(items::plan(params)),
@@ -450,10 +571,18 @@ impl Bridge {
                 wire::NoticeSeverity::Info,
                 "Codex compacted the conversation.",
             )],
+            // Refused for want of a login, the turn's failure says how to
+            // sign in; Codex's own reports of the refusal would only repeat it.
+            "warning" if text("message").is_some_and(|message| message.contains(UNAUTHORIZED)) => {
+                Vec::new()
+            }
             "warning" => text("message")
                 .map(|message| out::notice(&session, wire::NoticeSeverity::Warning, message))
                 .into_iter()
                 .collect(),
+            "error" if unauthorized(params.get("error")) => Vec::new(),
+            // The prompt reply owns recovery and any final error notice.
+            "error" if self.prompt.is_some() && network_error(&params["error"]) => Vec::new(),
             "error" if params.get("willRetry") != Some(&Value::Bool(true)) => params
                 .pointer("/error/message")
                 .and_then(Value::as_str)
@@ -602,7 +731,18 @@ impl Bridge {
         )]
     }
 
-    fn turn_completed(&mut self, turn: Option<&Value>) -> Vec<Out> {
+    fn turn_completed(&mut self, params: &Value) -> Vec<Out> {
+        let turn = params.get("turn");
+        // Legacy completions may omit ids. Keep their reset information,
+        // but require positive correlation before offering another provider.
+        let matched = self
+            .thread
+            .as_deref()
+            .is_some_and(|thread| !thread.is_empty() && params["threadId"] == thread)
+            && self
+                .turn
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && params["turn"]["id"] == id);
         let mut outs = self.tick();
         let backgrounded = self.background.turn_ended();
         outs.extend(
@@ -620,26 +760,120 @@ impl Bridge {
         let status = turn
             .and_then(|turn| turn.get("status"))
             .and_then(Value::as_str);
+        let error = turn.and_then(|turn| turn.get("error"));
         let result = match status {
             Some("interrupted") => Ok(wire::StopReason::Cancelled),
-            Some("failed") => Err(turn
-                .and_then(|turn| turn.pointer("/error/message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Codex's turn failed.")
-                .to_owned()),
+            Some("failed") if unauthorized(error) => Err(out::sign_in(UNAUTHORIZED)),
+            Some("failed") => Err(out::failure(
+                error
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Codex's turn failed."),
+            )),
             _ => Ok(wire::StopReason::EndTurn),
         };
         let result = match result {
             Ok(stop) => out::to_value(&wire::PromptResponse::new(stop)).map(|mut response| {
+                if status == Some("completed")
+                    && let Some(turn_id) =
+                        turn.and_then(|turn| turn.get("id")).and_then(Value::as_str)
+                    && turn_id.parse::<uuid::Uuid>().is_ok()
+                {
+                    response["sheprdCodexTurn"] = json!(turn_id);
+                }
+                if let Some(patch) = self.patch.take() {
+                    response["sheprdTurnPatch"] = Value::String(patch);
+                }
                 if let Some(tokens) = self.tokens.take() {
                     response["usage"] = tokens;
                 }
                 response
             }),
-            Err(message) => Err(out::failure(message)),
+            Err(error) => Err(error),
         };
+        let result = result.map_err(|mut failure| {
+            if error.is_some_and(|e| e["codexErrorInfo"] == "usageLimitExceeded") {
+                failure.data = Some(json!({
+                    "sheprd_codex_limit": true,
+                    "matched_turn": matched,
+                    "reset_ms": self.reset_ms.take()
+                }));
+            } else if let Some(error) = error {
+                failure.data = Some(json!({"sheprd_network": network_error(error)}));
+            }
+            failure
+        });
         outs.push(out::reply(id, result));
         outs
+    }
+}
+
+fn limit_update(reset_ms: Option<u64>) -> Out {
+    Out::Session(Inbound::Notification {
+        method: "sheprd/codexLimit".into(),
+        params: json!({"reset_ms":reset_ms}),
+    })
+}
+
+// Only an exhausted window from this turn's app-server account can supply
+// the deadline. All exhausted windows must have reset before we can try.
+fn quota_reset(limits: &Value) -> Option<u64> {
+    if limits
+        .get("limitId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id != "codex")
+    {
+        return None;
+    }
+    let mut latest = None;
+    for key in ["primary", "secondary"] {
+        let window = &limits[key];
+        if window.is_null() {
+            continue;
+        }
+        if window["usedPercent"].as_f64()? >= 100.0 {
+            let ms = window["resetsAt"].as_u64()?.checked_mul(1000)?;
+            latest = Some(latest.unwrap_or(0u64).max(ms));
+        }
+    }
+    latest
+}
+
+/// What the model's server answers a request without a valid login.
+const UNAUTHORIZED: &str = "401 Unauthorized";
+
+fn network_error(error: &Value) -> bool {
+    // A server that returned an HTTP status was reachable. Keep login,
+    // rate limits and other server refusals on their normal paths.
+    let info = &error["codexErrorInfo"];
+    if info == "usageLimitExceeded" || unauthorized(Some(error)) {
+        return false;
+    }
+    for kind in [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ] {
+        if let Some(details) = info[kind].as_object() {
+            return details.get("httpStatusCode").is_none_or(Value::is_null);
+        }
+    }
+    ["message", "additionalDetails"].iter().any(|key| {
+        error[key]
+            .as_str()
+            .is_some_and(crate::session::network::disconnected)
+    })
+}
+
+/// Whether Codex's `error` is the model's server refusing its credentials:
+/// none signed in, or a login that expired or was revoked.
+fn unauthorized(error: Option<&Value>) -> bool {
+    match error.and_then(|error| error.get("codexErrorInfo")) {
+        Some(Value::String(kind)) => kind == "unauthorized",
+        Some(Value::Object(kinds)) => kinds
+            .values()
+            .any(|kind| kind.get("httpStatusCode").and_then(Value::as_u64) == Some(401)),
+        _ => false,
     }
 }
 

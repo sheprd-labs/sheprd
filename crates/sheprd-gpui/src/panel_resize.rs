@@ -6,10 +6,11 @@ mod grip;
 
 use gpui::{prelude::*, *};
 
+use grip::Across;
 pub(crate) use grip::{Grip, GripHold, THICKNESS as GRIP_THICKNESS};
 
-/// How wide the grabbable edge is, laid over the panel's border.
-const HANDLE: f32 = 6.;
+/// The panel's resize strip is independent of the scrollbar grab width.
+pub(crate) const HANDLE: f32 = 16.;
 /// The share of the surrounding space a panel may take.
 const MAX_SHARE: f32 = 0.6;
 /// A stored width beyond this is not a real panel.
@@ -39,9 +40,7 @@ impl Side {
 pub(crate) enum PanelDrag {
     /// The notes beside a review; they share their width with a page's.
     ReviewNotes,
-    /// The notes beside an annotated page; only builds that show pages
-    /// annotate them.
-    #[cfg(any(target_os = "macos", windows))]
+    /// The notes beside an annotated page.
     PageNotes,
     /// The settings window's section list.
     SettingsNavigation,
@@ -150,15 +149,29 @@ pub(crate) fn handle(
     drag: PanelDrag,
     reset: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Grip {
-    let handle = grip(id, drag, reset);
     // Inside the panel's edge: a panel that slides open clips its overflow.
-    Grip::new(
-        Axis::Horizontal,
-        match side {
-            Side::Right => handle.left_0(),
-            Side::Left => handle.right_0(),
-        },
-    )
+    // The line lights the border itself, at the band's outer side.
+    let (handle, across) = match side {
+        Side::Right => (grip(id, drag, 0., reset).left_0(), Across::Start),
+        Side::Left => (grip(id, drag, HANDLE, reset).right_0(), Across::End),
+    };
+    Grip::new(Axis::Horizontal, handle).line(across)
+}
+
+/// The edge to drag, laid just outside the panel's border, over the padding
+/// of what it sits beside, for a panel that keeps its own scrollbar flush
+/// with that border. Only for a panel that never clips its overflow.
+pub(crate) fn outer_handle(
+    id: &'static str,
+    side: Side,
+    drag: PanelDrag,
+    reset: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Grip {
+    let (handle, across) = match side {
+        Side::Right => (grip(id, drag, HANDLE, reset).left(px(-HANDLE)), Across::End),
+        Side::Left => (grip(id, drag, 0., reset).right(px(-HANDLE)), Across::Start),
+    };
+    Grip::new(Axis::Horizontal, handle).line(across)
 }
 
 /// A line to drag at `x` within its `relative()` container, such as the one
@@ -171,15 +184,32 @@ pub(crate) fn divider(
 ) -> Grip {
     Grip::new(
         Axis::Horizontal,
-        grip(id, drag, reset).left(x - px(HANDLE / 2.)),
+        grip(id, drag, HANDLE / 2., reset).left(x - px(HANDLE / 2.)),
     )
+    .line(Across::Middle)
+}
+
+/// How far from the edge's line, across its band, the pointer took hold of
+/// the edge being dragged.
+#[derive(Default)]
+struct Grab(Pixels);
+
+impl Global for Grab {}
+
+/// Where the edge a drag holds is: the pointer's x less where on the band it
+/// took hold, so the edge stays under the pointer rather than jumping to it
+/// however far into the wide band the press landed.
+pub(crate) fn edge_x(event: &DragMoveEvent<PanelDrag>, cx: &App) -> Pixels {
+    let grab = cx.try_global::<Grab>().map_or(px(0.), |grab| grab.0);
+    event.event.position.x - grab
 }
 
 /// The grabbable strip both share: the sidebar's cursor, a drag of `drag`,
-/// and `reset` on a double-click.
+/// and `reset` on a double-click. The edge's line runs `line` across it.
 fn grip(
     id: &'static str,
     drag: PanelDrag,
+    line: f32,
     reset: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()
@@ -192,17 +222,25 @@ fn grip(
         .cursor(CursorStyle::ResizeLeftRight)
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             cx.stop_propagation();
+            // Where it was pressed, until the drag starts and knows the band.
+            cx.set_global(Grab(event.position.x));
             if event.click_count == 2 {
                 reset(event, window, cx);
             }
         })
-        .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView))
+        .on_drag(drag, move |_, offset, window, cx| {
+            // The drag starts once the pointer has moved off the press, and
+            // `offset` is from the band to the pointer there.
+            let band = window.mouse_position().x - offset.x;
+            let pressed = cx.try_global::<Grab>().map_or(band, |grab| grab.0);
+            cx.set_global(Grab(pressed - band - px(line)));
+            cx.new(|_| EmptyView)
+        })
 }
 
 impl crate::SheprdWindow {
     /// The notes panels' width in this window, for a page's panel, which
-    /// slides open at this width; only builds that show pages have one.
-    #[cfg(any(target_os = "macos", windows))]
+    /// slides open at this width.
     pub(crate) fn notes_panel_width(&self) -> f32 {
         self.notes_width.width(self.viewport_width)
     }
@@ -212,7 +250,6 @@ impl crate::SheprdWindow {
     fn window_panel(&mut self, drag: PanelDrag) -> Option<(&mut PanelWidth, Side)> {
         match drag {
             PanelDrag::ReviewNotes => Some((&mut self.notes_width, Side::Right)),
-            #[cfg(any(target_os = "macos", windows))]
             PanelDrag::PageNotes => Some((&mut self.notes_width, Side::Right)),
             PanelDrag::ReviewFiles => Some((&mut self.review_files_width, Side::Left)),
             PanelDrag::ModPanel => Some((&mut self.mod_panel_width, Side::Right)),
@@ -225,7 +262,6 @@ impl crate::SheprdWindow {
     fn panel_at(&self, drag: PanelDrag) -> Option<(PanelWidth, Side)> {
         match drag {
             PanelDrag::ReviewNotes => Some((self.notes_width, Side::Right)),
-            #[cfg(any(target_os = "macos", windows))]
             PanelDrag::PageNotes => Some((self.notes_width, Side::Right)),
             PanelDrag::ReviewFiles => Some((self.review_files_width, Side::Left)),
             PanelDrag::ModPanel => Some((self.mod_panel_width, Side::Right)),
@@ -268,7 +304,7 @@ impl crate::SheprdWindow {
                 cx.listener(move |this, event: &DragMoveEvent<PanelDrag>, _, cx| {
                     if *event.drag(cx) == drag
                         && this.window_panel(drag).is_some_and(|(width, side)| {
-                            width.drag(side, event.bounds, event.event.position.x)
+                            width.drag(side, event.bounds, edge_x(event, cx))
                         })
                     {
                         cx.notify();

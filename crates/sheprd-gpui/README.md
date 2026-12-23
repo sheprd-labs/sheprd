@@ -1,6 +1,6 @@
 # Sheprd Native Workspace
 
-A GPUI 0.3.10 (`gpui-pre`) workspace for terminals and AI agents on local,
+A GPUI 0.3.0 workspace for terminals and AI agents on local,
 SSH, and cloud machines, with macOS support, Linux x86_64/ARM64 builds, and
 a Windows build with native CI coverage. See [Windows](#windows) for what is
 unavailable there. It supports existing Herdr 1 sessions and
@@ -95,7 +95,7 @@ device picker. Startup, disconnection, and operation errors remain in the status
 
 ## Speaking voices
 
-Settings > Voice shows the active provider. Click Change to choose ElevenLabs, OpenAI, Deepgram or OpenRouter in the provider sheet and connect your account. Choose a voice, preview it and select Use This Voice. Read aloud beside a chat reply sends its text to the selected provider. Playback starts as MP3 packets arrive. Stop reading cancels both playback and the download. Selecting a different reply switches to that reply. Wispr Flow on Mac or Windows dictates into the focused composer using its configured shortcut.
+Settings > Voice shows the active provider. Click Change to choose ElevenLabs, OpenAI, Gemini, Deepgram or OpenRouter in the provider sheet and connect your account. Choose a voice, preview it and select Use This Voice. Read aloud beside a chat reply sends its text to the selected provider. Playback starts with the first audio to arrive. Each provider uses its quickest model, and OpenAI, Deepgram and Gemini send bare 16-bit samples, which start sooner than MP3. Stop reading cancels both playback and the download. Selecting a different reply switches to that reply. Wispr Flow on Mac or Windows dictates into the focused composer using its configured shortcut.
 
 OpenRouter supports browser sign-in with PKCE. The other speech APIs use a personal API key. New direct iOS pairings copy the active voice and credential if the other side has none. Disconnect removes the local copy. Revoke the key at the provider to invalidate all copies.
 
@@ -145,6 +145,12 @@ keeps its name, a tab without an agent or a title keeps its number, and the
 rename and close dialogs keep the daemon's label. The phone keeps the
 daemon's label too.
 
+A tab's or pane's right-click menu ends with its terminal backend, such as
+Herdr 1, Herdr 2, or tmux, or T3 Code for a T3 Code chat; a tab's names its
+focused pane's. To also draw it over the tab's lower-right corner, turn on
+**Show the backend in a tab's corner** in **Settings > Tabs & panes > Layout**,
+or run `sheprd config set tab_labels.backend true`.
+
 Normal launches restore the main windows left open at quit, including each
 window's size and screen position, using the current launch's connection options.
 Closing an individual window removes it from the saved set; closing the final
@@ -153,16 +159,26 @@ the last open main window. Fullscreen windows restore to their normal rectangle.
 Each window reopens on the display it was on; if that display is disconnected,
 it opens on the primary display, resized and moved to fit. Logs windows
 are not restored. Geometry is stored in `window-state.json` under
-`$XDG_STATE_HOME/herdr/gpui`, or `~/.local/state/herdr/gpui` by default
-(`%LOCALAPPDATA%\herdr\gpui` on Windows when `HOME` is unset). Native
+`$XDG_STATE_HOME/sheprd/app`, or `~/.local/state/sheprd/app` by default
+(`%LOCALAPPDATA%\sheprd\app` on Windows when `HOME` is unset). Native
 test modes skip this state. Up to 64 main windows are restored.
 
-The Rust GitHub updater verifies signed archive manifests and presents a shared
-GPUI panel through **app updates** in the sidebar menu or **Herdr > Check for
-Updates...**. Background offers change the status version label without taking
-focus. **Download** and **Install Update** are separate approvals; closing the
-panel does not cancel work. Explicit **Cancel** requests cancellation.
-The panel shows archive download progress and an animated bar for work without a
+Versions before this kept Sheprd's state in Herdr's folder, `herdr/gpui` and
+`herdr/acp` for chats. On macOS and Linux the first new Sheprd program to run
+moves them to `sheprd/app` and `sheprd/chats` in one step and leaves links at
+the old paths, which running chats, daemons, and older versions still use. On
+Windows, or when they cannot be moved in one step, the folders stay where they
+are and Sheprd keeps using them.
+
+The Rust GitHub updater verifies signed archive manifests. Open the separate,
+resizable **App Updates** window from the status bar version, the sidebar menu,
+or **Check for Updates...**. You can keep using the workspace while it is open.
+By default, background checks highlight **Update available** in the lower
+right without taking focus. Click it to review the release. **Download** and
+**Install Update** are separate approvals. To allow automatic installation
+and restart, enable **Settings > General > Automatically install updates**.
+Closing the window leaves work running. **Cancel** requests cancellation.
+The window shows archive download progress and an animated bar for work without a
 known percentage. Homebrew-managed installs use `brew upgrade --cask` on their cask;
 if the installed version is behind the offer, `brew update` refreshes metadata
 before one retry. Linux distribution installs download the signed package matching
@@ -264,8 +280,12 @@ height, Settings and Sessions keep their shortcuts and palette entries, and
 
 The current session has an accent highlight; status dots and delete icons stay
 aligned across rows. The **Add session…** row has no status dot.
-Session and worktree context-menu actions share right-aligned 14-pixel icons
-in 24-pixel slots. Trash buttons have a separate high-contrast hover background,
+Right-click a worktree to copy its branch name or choose **New**, **Delete**,
+**Rename**, or **Close** in one fixed row. Delete opens the checkout removal
+confirmation and is disabled on main checkouts. Close keeps the checkout.
+Rename edits the name at the menu anchor. The pull request card follows the
+shortcuts, above secondary actions including chat, fan-out, folder reveal,
+scripts and Teleport when available. Trash buttons have a separate high-contrast hover background,
 including on highlighted session rows.
 
 Each section offers **Add session…**, opening a centered modal. Enter a name and choose **Create and connect**
@@ -385,13 +405,18 @@ edits only the local catalog: the host's own Herdr keeps running. When the
 device has its own GitHub sign-in, the confirmation also offers to delete it,
 since its account panel goes away with the device. Local's menu offers neither.
 
-**Pause device**, in the same menu of an SSH or cloud device, keeps the device
+The power switch in the header of an SSH or cloud device's menu (**Pause device** / **Resume device**) keeps the device
 listed but stops connecting to it: its header turns grey and says *paused*,
-its workspaces leave the sidebar, and nothing on it notifies. Choosing it
-again resumes the connection. It is the catalog's `enabled` flag, so an SSH
+its workspaces leave the sidebar, and nothing on it notifies. Switching it
+back on resumes the connection. It is the catalog's `enabled` flag, so an SSH
 device's pause is `herdr machine disable` (resume, `enable`); the host's own
-Herdr and its terminals keep running either way. `sheprd host pause|resume
-HOST` does the same from a pane.
+Herdr and its terminals keep running either way. When devices are grouped by
+tag, each section heading also offers a pause/resume button that pauses or
+resumes every saved SSH and cloud device in that group at once. The sidebar
+heading and Local's context menu also offer **Pause all but local** to pause or
+resume every saved remote device at once while leaving Local connected.
+`sheprd host pause|resume HOST`, `sheprd host pause|resume --tag TAG`, and
+`sheprd host pause|resume --all` do the same from a pane.
 
 A cloud device's header (Azure, Boat, boxd, Coder, Container, Daytona,
 OpenSandbox, Railway, or Sprites) has a menu too: **Rename…** changes the name the sidebar
@@ -853,6 +878,12 @@ memory only, at most eight at once; one that never ran, or a later run, is
 started from **Run setup script** in the device's sidebar menu or with
 `sheprd cloud setup ID`. Reconnecting never runs it again by itself.
 
+To bring hosts you already have up to what this computer has, SSH hosts
+included, use **Set Up All Hosts…** in the app menu or `sheprd host setup`.
+Its own window reads each host, installs what you tick, then asks for each
+agent's sign-in one host at a time, while the main window stays in use (see
+`docs/cli.md`, Setting up every host).
+
 Each provider is a Cargo feature of `herdr-gpui`, on by default: `boat`, `coder`,
 `daytona`, and `railway`. A build with `--no-default-features` has no Cloud
 Devices section and no provider rows in the device picker; it still accepts
@@ -903,8 +934,9 @@ are refused, and a file the GUI creates is private (`0600`).
 
 ## Configuration
 
-GUI settings live in `$XDG_CONFIG_HOME/herdr/`, falling back to
-`~/.config/herdr/` and, on Windows, to `%APPDATA%\herdr\`. An app opened from
+GUI settings live in `$XDG_CONFIG_HOME/sheprd/`, falling back to
+`~/.config/sheprd/` and, on Windows, to `%APPDATA%\sheprd\` (existing Sheprd
+files in `herdr/` are migrated automatically). An app opened from
 Finder or a desktop launcher does not inherit a shell's `XDG_CONFIG_HOME`, so
 when it has none and no daemon answers at `~/.config/herdr/` (a socket file
 an exited daemon left behind does not count), it asks the login shell for its
@@ -940,6 +972,22 @@ within half a second. Font family, font size, theme, and layout changes apply
 together; invalid edits keep the last valid settings and show a load error.
 Reload waits while a theme preview/save is active. The manual GUI config reload
 action remains available; daemon config reload is separate.
+
+To adjust vertical scrollbars, put either or both of these config-only
+settings above the first table in `config-gpui.local.toml`. Values are whole
+numbers in logical pixels.
+
+```toml
+scrollbar_width = 6        # Resting width, 2–12
+scrollbar_grab_width = 24  # Hover and drag area, 8–48 (default 16)
+```
+
+The default thumb widens from 6 to 11 pixels on hover or drag. Other resting
+widths double up to 12 pixels. Increase `scrollbar_grab_width` to make the thumb
+easier to catch without changing its appearance. The grab area always covers
+at least the expanded thumb and its 2-pixel outer margin. This applies to
+chat, orchestrator, review and Settings. Terminal scrollbars keep a one-column
+grab area to preserve text selection. Update notes display only the resting thumb.
 
 Settings opens a separate, reusable native window with **Appearance, Fonts,
 Indicators, Sound, Notifications, Integrations, Plugins, Code, and General** in
@@ -998,7 +1046,7 @@ fallbacks and unrelated settings in `config-gpui.local.toml`. General retains
 browser-skill installation/removal and configuration paths.
 
 Settings groups its pages: Appearance (Theme, Sidebar, Fonts, Status bar),
-Behaviour (General, Tabs & panes, Code, Notifications), Connect (Integrations,
+Behaviour (General, Tabs & panes, Code, Notifications, Sound), Connect (Integrations,
 Plugins, Cloud devices) and Advanced (Configuration), with a search box above
 them that finds any row. Every row shows whether it is shared with Herdr or
 local to this app. General has **Show listening ports**, **Checkpoint agent
@@ -1007,9 +1055,10 @@ worktrees of merged PRs**, the browser skill and **Install beta releases**.
 Tabs & panes has the tab bar, **Confirm before closing** a tab, pane or
 workspace, **Focus follows mouse** and session restore. Notifications has
 delivery, **Finished notifications**, the in-app toast overrides (a 0-3600
-second delay field), agent sounds with a 0-100% **Volume**, and the status
-indicator style and icon set. An override dropdown's first entry follows
-Herdr's value and removes only the local override. Sidebar has the layout
+second delay field) and Herdr's shared agent sound switch. Sound has a local
+mute switch, **Volume** and a theme picker with previews. An override
+dropdown's first entry follows Herdr's value and removes only the local
+override. Sidebar has the layout
 preset, selection marks, **Device footer**, **Show agents**, **Show search**,
 **Show repository icons**, **Show device icons**, spacing sliders and host
 colours. Theme ends with the window backdrop and terminal padding. Custom sound
@@ -1121,7 +1170,8 @@ sidebar's own marks:
   ringed check when done.
 
 Working always moves, and moving marks turn in step on one shared clock. They
-hold still when the system asks to reduce motion. Drawn icons are about a line
+hold still when the system asks to reduce motion (on macOS, **Reduce motion**
+in System Settings > Accessibility > Display, followed live). Drawn icons are about a line
 tall and replace the dot wherever one shows, tabs and the collapsed sidebar
 included. Herdr's own rows and Orca's cards center them across all of a row's
 lines, and Superset badges its icon slot with them. The **Edge rail** switch at
@@ -1221,12 +1271,24 @@ workspace and terminals, once its GitHub pull request is merged. It is off by
 default because it deletes a checkout without asking. It acts only on this
 machine's daemon, only on linked worktrees, and only when the checkout has no
 uncommitted or untracked files, sits exactly at the pull request's merged head
-commit, and has no agent working or waiting on a prompt. A repository with an
-archive script is left for the delete dialog. The focused workspace opens that
-dialog instead of being removed. The branch is not deleted, and a checkout
+commit, and has no agent working or waiting in any space sharing the checkout.
+Queued prompts and background work such as monitors count as active. A repository
+with an archive script is left for the delete dialog. The focused workspace
+asks first. The suggestion closes if Sheprd detects new work or changes.
+The branch is not deleted, and a checkout
 the daemon finds dirty is never force removed.
-To clean up once without turning that on, click the sparkles button beside the
-sidebar's Spaces heading, shown while the selected device has merged
+Set `auto_pull = true` (**Settings > General > Automatically pull remote Git
+changes**) to periodically fetch configured remotes and fast-forward the main
+branch and all other local branches with a configured upstream in open local
+repositories. Checked-out branches (in the main checkout or linked worktrees)
+fast-forward only when their working tree has no tracked changes, no Git
+operation is in progress, and no agent is working or waiting in that workspace;
+non-checked-out local branches update atomically when strictly behind their
+upstream. Diverged branches and branches with local commits are never
+rewritten. Because commits pushed by anyone with write access to those remotes
+are applied without asking, this setting is off by default.
+To clean up once without turning that on, click the sparkles button in the
+Workspaces header, shown while the selected device has merged
 worktrees, or run **Remove Merged Worktrees** (`remove_merged_worktrees`) from
 the palette or `sheprd run`. One dialog lists them; confirming runs the same
 checks over each, removes the focused one too, and reports how many stayed.
@@ -1249,6 +1311,14 @@ order then follows Herdr's `ui.agent_panel_sort` (`priority` or `grouped`)
 unless it was toggled earlier or a plugin sets the agent view, which keeps the
 header shown while that view is active.
 
+Spaces keeps a local Herdr 1 project in the list when its last terminal tab closes. Select the row to reopen its folder or use **Remove from list**. Explicitly closing a workspace through its menu forgets the project. App-kept workspaces continue to use their shared Spaces document.
+
+On each host, the sidebar groups worktrees by Git's common directory. Two clones with the same remote URL stay separate. After you rename the main checkout on macOS or Linux, a linked worktree may still point to the old directory. With the main checkout open, Sheprd can group the worktree if exactly one open repository has a matching Git registration pointing back to it. This leaves Git's files untouched. If Git itself can no longer open a linked worktree, run `git worktree repair` from the renamed main checkout.
+
+When a parent folder and two direct Git projects are open in the same session, their rows form a foldable group. Two child folder names starting with the parent name and an underscore also qualify. Turn off **Group folders automatically** in **Settings > Sidebar** (`[sidebar] auto_workspace_groups = false`) to group only the folders you list. List parent paths under `[sidebar] workspace_groups` to group their direct children either way. Linked worktrees stay with their checkout, one step under it when the checkout is itself in a folder group. A folded group shows the most urgent status among its members.
+
+Compact rows show local line counts when `[sidebar] change_counts = "local"`.
+
 Turn on **Show Changed panel** in **Settings > Sidebar** to keep the
 **Changed** file list beside the terminals. It follows the focused local Git
 checkout and shows its uncommitted files with added and removed line counts.
@@ -1263,10 +1333,36 @@ placement** in **Settings > Sidebar**, to list each agent under the workspace
 it runs in instead; Spaces then takes the full sidebar height. The collapsed
 rail keeps its own agents section either way.
 
-A search field at the top of the sidebar finds devices, worktrees, and
-branches by name; while it holds text, results grouped by kind replace the
-spaces list. Up and Down move through them, Enter opens one, and Escape
-clears the search. Set top-level `show_sidebar_search = false`, or turn off
+Turn on **Show tab names in Spaces** in **Settings > Sidebar** to use
+each agent's tab label as its row title under the workspace. A distinct pane name
+is kept next to the tab name so agents in a split tab can be told apart.
+Custom agent row templates continue to control their own text.
+
+**Search spaces** spans the sidebar below the Workspaces header. On narrow
+sidebars or with the activity bar off, the header actions sit in a separate
+row above search. The field follows macOS, Windows, or Linux styling (Breeze
+on KDE Plasma, Adwaita elsewhere on Linux). It finds devices, worktrees,
+branches, pull requests, notes, live agent sessions, and synced trace history
+(both session metadata and full-text transcript events from all replicated
+hosts, narrowed to the active device tag tab and device scope). While it holds text, results grouped by
+kind replace the spaces list. Type a pull request's number (`2206`, `#2206`, or `PR 2206`)
+to find the space that holds it: the one on its branch, a closed one that was,
+or one whose chat worked on it. The command palette's rows and the Overview's
+search match the number too. Only pull requests Sheprd already shows are
+searched; typing asks GitHub nothing. Up and Down move through the results,
+Enter opens one, and Escape clears the search.
+
+When nothing matches, Enter or **Ask an agent** starts a temporary chat in a
+new tab that looks for what you meant: a typo, a half-remembered name, or a
+pull request no open space is on. It is told your search and the spaces and
+agents this window lists on every device, looks further with `sheprd`, `gh`,
+and Git when those do not settle it, and answers with links that open what it
+found. In the command palette, Option+Enter (Alt+Enter) asks one whenever the
+results are not what you want. The chat ends by itself after 30 idle minutes,
+and its tab goes with it in Herdr 2; Herdr 1 keeps the tab's shell. See
+[Asking an agent to find something](../../docs/rich-chat.md#asking-an-agent-to-find-something).
+
+Set top-level `show_sidebar_search = false`, or turn off
 **Show search** in **Settings > Sidebar**, to hide it.
 
 In the Normal, Compact, and Comfortable layouts and in Superset, each space's
@@ -1321,8 +1417,9 @@ processor counters, `Win32_OperatingSystem` for memory and uptime, the
 volume holding the user's profile, and `nvidia-smi` when the GPU is shown.
 It needs nothing installed on the host, and ends itself when its SSH
 session does. Other remote systems show it as unavailable. Set top-level `show_system_load = false`, or turn off **Show CPU
-and memory** in Settings, to hide it and stop sampling while no
-[Devices overview](#devices-overview) is open.
+and memory** in Settings, to hide it. Sampling then stops while no
+[Devices overview](#devices-overview) is open, unless `record_capacity`
+keeps it going for the [capacity history](#capacity-history).
 
 GPU and video memory are off by default, with a setting each for the status
 bar and the sidebar. Top-level `show_gpu_load = true`, or **GPU and video
@@ -1341,6 +1438,16 @@ files, and Apple GPUs with `ioreg`, which reports no video memory because it
 is shared; Intel GPUs report no usage without root and are left out. A remote
 host is probed in the same SSH step as its CPU and memory. While the settings
 are both off no GPU tool runs on any host.
+
+Home volume disk space (usage percentage and free space, turning yellow at 80%
+and red at 90% full) is always shown on the Overview host cards, in the Devices
+overview, and in each host's load tooltip. For the status bar and sidebar, it
+is off by default with a setting each: top-level `show_disk_space = true`, or
+**Disk space** in Settings > Status bar, shows the selected host's in the
+status bar (`[status_bar] disk_detail = "compact"` drops the meter);
+`show_sidebar_disk_space = true`, or **Show disk space** in Settings > Sidebar,
+shows each host's on a sidebar line under its load (layouts with detail lines;
+compact ones add a disk gauge after the host's name).
 
 The coffee cup in the status bar keeps this machine's display on and stops it
 from sleeping when idle, for as long as the cup is full; click it again to let
@@ -1362,11 +1469,13 @@ Every five seconds each host runs `ss -ltnp` (Linux) or `lsof -iTCP
 -sTCP:LISTEN` (macOS) in its own shell, this machine's locally, a connected
 remote host's over SSH, and a WSL distribution's through `wsl.exe` (see
 [WSL distributions](#wsl-distributions)), listing only your own processes.
-Windows has neither tool: a Windows SSH host, and this machine on a Windows
-client, run `Get-NetTCPConnection` in a PowerShell kept open (over SSH for a
-host), and read each listening process's environment for its workspace
-through the process's memory, which Windows allows for your own processes
-only. A remote server
+Windows has neither tool: a Windows SSH host runs `Get-NetTCPConnection` in
+a PowerShell kept open over SSH, and this machine on a Windows client reads
+its TCP listener table and its processes inside Sheprd, starting no
+PowerShell, which endpoint protection such as Symantec SONAR blocks when an
+app starts it every few seconds. Either reads each listening process's
+environment for its workspace through the process's memory, which Windows
+allows for your own processes only. A remote server
 always opens at `http://127.0.0.1:<port>` through an SSH tunnel started on the
 first click, never at the address SSH reaches the host by (a Tailscale
 `HostName`, say): `ssh -N -L` from this machine's loopback, with the same
@@ -1428,6 +1537,19 @@ own summary with `herdr notification show`. It does not change sounds, which
 follow the sound settings, and QA previews still appear. Settings > Notifications
 has the same switch, and `sheprd config set notifications.finished false`
 writes it.
+
+`[inbox] shortcut` is the system-wide shortcut that opens the floating inbox,
+the panel of waiting agents, over any app. It defaults to `ctrl-cmd-i` on macOS,
+`ctrl-alt-shift-i` on Windows, and none on Linux, where only X11 lets apps take
+one; an empty value takes none. Settings > Notifications > Inbox offers common
+shortcuts and says when one cannot be used. `sheprd run floating_inbox` opens the
+same panel.
+
+`[inbox] undo_ms` is how long an answer given from the Overview or the inbox is
+held before it goes out, 1500 by default and at most 10000; 0 sends it at once.
+Undo or Escape takes it back meanwhile. It is dropped, with a notice, when the
+chat's request changes or is answered elsewhere, and silently when its window
+closes or Sheprd quits. Settings > Notifications > Inbox has the same choice.
 
 Delivery defaults off, matching upstream. The delay accepts integer seconds from
 0 through 3600; Custom notifications always bypass the delay. Corners are
@@ -1503,11 +1625,13 @@ graphics) to 4.5:1 (the level for text), lifts dim labels to it too, and makes
 selected rows stand further off the surface. Terminal output is never
 adjusted; programs keep the colors they asked for.
 
-On Windows, top-level `accent = "system"` takes the app's own accent (the
-current tab, selected rows, focus marks) from **Settings > Personalization >
-Colors** instead of the theme. It is read whenever a theme loads, so a new
-accent shows at the next theme or appearance change, or the next start. Other
-platforms keep the theme's accent.
+On Windows and Linux, top-level `accent = "system"` takes the app's own accent
+(the current tab, selected rows, focus marks) from the desktop instead of the
+theme: **Settings > Personalization > Colors** on Windows (read whenever a theme
+loads), and the Freedesktop Settings portal (`org.freedesktop.appearance` →
+`accent-color`, read off the UI thread and updated live on `SettingChanged`) on
+Linux. Other platforms, and Linux desktops without a portal accent color, keep
+the theme's accent.
 
 **Settings > Theme > Window** offers three backdrop tiles: **Solid** (the
 default), **Translucent**, and **Picture**, each showing only its own controls.
@@ -1794,15 +1918,22 @@ Sound is enabled by default; Droid alone defaults to off. Agent values are
 override `path`, and relative paths resolve beside the local TUI config.
 `HERDR_DISABLE_SOUND` or `NEXTEST`, when present, disables playback entirely.
 
-Volume is this app's own, since Herdr's `[ui.sound]` has none: `[sound] volume`
-in `config-gpui.local.toml`, a percentage of each sound's own level from 0 to 100
-(default 50), also under **Settings > Notifications > Volume**. It follows loudness rather than
-raw amplitude, so 50 plays at a quarter of the amplitude, about 12 dB quieter;
-0 plays nothing. It applies to every sound, previews and `sound play` included,
-and not to the system alert `[bell]` plays, which follows the OS alert volume.
+**Settings > Sound** saves Sheprd's own preferences in `config-gpui.local.toml`.
+Turning off **Play sounds in Sheprd** mutes automatic agent notifications and
+chat cues, keeping the selected theme and volume. Herdr's shared switch under
+**Notifications** and per-agent rules still apply to notifications.
+**Classic** uses custom paths when present. **Orc Foreman**, **Rubber Duck**
+and **Arcade** use their own bundled sounds. Preview Done and Needs you on any
+row without selecting it, even while muted.
+
+Volume runs from 0 to 100. The default of 50 plays at a quarter of the
+file's amplitude, about 12 dB quieter. Zero silences previews and `sound play`
+too. The terminal bell follows the OS alert volume.
 
 ```toml
 [sound]
+enabled = true
+theme = "orc" # classic (default), orc, duck, arcade
 volume = 30
 ```
 
@@ -2191,6 +2322,20 @@ bridge files, they are not owned or deleted by Herdr on disconnect. Network loss
 can prevent cleanup, and kernel-blocked local filesystem operations cannot be
 forcibly interrupted. A copy stalls out after 30 seconds without progress.
 
+To deliver local files or folders directly to any connected SSH or cloud host
+(Linux and macOS clients) without switching panes, drag them over the **Spaces**
+sidebar (or the collapsed sidebar rail). `Local` is hidden while dragging and
+each remote host expands into a drop card with up to three of its open worktrees
+nested inside. Dropping onto a host card delivers to `~/sheprd-inbox/`; dropping
+onto a worktree pill delivers into that checkout's directory (and expands the
+rail when dropped from collapsed mode so inline controls remain visible). Files
+stream atomically via sibling `.sheprd-part.*` staging (dotfiles such as `.env`
+use mode `0600`), folders stream as compressed `tar` archives, and existing names
+are never overwritten (`name (2).ext` is picked instead). Progress sweeps inline
+across the target host or worktree row and survives switching hosts; click **Copy
+path** once finished, **Cancel** while running, or **Retry** if the transfer
+fails (retrying only the remaining undelivered items).
+
 ## Worktree Scripts
 
 Herdr 2 workspaces kept by the app can create, open, list and delete linked
@@ -2198,7 +2343,10 @@ checkouts on the selected SSH, cloud or WSL host as well as this computer.
 Git metadata and scripts are read on that host. A completed operation keeps
 its originating host even if you switch devices; an edited or removed device
 is refused rather than applying its paths on another machine. The
-`sheprd worktree` commands open the same confirmation dialogs.
+`sheprd worktree` commands open the same confirmation dialogs;
+`sheprd worktree create --yes` instead creates the worktree at once, keeping
+its workspace behind the caller's, for agents that need a checkout of their
+own.
 
 Saved SSH hosts also prefetch desktop pull requests for kept and shown Herdr 2
 checkouts without Herdr 1, using the device's GitHub account selection. See
@@ -2219,7 +2367,8 @@ worktrees, in `.herdr/worktree.toml` at the repository root:
 
 ```toml
 [scripts]
-# Runs when a new worktree is created from the New worktree dialog.
+# Runs when a new worktree is created from the New worktree dialog
+# or with `sheprd worktree create --yes`.
 setup = """
 cp "$HERDR_ROOT_PATH/.env" .env
 ln -s "$HERDR_ROOT_PATH/node_modules" node_modules
@@ -2468,6 +2617,8 @@ only after a host is chosen, on the background worker.
    worktree goes there: the checkout it once left (see below), else the
    repository if it is open, matched by normalized Git remote (`origin` first,
    then any remote) or, only when this repository has no remotes, by name.
+   Multiple matching projects prompt for a choice by Git directory. Changing
+   hosts discards the previous review and its file selections.
    Otherwise Teleport sets it up: a checkout of the same repository at the same
    place under the home directory (`~/code/app`) is opened as a space; failing
    that, the repository is cloned there from `origin` without prompting, or,
@@ -2487,8 +2638,18 @@ index so the source checkout, index and branch are not modified. The branch is
 set to the source's commit, fast-forwarding a branch already there but never
 overwriting one that diverged. The destination's `herdr worktree create` checks
 it out under the same name, then the staged index and working tree are restored exactly, binary files
-included. Ignored files such as `.env` and build output stay behind, and so do
-submodule contents.
+included. Submodule contents and ignored files stay behind by default.
+
+**Choose ignored files to copy…** runs an optional Python 3 helper on the
+hosts. The review lists paths and sizes only, all unchecked. It skips whole
+ignored folders, linked files, nested repositories, the root `.envrc` managed
+by Teleport, and files over 1 MiB. Up to 64 entries are offered, with 8 MiB
+allowed per move. File identity and ignore rules are checked again at capture.
+Selected bytes travel outside Git through the script pipes. After restore,
+before programs launch, the helper checks destination ignore rules and creates
+private files exclusively (0600). A conflict stops the move before source
+retirement. The destination checkout may remain. Moves opened by command or
+including ignored files need a click or F6 then Enter to confirm.
 
 When `origin` is on GitHub and the destination cannot reach it by itself (no
 SSH key there, or an unknown host key), the review says so and the move lends
@@ -2551,6 +2712,30 @@ process details or agent sessions, which is why Teleport uses the CLI.
 
 ## Where A New Worktree Opens
 
+In Moonframe, **New worktree** opens in a separate window. Press Cmd-N
+(Ctrl-Shift-N on Linux and Windows) again to bring your draft forward.
+Pick a result under **Existing**, **Branch**, **PR**
+or **Issues** to fill in the New worktree form. Edit the name, type an optional
+first prompt and choose a terminal or chat agent. **Back** returns to the
+filtered results. The selected checkout, branch or PR determines the Git
+branch. An issue suggests a new branch you can edit and a base you can choose.
+**Create** fetches the PR if needed and creates the checkout. **Open** uses
+the existing checkout without running setup. On the Herdr 1 fallback, opening
+an existing checkout leaves its terminal alone and offers no agent launch.
+
+In **New worktree**, **Backend** shows the selection for this checkout. Choose
+**Herdr**, **T3 Code**, or **tmux** when available on the destination host.
+Sheprd remembers the last choice and defaults to Herdr. Herdr uses Herdr 2
+when available. A muted note explains when Sheprd falls back to Herdr 1.
+For T3 Code, pair once on the destination host with
+`sheprd-t3 pair --token-file ~/.sheprd-t3-token`. Sheprd starts a T3 thread
+in the new checkout and opens it as a chat. The dialog choice applies to this
+creation and leaves the terminal preference in Settings intact.
+
+With an agent selected and a first prompt entered, press **Cmd+Enter** or
+**Ctrl+Enter** anywhere in the new branch form to **Create and send**.
+In the prompt, **Enter** also submits and **Shift+Enter** adds a line.
+
 The New worktree dialog's **Opens in** row of icons chooses what the checkout's
 first pane shows: **Terminal**, the shell Herdr opens there, or one of the
 agents installed on the host, such as `claude` or `codex`, which the window
@@ -2570,10 +2755,10 @@ in the window and leaves the shell running in the new checkout.
 
 When more than one host is connected, the New worktree dialog (its branch form)
 and the New workspace dialog for a Git checkout offer a host for the new
-checkout. The three hosts with the most room are tiles, best first; every other
-host, offline ones last, opens from the Other field below them. The host the
-window shows stays chosen until you pick another, so pressing Enter still
-creates where it always did.
+checkout. **New worktree** pins **Local** first and starts on the selected
+workspace's host, as **New workspace** does. The remaining rows show the
+highest-ranked hosts, keeping the selected destination visible alongside Local
+even when it ranks in the overflow list.
 
 Hosts rank by spare cores: cores less the 5 minute load average (or the CPU
 share where there is none), from the same samples as the CPU and memory
@@ -2760,7 +2945,9 @@ window at once, and `sheprd ui panel NAME` shows a section.
   counts what needs you.
 - **Pull requests** and **Issues** list every repository the connected hosts'
   workspaces hold (see [Orchestrator](#orchestrator)). Refresh spins while a
-  sync runs.
+  sync runs. Each icon counts its open items; `[sidebar] pull_requests_count =
+  false` and `[sidebar] issues_count = false` (**Settings > Sidebar**) turn a
+  count off and keep its section.
 - **Ports** lists every TCP port your user listens on in this computer,
   whoever started it: the app or script behind it (`vite`, `next dev`,
   `manage.py runserver`), its project, CPU and memory, uptime, and the
@@ -2770,9 +2957,11 @@ window at once, and `sheprd ui panel NAME` shows a section.
   (**Settings > Sidebar**) turns the count off and with it the scan every 30
   seconds that keeps it current while the section is closed. macOS and Linux
   only.
-- **Usage** shows every host's plan limits, one card per signed-in agent. Only
-  the selected host is read; another host shows what was read while it was
-  selected.
+- **Usage** shows every host's plan limits, one card per signed-in agent, on
+  its **Plans** page. Only the selected host is read; another host shows what
+  was read while it was selected. Its **Machines** page shows each device's
+  CPU and memory over the last 24 hours to 90 days, and whether it is due for
+  replacing; see [Capacity history](#capacity-history).
 
 When Overview or a section opens an agent's pane, the title bar's Back returns
 to it before walking back through panes.
@@ -2783,6 +2972,45 @@ issue or pull request updated, an alert or report opened, or an agent coming
 to need you. When each section was last open is remembered per daemon between
 runs. Agent states are timed from when this client first saw them, so after a
 restart an agent already waiting on you counts as new once.
+
+### Capacity History
+
+To tell when a machine needs replacing, Sheprd keeps 90 days of each host's
+CPU and memory in `capacity.json` in its state directory. Every half hour
+keeps its busy peak: the level the host stayed under for all but the
+busiest 5% of the samples taken every two seconds. A short spike does not
+count, a long afternoon at full load does. Memory is the share of the total
+in use. Hours Sheprd was not running, or a host was not connected, stay
+empty rather than read as idle.
+
+The Usage section's **Machines** page (the switch beside its title, next to
+**Plans**) draws the history three ways, picked at its top right with the
+range, and remembered:
+
+- **Table:** a row per device with bars for CPU and memory, the busy peak of
+  the range, and the verdict.
+- **Lines:** a CPU chart and a memory chart with a line per device and the
+  80% mark dashed. Easiest for comparing a few devices.
+- **Heatmap:** a cell per step, a CPU strip and a memory strip per device.
+  The densest, for many devices.
+
+Each bar, point, or cell is one step, sized to the range so that a row never
+holds more than 48: 30 minutes over 24 hours, 4 hours over 7 days, a day
+over 30 days, and 2 days over 90 days. A step shows its busiest half hour.
+
+The verdict reads each day's busiest half hour. **Time to upgrade** means the
+last 14 days averaged 85% memory or 80% CPU, with how many of the last 30
+days reached 90%. **Getting tight** means 65% of either; when at least 14
+days are recorded, it adds how many months the climb of the last 90 days
+leaves before 95%. **Headroom** is below both. A device with fewer than three
+days recorded in the last two weeks shows **Collecting**.
+
+Top-level `record_capacity` turns recording on or off. Unset, it follows
+`show_system_load`, so turning the load display off still stops all
+sampling. `record_capacity = true` keeps every connected host sampled and
+recorded with the load hidden; `record_capacity = false` stops recording,
+keeps what is saved, and leaves the load display as it is. `sheprd capacity` prints the same
+history for scripts.
 
 ## Orchestrator
 
@@ -2812,10 +3040,21 @@ without a GitHub remote has no GitHub source; the header says "no GitHub
 remote" when none of them has one.
 
 - **Issues** lists open GitHub or GitLab issues and beads together, grouped by
-  priority. A bead's children sit under it. The **Filters** button unfolds a
+  priority: a bead's own, else the most urgent priority label an issue
+  carries, such as `P0-critical`, `priority/p1`, or a team's `hp:P0` (`P`
+  and a number as the label's last part, after any `:` or `/`). A bead's
+  children sit under it. The **Filters** button unfolds a
   column narrowing to items with a run, blocked ones, one source, or one
-  label; folded, the filters in use show as chips that clear them. Five sorts
-  are offered. Search matches every word you type across title, id, author,
+  label; folded, the filters in use show as chips that clear them. Once an
+  account reads a repository, scope tabs above the list show **Assigned to
+  me**, **Opened by me**, **Unassigned**, and **Everyone**, each with its
+  count, matched to the account reading each repository: its GitHub login,
+  the username GitLab says its token signs in as, or on Azure DevOps the
+  reader's identity, which namesakes do not share. Each tab lists every
+  matching issue on its own line, including children of folded beads.
+  Until you pick one, the list opens on Assigned to me while anything is
+  assigned to you, else on Everyone. Issues listed before an update show
+  their assignees after the next full sync. Five sorts are offered. Search matches every word you type across title, id, author,
   labels, state, and body, case-insensitively unless a word has a capital, and
   keeps a match's parents in view. **Start agent** on a row opens the dispatch
   dialog.
@@ -3258,7 +3497,7 @@ shell, so the file's path must not contain a quote, backslash, or control
 character; such a file opens in the system's application instead.
 
 A Neovim editor is started with `--listen` on a socket in this app's private
-state folder (`herdr/gpui/nvim` under `$XDG_STATE_HOME` or `~/.local/state`,
+state folder (`sheprd/app/nvim` under `$XDG_STATE_HOME` or `~/.local/state`,
 created with mode 700), and
 reused with `nvim --server … --remote-expr`, which opens the file with `:drop`,
 so `nvim` must be on the app's `PATH`. If that Neovim has quit, the file opens
@@ -3355,7 +3594,7 @@ tabs. Splitting opens nothing new and moves no tab.
   per workspace. A group's own connection closes with the group, or when the
   window leaves the workspace or host; returning reconnects it.
 - Each workspace's groups, their tabs and widths, and the group in use are
-  saved in `$XDG_STATE_HOME/herdr/gpui/editor-groups.json` and come back
+  saved in `$XDG_STATE_HOME/sheprd/app/editor-groups.json` and come back
   after a restart; the group in use returns to its own tab. Closing a
   workspace in Herdr forgets its groups, and a damaged file starts every
   workspace unsplit. With several windows on one workspace, the last change
@@ -3390,8 +3629,20 @@ workspace's Herdr tabs. Herdr panes are always terminals, so browser tabs
 belong to this app alone: the daemon, the TUI, and other clients never see
 them. Every window lists the same tabs for a workspace, and each window has its
 own page for each one. Tabs are saved in
-`$XDG_STATE_HOME/herdr/gpui/browser-tabs.json` (default `~/.local/state/`) and
+`$XDG_STATE_HOME/sheprd/app/browser-tabs.json` (default `~/.local/state/`) and
 come back after a restart; closing a workspace in Herdr removes its tabs.
+
+**Linux on Wayland.** Enable **Settings → General → Browser tabs on Wayland**
+or run `sheprd config set use_xwayland true`, then quit and reopen Sheprd.
+This runs all Sheprd windows through XWayland so WebKitGTK can display pages
+in tabs. **Other apps on the same X11 display may see Sheprd windows and
+record keystrokes, including passwords typed in terminals.** Only enable
+this if you trust those apps. X11 sessions already support tabs.
+
+With the setting off (the default), or if XWayland is unavailable,
+Sheprd uses native Wayland and
+opens local pages in the system browser. To switch back, turn the setting
+off and restart Sheprd.
 
 - Open one from a group's **…** menu, with **New Browser Tab** (`cmd-shift-b`)
   in the command palette, from a clicked link
@@ -3429,8 +3680,9 @@ come back after a restart; closing a workspace in Herdr removes its tabs.
   only its own scripts in pages. On
   Windows, a frame inside a page that links to an application's URL scheme
   gets WebView2's own confirmation prompt rather than being refused outright.
-- Pages are native web views (WebKit on macOS, WebView2 on Windows). On
-  macOS a page lies beneath the window's own drawing. Menus, popovers,
+- Pages are native web views (WebKit on macOS, WebKitGTK on Linux X11 or
+  XWayland, WebView2 on Windows). On macOS a page lies beneath the window's
+  own drawing. Menus, popovers,
   dialogs, tooltips, toasts, notice cards, and the file-transfer card show
   over it, and
   the page stays live around them. The grip between two groups keeps its
@@ -3465,7 +3717,7 @@ in view from the keyboard; it has no default key.
   looks on screen and without the annotation overlay, shown in the note. It
   comes from WebKit's own snapshot, the one place the app calls WebKit
   directly (`browser/snapshot.rs`). Screenshots are saved when you send, as
-  private files in `$XDG_STATE_HOME/herdr/gpui/annotations/`, removed after a
+  private files in `$XDG_STATE_HOME/sheprd/app/annotations/`, removed after a
   week, and the prompt names each file. Windows notes have no screenshots.
 - Notes are written in the panel beside the page, not in the page, so the
   page never sees them. Queued notes are numbered on the page. Up to 20 wait
@@ -3513,7 +3765,7 @@ in view from the keyboard; it has no default key.
 - Tabs you open yourself have no agent to send to; **Copy** is offered
   instead.
 - A local page can also queue a result for its agent with
-  `herdr.send(summary, data)`, for example the mockup variant you picked.
+  `sheprd.send(summary, data)`, for example the mockup variant you picked.
   It appears in the notes panel as **Page result**, with a hint to add a note,
   and goes to the agent only when you press Send, as "The page sent a result"
   followed by the summary and the data as JSON. A newer result replaces an
@@ -3523,7 +3775,7 @@ in view from the keyboard; it has no default key.
   local file: a web page embedded in the local page, or one it is navigating
   to, cannot send.
   The summary is one cleaned line of at most 300 characters; data over 8 KB
-  is refused rather than cut. `herdr.send` returns false for a result the
+  is refused rather than cut. `sheprd.send` returns false for a result the
   app would refuse, so the page can say so; whether the app kept one it was
   handed shows in the window, as the note or a warning.
 
@@ -3693,7 +3945,7 @@ created manually in the app still take focus.
 The tab joins the caller's own workspace, which Herdr names in the pane's
 `HERDR_WORKSPACE_ID`, and remembers the caller's `HERDR_PANE_ID` so notes on
 the page go back to it. The command talks to the running app over a socket at
-`$XDG_STATE_HOME/herdr/gpui/control.sock`, readable only by you, and exits with
+`$XDG_STATE_HOME/sheprd/app/control.sock`, readable only by you, and exits with
 3 when the app is not running. On Windows it is a named pipe only your user
 can open ([details](../../docs/cli.md#windows)). Only processes on this
 machine can reach it.
@@ -3716,17 +3968,21 @@ and opens the page in that workspace, once per request:
   `0.0.0.0`) is forwarded first, as `sheprd ports open` does, and the tab
   shows the forwarded `127.0.0.1` port with the same path and query.
 - Only `browser open` and `browser reload` work from a host; every other
-  command exits 8. Files on the host are not shown: serve their folder (for
-  example `python3 -m http.server 8000`) and open its port. Addresses are
-  limited to 960 characters.
+  command exits 8. A file on the host opens too: the shim sends its absolute
+  path, and the window fetches the page and the files beside it that it
+  loads over its own connection to the host, as the page asks, confined to
+  the page's folder (see `docs/remote-core-browser.md`). Addresses and paths
+  are limited to 960 characters.
 - Notes you send on such a page are typed into the agent's pane once it is
   idle, as for a local agent; `browser feedback` cannot reach the app from
   the host.
 - Anything on the host that can run `herdr` can set the same tokens, so a
-  request can do no more than open an http or https page in the workspace
-  that carries it, or reload the tabs its pane opened. A bad address is
-  refused with a notice in the window.
-- Every Sheprd connected to the host acts on the request, and a request
+  request can do no more than open an http or https page, or a file in a
+  folder of that host, in the workspace that carries it, or reload the tabs
+  its pane opened. A bad address is refused with a notice in the window.
+- Every Sheprd connected to the host acts on the request (a Herdr 2 request
+  goes to the window the person used last; see `docs/remote-core-browser.md`),
+  and a request
   made while no window is connected is dropped when its tokens expire. Each
   request names its own tokens, so requests made together from several panes
   all open; a workspace holds at most 32 tokens, so a burst of long addresses
@@ -3744,11 +4000,11 @@ agent hidden and the keyboard with someone else.
 
 #### Explainer Kit
 
-Local pages can load a small kit the app serves at `/.herdr/kit.css` and
-`/.herdr/kit.js`, for interactive explainers and UI mockups: segmented
+Local pages can load a small kit the app serves at `/.sheprd/kit.css` and
+`/.sheprd/kit.js`, for interactive explainers and UI mockups: segmented
 controls, a row of steps with their status, the selected step's detail, an
 outcome, placeholders, and mockup variants with **Pick** buttons that call
-`herdr.send`. `/.herdr/theme.css` carries the window's theme colors, so the
+`sheprd.send`. `/.sheprd/theme.css` carries the window's theme colors, so the
 page matches the app and follows a theme change on its next load. Dotted
 paths are never read from the page's folder, so these cannot hide a file of
 the page's own. Opened elsewhere, the kit falls back to its own light and
@@ -3766,7 +4022,7 @@ updates. Only files carrying the app's managed-skill marker are rewritten or
 removed; a skill of the same name you wrote yourself is left alone.
 
 - The offer appears in the first window after it connects. **Not now**, or
-  closing it, is remembered in `$XDG_STATE_HOME/herdr/gpui/agent-skill.json`
+  closing it, is remembered in `$XDG_STATE_HOME/sheprd/app/agent-skill.json`
   and it is not asked again.
 - Preferences > Agents installs or removes it at any time; so does the
   palette's **Install Browser Skill for Agents**.
@@ -3837,6 +4093,25 @@ button for the agent last started, the others sliding out beside it; `off`
 hides them. Settings > General picks one while ACP chats are on, and
 `sheprd config set chat.launcher beside` sets it from a script.
 
+**Chat home.** A new local chat opens with **What should we work on?**
+You can type while the agent starts. The composer stays centered until
+you send your first prompt, then moves to the bottom of the conversation.
+The right sidebar starts closed on this screen. Use its header button
+to open it. Prompts go to the current chat on its current computer and
+checkout. The row under the composer shows the branch when known and
+the agent’s mode. Click the mode to see permissions, or press Shift+Tab
+in an idle local composer to cycle modes.
+
+The command `sheprd worktree create --agent codex --prompt "Run the tests" --yes`
+starts a worktree chat in the background.
+
+When available, cards offer to investigate failed default-branch checks,
+review a pull request already assigned to you for review, or continue a
+handoff from this branch or repository. Clicking a card adds a prompt to
+your draft for you to edit and send. Recent sessions come from the same
+local index as `/resume` and include the repository’s other worktrees.
+Selecting one shows its open chat or resumes it in a new tab.
+
 **Company endpoints.** Variables in `[chat.env]` go into the environment of
 every chat's tab, on this machine or an SSH host: `GH_HOST` for Copilot on
 GitHub Enterprise, `ANTHROPIC_BASE_URL` for a gateway, and so on. Settings >
@@ -3855,6 +4130,8 @@ model, thinking level, and mode; the gear lists the rest, such as toggles.
 Each finished turn leaves a line with its duration and tokens, and an agent
 message copies with the button under it. In the prompt box `/` completes the
 agent's commands (Tab or a click takes one) and Up recalls earlier prompts.
+Type [`/suggestions`](../../docs/rich-chat.md#suggested-next-message) to search
+the agent's previous suggestions and put one back in the prompt box.
 
 If a focused Herdr 1 pane stays in the TUI, open **Window > Logs** and search
 on the Mac displaying the TUI for `Focused pane chat attachment`. The record
@@ -3919,6 +4196,31 @@ See `crates/sheprd-acp/README.md` for the program itself and
 [remote core chat acceptance](../../docs/remote-core-chats.md) for validation
 and remaining runtime checks.
 
+### Recording a live screen
+
+Click **Record** beside a live Android, remote desktop or VM screen in chat,
+or in the top left of a Linux KVM or borrowed VM tab. The red **Stop** button
+shows elapsed time. Click it once to finish. **Show file** reveals the MP4 in
+`~/Movies/Sheprd` on macOS or `~/Videos/Sheprd` elsewhere. A notification
+gives the path or explains why saving failed. The [display command](../../docs/cli.md#remote-host--android-displays-display)
+can start, stop and check the recording.
+
+Keep the viewer visible. Pausing, closing, switching devices, losing the
+stream or leaving the viewer off screen ends the recording. A reconnect
+needs a new click. Recordings also finish after an hour, before the MP4
+exceeds 4 GiB, or if the screen changes size after setup, for example when
+rotating a phone.
+
+The silent Motion JPEG MP4 contains the stream pixels without Sheprd controls.
+It can be large. Each changed frame is independently decodable. Timing follows
+frame arrivals on a 60 Hz timeline, holding the last frame through idle periods.
+Recording requests up to 60 fps and native size within stream limits (up to
+2560 pixels on the longest edge for Android and remote desktops). During
+setup a higher resolution frame can replace the initial preview. Older agents,
+polled VM screens, capture backends and slow links may deliver smaller or fewer
+frames. A busy writer drops frames to keep the viewer responsive.
+For remote clients, see [recording on phones and the web](../sheprd-remote-control/README.md#recording-a-live-screen).
+
 ## VS Code
 
 VS Code opens as a tab of a space's editor groups, like a browser tab, for
@@ -3960,7 +4262,7 @@ code-tunnel serve-web --host 127.0.0.1 --port <port> \
   use the worker's answer without another probe; a page is made only while
   the process still runs.
 - The connection token is made once and kept in `vscode-token` in the app's
-  state folder (`~/.local/state/herdr/gpui` unless `XDG_STATE_HOME` is set),
+  state folder (`~/.local/state/sheprd/app` unless `XDG_STATE_HOME` is set),
   readable only by you on macOS; on Windows it has your profile folder's
   permissions. It is passed by that file's path,
   never shown, and never logged; messages name only the host and port.
@@ -3995,6 +4297,26 @@ url = "http://127.0.0.1:8000/?tkn=..."
 A config with a `url` but no `mode`, as written before there was a choice,
 keeps using its address. Keep the port fixed: VS Code keeps its settings in
 the page's storage, which belongs to one address.
+
+To keep the token out of the file, as when the file is kept in version
+control, give the address without it and name a file holding it:
+
+```toml
+[code]
+url = "http://127.0.0.1:8000/"
+token_file = "~/.vscode/cli/serve-web-token"
+```
+
+`code serve-web` keeps its token in that file unless given one. The app reads
+it at load, trimmed, and adds it to the address as `?tkn=`; **Settings >
+Code** names the token file, and **Test connection** uses it for
+that address only: an address on another host, port, or scheme, or one typed
+with its own `?tkn=`, is tested without it.
+A `?tkn=` already in `url` that differs is replaced, with a warning. A file
+that is missing, unreadable, or holds no token (characters other than
+`A-Z a-z 0-9 - _`, or over 4 KiB) leaves the address as written and warns,
+naming the file. `mode = "start"` ignores `token_file`, with a warning, since
+the app makes that server's token.
 
 - **Test connection** on that page asks the server whether it answers. A
   server that does shows its build's commit; one that does not says why: the
@@ -4104,6 +4426,24 @@ only focuses the window when that connection has since reconnected, the daemon
 restarted, the target is gone, or a menu page is open. Clicks are handled only
 while the GUI runs: a click cannot reopen a closed window.
 
+Notifications about Herdr 2 agents name the agent a chat runs (Claude, Codex,
+and so on), never the chat program. A finished turn leads with the task, with
+"Claude finished · workspace · tab" below it. When a chat waits on a
+permission or a single-choice question, the notification says so ("Claude
+needs your approval", "Claude has a question"), shows the request, and offers up
+to two answer buttons (allow and deny, or the question's first two choices)
+beside **Open**. An answer button sends the answer through the window that
+holds the chat and leaves the window and focus where they are. It answers only
+while that chat on the same host, in the same run of its agent, still waits on
+the very request the banner showed, and only once. Otherwise, for example after
+the request was answered in the chat, the agent restarted, or a newer
+notification replaced the banner, it opens the chat instead. Guest prompts, questions that take several answers, and read-only
+chats show only **Open**. Notifications that `sheprd-notify` posts while the
+app is closed have no answer buttons: it cannot read the chat's request. On
+Linux the app hears button presses only from the notification server itself.
+On Windows, toasts opened through `herdr-gpui://` links show no answer buttons,
+because any program can open a link.
+
 **Clear All Notifications** withdraws the last 256 notifications the app posted
 in this run, Herdr 1 and Herdr 2 alike, including older ones a click no longer
 opens, and drops those still waiting out the delay or in a connection's queue. macOS removes them from Notification Center and Linux asks the
@@ -4182,7 +4522,7 @@ attention can keep the badge visible. This QA setting is not saved.
 ## Logs
 
 The client's own logs are written to
-`$XDG_STATE_HOME/herdr/gpui/logs/herdr-gpui.jsonl` (falling back to
+`$XDG_STATE_HOME/sheprd/app/logs/herdr-gpui.jsonl` (falling back to
 `$HOME/.local/state`, or `%LOCALAPPDATA%` on Windows when `HOME` is unset), one
 JSON record per line, readable only by you on Unix. Windows installations with
 `HOME` set retain their existing state directory after upgrading. If both
@@ -4393,10 +4733,10 @@ Ctrl+Shift+U is left unbound for
   enabling Close, the dialog checks every affected local checkout for uncommitted
   files (including staged, untracked, and submodule changes) and commits absent
   from all local remote-tracking refs. It does not fetch. If either is present,
-  type `close` to consent explicitly. Unverifiable status, including remote
-  endpoints and missing Git metadata, also requires this consent. Cancel keeps
-  the workspaces open. New
-  worktree proposes the branch name the daemon would generate, previews the
+  or the status cannot be verified (remote endpoints, missing Git metadata),
+  the dialog warns; pressing Close, as for deleting a worktree, closes anyway
+  with no typing. Cancel keeps the workspaces open. New
+  worktree proposes a random `worktree/adjective-noun-xxxx` branch, previews the
   checkout path derived from it, rejects invalid Git branch names before submission,
   reports failures in the active dialog tab rather than the connection status, and selects
   and reveals the created checkout once the daemon reports it. Rename and branch
@@ -4657,6 +4997,13 @@ Ctrl+Shift+U is left unbound for
    one more sign-in to obtain a refresh token. Revoked or expired refresh tokens
    also require sign-in. See
   [setup, cancellation, scopes, and sign-out](../../README.md#native-github-sign-in).
+- If GitHub denies the GitHub App permission to merge the branch's pull
+  request, the chat rail offers **Merge with GitHub CLI** for that commit.
+  Confirming it uses this computer's `gh` sign-in for just that merge. Sheprd
+  checks that it belongs to the same GitHub account and checks the pull
+  request's head and readiness again. The CLI token stays in memory and the
+  saved sign-in is unchanged. **Merge when ready** never switches sign-ins
+  automatically. Stacks and merge queues keep their own merge flow.
 - When the GitHub CLI is signed in to github.com, the main account's GitHub
   panel offers **Use GitHub CLI authentication** beside the device sign-in. The
   panel asks `gh auth token --hostname github.com` on a background thread, at
@@ -4686,7 +5033,9 @@ Ctrl+Shift+U is left unbound for
   stays in Herdr. Unpushed commits are not checked by this API. See
   [WORKTREE-DELETION.md](WORKTREE-DELETION.md) for safety limits and sources.
 - Worktree creation sends the clicked `workspace_id`, optional `branch`,
-  `base: "HEAD"`, `focus: true`, and `trust_repository: false`. Blank branches use
+  `base`, `focus: true`, and `trust_repository: false`. The base is the full
+  commit hash the branch form's **Base** dropdown shows; without a listing it
+  is `HEAD`, or `refs/heads/BRANCH` for a linked worktree. Blank branches use
   daemon policy. The daemon's deferred endpoint navigation focuses the result;
   no follow-up focus request or local Git subprocess is used.
 - Title-only tabs, without an added tab number. Externally created workspaces
@@ -4721,7 +5070,7 @@ Ctrl+Shift+U is left unbound for
   (for a linked worktree, through its repository's main checkout, starting from
   the linked worktree's branch). The dialog opens on
   its Branch field with the proposal selected, so typing replaces it. Tab and
-  Shift-Tab move between the search, Name, and Branch fields, selecting the
+  Shift-Tab move between the search, Name, Branch, and Base fields, selecting the
   field's text, and Ctrl-Tab and Ctrl-Shift-Tab step through the dialog's
   tabs; in a listing, Tab moves through its rows. The Branch field formats
   what is typed, pasted, or committed by an input method: whitespace and
@@ -4732,6 +5081,20 @@ Ctrl+Shift+U is left unbound for
   typed is sent as the new workspace's label. The proposed branch follows the
   name, so "Fix login" proposes `worktree/fix-login`, until the Branch field
   is edited; a name with no ASCII letters or digits keeps the random proposal.
+  **Base** chooses the commit a new branch starts from: `HEAD` first, named
+  with its branch and chosen by default, then every local branch by name, each
+  with its commit's first 7 hexadecimal digits in the terminal's monospace face.
+  Click it, or press Space or an arrow key while it has focus, to open the list;
+  Enter picks a row and Escape closes the list. Opening it reads the branches
+  again. The worktree is created from the full hash shown, so a branch that
+  moves or is deleted after it was shown does not change where the checkout
+  starts. Nothing is fetched: the hashes are the local refs'. The dropdown is
+  disabled, with the reason below it, when the typed branch already exists,
+  since no base is used then, and for a Herdr 1 workspace on another host,
+  whose branches the window cannot read; creation then starts from `HEAD`,
+  or from a linked worktree's branch.
+  Pull requests and local branches keep their own base. The classic dialog
+  also uses the default base for issues.
   As with a typed branch, one that already exists is checked out as it is, at
   its own commit, such as a branch left behind by a removed worktree of the
   same name, and one still checked out elsewhere is refused with Git's
@@ -5413,7 +5776,7 @@ bar, then back to the terminal; **Shift+F6** (Focus Previous Region) goes the
 other way. Inside a region, Tab and Shift+Tab move between its controls and
 wrap, the arrows also move in the sidebar, Enter or Space uses the control, and
 Escape returns to the terminal. The focused control has an accent ring.
-**F10** opens the menu bar. Both region commands can be rebound in Keyboard
+By default, **F10** opens the menu bar. Both region commands can be rebound in Keyboard
 Shortcuts (Cmd+F6 and Cmd+Shift+F6 on macOS). A region's controls are tab
 stops only while it holds the keyboard, so clicking a chrome button never pulls
 typing away from the terminal.
@@ -5501,8 +5864,11 @@ Apps > Startup** can switch the entry off without removing it (a mark under
 `Explorer\StartupApproved\Run`). The app never overrides that: the row then
 says where to turn it back on. The installer's uninstaller removes both values;
 an `install.ps1` copy has no uninstaller, so turn the setting off before
-deleting its folder. macOS and Linux have no launch-at-login setting yet
-(`src/launch_at_login.rs`).
+deleting its folder. On Linux, the same setting writes and removes an XDG
+Autostart desktop entry at `$XDG_CONFIG_HOME/autostart/org.sheprd.Sheprd.desktop`
+(falling back to `~/.config/autostart/org.sheprd.Sheprd.desktop`), treating
+`Hidden=true` or `X-GNOME-Autostart-enabled=false` as off. macOS has no
+launch-at-login setting yet (`src/launch_at_login.rs`).
 
 The app runs once per user. A plain second launch, such as the Start menu
 entry or the launcher with no link, sends `app focus` over the control pipe,
@@ -5605,17 +5971,31 @@ the separate downloadable build-time Metal compiler. Integrated Linux ARM64
 compilation, Clippy, default/all-feature tests, and release CLI checks were
 verified in Ubuntu 24.04, not native desktop rendering or input. Linux uses
 [Ctrl+Shift application shortcuts](#keyboard-shortcuts); explicitly configured
-`cmd` bindings still mean Super. Linux shows an **in-window menu
-bar** using the same Herdr, File, Edit, View, Terminal, and Window definitions as
-macOS (plus QA when `features.qa_menu` is on). It remains visible with the sidebar hidden
-and collapses to **Menu** in narrow windows. In client-decorated windows, the
-minimize, maximize, and close buttons share its right edge. Drag the empty
-menu-bar background to move the window; it also supports the title bar's
-double-click and right-click behavior. Press **F10** to open a menu; arrows
-navigate, Enter selects, and Escape or F10 dismisses. Submenus open in the same
-panel; their back header returns to the parent. The menu shows current layout
-checkmarks and configured shortcuts, and restores the previous input focus on
-dismissal. Desktop-global menus are not exported. Tests cover wire colors,
+`cmd` bindings still mean Super.
+
+macOS uses the system menu bar. Linux and Windows draw an **in-window menu bar**.
+All three include Sheprd, File, Edit, View, Terminal, Workspace, Tab, Pane,
+Agent, Tools, Window, and Help. Use **Tab** to switch tabs, **Pane** to move
+or resize panes, **View** to change themes, and **Terminal** to open a Herdr 2
+or tmux terminal in builds that include tmux. Turn on `features.qa_menu` to add QA.
+
+On Linux and Windows, the headings use the configured font and language.
+When they no longer fit beside the window controls, **Menu** opens the list
+of headings instead.
+Hiding the sidebar leaves the bar visible. Set `show_menu_bar = false` to
+start with it hidden, or use **Terminal → Toggle Menu Bar** for the session.
+Drag the empty bar to move the window. Its background also supports the
+title bar's double-click and right-click behavior.
+
+Hover or click a submenu to open it beside its parent. Each level scrolls
+independently. **F10** opens the menus even with the bar hidden, unless you
+use F10 as a prefix or assign it to another shortcut. Use Up and Down to
+select, Right to enter a submenu, Left to return, and Enter to
+activate. At the top level Left and Right switch headings when they aren't
+entering a submenu. Escape closes one level, and F10 dismisses the whole
+menu. Dismissal restores the previous input focus. The menu shows current
+layout checkmarks and configured shortcuts.
+Desktop-global menus are not exported. Tests cover wire colors,
 cell modifiers, viewport bounds, semantic key selection, revision coherence,
 creation request parameters, workspace-local tab cycling, wheel accumulation,
 pane-relative hit testing, and popup routing.

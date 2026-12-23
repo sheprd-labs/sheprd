@@ -31,10 +31,15 @@ fn status_bar_controls_save_typed_edits(cx: &mut TestAppContext) {
             "status-system-load-detail-1",
             Edit::SystemLoad(Detail::Compact),
         ),
+        ("status-device-tags-toggle", Edit::DeviceTags(false)),
         ("status-keep-awake-toggle", Edit::KeepAwake(false)),
-        ("status-theme-toggle", Edit::Theme(Button::Hidden)),
-        ("status-theme-style-1", Edit::Theme(Button::Icon)),
-        ("status-shortcuts-style-1", Edit::Shortcuts(Button::Icon)),
+        (
+            "status-keep-awake-on-launch-toggle",
+            Edit::KeepAwakeOnLaunch(true),
+        ),
+        // Theme and Shortcuts start hidden, so their switches show them.
+        ("status-theme-toggle", Edit::Theme(Button::Label)),
+        ("status-shortcuts-toggle", Edit::Shortcuts(Button::Label)),
         (
             "status-report-issue-toggle",
             Edit::ReportIssue(Button::Hidden),
@@ -54,10 +59,15 @@ fn status_bar_controls_save_typed_edits(cx: &mut TestAppContext) {
         click(cx, "status-gpu-toggle"),
         Some(Preference::ShowGpuLoad(true))
     );
+    assert_eq!(
+        click(cx, "status-disk-toggle"),
+        Some(Preference::ShowDiskSpace(true))
+    );
     // The current choice, and the choices of a hidden item, save nothing.
     assert_eq!(click(cx, "status-usage-detail-0"), None);
-    // The GPU is off by default, so its detail waits until it is shown.
+    // The GPU and disk are off by default, so their details wait until shown.
     assert_eq!(click(cx, "status-gpu-detail-1"), None);
+    assert_eq!(click(cx, "status-disk-detail-1"), None);
     view.update(cx, |view, cx| {
         view.config.show_gpu_load = true;
         cx.notify();
@@ -67,13 +77,36 @@ fn status_bar_controls_save_typed_edits(cx: &mut TestAppContext) {
         Some(Preference::StatusBar(Edit::GpuDetail(Detail::Compact)))
     );
     view.update(cx, |view, cx| {
-        view.config.status_bar.theme = Button::Hidden;
+        view.config.show_disk_space = true;
         cx.notify();
     });
+    assert_eq!(
+        click(cx, "status-disk-detail-1"),
+        Some(Preference::StatusBar(Edit::DiskDetail(Detail::Compact)))
+    );
+    // A hidden button's style cannot change until it shows.
     assert_eq!(click(cx, "status-theme-style-1"), None);
+    let show = |cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.config.status_bar.theme = Button::Label;
+            view.config.status_bar.shortcuts = Button::Label;
+            cx.notify();
+        })
+    };
+    show(cx);
+    assert_eq!(
+        click(cx, "status-theme-style-1"),
+        Some(Preference::StatusBar(Edit::Theme(Button::Icon)))
+    );
+    show(cx);
+    assert_eq!(
+        click(cx, "status-shortcuts-style-1"),
+        Some(Preference::StatusBar(Edit::Shortcuts(Button::Icon)))
+    );
+    show(cx);
     assert_eq!(
         click(cx, "status-theme-toggle"),
-        Some(Preference::StatusBar(Edit::Theme(Button::Label)))
+        Some(Preference::StatusBar(Edit::Theme(Button::Hidden)))
     );
 }
 

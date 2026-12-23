@@ -13,11 +13,16 @@
 
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
+#[cfg(feature = "card")]
+mod card;
+pub mod credit;
 mod error;
+pub mod habits;
 mod host;
 mod location;
 mod model;
 mod parse;
+mod reader;
 pub mod redact;
 mod roots;
 mod scan;
@@ -25,13 +30,20 @@ mod store;
 pub mod sync;
 #[cfg(test)]
 mod tests;
+pub mod usage;
 mod watch;
+mod writer;
 
 pub use error::{Error, Result};
 pub use host::Host;
 pub use location::{FILE, path};
 pub use model::{ActiveAgent, Activity, Event, EventKind, Session, Visibility};
+pub use reader::StoreReadPool;
 pub use roots::{configured_roots, default_roots};
-pub use scan::{Report, Root, index, index_paths};
-pub use store::{MAX_LIMIT, Overlap, OverlapCache, OverlapPoint, SCHEMA_VERSION, Store};
-pub use watch::{RESCAN, SETTLE, Tick, watch};
+pub use scan::{Report, Root, index, index_paths, index_paths_with_writer, index_with_writer};
+pub use store::{
+    FileActivityQuery, FileTouch, MAX_LIMIT, Overlap, OverlapCache, OverlapPoint, SCHEMA_VERSION,
+    SearchQuery, SessionFileActivity, SessionMatch, Store, WalCheckpoint,
+};
+pub use watch::{RESCAN, SETTLE, Tick, watch, watch_with_writer};
+pub use writer::{StoreWriter, StoreWriterHandle};

@@ -17,6 +17,7 @@ fn view() -> View {
             member("c3", "laptop"),
         ],
         hosts: vec![HostView {
+            direct_target: None,
             id: "h1".into(),
             name: "build-01".into(),
             kind: HostKind::Agent,
@@ -25,6 +26,7 @@ fn view() -> View {
             grants: Vec::new(),
             relays: Vec::new(),
             target: None,
+            ssh_host_keys: Vec::new(),
             rev: 1,
             held: false,
             flagged: false,
@@ -33,7 +35,15 @@ fn view() -> View {
         equivocating: Vec::new(),
         suspended: Vec::new(),
         pending: 0,
+        tunneled: Vec::new(),
+        online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
         heads: Vec::new(),
+        locators: Vec::new(),
         hosted: None,
     }
 }
@@ -69,3 +79,4 @@ fn members_and_hosts_are_named_by_id_or_by_a_unique_name() {
 
 mod fresh;
 mod reached;
+mod update;

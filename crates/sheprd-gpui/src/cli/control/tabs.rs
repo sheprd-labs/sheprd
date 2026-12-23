@@ -2,11 +2,21 @@
 use super::{Args, CliError, unknown};
 use std::{ffi::OsString, path::PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabCommand {
-    List,
-    Focus { id: u64 },
-    Close { id: u64 },
+    List {
+        workspace: bool,
+    },
+    Focus {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
+    CloseFinished {
+        ids: Option<Vec<u64>>,
+        dry_run: bool,
+    },
 }
 
 /// `FILE[:LINE]`. A trailing `:N` is a line, as compilers and `grep -n`
@@ -78,11 +88,14 @@ pub enum MachineCommand {
     Delete {
         name: String,
     },
-    /// From an image, or without one from Apple's macOS, which the user
-    /// confirms in Settings.
+    /// From an image, from a guest OS/ISO (`--os linux|windows|custom`; a Mac
+    /// makes `linux` only, and `macos` in Settings), or without options opens
+    /// Settings > Virtual Machines.
     New {
         name: Option<String>,
         image: Option<String>,
+        os: Option<sheprd_control_protocol::protocol::tabs::GuestOs>,
+        iso: Option<String>,
     },
     ImageList,
     ImageSave {
@@ -108,6 +121,30 @@ pub enum MachineCommand {
         y: u32,
         button: super::MachineButton,
         count: u8,
+    },
+    Scroll {
+        name: String,
+        x: u32,
+        y: u32,
+        delta_x: i32,
+        delta_y: i32,
+    },
+    Drag {
+        name: String,
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        button: super::MachineButton,
+    },
+    Move {
+        name: String,
+        x: u32,
+        y: u32,
+    },
+    Wait {
+        name: String,
+        timeout: u64,
     },
     Type {
         name: String,
@@ -165,13 +202,38 @@ fn id(args: &mut Args) -> Result<u64, CliError> {
 }
 
 pub(super) fn tab(args: &mut Args) -> Result<TabCommand, CliError> {
+    // Take --workspace before the verb so `tab --workspace` works as `tab list --workspace`.
+    let workspace = args.flag("--workspace");
     let Some(verb) = args.verb() else {
-        return Ok(TabCommand::List);
+        return Ok(TabCommand::List { workspace });
     };
+    if workspace && verb != "list" {
+        return Err(CliError::Unexpected {
+            command: "tab",
+            argument: "--workspace".into(),
+        });
+    }
     Ok(match verb.to_str() {
-        Some("list") => TabCommand::List,
+        Some("list") => TabCommand::List { workspace },
         Some("focus") => TabCommand::Focus { id: id(args)? },
         Some("close") => TabCommand::Close { id: id(args)? },
+        Some("close-finished") => {
+            let dry_run = args.flag("--dry-run");
+            let mut ids = Vec::new();
+            while let Some(raw) = args.optional_text()? {
+                let parsed = raw
+                    .parse::<u64>()
+                    .map_err(|_| CliError::InvalidValue("ID"))?;
+                ids.push(parsed);
+                if ids.len() > sheprd_control_protocol::protocol::tabs::MAX_CLOSE_FINISHED_IDS {
+                    return Err(CliError::InvalidValue("ID"));
+                }
+            }
+            TabCommand::CloseFinished {
+                ids: (!ids.is_empty()).then_some(ids),
+                dry_run,
+            }
+        }
         _ => return Err(unknown("tab", verb)),
     })
 }
@@ -221,15 +283,19 @@ impl MachineCommand {
             Self::Agent { .. }
                 | Self::Claim { .. }
                 | Self::Click { .. }
+                | Self::Drag { .. }
                 | Self::Exec(_)
                 | Self::Key { .. }
                 | Self::List
+                | Self::Move { .. }
                 | Self::Open { .. }
                 | Self::Release { .. }
                 | Self::Screenshot { .. }
+                | Self::Scroll { .. }
                 | Self::Start { .. }
                 | Self::Suspend { .. }
                 | Self::Type { .. }
+                | Self::Wait { .. }
         )
     }
 }
@@ -275,18 +341,32 @@ fn machine_here(args: &mut Args) -> Result<MachineCommand, CliError> {
         Some("delete") => MachineCommand::Delete {
             name: args.required_text("NAME")?,
         },
-        Some("new") => {
+        Some("new" | "create") => {
             let image = args.text_option("--from")?;
-            let name = match image {
-                Some(_) => Some(args.required_text("NAME")?),
-                None => args.optional_text()?,
+            let os = match args.text_option("--os")? {
+                Some(raw) => Some(
+                    sheprd_control_protocol::protocol::tabs::GuestOs::parse(&raw)
+                        .ok_or(CliError::InvalidValue("--os"))?,
+                ),
+                None => None,
             };
-            MachineCommand::New { name, image }
+            let iso = args.text_option("--iso")?;
+            let name = match (&image, &os) {
+                (Some(_), _) | (_, Some(_)) => Some(args.required_text("NAME")?),
+                (None, None) => args.optional_text()?,
+            };
+            MachineCommand::New {
+                name,
+                image,
+                os,
+                iso,
+            }
         }
         Some("image") => machine_image(args)?,
-        Some(verb @ ("agent" | "exec" | "screenshot" | "click" | "type" | "key")) => {
-            super::machine_agent::parse(verb, args)?
-        }
+        Some(
+            verb @ ("agent" | "exec" | "screenshot" | "click" | "scroll" | "drag" | "move" | "wait"
+            | "type" | "key"),
+        ) => super::machine_agent::parse(verb, args)?,
         _ => return Err(unknown("machine", verb)),
     })
 }

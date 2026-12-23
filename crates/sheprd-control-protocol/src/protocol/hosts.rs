@@ -2,6 +2,12 @@
 //! forwarded ports, plan usage, load, Dependabot alerts, and automations.
 use serde::{Deserialize, Serialize};
 
+mod capacity;
+pub use capacity::{
+    CAPACITY_MOST_STEPS, CAPACITY_SLOT_SECONDS, CAPACITY_SLOTS_PER_DAY, Capacity, CapacityHost,
+    CapacityMetric, CapacityRange, CapacityReason, CapacityVerdict,
+};
+
 /// How long a pull request's comments may take to load.
 pub const COMMENTS_WAIT_SECONDS: u64 = 20;
 /// How long `ports open` may wait for a new forward to listen.
@@ -9,6 +15,8 @@ pub const FORWARD_WAIT_SECONDS: u64 = 20;
 /// How long `ports all` and `ports stop|pause|resume` may wait for a fresh
 /// scan of this computer.
 pub const LOCAL_PORTS_WAIT_SECONDS: u64 = 20;
+/// How long `host pause|resume --tag` may wait for every device's pause write.
+pub const PAUSE_TAG_WAIT_SECONDS: u64 = 30;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -32,6 +40,17 @@ pub enum HostOp {
         host: String,
         paused: bool,
     },
+    /// Pause every saved SSH or cloud device carrying `tag` (or resume them
+    /// when `paused` is false).
+    PauseTag {
+        tag: String,
+        paused: bool,
+    },
+    /// Pause every saved SSH or cloud device, leaving Local connected (or
+    /// resume them all when `paused` is false).
+    PauseAll {
+        paused: bool,
+    },
     /// Replaces the tags that group `id` in the sidebar.
     Tag {
         id: String,
@@ -44,6 +63,14 @@ pub enum HostOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
     },
+    /// Open the confirmation that updates Sheprd on every connected machine
+    /// running Sheprd and this computer. Only the dialog opens: the user
+    /// confirms there.
+    UpdateAll,
+    /// Open the window that sets up every other host like this computer:
+    /// herdr-core, `sheprd-acp`, its coding agents, and its repositories.
+    /// Only the window opens: the user picks and confirms there.
+    Setup,
     /// The pull request of the caller's workspace's branch.
     Pr,
     /// Its review comments, loaded on request.
@@ -90,6 +117,12 @@ pub enum HostOp {
     /// usage on the selected host, and the room each installed agent has.
     UsagePick,
     System,
+    /// Every sampled host's CPU and memory over `range` (30 days when
+    /// absent), and whether it needs replacing.
+    Capacity {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<CapacityRange>,
+    },
     /// The Dependabot alerts the Security section last read.
     Security,
     /// Show an alert's (`item` a number) or a private report's (`item` a
@@ -105,6 +138,22 @@ pub enum HostOp {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
+    },
+    /// Start an already-approved automation script (`path` or unique script
+    /// name) on `host` (an endpoint ID or label; absent, the caller's host
+    /// or the active selection's host). Never approves a script.
+    AutomationRun {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trigger: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        /// Use the window's active selection/context as input.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        selection: bool,
+        /// Explicit typed input items (mutually exclusive with `selection`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<sheprd_automation::report::RunInput>,
     },
     /// Open the settings that add cloud machines.
     Cloud,
@@ -135,6 +184,7 @@ impl HostOp {
             Self::OpenPort { .. } => FORWARD_WAIT_SECONDS,
             // A command waits for a fresh scan before it lists or asks.
             Self::LocalPorts | Self::SignalPort { .. } => LOCAL_PORTS_WAIT_SECONDS,
+            Self::PauseTag { .. } | Self::PauseAll { .. } => PAUSE_TAG_WAIT_SECONDS,
             _ => 0,
         }
     }
@@ -449,6 +499,7 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    Capacity(Box<Capacity>),
     Security {
         repositories: Vec<SecurityRepoInfo>,
         /// Why the listing may be empty or cut short.
@@ -463,6 +514,41 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// `host update --all`: the machines the open confirmation will update,
+    /// and any skipped with why. When `targets` is empty, no dialog opened.
+    UpdateAll {
+        targets: Vec<UpdateTarget>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<UpdateSkipped>,
+    },
+    /// `host setup`: the hosts the open setup window reads, by label.
+    Setup {
+        hosts: Vec<String>,
+    },
+}
+
+/// One machine a batch Sheprd update (`host update --all` or `fleet update`)
+/// will ask to update once the user confirms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTarget {
+    pub host: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    /// True when the machine already knows a newer release waits; false when
+    /// it will check and update if a newer release is available.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offered: bool,
+}
+
+/// One machine left out of a batch Sheprd update, with why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateSkipped {
+    pub host: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

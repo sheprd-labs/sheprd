@@ -13,13 +13,19 @@ pub mod file;
 mod keychain;
 #[cfg(target_os = "linux")]
 mod secret_service;
+pub mod vault;
+pub mod writer;
 
 #[cfg(windows)]
 pub use credential_manager::Error as CredentialManagerError;
 pub use error::{Error, Result};
 
 use secrecy::SecretString;
-use std::{ffi::CStr, path::Path};
+use std::{
+    ffi::CStr,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use zeroize::Zeroizing;
 
 /// The largest saved record, in bytes. A file any larger is refused unread.
@@ -128,11 +134,26 @@ pub fn save_entry<E: From<Error>>(
     directory: &Path,
     token: Option<&SecretString>,
 ) -> Result<(), E> {
+    // Keep the original profile even if the keyring blocks during a switch.
+    let sink = vault::auto_capture::registered();
+    save_local(store, entry, directory, token)?;
+    if let Some(sink) = sink {
+        vault::auto_capture::saved(&sink, entry.service, entry.account, token);
+    }
+    Ok(())
+}
+
+fn save_local<E: From<Error>>(
+    store: Store,
+    entry: &Entry<E>,
+    directory: &Path,
+    token: Option<&SecretString>,
+) -> Result<(), E> {
     if let Some(token) = token {
         (entry.validate)(token)?;
     }
     match store {
-        Store::Keyring => Ok(keyring_save(
+        Store::Keyring => Ok(keyring_save_local(
             entry.service,
             entry.label,
             token,
@@ -146,9 +167,26 @@ pub fn save_entry<E: From<Error>>(
     }
 }
 
+static SEALED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps this process out of the system keyring from now on: reads find
+/// nothing and writes are refused. Sheprd's demo seals it, so a profile
+/// that must not touch the user's sign-ins cannot, whatever store a
+/// feature picks.
+pub fn seal_keyring() {
+    SEALED.store(true, Ordering::Release);
+}
+
+fn sealed() -> bool {
+    SEALED.load(Ordering::Acquire)
+}
+
 /// The keyring entry `account` under `service`, or `None` when nothing is
-/// saved or the platform has no keyring.
+/// saved, the platform has no keyring, or the keyring is sealed.
 pub fn keyring_read(service: &str, account: &str) -> Result<Option<SecretString>> {
+    if sealed() {
+        return Ok(None);
+    }
     #[cfg(target_os = "macos")]
     return keychain::read(service, account);
     #[cfg(target_os = "linux")]
@@ -171,6 +209,23 @@ pub fn keyring_save(
     token: Option<&SecretString>,
     account: &str,
 ) -> Result<()> {
+    let sink = vault::auto_capture::registered();
+    keyring_save_local(service, label, token, account)?;
+    if let Some(sink) = sink {
+        vault::auto_capture::saved(&sink, service, account, token);
+    }
+    Ok(())
+}
+
+fn keyring_save_local(
+    service: &str,
+    label: &str,
+    token: Option<&SecretString>,
+    account: &str,
+) -> Result<()> {
+    if sealed() {
+        return Err(Error::Policy);
+    }
     #[cfg(target_os = "macos")]
     return {
         let _ = label;

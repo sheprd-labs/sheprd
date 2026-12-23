@@ -5,13 +5,14 @@ mod agent_row_rescroll;
 mod chats;
 mod clear;
 mod close;
-mod commands;
+pub(crate) mod commands;
 mod context;
 mod control_holder;
 mod copy_mode;
 mod copy_mode_relink;
 mod cross_workspace;
 mod effects;
+mod ended;
 mod fall_through;
 mod fallback_bells;
 mod fallback_reuse;
@@ -19,10 +20,14 @@ mod favorite_keys;
 mod file_images;
 mod focus;
 mod folders;
+mod herdr_1_folders;
+mod herdr_app;
 mod history;
+mod hosted_agents;
 mod images;
 mod kept_chat;
 mod kept_checkouts;
+mod kept_nesting;
 mod kept_ports;
 mod kept_workspaces;
 mod keys;
@@ -47,11 +52,14 @@ mod reported_names;
 mod requests;
 mod resize;
 mod restore;
+mod saved_core_hosts;
 mod saved_tabs;
 mod screen;
 mod selection;
 mod settings;
 mod shared_names;
+mod sheprd_remote;
+mod shortcuts;
 mod shown_checkout;
 mod slide;
 mod split_shown;
@@ -75,4 +83,25 @@ impl crate::SheprdWindow {
         sessions.retain(|(known, _)| *known != scope);
         sessions.push((scope, std::sync::Arc::new(session)));
     }
+}
+
+/// A view of terminal `name` fed by a scripted herdr-core terminal, for
+/// tests outside this module that need a pane to draw.
+pub(crate) fn scripted_view(
+    name: &str,
+    cx: &mut gpui::App,
+) -> gpui::Entity<super::CoreTerminalView> {
+    use gpui::AppContext as _;
+    let id = sheprd_backend::TerminalId::new(name).unwrap();
+    let link = super::worker::spawn(
+        worker::Scripted::default(),
+        id.clone(),
+        worker::size(80, 24),
+        sheprd_backend::Role::Active,
+    )
+    .unwrap();
+    let painter = std::rc::Rc::new(std::cell::RefCell::new(
+        crate::terminal_painter::TerminalPainter::default(),
+    ));
+    cx.new(|cx| super::CoreTerminalView::new(id, link, accessibility::look(), painter, false, cx))
 }

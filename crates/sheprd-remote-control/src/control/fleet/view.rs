@@ -24,11 +24,60 @@ pub struct View {
     /// The log's heads, hex: Sheprd syncs a machine again when they move.
     #[serde(default)]
     pub heads: Vec<String>,
+    /// Current heads plus exponentially spaced ancestors, hex, for sync
+    /// negotiation so divergent peers locate a common ancestor without
+    /// restarting from operation 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locators: Vec<String>,
     /// The host this computer is in the fleet as, hex, when it holds the
     /// log as a shared host rather than as a member: `me` is then in no
     /// member list, and that is no removal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted: Option<String>,
+    /// The hosts of computer members this computer's daemon synced the
+    /// log with inside the relay tunnel lately, hex (`fleet::spread`):
+    /// Sheprd leaves those to the daemon rather than syncing them over SSH.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tunneled: Vec<String>,
+    /// The members online as this computer's daemon knows, hex: itself,
+    /// those it keeps a session open with, and those its anchor says are
+    /// connected to it (`fleet::spread`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub online: Vec<String>,
+    /// The member id (hex) of the current Fleet v2 anchor as this computer's
+    /// daemon chose it (`fleet::spread`); absent on older daemons or before
+    /// the sync loop has placed the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// The member id (hex) this computer currently follows in the Fleet v2
+    /// sync tree (`fleet::spread`), when it is not the root anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_parent: Option<String>,
+    /// The member ids (hex) that currently keep an open inbound `follow`
+    /// stream directly to this computer (`fleet::spread`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followers: Vec<String>,
+    /// The relay endpoint URL last used by an active or recent tunnel with
+    /// each fleet host, keyed by host id (hex). Absent on older daemons.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub active_relays: std::collections::BTreeMap<String, String>,
+    /// This computer's log refuses changes because it is full, as its
+    /// daemon saw since it started. Absent when it is not, and on older
+    /// daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<FullView>,
+}
+
+/// Since when a log has refused changes for being full, and how often.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FullView {
+    /// The first refusal since the log last took a change, in Unix
+    /// milliseconds.
+    pub since_ms: u64,
+    /// The latest refusal, in Unix milliseconds.
+    pub last_ms: u64,
+    /// Changes refused since `since_ms`.
+    pub refusals: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -54,6 +103,17 @@ pub struct HostView {
     /// when the fleet lets it in there; through `relay-connect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The same machine on this device's local network,
+    /// `USER@d-ID.sheprd.invalid`, when the fleet lets it in there and its
+    /// signed record lists local addresses; also through `relay-connect`,
+    /// straight to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_target: Option<String>,
+    /// The host's trusted SSH host keys (`TYPE BASE64`), from its signed
+    /// record: used to match a fleet host against saved SSH profiles so one
+    /// machine is not duplicated in the sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_host_keys: Vec<String>,
     pub rev: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
@@ -99,6 +159,15 @@ impl View {
                         .allowed(id, me)
                         .then(|| target(&host.intro.user, &host.record.route))
                         .flatten(),
+                    direct_target: state
+                        .allowed(id, me)
+                        .then(|| target(&host.intro.user, &host.record.route))
+                        .flatten()
+                        .filter(|_| !host.record.direct.is_empty())
+                        .and_then(|target| {
+                            sheprd_client::relay_host::direct_target_for_relay(&target)
+                        }),
+                    ssh_host_keys: host.record.ssh_host_keys.clone(),
                     rev: host.record.rev,
                     held: host.held,
                     flagged: host.flagged,
@@ -109,7 +178,19 @@ impl View {
             suspended: suspended.iter().map(ToString::to_string).collect(),
             pending: log.pending(),
             heads: log.heads().iter().map(ToString::to_string).collect(),
+            locators: log
+                .sync_locators(super::sync::MAX_LOCATORS)
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             hosted: None,
+            tunneled: Vec::new(),
+            online: Vec::new(),
+            anchor: None,
+            follow_parent: None,
+            followers: Vec::new(),
+            active_relays: std::collections::BTreeMap::new(),
+            full: None,
         }
     }
 }
@@ -127,3 +208,6 @@ fn target(user: &str, route: &str) -> Option<String> {
         sheprd_client::relay_host::host_name(&id)
     ))
 }
+
+#[cfg(test)]
+mod tests;

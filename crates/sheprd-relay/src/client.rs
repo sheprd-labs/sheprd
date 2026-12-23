@@ -1,20 +1,27 @@
 //! Reaching a relay over QUIC, as a listener (a computer) or a dialer: the
 //! client side of [`crate::wire`]. Each side proves its P-256 key over the
 //! connection's TLS exporter, so a proof cannot be replayed onto another
-//! connection. What crosses a session is the end-to-end tunnel's
-//! (`sheprd-tunnel`); this module only carries it.
+//! connection. What crosses a session is the peers' own end-to-end
+//! protocol; this module only carries it.
 
 use crate::{
     RouteId,
     pin::{self, Pin, SERVER_NAME, client_transport},
-    wire::{self, EXPORTER_LABEL, EXPORTER_LEN, INCOMING, KEY_LEN, Key, Message, Request, Status},
+    web_share::{AcmeValue, INCOMING_WEB, VISITOR_LEN, decode_visitor},
+    wire::{
+        self, DeleteToken, EXPORTER_LABEL, EXPORTER_LEN, INCOMING, INVITATION_ID_LEN, InvitationId,
+        KEY_LEN, Key, Message, Request, Status,
+    },
 };
 use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use quinn::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
 use std::{net::SocketAddr, sync::Arc};
 
 mod reach;
-pub use reach::{first_reachable, reach, reach_pinned, reach_share};
+pub use reach::{
+    fetch_info, first_reachable, reach, reach_listen, reach_listen_info, reach_pinned, reach_share,
+    reach_with_info,
+};
 
 /// Why reaching a relay, or a step on it, failed.
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +44,8 @@ pub enum Error {
     InfoFormat,
     #[error("the relay ended this listener")]
     ListenEnded,
+    #[error("the relay's /v1/info says a listen token is required")]
+    ListenTokenRequired,
     #[error("the relay sent something that is not its protocol")]
     Malformed,
     #[error("the relay offers no QUIC")]
@@ -202,6 +211,26 @@ pub struct Incoming {
     pub send: SendStream,
 }
 
+/// A browser that reached one of this listener's web shares
+/// ([`crate::web_share`]): its address, as the relay saw it, and its
+/// connection, which starts with its TLS ClientHello. The listener ends
+/// TLS itself; the relay only carried the bytes.
+#[derive(Debug)]
+pub struct Visitor {
+    pub address: SocketAddr,
+    pub recv: RecvStream,
+    pub send: SendStream,
+}
+
+/// What a stream the relay opened carries.
+#[derive(Debug)]
+pub enum Arrival {
+    /// A device's dial.
+    Dial(Incoming),
+    /// A browser, for a listener that turned web shares on.
+    Web(Visitor),
+}
+
 /// A stream the relay opened for a dial, its header not read yet.
 #[derive(Debug)]
 pub struct Pending {
@@ -210,19 +239,42 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Reads the header the relay puts first: which key dialed.
-    pub async fn incoming(mut self) -> Result<Incoming> {
-        let mut header = [0; 1 + KEY_LEN];
-        self.recv.read_exact(&mut header).await?;
-        let [kind, key @ ..] = header;
-        if kind != INCOMING {
-            return Err(Error::Malformed);
+    /// Reads the header the relay puts first: which key dialed. A browser
+    /// for a web share is [`Error::Malformed`] here; a listener that turns
+    /// web shares on reads [`Pending::arrival`] instead.
+    pub async fn incoming(self) -> Result<Incoming> {
+        match self.arrival().await? {
+            Arrival::Dial(incoming) => Ok(incoming),
+            Arrival::Web(_) => Err(Error::Malformed),
         }
-        Ok(Incoming {
-            key,
-            recv: self.recv,
-            send: self.send,
-        })
+    }
+
+    /// Reads the header the relay puts first: a device's key, or a
+    /// browser's address.
+    pub async fn arrival(mut self) -> Result<Arrival> {
+        let mut kind = [0; 1];
+        self.recv.read_exact(&mut kind).await?;
+        match kind[0] {
+            INCOMING => {
+                let mut key = [0; KEY_LEN];
+                self.recv.read_exact(&mut key).await?;
+                Ok(Arrival::Dial(Incoming {
+                    key,
+                    recv: self.recv,
+                    send: self.send,
+                }))
+            }
+            INCOMING_WEB => {
+                let mut visitor = [0; VISITOR_LEN];
+                self.recv.read_exact(&mut visitor).await?;
+                Ok(Arrival::Web(Visitor {
+                    address: decode_visitor(&visitor),
+                    recv: self.recv,
+                    send: self.send,
+                }))
+            }
+            _ => Err(Error::Malformed),
+        }
     }
 }
 
@@ -271,6 +323,44 @@ impl Listener {
         self.message(Message::PairingKey { key, seconds }).await
     }
 
+    /// Asks the relay to hold `sealed` under `id` for `seconds`, while this
+    /// listener listens, for a shared session's short link. Only a relay
+    /// whose `/v1/info` says `invitations` understands it.
+    pub async fn add_invitation(
+        &mut self,
+        id: InvitationId,
+        seconds: u16,
+        sealed: Vec<u8>,
+    ) -> Result<()> {
+        self.message(Message::Invitation {
+            id,
+            seconds,
+            sealed,
+        })
+        .await
+    }
+
+    /// Asks the relay to hold a link-preview `png` under `id` for `seconds`,
+    /// while this listener listens, and name it to link previewers. Public:
+    /// anyone with the id can fetch it. Only a relay whose `/v1/info` says
+    /// `cards` understands it.
+    pub async fn add_card(&mut self, id: InvitationId, seconds: u16, png: Vec<u8>) -> Result<()> {
+        self.message(Message::Card { id, seconds, png }).await
+    }
+
+    /// Lets browsers reach this listener's web shares, or stops them,
+    /// ending their sessions. A relay without a web zone refuses with
+    /// [`Status::Unsupported`]; one older than web shares closes the
+    /// listener, so read [`crate::endpoint::Info::web`] first.
+    pub async fn set_web(&mut self, on: bool) -> Result<()> {
+        self.message(Message::Web(on)).await
+    }
+
+    /// Sets the DNS-01 value the relay serves for this listener's host,
+    /// or clears it; web shares must be on.
+    pub async fn set_acme(&mut self, value: Option<AcmeValue>) -> Result<()> {
+        self.message(Message::AcmeTxt(value)).await
+    }
     /// The next dial: a stream the relay opened on this connection, its
     /// header read. Not cancel-safe: dropped while the header is arriving,
     /// it drops that dial. A listener that waits on other events beside it
@@ -303,12 +393,12 @@ impl Listener {
         let mut recv = self.recv.lock().await;
         tokio::select! {
             error = self.connection.closed() => error.into(),
-            reset = recv.received_reset() => match reset {
-                Ok(Some(code)) if code == quinn::VarInt::from_u32(wire::code::REPLACED) => {
+            result = recv.read_chunk(1, true) => match result {
+                Err(quinn::ReadError::Reset(code)) if code == quinn::VarInt::from_u32(wire::code::REPLACED) => {
                     Error::Replaced
                 }
-                Ok(Some(code)) if is_banned_code(code) => Error::Banned(UNEXPLAINED),
-                Err(quinn::ResetError::ConnectionLost(error)) => error.into(),
+                Err(quinn::ReadError::Reset(code)) if is_banned_code(code) => Error::Banned(UNEXPLAINED),
+                Err(quinn::ReadError::ConnectionLost(error)) => error.into(),
                 Ok(_) | Err(_) => Error::ListenEnded,
             },
         }
@@ -332,4 +422,67 @@ pub async fn dial(
         .await?;
     expect_ok(&mut recv).await?;
     Ok((send, recv))
+}
+
+/// Uploads an encrypted static session snapshot (and optional PNG card) to the
+/// relay over `connection`, so it stays available for `seconds` even after the
+/// publisher disconnects.
+#[allow(clippy::too_many_arguments)]
+pub async fn publish_static(
+    connection: &Connection,
+    token: &[u8],
+    id: InvitationId,
+    seconds: u32,
+    delete_hash: [u8; 32],
+    sealed: &[u8],
+    card: Option<(InvitationId, &[u8])>,
+) -> Result<()> {
+    let payload_len = u32::try_from(sealed.len()).map_err(|_| Error::Malformed)?;
+    let (card_id, card_len) = match card {
+        Some((cid, png)) => (cid, u32::try_from(png.len()).map_err(|_| Error::Malformed)?),
+        None => ([0; INVITATION_ID_LEN], 0),
+    };
+    let request = Request::PublishStatic {
+        id,
+        seconds,
+        delete_hash,
+        payload_len,
+        card_id,
+        card_len,
+        token: token.to_vec(),
+    };
+    let encoded = request.encode().map_err(|_| Error::Malformed)?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send.write_all(&encoded).await?;
+    expect_ok(&mut recv).await?;
+    send.write_all(sealed).await?;
+    if let Some((_, png)) = card {
+        send.write_all(png).await?;
+    }
+    let _ = send.finish();
+    expect_ok(&mut recv).await
+}
+
+/// Deletes a previously published static snapshot (and its card) early.
+/// Returns `Ok(true)` when deleted, `Ok(false)` when already absent/expired.
+pub async fn delete_static(
+    connection: &Connection,
+    token: &[u8],
+    id: InvitationId,
+    delete_token: &DeleteToken,
+) -> Result<bool> {
+    let request = Request::DeleteStatic {
+        id,
+        delete_token: *delete_token,
+        token: token.to_vec(),
+    };
+    let encoded = request.encode().map_err(|_| Error::Malformed)?;
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send.write_all(&encoded).await?;
+    let _ = send.finish();
+    match status(&mut recv).await? {
+        Status::Ok => Ok(true),
+        Status::Offline => Ok(false),
+        other => Err(Error::Refused(other)),
+    }
 }

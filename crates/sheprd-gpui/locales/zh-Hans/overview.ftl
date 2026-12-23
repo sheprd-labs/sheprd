@@ -1,7 +1,4 @@
 overview-title = 概览
-overview-stat-needs = { $count } 项待处理
-overview-stat-working = { $count } 项工作中
-overview-stat-ready = { $count } 项待审查
 overview-pinned = 已置顶
 overview-needs-you = 需要处理
 overview-ready-for-review = 待审查
@@ -12,10 +9,19 @@ overview-settled = 已处理
 overview-closed = 已关闭
 overview-alerts = 最近提醒
 overview-long-idle = 另有 { $count } 项空闲
-overview-row-detail = { $workspace } · { $detail }
+overview-row-doing = { $agent } · { $state }
+overview-main-checkout = 主检出
+overview-mode-list = 列表
+overview-mode-board = 看板
+overview-board-idle = { $count } 个空闲代理 · 在列表中显示
+overview-inspector-drift = ↑{ $ahead } ↓{ $behind }
 overview-wakes = { $time }恢复提醒
 overview-woke = 已恢复提醒
 overview-run-failed = 运行失败：{ $title }
+overview-run-dismiss = 忽略
+overview-runs-more = 另有 { $count } 个失败的运行
+overview-hosts-offline = 离线 +{ $count }
+overview-hosts-offline-hide = 隐藏离线主机
 
 overview-reopen = 重新打开
 overview-forget = 移除记录
@@ -62,6 +68,7 @@ overview-meter-cpu = CPU
 overview-meter-memory = 内存
 overview-meter-gpu = GPU
 overview-meter-vram = 显存
+overview-meter-disk = 磁盘
 
 overview-session-gone = 智能体的原会话已断开
 overview-tab-opening = 另一个标签页正在打开

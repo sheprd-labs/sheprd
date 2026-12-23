@@ -5,13 +5,20 @@ use gpui::{px, size};
 
 #[test]
 fn catalog_search_matches_title_description_and_page() {
+    for query in ["Warcraft", "duck", "arcade"] {
+        assert!(
+            catalog::search(query)
+                .iter()
+                .any(|&i| catalog::CATALOG[i].id == "sound-theme")
+        );
+    }
     let hits = catalog::search("indent");
     assert_eq!(hits.len(), 1);
     assert_eq!(catalog::CATALOG[hits[0]].id, "sidebar-indent");
     assert!(catalog::search("TOAST").iter().all(|i| {
         matches!(
             catalog::CATALOG[*i].section,
-            Section::Notifications | Section::General
+            Section::Notifications | Section::General | Section::Labs
         )
     }));
     assert!(
@@ -26,13 +33,25 @@ fn catalog_search_matches_title_description_and_page() {
 }
 
 #[test]
-fn every_feature_flag_has_a_general_catalog_entry() {
-    for feature in crate::config::Feature::ALL {
+fn every_feature_flag_has_a_catalog_entry_in_its_owning_section() {
+    for &feature in crate::config::Feature::ALL {
+        let expected = if feature.is_cloud() {
+            #[cfg(feature = "cloud")]
+            {
+                Section::CloudDevices
+            }
+            #[cfg(not(feature = "cloud"))]
+            {
+                Section::Labs
+            }
+        } else {
+            Section::Labs
+        };
         assert!(
             catalog::CATALOG
                 .iter()
-                .any(|entry| entry.id == feature.setting_id() && entry.section == Section::General),
-            "{}",
+                .any(|entry| entry.id == feature.setting_id() && entry.section == expected),
+            "{} -> {expected:?}",
             feature.key()
         );
     }
@@ -43,30 +62,40 @@ fn every_catalog_id_is_unique_and_belongs_to_its_section() {
     let mut seen = std::collections::HashSet::new();
     for entry in catalog::CATALOG {
         assert!(seen.insert(entry.id), "duplicate {}", entry.id);
-        let prefix = match entry.section {
-            Section::Theme => "theme-",
-            Section::Sidebar => "sidebar-",
-            Section::Indicators => "indicators-",
-            Section::Fonts => "fonts-",
-            Section::General => "general-",
-            Section::Tabs => "tabs-",
-            Section::Chat => "chat-",
-            Section::Notifications => "notif-",
-            Section::Voice => "voice-",
-            Section::TextShortcuts => "text-shortcuts-",
-            Section::StatusBar => "status-",
-            Section::Code => "code-",
-            Section::Integrations => "integrations-",
-            Section::Plugins => "plugins-",
+        let ok = match entry.section {
+            Section::Theme => entry.id.starts_with("theme-"),
+            Section::Sidebar => entry.id.starts_with("sidebar-"),
+            Section::Indicators => entry.id.starts_with("indicators-"),
+            Section::Fonts => entry.id.starts_with("fonts-"),
+            Section::General => entry.id.starts_with("general-"),
+            Section::Tabs => entry.id.starts_with("tabs-"),
+            Section::Chat => entry.id.starts_with("chat-"),
+            Section::Notifications => entry.id.starts_with("notif-"),
+            Section::Sound => entry.id.starts_with("sound-") || entry.id == "notif-volume",
+            Section::Voice => entry.id.starts_with("voice-"),
+            Section::TextShortcuts => entry.id.starts_with("text-shortcuts-"),
+            Section::StatusBar => entry.id.starts_with("status-"),
+            Section::Code => entry.id.starts_with("code-"),
+            Section::Browser => entry.id.starts_with("browser-"),
+            Section::Integrations => entry.id.starts_with("integrations-"),
+            Section::Plugins => entry.id.starts_with("plugins-"),
+            #[cfg(feature = "mcp")]
+            Section::Mcp => entry.id.starts_with("mcp-"),
+            Section::Providers => entry.id.starts_with("providers-"),
             #[cfg(feature = "cloud")]
-            Section::CloudDevices => "cloud-",
-            #[cfg(target_os = "macos")]
-            Section::Machines => "machine-",
-            Section::RemoteControl => "remote-",
-            Section::Fleet => "fleet-",
-            Section::Configuration => "config-",
+            Section::CloudDevices => {
+                entry.id.starts_with("cloud-") || entry.id.starts_with("general-feature-cloud_")
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Section::Machines => entry.id.starts_with("machine-"),
+            Section::RemoteControl => entry.id.starts_with("remote-"),
+            Section::ServerDeploy => entry.id.starts_with("server-deploy-"),
+            Section::Fleet => entry.id.starts_with("fleet-"),
+            Section::Vault => entry.id.starts_with("vault-"),
+            Section::Labs => entry.id.starts_with("general-"),
+            Section::Configuration => entry.id.starts_with("config-"),
         };
-        assert!(entry.id.starts_with(prefix), "{}", entry.id);
+        assert!(ok, "{} in {:?}", entry.id, entry.section);
     }
 }
 
@@ -205,6 +234,23 @@ fn search_offers_the_editing_row_only_while_following_a_pair(cx: &mut TestAppCon
     });
 }
 
+#[gpui::test]
+fn search_offers_the_wizz_shake_only_while_message_effects_play(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    let shake = |view: &SettingsWindow| {
+        view.visible_results()
+            .iter()
+            .any(|index| catalog::CATALOG[*index].id == "chat-wizz-shake")
+    };
+    view.update(cx, |view, cx| {
+        view.set_search_query("wizz", cx);
+        assert!(view.config.chat.message_effects);
+        assert!(shake(view), "the Chat page shows the slider");
+        view.config.chat.message_effects = false;
+        assert!(!shake(view), "the Chat page hides the slider");
+    });
+}
+
 /// The catalog names its rows' messages as data, which `fl!` cannot check.
 #[test]
 fn every_catalog_row_names_english_messages_without_arguments() {
@@ -223,4 +269,93 @@ fn every_catalog_row_names_english_messages_without_arguments() {
     for section in Section::ALL {
         assert_eq!(crate::i18n::takes(section.message()), Some(none));
     }
+}
+
+#[gpui::test]
+fn keep_awake_on_launch_is_searchable_modified_and_toggleable_inline(cx: &mut TestAppContext) {
+    use crate::config::{preferences::Preference, status_bar::Edit};
+    use crate::settings_window::controls::preferences::PreferenceIo;
+    use std::sync::{Arc, Mutex};
+
+    let hits = catalog::search("keep awake on launch");
+    assert!(hits.iter().any(|&index| {
+        catalog::CATALOG[index].id == "status-keep-awake-on-launch"
+            && catalog::CATALOG[index].section == Section::StatusBar
+    }));
+
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    cx.simulate_resize(size(px(960.), px(900.)));
+    let edits = Arc::new(Mutex::new(Vec::new()));
+    let captured = edits.clone();
+    view.update(cx, |view, cx| {
+        view.controls.preference_io = Some(PreferenceIo::recording(move |edit| {
+            captured.lock().unwrap().push(edit);
+        }));
+        assert!(!view.is_modified("status-hosts"));
+        view.config.status_bar.hosts = false;
+        assert!(
+            view.is_modified("status-hosts"),
+            "the Modified filter lists Devices off"
+        );
+        view.config.status_bar.hosts = true;
+        assert!(!view.is_modified("status-keep-awake-on-launch"));
+        view.config.status_bar.keep_awake_on_launch = true;
+        assert!(view.is_modified("status-keep-awake-on-launch"));
+        view.set_search_query("keep awake on launch", cx);
+    });
+    cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
+    let toggle = cx
+        .debug_bounds("search-inline-status-keep-awake-on-launch")
+        .unwrap()
+        .center();
+    cx.simulate_click(toggle, Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        edits.lock().unwrap().pop(),
+        Some(Preference::StatusBar(Edit::KeepAwakeOnLaunch(false)))
+    );
+}
+
+#[gpui::test]
+fn search_result_rows_span_full_inner_width_and_height_of_their_card(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    cx.simulate_resize(size(px(960.), px(900.)));
+    view.update(cx, |view, cx| view.set_search_query("close", cx));
+    cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
+
+    let count = view.read_with(cx, |view, _| view.visible_results().len());
+    assert!(
+        count >= 2,
+        "expected multiple matches for 'close', got {count}"
+    );
+
+    let card = cx.debug_bounds("settings-search-results-card").unwrap();
+    let first = cx.debug_bounds("settings-search-result-0").unwrap();
+    let last_selector: &'static str =
+        Box::leak(format!("settings-search-result-{}", count - 1).into_boxed_str());
+    let last = cx.debug_bounds(last_selector).unwrap();
+    let title = cx.debug_bounds("settings-search-result-0-title").unwrap();
+
+    for (label, row) in [("first", first), ("last", last)] {
+        assert!(
+            (row.left() - (card.left() + px(1.))).abs() < px(0.5),
+            "{label} row should sit flush against card left border: row={row:?} card={card:?}"
+        );
+        assert!(
+            (row.right() - (card.right() - px(1.))).abs() < px(0.5),
+            "{label} row should sit flush against card right border: row={row:?} card={card:?}"
+        );
+    }
+    assert!(
+        (first.top() - (card.top() + px(1.))).abs() < px(0.5),
+        "first row should sit flush against card top border: first={first:?} card={card:?}"
+    );
+    assert!(
+        (last.bottom() - (card.bottom() - px(1.))).abs() < px(0.5),
+        "last row should sit flush against card bottom border: last={last:?} card={card:?}"
+    );
+    assert!(
+        (title.left() - (first.left() + px(14.))).abs() < px(0.5),
+        "row text stays inset inside the full-width row: title={title:?} first={first:?}"
+    );
 }

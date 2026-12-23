@@ -1,11 +1,28 @@
-//! `notes`, `checkpoint`, `scripts`, `fan-out`, and `wait`.
+//! `notes`, `progress`, `checkpoint`, `scripts`, `fan-out`, and `wait`.
 use super::{Args, CliError, Script, unknown};
+use crate::control::protocol::work::{Progress, ProgressState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorktreeCommand {
+    Groups,
+    /// Move the caller's workspace into a group; `None` takes it out.
+    Group(Option<String>),
     List,
     Create {
+        agent: Option<String>,
+        prompt: Option<String>,
+        backend: Option<sheprd_backend::WorktreeBackend>,
+        /// What the new branch starts from: a local branch or `HEAD` in the
+        /// dialog; with `yes`, also a remote branch, tag, or commit.
+        base: Option<String>,
         branch: Option<String>,
+        /// An absolute folder of the repository to branch, instead of the
+        /// caller's workspace's.
+        cwd: Option<String>,
+        /// The host to make it on, by ID or label; absent, the caller's.
+        host: Option<String>,
+        /// Create at once, without the dialog.
+        yes: bool,
     },
     Open,
     Delete,
@@ -20,6 +37,14 @@ pub enum NotesCommand {
     List,
     Get,
     Set(String),
+    Clear,
+}
+
+/// The progress shown on the caller's space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProgressCommand {
+    Status,
+    Set(Progress),
     Clear,
 }
 
@@ -72,9 +97,66 @@ pub(super) fn worktree(args: &mut Args) -> Result<WorktreeCommand, CliError> {
     };
     Ok(match verb.to_str() {
         Some("list") => WorktreeCommand::List,
-        Some("create") => WorktreeCommand::Create {
-            branch: args.optional_text()?.map(bounded).transpose()?,
-        },
+        Some("groups") => WorktreeCommand::Groups,
+        Some("group") => {
+            let clear = args.flag("--clear");
+            let name = args.words()?;
+            match (name, clear) {
+                (Some(name), false) => WorktreeCommand::Group(Some(bounded(name)?)),
+                (None, true) => WorktreeCommand::Group(None),
+                (Some(_), true) => return Err(CliError::InvalidValue("NAME or --clear, not both")),
+                (None, false) => {
+                    return Err(CliError::MissingArgument {
+                        command: "worktree group",
+                        what: "NAME or --clear",
+                    });
+                }
+            }
+        }
+        Some("create") => {
+            let agent = args.text_option("--agent")?;
+            if agent
+                .as_ref()
+                .is_some_and(|name| name.parse::<sheprd_chat_protocol::Agent>().is_err())
+            {
+                return Err(CliError::InvalidValue("--agent"));
+            }
+            let prompt = args.text_option("--prompt")?.map(bounded).transpose()?;
+            if prompt
+                .as_ref()
+                .is_some_and(|text| text.trim().is_empty() || agent.is_none())
+            {
+                return Err(CliError::InvalidValue("--prompt needs text and --agent"));
+            }
+            let host = args.text_option("--host")?.map(bounded).transpose()?;
+            let yes = args.flag("--yes");
+            if host.is_some() && !yes {
+                return Err(CliError::MissingArgument {
+                    command: "worktree create --host",
+                    what: "--yes",
+                });
+            }
+            WorktreeCommand::Create {
+                agent,
+                prompt,
+                host,
+                backend: args
+                    .text_option("--backend")?
+                    .map(|name| {
+                        sheprd_backend::WorktreeBackend::parse(&name).ok_or(CliError::InvalidValue(
+                            "--backend (herdr, herdr-core, tmux, sheprd, t3code)",
+                        ))
+                    })
+                    .transpose()?,
+                base: args.text_option("--base")?.map(bounded).transpose()?,
+                cwd: args
+                    .option("--cwd")?
+                    .map(|path| super::spaces::absolute(path, "--cwd"))
+                    .transpose()?,
+                yes,
+                branch: args.optional_text()?.map(bounded).transpose()?,
+            }
+        }
         Some("open") => WorktreeCommand::Open,
         Some("delete") => WorktreeCommand::Delete,
         Some("status") => WorktreeCommand::Status,
@@ -100,6 +182,46 @@ pub(super) fn notes(args: &mut Args) -> Result<NotesCommand, CliError> {
         Some("clear") => NotesCommand::Clear,
         _ => return Err(unknown("notes", verb)),
     })
+}
+
+/// `15` or `15%`, from 0 to 100.
+fn percent(text: &str) -> Result<u8, CliError> {
+    text.strip_suffix('%')
+        .unwrap_or(text)
+        .parse::<u8>()
+        .ok()
+        .filter(|percent| *percent <= 100)
+        .ok_or(CliError::InvalidValue("PERCENT (0 to 100)"))
+}
+
+pub(super) fn progress(args: &mut Args) -> Result<ProgressCommand, CliError> {
+    let label = args.text_option("--label")?.map(bounded).transpose()?;
+    let Some(verb) = args.verb() else {
+        return match label {
+            None => Ok(ProgressCommand::Status),
+            Some(_) => Err(CliError::MissingArgument {
+                command: "progress",
+                what: "PERCENT, busy, done, or failed",
+            }),
+        };
+    };
+    let state = match verb.to_str() {
+        Some("status" | "clear") if label.is_some() => {
+            return Err(CliError::Conflicting("--label", "status or clear"));
+        }
+        Some("status") => return Ok(ProgressCommand::Status),
+        Some("clear") => return Ok(ProgressCommand::Clear),
+        Some("busy") => ProgressState::Busy,
+        Some("done") => ProgressState::Done,
+        Some("failed") => ProgressState::Failed {
+            percent: args.optional_text()?.as_deref().map(percent).transpose()?,
+        },
+        Some(text) if text.starts_with(|c: char| c.is_ascii_digit()) => ProgressState::Running {
+            percent: percent(text)?,
+        },
+        _ => return Err(unknown("progress", verb)),
+    };
+    Ok(ProgressCommand::Set(Progress { state, label }))
 }
 
 /// A checkpoint ID as `checkpoint list` prints it: digits, as the app's

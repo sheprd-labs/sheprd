@@ -4,6 +4,8 @@
 
 use crate::{
     Caps, Error, Refusal, Result,
+    report::InputKind,
+    schedule::Schedule,
     step::{Call, Kind, Verdict},
     tokens,
     vm::{self, Limits},
@@ -15,9 +17,10 @@ use std::{cell::RefCell, fmt, rc::Rc};
 mod declare;
 
 pub use declare::Trigger;
+pub(crate) use declare::trigger_input_label;
 
 /// The registry slot holding the current run's step dispatcher.
-const DISPATCH: &str = "herdr.dispatch";
+const DISPATCH: &str = "sheprd.dispatch";
 
 pub struct Script {
     name: String,
@@ -105,6 +108,22 @@ impl Script {
         let fire = self.lua.create_table()?;
         fire.raw_set("date", tokens::DATE)?;
         fire.raw_set("time", tokens::TIME)?;
+        let for_pr = trigger.for_each == Some(InputKind::Pr) && !trigger.batch;
+        let by_hand = trigger.schedule == Schedule::Manual;
+        if trigger.batch {
+            let batch = self.lua.create_table()?;
+            for (field, token) in tokens::BATCH_FIELDS {
+                batch.raw_set(*field, *token)?;
+            }
+            fire.raw_set("batch", batch)?;
+        } else if let Some(kind) = trigger.for_each {
+            let (key, fields) = tokens::fields_for(kind);
+            let item = self.lua.create_table()?;
+            for (field, token) in fields {
+                item.raw_set(*field, *token)?;
+            }
+            fire.raw_set(key, item)?;
+        }
         self.meter.reset();
         let steps = self.limits.steps;
         let halted = RefCell::new(None);
@@ -121,6 +140,14 @@ impl Script {
                 let kind = index
                     .and_then(|index| Kind::ALL.get(index).copied())
                     .ok_or_else(|| mlua::Error::runtime("unknown step"))?;
+                if kind == Kind::PrCheck && !for_pr {
+                    return Err(mlua::Error::external(Refusal::StepOutsidePr(kind.name())));
+                }
+                if kind == Kind::PrLand && !(for_pr && by_hand) {
+                    return Err(mlua::Error::external(Refusal::StepNeedsPickedPr(
+                        kind.name(),
+                    )));
+                }
                 let call = Call::read(kind, args)?;
                 let step = count.get();
                 if step >= steps {

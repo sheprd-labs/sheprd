@@ -11,16 +11,19 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-    #[cfg(feature = "server")]
+    #[cfg(feature = "client-ws")]
     #[error(transparent)]
-    Dashboard(#[from] sheprd_dashboard::Error),
+    ClientWs(#[from] crate::client_ws::Error),
+    #[cfg(feature = "ops")]
     #[error(transparent)]
-    Directory(#[from] crate::directory::Error),
+    Dashboard(#[from] crate::ops::Error),
     #[error(transparent)]
     Endpoint(#[from] crate::endpoint::Error),
+    #[error("install links require a listen token")]
+    InstallNeedsToken,
     #[error("{name} is not valid: {value:?}")]
     Invalid { name: &'static str, value: OsString },
-    #[cfg(feature = "server")]
+    #[cfg(feature = "quic-server")]
     #[error(transparent)]
     Quic(#[from] crate::quic::Error),
     #[error("could not draw random bytes")]
@@ -37,6 +40,10 @@ pub enum Error {
     Serve(#[source] io::Error),
     #[error("the listen token file holds more than {max} tokens")]
     TooManyTokens { max: usize },
+    #[error(
+        "web zone '{zone}' shares browser cookies across listeners and with its parent domain until '*.{zone}' is on the Public Suffix List; pass --web-zone-isolated (RELAY_WEB_ZONE_ISOLATED=1) once listed"
+    )]
+    UnisolatedWebZone { zone: String },
     #[error("{name} must be at least {min} characters")]
     WeakSecret { min: usize, name: &'static str },
     // keep-sorted end

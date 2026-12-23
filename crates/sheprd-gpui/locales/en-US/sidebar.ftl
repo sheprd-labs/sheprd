@@ -18,6 +18,10 @@ sidebar-host-paused = paused
 # they all are; its tooltip and its name for screen readers.
 sidebar-collapse-all-hosts = Collapse all hosts
 sidebar-expand-all-hosts = Expand all hosts
+# The heading's button that pauses every saved remote host (leaving Local
+# connected), or resumes them all when every one of them is already paused.
+sidebar-pause-all-but-local = Pause all but local
+sidebar-resume-all-remote = Resume all remote hosts
 # Shown in place of the agents list when it is empty.
 sidebar-no-agents = no agents
 sidebar-no-matching-agents = no matching agents
@@ -44,11 +48,33 @@ sidebar-status-working = working
 sidebar-status-blocked = blocked
 sidebar-status-done = done
 sidebar-status-idle = idle
+sidebar-status-closed = closed
 sidebar-status-unknown = unknown
+
+# The word at the end of a chat's row, kept short.
+# How long ago a chat answered.
+sidebar-word-age-days = { $count }d
+sidebar-word-age-hours = { $count }h
+sidebar-word-failed = Failed
+sidebar-word-hours = { $hours }h { $minutes }m
+sidebar-word-minutes = { $count }m
+sidebar-word-now = now
+sidebar-word-permission = Permission
+sidebar-word-question = Question
+sidebar-word-running = { $count } running
+sidebar-word-sign-in = Sign in
+sidebar-word-starting = Starting
+# A turn that began less than a minute ago.
+sidebar-word-under-minute = <1m
 
 # A row's name for screen readers is its parts joined by this separator.
 sidebar-spoken-separator = {", "}
 sidebar-spoken-linked-worktree = linked worktree
+sidebar-spoken-closed-folder = closed folder
+# What a screen reader adds for a workspace on a checkout another one
+# shares, and while agents work in both at once.
+sidebar-spoken-shared-checkout = shares a checkout
+sidebar-spoken-shared-checkout-contended = shares a checkout with a working agent
 sidebar-spoken-connected = connected
 sidebar-spoken-disconnected = disconnected
 # How many of a device's agents work; $count reads like "2/5".
@@ -67,7 +93,12 @@ sidebar-rail-collapsed = { $host } (collapsed)
 # what the provider calls its machines; translate each variant, not the keys.
 sidebar-origin-local = This machine
 sidebar-origin-ssh = SSH host
+sidebar-origin-lan = Local network host over SSH
+# $route is the route an SSH host's connection uses now, with its last ping
+# when known, such as "Local · 3 ms" or "Relay (fra1) · 45 ms".
+sidebar-origin-route = Route: { $route }
 sidebar-origin-tailscale = Tailscale host over SSH
+sidebar-origin-relay = Relay host over SSH
 sidebar-origin-wsl = WSL distribution
 sidebar-origin-cloud = { $provider } { $noun ->
         [VM] VM
@@ -106,3 +137,64 @@ sidebar-group-all = all groups
 sidebar-agents-group = Agent group: { $group }
 # A screen reader's name for a coordinator's row; $row is its usual name.
 sidebar-coordinator-row = Coordinator: { $row }
+# The clickable line beneath a space row showing the issue, pull request, or
+# task it was created from; $identifier is its number or ID (such as "#377")
+# and $title is its title.
+sidebar-origin-created-from = Created from { $identifier }: { $title }
+sidebar-origin-created-from-id = Created from { $identifier }
+
+# Hovering the link mark. $workspace is the other space's name.
+sidebar-shared-checkout-hint = This space shares files and a branch with { $workspace }. Right-click to create a separate worktree.
+# The same, while agents work in this workspace and in the other one at once,
+# so their changes can overwrite each other's.
+sidebar-shared-checkout-contended-hint = Agents work here and in { $workspace } at once, in the same folder: their changes can overwrite each other's. Right-click it for a worktree of its own.
+sidebar-agent-watching = { $count ->
+    [one] One guest is watching this shared session
+   *[other] { $count } guests are watching this shared session
+}
+
+# Hovering the lock mark on a workspace row that comes from the Herdr desktop
+# app's read-only document.
+sidebar-herdr-app-read-only-hint = Owned by the Herdr app (read-only). Open new tabs and splits there.
+# The Spaces header toggle cycling between by-host, merged with host sub-groups, and merged with hosts hidden.
+sidebar-merge-hosts-merged = Merged
+sidebar-merge-hosts-hide-host = Hide host
+sidebar-merge-hosts-by-host = By host
+sidebar-merge-hosts-merged-hint = Showing unique projects grouped by host (click to hide host headings)
+sidebar-merge-hosts-hide-host-hint = Showing all worktrees directly under each project without host headings (click to group by host)
+sidebar-merge-hosts-by-host-hint = Grouping by host (click to merge all hosts by project)
+
+# The pulse in a workspace row's status slot while a chat in it runs a
+# monitor, as the chat's right rail lists them under Monitors.
+sidebar-monitors-running = { $count ->
+    [one] A monitor is running
+   *[other] { $count } monitors are running
+}
+
+# The row ending a repository's group that folds its worktrees left alone
+# for a week; clicking it lists them again.
+sidebar-older-worktrees = { $count ->
+    [one] 1 older worktree
+   *[other] { $count } older worktrees
+}
+
+# The Workspaces/Groups header popover and its controls in Moonframe layouts.
+sidebar-view-section = SIDEBAR VIEW
+sidebar-view-workspaces-desc = All hosts, repositories & worktrees
+sidebar-view-project-groups = Project Groups
+sidebar-view-project-groups-desc = Custom folders & multi-repo agents
+sidebar-view-switch-tooltip = Switch sidebar view or host grouping
+sidebar-host-grouping-section = HOST GROUPING
+sidebar-host-grouping-by-host-desc = Grouped under each device
+sidebar-host-grouping-merged = Merged by project
+sidebar-host-grouping-merged-desc = Same repo combined across hosts
+sidebar-host-grouping-hide-host = Hide host headings
+sidebar-host-grouping-hide-host-desc = Flat worktrees directly under repos
+sidebar-project-group-new = New project group
+sidebar-project-group-placeholder = Group name
+sidebar-project-group-remove = Remove group
+sidebar-project-group-cancel = Cancel
+sidebar-project-group-ungrouped = Ungrouped
+sidebar-project-group-empty = No project groups yet. Click + to group repos together.
+sidebar-groups-by-repository = By repository
+sidebar-group-folded = { $group }, folded

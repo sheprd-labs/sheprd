@@ -38,3 +38,46 @@ fn agent_machine_tabs_open_once_without_navigating(cx: &mut gpui::TestAppContext
         });
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[gpui::test]
+fn machine_setup_opens_the_tab_and_starts_the_guide(cx: &mut gpui::TestAppContext) {
+    let (_view, cx) = window(cx);
+    let caller = Caller {
+        workspace_id: Some("w1".into()),
+        ..Caller::default()
+    };
+    let name = crate::machine::Name::try_from("arrive-setup-test".to_owned()).unwrap();
+    cx.cx.update(|cx| {
+        let key = arrive::workspace(&caller, cx).unwrap();
+        let response = arrive::open_resolved_machine(key, name.clone(), true, cx);
+        assert!(matches!(
+            response,
+            Response::Tab {
+                reply: Reply::Opened { .. }
+            }
+        ));
+        assert_eq!(
+            crate::machine::guide::shown(&name).map(|shown| shown.step),
+            Some(crate::machine::guide::Step::SignIn)
+        );
+        crate::machine::guide::forget(&name);
+    });
+}
+
+/// A Mac makes Ubuntu from `machine new --os linux`, sends macOS to Settings,
+/// refuses guests only Linux KVM runs, and lets `--from IMAGE` win over
+/// `--os` as Linux does.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_routes_each_guest_os() {
+    use super::super::machines::{MacRoute, mac_route};
+    use sheprd_control_protocol::protocol::tabs::GuestOs;
+    assert_eq!(mac_route(GuestOs::Linux, false), MacRoute::Linux);
+    assert_eq!(mac_route(GuestOs::Macos, false), MacRoute::Shared);
+    assert_eq!(mac_route(GuestOs::Windows, false), MacRoute::Unsupported);
+    assert_eq!(mac_route(GuestOs::Custom, false), MacRoute::Unsupported);
+    for os in [GuestOs::Linux, GuestOs::Windows, GuestOs::Custom] {
+        assert_eq!(mac_route(os, true), MacRoute::Shared);
+    }
+}

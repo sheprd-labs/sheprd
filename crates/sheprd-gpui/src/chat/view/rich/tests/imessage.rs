@@ -1,13 +1,12 @@
 use super::*;
 use crate::chat::view::layout::Side;
-use crate::chat::visual::{DiagramStyle, Drawn, Output, Source};
+use crate::chat::visual::{Drawn, MathStyle, Output, Source};
 use crate::config::ChatLayoutMode;
 use core::prelude::v1::test;
 use std::sync::Arc;
 
 #[gpui::test]
 fn imessage_prose_inherits_its_bubble_while_rich_surfaces_keep_theme_ink(cx: &mut TestAppContext) {
-    let renderer = cx.update(|cx| cx.svg_renderer());
     let (view, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
     for name in ["Default", "Catppuccin Latte"] {
         view.update(cx, |view, cx| {
@@ -75,6 +74,7 @@ fn imessage_prose_inherits_its_bubble_while_rich_surfaces_keep_theme_ink(cx: &mu
                     links,
                     selection: &selection,
                     size: view.chat_text_size(),
+                    message: view.chat_text_size(),
                     cx,
                 };
                 (
@@ -100,14 +100,14 @@ fn imessage_prose_inherits_its_bubble_while_rich_surfaces_keep_theme_ink(cx: &mu
                 Source::Math {
                     source: "x".into(),
                     mode: crate::chat::rich::MathMode::Inline,
+                    scale: Scale::ONE,
                 },
             );
             // Both source fallbacks and finished transparent textures need
             // a backdrop matching the ink their worker chose.
             for ready in [false, true] {
                 if ready {
-                    let jobs =
-                        visuals.jobs(&DiagramStyle::of(&view.theme, &view.config.ui), &renderer);
+                    let jobs = visuals.jobs(&MathStyle::of(&view.theme, &view.config.ui));
                     assert!(!jobs.is_empty());
                     for job in jobs {
                         let drawn = Drawn {
@@ -117,11 +117,12 @@ fn imessage_prose_inherits_its_bubble_while_rich_surfaces_keep_theme_ink(cx: &mu
                             width: 1.,
                             height: 1.,
                             baseline: Some(1.),
+                            encoded: None,
                         };
                         assert!(visuals.finish(job.id, job.ticket, Ok(Output::Image(drawn))));
                     }
                 }
-                for inline in [false, true] {
+                for inline in [None, Some(Scale::ONE)] {
                     let mut panel =
                         view.rich_math(math, "x", &visuals, inline, view.chat_text_size(), cx);
                     assert_eq!(
@@ -154,7 +155,14 @@ fn imessage_prose_inherits_its_bubble_while_rich_surfaces_keep_theme_ink(cx: &mu
                 ink,
                 "other layouts retain theme ink"
             );
-            let mut math = view.rich_math(math, "x", &visuals, true, view.chat_text_size(), cx);
+            let mut math = view.rich_math(
+                math,
+                "x",
+                &visuals,
+                Some(Scale::ONE),
+                view.chat_text_size(),
+                cx,
+            );
             assert!(
                 math.style().background.is_none(),
                 "other layouts need no panel"

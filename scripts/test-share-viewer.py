@@ -30,18 +30,18 @@ async def exercise(page, ctx, dir, proc, origin, shots):
     async def visit(url):
         # Avoid Playwright call logs containing the synthetic bearer on failure.
         await page.goto(url)
-        await state("join")
-        assert page.url == origin + "/share/"
-
-    async def join():
-        await page.get_by_role("button", name="Join session").click()
+        # Opening the link joins at once; the fragment is gone, and a link
+        # with a card keeps its id in the path.
+        # A visit that only changes the fragment lands through hashchange.
+        await page.wait_for_function("() => !location.hash", timeout=15000)
+        assert page.url == url.split("#")[0], page.url
 
     link = await wait_file(dir / "revocation", proc)
+    # A relay that holds invitations gets a short link: only a 32-byte secret.
+    secret = link.split("#")[1]
+    assert len(secret) == 43 and len(link) < 100, link
     requests = []
     ctx.on("request", lambda req: requests.append(req.url))
-    await visit(link)
-    assert all("/v1/" not in url and "#" not in url for url in requests)
-    assert "Can you fix" not in await page.locator("body").inner_text()
     # Hold the static worker response to capture the genuine connecting state.
     gate = asyncio.Event()
 
@@ -50,8 +50,14 @@ async def exercise(page, ctx, dir, proc, origin, shots):
         await route.continue_()
 
     await ctx.route("**/worker.js", hold)
-    await join()
+    await visit(link)
     await state("connecting")
+    assert not await page.get_by_role("button", name="Join session").is_visible()
+    assert all("/v1/" not in url and "#" not in url for url in requests)
+    # Continue in Sheprd hands Sheprd the link, fragment and all, from memory.
+    resume = page.get_by_role("button", name="Continue in Sheprd")
+    assert await resume.is_visible()
+    assert "Can you fix" not in await page.locator("body").inner_text()
     gate.set()
     await state("live")
     await ctx.unroute("**/worker.js", hold)
@@ -66,34 +72,95 @@ async def exercise(page, ctx, dir, proc, origin, shots):
     (dir / "update").touch()
     await page.get_by_text("Regression test passes.", exact=True).wait_for()
     assert await page.locator("article img, article a").count() == 0
+    if shots:
+        await page.locator('.rich-card[data-kind="modal"]').scroll_into_view_if_needed()
+        await page.screenshot(path=shots / "directives.png")
+    # Chat directives draw as the apps draw them, never as their source.
+    assert await page.locator(".rich-bubble-loud .text-size-big").inner_text() == "staging"
+    assert await page.locator('.rich-card[data-kind="modal"] .rich-choice').count() == 2
+    body = await page.locator("body").inner_text()
+    assert ":::" not in body and "choices:" not in body, body
+    # The host drops a sign-in block's URL and code before sharing, so even
+    # the reply's raw text, which Copy takes, never holds them.
+    assert "SIGN-IN-CODE" not in body and "login.example.invalid" not in body, body
+    reply = page.locator("#conversation > article", has_text="Regression test passes.")
+    await reply.get_by_role("button", name="Copy").click()
+    copied = await page.evaluate("navigator.clipboard.readText()")
+    assert "Rotate the" in copied, copied
+    assert "SIGN-IN-CODE" not in copied and "login.example.invalid" not in copied, copied
     assert all(url.startswith(origin + "/") for url in requests)
+    assert any("/v1/invitation/" in url for url in requests)
+    assert all(secret not in url for url in requests)
+    assert await resume.is_visible()
     (dir / "finish-revocation").touch()
     await state("reconnecting")
     await state("withdrawn")
     assert not await page.locator("article").count()
+    # A revoked link can no longer be continued.
+    assert not await resume.is_visible()
     await visit(link)
-    await join()
     await state("offline")
     ended = await wait_file(dir / "ended", proc)
     await visit(ended)
-    await join()
     await state("live")
     (dir / "end-session").touch()
     await state("ended")
     (dir / "finish-ended").touch()
+    history = await wait_file(dir / "history", proc)
+    # This share publishes a card: its link names it, and link previewers
+    # (no fragment, another site) get its tags and the image.
+    landing = history.split("#")[0]
+    card = landing.rsplit("/", 1)[1]
+    if card:
+        preview = await ctx.request.get(landing, headers={"user-agent": "Twitterbot/1.0"})
+        html = await preview.text()
+        image = f"{origin}/v1/card/{card}"
+        assert 'content="summary_large_image"' in html and f'content="{image}"' in html, html[:400]
+        png = await ctx.request.get(image)
+        assert png.ok and png.headers["content-type"] == "image/png"
+        if shots:
+            (shots / "card.png").write_bytes(await png.body())
+    await visit(history)
+    await state("live")
+    articles = page.locator("#conversation > article")
+    live = await articles.count()
+    assert 0 < live < 700 and "History message 0" not in await page.locator("body").inner_text()
+    more = page.get_by_role("button", name="Load earlier messages")
+    if shots:
+        await page.evaluate("document.getElementById('scroller').scrollTop = 0")
+        await page.screenshot(path=shots / "history-more.png")
+    while await more.count() and await more.is_visible():
+        await more.click()
+        await page.wait_for_function(
+            "() => !document.getElementById('history-more').disabled", timeout=15000)
+    await page.get_by_text("No earlier shared messages", exact=True).wait_for()
+    assert await articles.count() == 700
+    assert await articles.first.inner_text() and "History message 0" in await articles.first.inner_text()
+    if shots:
+        await page.screenshot(path=shots / "history.png")
+        await page.evaluate("document.getElementById('scroller').scrollTop = 0")
+        await page.screenshot(path=shots / "history-start.png")
+    (dir / "finish-history").touch()
+    await state("reconnecting")
+    await state("withdrawn")
     expiry = await wait_file(dir / "expiry", proc)
     await visit(expiry)
-    await join()
     await state("live")
     await state("expired")
-    envelope = json.loads(base64.urlsafe_b64decode(link.split("#")[1] + "==="))
+    # The long link, for a relay without invitations, as older viewers read it.
+    encoded = ended.split("#")[1]
+    assert len(encoded) > 1000 and "." not in encoded
+    envelope = json.loads(base64.urlsafe_b64decode(encoded.replace(".", "") + "==="))
     envelope["version"] += 1
     fragment = base64.urlsafe_b64encode(json.dumps(envelope).encode()).rstrip(b"=").decode()
     await visit(origin + "/share/#" + fragment)
-    await join()
+    await state("version")
+    await page.goto(origin + "/share#" + fragment)
+    assert page.url == origin + "/share/", page.url
     await state("version")
     await page.goto(origin + "/share/")
     await state("invalid")
+    assert not await page.get_by_role("button", name="Continue in Sheprd").is_visible()
     (dir / "finish-expiry").touch()
 
 
@@ -129,14 +196,16 @@ async def run(dir, shots):
         try:
             async with async_playwright() as pw:
                 browser = await pw.chromium.launch(executable_path=os.getenv("CHROMIUM"))
-                ctx = await browser.new_context(ignore_https_errors=True, viewport={"width":1120,"height":720})
+                ctx = await browser.new_context(ignore_https_errors=True, viewport={"width":1120,"height":720},
+                                                permissions=["clipboard-read", "clipboard-write"])
                 await exercise(await ctx.new_page(), ctx, dir, proc, f"https://127.0.0.1:{port}/relay", shots)
                 await browser.close()
             assert await proc.wait() == 0
         finally:
             if proc.returncode is None:
                 # Release any pending fixture coordination before waiting for the child.
-                for name in ["update","end-session","finish-revocation","finish-ended","finish-expiry"]:
+                for name in ["update","end-session","finish-revocation","finish-ended",
+                             "finish-history","finish-expiry"]:
                     (dir / name).touch()
                 await proc.wait()
 

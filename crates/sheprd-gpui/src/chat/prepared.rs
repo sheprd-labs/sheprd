@@ -1,12 +1,12 @@
 //! What the view draws for an entry, prepared when the entry changes rather
 //! than on every frame: message text parsed as Markdown with its Mermaid
-//! fences split out as diagrams, its HTML fences as pages to preview, and
+//! and DOT fences split out as diagrams, its HTML fences as pages to preview, and
 //! its picture links as pictures, pictures asked of [`Visuals`], and a tool
 //! call's output and file changes summarized.
 
 use super::{
     rich::{Breaks, Fence},
-    visual::{MAX_DIAGRAM_SOURCE, Source, VisualId, Visuals},
+    visual::{Source, VisualId, Visuals},
 };
 use crate::{
     i18n::fl,
@@ -15,6 +15,8 @@ use crate::{
 use sheprd_chat_protocol::{
     Author, EDIT_OMITTED, EntryId, EntryKind, MAX_QUESTION_ANSWERS, MAX_QUESTION_TEXT,
     QuestionAnswer, Tool, ToolContent, ToolKind, ToolStatus, Transcript,
+    directive::{self, Directive},
+    next_step::next_line,
 };
 use std::{
     borrow::Cow,
@@ -23,7 +25,10 @@ use std::{
     rc::Rc,
 };
 
+mod browser;
+pub(crate) mod buttons;
 mod files;
+mod picture;
 pub(crate) mod tool;
 
 /// Lines of a tool call's text output shown under it.
@@ -201,17 +206,33 @@ pub(crate) enum Part {
     /// The pane effect an agent's message asks for, as a `::confetti` line
     /// does; it draws as the link that plays it again.
     Screen(super::effects::Screen),
+    /// The title of a browser activity the agent has finished.
+    BrowserComplete(String),
+    /// A row of action buttons, from consecutive `::button[label](url)`
+    /// lines; the first is the primary one.
+    Buttons(Rc<[buttons::Button]>),
     /// A persistent interaction block (`:::modal`, `:::urgent`, `:::secret`,
     /// `:::progress`, `:::runbook`, `:::diff`, `:::spotlight`, `:::drop`, etc.).
     Interaction(Rc<crate::agent_interactions::ParsedInteraction>),
     /// A semantic audio + Edge Light cue (`::cue yubikey`).
     Cue(sheprd_control_protocol::protocol::modal::CueKind),
     Widget(Rc<super::widgets::Document>),
-    /// A Mermaid fence, with its source as code lines for when it cannot be
-    /// drawn.
-    Diagram(VisualId, Rc<[Line]>),
+    /// A Mermaid or DOT fence that parsed, drawn as a diagram, with its
+    /// source as code for when the user asks to see it.
+    Diagram {
+        chart: Rc<super::diagram::Chart>,
+        code: tool::Code,
+    },
     /// An HTML fence: a page the user may preview, or its source as code.
+    /// One a running turn has not closed yet is `writing`: a card that
+    /// counts its lines, its source shown only when asked.
     Html {
+        code: tool::Code,
+        writing: bool,
+    },
+    /// A `sheprd-luau` fence: a component running in the message, or its
+    /// source as code (`super::widgets::luau`).
+    Luau {
         code: tool::Code,
     },
     /// A picture on the agent's machine; herdr-acp adds it after the
@@ -224,6 +245,7 @@ pub(crate) enum Part {
         id: VisualId,
         url: crate::browser::WebUrl,
         alt: String,
+        caption: Option<String>,
     },
 }
 
@@ -256,14 +278,18 @@ impl Body {
             .iter()
             .flat_map(|part| {
                 let (own, blocks): (_, &[super::rich::Block]) = match part {
-                    Part::Diagram(id, _) | Part::Remote { id, .. } => (Some(*id), &[]),
-                    Part::Html { code } => (Some(code.id), &[]),
+                    Part::Remote { id, .. } => (Some(*id), &[]),
+                    Part::Html { code, .. } | Part::Luau { code } | Part::Diagram { code, .. } => {
+                        (Some(code.id), &[])
+                    }
                     Part::File { id, blocks, .. } => (Some(*id), &blocks[..]),
                     Part::Rich(blocks) | Part::Bubble(_, blocks) => (None, blocks),
                     Part::Text(_)
                     | Part::Widget(_)
                     | Part::Picture { .. }
                     | Part::Screen(_)
+                    | Part::BrowserComplete(_)
+                    | Part::Buttons(_)
                     | Part::Interaction(_)
                     | Part::Cue(_) => (None, &[]),
                 };
@@ -300,7 +326,6 @@ impl Picture {
 
 /// Bodies by entry, each with the revision it was prepared at, and the
 /// pictures they draw.
-#[derive(Default)]
 pub(crate) struct Prepared {
     bodies: HashMap<EntryId, (u64, Rc<Body>)>,
     /// Files the transcript's tool calls changed, first change first, with
@@ -311,6 +336,26 @@ pub(crate) struct Prepared {
     pub(super) pictures: Vec<Picture>,
     text: super::selection::Document,
     pub(crate) visuals: Visuals,
+    /// The rule a sent message meets to show as a file; `None` never does.
+    long_message: Option<crate::config::chat::LongText>,
+    /// Diagram fences are drawn rather than left as code; off, none is
+    /// parsed at all.
+    diagrams: bool,
+}
+
+impl Default for Prepared {
+    fn default() -> Self {
+        Self {
+            bodies: HashMap::new(),
+            changed: Vec::new(),
+            steps: HashMap::new(),
+            pictures: Vec::new(),
+            text: super::selection::Document::default(),
+            visuals: Visuals::default(),
+            long_message: None,
+            diagrams: true,
+        }
+    }
 }
 
 impl Prepared {
@@ -328,6 +373,15 @@ impl Prepared {
             matches!(&**body, Body::Message(parts)
                 if matches!(parts.get(part), Some(Part::Widget(shown))
                     if shown.source == document.source))
+        })
+    }
+
+    /// Whether the message part at `key` is a Luau component of `source`.
+    pub(crate) fn shows_luau(&self, (entry, part): super::widgets::Key, source: &str) -> bool {
+        self.bodies.get(&entry).is_some_and(|(_, body)| {
+            matches!(&**body, Body::Message(parts)
+                if matches!(parts.get(part), Some(Part::Luau { code })
+                    if &*code.source == source))
         })
     }
 
@@ -352,8 +406,49 @@ impl Prepared {
 
     /// Apply before `update`: folded records contribute only their visible
     /// label/gist, never undisclosed source text between selected messages.
+    pub(super) fn set_inspected_tool(&mut self, id: Option<EntryId>) {
+        self.text.inspected_tool = id;
+    }
+
     pub(crate) fn set_expanded(&mut self, expanded: &HashSet<EntryId>) {
         self.text.set_expanded(expanded);
+    }
+
+    /// Sets the rule a sent message meets to show as a file. When it moved,
+    /// forgets the bodies so the next [`Self::update`] prepares them again,
+    /// and says so.
+    pub(crate) fn set_long_message(&mut self, rule: Option<crate::config::chat::LongText>) -> bool {
+        if self.long_message == rule {
+            return false;
+        }
+        self.long_message = rule;
+        self.forget_text();
+        true
+    }
+
+    /// Apply before `update`: the diagram fences shown as their source,
+    /// whose text is selectable then.
+    pub(crate) fn set_diagram_sources(&mut self, sources: &HashSet<super::page::PageKey>) {
+        self.text.set_diagram_sources(sources);
+    }
+
+    /// Whether diagram fences are drawn, as `[features] chat_diagrams`
+    /// says. A change drops the prepared bodies, so the next [`Self::update`]
+    /// prepares every message again with or without its diagrams. Says
+    /// whether it changed.
+    #[cfg(feature = "diagram")]
+    pub(crate) fn set_diagrams(&mut self, diagrams: bool) -> bool {
+        if self.diagrams == diagrams {
+            return false;
+        }
+        self.diagrams = diagrams;
+        self.forget_text();
+        // A fence's code block shares its chart's identity, so off, the
+        // charts go now rather than when their messages do.
+        if !diagrams {
+            self.visuals.charts.retain(&HashSet::new());
+        }
+        true
     }
 
     /// Notes the formulas and code of a row the lazy list drew. A folded
@@ -371,14 +466,22 @@ impl Prepared {
                                 block.request_visible(&self.visuals);
                             }
                         }
-                        Part::Html { code } => code.request_visible(&self.visuals),
+                        Part::Html { code, .. }
+                        | Part::Luau { code }
+                        | Part::Diagram { code, .. } => code.request_visible(&self.visuals),
                         _ => {}
                     }
                 }
             }
-            Body::Tool(summary) if opened => {
-                for preview in &summary.previews {
-                    preview.request_visible(&self.visuals);
+            Body::Image(id) => self.visuals.mark_image_visible(*id),
+            Body::Tool(summary) => {
+                for id in &summary.images {
+                    self.visuals.mark_image_visible(*id);
+                }
+                if opened {
+                    for preview in &summary.previews {
+                        preview.request_visible(&self.visuals);
+                    }
                 }
             }
             _ => {}
@@ -408,9 +511,18 @@ impl Prepared {
             let visuals = &mut self.visuals;
             let body = match &entry.kind {
                 EntryKind::User { text, files, .. } => {
-                    match super::user_text_file::UserTextFile::from_prompt(text, *files) {
+                    let file = self.long_message.and_then(|rule| {
+                        super::user_text_file::UserTextFile::from_prompt(text, *files, rule)
+                    });
+                    match file {
                         Some(file) => Body::UserTextFile(file),
-                        None => Body::Message(message(text, Author::User, visuals)),
+                        None => Body::Message(message(
+                            text,
+                            Author::User,
+                            self.diagrams,
+                            false,
+                            visuals,
+                        )),
                     }
                 }
                 EntryKind::Notice { answers, .. } if !answers.is_empty() => {
@@ -427,14 +539,19 @@ impl Prepared {
                             }
                             Body::Summary(summary)
                         }
-                        None => Body::Message(message(text, Author::Agent, visuals)),
+                        None => {
+                            let writing = revision & super::session::STREAMING != 0;
+                            Body::Message(message(
+                                text,
+                                Author::Agent,
+                                self.diagrams,
+                                writing,
+                                visuals,
+                            ))
+                        }
                     }
                 }
-                EntryKind::Image { image, .. } => {
-                    let id = VisualId::of(&image.data);
-                    visuals.want(id, Source::Image(image.clone()));
-                    Body::Image(id)
-                }
+                EntryKind::Image { image, .. } => Body::Image(visuals.want_image(image)),
                 EntryKind::Tool(tool) => Body::Tool(summarize(&tool.content, tool.kind, visuals)),
                 _ => {
                     self.bodies.remove(&entry.id);
@@ -463,6 +580,7 @@ impl Prepared {
         }
         self.pictures.clear();
         self.changed.clear();
+        let mut changed_index: HashMap<String, usize> = HashMap::new();
         for entry in &transcript.entries {
             let Some((_, body)) = self.bodies.get(&entry.id) else {
                 continue;
@@ -483,9 +601,7 @@ impl Prepared {
                                 .iter()
                                 .enumerate()
                                 .filter_map(|(part, item)| match item {
-                                    Part::Diagram(id, _) | Part::Remote { id, .. } => {
-                                        Some(picture(part, *id))
-                                    }
+                                    Part::Remote { id, .. } => Some(picture(part, *id)),
                                     _ => None,
                                 }),
                         )
@@ -506,13 +622,13 @@ impl Prepared {
                 lines: None,
             });
             for diff in summary.diffs.iter().cloned().chain(unshown) {
-                match self
-                    .changed
-                    .iter_mut()
-                    .find(|known| known.path == diff.path)
-                {
-                    Some(known) => known.merge(diff.lines),
-                    None => self.changed.push(diff),
+                match changed_index.get(&diff.path).copied() {
+                    Some(index) => self.changed[index].merge(diff.lines),
+                    None => {
+                        let index = self.changed.len();
+                        changed_index.insert(diff.path.clone(), index);
+                        self.changed.push(diff);
+                    }
                 }
             }
         }
@@ -581,11 +697,18 @@ pub(super) fn answers_text(answers: &[QuestionAnswer]) -> String {
 
 /// A message as Markdown text with its diagrams, pages, and
 /// pictures between it. Only a closed fence becomes a diagram or a page, so
-/// one still streaming shows as code. A user's own text is shown as Markdown,
+/// one still streaming shows as code, but for a page the agent is still
+/// `writing`, which shows as a card. A user's own text is shown as Markdown,
 /// but only an agent's reply can become a live card or a page preview:
 /// pasting an earlier reply must not turn the user's bubble into a form that
 /// sends prompts.
-fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
+fn message(
+    text: &str,
+    author: Author,
+    diagrams_on: bool,
+    writing: bool,
+    visuals: &mut Visuals,
+) -> Vec<Part> {
     let end = MESSAGE
         .clip(text)
         .split_inclusive('\n')
@@ -618,6 +741,8 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
     let mut lines = text.split_inclusive('\n');
     let (mut diagrams, mut pages, mut widgets, mut bubbles) = (0, 0, 0, 0);
     let mut screen = None;
+    let mut drawn = buttons::Drawn::default();
+    let browser_title = browser::title_parser(text);
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
         let indentation = &line[..line.len() - trimmed.len()];
@@ -626,63 +751,79 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
             continue;
         }
         if author == Author::Agent {
-            // Only the first pane effect plays; later ones are dropped too.
-            if let Some(effect) = super::effects::screen_line(line) {
-                screen = screen.or(Some(effect));
+            // A suggested next message is for a phone's button, never shown.
+            if next_line(line).is_some() {
                 continue;
             }
-            if let Some(cue) = crate::agent_interactions::parse::cue_line(line) {
+            if let Some(title) = browser_title(trimmed) {
                 flush(&mut markdown, &mut parts, visuals);
-                parts.push(Part::Cue(cue));
+                parts.push(Part::BrowserComplete(title));
                 continue;
             }
-            if let Some((directive, title)) = crate::agent_interactions::parse::opening(line) {
-                flush(&mut markdown, &mut parts, visuals);
-                let mut inner = String::new();
-                let mut code: Option<Fence<'_>> = None;
-                for line in lines.by_ref() {
-                    match &code {
-                        Some(fence) if fence.closes(line) => code = None,
-                        Some(_) => {}
-                        None if super::effects::bubble_closing(line) => break,
-                        None => code = Fence::open(line),
+            match drawn.line(line) {
+                Some(buttons::Line::Button(button)) => {
+                    if let Some(button) = buttons::join(&mut parts, &mut markdown, button) {
+                        flush(&mut markdown, &mut parts, visuals);
+                        parts.push(Part::Buttons(Rc::new([button])));
                     }
-                    inner.push_str(line);
+                    continue;
                 }
-                let parsed =
-                    crate::agent_interactions::parse::parse_block(directive, &title, &inner);
-                parts.push(Part::Interaction(Rc::new(parsed)));
-                continue;
+                Some(buttons::Line::Link(link)) => {
+                    markdown.push_str(&link);
+                    continue;
+                }
+                None => {}
             }
-            if let Some(effect) = super::effects::bubble_opening(line)
-                && bubbles < BUBBLES
-            {
-                flush(&mut markdown, &mut parts, visuals);
-                bubbles += 1;
-                // A bubble still streaming reaches the end of the message;
-                // a `:::` inside a code fence is the code's, not its end.
-                let mut inner = String::new();
-                let mut code: Option<Fence<'_>> = None;
-                for line in lines.by_ref() {
-                    match &code {
-                        Some(fence) if fence.closes(line) => code = None,
-                        Some(_) => {}
-                        None if super::effects::bubble_closing(line) => break,
-                        None => code = Fence::open(line),
+            match directive::line(line) {
+                // Only the first pane effect plays; later ones are dropped too.
+                Some(Directive::Screen(effect)) => {
+                    screen = screen.or(Some(effect));
+                    continue;
+                }
+                Some(Directive::Cue(name)) => {
+                    if let Some(cue) =
+                        sheprd_control_protocol::protocol::modal::CueKind::parse(name)
+                    {
+                        flush(&mut markdown, &mut parts, visuals);
+                        parts.push(Part::Cue(cue));
+                        continue;
                     }
-                    inner.push_str(line);
                 }
-                if !inner.trim().is_empty() {
-                    parts.push(match prose(&inner, visuals) {
-                        Part::Rich(blocks) => Part::Bubble(effect, blocks),
-                        // Too large to be rich: shown, but without its effect.
-                        text => text,
-                    });
+                Some(Directive::Interaction { kind, title }) => {
+                    flush(&mut markdown, &mut parts, visuals);
+                    let mut inner = String::new();
+                    let mut code: Option<Fence<'_>> = None;
+                    for line in lines.by_ref() {
+                        match &code {
+                            Some(fence) if fence.closes(line) => code = None,
+                            Some(_) => {}
+                            None if directive::closes(line) => break,
+                            None if next_line(line).is_some() => continue,
+                            None => code = Fence::open(line),
+                        }
+                        inner.push_str(line);
+                    }
+                    let parsed = crate::agent_interactions::parse::parse_block(kind, title, &inner);
+                    parts.push(Part::Interaction(Rc::new(parsed)));
+                    continue;
                 }
-                continue;
+                Some(Directive::Bubble(opening)) if bubbles < directive::MAX_BUBBLES => {
+                    flush(&mut markdown, &mut parts, visuals);
+                    bubbles += 1;
+                    let inner = super::effects::bubble_text(opening, &mut lines);
+                    if !inner.trim().is_empty() {
+                        parts.push(match prose(&inner, visuals) {
+                            Part::Rich(blocks) => Part::Bubble(opening.effect, blocks),
+                            // Too large to be rich: shown, but without its effect.
+                            text => text,
+                        });
+                    }
+                    continue;
+                }
+                _ => {}
             }
         }
-        if let Some(part) = picture(line) {
+        if let Some(part) = picture::parse(line) {
             flush(&mut markdown, &mut parts, visuals);
             parts.push(part);
             continue;
@@ -692,7 +833,7 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
             continue;
         };
         let info = fence.info;
-        let kind = if info.eq_ignore_ascii_case("mermaid") && diagrams < DIAGRAMS {
+        let kind = if diagrams_on && super::diagram::is_diagram(info) && diagrams < DIAGRAMS {
             Embed::Diagram
         } else if author == Author::Agent && info.eq_ignore_ascii_case("html") && pages < PAGES {
             Embed::Page
@@ -701,6 +842,11 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
             && widgets < WIDGETS
         {
             Embed::Widget
+        } else if author == Author::Agent
+            && info.eq_ignore_ascii_case(super::widgets::luau::FENCE)
+            && widgets < WIDGETS
+        {
+            Embed::Luau
         } else {
             Embed::Code
         };
@@ -716,12 +862,19 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
             source.push_str(inner);
         }
         let limit = match kind {
-            Embed::Diagram => MAX_DIAGRAM_SOURCE,
+            Embed::Diagram => super::diagram::MAX_SOURCE,
             Embed::Page => MAX_PAGE,
             Embed::Widget => super::widgets::MAX_SOURCE,
+            Embed::Luau => super::widgets::luau::MAX_SOURCE,
             Embed::Code => MESSAGE.body,
         };
-        if !closed || source.trim().is_empty() || source.len() > limit {
+        if source.trim().is_empty() || source.len() > limit {
+            markdown.push_str(&block);
+            continue;
+        }
+        // An open fence takes the rest of the message: a page still being
+        // written counts its lines rather than scroll its code by.
+        if !closed && !(writing && matches!(kind, Embed::Page)) {
             markdown.push_str(&block);
             continue;
         }
@@ -736,19 +889,31 @@ fn message(text: &str, author: Author, visuals: &mut Visuals) -> Vec<Part> {
                 }
                 Err(_) => markdown.push_str(&block),
             },
+            // One that does not parse, or is past the caps, stays code.
             Embed::Diagram => {
+                let code = tool::Code::new(info, source.into());
+                match visuals.charts.chart(code.id, info, &code.source) {
+                    Some(chart) => {
+                        flush(&mut markdown, &mut parts, visuals);
+                        diagrams += 1;
+                        parts.push(Part::Diagram { chart, code });
+                    }
+                    None => markdown.push_str(&block),
+                }
+            }
+            Embed::Luau => {
                 flush(&mut markdown, &mut parts, visuals);
-                diagrams += 1;
-                let id = VisualId::of(&source);
-                let code = release_notes::parse(&block).into();
-                visuals.want(id, Source::Diagram(source.into()));
-                parts.push(Part::Diagram(id, code));
+                widgets += 1;
+                parts.push(Part::Luau {
+                    code: tool::Code::new("luau", source.into()),
+                });
             }
             Embed::Page => {
                 flush(&mut markdown, &mut parts, visuals);
                 pages += 1;
                 parts.push(Part::Html {
                     code: tool::Code::new("html", source.into()),
+                    writing: !closed,
                 });
             }
         }
@@ -776,58 +941,17 @@ enum Embed {
     Diagram,
     Page,
     Widget,
+    Luau,
 }
 
-/// Bubble effects per message; later openings stay text.
-const BUBBLES: usize = 8;
-
-/// Cards per message; excess cards remain readable source.
+/// Cards and Luau components per message; excess ones remain readable
+/// source.
 const WIDGETS: usize = 4;
 
 /// Pages per message; later HTML fences stay code.
 const PAGES: usize = 4;
 /// Bytes of an HTML fence shown as a page; a longer one stays code.
 pub(crate) const MAX_PAGE: usize = 256 * 1024;
-
-/// A line that is only a Markdown picture, `![alt](target)`: a web address
-/// to fetch on request, or a file herdr-acp shows after the message.
-fn picture(line: &str) -> Option<Part> {
-    let inner = line.trim().strip_prefix("![")?.strip_suffix(')')?;
-    let (alt, target) = inner.split_once("](")?;
-    if alt.contains(['[', ']']) || target.contains(['(', ')']) {
-        return None;
-    }
-    let target = target.trim();
-    let target = target
-        .strip_prefix('<')
-        .and_then(|inner| inner.strip_suffix('>'))
-        .unwrap_or_else(|| target.split_whitespace().next().unwrap_or(""));
-    let alt = crate::notifications::safe_text(alt.trim(), 200);
-    if target.is_empty() || target.starts_with("data:") {
-        return None;
-    }
-    if target.starts_with("http://") || target.starts_with("https://") {
-        let url = crate::browser::WebUrl::try_from(target).ok()?;
-        return Some(Part::Remote {
-            id: VisualId::of(url.as_str()),
-            url,
-            alt,
-        });
-    }
-    // herdr-acp reads a path or a file URL; any other scheme stays text. A
-    // Windows drive letter looks like a one-letter scheme.
-    let scheme = target.split_once(':').map(|(scheme, _)| scheme);
-    if scheme.is_some_and(|scheme| {
-        scheme.len() > 1
-            && scheme != "file"
-            && scheme
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || "+-.".contains(ch))
-    }) {
-        return None;
-    }
-    Some(Part::Picture { alt })
-}
 
 pub(crate) fn summarize(
     content: &[ToolContent],
@@ -854,9 +978,7 @@ pub(crate) fn summarize(
             ToolContent::Diff { .. } => {}
             ToolContent::Image { image } => {
                 if summary.images.len() < TOOL_IMAGES {
-                    let id = VisualId::of(&image.data);
-                    visuals.want(id, Source::Image(image.clone()));
-                    summary.images.push(id);
+                    summary.images.push(visuals.want_image(image));
                 }
             }
             ToolContent::Terminal { .. } => summary.terminals += 1,

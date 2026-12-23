@@ -5,9 +5,11 @@ SSH, cloud, or WSL core terminal over the authenticated core connection the
 desktop already uses. It requires Python 3 and a driving tab in an open
 Sheprd window. It opens no socket or browser server on the remote host.
 
-Supported entrypoints are `worktree status|mute|unmute|list|create|open|delete`,
-`notes list|get|set|clear`, `scripts setup|run`, `checkpoint restore`,
+Supported entrypoints are `tab [list]`, `tab close-finished [ID...] [--dry-run]`,
+`worktree status|mute|unmute|list|create|open|delete`,
+`notes list|get|set|clear`, `progress`, `scripts setup|run`, `checkpoint restore`,
 `teleport --to HOST`, and `fan-out`. `--json` and `--window ID` are honored.
+Arbitrary `tab focus` and `tab close` remain refused (exit 8) on the remote shim.
 Archive scripts remain behind the worktree deletion dialog. The shim does
 not implement the full CLI's local Git commands: checkpoint list/create/diff
 and scripts list require the full binary on the host.
@@ -24,8 +26,22 @@ and scripts list require the full binary on the host.
   require the caller's host to be selected; they never switch to another host
   to satisfy a request. Notes listings contain only the caller's host's notes.
 - Restore, Teleport, fan-out, create, open, and delete prepare the normal app
-  dialogs. The user still confirms. Scripts retain repository-content trust;
+  dialogs. The user still confirms. `worktree create --yes` instead creates
+  the worktree at once, as it does from a local terminal, on the caller's
+  host and any backend available there, and answers with the new workspace
+  once it exists, or with the refusal. Scripts retain repository-content trust;
   a previously trusted script runs only on the caller's captured host.
+- `tab list` returns only tabs in the caller's workspace and host, with stable
+  IDs, labels, per-pane authoritative agent/lifecycle state, and close-finished
+  eligibility. `tab close-finished [ID...] [--dry-run]` re-reads live core state
+  immediately after claiming the request, revalidates each candidate tab right
+  before closing, closes only driven Herdr 2 terminal tabs whose panes are all
+  running with `agent_status == "done"`, never closes the caller's own tab or
+  working/blocked/idle/unknown/mixed/mirror/non-terminal tabs, preserves user
+  focus, refuses foreign workspace/host IDs without disclosing their titles, and
+  returns an actionable `closed`/`skipped` summary. Following Sheprd's
+  non-interrupting tab-close policy (finished tabs have no work in flight), it
+  does not open a focus-stealing modal dialog; use `--dry-run` to preview first.
 
 ## Transport and bounds
 
@@ -34,7 +50,9 @@ and scripts list require the full binary on the host.
 namespace is independent of browser requests. Requests are limited to 4 KiB,
 replies to 16 KiB, and a window retains at most eight pending requests.
 The shim bounds each core read to 1 MiB and ten seconds while streaming.
-It waits at most 30 seconds overall, prints one answer, and removes its own
+It waits at most 30 seconds overall, 120 seconds for `worktree create --yes`,
+or 600 seconds when that creation also starts a chat with `--agent` and waits
+for worktree setup and prompt delivery. It prints one answer and removes its own
 request/reply labels on completion or cancellation. It never retries work.
 
 A new or replaced connection ignores the first list requested after that

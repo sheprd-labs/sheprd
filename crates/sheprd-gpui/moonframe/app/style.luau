@@ -10,7 +10,12 @@ return style {
 		[".worktree-tile:selected"] = { background = "muted" },
 		[".worktree-row:hover"] = { background = "secondary" },
 		[".agent-row:hover"] = { background = "secondary" },
+		[".details-agent:hover"] = { background = "secondary" },
 		[".activity-tile:hover"] = { background = "secondary" },
+		[".details-file-row"] = { radius = 4 },
+		[".details-file-row:hover"] = { background = "secondary" },
+		[".details-reveal"] = { radius = 4 },
+		[".details-reveal:hover"] = { background = "secondary" },
 		-- The sparkles' button (the feedback mod's) as an activity tile.
 		[".feedback-button"] = { width = 32, height = 32, padding = 0, radius = 8, size = "title" },
 		-- The window the sparkles open ("Make it yours"). Its mod paints it
@@ -39,5 +44,39 @@ return style {
 		[".sheprd-grip-y:near"] = { height = 20, opacity = 0.35 },
 		[".sheprd-grip-y:held"] = { height = 28, opacity = 0.6 },
 		[".sheprd-grip-y:dragged"] = { height = 44, opacity = 0.9 },
+		-- Live Window Layout Switcher, Cmd-drag pane moves & Moonframe Layout Mods
+		carry = {
+			background = "card/90",
+			border = "all",
+			border_color = "accent/60",
+			radius = 8,
+			shadow = "0 12px 28px -8px #00000047, 0 2px 6px #0000001a",
+		},
+		[".mf-layout-popover-shell"] = { padding = 0, radius = 12 },
+		[".mf-layout-trigger:hover"] = { background = "secondary" },
+		[".mf-layout-item:hover"] = { background = "secondary" },
+		[".mf-spaces-popover-shell"] = { padding = 0, radius = 10, transition = "slide-fade 180ms ease-out" },
+		[".mf-spaces-trigger"] = { radius = 6 },
+		[".mf-spaces-trigger:hover"] = { background = "secondary" },
+		[".mf-spaces-item"] = { radius = 6 },
+		[".mf-spaces-item:hover"] = { background = "secondary" },
+		[".mf-spaces-tool"] = { radius = 5 },
+		[".mf-spaces-tool:hover"] = { background = "secondary" },
+		[".mf-spaces-slot"] = { transition = "slide-fade 160ms ease-out" },
+		[".mf-spaces-actions"] = { transition = "slide-fade 150ms ease-out" },
+		[".mf-spaces-inline"] = { transition = "slide-fade 180ms ease-out" },
+		[".mf-spaces-pane"] = { transition = "slide-fade 180ms ease-out" },
+		[".mf-chip:hover"] = { opacity = 0.88 },
+		-- The Settled Stream's rows and headings ease to their new places as
+		-- the order changes, and close up as one goes.
+		[".mf-stream-item"] = { transition = "slide-fade 260ms ease-in-out" },
+		[".mf-agent-card:hover"] = { background = "secondary" },
+		[".mf-settled-row:hover"] = { background = "secondary" },
+		-- New worktree dialog controls (mods/new_worktree).
+		[".nw-host:hover"] = { background = "secondary" },
+		[".nw-control:hover"] = { background = "secondary" },
+		[".nw-seg:hover"] = { background = "card/50" },
+		[".nw-btn-cancel:hover"] = { background = "secondary" },
+		[".nw-btn-primary:hover"] = { border_color = "foreground/35" },
 	},
 }

@@ -29,16 +29,15 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
             }
             let id = sync::fleet(&id)?;
             fleet.allow_rejoin(id)?;
-            let bundle = me::bundle(state, fleet, now_ms)?;
-            let message = bundle
-                .join_message(&id)
-                .ok_or(crate::control::fleet::Error::Invalid)?;
-            let signature: p256::ecdsa::Signature =
-                p256::ecdsa::signature::Signer::sign(fleet.key(), &message);
-            Ok(Answer::Bundle {
-                bundle: sync::text(&bundle.to_bytes()?),
-                signature: sync::text(&signature.to_bytes()),
-            })
+            sign_bundle(state, fleet, &id, now_ms)
+        }
+        Ask::AutoBundle { fleet: id } => {
+            if fleet.in_fleet()? {
+                return Err(Error::InFleet);
+            }
+            let id = sync::fleet(&id)?;
+            fleet.check_not_scrubbed(id)?;
+            sign_bundle(state, fleet, &id, now_ms)
         }
         Ask::Joining { fleet: id, pairing } => {
             if fleet.in_fleet()? {
@@ -61,6 +60,7 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
             bundle,
             signature,
             method,
+            level,
         } => {
             let bundle = Bundle::from_bytes(&sync::bytes(&bundle)?)?;
             let joiner_signature = sync::bytes(&signature)?
@@ -85,12 +85,13 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
             // Auth, released, then joins: the two locks never nest.
             let paired = paired(state);
             fleet.joins().admissible(&member, &paired)?;
-            fleet.sign(
-                Body::Admit(Admit {
+            fleet.admit(
+                Admit {
                     bundle,
                     method,
                     joiner_signature,
-                }),
+                },
+                level,
                 now_ms,
             )?;
             fleet.joins().admitted(&member);
@@ -227,6 +228,15 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
                 .unwrap_or_default();
             Ok(Answer::Hosts { hosts })
         }
+        Ask::RemovedMemberHosts => {
+            let inner = fleet.inner();
+            let hosts = inner
+                .log
+                .as_ref()
+                .map(sync::removed_member_hosts)
+                .unwrap_or_default();
+            Ok(Answer::Hosts { hosts })
+        }
         Ask::RemovalFor { host, heads } => {
             let host = sync::host(&host)?;
             let heads = heads
@@ -259,6 +269,10 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
             Ok(Answer::Joins {
                 joins: fleet.joins().list(now_ms, &paired),
             })
+        }
+        Ask::Checkpoint => {
+            let pruned = fleet.checkpoint(now_ms)?;
+            Ok(Answer::Checkpoint { pruned })
         }
     }
 }
@@ -301,11 +315,74 @@ pub(crate) fn view(fleet: &Fleet) -> Option<View> {
     if let Err(error) = fleet.release_if_left(&mut inner) {
         tracing::warn!(%error, "could not forget a fleet this computer left");
     }
-    inner.log.as_ref().map(|log| View {
-        hosted: fleet
-            .host()
-            .filter(|host| log.state().hosts.contains_key(host))
-            .map(|host| host.to_string()),
-        ..View::of(log, &fleet.me(), &suspended)
+    let tunneled = fleet.peers.tunneled(2 * super::spread::REFRESH);
+    let online = fleet.peers.online(fleet.me());
+    let anchor = fleet.peers.anchor();
+    let follow_parent = fleet.peers.parent();
+    let followers = fleet.peers.follower_ids();
+    let active_relays = fleet.peers.active_relays(2 * super::spread::REFRESH);
+    inner.log.as_ref().map(|log| {
+        let host_id = |member: &super::MemberId| {
+            log.state()
+                .members
+                .get(member)?
+                .bundle
+                .host
+                .as_ref()?
+                .id()
+                .ok()
+        };
+        View {
+            hosted: fleet
+                .host()
+                .filter(|host| log.state().hosts.contains_key(host))
+                .map(|host| host.to_string()),
+            tunneled: tunneled
+                .iter()
+                .filter_map(host_id)
+                .map(|host| host.to_string())
+                .collect(),
+            online: online
+                .iter()
+                .filter(|member| log.state().members.contains_key(member))
+                .map(ToString::to_string)
+                .collect(),
+            anchor: anchor
+                .filter(|member| log.state().members.contains_key(member))
+                .map(|member| member.to_string()),
+            follow_parent: follow_parent
+                .filter(|member| log.state().members.contains_key(member))
+                .map(|member| member.to_string()),
+            followers: followers
+                .iter()
+                .filter(|member| log.state().members.contains_key(member))
+                .map(ToString::to_string)
+                .collect(),
+            active_relays: active_relays
+                .iter()
+                .filter_map(|(member, relay)| Some((host_id(member)?.to_string(), relay.clone())))
+                .collect(),
+            full: fleet.full(log.fleet()),
+            ..View::of(log, &fleet.me(), &suspended)
+        }
+    })
+}
+
+fn sign_bundle(
+    state: &State,
+    fleet: &Fleet,
+    id: &crate::control::fleet::FleetId,
+    now_ms: u64,
+) -> Result<Answer> {
+    let bundle = me::bundle(state, fleet, now_ms)?;
+    let message = bundle
+        .join_message(id)
+        .ok_or(crate::control::fleet::Error::Invalid)?;
+    let signature: p256::ecdsa::Signature =
+        p256::ecdsa::signature::Signer::sign(fleet.key(), &message);
+    Ok(Answer::Bundle {
+        bundle: sync::text(&bundle.to_bytes()?),
+        signature: sync::text(&signature.to_bytes()),
+        level: crate::control::fleet::exchange::LEVEL,
     })
 }

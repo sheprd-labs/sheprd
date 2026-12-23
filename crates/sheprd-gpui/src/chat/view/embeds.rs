@@ -6,7 +6,7 @@
 use super::{
     super::{
         code_choices::HtmlView,
-        page::{PAGE_HEIGHT, PageKey, PageSource},
+        page::{PageKey, PageSource},
         prepared::tool::Code,
         visual::{Source, VisualId, Visuals},
     },
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 /// What the button says where it shows the page.
 fn show_label() -> String {
-    if crate::browser::EMBEDDED {
+    if crate::browser::embedded() {
         fl!("chat-page-show")
     } else {
         fl!("chat-page-open-in-browser")
@@ -30,26 +30,32 @@ fn show_label() -> String {
 impl SheprdWindow {
     /// An HTML fence: its page live in the message once shown; until then
     /// a card that says what it is and shows it, or its code, as the chat's
-    /// switch or `[chat] render_html` says.
+    /// switch or `[chat] render_html` says. One the agent is still
+    /// `writing` is a card counting its lines until it closes.
     pub(super) fn render_chat_html(
         &self,
         pane_id: &str,
-        entry: EntryId,
-        part: usize,
+        (entry, part): (EntryId, usize),
         code: &Code,
+        writing: bool,
         visuals: &Visuals,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = PageKey { entry, part };
+        if writing {
+            return self.render_chat_html_writing(pane_id, key, code, visuals, cx);
+        }
         if let Some(live) = self.render_chat_live_page(pane_id, key, cx) {
             return live.into_any_element();
         }
         let Some(chat) = self.chats.pane(pane_id) else {
             return div().into_any_element();
         };
-        let view = chat
-            .code
-            .html_view(key, self.config.chat.render_html, crate::browser::EMBEDDED);
+        let view = chat.code.html_view(
+            key,
+            self.config.chat.render_html,
+            crate::browser::embedded(),
+        );
         let source = PageSource::Html(code.source.clone());
         match view {
             HtmlView::Code => {
@@ -83,6 +89,50 @@ impl SheprdWindow {
             .into_any_element()
     }
 
+    /// A page the agent is still writing: what it holds so far as code if
+    /// the person asked, else a card that counts its lines as they come.
+    /// Nothing loads until the fence closes.
+    fn render_chat_html_writing(
+        &self,
+        pane_id: &str,
+        key: PageKey,
+        code: &Code,
+        visuals: &Visuals,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let part = key.part;
+        let shows_code = self
+            .chats
+            .pane(pane_id)
+            .is_some_and(|chat| chat.code.shows_code(key));
+        if shows_code {
+            return self
+                .render_chat_tool_code(pane_id, code, None, visuals, None, cx)
+                .debug_selector(move || format!("chat-html-code-{part}"))
+                .into_any_element();
+        }
+        let lines = code.source.lines().count();
+        let look = self.chat_look();
+        self.embed_card("icons/globe.svg")
+            .debug_selector(move || format!("chat-html-writing-{part}"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(fl!("chat-page-html-writing", count = lines))
+                    .child(super::working::pulse(
+                        "chat-html-writing-pulse",
+                        self.theme.primary(),
+                        &look,
+                    )),
+            )
+            .child(self.show_code_button(pane_id, key, false, cx))
+            .into_any_element()
+    }
+
     /// The code header's button back to the page: shown live where pages
     /// show in the window, else opened in the browser with the code kept.
     fn render_page_button(
@@ -93,7 +143,7 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let pane_id = pane_id.to_owned();
-        let label = if crate::browser::EMBEDDED {
+        let label = if crate::browser::embedded() {
             fl!("chat-page-render")
         } else {
             fl!("chat-page-open-in-browser")
@@ -101,7 +151,7 @@ impl SheprdWindow {
         self.rich_button("chat-page-render", label)
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                if crate::browser::EMBEDDED
+                if crate::browser::embedded()
                     && let Some(pane) = this.chats.pane_mut(&pane_id)
                 {
                     pane.code.set_shows_code(key, false);
@@ -114,7 +164,7 @@ impl SheprdWindow {
 
     /// The button from a fence's card or live page to its code; a live
     /// page closes first.
-    fn show_code_button(
+    pub(super) fn show_code_button(
         &self,
         pane_id: &str,
         key: PageKey,
@@ -254,13 +304,10 @@ impl SheprdWindow {
                 cx.stop_propagation();
                 this.hide_chat_page(&pane, key, cx);
             }));
-        #[cfg(any(target_os = "macos", windows))]
         let body = match self.chat_page_element(page.id) {
             Some(page) => div().size_full().child(page),
             None => opening(theme),
         };
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let body = opening(theme);
         Some(
             div()
                 .debug_selector(|| "chat-page".into())
@@ -294,13 +341,55 @@ impl SheprdWindow {
                                 .truncate()
                                 .child(fl!("chat-page-html")),
                         )
+                        .when_some(page.result.as_ref(), |bar, _| {
+                            bar.child(self.add_result_button(pane_id, page.id, cx))
+                        })
                         .when(key.part != PageKey::TOOL, |bar| {
                             bar.child(self.show_code_button(pane_id, key, true, cx))
                         })
                         .child(hide),
                 )
-                .child(div().w_full().h(px(PAGE_HEIGHT)).relative().child(body)),
+                .child(div().w_full().h(px(page.height)).relative().child(body)),
         )
+    }
+
+    /// The button on a live page's bar that adds the result the page sent
+    /// to the chat's message box, which only the person's click does.
+    fn add_result_button(
+        &self,
+        pane_id: &str,
+        page: crate::browser::TabId,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let pane = pane_id.to_owned();
+        let fill = theme.primary();
+        div()
+            .id(("chat-page-add-result", page.number()))
+            .debug_selector(|| "chat-page-add-result".into())
+            .flex_none()
+            .px(px(8.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .rounded(px(corners::CONTROL))
+            .bg(rgb(fill))
+            .text_color(rgb(theme.text_on(fill)))
+            .text_size(self.chat_small_text())
+            .cursor_pointer()
+            .child(fl!("chat-page-add-result"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let result = this
+                    .chats
+                    .pane_mut(&pane)
+                    .and_then(|chat| chat.pages.iter_mut().find(|shown| shown.id == page))
+                    .and_then(|shown| shown.result.take());
+                if let Some(result) = result {
+                    this.add_chat_result(&pane, result, window, cx);
+                }
+            }))
     }
 
     /// A picture on the web: drawn once loaded, until then a card that
@@ -314,18 +403,23 @@ impl SheprdWindow {
         id: VisualId,
         url: &WebUrl,
         alt: &str,
+        caption: Option<&str>,
         visuals: &Visuals,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if visuals.wants(id) {
-            return self
-                .render_chat_visual(
+            return div()
+                .flex()
+                .justify_center()
+                .min_w_0()
+                .child(self.render_chat_visual(
                     pane_id,
                     Picture::new(entry, index, id),
+                    caption,
                     visuals,
                     Frame::Image,
                     cx,
-                )
+                ))
                 .into_any_element();
         }
         let theme = &self.theme;
@@ -389,6 +483,7 @@ impl SheprdWindow {
         div()
             .flex()
             .items_center()
+            .justify_center()
             .gap(px(6.))
             .text_size(self.chat_small_text())
             .text_color(rgb(theme.muted))

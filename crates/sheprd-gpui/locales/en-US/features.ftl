@@ -2,6 +2,8 @@
 
 features-acp-chats = ACP chats
 features-acp-chats-description = Show sheprd-acp chats as native chat views and offer new chats with the agents installed on the host. Off, chat panes keep their terminal and nothing looks for sheprd-acp or agents.
+features-chat-diagrams = Chat diagrams
+features-chat-diagrams-description = Draw Mermaid and Graphviz code blocks in chats as diagrams in your theme, with a switch to their source. Off, they show as code.
 features-cloud-azure = Azure devices
 features-cloud-azure-description = Offer Azure VMs and Container Apps sandboxes as devices while Cloud providers is on. Off, Add Device and Settings > Cloud devices leave it out and its saved devices stay hidden until it is back on. Takes effect the next time Sheprd starts.
 features-cloud-boat = Boat devices
@@ -24,11 +26,24 @@ features-cloud-sprites = Sprites devices
 features-cloud-sprites-description = Offer Fly Sprites as devices while Cloud providers is on. Off, Add Device and Settings > Cloud devices leave it out and its saved devices stay hidden until it is back on. Takes effect the next time Sheprd starts.
 features-mcp = MCP server
 features-mcp-description = Let MCP clients such as Claude Desktop, Cursor, or Codex use Sheprd through `sheprd mcp`: its windows and tabs, pages and your notes on them, worktrees, pull requests, memory, and checkpoints. Restoring a checkpoint, creating a worktree, fanning out, and teleporting open a dialog here for you to confirm; opening pages and files, worktree notes, and repository memory (adding, pinning, and forgetting entries) change without asking, as the sheprd command does. Run `sheprd mcp config` for the setting to paste into a client.
+features-mcp-machines = MCP virtual machine tools
+features-mcp-machines-description = While MCP server is on, also let MCP clients see and drive your virtual machines: their screens, clicks, typing, keys, and commands run inside them. A client must reserve a machine before it drives it, and its reservation ends when it disconnects. It can read anything shown on that screen and change anything inside the machine, never on this computer.
+features-moonframe-layouts = Moonframe layouts (experimental)
+features-moonframe-layouts-description = Enable experimental widescreen and 3-Pane layouts, custom split-tree layouts, the top-right layout switcher, and merged cross-host spaces in the Moonframe window. Off, Sheprd uses the classic layout.
 features-moonframe-tools = Moonframe tools
 features-moonframe-tools-description = Show the layout editor button, worktree details pane toggle, and chat turn timeline in the Moonframe window.
 features-moonframe-window = Moonframe window (beta)
 features-moonframe-window-description = Try the beta window laid out in Luau with Moonframe. Turn it off to return to the classic window. Takes effect the next time Sheprd starts. On macOS, hold ⌥ Option as Sheprd starts to open the other window once.
+features-onboarding-tour = Welcome tour (beta)
+features-onboarding-tour-description = Show the guided welcome tour on first run and add Take the Tour to the Help menu and command palette. Off, the tour stays hidden while it is being refined.
 features-qa-menu = QA menu
 features-qa-menu-description = Add a QA menu for checking the app by hand: sample toasts and dialogs, update progress, sounds, a test notification, the badge, and slowed animations.
+features-review-services = Review services
+features-review-services-description = Show code review and security findings from your review services (Greptile, a self-hosted reviewer, or any compatible server) in the ACP chat right pane, and set them up in Settings > Providers.
+features-rex = Rex backend (experimental)
+features-rex-description = Connect to a local or remote Rex server and project its sessions, windows, and split layouts into Sheprd. Tracks Rex's unofficial client-server protocol.
 features-sidebar-hover-menu = Open space menus on hover
 features-sidebar-hover-menu-description = Open a space's menu when the pointer rests on its sidebar row, without a right click. Moving the pointer anywhere but into that menu closes it again.
+
+features-virtual-pods = Virtual pods
+features-virtual-pods-description = Group chats working on the same files and show overlaps in Traces and the chat rail. Connected hosts share activity fingerprints and short commit IDs, without source code or prompts.

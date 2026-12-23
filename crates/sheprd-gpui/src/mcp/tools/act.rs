@@ -6,10 +6,11 @@
 
 use super::{Effect, Spec, integer, string};
 use crate::cli::control::{
-    BrowserCommand, CheckpointCommand, CodeCommand, ControlCommand, FanOut, FileAt, MemoryAdd,
-    MemoryCommand, NotesCommand, Placement, PortsCommand, WorktreeCommand,
+    BrowserCommand, ChatCommand, CheckpointCommand, CodeCommand, ControlCommand, FanOut, FileAt,
+    MemoryAdd, MemoryCommand, NotesCommand, Placement, PortsCommand, WorktreeCommand,
 };
 use serde_json::json;
+use sheprd_chat_protocol::Agent;
 use sheprd_memory::{Kind, MAX_DETAILS, MAX_NAME, MAX_TEXT};
 
 /// The longest prompt, note, address, or path, as the CLI bounds them.
@@ -75,6 +76,65 @@ pub(super) const TOOLS: &[Spec] = &[
         properties: super::none,
         required: &[],
         build: |_| Ok(ControlCommand::Browser(BrowserCommand::Reload)),
+    },
+    Spec {
+        name: "chat_push",
+        title: "Manage agent push alerts",
+        description: "Read or set push notifications for one live agent chat on all paired devices. Set enabled to false for an orchestrated worker, including questions and errors. Changes require desktop confirmation. Omit enabled to read inbox.push_enabled.",
+        effect: Effect::Changes,
+        properties: || {
+            json!({
+                "pane": string("The target chat pane ID from chat_status.", SHORT_TEXT),
+                "enabled": { "type": "boolean", "description": "True to enable push alerts, false to mute." },
+            })
+        },
+        required: &["pane"],
+        build: |arguments| {
+            Ok(ControlCommand::Chat(ChatCommand::Inbox {
+                pane: Some(arguments.required_text("pane", SHORT_TEXT)?),
+                action: arguments
+                    .optional_flag("enabled")?
+                    .map(sheprd_chat_protocol::inbox::Action::push),
+                until_ms: None,
+            }))
+        },
+    },
+    Spec {
+        name: "chat_switch",
+        title: "Switch chat provider or model",
+        description: "Switch a sheprd-acp chat to another installed ACP provider/agent (such as claude, codex, gemini, antigravity, opencode, pi) and/or select a model. Switching to another agent while a turn is running takes effect when that turn finishes.",
+        effect: Effect::Changes,
+        properties: || {
+            json!({
+                "agent": {
+                    "type": "string",
+                    "enum": Agent::NAMES,
+                    "description": "The ACP agent/provider to switch to; absent keeps the current agent.",
+                },
+                "model": string("The model id or display name to select; absent keeps the agent's default or last-picked model.", crate::control::protocol::chat::MAX_MODEL_NAME),
+                "pane": string("The chat's pane id; absent, the caller's own chat or the focused one.", SHORT_TEXT),
+            })
+        },
+        required: &[],
+        build: |arguments| {
+            let agent = arguments.choice(
+                "agent",
+                "antigravity, claude, codex, copilot, gemini, kimi, muse, opencode, pi",
+                |name| name.to_ascii_lowercase().parse::<Agent>().ok(),
+            )?;
+            let model = arguments.text("model", crate::control::protocol::chat::MAX_MODEL_NAME)?;
+            if let Some(model) = &model
+                && !crate::control::protocol::chat::valid_model(model)
+            {
+                return Err(super::Error::Missing { name: "model" });
+            }
+            let pane = arguments.text("pane", SHORT_TEXT)?;
+            Ok(ControlCommand::Chat(ChatCommand::Switch {
+                agent,
+                model,
+                pane,
+            }))
+        },
     },
     Spec {
         name: "checkpoint_create",
@@ -279,11 +339,23 @@ pub(super) const TOOLS: &[Spec] = &[
         title: "Create a worktree",
         description: "Open Sheprd's new-worktree dialog for the caller's workspace, with a branch filled in. The user confirms there.",
         effect: Effect::Changes,
-        properties: || json!({ "branch": string("The new branch's name.", SHORT_TEXT) }),
+        properties: || json!({ "branch": string("The new branch's name.", SHORT_TEXT), "base": string("The local branch, or HEAD, the new branch starts from; the dialog creates from the commit it shows.", SHORT_TEXT), "backend": { "type":"string", "enum":["herdr","herdr-core","tmux","t3code"] } }),
         required: &[],
         build: |arguments| {
             Ok(ControlCommand::Worktree(WorktreeCommand::Create {
+                agent: None,
+                prompt: None,
+                backend: arguments.choice(
+                    "backend",
+                    "herdr, herdr-core, tmux, t3code",
+                    sheprd_backend::WorktreeBackend::parse,
+                )?,
+                base: arguments.text("base", SHORT_TEXT)?,
                 branch: arguments.text("branch", SHORT_TEXT)?,
+                cwd: None,
+                host: None,
+                // Tools here only open dialogs; the user confirms there.
+                yes: false,
             }))
         },
     },

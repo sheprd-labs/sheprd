@@ -2,6 +2,7 @@
 # and showing its release notes. Versions and the notes are data.
 
 update-panel-title = App Updates
+update-panel-open-failed = Could not open the App Updates window.
 update-panel-subtitle = Updates from GitHub
 update-panel-close = Close
 update-panel-current-version = Current version
@@ -53,3 +54,4 @@ update-panel-install = Install Update
 update-panel-upgrade = Update with Homebrew
 update-panel-restart = Restart
 update-panel-cancel = Cancel
+update-panel-update-all = Update all Sheprd…

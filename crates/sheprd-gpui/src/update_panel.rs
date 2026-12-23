@@ -2,16 +2,18 @@
 use crate::{
     APP_VERSION, SheprdWindow,
     i18n::{Localize, fl},
-    menu::Page,
     progress::{self, Progress},
     updater::State,
 };
 use gpui::{prelude::*, *};
 
+mod reader;
+mod window;
+pub(crate) use window::{Panel, close_binding};
+
 /// Lines of notes kept visible however short the window.
 const MIN_NOTES_LINES: f32 = 4.;
 const MAX_NOTES_LINES: f32 = 14.;
-const THUMB_WIDTH: f32 = 4.;
 const MIN_THUMB: f32 = 16.;
 
 /// The thumb of the notes' scrollbar: where `max` pixels of overflow, scrolled
@@ -21,6 +23,7 @@ pub(crate) fn scroll_thumb(
     viewport: Bounds<Pixels>,
     offset: Pixels,
     max: Pixels,
+    width: f32,
 ) -> Option<Bounds<Pixels>> {
     let (height, max) = (f32::from(viewport.size.height), f32::from(max));
     if max < 1. || height <= 0. {
@@ -33,11 +36,98 @@ pub(crate) fn scroll_thumb(
     let top = (height - thumb) * scrolled / max;
     Some(Bounds::new(
         point(
-            viewport.right() - px(THUMB_WIDTH + 2.),
+            viewport.right() - px(width + crate::scrollbar::INSET),
             viewport.top() + px(top),
         ),
-        size(px(THUMB_WIDTH), px(thumb)),
+        size(px(width), px(thumb)),
     ))
+}
+
+/// Lay out the hit area after the list, so the first frame and every wheel
+/// event use the very same thumb for painting and dragging.
+fn scroll_bar(
+    id: &'static str,
+    scroll: &ScrollHandle,
+    theme: &crate::config::Theme,
+    config: &crate::config::Config,
+) -> impl IntoElement {
+    let muted = theme.muted;
+    let width = config.scrollbar_width.rest();
+    let grab_width = px(config
+        .scrollbar_grab_width
+        .pixels()
+        .max(width + crate::scrollbar::INSET));
+    let handle = scroll.clone();
+    canvas(
+        move |_, window, cx| {
+            let view = handle.bounds();
+            let thumb = scroll_thumb(view, handle.offset().y, handle.max_offset().y, width)?;
+            let grip = Bounds::new(
+                point(view.right() - grab_width, thumb.top()),
+                size(grab_width, thumb.size.height),
+            );
+            let hitbox = window.insert_hitbox(grip, HitboxBehavior::BlockMouseExceptScroll);
+            let grab = window.use_keyed_state(id, cx, |_, _| None::<Pixels>);
+            Some((thumb, hitbox, grab, handle))
+        },
+        move |_, bar, window, cx| {
+            let Some((thumb, hitbox, grab, handle)) = bar else {
+                return;
+            };
+            let alpha = if grab.read(cx).is_some() {
+                crate::scrollbar::HOVER_ALPHA
+            } else {
+                crate::scrollbar::ALPHA
+            };
+            window.paint_quad(fill(thumb, rgba((muted << 8) | alpha)).corner_radii(px(width / 2.)));
+
+            let pressed = grab.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && hitbox.is_hovered(window)
+                {
+                    pressed.write(cx, Some(event.position.y - thumb.top()));
+                    cx.stop_propagation();
+                }
+            });
+            // Keep following the pointer outside the narrow grip, even over
+            // the other column. A missed release must not start a later drag.
+            let moving = grab.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let Some(offset) = *moving.read(cx) else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    moving.write(cx, None);
+                    return;
+                }
+                let view = handle.bounds();
+                let travel = view.size.height - thumb.size.height;
+                if travel > px(0.) {
+                    let top = event.position.y - offset - view.top();
+                    let fraction = (top / travel).clamp(0., 1.);
+                    handle.set_offset(point(handle.offset().x, -handle.max_offset().y * fraction));
+                    window.refresh();
+                }
+                cx.stop_propagation();
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Left
+                    && grab.read(cx).is_some()
+                {
+                    grab.write(cx, None);
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// GitHub's release notes for the offered update: shown so the changes can be
@@ -49,15 +139,14 @@ fn release_notes_section(
     scroll: &ScrollHandle,
     notes: &str,
     theme: &crate::config::Theme,
-    font: &crate::config::FontConfig,
-    mono: &crate::config::FontConfig,
+    config: &crate::config::Config,
 ) -> Div {
+    let font = &config.ui;
+    let width = config.scrollbar_width.rest();
     // Parsed once per body: scrolling redraws without rebuilding lines.
     let lines = prepared.lines(notes);
     // Short notes keep their own height rather than a blank minimum.
     let min_lines = MIN_NOTES_LINES.min(lines.len() as f32);
-    let thumb = rgba((theme.muted << 8) | 0x99);
-    let handle = scroll.clone();
     div()
         .debug_selector(|| "app-update-notes".into())
         .flex()
@@ -77,7 +166,7 @@ fn release_notes_section(
                 .flex()
                 .flex_col()
                 // In a short window the notes give up height first, so they
-                // scroll inside the dialog instead of pushing it into a second,
+                // scroll inside the window instead of pushing it into a second,
                 // outer scroll that the same wheel would also move.
                 .min_h(px(font.line_height() * min_lines))
                 .max_h(px(font.line_height() * MAX_NOTES_LINES))
@@ -89,34 +178,15 @@ fn release_notes_section(
                         .min_h_0()
                         .overflow_y_scroll()
                         // Room for the bar, so it never covers the text.
-                        .pr(px(THUMB_WIDTH + 6.))
+                        .pr(px(width + 6.))
                         .child(crate::release_notes::render(
                             "app-update-notes",
                             &lines,
                             theme,
-                            mono,
+                            &config.terminal,
                         )),
                 )
-                // Painted after the notes lay out, so the thumb follows this
-                // frame's scroll position rather than the previous one's.
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| {
-                            if let Some(bounds) = scroll_thumb(
-                                handle.bounds(),
-                                handle.offset().y,
-                                handle.max_offset().y,
-                            ) {
-                                window.paint_quad(
-                                    fill(bounds, thumb).corner_radii(px(THUMB_WIDTH / 2.)),
-                                );
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
+                .child(scroll_bar("update-notes-thumb", scroll, theme, config)),
         )
 }
 
@@ -223,47 +293,61 @@ enum UpdateAction {
 }
 
 impl SheprdWindow {
-    pub(super) fn open_update_progress_preview(
+    pub(crate) fn update_state(&self) -> &State {
+        self.update_window
+            .preview
+            .as_ref()
+            .unwrap_or(self.updater.state())
+    }
+
+    fn app_update_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.update_state();
+        if let Some(action) = self.update_message_action(state).1 {
+            if !self.update_window.guarded {
+                self.apply_update_action(action, window, cx);
+            }
+        } else {
+            window.remove_window();
+        }
+    }
+
+    fn apply_update_action(
         &mut self,
-        state: State,
+        action: UpdateAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.open_menu(window, cx) {
-            return;
+        // Preview actions must never reach the service, including cancellation.
+        if let Some(state) = self.update_window.preview.take() {
+            match state {
+                State::Available { version, .. } | State::Homebrew { version, .. } => {
+                    self.update_window.preview = Some(State::Ready { version });
+                }
+                State::Ready { .. } => window.remove_window(),
+                _ => self.update_window.preview = Some(State::Idle),
+            }
+        } else {
+            // A mailbox transition cannot turn a stale Download click into approval.
+            match (action, self.updater.state()) {
+                (UpdateAction::Check, State::Idle | State::Current | State::Error(_)) => {
+                    self.updater.check()
+                }
+                (UpdateAction::Download, State::Available { .. }) => self.updater.download(),
+                (UpdateAction::Install, State::Ready { .. }) => self.updater.install(),
+                (UpdateAction::Upgrade, State::Homebrew { .. }) => self.updater.upgrade(),
+                (UpdateAction::Restart, State::Restart { .. }) => self.updater.restart(),
+                (
+                    UpdateAction::Cancel,
+                    State::Checking | State::Downloading { .. } | State::Installing,
+                ) => self.updater.cancel(),
+                _ => {}
+            }
         }
-        self.menu.page = Some(Page::AppUpdate);
-        // Every opening starts at the top of the notes.
-        self.app_update_notes_scroll.set_offset(Point::default());
-        self.update_preview = Some(state);
+        cx.notify();
     }
 
-    pub(super) fn open_app_update(
-        &mut self,
-        preview: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.open_menu(window, cx) {
-            return;
-        }
-        self.menu.page = Some(Page::AppUpdate);
-        // Every opening starts at the top of the notes.
-        self.app_update_notes_scroll.set_offset(Point::default());
-        // The preview exists to exercise the dialog, so it carries a real body:
-        // without one the notes section cannot be reviewed at all.
-        self.update_preview = preview.then(|| State::Available {
-            version: "9999.0.0".into(),
-            notes: crate::updater::PREVIEW_NOTES.into(),
-        });
-    }
-
-    pub(super) fn render_app_update(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let font = &self.config.ui;
-        let theme = &self.theme;
-        let accent = crate::menu::accent(theme);
-        let state = self.update_preview.as_ref().unwrap_or(self.updater.state());
-        let (message, action) = match state {
+    fn update_message_action(&self, state: &State) -> (String, Option<UpdateAction>) {
+        match state {
             State::Disabled(reason) => (
                 fl!("update-panel-disabled", reason = reason.localize()),
                 None,
@@ -310,7 +394,129 @@ impl SheprdWindow {
                 fl!("update-panel-failed", error = error.localize()),
                 Some(UpdateAction::Check),
             ),
+        }
+    }
+
+    fn app_update_close(&self) -> Stateful<Div> {
+        let theme = &self.theme;
+        div()
+            .id("app-update-close")
+            .debug_selector(|| "app-update-close".into())
+            .flex_none()
+            .px_2()
+            .py_1()
+            .cursor_pointer()
+            .rounded(px(crate::config::corners::CONTROL))
+            .text_color(rgb(theme.muted))
+            .hover(|s| s.bg(rgb(theme.active)).text_color(rgb(theme.foreground)))
+            .child(fl!("update-panel-close"))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.remove_window();
+            })
+    }
+
+    /// How far the update is, with a download's sizes.
+    fn app_update_progress(&self, state: &State) -> Option<Div> {
+        let font = &self.config.ui;
+        let theme = &self.theme;
+        let accent = crate::menu::accent(theme);
+        update_progress(state, accent.into(), rgb(theme.active).into()).map(|bar| {
+            div().flex().flex_col().gap(px(8.)).child(bar).when_some(
+                download_caption(state),
+                |progress, (sizes, percent)| {
+                    progress.child(
+                        div()
+                            .debug_selector(|| "app-update-download-size".into())
+                            .flex()
+                            .justify_between()
+                            .gap(px(12.))
+                            .text_size(px(font.size - 1.))
+                            .text_color(rgb(theme.subtext()))
+                            .child(div().min_w_0().truncate().child(sizes))
+                            .children(percent.map(|percent| {
+                                div()
+                                    .debug_selector(|| "app-update-download-percent".into())
+                                    .flex_none()
+                                    .child(percent)
+                            })),
+                    )
+                },
+            )
+        })
+    }
+
+    fn can_offer_update_all(&self) -> bool {
+        self.update_window.preview.is_none()
+            && self.menu.page.is_none()
+            && self.has_updatable_remote_hosts()
+    }
+
+    /// Updates Sheprd on the other machines too.
+    fn app_update_all(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = &self.theme;
+        div()
+            .id("app-update-all")
+            .debug_selector(|| "app-update-all".into())
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(crate::config::corners::CONTROL))
+            .cursor_pointer()
+            .text_color(rgb(theme.muted))
+            .hover(|s| s.bg(rgb(theme.active)).text_color(rgb(theme.foreground)))
+            .child(fl!("update-panel-update-all"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.confirm_update_all(window, cx);
+            }))
+    }
+
+    /// The one thing to do next in `state`.
+    fn app_update_button(
+        &self,
+        action: UpdateAction,
+        state: &State,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let label = match action {
+            UpdateAction::Check if matches!(state, State::Error(_)) => {
+                fl!("update-panel-retry")
+            }
+            UpdateAction::Check => fl!("update-panel-check"),
+            UpdateAction::Download => fl!("update-panel-download"),
+            UpdateAction::Install => fl!("update-panel-install"),
+            UpdateAction::Upgrade => fl!("update-panel-upgrade"),
+            UpdateAction::Restart => fl!("update-panel-restart"),
+            UpdateAction::Cancel => fl!("update-panel-cancel"),
         };
+
+        div()
+            .id("app-update-action")
+            .debug_selector(|| "app-update-action".into())
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(crate::config::corners::CONTROL))
+            .bg(rgb(self.theme.active))
+            .cursor_pointer()
+            .child(label)
+            .when(self.update_window.guarded, |button| {
+                self.update_window.confirmation(button, &self.theme)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.apply_update_action(action, window, cx);
+            }))
+    }
+
+    fn render_app_update(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        if self.update_reader_shows(window.viewport_size(), cx) {
+            return self.render_update_reader(cx);
+        }
+        let font = &self.config.ui;
+        let theme = &self.theme;
+        let accent = crate::menu::accent(theme);
+        let state = self.update_state();
+        let (message, action) = self.update_message_action(state);
         let latest = match state {
             State::Available { version, .. }
             | State::Ready { version }
@@ -327,7 +533,7 @@ impl SheprdWindow {
             State::Available { notes, .. } | State::Homebrew { notes, .. } => Some(notes.as_str()),
             _ => None,
         };
-        // The dialog shows a bounded excerpt; the release page has the whole text.
+        // The window shows a bounded excerpt; the release page has the whole text.
         let notes_page = match state {
             State::Available { version, .. }
             | State::Homebrew { version, .. }
@@ -341,7 +547,7 @@ impl SheprdWindow {
             .flex_col()
             .min_w_0()
             .min_h_0()
-            .max_h((window.viewport_size().height - px(34.)).max(px(0.)))
+            .flex_1()
             .overflow_hidden()
             .child(
                 div()
@@ -377,27 +583,12 @@ impl SheprdWindow {
                                     .child(fl!("update-panel-subtitle")),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("app-update-close")
-                            .debug_selector(|| "app-update-close".into())
-                            .flex_none()
-                            .px_2()
-                            .py_1()
-                            .cursor_pointer()
-                            .rounded(px(crate::config::corners::CONTROL))
-                            .text_color(rgb(theme.muted))
-                            .hover(|s| s.bg(rgb(theme.active)).text_color(rgb(theme.foreground)))
-                            .child(fl!("update-panel-close"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.dismiss_menu(window, cx);
-                            })),
-                    ),
+                    .child(self.app_update_close()),
             )
             .child(
                 div()
                     .id("app-update-body")
+                    .flex_1()
                     .debug_selector(|| "app-update-body".into())
                     .flex()
                     .flex_col()
@@ -445,57 +636,27 @@ impl SheprdWindow {
                     )
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(message))
                     // Only when there is something to read: a release published
-                    // without notes leaves the dialog exactly as it was.
+                    // without notes leaves the window exactly as it was.
                     .when_some(
                         notes.filter(|notes| !notes.trim().is_empty()),
                         |body, notes| {
                             body.child(release_notes_section(
-                                &self.app_update_notes,
-                                &self.app_update_notes_scroll,
+                                &self.update_window.notes,
+                                &self.update_window.scroll,
                                 notes,
                                 theme,
-                                font,
-                                &self.config.terminal,
+                                &self.config,
                             ))
                         },
                     )
-                    .children(
-                        update_progress(state, accent.into(), rgb(theme.active).into()).map(
-                            |bar| {
-                                div().flex().flex_col().gap(px(8.)).child(bar).when_some(
-                                    download_caption(state),
-                                    |progress, (sizes, percent)| {
-                                        progress.child(
-                                            div()
-                                                .debug_selector(|| {
-                                                    "app-update-download-size".into()
-                                                })
-                                                .flex()
-                                                .justify_between()
-                                                .gap(px(12.))
-                                                .text_size(px(font.size - 1.))
-                                                .text_color(rgb(theme.subtext()))
-                                                .child(div().min_w_0().truncate().child(sizes))
-                                                .children(percent.map(|percent| {
-                                                    div()
-                                                        .debug_selector(|| {
-                                                            "app-update-download-percent".into()
-                                                        })
-                                                        .flex_none()
-                                                        .child(percent)
-                                                })),
-                                        )
-                                    },
-                                )
-                            },
-                        ),
-                    )
+                    .children(self.app_update_progress(state))
+                    .children(self.render_changelog_failure(cx))
                     .child(
                         div()
                             .text_color(rgb(theme.subtext()))
                             .child(fl!("update-panel-verified-note")),
                     )
-                    .when(self.update_preview.is_some(), |body| {
+                    .when(self.update_window.preview.is_some(), |body| {
                         body.child(
                             div()
                                 .debug_selector(|| "app-update-preview".into())
@@ -555,70 +716,12 @@ impl SheprdWindow {
                             cx.open_url(&url);
                         }),
                 )
+            })
+            .when(self.can_offer_update_all(), |buttons| {
+                buttons.child(self.app_update_all(cx))
             });
         if let Some(action) = action {
-            let label = match action {
-                UpdateAction::Check if matches!(state, State::Error(_)) => {
-                    fl!("update-panel-retry")
-                }
-                UpdateAction::Check => fl!("update-panel-check"),
-                UpdateAction::Download => fl!("update-panel-download"),
-                UpdateAction::Install => fl!("update-panel-install"),
-                UpdateAction::Upgrade => fl!("update-panel-upgrade"),
-                UpdateAction::Restart => fl!("update-panel-restart"),
-                UpdateAction::Cancel => fl!("update-panel-cancel"),
-            };
-            buttons = buttons.child(
-                div()
-                    .id("app-update-action")
-                    .debug_selector(|| "app-update-action".into())
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(crate::config::corners::CONTROL))
-                    .bg(rgb(self.theme.active))
-                    .cursor_pointer()
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        // Preview actions must never reach the service, including cancellation.
-                        if let Some(state) = this.update_preview.take() {
-                            match state {
-                                State::Available { version, .. }
-                                | State::Homebrew { version, .. } => {
-                                    this.update_preview = Some(State::Ready { version });
-                                }
-                                State::Ready { .. } => this.dismiss_menu(window, cx),
-                                _ => this.update_preview = Some(State::Idle),
-                            }
-                        } else {
-                            // A mailbox transition cannot turn a stale Download click into approval.
-                            match (action, this.updater.state()) {
-                                (
-                                    UpdateAction::Check,
-                                    State::Idle | State::Current | State::Error(_),
-                                ) => this.updater.check(),
-                                (UpdateAction::Download, State::Available { .. }) => {
-                                    this.updater.download()
-                                }
-                                (UpdateAction::Install, State::Ready { .. }) => {
-                                    this.updater.install()
-                                }
-                                (UpdateAction::Upgrade, State::Homebrew { .. }) => {
-                                    this.updater.upgrade()
-                                }
-                                (UpdateAction::Restart, State::Restart { .. }) => {
-                                    this.updater.restart()
-                                }
-                                (
-                                    UpdateAction::Cancel,
-                                    State::Checking | State::Downloading { .. } | State::Installing,
-                                ) => this.updater.cancel(),
-                                _ => {}
-                            }
-                        }
-                        cx.notify();
-                    })),
-            );
+            buttons = buttons.child(self.app_update_button(action, state, cx));
         }
         panel.child(
             div()
@@ -634,3 +737,5 @@ impl SheprdWindow {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{test_window, update_fixture};

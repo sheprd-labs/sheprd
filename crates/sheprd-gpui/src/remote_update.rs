@@ -12,6 +12,7 @@
 //! request does. The machine's terminals and agents keep running.
 // i18n: migrated
 
+mod batch;
 mod dialog;
 mod error;
 mod fetch;
@@ -19,6 +20,9 @@ mod fetch;
 mod tests;
 mod window;
 
+pub(crate) use batch::{
+    Batch, BatchItem, FleetHostStatus, FleetHostUpdateState, FleetUpdateSummary, Scope,
+};
 pub use error::Error;
 /// The script that runs another machine's Sheprd command line.
 pub(crate) use fetch::script;
@@ -40,6 +44,10 @@ const READ_EVERY: Duration = Duration::from_secs(30 * 60);
 const MISSING_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How often a machine is read while it updates.
 const FOLLOW_EVERY: Duration = Duration::from_secs(5);
+/// How often a machine that reported `Phase::Working` without a local
+/// `Install` (for instance, during a release check or an update started
+/// elsewhere) is re-read so it does not appear busy for [`READ_EVERY`].
+const WORKING_EVERY: Duration = Duration::from_secs(30);
 /// Downloading, installing, and restarting take longer than this only when
 /// something went wrong.
 const INSTALL_LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -98,6 +106,10 @@ pub(crate) struct Install {
     from: Option<String>,
     /// The request itself, while it runs.
     task: Option<Task<()>>,
+    /// App-wide identifier for the in-flight `update install` request, cleared
+    /// once it returns or the host is dropped so a queued local restart never
+    /// interrupts any window's SSH request.
+    request_id: Option<u64>,
     /// Whether a read showed the updater working since.
     seen_working: bool,
     failed: Option<Arc<Error>>,
@@ -109,6 +121,7 @@ impl Install {
             started,
             from,
             task: None,
+            request_id: None,
             seen_working: false,
             failed: None,
         }
@@ -183,6 +196,9 @@ pub(crate) struct HostUpdate {
     pub(crate) endpoint: Option<String>,
     host: Host,
     read: Option<Result<Remote, Arc<Error>>>,
+    /// When the saved `read` answer actually landed (not when a refresh
+    /// started, which is `last`).
+    read_at: Option<Instant>,
     /// When the last read started, which the next one is timed from.
     last: Option<Instant>,
     task: Option<Task<()>>,
@@ -197,6 +213,7 @@ impl HostUpdate {
             endpoint: wanted.endpoint,
             host: wanted.host,
             read: None,
+            read_at: None,
             last: None,
             task: None,
             install: None,
@@ -261,6 +278,11 @@ impl HostUpdate {
         }
         let every = if self.following() {
             FOLLOW_EVERY
+        } else if self
+            .remote()
+            .is_some_and(|remote| remote.phase == Phase::Working)
+        {
+            WORKING_EVERY
         } else if matches!(&self.read, Some(Err(error)) if matches!(**error, Error::Missing)) {
             MISSING_EVERY
         } else {
@@ -287,16 +309,27 @@ impl HostUpdate {
             self.following() && matches!(&read, Err(error) if matches!(**error, Error::NotRunning));
         if !restarting {
             self.read = Some(read);
+            self.read_at = Some(now);
         }
     }
+}
+
+/// What the open remote-update confirmation dialog is asking about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    /// One remote machine (sidebar pill or `sheprd host update HOST`).
+    One(Machine),
+    /// A batch across the fleet or every connected machine (`sheprd fleet
+    /// update`, `sheprd host update --all`, or the UI's Update all action).
+    All(Batch),
 }
 
 /// Every machine's Sheprd in a window.
 #[derive(Default)]
 pub(crate) struct RemoteUpdates {
     hosts: Vec<HostUpdate>,
-    /// The machine the open confirmation is about.
-    pub(crate) dialog: Option<Machine>,
+    /// What the open confirmation is about.
+    pub(crate) dialog: Option<Dialog>,
     /// Tells reads in flight to stop when the window goes.
     cancelled: Arc<AtomicBool>,
 }
@@ -317,8 +350,10 @@ impl RemoteUpdates {
     }
 
     /// Keeps the machines the window reaches now, and what was read of
-    /// those it already had. Whether anything changed.
-    fn sync(&mut self, wanted: Vec<crate::automations::Wanted>) -> bool {
+    /// those it already had. Returns `(changed, dropped_request_ids)` where
+    /// `dropped_request_ids` are any in-flight `update install` requests whose
+    /// host was removed or disabled.
+    fn sync(&mut self, wanted: Vec<crate::automations::Wanted>) -> (bool, Vec<u64>) {
         let same = wanted.len() == self.hosts.len()
             && wanted.iter().zip(&self.hosts).all(|(wanted, host)| {
                 wanted.machine == host.machine
@@ -326,7 +361,7 @@ impl RemoteUpdates {
                     && wanted.endpoint == host.endpoint
             });
         if same {
-            return false;
+            return (false, Vec::new());
         }
         let mut old = std::mem::take(&mut self.hosts);
         self.hosts = wanted
@@ -344,14 +379,27 @@ impl RemoteUpdates {
                 },
             )
             .collect();
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|machine| self.host(machine).is_none())
-        {
-            self.dialog = None;
+        let dropped = old
+            .into_iter()
+            .filter_map(|host| host.install.and_then(|install| install.request_id))
+            .collect();
+        let hosts = &self.hosts;
+        let has_host = |machine: &Machine| hosts.iter().any(|host| host.machine == *machine);
+        match &mut self.dialog {
+            Some(Dialog::One(machine)) if !has_host(machine) => {
+                self.dialog = None;
+            }
+            Some(Dialog::All(batch)) => {
+                batch
+                    .items
+                    .retain(|item| item.machine.is_local() || has_host(&item.machine));
+                if batch.items.is_empty() {
+                    self.dialog = None;
+                }
+            }
+            _ => {}
         }
-        true
+        (true, dropped)
     }
 
     /// Installs a read for tests outside the module, as one would land.

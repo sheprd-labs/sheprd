@@ -15,6 +15,12 @@ settings-remote-retry = 再試行
 # macOS firewall is on.
 settings-remote-firewall = このビルドが変わるとスマートフォンがブロックされます
 settings-remote-firewall-note = macOS のファイアウォールがオンで、このデーモンのビルドは Developer ID で署名されていないため、macOS はこのビルドだけを許可します。再ビルドすると、次に Mac またはデーモンを再起動したとき、このコンピュータで誰かが「許可」をクリックするまでスマートフォンがブロックされます。許可を維持するには、署名済みのリリース版でリモートコントロールを実行してください。
+# Shown when firewalld runs on this computer but its rules for the remote
+# control port could not be changed.
+settings-remote-firewalld = ファイアウォールルールの変更が必要です
+settings-remote-firewalld-declined = ファイアウォールの変更を承認しませんでした。再試行してもう一度確認します。
+settings-remote-firewalld-applying = リモートコントロールのファイアウォールルールを変更しています…
+settings-remote-firewalld-note = このコンピュータは firewalld を実行していますが、リモートコントロールのポートのルールを変更できませんでした: { $error }。再試行して変更を承認するか、ポート { $port } のルールを firewall-cmd でご自身で変更してください。
 
 settings-remote-section-service = サービス
 settings-remote-keep-running-note = スマートフォンは引き続き使え、通知も届きます。新しいデバイスのペアリングには引き続き Sheprd が必要です。
@@ -45,6 +51,7 @@ settings-remote-relays-none = リレーなし。スマートフォンは同じ�
 settings-remote-relays-note = ペアリング済みのスマートフォンは、直接の経路がない場合にリレーを経由します。リレーから見えるのは暗号化された通信だけです。新しいリレーは、スマートフォンが次に直接接続したときに伝わります。
 settings-remote-relay-listening = 待ち受け中
 settings-remote-relay-listening-rtt = 待ち受け中 · { $ms } ms
+settings-remote-relay-standby = 待機中: ペアリングしたスマートフォンが使うと接続します
 settings-remote-relay-connecting = 接続中…
 settings-remote-relay-failed = 失敗：{ $error }
 settings-remote-relay-unreported = デーモンからまだ報告がありません。
@@ -93,7 +100,6 @@ settings-remote-pair-ready = スマートフォンのカメラでコードをス
 settings-remote-pair-connected = { $count } 台のスマートフォンが接続中です。追加するには、別のスマートフォンのカメラでコードをスキャンしてください。
 settings-remote-pair-button = スマートフォンをペアリング…
 settings-remote-pair-no-window = デバイスをペアリングするには、Sheprd のウインドウを開いてください。
-settings-remote-pair-dialog-open = 開いているダイアログを閉じてから、デバイスをペアリングしてください。
 
 settings-remote-history-reload-failed = 保存しましたが、ホストのデーモンの再読み込みをキューに追加できませんでした：{ $error }
 

@@ -9,6 +9,9 @@
 //! Commit, push, and pull request creation are explicit user actions and are
 //! never retried or replayed automatically.
 mod ahead;
+pub mod auto_pull;
+mod cache;
+pub mod claim;
 mod create_pr;
 mod error;
 mod identity;
@@ -16,6 +19,7 @@ pub mod restack;
 pub mod upstream;
 
 pub use ahead::Ahead;
+pub use auto_pull::{AutoPull, Checkout as AutoPullCheckout, Pulled};
 pub use error::Error;
 pub use identity::{Identity, identity};
 use sheprd_github::{
@@ -49,6 +53,9 @@ const CACHE_LIMIT: usize = 128;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 /// Signing a commit or authenticating a push can wait on a hardware key.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a desktop write waits for a phone's change to the same
+/// checkout to finish before it reports the checkout busy.
+const CLAIM_WAIT: Duration = Duration::from_secs(30);
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const MESSAGE_LIMIT: usize = 4096;
 const TITLE_LIMIT: usize = 256;
@@ -280,6 +287,7 @@ impl Git {
     pub fn track(&mut self, input: Option<Input>, refresh: bool, now: Instant) -> bool {
         let mut changed = false;
         if self.input != input {
+            self.keep_focused_status(now);
             // A running action keeps running: its result still belongs to the
             // checkout it was started for and is reported against that input.
             self.input = input;
@@ -402,7 +410,8 @@ impl Git {
         }
     }
 
-    fn record_probe(&mut self, input: Input, answer: Option<Answer>, now: Instant) {
+    /// Whether the checkout's answer changed, or is its first.
+    fn record_probe(&mut self, input: Input, answer: Option<Answer>, now: Instant) -> bool {
         let due = now
             + if answer.is_some() {
                 PROBE_REFRESH
@@ -410,10 +419,11 @@ impl Git {
                 PROBE_BACKOFF
             };
         if let Some(probe) = self.probes.iter_mut().find(|probe| probe.input == input) {
+            let changed = probe.answer != answer;
             probe.answer = answer;
             probe.due = due;
             probe.used = now;
-            return;
+            return changed;
         }
         if self.probes.len() == CACHE_LIMIT
             && let Some((index, _)) = self
@@ -430,6 +440,7 @@ impl Git {
             due,
             used: now,
         });
+        true
     }
 
     /// Commits this listed checkout holds beyond its default branch, if a
@@ -442,6 +453,23 @@ impl Git {
     /// not name: it is then known only by its directory.
     pub fn focused_ahead(&self) -> Option<&Ahead> {
         self.ahead.get(self.input.as_ref()?)
+    }
+
+    /// Expire cached status and ahead counts after an external update (such as
+    /// background auto-pull) moved branches in a repository.
+    pub fn expire_all(&mut self, now: Instant) {
+        if self.input.is_some() {
+            self.due = Some(now);
+        }
+        for probe in &mut self.probes {
+            probe.due = now;
+        }
+        if let Some(input) = self.input.clone() {
+            self.ahead.expire(&input, now);
+        }
+        for probe in &self.probes {
+            self.ahead.expire(&probe.input, now);
+        }
     }
 
     /// Queue an explicit user action against the tracked checkout.
@@ -471,30 +499,41 @@ impl Git {
             match worker.results.try_recv() {
                 Ok((input, completion)) => {
                     self.busy = false;
-                    changed = true;
-                    match completion {
+                    // Only a result that differs from what is shown counts:
+                    // every change redraws the whole window, and probes of
+                    // unchanged checkouts finish several times a second.
+                    changed = match completion {
                         // A status of a checkout the chrome no longer shows is
                         // dropped rather than painted over the current one.
-                        Completion::Status(_) if self.input.as_ref() != Some(&input) => {}
+                        Completion::Status(_) if self.input.as_ref() != Some(&input) => false,
                         Completion::Status(Ok(focused)) => {
+                            let changed = self.status != Some(focused.lines)
+                                || self.uncommitted != Some(focused.dirty)
+                                || self.error.is_some();
                             self.status = Some(focused.lines);
                             self.uncommitted = Some(focused.dirty);
                             self.error = None;
                             self.due = Some(now + REFRESH);
+                            changed
                         }
                         Completion::Status(Err(error)) => {
+                            // The same failure again shows nothing new.
+                            let changed = self.status.is_some()
+                                || self.uncommitted.is_some()
+                                || self.running.is_none() && self.error.is_none();
                             self.status = None;
                             self.uncommitted = None;
                             if self.running.is_none() {
                                 self.error = Some(Arc::new(error));
                             }
                             self.due = Some(now + ERROR_BACKOFF);
+                            changed
                         }
                         Completion::Dirty(result) => {
-                            self.record_probe(input, result.ok().map(Answer::Dirty), now);
+                            self.record_probe(input, result.ok().map(Answer::Dirty), now)
                         }
                         Completion::Counts(result) => {
-                            self.record_probe(input, result.ok().map(Answer::Counted), now);
+                            self.record_probe(input, result.ok().map(Answer::Counted), now)
                         }
                         Completion::Ahead(result) => {
                             let wait = match &result {
@@ -504,7 +543,7 @@ impl Git {
                                 Ok(_) if self.input.as_ref() == Some(&input) => REFRESH,
                                 Ok(_) => PROBE_REFRESH,
                             };
-                            self.ahead.record(input, result.ok().flatten(), now + wait);
+                            self.ahead.record(input, result.ok().flatten(), now + wait)
                         }
                         Completion::Action(result) => {
                             self.running = None;
@@ -517,8 +556,9 @@ impl Git {
                                 self.due = Some(now);
                             }
                             self.ahead.expire(&input, now);
+                            true
                         }
-                    }
+                    };
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.busy = false;
@@ -616,8 +656,16 @@ fn execute(input: &Input, job: Job, cancelled: &impl Fn() -> bool) -> Completion
         // Writes are never cancelled: killing `git commit` or `git push`
         // halfway through can leave an index lock or a half-written ref behind,
         // so only their own deadline ends them.
-        Job::Run(action, token) => Completion::Action(perform(input, action, token, &|| false)),
+        Job::Run(action, token) => Completion::Action(perform_claimed(input, action, token)),
     }
+}
+
+/// The desktop's own write, after any change the host's remote control is
+/// making in the same checkout for a phone (`claim`), never during it.
+fn perform_claimed(input: &Input, action: Action, token: Option<Tokens>) -> crate::Result<Outcome> {
+    let checkout = local_checkout(input, Instant::now() + STATUS_TIMEOUT, &|| false)?;
+    let _claim = claim::wait(&checkout, Instant::now() + CLAIM_WAIT)?;
+    perform(input, action, token, &|| false)
 }
 
 fn status(
@@ -729,6 +777,22 @@ pub fn parse_numstat(text: &str) -> Status {
         status.deletions = status.deletions.saturating_add(deletions.unwrap_or(0));
     }
     status
+}
+
+/// Runs `action` against `input`'s checkout now, on the caller's thread,
+/// with the same checks and deadline the worker uses: for a caller that is
+/// itself off the UI thread, such as the host's remote control daemon
+/// answering a phone. Blocking.
+pub fn perform_now(input: &Input, action: Action, token: Option<Tokens>) -> crate::Result<Outcome> {
+    if let Action::Commit(message) = &action
+        && (message.trim().is_empty() || message.len() > MESSAGE_LIMIT)
+    {
+        return Err(Error::CommitMessage.into());
+    }
+    if matches!(action, Action::CreatePullRequest) && token.is_none() {
+        return Err(sheprd_github::Error::Authentication.into());
+    }
+    perform(input, action, token, &|| false)
 }
 
 fn perform(

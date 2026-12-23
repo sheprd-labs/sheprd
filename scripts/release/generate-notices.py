@@ -14,18 +14,43 @@ ABOUT_VERSION = "cargo-about 0.9.2"
 INSTALL = "cargo install cargo-about --version 0.9.2 --locked --features cli"
 # cargo-about package exceptions are name-scoped; require a new version review.
 MPL_VERSIONS = {
-    "cbindgen": "0.28.0", "cssparser": "0.38.0", "dtoa-short": "0.3.5",
-    "dwrote": "0.11.5", "nucleo-matcher": "0.3.1", "option-ext": "0.2.0",
-    "symphonia": "0.5.5", "symphonia-bundle-mp3": "0.5.5",
-    "symphonia-core": "0.5.5", "symphonia-metadata": "0.5.5",
+    "cbindgen": frozenset({"0.28.0", "0.29.4"}),
+    "cssparser": frozenset({"0.38.0"}),
+    "dtoa-short": frozenset({"0.3.5"}),
+    "dwrote": frozenset({"0.11.5"}),
+    "nucleo-matcher": frozenset({"0.3.1"}),
+    "option-ext": frozenset({"0.2.0"}),
+    "symphonia": frozenset({"0.5.5"}),
+    "symphonia-bundle-mp3": frozenset({"0.5.5"}),
+    "symphonia-core": frozenset({"0.5.5"}),
+    "symphonia-metadata": frozenset({"0.5.5"}),
 }
 LICENSE_NAME = re.compile(r"^(licen[cs]e|copying)(?:$|[._-])", re.I)
 NOTICE_NAME = re.compile(r"^(notice|copyright)(?:$|[._-])", re.I)
 LICENSE_DIRS = {"license", "licenses", "licence", "licences", "legal"}
 # This crate declares MIT for its code, but embeds separately licensed fonts.
 # Keep the upstream provenance and OFL text; review their paths on upgrades.
-KATEX_FONTS_VERSION = "0.1.15"
+KATEX_FONTS_VERSION = "0.1.16"
 KATEX_FONT_NOTICES = ("fonts/OFL.txt", "fonts/FONT_NOTICE.txt")
+
+
+def source_notice(package, root, path):
+    # gpui-kit shares its repository license with crates/component-macros.
+    # Git on Windows can check the link out as a file containing its target.
+    # Read only the fixed repository file, never a link-selected destination.
+    if (package["name"] == "gpui-component-macros"
+            and (package.get("source") or "").partition("?")[0] == "git+https://github.com/longbridge/gpui-kit"
+            and root.parts[-2:] == ("crates", "component-macros")
+            and path == root / "LICENSE-APACHE"):
+        shared = root.parent.parent / "LICENSE-APACHE"
+        target = path.readlink().as_posix() if path.is_symlink() else path.read_text(encoding="utf-8")
+        if target == "../../LICENSE-APACHE":
+            if shared.resolve() != shared:
+                raise ValueError(f"license path escapes package: {path.name}")
+            return shared
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"license path escapes package: {path.name}")
+    return path
 
 
 def collect(package):
@@ -49,9 +74,7 @@ def collect(package):
             paths.update(p for p in path.rglob("*") if p.is_file())
     texts = []
     for path in sorted(paths, key=lambda p: p.as_posix()):
-        if not path.resolve().is_relative_to(root):
-            raise ValueError(f"license path escapes package: {path.name}")
-        text = path.read_text(encoding="utf-8")
+        text = source_notice(package, root, path).read_text(encoding="utf-8")
         if not text.strip():
             raise ValueError(f"empty license/notice: {path.relative_to(root)}")
         relative = path.relative_to(root)
@@ -96,7 +119,7 @@ def render(evidence, lock_bytes):
         sections.append(f"\n{'=' * 78}\n{license['name']} ({license['id']})\nEvidence: {origin}\nUsed by:")
         for use in sorted(license["used_by"], key=lambda use: (use["crate"]["name"], use["crate"]["version"])):
             package = use["crate"]
-            if license["id"] == "MPL-2.0" and MPL_VERSIONS.get(package["name"]) != package["version"]:
+            if license["id"] == "MPL-2.0" and package["version"] not in MPL_VERSIONS.get(package["name"], ()):
                 raise ValueError(f"MPL exception needs version review: {package['name']} {package['version']}")
             sections.append(f"  {package['name']} {package['version']}")
         sections.append(license["text"].rstrip() + "\n")

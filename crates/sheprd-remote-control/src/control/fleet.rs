@@ -33,7 +33,10 @@
 pub mod access;
 pub mod bluetooth;
 mod body;
+mod checkpoint;
+mod checkpoint_proofs;
 mod error;
+pub mod exchange;
 mod fold;
 mod graph;
 mod hosts;
@@ -46,6 +49,8 @@ mod routes;
 pub mod saved;
 mod state;
 pub mod sync;
+mod sync_checkpoint;
+mod vault_key;
 mod view;
 mod wire;
 
@@ -53,11 +58,17 @@ pub use body::{
     Access, Admit, Body, Bundle, Ca, HostIntro, HostKind, HostSeen, Kind, Link, Method, Reason,
     Remove, SelfRecord, Verified,
 };
+pub use checkpoint::{CHECKPOINT_MEMBERSHIP_THRESHOLD, CHECKPOINT_OPS_THRESHOLD};
+pub use checkpoint_proofs::CheckpointProofs;
 pub use error::{Error, Result};
 pub use log::{Inserted, Log};
 pub use op::{Op, Unsigned};
 pub use state::{AccessRegister, Host, Member, State};
-pub use view::{HostView, MemberView, View};
+pub use vault_key::{
+    VAULT_KEY_LEN, VAULT_KEY_LEVEL, VAULT_MLKEM_KEY_LEN, VAULT_X25519_KEY_LEN, VaultKey,
+    check_key as check_vault_key,
+};
+pub use view::{FullView, HostView, MemberView, View};
 
 use sha2::{Digest, Sha256};
 
@@ -65,8 +76,14 @@ use sha2::{Digest, Sha256};
 pub const DOMAIN: &[u8] = b"sheprd-fleet-v1";
 /// Members one removal names beside its target.
 pub const MAX_ALSO_MEMBERS: usize = 16;
-/// Live computer members at once.
-pub const MAX_COMPUTERS: usize = 16;
+/// Live computer members at once: what an agent's access file and a
+/// relay's dial keys hold beside a computer's own paired devices.
+pub const MAX_COMPUTERS: usize = 32;
+/// Live computer members builds before [`exchange::LEVEL`] 1 take: a
+/// computer is admitted past it only once every live computer said it
+/// takes more (`fleet::spread::room_for`), as an older one refuses the
+/// admission and then everything signed after it.
+pub const LEGACY_MAX_COMPUTERS: usize = 16;
 /// Live phone members at once.
 pub const MAX_PHONES: usize = 16;
 /// Live hosts, members' own not counted.

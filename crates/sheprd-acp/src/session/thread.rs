@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use sheprd_chat_protocol::{
-    Agent, Entry, EntryId, EntryKind, Guest,
+    Agent, Entry, EntryId, EntryKind, Guest, TurnEnd,
     handoff::{self, Handoff, Scope},
     thread::file::Trimmed,
 };
@@ -33,6 +33,8 @@ struct Left {
 
 #[derive(Debug, Default)]
 pub(super) struct Thread {
+    /// The incoming move whose quoted context still needs an acknowledgement.
+    arrival: Option<uuid::Uuid>,
     /// The agent that held the conversation before the current one.
     before: Option<Agent>,
     /// The conversation's first prompt, kept for handoffs once the
@@ -54,35 +56,62 @@ pub(super) struct Thread {
     /// A resumed session replays its own history, which the transcript
     /// already shows: its updates are ignored until it opens.
     replaying: bool,
+    /// Whether a loaded session brought conversation history (even if no user
+    /// entry survived truncation).
+    resumed_history: bool,
     /// What the current agent knows of the conversation while its handoff
     /// has not reached it yet; `None` once a turn carrying it was taken (or
     /// for the chat's first agent), when it has seen the whole transcript.
     undelivered: Option<Joining>,
 }
 
+fn first_user_prompt(entries: &[Entry]) -> Option<(String, Option<Guest>)> {
+    entries.iter().find_map(|entry| match &entry.kind {
+        EntryKind::User { text, guest, .. } => Some((text.clone(), guest.clone())),
+        _ => None,
+    })
+}
+
+fn has_conversation(entries: &[Entry]) -> bool {
+    entries
+        .iter()
+        .any(|entry| matches!(entry.kind, EntryKind::User { .. } | EntryKind::Agent { .. }))
+}
+
 impl Thread {
     /// The thread of a chat started with `agent`, continuing the
     /// conversation `entries` already show, if any.
     pub(super) fn new(agent: Option<Agent>, entries: &[Entry]) -> Self {
-        let (first_prompt, first_guest) = entries
-            .iter()
-            .find_map(|entry| match &entry.kind {
-                EntryKind::User { text, guest, .. } => Some((Some(text.clone()), guest.clone())),
-                _ => None,
-            })
-            .unwrap_or_default();
-        Self {
-            first_prompt,
-            first_guest,
+        let mut thread = Self {
             held: agent.into_iter().collect(),
             ..Self::default()
+        };
+        thread.seed(entries);
+        thread
+    }
+
+    /// Seeds the thread from history loaded into the transcript after
+    /// construction, such as ACP `session/load` replay or checkpoint restore.
+    pub(super) fn seed(&mut self, entries: &[Entry]) {
+        if self.first_prompt.is_none()
+            && let Some((text, guest)) = first_user_prompt(entries)
+        {
+            self.first_prompt = Some(text);
+            self.first_guest = guest;
+        }
+        if has_conversation(entries) {
+            self.resumed_history = true;
         }
     }
 
-    /// Whether a prompt has reached an agent: only then is there a
-    /// conversation to hand over.
+    pub(super) fn first_prompt(&self) -> Option<&str> {
+        self.first_prompt.as_deref()
+    }
+
+    /// Whether a prompt has reached an agent or a loaded session brought
+    /// conversation history: only then is there a conversation to hand over.
     pub(super) fn started(&self) -> bool {
-        self.first_prompt.is_some()
+        self.first_prompt.is_some() || self.resumed_history
     }
 
     /// A prompt carrying `handoff` went to the agent.
@@ -227,18 +256,32 @@ impl Thread {
         Some((joining, built))
     }
 
-    /// The agent answered the turn under way; `failed` when it rejected
-    /// it, so the handoff the turn carried goes with the next prompt.
-    pub(super) fn turn_ended(&mut self, failed: bool) {
+    /// A newly arrived session has not seen the displayed conversation.
+    /// Even an agent restarted in place must get a full handoff until it has.
+    pub(super) fn arrive(&mut self, job: uuid::Uuid, text: String) {
+        self.arrival = Some(job);
+        self.undelivered = Some(Joining::Fresh);
+        self.handoff = Some(text);
+    }
+
+    /// Return the move to retire only for an answered prompt that carried
+    /// its context. A slash command can finish without sending the quote.
+    pub(super) fn turn_ended(&mut self, end: TurnEnd) -> Option<uuid::Uuid> {
         let in_flight = self.in_flight.take();
-        if failed {
+        if end == TurnEnd::Failed
+            || (self.arrival.is_some() && !matches!(end, TurnEnd::Done | TurnEnd::Limit))
+        {
             if let Some(text) = in_flight {
                 self.handoff.get_or_insert(text);
             }
         } else if self.handoff.is_none() {
             // The handoff, if any, reached it: the agent is caught up.
             self.undelivered = None;
+            if in_flight.is_some() {
+                return self.arrival.take();
+            }
         }
+        None
     }
 
     /// The agent that held the conversation before the current one.

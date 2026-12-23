@@ -15,8 +15,12 @@
 // i18n: migrated
 
 mod actions;
+pub(super) mod cap;
+mod chat_runs;
 mod clean;
 mod dialog;
+pub(crate) mod dispatch;
+pub(crate) mod droplets;
 mod error;
 mod fetch;
 mod format;
@@ -27,19 +31,30 @@ mod logs;
 mod model;
 mod notify;
 mod page;
+mod repos;
+mod samples;
 mod section;
+mod sync;
 mod timeline;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use actions::Action;
+#[cfg(test)]
+pub(crate) use chat_runs::tests as chat_fixtures;
+pub(crate) use chat_runs::{
+    ChatAutomation, ChatRun, Mark, Outcome, Scope as ChatScope, automate_pane, belongs, last_run,
+    machine_of, strip as chat_strip,
+};
 pub(crate) use dialog::Dialog;
+pub(crate) use dispatch::{ContextItem, MatchedAutomation, match_automations};
+pub(crate) use droplets::{DraggedDroplet, DropletDrag};
 pub use error::Error;
-pub(crate) use format::bytes;
+pub(crate) use format::{bytes, now as unix_now, until as format_until};
 pub(crate) use hosts::{Machine, Wanted};
 pub(crate) use logs::{LogSource, LogSources};
-pub(crate) use model::Look;
+pub(crate) use model::{Look, find_run, run_look};
 
 use crate::{SheprdWindow, sidebar::ActivityPanel, teleport::Host};
 use gpui::{prelude::*, *};
@@ -168,6 +183,7 @@ pub(crate) enum Mode {
     #[default]
     Hosts,
     Timeline,
+    Samples,
 }
 
 impl Mode {
@@ -176,6 +192,7 @@ impl Mode {
         match self {
             Self::Hosts => crate::i18n::fl!("automations-mode-hosts"),
             Self::Timeline => crate::i18n::fl!("automations-mode-timeline"),
+            Self::Samples => crate::i18n::fl!("automations-mode-samples"),
         }
     }
 
@@ -184,6 +201,7 @@ impl Mode {
         match self {
             Self::Hosts => "hosts",
             Self::Timeline => "timeline",
+            Self::Samples => "samples",
         }
     }
 }
@@ -241,12 +259,30 @@ pub(crate) struct Automations {
     pub(crate) list_hidden: bool,
     /// The one machine the timeline shows, or all.
     pub(crate) filter: Option<Machine>,
+    /// Whether the header's list of repositories automations run on is open.
+    pub(crate) repos_open: bool,
+    /// Daily token caps moved on the header's slider that the host has not
+    /// reported back yet.
+    pub(crate) cap_pending: HashMap<Machine, u64>,
+    /// Writes each host's moved cap once its slider rests.
+    cap_commit: HashMap<Machine, Task<()>>,
+    /// Set when a press on the button closed the open list, so the click
+    /// that follows does not open it again.
+    repos_closing: bool,
+    /// Which built-in sample has its Luau script preview expanded.
+    pub(crate) sample_expanded: Option<&'static str>,
     pub(crate) runs: HashMap<(Machine, i64), Loaded<RunDetail>>,
     pub(crate) logs: HashMap<LogKey, Loaded<LogText>>,
     /// The version of the `herdr-automate` this app ships, once read.
     pub(crate) local_version: Option<String>,
     local_version_task: Option<Task<()>>,
     pub(crate) dialog: Option<Dialog>,
+    /// What each chat's automations button chose and started.
+    pub(crate) chats: chat_runs::ChatRuns,
+    /// Active drag state for the Activity-Bar Pop-Out Droplet Drawer.
+    pub(crate) droplet_drag: Option<DropletDrag>,
+    /// `(machine, filename, hash)` triples already auto-synced this session.
+    pub(super) synced_personal: std::collections::HashSet<(Machine, String, String)>,
     /// Whether the section was on screen at the last tick, to read again
     /// what is not read on the timer when it comes back.
     shown: bool,
@@ -381,6 +417,12 @@ impl Automations {
         result: Result<Status, Error>,
         at: SystemTime,
     ) -> Vec<notify::Notice> {
+        // A moved cap shows until the host reports it back.
+        if let Ok(status) = &result
+            && self.cap_pending.get(machine) == Some(&status.caps.max_tokens_per_day)
+        {
+            self.cap_pending.remove(machine);
+        }
         let Some(host) = self.host_mut(machine) else {
             return Vec::new();
         };
@@ -402,8 +444,8 @@ impl Automations {
         notices
     }
 
-    /// Installs a status for tests outside the module, as a read would.
-    #[cfg(test)]
+    /// Installs a status for tests and preview fixtures outside the module, as a read would.
+    #[cfg(any(test, feature = "integration-test"))]
     pub(crate) fn install_for_test(&mut self, wanted: Wanted, read: Read) {
         let machine = wanted.machine.clone();
         if self.host(&machine).is_none() {
@@ -487,12 +529,14 @@ impl SheprdWindow {
             .automations
             .hosts
             .iter()
-            .filter(|host| host.due(now, every))
+            .filter(|host| host.due(now, crate::stagger::period(&host.machine, every)))
             .map(|host| host.machine.clone())
             .collect();
         for machine in due {
             self.read_automation_host(&machine, cx);
         }
+        self.maybe_auto_sync_personal(cx);
+        self.poll_chat_automation_runs(cx);
     }
 
     fn read_automation_host(&mut self, machine: &Machine, cx: &mut Context<Self>) {
@@ -555,7 +599,7 @@ impl SheprdWindow {
             .automations
             .host(machine)
             .and_then(HostState::status)
-            .and_then(|status| model::find_run(status, run));
+            .and_then(|status| find_run(status, run));
         let detail = match self.automations.runs.get(&(machine.clone(), run)) {
             Some(Loaded::Read(detail)) => Some(&detail.run),
             _ => None,

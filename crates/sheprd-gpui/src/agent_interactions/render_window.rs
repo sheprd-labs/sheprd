@@ -1,14 +1,72 @@
 //! In-window persistent modals, runbooks, mini-diffs, secret-safe vault cards,
 //! spotlights, drop-zones, and inline chat interaction status chips.
 
-use super::{ActiveInteraction, InteractionStore, ParsedInteraction, Payload, vault};
+use super::{ActiveInteraction, InteractionStore, ParsedInteraction, Payload};
 use crate::SheprdWindow;
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::EntryId;
 use sheprd_control_protocol::protocol::modal::ModalScope;
 use std::time::{Duration, Instant};
 
+pub(super) fn card_button(button: Stateful<Div>) -> Stateful<Div> {
+    button.tab_index(0).focus_visible(|s| {
+        s.shadow(vec![BoxShadow {
+            color: rgb(0x5989ec).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset: true,
+        }])
+    })
+}
+
+/// A persistent card takes keys while one of its buttons has focus. GPUI
+/// activates that button on Enter release, using the same callback as a click.
+pub(super) fn card_keys(
+    card: Stateful<Div>,
+    store: Entity<InteractionStore>,
+    id: String,
+) -> Stateful<Div> {
+    card.tab_group()
+        .on_key_down(move |event, window, cx| {
+            match event.keystroke.key.as_str() {
+                "escape" if event.keystroke.modifiers == Modifiers::default() => {
+                    store.update(cx, |store, cx| {
+                        store.dismiss(&id);
+                        cx.notify();
+                    });
+                    window.prevent_default();
+                }
+                "tab" if event.keystroke.modifiers == Modifiers::default() => {
+                    window.focus_next(cx);
+                    window.prevent_default();
+                }
+                "tab" if event.keystroke.modifiers == Modifiers::shift() => {
+                    window.focus_prev(cx);
+                    window.prevent_default();
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+        })
+        .on_key_up(|_, _, cx| cx.stop_propagation())
+}
+
 impl SheprdWindow {
+    /// Whether an agent's card, such as a secret or one-time code prompt,
+    /// shows in this window now: what [`Self::render_agent_interactions`]
+    /// draws. Nothing the app draws of its own may cover one.
+    pub(crate) fn agent_interaction_shown(&self, window: &Window, cx: &App) -> bool {
+        self.menu.page.is_none()
+            && !self.zen_active()
+            && InteractionStore::try_global(cx).is_some_and(|store| {
+                !store
+                    .read(cx)
+                    .for_window(window.window_handle().window_id(), Instant::now())
+                    .is_empty()
+            })
+    }
+
     /// Renders the active persistent modal / runbook / mini-diff / spotlight
     /// overlay for this window (called from `append_overlays`).
     pub(crate) fn render_agent_interactions(
@@ -70,7 +128,7 @@ impl SheprdWindow {
                 format!("Action ready · {}", parsed.title)
             }
             super::EntryModalState::None => {
-                format!("{} · {}", parsed.directive.kind_name(), parsed.title)
+                format!("{} · {}", parsed.directive.name(), parsed.title)
             }
         };
         let pane_owned = pane_id.to_owned();
@@ -157,7 +215,7 @@ impl SheprdWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let store = InteractionStore::global(cx);
                         let now = Instant::now();
-                        let volume = this.config.sound.volume;
+                        let volume = this.sound.cue_volume();
                         let win_id = window.window_handle().window_id();
                         let (workspace_label, workspace_root) =
                             this.workspace_info_for_pane(&pane_owned);
@@ -274,6 +332,7 @@ impl SheprdWindow {
             .child(
                 div()
                     .id("agent-window-modal")
+                    .map(|card| card_keys(card, store.clone(), item.id.clone()))
                     .max_w(px(520.))
                     .w_full()
                     .rounded(px(12.))
@@ -314,6 +373,7 @@ impl SheprdWindow {
                                         .child(
                                             div()
                                                 .id("modal-deck-prev")
+                                                .map(card_button)
                                                 .px(px(5.))
                                                 .cursor_pointer()
                                                 .child("‹")
@@ -328,6 +388,7 @@ impl SheprdWindow {
                                         .child(
                                             div()
                                                 .id("modal-deck-next")
+                                                .map(card_button)
                                                 .px(px(5.))
                                                 .cursor_pointer()
                                                 .child("›")
@@ -383,6 +444,7 @@ impl SheprdWindow {
                             .child(
                                 div()
                                     .id("modal-snooze")
+                                    .map(card_button)
                                     .px(px(10.))
                                     .py(px(5.))
                                     .rounded(px(6.))
@@ -405,6 +467,7 @@ impl SheprdWindow {
                             .child(
                                 div()
                                     .id("modal-dismiss")
+                                    .map(card_button)
                                     .px(px(10.))
                                     .py(px(5.))
                                     .rounded(px(6.))
@@ -424,6 +487,7 @@ impl SheprdWindow {
                                 row.child(
                                     div()
                                         .id("modal-jump")
+                                        .map(card_button)
                                         .px(px(12.))
                                         .py(px(5.))
                                         .rounded(px(6.))
@@ -467,6 +531,7 @@ impl SheprdWindow {
                             let store = store.clone();
                             div()
                                 .id(("modal-choice", i))
+                                    .map(card_button)
                                 .px(px(10.))
                                 .py(px(5.))
                                 .rounded(px(6.))
@@ -531,6 +596,7 @@ impl SheprdWindow {
                                 .child(
                                     div()
                                         .id("countdown-cancel")
+                                    .map(card_button)
                                         .px(px(9.))
                                         .py(px(4.))
                                         .rounded(px(6.))
@@ -556,107 +622,7 @@ impl SheprdWindow {
                         .into_any_element(),
                 )
             }
-            Payload::Secret { key, dest, .. } => {
-                let key_owned = key.clone();
-                let dest_owned = dest.clone();
-                let item_id = item.id.clone();
-                let pane = item.source.pane_id.clone();
-                let item_workspace_root = item.workspace_root.clone();
-                let store_paste = store.clone();
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .px(px(9.))
-                                .py(px(6.))
-                                .rounded(px(6.))
-                                .bg(rgb(theme.active))
-                                .text_size(px(11.5))
-                                .child(format!(
-                                    "🔒 {key} → {dest} (never enters chat history or LLM context)"
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("secret-paste-inject")
-                                .self_start()
-                                .px(px(11.))
-                                .py(px(6.))
-                                .rounded(px(7.))
-                                .bg(rgb(0x8b6cf6))
-                                .text_color(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .child("Inject from clipboard securely")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text())
-                                    else {
-                                        store_paste.update(cx, |s, cx| {
-                                            s.set_feedback(
-                                                &item_id,
-                                                "Clipboard is empty — copy the secret first".into(),
-                                            );
-                                            cx.notify();
-                                        });
-                                        return;
-                                    };
-                                    let root = item_workspace_root.clone().or_else(|| {
-                                        pane.as_deref()
-                                            .and_then(|p| this.workspace_path_for_pane(p))
-                                    });
-                                    let key = key_owned.clone();
-                                    let dest = dest_owned.clone();
-                                    let item_id = item_id.clone();
-                                    let pane = pane.clone();
-                                    let store = store_paste.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let result = cx
-                                            .background_executor()
-                                            .spawn(async move {
-                                                let secret = vault::SecretValue::new(raw)?;
-                                                let parsed_dest = vault::parse_destination(&dest)?;
-                                                vault::inject(
-                                                    root.as_deref(),
-                                                    &key,
-                                                    &parsed_dest,
-                                                    &secret,
-                                                )
-                                            })
-                                            .await;
-                                        cx.update(|cx| match result {
-                                            Ok(receipt) => {
-                                                if let Some(pane) = pane.as_deref() {
-                                                    let _ = this.update(cx, |win, cx| {
-                                                        win.send_interaction_reply(
-                                                            pane,
-                                                            &receipt.summary,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                                store.update(cx, |s, cx| {
-                                                    s.set_feedback(&item_id, receipt.summary);
-                                                    cx.notify();
-                                                });
-                                            }
-                                            Err(err) => {
-                                                store.update(cx, |s, cx| {
-                                                    s.set_feedback(&item_id, err.to_string());
-                                                    cx.notify();
-                                                });
-                                            }
-                                        });
-                                    })
-                                    .detach();
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            }
+            Payload::Secret { .. } => self.render_secret_body(store, item, cx),
             Payload::Runbook { steps } => {
                 let item_id = item.id.clone();
                 let pane = item.source.pane_id.clone();
@@ -680,7 +646,7 @@ impl SheprdWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .when(step.human, |row| row.cursor_pointer())
+                                .when(step.human, |row| card_button(row).cursor_pointer())
                                 .child(mark)
                                 .child(div().flex_1().child(step.label.clone()))
                                 .child(div().text_size(px(11.)).text_color(rgb(theme.muted)).child(owner))
@@ -762,6 +728,7 @@ impl SheprdWindow {
                                 .child(
                                     div()
                                         .id("diff-reject")
+                                    .map(card_button)
                                         .px(px(10.))
                                         .py(px(5.))
                                         .rounded(px(6.))
@@ -786,6 +753,7 @@ impl SheprdWindow {
                                 .child(
                                     div()
                                         .id("diff-approve")
+                                    .map(card_button)
                                         .px(px(10.))
                                         .py(px(5.))
                                         .rounded(px(6.))
@@ -835,6 +803,7 @@ impl SheprdWindow {
                             row.child(
                                 div()
                                     .id("oauth-open-url")
+                                    .map(card_button)
                                     .px(px(10.))
                                     .py(px(5.))
                                     .rounded(px(6.))

@@ -22,7 +22,7 @@ use crate::direction::Logical;
 use crate::i18n::fl;
 use crate::notification_mutes::{Daemon, Silenced};
 use crate::{
-    Command, NavigationTarget, SheprdWindow,
+    NavigationTarget, SheprdWindow,
     config::{FontConfig, Theme},
     fonts::StyledFont,
     herdr_settings::SidebarCollapsedMode,
@@ -195,7 +195,7 @@ impl SheprdWindow {
             if multi {
                 let select_id = endpoint_id.clone();
                 let menu_id = endpoint_id.clone();
-                let connected = endpoint.live.status.is_connected();
+                let connected = self.endpoint_online(endpoint_index);
                 let text = if endpoint.collapsed {
                     fl!("sidebar-rail-collapsed", host = endpoint.label.as_str())
                 } else {
@@ -263,7 +263,7 @@ impl SheprdWindow {
             if multi && endpoint.collapsed {
                 continue;
             }
-            let sessions = self.sessions(endpoint_index);
+            let sessions = self.sidebar_sessions(endpoint_index, cx);
             let collapsed_repos = if endpoint_index == 0 {
                 &self.collapsed_repos
             } else {
@@ -271,26 +271,32 @@ impl SheprdWindow {
             };
             let host = multi.then_some(endpoint.label.as_str());
             let kept_front = self.kept_in_front();
-            // Herdr 1 numbers its workspaces in its own order; those the app
-            // keeps for Herdr 2 count on after them.
-            let rows: Vec<(&sheprd_session::Workspace, bool, bool)> = sessions
-                .keyed()
-                .flat_map(|(keeper, session)| {
-                    let front = selected
-                        .then(|| {
-                            crate::session_model::Sessions::front_of(keeper, session, kept_front)
-                        })
-                        .flatten();
-                    visible_workspace_entries(&session.workspaces, collapsed_repos)
-                        .into_iter()
-                        .map(move |(index, indented, _)| {
-                            let workspace = &session.workspaces[index];
-                            (workspace, indented, front == Some(workspace.id.as_str()))
-                        })
-                })
-                .collect();
+            // Numbered in the Spaces list's order, which lays out the
+            // workspaces of both keepers as one list.
+            let session = sessions.merged();
+            let rows: Vec<(&sheprd_session::Workspace, bool, bool)> = visible_workspace_entries(
+                &session.workspaces,
+                collapsed_repos,
+                &self.config.sidebar_style.workspace_groups,
+            )
+            .into_iter()
+            .map(|(index, indented, _)| {
+                let workspace = &session.workspaces[index];
+                let front = selected
+                    .then(|| {
+                        crate::session_model::Sessions::front_of(
+                            workspace.keeper,
+                            &session,
+                            kept_front,
+                        )
+                    })
+                    .flatten();
+                (workspace, indented, front == Some(workspace.id.as_str()))
+            })
+            .collect();
             for (position, (workspace, indented, focused)) in rows.into_iter().enumerate() {
                 let id = workspace.id.clone();
+                let closed_project = self.is_closed_project_row(&endpoint_id, &id, cx);
                 let key = format!("rail-workspace-{endpoint_id}-{id}");
                 let navigate_endpoint = endpoint_id.clone();
                 let context_endpoint = endpoint_id.clone();
@@ -299,10 +305,13 @@ impl SheprdWindow {
                 let muted = silenced
                     .get(&endpoint_index)
                     .is_some_and(|silenced| silenced.host() || silenced.workspace(&workspace.id));
+                let drawn = sessions.marks.get(&id).copied();
+                let progress = super::progress::of(cx, &endpoint_id, &id).map(|p| p.state);
                 let marks = div()
                     .row()
                     .items_center()
                     .gap(px(columns.gap))
+                    .when(closed_project, |marks| marks.opacity(0.55))
                     .child(repository_marks::workspace_mark(
                         &key,
                         &number,
@@ -343,7 +352,16 @@ impl SheprdWindow {
                         format!("rail-dot-{key}"),
                         columns.dot,
                         columns.height,
-                        indicator(workspace.status, font, indicators),
+                        // Reported progress rings the dot, reaching into the gap beside it.
+                        progress.map_or_else(
+                            || indicator(workspace.status, font, indicators.marked(drawn)),
+                            |state| {
+                                let ring = (columns.dot + columns.gap).min(columns.height);
+                                let dot =
+                                    indicator(workspace.status, font, indicators.marked(drawn));
+                                super::progress::ringed(&key, state, ring, dot, theme)
+                            },
+                        ),
                     ));
                 if position > 0 && !indented {
                     spaces = spaces.child(
@@ -376,13 +394,27 @@ impl SheprdWindow {
                             workspace_label(workspace, indented),
                             repository::name(workspace)
                                 .filter(|name| *name != workspace_label(workspace, indented)),
-                            muted_word(status_word(workspace.status), muted).as_deref(),
+                            super::progress::worded(
+                                muted_word(status_word(workspace.status), muted),
+                                progress,
+                            )
+                            .as_deref(),
                         )),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
+                            if closed_project {
+                                this.open_closed_project_menu(
+                                    &context_endpoint,
+                                    &context_id,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
                             if this.navigate_endpoint(
                                 &context_endpoint,
                                 NavigationTarget::Workspace(&context_id),
@@ -395,11 +427,7 @@ impl SheprdWindow {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate_endpoint(
-                            &navigate_endpoint,
-                            NavigationTarget::Workspace(&id),
-                            cx,
-                        );
+                        this.activate_sidebar_workspace(&navigate_endpoint, &id, window, cx);
                         window.focus(&this.focus, cx);
                     })),
                 );
@@ -412,6 +440,8 @@ impl SheprdWindow {
             Vec::new()
         };
         for (index, agent) in panel {
+            let reading = self.listed_reading(index, &agent);
+            let shown = reading.row();
             let Some(endpoint) = self.endpoints.get(index) else {
                 continue;
             };
@@ -486,7 +516,7 @@ impl SheprdWindow {
                     format!("rail-dot-{key}"),
                     columns.dot,
                     columns.height,
-                    indicator(agent.status(), font, indicators),
+                    indicator(shown, font, indicators.marked(reading.row_mark())),
                 ));
             agents = agents.child(
                 aligned_row(
@@ -508,7 +538,7 @@ impl SheprdWindow {
                     host,
                     agent.name(),
                     place.as_deref(),
-                    agent_status_word(&agent).as_deref(),
+                    agent_status_word(&agent, shown).as_deref(),
                 )))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_listed_agent(&navigate_endpoint, &target, window, cx);
@@ -574,8 +604,15 @@ impl SheprdWindow {
                     .hover(|s| s.text_color(rgb(theme.foreground)))
                     .tooltip(hint.with(fl!("sidebar-new-workspace")))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.command(Command::Workspace, window, cx);
+                        this.open_new_space_modal(None, window, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_new_space_modal(None, window, cx);
+                        }),
+                    )
                     .child(label_text("+")),
             )
     }
@@ -875,8 +912,13 @@ fn status_word(status: AgentStatus) -> Option<String> {
 }
 
 /// An agent's status word: its integration's state label when it set one.
-fn agent_status_word(agent: &super::Listed<'_>) -> Option<String> {
-    let fallback = status_word(agent.status()).unwrap_or_default();
+/// Its labels name the status the daemon reported, so one `shown` from its
+/// chat instead has its own word.
+fn agent_status_word(agent: &super::Listed<'_>, shown: AgentStatus) -> Option<String> {
+    let fallback = status_word(shown).unwrap_or_default();
+    if shown != agent.status() {
+        return (!fallback.is_empty()).then_some(fallback);
+    }
     let word = agent.state_label(&fallback).into_owned();
     (!word.is_empty()).then_some(word)
 }

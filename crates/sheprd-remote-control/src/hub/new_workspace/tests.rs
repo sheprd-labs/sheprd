@@ -101,6 +101,22 @@ fn a_plain_folder_and_a_kept_workspace_do_not_claim_the_repository() {
 }
 
 #[test]
+fn a_checkout_tmux_lists_does_not_claim_the_repository() {
+    // Listed only through tmux, with its repository read from Git: a new
+    // worktree there is tmux's to make, never Herdr 1's.
+    let layout = layout(vec![
+        workspace("tmux:new:0011", "/code/app", Some(false)),
+        workspace("tmux:chats", "/code/app", None),
+        workspace("kept", "/code/app", Some(false)),
+    ]);
+    let not_herdr_1 = |id: &str| id == "kept";
+    assert_eq!(
+        herdr_1_repository(&layout, &main_checkout(), None, not_herdr_1),
+        None
+    );
+}
+
+#[test]
 fn a_checkout_before_its_first_worktree_uses_the_existing_workspace() {
     let workspaces = layout(vec![workspace("w1", "/code/app", None)]);
     assert_eq!(
@@ -265,4 +281,24 @@ fn a_folder_on_disk_is_read_through_git() {
     assert!(feature.linked);
     assert_eq!(feature.branch.as_deref(), Some("refs/heads/feature"));
     assert_eq!(Checkout::of(dir.path()), None, "not a checkout");
+}
+
+#[test]
+fn t3_uses_the_advertised_chat_endpoint_and_only_the_token_path() {
+    let landing = super::Landing::T3 {
+        program: "/bin/sheprd-acp".into(),
+        token: "/home/me/.sheprd-t3-token".into(),
+    };
+    assert_eq!(
+        landing.chat_argv("chat-id").unwrap(),
+        [
+            "/bin/sheprd-acp",
+            "t3",
+            "--new",
+            "--token-file",
+            "/home/me/.sheprd-t3-token",
+            "--endpoint",
+            "chat-id"
+        ]
+    );
 }

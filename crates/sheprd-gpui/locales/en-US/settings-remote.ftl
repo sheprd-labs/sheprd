@@ -21,6 +21,12 @@ settings-remote-retry = Retry
 # macOS firewall is on.
 settings-remote-firewall = Phones will be blocked after this build changes
 settings-remote-firewall-note = The macOS firewall is on, and this build of the daemon is not signed with a developer ID, so macOS approves only this exact build. After a rebuild, the next restart of the Mac or of the daemon blocks phones until someone clicks Allow at this computer. Run remote control from a signed release to keep the approval.
+# Shown when firewalld runs on this computer but its rules for the remote
+# control port could not be changed.
+settings-remote-firewalld = The firewall rule needs a change
+settings-remote-firewalld-declined = You chose not to approve the firewall change. Retry to be asked again.
+settings-remote-firewalld-applying = Changing the firewall rule for remote control…
+settings-remote-firewalld-note = This computer runs firewalld, but the rule for the remote control port could not be changed: { $error }. Try again to approve the change, or change the rule for port { $port } yourself with firewall-cmd.
 
 settings-remote-section-service = Service
 settings-remote-keep-running-note = Phones keep working and notifications keep coming. Pairing a new device still needs Sheprd.
@@ -54,6 +60,7 @@ settings-remote-relays-none = No relay. Phones reach this computer on your netwo
 settings-remote-relays-note = Paired phones go through a relay when they have no direct path. A relay sees only encrypted traffic. A phone learns of a new relay the next time it connects directly.
 settings-remote-relay-listening = Listening
 settings-remote-relay-listening-rtt = Listening · { $ms } ms
+settings-remote-relay-standby = Standing by: connects once a paired phone uses it
 settings-remote-relay-connecting = Connecting…
 settings-remote-relay-failed = Failed: { $error }
 settings-remote-relay-unreported = The daemon has not reported on it yet.
@@ -61,6 +68,28 @@ settings-remote-relay-unreported = The daemon has not reported on it yet.
 settings-remote-relay-tags = Tags: { $tags }
 settings-remote-relay-remove = Remove
 settings-remote-relay-remove-label = Remove { $relay }
+settings-remote-relay-reconnect = Reconnect
+settings-remote-relay-reconnect-label = Reconnect { $relay }
+settings-remote-relay-share = Share with your computers
+settings-remote-relay-share-button = Share now
+settings-remote-relay-share-none = Your fleet's computers, and machines you connect to, get these relays and their listen tokens, so they stay reachable through them. None to share with yet.
+# $running computers are being offered the relays now, out of $machines.
+settings-remote-relay-share-running = Sharing with { $running } of { $machines } { $machines ->
+    [one] computer
+   *[other] computers
+}…
+# $took computers listen on these relays, with their tokens, out of $machines.
+settings-remote-relay-share-took = { $took } of { $machines } { $machines ->
+    [one] computer listens
+   *[other] computers listen
+} on these relays, with their listen tokens. Your fleet's computers get them as soon as they join.
+settings-remote-relay-departed = Change your private relays' tokens
+settings-remote-relay-departed-dismiss = Dismiss
+# $computers names the computers that left the fleet, joined with commas; $count is how many.
+settings-remote-relay-departed-note = { $computers } left your fleet but { $count ->
+    [one] still holds
+   *[other] still hold
+} your private relays' listen tokens. Change the token on each private relay, then enter the new one with Token here: the relay shuts the old one out, and your fleet gets the new one.
 settings-remote-relay-add = Add a relay
 settings-remote-relay-add-note = The address of a relay you run. Adding or removing one restarts the daemon.
 settings-remote-relay-add-button = Add
@@ -108,7 +137,6 @@ settings-remote-pair-connected = { $count ->
     } Scan a code with another phone's camera to add it.
 settings-remote-pair-button = Pair device…
 settings-remote-pair-no-window = Open a Sheprd window to pair a device.
-settings-remote-pair-dialog-open = Close the open dialog, then pair the device.
 
 settings-remote-history-reload-failed = Saved; host daemon reload not queued: { $error }
 

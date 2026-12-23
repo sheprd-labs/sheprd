@@ -2,7 +2,15 @@
 //! desktop rather than a shell: the home directory, the configuration root,
 //! Sheprd's state directory, and a `PATH` with the directories a GUI launch
 //! leaves out.
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+};
+
+/// Directory name under [`config_root`] for Sheprd's own configuration.
+pub const CONFIG_DIR_NAME: &str = "sheprd";
+/// Legacy directory name under [`config_root`] shared with upstream Herdr.
+pub const LEGACY_CONFIG_DIR_NAME: &str = "herdr";
 
 // Probing Linuxbrew on macOS triggers /home's automounter and directory lookups.
 pub const HOMEBREW_DIRS: &[&str] = if cfg!(target_os = "linux") {
@@ -28,7 +36,8 @@ pub enum PathError {
 
 /// Where configuration lives: `XDG_CONFIG_HOME` (also as the login shell
 /// sets it, see [`crate::local_var`]), else `%APPDATA%` on Windows, else
-/// `~/.config`. Herdr's own files are under its `herdr` directory.
+/// `~/.config`. Sheprd's own files live under `sheprd`; Herdr's own files
+/// stay under `herdr`.
 pub fn config_root() -> Result<PathBuf, PathError> {
     match crate::local_var("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         Some(value) => {
@@ -50,6 +59,24 @@ pub fn config_root() -> Result<PathBuf, PathError> {
             Ok(home.join(".config"))
         }
     }
+}
+
+/// Sheprd's own configuration directory (`<config_root>/sheprd`).
+pub fn config_dir() -> Result<PathBuf, PathError> {
+    Ok(config_root()?.join(CONFIG_DIR_NAME))
+}
+
+/// Legacy configuration directory (`<config_root>/herdr`) shared with Herdr.
+pub fn legacy_config_dir() -> Result<PathBuf, PathError> {
+    Ok(config_root()?.join(LEGACY_CONFIG_DIR_NAME))
+}
+
+/// When `dir` is `<root>/sheprd`, returns its sibling `<root>/herdr`.
+pub fn legacy_config_dir_for(dir: &Path) -> Option<PathBuf> {
+    if dir.file_name() == Some(OsStr::new(CONFIG_DIR_NAME)) {
+        return dir.parent().map(|root| root.join(LEGACY_CONFIG_DIR_NAME));
+    }
+    None
 }
 
 /// This user's home directory: `HOME`, or `USERPROFILE` on Windows. None
@@ -74,8 +101,17 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 fn state_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    state_root_with(var).map(|root| sheprd_chat_protocol::state_layout::APP.resolve(&root))
+}
+
+/// Where this user's programs keep their state, Sheprd's and others'.
+pub(crate) fn state_root() -> Option<PathBuf> {
+    state_root_with(|name| std::env::var_os(name))
+}
+
+fn state_root_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name| var(name).filter(|value| !value.is_empty());
-    let root = var("XDG_STATE_HOME").map(PathBuf::from).or_else(|| {
+    var("XDG_STATE_HOME").map(PathBuf::from).or_else(|| {
         // Existing Windows installations with HOME already store preferences
         // here. Keep selecting the same directory after an upgrade.
         if let Some(home) = var("HOME") {
@@ -91,8 +127,7 @@ fn state_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
             }
         }
         None
-    });
-    root.map(|root| root.join("herdr").join("gpui"))
+    })
 }
 
 /// GUI launches omit directories commonly used by user-installed tools.
@@ -120,3 +155,33 @@ pub fn local_path() -> OsString {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// The daemon's own config file, resolved exactly as herdr resolves it. Every
+/// reader of those settings, the app and `sheprd-notify`, shares this answer.
+pub fn herdr_config_path(get: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    if let Some(path) = get("HERDR_CONFIG_PATH") {
+        return path.into();
+    }
+    let root = get("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            #[cfg(windows)]
+            {
+                if let Some(root) = get("APPDATA") {
+                    return PathBuf::from(root);
+                }
+                get("HOME")
+                    .or_else(|| get("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .map(|home| home.join("AppData/Roaming"))
+                    .unwrap_or_else(std::env::temp_dir)
+            }
+            #[cfg(not(windows))]
+            get("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".config"))
+                .unwrap_or_else(std::env::temp_dir)
+        });
+    // Share production TUI settings even in a debug GUI build or SSH session.
+    root.join("herdr/config.toml")
+}

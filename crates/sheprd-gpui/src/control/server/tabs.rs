@@ -2,6 +2,7 @@
 //! of `browser`: the app's own tabs, which the `browser::Store` keeps for
 //! every window.
 mod arrive;
+pub(crate) mod finished;
 mod machine_agent;
 mod machine_claims;
 mod machine_remote;
@@ -19,6 +20,48 @@ use crate::{
 };
 use gpui::App;
 
+/// Whether `caller` currently holds an unexpired reservation on `name`.
+#[cfg(feature = "mcp")]
+pub(super) fn holds_machine_reservation(caller: &Caller, name: &str, cx: &App) -> bool {
+    machine_claims::holds(caller, name, cx)
+}
+
+/// Whether `caller` currently holds an unexpired remote MCP reservation on
+/// `name` at `host` (or `resolved_endpoint`).
+#[cfg(feature = "mcp")]
+pub(super) fn holds_remote_machine_reservation(
+    caller: &Caller,
+    host: &str,
+    resolved_endpoint: Option<&str>,
+    name: &str,
+    cx: &App,
+) -> bool {
+    machine_claims::holds_remote(caller, host, resolved_endpoint, name, cx)
+}
+
+#[cfg(all(test, feature = "mcp"))]
+pub(super) fn seed_machine_reservation_for_test(caller: &Caller, name: &str, cx: &mut App) {
+    machine_claims::seed_for_test(caller, name, cx);
+}
+
+#[cfg(all(test, feature = "mcp"))]
+pub(super) fn seed_remote_machine_reservation_for_test(
+    caller: &Caller,
+    endpoint_id: &str,
+    requested_host: &str,
+    name: &str,
+    cx: &mut App,
+) {
+    machine_claims::record_remote(
+        caller,
+        endpoint_id,
+        requested_host,
+        name,
+        std::time::Instant::now(),
+        cx,
+    );
+}
+
 pub(super) fn serve(
     call: Call<TabOp>,
     incoming: socket::Incoming,
@@ -33,8 +76,29 @@ pub(super) fn serve(
         ));
         return;
     }
+    #[cfg(target_os = "macos")]
+    if let TabOp::Focus { id } | TabOp::Close { id } = &call.op
+        && let Ok(tab) = find(*id, cx)
+        && crate::browser::live::controlled(tab.id, cx)
+    {
+        incoming.respond(Response::error(
+            ErrorCode::Busy,
+            "A phone is controlling this tab",
+        ));
+        return;
+    }
     match call.op {
-        TabOp::List { pages } => incoming.respond(list(pages, cx)),
+        TabOp::List {
+            pages,
+            workspace: true,
+        } => incoming.respond(finished::list_local_workspace(&caller, pages, cx)),
+        TabOp::List {
+            pages,
+            workspace: false,
+        } => incoming.respond(list(pages, cx)),
+        TabOp::CloseFinished { ids, dry_run } => {
+            finished::close_finished_local(caller, ids, dry_run, incoming, watches, cx)
+        }
         TabOp::Focus { id } => incoming.respond(focus(&caller, id, cx)),
         TabOp::Close { id } => incoming.respond(close(&caller, id, cx)),
         TabOp::Navigate { id, url } => incoming.respond(page::navigate(&caller, id, &url, cx)),
@@ -50,11 +114,15 @@ pub(super) fn serve(
         TabOp::MachineSetup { name } => arrive::machine(&caller, name, true, incoming, watches, cx),
         op @ (TabOp::MachineAgent { .. }
         | TabOp::MachineClick { .. }
+        | TabOp::MachineDrag { .. }
         | TabOp::MachineExec { .. }
         | TabOp::MachineKey { .. }
+        | TabOp::MachineMove { .. }
         | TabOp::MachinePeek { .. }
         | TabOp::MachineScreenshot { .. }
-        | TabOp::MachineType { .. }) => machine_agent::serve(&caller, op, incoming, cx),
+        | TabOp::MachineScroll { .. }
+        | TabOp::MachineType { .. }
+        | TabOp::MachineWait { .. }) => machine_agent::serve(&caller, op, incoming, cx),
         TabOp::MachineDelete { name } => {
             machine_claims::guarded(caller, name, incoming, cx, machines::delete)
         }
@@ -77,7 +145,12 @@ pub(super) fn serve(
             machine_claims::serve(caller, op, incoming, cx);
         }
         TabOp::MachineList => machines::list(incoming, cx),
-        TabOp::MachineNew { name, image } => machines::new(&caller, name, image, incoming, cx),
+        TabOp::MachineNew {
+            name,
+            image,
+            os,
+            iso,
+        } => machines::new(&caller, name, image, os, iso, incoming, cx),
         TabOp::MachineSet {
             name,
             cpus,
@@ -116,11 +189,12 @@ fn kind(tab: &Tab) -> TabKind {
     match &tab.location {
         None => TabKind::Blank,
         Some(Location::Web { .. }) => TabKind::Web,
-        Some(Location::Local { .. }) => TabKind::File,
+        Some(Location::Local { .. } | Location::HostFile { .. }) => TabKind::File,
         Some(Location::Review { .. }) => TabKind::Review,
         Some(Location::Orchestrator { .. }) => TabKind::Orchestrator,
         Some(Location::Code { .. }) => TabKind::Code,
         Some(Location::Devices) => TabKind::Devices,
+        Some(Location::DemoJournal) => TabKind::DemoJournal,
         Some(Location::CoreTerminal { .. }) => TabKind::CoreTerminal,
         Some(Location::Machine { .. } | Location::RemoteMachine { .. }) => TabKind::Machine,
     }
@@ -135,6 +209,7 @@ fn location(tab: &Tab) -> Option<String> {
     Some(match tab.location.as_ref()? {
         Location::Web { url } => url.as_str().to_owned(),
         Location::Local { file } => file.path().display().to_string(),
+        Location::HostFile { file } => file.path(),
         Location::Review { checkout } => checkout
             .checkout
             .clone()
@@ -150,7 +225,7 @@ fn location(tab: &Tab) -> Option<String> {
             .join(","),
         Location::Machine { name } => name.to_string(),
         Location::RemoteMachine { endpoint, name } => format!("{endpoint}:{name}"),
-        Location::Devices => return None,
+        Location::Devices | Location::DemoJournal => return None,
     })
 }
 
@@ -163,7 +238,17 @@ fn info(tab: &Tab) -> TabInfo {
         workspace: tab.workspace_id.clone(),
         host: tab.scope.as_str().to_owned(),
         opened_by: tab.origin.clone(),
+        caller: false,
+        mirror: false,
+        phone_controlled: false,
+        panes: Vec::new(),
+        close_finished: None,
     }
+}
+
+fn with_phone(mut info: TabInfo, tab: &Tab, cx: &App) -> TabInfo {
+    info.phone_controlled = crate::browser::phone_controlled(tab.id, cx);
+    info
 }
 
 fn list(pages: bool, cx: &App) -> Response {
@@ -172,13 +257,13 @@ fn list(pages: bool, cx: &App) -> Response {
         .map(|store| {
             store
                 .tabs()
-                .map(info)
+                .map(|tab| with_phone(info(tab), tab, cx))
                 .filter(|tab| !pages || tab.kind.is_page())
                 .collect()
         })
         .unwrap_or_default();
     Response::Tab {
-        reply: Reply::Tabs { tabs },
+        reply: Reply::Tabs { tabs, omitted: 0 },
     }
 }
 

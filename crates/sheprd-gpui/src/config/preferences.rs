@@ -7,44 +7,81 @@ pub(crate) enum Preference {
     AgentsPlacement(AgentsPlacement),
     /// `[chat] agent_modals`: whether agents can trigger persistent window modals.
     ChatAgentModals(bool),
+    /// `[chat] agents`: the installed agents local chats are offered with.
+    ChatAgents(ChatAgents),
+    /// `[chat.host_agents]`: the installed agents a remote host offers.
+    ChatHostAgents {
+        host: String,
+        agents: ChatAgents,
+    },
     /// `[chat] auto_convert`: whether new terminal agents move into chats.
     ChatAutoConvert(bool),
+    /// `[chat] auto_rename_spaces`: whether unnamed spaces are renamed in the background after an agent round trip (retrying up to 3 when context is insufficient).
+    ChatAutoRenameSpaces(bool),
     /// `[chat] code_line_numbers`: whether code blocks number their lines.
     ChatCodeLineNumbers(bool),
     /// `[chat] code_stripes`: whether code blocks alternate line backgrounds.
     ChatCodeStripes(bool),
+    /// `[chat] link_previews`: whether shared links' social cards are fetched.
+    ChatLinkPreviews(bool),
     /// `[chat] glide`: whether chats scroll smoothly to new output.
     ChatGlide(bool),
     /// `[chat] global_modals`: whether urgent agent modals float over all apps.
     ChatGlobalModals(bool),
     /// Whether desktop chats show message effects.
     ChatMessageEffects(bool),
+    /// `[chat] pi_program`: which pi-family program Pi chats start.
+    ChatPiProgram(PiProgram),
     /// `[chat] progress_pill`: whether long agent runs show the floating progress pill.
     ChatProgressPill(bool),
     /// `[chat] launcher`: where tab strips offer one-click chats.
     ChatLauncher(ChatLauncher),
+    /// `[chat] long_paste_as_file`: whether a long paste attaches as a file.
+    ChatLongPaste(bool),
+    /// `[chat] long_paste_chars`: characters that make a paste long.
+    ChatLongPasteChars(u32),
+    /// `[chat] long_paste_lines`: lines that make a paste long.
+    ChatLongPasteLines(u32),
+    /// `[chat] long_message_as_file`: whether a long message shows as a file.
+    ChatLongMessage(bool),
+    /// `[chat] long_message_chars`: characters that make a message long.
+    ChatLongMessageChars(u32),
+    /// `[chat] long_message_lines`: lines that make a message long.
+    ChatLongMessageLines(u32),
     /// `[chat] layout`: how chat views draw.
     ChatLayout(ChatLayoutMode),
     /// `[chat] max_width`: the reading column, or zero for full width.
     ChatMaxWidth(u16),
+    /// `[chat] rail`: what draws the right-hand pane beside a chat.
+    /// `[chat] component_look`: how agents' cards look.
+    ChatComponentLook(ComponentLook),
+    ChatRail(ChatRailMode),
     /// `[chat] render_html`: how an agent's HTML fence starts out.
     ChatRenderHtml(HtmlRender),
     /// `[chat] wrap_code`: whether code blocks wrap long lines.
     ChatWrapCode(bool),
+    /// `[chat] wizz_shake`: how far a wizz shakes the chat, in percent.
+    ChatWizzShake(u8),
     ConfirmCloseTab(bool),
     /// `language`: `system` or the BCP 47 tag the windows show.
     Language(sheprd_i18n::Language),
     ConfirmClosePane(bool),
     ConfirmCloseWorkspace(bool),
     RemoveMergedWorktrees(bool),
+    /// `auto_pull`: periodically fetch remotes and fast-forward local branches.
+    AutoPull(bool),
     ShowSystemLoad(bool),
     ShowNetworkQuality(bool),
     ShowGpuLoad(bool),
     ShowSidebarGpuLoad(bool),
+    ShowDiskSpace(bool),
+    ShowSidebarDiskSpace(bool),
     /// `sidebar_load`: each host's load in the Moonframe sidebar, compact or detailed.
     SidebarLoad(status_bar::Detail),
     AgentCheckpoints(bool),
     ShowListeningPorts(bool),
+    /// `open_links_in`: whether web links open in the system browser or a Sheprd browser tab.
+    OpenLinksIn(LinkTarget),
     ShowAgentsHeader(bool),
     ShowChangesPanel(bool),
     /// The terminal backend used when creating a tab.
@@ -55,14 +92,19 @@ pub(crate) enum Preference {
     ShowRepositoryIcons(bool),
     ShowMenuBar(bool),
     ShowWindowControls(bool),
+    UseXwayland(bool),
     /// `status_icons`: the set agent status is drawn with.
     StatusIcons(StatusIcons),
     /// `[tab_labels] agent_title`: unnamed tabs show their agent's title.
     TabAgentTitle(bool),
+    /// `[tab_labels] backend`: tabs draw their backend in a corner.
+    TabBackend(bool),
     /// `tab_layout`: how tab strips draw their tabs.
     TabLayout(TabLayoutMode),
     /// `[undo_close_tab] enabled`: closed tabs wait before Herdr closes them.
     UndoCloseTab(bool),
+    /// `[edge_light] enabled`: whether the perimeter light draws at all.
+    EdgeLightEnabled(bool),
     EdgeLightColor(Option<u32>),
     EdgeLightWidth(u8),
     EdgeLightTrail(u8),
@@ -71,7 +113,12 @@ pub(crate) enum Preference {
     ShowDeviceIcons(bool),
     SmoothScroll(bool),
     FocusFollowsMouse(bool),
-    NotificationEnabled(Option<bool>),
+    /// `[notifications] delivery`: Sheprd's own, never Herdr's shared
+    /// setting; `None` removes the key.
+    NotificationDelivery(Option<NotificationDelivery>),
+    /// `[notifications] when_closed`: whether `sheprd-notify` posts while no
+    /// window runs.
+    NotificationWhenClosed(bool),
     NotificationDelay(Option<u64>),
     NotificationPosition(Option<ToastHerdrPosition>),
     /// `[notifications] finished`: GUI-only, so there is no shared value to follow.
@@ -82,6 +129,8 @@ pub(crate) enum Preference {
     ClipboardPosition(Option<ClipboardToastPosition>),
     /// `[terminal] padding_x` or `padding_y`: both sides of one axis.
     TerminalPadding(Axis, Sides),
+    SoundEnabled(bool),
+    SoundTheme(SoundTheme),
     /// `[sound] volume`, in percent.
     SoundVolume(u8),
     StatusBar(status_bar::Edit),
@@ -89,6 +138,16 @@ pub(crate) enum Preference {
     Remote(remote::Edit),
     /// `[usage] inline`: whether the sidebar draws the daemon's configured rows.
     UsageInline(bool),
+    /// `[inbox] shortcut`; empty takes none.
+    InboxShortcut(String),
+    /// `[inbox] undo_ms`: how long an answer can be taken back; 0 is off.
+    InboxUndo(u32),
+    /// One `[suggestions]` switch.
+    Suggestions(crate::suggestions::Switch, bool),
+    /// `[updates] auto_update`: whether the updater installs and restarts into new releases on its own.
+    AutoUpdate(bool),
+    /// `[updates] auto_update_clis`: whether installed coding agent CLIs update automatically in the background.
+    AutoUpdateClis(bool),
     /// `[updates] channel`: whether the updater also offers beta releases.
     UpdateChannel(UpdateChannel),
     /// One `[features]` flag.
@@ -106,10 +165,29 @@ pub(crate) enum Preference {
     /// `[sidebar] ports_count`: whether the bar counts the servers this
     /// computer's user runs on the Ports icon.
     SidebarPortsCount(bool),
+    /// `[sidebar] pull_requests_count`: whether the bar counts the open pull
+    /// requests on the Pull requests icon.
+    SidebarPullRequestsCount(bool),
+    /// `[sidebar] issues_count`: whether the bar counts the open issues on
+    /// the Issues icon.
+    SidebarIssuesCount(bool),
+    /// `[sidebar] auto_workspace_groups`: whether open folders group the Git
+    /// projects open beneath them without being listed.
+    SidebarAutoWorkspaceGroups(bool),
+    /// `[sidebar] merge_hosts`: how workspaces from multiple hosts are grouped
+    /// (`by-host` / `false`, `merged` / `true`, or `hide-host`).
+    SidebarMergeHosts(MergeHosts),
     /// `[sidebar] device_footer`: when the sidebar draws its device footer.
     SidebarDeviceFooter(DeviceFooter),
+    SidebarAgentTabNames(bool),
     /// `[sidebar] change_counts`: whose line counts a worktree row shows.
     SidebarChangeCounts(ChangeCounts),
+    /// `[machine] vm_menubar`: whether to launch `SheprdVMMenuBar.app` on macOS.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    MachineVmMenubar(bool),
+    /// `[machine] mcp_broker`: whether the local `sheprd-machine-broker` user service is enabled.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    MachineMcpBroker(bool),
     /// `None` removes the host's colour.
     HostColor {
         host: String,
@@ -159,14 +237,55 @@ impl Config {
                 Preference::ChatAgentModals(value) => {
                     (Some("chat"), "agent_modals", Some(value.into()))
                 }
+                Preference::ChatAgents(agents) => (Some("chat"), "agents", agents.value()),
+                Preference::ChatHostAgents { host, agents } => {
+                    let chat = document
+                        .entry("chat")
+                        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+                        .as_table_like_mut()
+                        .ok_or(crate::herdr_settings::Error::Table("chat"))?;
+                    match agents.value() {
+                        Some(mut value) => {
+                            let hosts = chat
+                                .entry("host_agents")
+                                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+                                .as_table_like_mut()
+                                .ok_or(crate::herdr_settings::Error::Table("chat.host_agents"))?;
+                            if let Some(previous) =
+                                hosts.get(&host).and_then(toml_edit::Item::as_value)
+                            {
+                                *value.decor_mut() = previous.decor().clone();
+                            }
+                            hosts.insert(&host, toml_edit::Item::Value(value));
+                        }
+                        None => {
+                            if let Some(hosts) = chat
+                                .get_mut("host_agents")
+                                .and_then(toml_edit::Item::as_table_like_mut)
+                            {
+                                hosts.remove(&host);
+                                if hosts.is_empty() {
+                                    chat.remove("host_agents");
+                                }
+                            }
+                        }
+                    }
+                    return write_config(path, &document.to_string());
+                }
                 Preference::ChatAutoConvert(value) => {
                     (Some("chat"), "auto_convert", Some(value.into()))
+                }
+                Preference::ChatAutoRenameSpaces(value) => {
+                    (Some("chat"), "auto_rename_spaces", Some(value.into()))
                 }
                 Preference::ChatCodeLineNumbers(value) => {
                     (Some("chat"), "code_line_numbers", Some(value.into()))
                 }
                 Preference::ChatCodeStripes(value) => {
                     (Some("chat"), "code_stripes", Some(value.into()))
+                }
+                Preference::ChatLinkPreviews(value) => {
+                    (Some("chat"), "link_previews", Some(value.into()))
                 }
                 Preference::ChatGlobalModals(value) => {
                     (Some("chat"), "global_modals", Some(value.into()))
@@ -182,14 +301,50 @@ impl Config {
                     (Some("chat"), "launcher", Some(launcher.name().into()))
                 }
                 Preference::ChatLayout(mode) => (Some("chat"), "layout", Some(mode.name().into())),
+                Preference::ChatPiProgram(program) => {
+                    (Some("chat"), "pi_program", Some(program.name().into()))
+                }
+                Preference::ChatLongPaste(value) => {
+                    (Some("chat"), "long_paste_as_file", Some(value.into()))
+                }
+                Preference::ChatLongMessage(value) => {
+                    (Some("chat"), "long_message_as_file", Some(value.into()))
+                }
+                Preference::ChatLongPasteChars(value)
+                | Preference::ChatLongPasteLines(value)
+                | Preference::ChatLongMessageChars(value)
+                | Preference::ChatLongMessageLines(value) => {
+                    let (key, range) = match edit {
+                        Preference::ChatLongPasteChars(_) => {
+                            ("long_paste_chars", chat::LONG_TEXT_CHARS)
+                        }
+                        Preference::ChatLongPasteLines(_) => {
+                            ("long_paste_lines", chat::LONG_TEXT_LINES)
+                        }
+                        Preference::ChatLongMessageChars(_) => {
+                            ("long_message_chars", chat::LONG_TEXT_CHARS)
+                        }
+                        _ => ("long_message_lines", chat::LONG_TEXT_LINES),
+                    };
+                    chat::check_long_text(&range, value)?;
+                    (Some("chat"), key, Some(i64::from(value).into()))
+                }
                 Preference::ChatMaxWidth(width) => {
                     chat::check_max_width(width)?;
                     (Some("chat"), "max_width", Some(i64::from(width).into()))
                 }
+                Preference::ChatComponentLook(look) => {
+                    (Some("chat"), "component_look", Some(look.name().into()))
+                }
+                Preference::ChatRail(mode) => (Some("chat"), "rail", Some(mode.name().into())),
                 Preference::ChatRenderHtml(mode) => {
                     (Some("chat"), "render_html", Some(mode.name().into()))
                 }
                 Preference::ChatWrapCode(value) => (Some("chat"), "wrap_code", Some(value.into())),
+                Preference::ChatWizzShake(value) => {
+                    chat::check_wizz_shake(value)?;
+                    (Some("chat"), "wizz_shake", Some(i64::from(value).into()))
+                }
                 Preference::ConfirmCloseTab(value) => {
                     (None, "confirm_close_tab", Some(value.into()))
                 }
@@ -205,6 +360,7 @@ impl Config {
                 Preference::RemoveMergedWorktrees(value) => {
                     (None, "remove_merged_worktrees", Some(value.into()))
                 }
+                Preference::AutoPull(value) => (None, "auto_pull", Some(value.into())),
                 Preference::ShowSystemLoad(value) => (None, "show_system_load", Some(value.into())),
                 Preference::ShowNetworkQuality(value) => {
                     (None, "show_network_quality", Some(value.into()))
@@ -212,6 +368,10 @@ impl Config {
                 Preference::ShowGpuLoad(value) => (None, "show_gpu_load", Some(value.into())),
                 Preference::ShowSidebarGpuLoad(value) => {
                     (None, "show_sidebar_gpu_load", Some(value.into()))
+                }
+                Preference::ShowDiskSpace(value) => (None, "show_disk_space", Some(value.into())),
+                Preference::ShowSidebarDiskSpace(value) => {
+                    (None, "show_sidebar_disk_space", Some(value.into()))
                 }
                 Preference::SidebarLoad(detail) => {
                     (None, "sidebar_load", Some(detail.name().into()))
@@ -222,6 +382,17 @@ impl Config {
                 Preference::ShowListeningPorts(value) => {
                     (None, "show_listening_ports", Some(value.into()))
                 }
+                Preference::OpenLinksIn(target) => (
+                    None,
+                    "open_links_in",
+                    Some(
+                        match target {
+                            LinkTarget::System => "system",
+                            LinkTarget::BrowserTab => "browser-tab",
+                        }
+                        .into(),
+                    ),
+                ),
                 Preference::ShowAgentsHeader(value) => {
                     (None, "show_agents_header", Some(value.into()))
                 }
@@ -247,9 +418,13 @@ impl Config {
                 Preference::ShowWindowControls(value) => {
                     (None, "show_window_controls", Some(value.into()))
                 }
+                Preference::UseXwayland(value) => (None, "use_xwayland", Some(value.into())),
                 Preference::SmoothScroll(value) => (None, "smooth_scroll", Some(value.into())),
                 Preference::StatusIcons(value) => {
                     (None, "status_icons", Some(value.as_str().into()))
+                }
+                Preference::EdgeLightEnabled(value) => {
+                    (Some("edge_light"), "enabled", Some(value.into()))
                 }
                 Preference::EdgeLightColor(color) => (
                     Some("edge_light"),
@@ -266,6 +441,9 @@ impl Config {
                 Preference::TabAgentTitle(value) => {
                     (Some("tab_labels"), "agent_title", Some(value.into()))
                 }
+                Preference::TabBackend(value) => {
+                    (Some("tab_labels"), "backend", Some(value.into()))
+                }
                 Preference::TabLayout(mode) => (None, "tab_layout", Some(mode.name().into())),
                 Preference::UndoCloseTab(value) => {
                     (Some("undo_close_tab"), "enabled", Some(value.into()))
@@ -273,8 +451,13 @@ impl Config {
                 Preference::FocusFollowsMouse(value) => {
                     (None, "focus_follows_mouse", Some(value.into()))
                 }
-                Preference::NotificationEnabled(value) => {
-                    (Some("notifications"), "enabled", value.map(Into::into))
+                Preference::NotificationDelivery(value) => (
+                    Some("notifications"),
+                    "delivery",
+                    value.map(|value| value.name().into()),
+                ),
+                Preference::NotificationWhenClosed(value) => {
+                    (Some("notifications"), "when_closed", Some(value.into()))
                 }
                 Preference::NotificationDelay(value) => {
                     if value.is_some_and(|value| value > 3600) {
@@ -345,11 +528,32 @@ impl Config {
                 Preference::SidebarPortsCount(value) => {
                     (Some("sidebar"), "ports_count", Some(value.into()))
                 }
+                Preference::SidebarPullRequestsCount(value) => {
+                    (Some("sidebar"), "pull_requests_count", Some(value.into()))
+                }
+                Preference::SidebarIssuesCount(value) => {
+                    (Some("sidebar"), "issues_count", Some(value.into()))
+                }
+                Preference::SidebarAutoWorkspaceGroups(value) => {
+                    (Some("sidebar"), "auto_workspace_groups", Some(value.into()))
+                }
+                Preference::SidebarMergeHosts(mode) => (
+                    Some("sidebar"),
+                    "merge_hosts",
+                    Some(match mode {
+                        MergeHosts::ByHost => toml_edit::Value::from(false),
+                        MergeHosts::Merged => toml_edit::Value::from(true),
+                        MergeHosts::HideHost => toml_edit::Value::from("hide-host"),
+                    }),
+                ),
                 Preference::SidebarDeviceFooter(footer) => (
                     Some("sidebar"),
                     "device_footer",
                     Some(toml_edit::Value::from(footer.as_str())),
                 ),
+                Preference::SidebarAgentTabNames(value) => {
+                    (Some("sidebar"), "show_agent_tab_names", Some(value.into()))
+                }
                 Preference::SidebarChangeCounts(counts) => (
                     Some("sidebar"),
                     "change_counts",
@@ -398,13 +602,38 @@ impl Config {
                     let (key, value) = edit.entry()?;
                     (Some("remote"), key, Some(value))
                 }
+                Preference::SoundEnabled(enabled) => {
+                    (Some("sound"), "enabled", Some(enabled.into()))
+                }
+                Preference::SoundTheme(theme) => {
+                    (Some("sound"), "theme", Some(theme.as_str().into()))
+                }
                 Preference::SoundVolume(value) => {
                     if value > SoundConfig::MAX_VOLUME {
                         return Err(Error::InvalidSoundVolume.into());
                     }
                     (Some("sound"), "volume", Some(i64::from(value).into()))
                 }
+                Preference::MachineVmMenubar(value) => {
+                    (Some("machine"), "vm_menubar", Some(value.into()))
+                }
+                Preference::MachineMcpBroker(value) => {
+                    (Some("machine"), "mcp_broker", Some(value.into()))
+                }
                 Preference::UsageInline(value) => (Some("usage"), "inline", Some(value.into())),
+                Preference::InboxShortcut(shortcut) => {
+                    (Some("inbox"), "shortcut", Some(shortcut.into()))
+                }
+                Preference::InboxUndo(ms) => (Some("inbox"), "undo_ms", Some(i64::from(ms).into())),
+                Preference::Suggestions(switch, value) => {
+                    (Some("suggestions"), switch.key(), Some(value.into()))
+                }
+                Preference::AutoUpdate(value) => {
+                    (Some("updates"), "auto_update", Some(value.into()))
+                }
+                Preference::AutoUpdateClis(value) => {
+                    (Some("updates"), "auto_update_clis", Some(value.into()))
+                }
                 Preference::UpdateChannel(channel) => {
                     (Some("updates"), "channel", Some(channel.as_str().into()))
                 }

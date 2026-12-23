@@ -1,12 +1,16 @@
 //! Counters for Prometheus and the dashboard. No metric carries a per-user
 //! label: no address, route, or session appears in a series.
+//!
+//! Every family is served under two names: `relay_*`, and the older
+//! `sheprd_relay_*`, a deprecated alias kept so existing scrapes and
+//! dashboards keep working ([`with_neutral_names`]).
 
-use serde::Serialize;
-pub use sheprd_dashboard::metrics::Login;
-use sheprd_dashboard::{
+pub use crate::ops::metrics::Login;
+use crate::{
     labels,
-    metrics::{family, labelled, series, single},
+    ops::metrics::{family, labelled, series, single},
 };
+use serde::Serialize;
 use std::{
     fmt::Write as _,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -20,6 +24,21 @@ labels! {
         Dial => "dial",
         Listen => "listen",
         Quic => "quic",
+        Web => "web",
+    }
+}
+
+labels! {
+    /// How a connection to the web share port went: a browser spliced to
+    /// its share, passed to the relay's own HTTPS, or turned away.
+    Visit {
+        Busy => "busy",
+        Fallback => "fallback",
+        Limited => "limited",
+        NotTls => "not_tls",
+        Offline => "offline",
+        Spliced => "spliced",
+        Timeout => "timeout",
     }
 }
 
@@ -109,6 +128,7 @@ pub struct Metrics {
     bytes: [AtomicU64; Direction::ALL.len()],
     connections: [AtomicU64; Kind::ALL.len()],
     dials: [AtomicU64; Dial::ALL.len()],
+    visits: [AtomicU64; Visit::ALL.len()],
     duration_buckets: [AtomicU64; DURATION_BUCKETS.len()],
     duration_ms_sum: AtomicU64,
     ended: [AtomicU64; End::ALL.len()],
@@ -132,6 +152,7 @@ impl Default for Metrics {
             bytes: Default::default(),
             connections: Default::default(),
             dials: Default::default(),
+            visits: Default::default(),
             duration_buckets: Default::default(),
             duration_ms_sum: AtomicU64::default(),
             ended: Default::default(),
@@ -190,6 +211,10 @@ impl Metrics {
 
     pub fn dial(&self, outcome: Dial) {
         self.dials[outcome.index()].fetch_add(1, Relaxed);
+    }
+
+    pub fn visit(&self, outcome: Visit) {
+        self.visits[outcome.index()].fetch_add(1, Relaxed);
     }
 
     pub fn listen(&self, outcome: Listen) {
@@ -358,6 +383,16 @@ impl Metrics {
         );
         series(
             &mut out,
+            "sheprd_relay_web_visits_total",
+            "counter",
+            "Connections to the web share port, by outcome.",
+            "outcome",
+            Visit::ALL,
+            Visit::label,
+            |outcome| load(&self.visits[outcome.index()]),
+        );
+        series(
+            &mut out,
             "sheprd_relay_listens_total",
             "counter",
             "Listen attempts by outcome.",
@@ -470,4 +505,27 @@ pub struct Totals {
     pub sessions_ended: u64,
     pub throttled_ms: u64,
     pub uptime_secs: u64,
+}
+
+/// The prefix families are rendered with, kept for existing scrapes.
+const LEGACY_PREFIX: &str = "sheprd_relay_";
+/// The prefix every family is also served under.
+const NEUTRAL_PREFIX: &str = "relay_";
+
+/// `legacy`, an exposition whose families start `sheprd_relay_`, followed
+/// by the same families named `relay_*`. Only metric names change: help
+/// texts, labels, and values are the same.
+#[must_use]
+pub fn with_neutral_names(legacy: &str) -> String {
+    let mut out = String::with_capacity(legacy.len() * 2);
+    out.push_str(legacy);
+    for line in legacy.lines() {
+        let renamed = ["# HELP ", "# TYPE ", ""].iter().find_map(|head| {
+            let name = line.strip_prefix(head)?.strip_prefix(LEGACY_PREFIX)?;
+            Some(format!("{head}{NEUTRAL_PREFIX}{name}"))
+        });
+        out.push_str(renamed.as_deref().unwrap_or(line));
+        out.push('\n');
+    }
+    out
 }

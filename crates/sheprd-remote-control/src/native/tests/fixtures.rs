@@ -81,8 +81,9 @@ fn transcript() -> Transcript {
     transcript
 }
 
-fn home() -> Home {
-    let mut layout = layout(EndpointId::random());
+pub(super) fn home() -> Home {
+    // The label targets in Home are derived from these endpoint IDs.
+    let mut layout = layout(EndpointId::from(uuid::Uuid::from_u128(1)));
     layout.name_session("default");
     // A named session the daemon follows beside the default one.
     layout.workspaces.push(Workspace {
@@ -114,14 +115,21 @@ fn home() -> Home {
     layout.workspaces[0].chats.push(ChatRow {
         pane: "p3".into(),
         tab: "t3".into(),
-        endpoint: EndpointId::random(),
+        endpoint: EndpointId::from(uuid::Uuid::from_u128(3)),
         agent: None,
         title: "Starting".into(),
         named: true,
         status: AgentStatus::Unknown,
     });
     let summary = Summary {
+        creator: None,
+        coordinator: None,
+        failed_tests: None,
+        epoch: None,
+        thread_id: None,
+        inbox: None,
         connected: true,
+        standing: sheprd_chat_protocol::Standing::Asking,
         status: Status::Working,
         question: Some(permission(3)),
         questions: 1,
@@ -132,6 +140,7 @@ fn home() -> Home {
         last_turn_ended_ms: None,
         agent: "Claude".into(),
         usage_percent: Some(42),
+        running: 1,
     };
     let pull_requests = PullRequests {
         boot_id: "b".into(),
@@ -142,6 +151,11 @@ fn home() -> Home {
             number: 870,
             url: "https://github.com/penso/herdr-gpui/pull/870".into(),
             tone: Tone::Waiting,
+            title: String::new(),
+            state: Default::default(),
+            details: None,
+            facts: None,
+            head_oid: String::new(),
         }],
         unopened: vec![UnopenedBranch {
             workspace_id: "w3".into(),
@@ -154,6 +168,9 @@ fn home() -> Home {
             cwd: "/work-spaces-tab".into(),
             branch: "worktree/spaces-tab".into(),
         }],
+        rail: Default::default(),
+        recap_seen: None,
+        absent: Vec::new(),
     };
     let mut home = Home::project(Sources {
         labels: &Default::default(),
@@ -172,6 +189,8 @@ fn home() -> Home {
             cpu: 47,
             load5_tenths: Some(42),
             memory: 67,
+            memory_bytes: Some(34_359_738_368),
+            disk: None,
         }),
         summaries: [("p1".to_owned(), summary)].into(),
         pull_requests: &pull_requests,
@@ -181,6 +200,17 @@ fn home() -> Home {
         // The chat and the terminal's agent replied since anyone read them.
         unread: &["p1".to_owned(), "p2".to_owned()].into(),
         waiting: 1,
+    });
+    home.recent_workspace = Some(crate::control::recent_workspace::RecentWorkspace {
+        folder: "/work".into(),
+        project: "herdr".into(),
+        start: "new_branch".into(),
+        opens: "chat".into(),
+        agent: "codex".into(),
+        backend: None,
+        terminal: None,
+        least_busy: false,
+        updated_ms: 1_770_000_000_000,
     });
     home.preview_terminals(&[("p2".to_owned(), "Fixed the build.\nPushed it.".to_owned())].into());
     home
@@ -195,7 +225,7 @@ fn snapshot() -> ChatSnapshot {
     }
 }
 
-const SCREEN: &str = "\x1b[36m~/code\x1b[0m \x1b[1;32m❯\x1b[0m just ci\n\
+pub(crate) const SCREEN: &str = "\x1b[36m~/code\x1b[0m \x1b[1;32m❯\x1b[0m just ci\n\
     \x1b[1;31mFAIL\x1b[0m \x1b[2m[0.144s]\x1b[0m keymap\n\
     \x1b[38;2;255;128;0mrgb\x1b[0m \x1b[7minverse\x1b[0m \x1b[3;4mit\x1b[0m \x1b[94mbright\x1b[0m";
 
@@ -259,6 +289,21 @@ fn server_messages_match_the_swift_fixtures() {
         },
     );
     check(
+        "term_bytes",
+        &ServerMessage::TermBytes {
+            pane: "core:t1".into(),
+            seq: 9,
+            reset: true,
+            data: b"\x1b[2Jhello".to_vec(),
+            columns: Some(46),
+            rows: Some(30),
+        },
+    );
+    check(
+        "term_unsupported",
+        &ServerMessage::TermUnsupported { pane: "p2".into() },
+    );
+    check(
         "reload",
         &ServerMessage::Reload {
             view: View::Chat { pane: "p1".into() },
@@ -292,6 +337,9 @@ fn client_messages_match_the_swift_fixtures() {
         "subscribe_home",
         &ClientMessage::Subscribe {
             background: false,
+            drafts: false,
+            auth: false,
+            changes: false,
             view: View::Home,
             since: None,
             size: None,
@@ -301,6 +349,9 @@ fn client_messages_match_the_swift_fixtures() {
         "subscribe_chat",
         &ClientMessage::Subscribe {
             background: false,
+            drafts: true,
+            auth: true,
+            changes: false,
             view: View::Chat { pane: "p1".into() },
             since: Some(cursor(41)),
             size: None,
@@ -310,6 +361,9 @@ fn client_messages_match_the_swift_fixtures() {
         "subscribe_term",
         &ClientMessage::Subscribe {
             background: false,
+            drafts: false,
+            auth: false,
+            changes: false,
             view: View::Term { pane: "p2".into() },
             since: None,
             size: None,
@@ -319,6 +373,9 @@ fn client_messages_match_the_swift_fixtures() {
         "subscribe_term_sized",
         &ClientMessage::Subscribe {
             background: false,
+            drafts: false,
+            auth: false,
+            changes: false,
             view: View::Term { pane: "p2".into() },
             since: None,
             size: Some(TermSize { cols: 46, rows: 30 }),
@@ -347,6 +404,7 @@ fn every_fixture_reads_back_as_what_wrote_it() {
     }
     for name in [
         "home",
+        "home_changes",
         "chat_snapshot",
         "chat_resumed",
         "chat_changes",
@@ -364,6 +422,7 @@ fn every_fixture_reads_back_as_what_wrote_it() {
     }
     for name in [
         "subscribe_home",
+        "subscribe_home_changes",
         "subscribe_chat",
         "subscribe_term",
         "subscribe_term_sized",
@@ -373,4 +432,58 @@ fn every_fixture_reads_back_as_what_wrote_it() {
         let text = std::fs::read_to_string(dir().join(format!("{name}.json"))).unwrap();
         let _: ClientMessage = serde_json::from_str(&text).unwrap();
     }
+}
+
+#[test]
+fn chat_credit_matches_the_mobile_fixture() {
+    use sheprd_traces::credit::chat::{
+        Basis, ChatCredit, Need, Pace, PaceWindow, Spent, Suggestion,
+    };
+    let credit = ChatCredit {
+        family: "claude-opus-5-5".into(),
+        prompt: Some("1.1%".into()),
+        chat: Some(Spent {
+            amount: "11%".into(),
+            dollars: "$4.12".into(),
+        }),
+        hour: "4.5%".into(),
+        basis: Basis::Partly,
+        spans: 18,
+        factors: [
+            (
+                "model".to_owned(),
+                [("sonnet", "~0.4×"), ("haiku", "~0.03×")]
+                    .map(|(id, label)| (id.to_owned(), label.to_owned()))
+                    .into(),
+            ),
+            (
+                "effort".to_owned(),
+                [("low", "~0.6×"), ("max", "~1.7×")]
+                    .map(|(id, label)| (id.to_owned(), label.to_owned()))
+                    .into(),
+            ),
+        ]
+        .into(),
+        suggestion: Some(Suggestion {
+            need: Need::Light,
+            option: "model".into(),
+            choice: "sonnet".into(),
+            name: "Sonnet".into(),
+            factor: "~0.4×".into(),
+        }),
+        pace: Some(Pace {
+            rate: "1.5×".into(),
+            ratio: 1.5,
+            window: PaceWindow::Weekly,
+            runs_out: Some("1d 4h".into()),
+            resets_in: "3d 12h".into(),
+            exhausted: false,
+        }),
+        day: None,
+    };
+    check("chat_credit", &credit);
+    let read: ChatCredit =
+        serde_json::from_str(&std::fs::read_to_string(dir().join("chat_credit.json")).unwrap())
+            .unwrap();
+    assert_eq!(read, credit);
 }

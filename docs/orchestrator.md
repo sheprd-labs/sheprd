@@ -69,6 +69,50 @@ An accepted launch, transport failure, or agent-readiness timeout is never
 replayed. Waiting happens on the action worker and observes cancellation;
 permanent failures retain the normal failed-run recording and worktree cleanup.
 
+A dispatched agent runs its own command line, not a chat, so it knows nothing
+of the model picked in Sheprd's chats. When the dialog's Model field is left
+empty, Claude, Codex, OpenCode, and Pi start with `--model` set to the model
+last picked for that agent in a chat on this computer (the picks `sheprd-acp`
+keeps beside its restore records, read through `sheprd_chat_protocol::picks`),
+and the dialog says which. With no pick, or on another host, the agent uses its
+own default.
+
+The dialog can start the agent in a chat instead (Terminal / Chat, under
+Agent), where the window can start one: ACP chats on, its `herdr-acp` found
+and new enough to take `--brief-file` (read once from its `--help`), and the
+dispatch going to this machine's Herdr 1 on the repository's own host.
+It offers the installed agents that have a chat `[chat] agents` allows, and
+hides the Model field, since a chat starts with the model last picked in its
+own picker. The worker (`actions/chat.rs`) writes the prompt to a private
+brief file, names the tab, and runs the chat's line in the new worktree's root
+pane with `herdr pane run`, as the new worktree dialog does, with
+`--brief-file` before the agent's name. `sheprd-acp` sends it as the chat's
+first prompt and deletes the file; a line Herdr refused removes it. The
+prompt is never typed into the chat afterwards, and its first answer is not
+watched. The worker refuses a chat for another host or Herdr 2, whose brief
+file would not be on that host.
+
+After a dispatch, with the actions' lease let go, the action thread watches
+what the agent does with its prompt (`actions/first_answer.rs`), reading its
+Herdr 1 pane or herdr-core terminal every two seconds for twenty:
+
+- An agent can start and then refuse its model at its first answer, as Copilot
+  refuses a model it does not offer the agent. A provider's API error (a
+  status code or error type) that names the model and says it is unavailable,
+  read while the agent is not working and not part of the prompt itself, is told
+  as a failure banner naming the model and kept, cleaned and cut short, as the
+  run's message. The run stays running, so the model can be switched in its
+  pane.
+- A new pane can report the agent ready while the agent still drops what is
+  typed. When the agent never said it was working and never showed the
+  prompt's opening, the prompt is sent once more, under the actions' lease
+  (waited for up to three minutes) and only while the run is still running with
+  the same agent and its output still shows nothing of the prompt, and watched
+  again; if it is still not taken, a banner says so. A prompt the agent showed
+  or worked on is never sent again, nor is one to a run stopped meanwhile. A
+  refusal is kept and told only while the run still runs with the agent that
+  printed it.
+
 ## Branches name their item
 
 Dispatch names a branch as agent-launcher does: `agent/<identifier>-<title>-<hash>`,
@@ -84,6 +128,17 @@ The hash makes the branch the item's own, so work is found without a database:
 Each becomes a run owned by `branch`, shown like any other but never written,
 and only when no recorded run already has that branch. It opens its workspace;
 it has no Stop, Send, or Remove, since no application owns it.
+
+## Extra instructions
+
+The built-in issue and task prompts are templates (`ISSUE` and `TASK` in
+`prompt.rs`) that place the dispatch dialog's extra instructions, as
+`{{ extra_instructions }}`, right after their opening line, ahead of the
+issue's untrusted text, so they are read first and show in the prompt's
+preview. A profile may name `{{ extra_instructions }}` too; one that does not
+gets them appended at the end, as agent-launcher does. With no extra
+instructions, a paragraph naming the variable is left out, heading included.
+The built-in review prompt keeps them at its end, after its safeguards.
 
 ## Review profiles
 
@@ -155,6 +210,15 @@ opens on its description. GitLab's account identity is not yet used for the
 Mine filter. The branch-aware titlebar card remains GitHub-only. The API is reached over HTTPS, or over HTTP when the remote's
 own URL is `http://`; the shared source key names only the host, so the scheme
 is read from the remote each time.
+
+The certificate of the host requests go to is checked against Mozilla's bundled
+roots on gitlab.com, whatever port it names, which therefore reads without a
+trustworthy store on the machine, and against the machine's own store on every other host, since a
+self-managed instance is usually served by the organization's authority
+(`agent`, `roots` in `gitlab.rs`). A self-managed instance therefore needs the
+store its machine ships with, and a proxy that reissues certificates is
+trusted for such an instance once its authority is installed there, but not
+for gitlab.com.
 
 A remote whose host the GitLab CLI names as an instance's `ssh_host` is read
 from that instance instead: requests go to its `api_host` (the instance's own

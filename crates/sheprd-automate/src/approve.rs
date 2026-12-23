@@ -97,6 +97,9 @@ pub fn approve(
     let found = scan::locate(paths, store, file)?;
     let source = Source::read(&found.path)?;
     let plan = Plan::build(&source, Limits::default())?;
+    if found.repo.is_none() && plan.uses_run() {
+        return Err(crate::Error::PersonalCannotRun);
+    }
     let fingerprint = Fingerprint::of(&source, &plan, found.repo.as_deref());
     let by = match mode {
         Mode::Hash(hash) => {
@@ -113,28 +116,12 @@ pub fn approve(
             "herdr-ui"
         }
         Mode::Terminal => {
-            if !std::io::stdin().is_terminal() {
-                return Err(Error::NotTerminal.into());
-            }
-            if let Some(pane) = panes.herdr
-                && let Some(agent) = herdr.pane_agent(pane).ok().and_then(|pane| pane.agent)
-            {
-                return Err(Error::AgentPane { agent }.into());
-            }
-            if let Some(terminal) = panes.core {
-                let agent = core_agent(terminal).map_err(|source| Error::CoreUnknown {
-                    terminal: terminal.to_owned(),
-                    source,
-                })?;
-                if let Some(agent) = agent {
-                    return Err(Error::AgentPane { agent }.into());
-                }
-            }
+            check_terminal(herdr, panes, core_agent)?;
             let mut out = std::io::stdout().lock();
             let _ = write!(
                 out,
-                "{plan}{}\nsha256 {}\n\nType the script's name ({}) to approve it on this host: ",
-                fingerprint.describe().unwrap_or_default(),
+                "{}\nsha256 {}\n\nType the script's name ({}) to approve it on this host: ",
+                scan::describe_plan(&plan, Some(&fingerprint), found.repo.as_deref()),
                 fingerprint.hash,
                 source.name
             );
@@ -164,6 +151,31 @@ pub fn approve(
         name: source.name,
         hash: fingerprint.hash,
     })
+}
+
+pub(crate) fn check_terminal(
+    herdr: &Herdr,
+    panes: Panes<'_>,
+    core_agent: impl FnOnce(&str) -> crate::herdr_core::Result<Option<String>>,
+) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::NotTerminal.into());
+    }
+    if let Some(pane) = panes.herdr
+        && let Some(agent) = herdr.pane_agent(pane).ok().and_then(|pane| pane.agent)
+    {
+        return Err(Error::AgentPane { agent }.into());
+    }
+    if let Some(terminal) = panes.core {
+        let agent = core_agent(terminal).map_err(|source| Error::CoreUnknown {
+            terminal: terminal.to_owned(),
+            source,
+        })?;
+        if let Some(agent) = agent {
+            return Err(Error::AgentPane { agent }.into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

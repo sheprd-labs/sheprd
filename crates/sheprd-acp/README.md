@@ -16,6 +16,52 @@ sheprd-acp restore ENDPOINT  # recover the chat in its kept Herdr 2 shell
 
 `sheprd-acp --help` lists every option and key.
 
+## Virtual pods
+
+Virtual pods are off by default. Enable **Settings → Labs → Virtual pods**
+on desktop to group attached chats in a checkout and detect matching work
+in other worktrees and clones, including on connected hosts. Send `/pod` for a summary, `/pod off` to withdraw or `/pod on` to resume. The host exposes
+`sheprd-acp pod status`, `pod groups`, `pod plan PATH [SYMBOL]` and `pod staged`.
+See [virtual pods](../../docs/cli.md#virtual-pods) for scope,
+privacy and the limits of attribution.
+
+## Scripted chats for recordings
+
+From the repository root, start a scripted chat in a terminal pane:
+
+```sh
+cargo run --locked -p sheprd-acp --features integration-test -- mockup scripts/screencast/fixtures/chat.json
+```
+
+Send **What changed in the sidebar?** in the chat, then **Show me an example.**
+Both prompts use the regular chat session, including streaming Markdown,
+queuing another prompt, and stopping a reply. The `mockup` command is compiled
+only with the `sheprd-acp/integration-test` feature.
+
+A Herdr 1 pane advertises the chat to Sheprd automatically. For a Herdr 2
+native chat, create a recording terminal with the endpoint label that Sheprd
+uses to discover chats. From the repository root on macOS or Linux, with
+`hc` on the path and the test build in the default Cargo target directory:
+
+```sh
+cargo build --locked -p sheprd-acp --features integration-test
+endpoint=$(python3 -c 'from uuid import uuid4; print(uuid4().hex)')
+hc run --bg --label "acp=$endpoint" -- env HERDR_PANE_ID= HERDR_ACP_ENDPOINT="$endpoint" \
+  "$PWD/target/debug/sheprd-acp" mockup "$PWD/scripts/screencast/fixtures/chat.json"
+```
+
+Open that terminal in Sheprd to record. An automated attach client can use
+`mockup --headless FILE` to drive the same chat without a terminal display.
+
+Copy the [example script](../../scripts/screencast/fixtures/chat.json) to
+prepare another take. Each key in `replies` is the exact text to type and its
+value is the Markdown to stream. Prompts can be repeated or used in any order.
+An unmatched prompt shows an error and the next prompt can still run. Set
+`tokens_per_second` to an integer from 1 to 240. Each simulated token is up to
+four Unicode characters, including whitespace. An optional top-level `name`
+sets the display name (default `Mockup`). Restart the chat to load an edited
+script. Scripts may be up to 1 MiB.
+
 ## Herdr-core session helpers
 
 These commands connect to the local core using `HC_SOCKET`, its configured
@@ -83,6 +129,42 @@ using your editor, retaining existing array entries and comments:
 Use actual absolute paths and shell-escape apostrophes when needed. Restart the
 agent after installation. `HC_TERMINAL_ID` must be present for reports to bind
 to a core terminal; installing a reporter does not create session evidence.
+
+### Hook-based mid-turn steering (`steer-install` / `steer-pop`)
+
+Native bridges (Claude, Codex, Pi) steer a running turn directly. ACP agents
+such as Antigravity, Gemini CLI, and Copilot CLI have no standard ACP steering
+request, so clicking **Send now** cancels the running turn unless a steering
+hook is configured.
+
+Run `sheprd-acp steer-install antigravity|claude|copilot|gemini` explicitly on
+each host to install an owned hook that calls `sheprd-acp steer-pop --format …`
+at the agent's next tool or invocation boundary (pass `--uninstall` to remove
+it). Normal startup never installs or modifies hook files:
+
+- **Antigravity**: installs an owned plugin at
+  `~/.gemini/config/plugins/sheprd-steer/` (`plugin.json` + `hooks.json`) using
+  `PreInvocation` and `PostInvocation` (`injectSteps` with `userMessage`, plus
+  `force_continue` on `PostInvocation`).
+- **Gemini CLI**: adds an `AfterTool` hook in `~/.gemini/settings.json`
+  returning `hookSpecificOutput.additionalContext`.
+- **Copilot CLI**: installs an owned hook file at
+  `$COPILOT_HOME/hooks/sheprd-steer.json` (`postToolUse` returning
+  `additionalContext`).
+- **Claude (`--acp`)**: adds a `PostToolUse` hook in
+  `$CLAUDE_CONFIG_DIR/settings.json` returning
+  `hookSpecificOutput.additionalContext` (native Claude keeps its own steering).
+
+When `sheprd-acp` detects an installed hook (or receives a `steer-pop` probe
+matching the active agent session id on the chat's private
+`SHEPRD_CHAT_ENDPOINT` socket, including from a custom workspace hook or
+plugin), the chat enables steering automatically without cancelling the active
+turn. Probes without a matching session id (`conversationId`, `sessionId`,
+`session_id`, or `--session-id`) are ignored so nested child agents or
+subagents cannot consume the parent chat's prompts. Prompts are batched within
+the socket frame limit and remain queued until delivery is acknowledged.
+Outside a Sheprd chat (`SHEPRD_CHAT_ENDPOINT` unset), `steer-pop` returns `{}`
+immediately.
 
 ## Why a program in the pane
 
@@ -211,19 +293,23 @@ through Herdr's JSON API:
 - each prompt the agent received, on one line and cut to 80 characters, as
   the pane's `title`, which Sheprd's sidebar and the phone's chat list
   show; a report or rename Herdr fails is tried again a few times;
-- `tab.rename` of its tab to the agent and that prompt (`Claude: fix the…`,
+- `tab.rename` of its tab to that prompt (`fix the…`,
   at most 40 characters), only while the chat is the tab's one pane and the
   tab still has the agent's name, a number, or the label the chat gave it, so
   a name the user typed stays (Herdr has no conditional rename, so a name
   saved in the instant between reading the label and renaming is replaced);
+- `workspace.rename` of its workspace once on the first prompt when the
+  workspace still holds a generated worktree placeholder name
+  (`worktree-green-meadow-54ab`); main checkouts and user-named workspaces are
+  left alone, and closing keeps the workspace name;
 - on exit, the token and title are cleared, the tab gets the agent's name
   back unless the user renamed it, and the agent is released.
 
 Herdr does not keep the token, or the program, when it restores a pane after
 a reboot or a server restart. So once the agent's session opens, a chat of a
 built-in agent in a Herdr pane also writes a restore record to
-`restore/<endpoint>.json` beside the attach sockets (`~/.local/state/herdr/acp`,
-or `$XDG_STATE_HOME/herdr/acp`; private to this user): the pane, the Herdr API
+`restore/<endpoint>.json` beside the attach sockets (`~/.local/state/sheprd/chats`,
+or `$XDG_STATE_HOME/sheprd/chats`; private to this user): the pane, the Herdr API
 socket, the agent, whether `--acp` was used, the folder, and the session id.
 It removes the record when it ends on its own, because the user quit or the
 agent ended; a killed chat, as a reboot kills it, leaves it behind for Sheprd
@@ -268,8 +354,10 @@ not the entire inherited process environment. See
 for environment policy, supported launches, history limitations and remaining
 automatic-recovery work.
 
-It also writes OSC 7501 program status to the terminal, for terminals that read
-it; terminals that do not ignore it.
+It also writes OSC 7501 program status and OSC 2 terminal titles (the latest
+prompt, or the agent's name before any prompt) to the terminal, for terminals
+and backends (such as Herdr 2 and tmux) that read them; terminals that do not
+ignore them.
 
 In a terminal that sets `OSC7577_TOKEN`, a chat of a built-in agent also
 reports how to resume it with the
@@ -307,7 +395,7 @@ terminals that do not resume programs.
 | `kimi` | `kimi acp` |
 | `muse` | `muse acp` (sign in with `muse login`) |
 | `opencode` | `opencode acp` |
-| `pi` | `pi --mode rpc` (see below); with `--acp`, `pi-acp`, else `npx -y pi-acp` |
+| `pi` | a pi-family program `--mode rpc`: the one `SHEPRD_PI_PROGRAM` names (Sheprd's **Settings > Chat > Pi program** picks it, default `pi`), else the first of `pi`, `pi-bolt`, `pig` installed (see below); with `--acp`, `pi-acp`, else `npx -y pi-acp` |
 
 Arguments after `--` go to the agent. Each agent signs in its own way; when it
 reports that it needs authentication, the chat says how.
@@ -370,14 +458,42 @@ The same holds for two more agents, each through a translator of its own
   extension and Python SDK drive; OpenAI marks it experimental. Its modes are
   Codex's approval presets (Read Only, Auto, Full Access), its models and
   reasoning efforts come from `model/list` and go with each turn, and command,
-  file-change, and extra-access approvals become permission requests. A
-  configured model the account does not offer gives way to Codex's default.
+  file-change, extra-access and MCP tool approvals become permission requests.
+  For MCP tools the bridge handles Codex's empty `mcp_tool_call` confirmation
+  forms. Only an explicit **Allow once** approves a call. Dismissing the
+  question cancels it. Forms that request data or a sign-in URL remain
+  unsupported. A configured model the account does not offer gives way to
+  Codex's default.
+  For new threads, Sheprd sets the Codex sidebar title from the first
+  accepted prompt, up to 80 characters. An attachment alone uses its display
+  name. Resumed and forked threads keep their existing names.
   `--load` shows earlier messages from Codex's own rollout log, as for Claude.
-- **pi** (`@earendil-works/pi-coding-agent`) runs as `pi --mode rpc`, the JSON
-  lines its `docs/rpc.md` documents. pi asks no tool approvals of its own; an
+- **pi** (`@earendil-works/pi-coding-agent`) runs as `--mode rpc`, the JSON
+  lines pi's `docs/rpc.md` documents. Which pi-family program starts is the
+  `SHEPRD_PI_PROGRAM` choice — **Settings > Chat > Pi program** offers `pi`,
+  the default, plus Pi-Bolt and pig, builds of pi under their own names —
+  and the first of that choice and the others found on the search path
+  starts, so a chat still opens when one is missing. pi asks no tool
+  approvals of its own; an
   extension's `select` and `confirm` dialogs become permission requests, and
   its models and thinking levels are the session's settings. `--load` passes
-  pi's `--session`; earlier messages are not shown again.
+  pi's `--session`; earlier messages are not shown again. A turn ends when pi
+  settles (`agent_settled`), not with each `agent_end`, so it keeps running
+  while pi retries an error or compacts a conversation too large for the
+  model and tries again; notices show that recovery. A prompt goes with
+  `streamingBehavior: "followUp"`, so one sent while pi is still busy waits
+  for that work instead of being refused.
+- **pi** chats load a small extension of Sheprd's (`src/pi/extension/images.js`,
+  written to `$XDG_STATE_HOME/sheprd/chats/pi/` and passed with `--extension`).
+  pi compacts by tokens, but screenshots weigh far more in bytes than in
+  tokens, so a long session that reads many of them can outgrow a provider's
+  request body limit (`413 request_too_large`) with the context window far
+  from full. Once a request's pictures pass 16 MB, the extension leaves the
+  oldest out of requests, tools' pictures first, then the person's, until
+  they are under 8 MB, and keeps them out so the cached prefix holds. The
+  session keeps every picture, pictures the model has not answered yet always
+  go, and a notice says when pictures were left out. Pi in a terminal is
+  unaffected.
 
 Tools report as they run through the same bounded batching: the first change
 of a call shows at once, later ones share a 50 ms deadline, and an idle bridge
@@ -427,11 +543,19 @@ agent's slash commands complete after `/`, and Up and Down step through the
 session's earlier prompts, whichever client sent them. PgUp/PgDn and the mouse
 wheel scroll back through the transcript without changing the prompt.
 
+A [single-chat move](../../docs/chat-continuation.md) locks the original
+thread across restarts. Only an incoming thread with local move state can
+start with `--thread` without `--load`. Its first ordinary message carries
+the reviewed text through the existing quoted handoff mechanism.
+
 ## Choosing the agent
 
-`--choose` starts a built-in agent but lets any client switch the chat to
-another one installed on the same machine whenever the agent is idle. A
-switch during a turn is refused with `agent_fixed`. The transcript then carries `harnesses`: the agents installed here (and
+Every built-in agent chat (whether started interactively, by another agent, or
+continued with `--load`, `--resume`, or `restore`) lets any client switch the
+chat to another built-in agent installed on the same machine whenever the agent
+is idle. `--choose` is accepted for compatibility and refused only for a custom
+command (`-- COMMAND`). A switch during a turn is refused with `agent_fixed`.
+The transcript then carries `harnesses`: the agents installed here (and
 the one the chat started with, even when only `npx` can run it) and the one
 running now. **Ctrl+O** shows it as the first row here; a client sends
 `SetAgent`.
@@ -461,13 +585,24 @@ handed only what happened since it last took part. When it cannot continue
 that session, it starts a new one and is handed the whole conversation. The
 handoff is built by `sheprd_chat_protocol::handoff`.
 
-`--choose` refuses a custom command, extra agent arguments, `--load`, and
-`--resume`, since another agent could not take any of them over.
+A custom command (`-- COMMAND`) keeps agent switching off, and passing
+`--choose` with one is refused.
 
 ## Behaviour
 
 - Prompts sent while the agent works are queued and sent in order; cancelling
   ends the turn, declines pending permission requests, and holds the queue.
+- If a live agent ends a prompt with a DNS or offline error, the chat keeps
+  the turn open and retries in the same session. Codex connection and stream
+  failures without an HTTP status also qualify. Delays start at 2 seconds
+  and double up to 60 seconds, for at most 12 retries. Stop cancels the wait.
+  Every retry asks the agent to check what already ran and ask before
+  repeating an action whose outcome is uncertain. A dropped stream can hide
+  completed work. Before the first progress update, the retry includes the
+  original prompt for reference. After output, tool activity or a permission
+  request, it sends only the continuation instruction.
+  Guest prompts, agent slash commands, sign-in requests, usage limits and
+  exited processes do not trigger recovery.
 - The agent runs in its own process group and stops with the program.
 - The program advertises no file system, terminal, or elicitation support, so
   agents use their own tools; it answers only permission requests.
@@ -524,13 +659,51 @@ handoff is built by `sheprd_chat_protocol::handoff`.
     which it belongs to, and its words stay out of the conversation. Copilot
     sends none of its sub-agent's steps. Neither can be stopped, as ACP has no
     request for it.
-  - **Gemini** and **Pi** report no sub-agents or background shells.
+  - **All supported agents**: ordinary ACP execution calls populate **Shells**.
+    Tool updates are matched by call ID, including updates carrying only a status.
+    Explicit bridge reports take precedence for background work and stop controls.
+    Antigravity's `invoke_subagent` and workflow tools and Muse's monitor and
+    workflow calls also appear under their activity sections.
+  - **Antigravity**: `update_steps` supplies the plan. Older `run_command`
+    background receipts keep the shell active until a final exit or the held
+    prompt returns. **Muse**: `write_todos` or a native ACP plan supplies the
+    checklist. A managed bash invocation can outlive the prompt and ends with
+    its final ACP status, even when its raw output repeats the launch receipt.
+  - **Kimi**: the adapter streams a title such as `Shell: pwd` and JSON arguments
+    in the tool's text block. Complete arguments supply commands, file locations
+    and checklist entries. A later ACP plan takes precedence.
   - Anything still running when the agent exits is marked as stopped.
+
+### Workers wake the chat that started them
+
+A chat that another chat's agent starts with a brief, by `sheprd chat new` or
+`sheprd worktree create --agent`, reports to that chat, so the agent does not
+poll it (`session/briefs/workers.rs`). A worker's own worker reports to the
+worker, not to the chat that began it all. Each report is a turn of the parent.
+
+A new worktree's chat gets its task as its first prompt instead of a brief, so
+the app names the task in `SHEPRD_CHAT_TASK`, which has it report the same way.
+
+- Once, when its brief is done: its turn ended and no other started. Background
+  commands hold the report back for at most two minutes, then it says how many
+  still run.
+- When a question has waited 15 seconds for the person (at most 8 times), and
+  when a turn or the agent fails. Stopping the worker is reported too.
+
+The report quotes up to 3,000 characters of the worker's last reply and reaches
+the parent as a prompt marked as another agent's. It says that the person did
+not write it and that it approves nothing. Reports that arrive while the parent
+works gather in one queued prompt. If the person stopped the parent, they wait
+held in its queue until **Send Now**. A parent that closed, exited, or was
+settled is not woken.
+
+Reports go over the parent's local socket, so a worker on another host does not
+send any, and neither does one whose pane is closed while it works.
 
 ## Limits
 
 - Sheprd attaches through `sheprd_client::private_endpoint`: on Unix a
-  socket in `$XDG_STATE_HOME/herdr/acp` (or `~/.local/state/herdr/acp`), on
+  socket in `$XDG_STATE_HOME/sheprd/chats` (or `~/.local/state/sheprd/chats`), on
   Windows the named pipe `\\.\pipe\herdr-acp-<id>`, either one reachable by
   this user alone, so only from a Sheprd on the same machine.
 - Sheprd on another machine reaches these endpoints over SSH as this user:

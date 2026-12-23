@@ -35,10 +35,12 @@ contacts, calendars, location, photos, and Apple events, which only programs
 in the terminals asked for and which a sandboxed terminal cannot pass on. Its
 temporary exceptions name:
 
-- `~/.config/herdr/` and `~/.local/state/herdr-core/`: the daemons' sockets and
-  configuration.
-- `~/.local/state/herdr/gpui/`: the app's control socket, so the `sheprd`
+- `~/.config/herdr/`, `~/.config/sheprd/`, and `~/.local/state/herdr-core/`:
+  Sheprd's configuration and the daemons' sockets and configuration.
+- `~/.local/state/sheprd/app/` and, until its state has moved,
+  `~/.local/state/herdr/gpui/`: the app's control socket, so the `sheprd`
   command and `sheprd mcp` in terminals reach the app.
+- `~/.local/state/sheprd/chats/`: chat sockets and restore records.
 - `~/.claude/`, `~/.codex/` (read only): agent sessions for Traces.
 - `~/.ssh/config`, `~/.ssh/known_hosts` (read only): SSH devices.
 

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::*;
 
 mod activities;
+mod call_activity;
 mod direct_subagents;
 mod edits;
 mod images;
@@ -186,6 +187,7 @@ fn plans_commands_usage_and_titles_are_projected() {
     assert!(transcript.modes.is_none() && transcript.session.is_none());
 
     transcript.session = Some(sheprd_chat_protocol::SessionInfo {
+        restored_entries: Default::default(),
         can_steer: false,
         continued: None,
         cwd: None,

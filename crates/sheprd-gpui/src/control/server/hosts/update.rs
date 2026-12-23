@@ -7,7 +7,7 @@ use crate::{
     SheprdWindow,
     automations::Machine,
     control::protocol::{Caller, ErrorCode, Response, hosts::Reply},
-    remote_update::Pill,
+    remote_update::{Pill, Scope},
 };
 use gpui::{Context, Window};
 
@@ -42,7 +42,7 @@ pub(super) fn ask(
     let Some(machine) = machine else {
         return Response::error(
             ErrorCode::Unsupported,
-            "This computer's Sheprd updates from its own update dialog; \
+            "Update this computer from the App Updates window. \
              `sheprd update` checks it",
         );
     };
@@ -65,6 +65,7 @@ pub(super) fn ask(
             "A dialog is open in the window; close it first",
         );
     }
+    view.menu.opened_without_user_gesture = true;
     super::super::work::bring_forward(window, cx);
     Response::Host {
         reply: Reply::Update {
@@ -72,6 +73,43 @@ pub(super) fn ask(
             latest: Some(latest.unwrap_or_else(|| "newer".into())),
             note: None,
         },
+    }
+}
+
+pub(super) fn ask_all(
+    view: &mut SheprdWindow,
+    window: &mut Window,
+    cx: &mut Context<SheprdWindow>,
+) -> Response {
+    let batch = view.plan_batch_remote_update(Scope::Everywhere, None, cx);
+    let (targets, skipped) = batch.to_protocol();
+    if targets.is_empty() {
+        return Response::Host {
+            reply: Reply::UpdateAll { targets, skipped },
+        };
+    }
+    if !view.open_remote_update_batch(batch, window, cx) {
+        return Response::error(
+            ErrorCode::WindowBusy,
+            "A dialog is open in the window; close it first",
+        );
+    }
+    super::super::work::bring_forward(window, cx);
+    Response::Host {
+        reply: Reply::UpdateAll { targets, skipped },
+    }
+}
+
+/// `host setup`: opens the setup window, which reads each host before the
+/// user picks and confirms what installs there.
+pub(super) fn ask_setup(
+    view: &mut SheprdWindow,
+    window: &mut Window,
+    cx: &mut Context<SheprdWindow>,
+) -> Response {
+    let hosts = view.open_host_setup(window, cx);
+    Response::Host {
+        reply: Reply::Setup { hosts },
     }
 }
 

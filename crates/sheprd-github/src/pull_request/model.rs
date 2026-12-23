@@ -42,6 +42,26 @@ pub struct PullRequest {
     pub additions: u64,
     pub deletions: u64,
     pub changed_files: u64,
+    /// Total commits on the pull request branch, when reported by GitHub.
+    #[serde(default)]
+    pub commits_count: u64,
+    /// Total issue comments on the pull request, when reported by GitHub.
+    #[serde(default)]
+    pub comments_count: u64,
+    /// Total review threads on the pull request, when reported by GitHub.
+    #[serde(default)]
+    pub review_threads_total: u64,
+    /// Total review comments (including replies) summed across the sampled
+    /// review threads (up to the first 100 threads).
+    #[serde(default)]
+    pub review_comments_count: u64,
+    /// Unresolved review threads on the pull request (up to the first 100).
+    #[serde(default)]
+    pub review_threads_unresolved: u64,
+    /// True when GitHub reported more review threads than the first-100 sample,
+    /// so `review_threads_unresolved` is a lower bound rather than the full count.
+    #[serde(default)]
+    pub review_threads_truncated: bool,
     pub updated_at: String,
     pub merge_state_status: MergeState,
     #[serde(default)]
@@ -121,8 +141,8 @@ impl MergeMethod {
 /// GitHub's `PullRequestState`. A value this client does not know is not a
 /// lifecycle it can present, so `parse` rejects it as an identity failure
 /// rather than showing the PR as open.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "String")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(from = "String", into = "String")]
 pub enum State {
     Open,
     Closed,
@@ -138,6 +158,113 @@ impl From<String> for State {
             "CLOSED" => Self::Closed,
             "MERGED" => Self::Merged,
             _ => Self::Unknown,
+        }
+    }
+}
+
+impl From<State> for String {
+    fn from(state: State) -> Self {
+        match state {
+            State::Open => "OPEN",
+            State::Closed => "CLOSED",
+            State::Merged => "MERGED",
+            State::Unknown => "UNKNOWN",
+        }
+        .to_owned()
+    }
+}
+
+/// Compact persisted pull request summary, kept with a retained closed folder
+/// so its badge and GitHub link survive tab closure, branch deletion, and
+/// restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPullRequest {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub state: State,
+    #[serde(default)]
+    pub is_draft: bool,
+    #[serde(default)]
+    pub head_ref_name: String,
+    #[serde(default)]
+    pub base_ref_name: String,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub changed_files: u64,
+}
+
+impl SavedPullRequest {
+    pub fn from_pr(pr: &PullRequest) -> Self {
+        Self {
+            number: pr.number,
+            url: pr.url.clone(),
+            title: pr.title.clone(),
+            state: pr.state,
+            is_draft: pr.is_draft,
+            head_ref_name: pr.head_ref_name.clone(),
+            base_ref_name: pr.base_ref_name.clone(),
+            additions: pr.additions,
+            deletions: pr.deletions,
+            changed_files: pr.changed_files,
+        }
+    }
+
+    /// Rejects malformed or oversized persisted entries read from disk.
+    pub fn valid(&self) -> bool {
+        self.number > 0
+            && self.state != State::Unknown
+            && self.url.starts_with("https://")
+            && self.url.len() <= 2048
+            && !self
+                .url
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+            && self.title.chars().count() <= 512
+            && !self.title.chars().any(char::is_control)
+            && self.head_ref_name.len() <= 1024
+            && !self.head_ref_name.chars().any(char::is_control)
+            && self.base_ref_name.len() <= 1024
+            && !self.base_ref_name.chars().any(char::is_control)
+    }
+
+    pub fn to_pull_request(&self) -> PullRequest {
+        PullRequest {
+            number: self.number,
+            url: self.url.clone(),
+            title: self.title.clone(),
+            state: self.state,
+            is_draft: self.is_draft,
+            head_ref_name: self.head_ref_name.clone(),
+            base_ref_name: self.base_ref_name.clone(),
+            additions: self.additions,
+            deletions: self.deletions,
+            changed_files: self.changed_files,
+            commits_count: 0,
+            comments_count: 0,
+            review_threads_total: 0,
+            review_comments_count: 0,
+            review_threads_unresolved: 0,
+            review_threads_truncated: false,
+            updated_at: String::new(),
+            merge_state_status: MergeState::Unknown,
+            review_decision: ReviewDecision::None,
+            is_in_merge_queue: false,
+            checks_summary: "No checks reported".into(),
+            status_check_rollup: None,
+            head_repository_owner: Owner {
+                login: String::new(),
+            },
+            id: String::new(),
+            head_ref_oid: String::new(),
+            merge_methods: Vec::new(),
+            stack: None,
+            stack_entry: None,
+            queue: None,
+            merge_queue: false,
         }
     }
 }
@@ -260,7 +387,7 @@ pub(super) struct Check {
     #[serde(default)]
     status: CheckStatus,
     #[serde(default)]
-    conclusion: Outcome,
+    conclusion: Conclusion,
     /// A check run's id. For a GitHub Actions check it is also its job's id,
     /// which is how the job's log is read.
     #[serde(default, rename = "databaseId")]
@@ -284,8 +411,46 @@ impl Check {
     pub(super) fn outcome(&self) -> Outcome {
         match self.kind {
             CheckKind::StatusContext => self.state,
-            CheckKind::CheckRun if self.status == CheckStatus::Completed => self.conclusion,
+            CheckKind::CheckRun if self.status == CheckStatus::Completed => self.conclusion.outcome,
             CheckKind::CheckRun => Outcome::Pending,
+        }
+    }
+
+    /// How a failed check run was stopped, when it did not fail on its own.
+    fn stopped(&self) -> Option<Stopped> {
+        (self.outcome() == Outcome::Failed && self.kind == CheckKind::CheckRun)
+            .then_some(self.conclusion.stopped)
+            .flatten()
+    }
+}
+
+/// Why a check that counts as failed did not fail on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Someone, or a newer push, cancelled it.
+    Cancelled,
+    /// It ran past its time limit.
+    TimedOut,
+}
+
+/// A check run's conclusion: its [`Outcome`], and for a stopped run, why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "Option<String>")]
+struct Conclusion {
+    outcome: Outcome,
+    stopped: Option<Stopped>,
+}
+
+impl From<Option<String>> for Conclusion {
+    fn from(value: Option<String>) -> Self {
+        let stopped = match value.as_deref() {
+            Some("CANCELLED") => Some(Stopped::Cancelled),
+            Some("TIMED_OUT") => Some(Stopped::TimedOut),
+            _ => None,
+        };
+        Self {
+            outcome: value.into(),
+            stopped,
         }
     }
 }
@@ -303,6 +468,8 @@ fn actions_url(url: &str, web: &str) -> bool {
 pub struct CheckDetail<'a> {
     pub name: &'a str,
     pub outcome: Outcome,
+    /// Why a failed check stopped, when it did not fail on its own.
+    pub stopped: Option<Stopped>,
     /// The GitHub Actions job whose log can be read, if it has one.
     pub job: Option<u64>,
     pub url: Option<&'a str>,
@@ -530,6 +697,7 @@ impl PullRequest {
             .map(|check| CheckDetail {
                 name: &check.name,
                 outcome: check.outcome(),
+                stopped: check.stopped(),
                 job: check.job(web),
                 url: check.url.as_deref(),
             })
@@ -690,6 +858,47 @@ pub fn fixture() -> crate::Result<PullRequest> {
         pr
     })
     .ok_or(super::Error::Repository.into())
+}
+
+/// [`fixture`] ready to merge: every check passed and GitHub merges it
+/// cleanly.
+#[cfg(any(test, feature = "test-support"))]
+pub fn green_fixture() -> crate::Result<PullRequest> {
+    let mut pr = fixture()?;
+    pr.merge_state_status = MergeState::Clean;
+    pr.status_check_rollup = serde_json::from_value(serde_json::json!([
+        {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]))
+    .map_err(crate::Error::json)?;
+    Ok(pr)
+}
+
+/// [`fixture`] with GitHub Actions checks: one timed out, one failed, one
+/// running, and three passed.
+#[cfg(any(test, feature = "test-support"))]
+pub fn ci_fixture() -> crate::Result<PullRequest> {
+    let job =
+        |id: u64| format!("https://github.com/example/project/actions/runs/48213734697/job/{id}");
+    let run = |name: &str, status: &str, conclusion: Option<&str>, id: u64| {
+        serde_json::json!({"__typename": "CheckRun", "name": name, "status": status,
+            "conclusion": conclusion, "databaseId": id, "detailsUrl": job(id)})
+    };
+    let mut pr = fixture()?;
+    pr.status_check_rollup = serde_json::from_value(serde_json::json!([
+        run("lint", "COMPLETED", Some("SUCCESS"), 101),
+        run(
+            "Windows / test (x86_64-pc-windows-msvc)",
+            "COMPLETED",
+            Some("TIMED_OUT"),
+            102
+        ),
+        run("macOS / test", "COMPLETED", Some("SUCCESS"), 103),
+        run("CI gate", "COMPLETED", Some("FAILURE"), 104),
+        run("Android", "IN_PROGRESS", None, 105),
+        run("format", "COMPLETED", Some("SUCCESS"), 106),
+    ]))
+    .map_err(crate::Error::json)?;
+    Ok(pr)
 }
 
 /// The pull request number a `pr/<number>` fork branch name carries, if it is one.

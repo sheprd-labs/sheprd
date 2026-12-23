@@ -15,6 +15,10 @@ macro_rules! agents {
         impl Agent {
             pub const ALL: &[Self] = &[$(Self::$variant,)+];
 
+            /// Each agent's [`Self::name`], in [`Self::ALL`] order, for errors
+            /// that list the names a setting may hold.
+            pub const NAMES: &[&str] = &[$($name,)+];
+
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$variant => $name,)+
@@ -47,7 +51,7 @@ macro_rules! agents {
 agents! {
     // keep-sorted start
     Antigravity => "antigravity", "Antigravity", "run `agy acp --login` to sign in with Google", [("agy", "acp")];
-    Claude => "claude", "Claude", "run `claude` and use /login", [("claude-agent-acp"), ("npx", "-y", "@agentclientprotocol/claude-agent-acp")];
+    Claude => "claude", "Claude", "open a terminal, run `claude`, and use /login", [("claude-agent-acp"), ("npx", "-y", "@agentclientprotocol/claude-agent-acp")];
     Codex => "codex", "Codex", "run `codex login`", [("codex-acp"), ("npx", "-y", "@agentclientprotocol/codex-acp")];
     Copilot => "copilot", "Copilot", "run `copilot` and use /login, or for GitHub Enterprise `copilot login --host HOST` with GH_HOST set", [("copilot", "--acp")];
     Gemini => "gemini", "Gemini", "run `gemini` once to sign in", [("gemini", "--acp")];
@@ -105,4 +109,73 @@ impl Agent {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+/// The environment variable a chat carries its pi program choice in; unset
+/// or unknown, a Pi chat starts [`PiProgram::default`].
+pub const PI_PROGRAM_ENV: &str = "SHEPRD_PI_PROGRAM";
+
+/// Declares each pi-family program once: its variant, the program name and
+/// command that starts it, and how Settings titles it, in the order the
+/// picker lists them.
+macro_rules! pi_programs {
+    ($($(#[$attr:meta])* $variant:ident => $name:literal, $label:literal;)+) => {
+        /// Which pi-family program a Pi chat starts: pi itself, or a build
+        /// of pi under another name speaking its protocol.
+        #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+        pub enum PiProgram {
+            $($(#[$attr])* $variant,)+
+        }
+
+        impl PiProgram {
+            /// Every program, in the order pickers list them; the first is
+            /// the default a chat starts with.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            /// `ALL`'s names, for errors that list what a choice may say.
+            const NAMES: &'static [&'static str] = &[$($name,)+];
+
+            /// The program's name, which is also the command that starts it.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// How Settings titles it.
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+
+            /// The program `name` names.
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for PiProgram {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                let name = <std::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+                Self::from_name(&name)
+                    .ok_or_else(|| serde::de::Error::unknown_variant(&name, &Self::NAMES))
+            }
+        }
+    };
+}
+
+pi_programs! {
+    /// pi itself, the default.
+    #[default]
+    Pi => "pi", "Pi";
+    /// Pi-Bolt, a build of pi under its own name.
+    PiBolt => "pi-bolt", "Pi-Bolt";
+    /// pig, a build of pi under its own name.
+    Pig => "pig", "pig";
 }

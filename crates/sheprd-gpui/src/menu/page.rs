@@ -27,7 +27,6 @@ pub(crate) enum Page {
     Application,
     /// The one-time offer to move `Herdr.app` to `Sheprd.app`.
     AppRename,
-    AppUpdate,
     /// Approving an automation script, or enabling automations on a host.
     Automation,
     /// The account menu's Azure DevOps tokens, beside GitHub's and GitLab's.
@@ -42,6 +41,8 @@ pub(crate) enum Page {
     /// Go to Symbol and Go to File over the focused pane's checkout.
     CodeSearch,
     ConfirmClose,
+    /// Continuing a session someone shared in a new chat, from its link.
+    ContinueShare,
     /// A herdr-core tab's or pane's right-click menu.
     CoreMenu,
     /// Where a herdr-core pane can move: a new tab, or another tab.
@@ -52,6 +53,8 @@ pub(crate) enum Page {
     /// Confirming saved cloud devices a command named should be destroyed.
     #[cfg(feature = "cloud")]
     DestroyCloud,
+    /// Picks which transport route connects to a saved SSH device.
+    DeviceRoute,
     Devices,
     /// Groups a device by tag.
     DeviceTags,
@@ -79,11 +82,19 @@ pub(crate) enum Page {
     Keybinds,
     /// Confirming the processes chosen there should end.
     KillProcesses,
+    /// Inspecting a tab's active/waiting file locks with one-click force-unlock.
+    LockInspect,
+    /// Confirming another pane's file locks should be broken.
+    LockUnlock,
     Menu,
     /// Where the pane menu's pane can move: new places, then other tabs.
     MovePane,
     /// Where the tab menu's tab can move: a new workspace, then other workspaces.
     MoveTab,
+    /// Back or Forward history dropdown opened from the title bar navigation buttons.
+    NavigationHistory,
+    /// Centered launchpad modal for starting a chat, worktree, or terminal space.
+    NewSpace,
     /// Asks before opening a workspace for a checkout a link named.
     OpenCheckout,
     /// Asks before opening a terminal hyperlink with an unlisted scheme.
@@ -104,8 +115,8 @@ pub(crate) enum Page {
     PrQueue,
     /// The open pull request's checks and review conversation.
     PrReview,
-    /// Pairing a phone for remote control: the QR, then the approval.
-    RemoteControl,
+    /// Confirming old library copies should be removed.
+    PurgeLibrary,
     /// The title bar's list of paired phones, to disconnect one or pair
     /// another.
     RemoteDevices,
@@ -127,6 +138,13 @@ pub(crate) enum Page {
     RevokeDevice,
     /// Read-only session sharing dialog for a local chat pane.
     ShareSession,
+    /// The automations that run once per space, for the spaces picked in
+    /// the sidebar.
+    SpaceAutomations,
+    /// A sidebar group heading's menu: rename, mark, color, reorder, ungroup.
+    SpaceGroupMenu,
+    /// Moving a workspace into one of the sidebar's groups.
+    SpaceGroups,
     Tab,
     /// Moving a linked worktree to another host.
     Teleport,
@@ -183,6 +201,12 @@ pub(crate) enum WorkspaceMenuAction {
     GoToTeleported,
     /// Forget that this checkout's work was teleported away.
     ClearTeleported,
+    /// Forget a retained project: its row leaves Spaces until its folder is
+    /// opened again.
+    RemoveProject,
+    CopyBranch,
+    NewChat,
+    RevealFolder,
     Checkpoints,
     /// Send one prompt to several agents, or reopen their comparison.
     FanOut,
@@ -193,6 +217,8 @@ pub(crate) enum WorkspaceMenuAction {
     /// Build the repository's sandbox images ahead of a dispatch.
     #[cfg(feature = "cloud")]
     SandboxImages,
+    /// Put the workspace in one of the sidebar's groups, or take it out.
+    MoveToGroup,
     /// Silence the workspace's notifications, or let them through again.
     /// Drawn as the toggle in the popover's header rather than as a row, and
     /// applied at once: the mute belongs to this client, never the daemon.
@@ -210,6 +236,7 @@ impl Page {
                 | Self::Tab
                 | Self::RenameTab
                 | Self::MoveTab
+                | Self::NavigationHistory
                 | Self::Group
                 | Self::Pane
                 | Self::RenamePane
@@ -231,6 +258,9 @@ impl Page {
                 | Self::CoreMenu
                 | Self::CoreMove
                 | Self::RenameCore
+                | Self::SpaceAutomations
+                | Self::SpaceGroupMenu
+                | Self::SpaceGroups
         )
     }
 
@@ -242,6 +272,7 @@ impl Page {
             Self::Tab
                 | Self::RenameTab
                 | Self::MoveTab
+                | Self::NavigationHistory
                 | Self::Group
                 | Self::Pane
                 | Self::RenamePane
@@ -255,6 +286,9 @@ impl Page {
                 | Self::CoreMenu
                 | Self::CoreMove
                 | Self::RenameCore
+                | Self::SpaceAutomations
+                | Self::SpaceGroupMenu
+                | Self::SpaceGroups
         )
     }
 
@@ -313,8 +347,13 @@ impl WorkspaceMenuAction {
             Self::Teleport | Self::GoToTeleported => "icons/teleport.svg",
             Self::TeleportBack => "icons/teleport-back.svg",
             Self::ClearTeleported => "icons/close.svg",
+            Self::RemoveProject => "icons/close.svg",
+            Self::CopyBranch => "icons/copy.svg",
+            Self::NewChat => "icons/chat.svg",
+            Self::RevealFolder => "icons/external.svg",
             Self::Checkpoints => "icons/refresh.svg",
             Self::FanOut => "icons/fan-out.svg",
+            Self::MoveToGroup => "icons/star.svg",
             Self::Orchestrator => "icons/github.svg",
             #[cfg(feature = "cloud")]
             Self::SandboxImages => "icons/cloud/container.svg",
@@ -324,5 +363,18 @@ impl WorkspaceMenuAction {
             Self::Unmute => "icons/bell.svg",
             Self::PullRequest => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkspaceMenuAction;
+
+    #[test]
+    fn remove_project_uses_close_icon() {
+        assert_eq!(
+            WorkspaceMenuAction::RemoveProject.icon(),
+            Some("icons/close.svg")
+        );
     }
 }

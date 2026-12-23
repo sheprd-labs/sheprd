@@ -3,129 +3,22 @@ import SheprdTerminal
 import SwiftUI
 import UIKit
 
-/// Sends what is typed into one terminal, in order: one request at a
-/// time, with keys typed meanwhile gathered into the next, so fast
-/// typing neither reorders nor floods the computer.
-@MainActor
-@Observable
-final class TermTyping {
-    let key: PaneKey
-    /// Held by the key row: ctrl and alt for the next key, shift until
-    /// tapped off.
-    var modifiers: TermInput.Modifiers = []
-    private(set) var problem: String?
-    /// What was typed but is not on the screen yet.
-    private(set) var echo = TermEcho()
-    /// What an input method is composing, typed once a candidate is picked.
-    var composing = ""
-    private var pending: [Queued] = []
-    private var draining = false
-    private weak var fleet: Fleet?
-
-    init(key: PaneKey, fleet: Fleet) {
-        self.key = key
-        self.fleet = fleet
-    }
-
-    /// Typed text, with the held modifiers, which are then released. The
-    /// keyboard has already applied its own shift.
-    func type(_ text: String) {
-        enqueue(TermInput.sends(for: text, modifiers: modifiers.subtracting(.shift)))
-        modifiers = modifiers.afterKey
-    }
-
-    /// A named key (`esc`, `up`) or a combination (`ctrl+c`), with the held
-    /// modifiers added.
-    func press(_ name: String) {
-        enqueue([.keys([TermInput.pressed(name, held: modifiers)])])
-        modifiers = modifiers.afterKey
-    }
-
-    /// Pastes `text` whole, over as many requests as it takes; text past
-    /// what one paste may send is refused rather than cut off. `done` hears
-    /// whether all of it reached the terminal, so a caller can keep what
-    /// failed to arrive.
-    func paste(_ text: String, done: ((Bool) -> Void)? = nil) {
-        guard !text.isEmpty else { return }
-        guard text.utf8.count <= TermInput.maxPasted else {
-            problem = "That text is too long to paste; the limit is 1 MB."
-            done?(false)
-            return
-        }
-        enqueue(TermInput.pastes(for: text), done: done)
-    }
-
-    /// `done` is called once, after the last of `sends` is delivered or
-    /// dropped.
-    private func enqueue(_ sends: [TermInput.Send], done: ((Bool) -> Void)? = nil) {
-        for (index, send) in sends.enumerated() {
-            echo.queue(send, at: .now)
-            let last = index == sends.count - 1
-            // Keys typed while a request is out join the last batch.
-            if case let .keys(more) = send, let queued = pending.last, queued.done == nil, case let .keys(keys) = queued.send,
-               keys.count + more.count <= TermInput.maxKeys {
-                pending[pending.count - 1] = Queued(send: .keys(keys + more), done: last ? done : nil)
-            } else {
-                pending.append(Queued(send: send, done: last ? done : nil))
-            }
-        }
-        guard !draining else { return }
-        draining = true
-        Task { await drain() }
-    }
-
-    private func drain() async {
-        defer { draining = false }
-        while !pending.isEmpty, let fleet {
-            let queued = pending.removeFirst()
-            let send = queued.send
-            let pane = key.pane
-            switch send {
-            case let .keys(keys): echo.sending(keys.count, at: .now)
-            case .paste: echo.sending(1, at: .now)
-            }
-            do {
-                try await fleet.call(key.device) { client, token in
-                    switch send {
-                    case let .keys(keys): try await client.termKeys(keys, pane: pane, bearer: token)
-                    case let .paste(text): try await client.termPaste(text, pane: pane, bearer: token)
-                    }
-                }
-                problem = nil
-                echo.delivered(at: .now)
-                queued.done?(true)
-                Task { [weak self] in
-                    // Typing since pushes this back: a later delivery
-                    // tries again after its own wait.
-                    try? await Task.sleep(for: TermEcho.quiet)
-                    self?.echo.settle(at: .now)
-                }
-            } catch {
-                // What failed is dropped rather than replayed later into
-                // a screen that has moved on.
-                problem = error.localizedDescription
-                queued.done?(false)
-                for dropped in pending { dropped.done?(false) }
-                pending.removeAll()
-                echo.clear()
-            }
-        }
-    }
-}
-
-/// One request's worth of input, and who waits to hear it arrived.
-private struct Queued {
-    var send: TermInput.Send
-    var done: ((Bool) -> Void)?
-}
-
 /// What was typed but is not on the screen yet, above the key rows: its
 /// end, dotted, as the terminal never draws text.
 struct TermEchoStrip: View {
     let text: String
+    /// It has not left the phone: the computer is out of reach, or the
+    /// person has yet to send it.
+    var waiting = false
 
     var body: some View {
         HStack(spacing: 0) {
+            if waiting {
+                // Arrows and pastes show no text of their own, so the
+                // words also say that something waits.
+                Label("Waiting", systemImage: "clock").font(.footnote).padding(.trailing, 8)
+                    .fixedSize()
+            }
             Text(text).underline(pattern: .dot)
             Text("▏").foregroundStyle(.tint)
         }
@@ -138,7 +31,8 @@ struct TermEchoStrip: View {
         // Part of the key rows below, not the terminal above: its own
         // background keeps it legible over a light themed program.
         .background(.bar)
-        .accessibilityLabel("Typed, not on the screen yet: \(text)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(waiting ? "Waiting to be sent: \(text)" : "Typed, not on the screen yet: \(text)")
     }
 }
 
@@ -175,7 +69,7 @@ struct TermKeyRows: View {
         // Under the keyboard too: its rounded top corners would otherwise
         // show the window's light background beside the dark rows.
         .background { Rectangle().fill(.bar).ignoresSafeArea() }
-        .haptic(.selection, trigger: typing.modifiers)
+        .haptic(.selection, trigger: typing.latch)
     }
 
     /// The keyboard's own mic cannot reach a terminal, which has no text
@@ -197,12 +91,15 @@ struct TermKeyRows: View {
         TermKeyRow { content() }
     }
 
-    /// Its keys go out together; a held ctrl or alt is for the first.
+    /// Its keys go out together; a held ctrl or alt is for the first,
+    /// a locked one for them all.
     @ViewBuilder
     private func termKey(_ key: TermKey) -> some View {
         switch key.special {
         case .dictation:
             dictationButton
+        case .joystick:
+            TermJoystickControl(typing: typing)
         case .keyboard:
             keyButton(keyboard ? "⌨︎↓" : "⌨︎", repeats: false) { keyboard.toggle() }
                 .accessibilityLabel(keyboard ? "Hide keyboard" : "Show keyboard")
@@ -240,15 +137,29 @@ struct TermKeyRows: View {
     }
 
     private func modifier(_ label: String, _ flag: TermInput.Modifiers) -> some View {
-        let held = typing.modifiers.contains(flag)
-        return Button {
-            if held { typing.modifiers.remove(flag) } else { typing.modifiers.insert(flag) }
-        } label: {
-            TermKeyCap(label: TermKey.modifier(label, symbols: model.termKeys.symbols), modifier: true, held: held)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(held ? .isSelected : [])
+        let held = typing.latch.active.contains(flag)
+        let locked = typing.latch.locked.contains(flag)
+        return TermKeyCap(label: TermKey.modifier(label, symbols: model.termKeys.symbols), modifier: true, held: held, locked: locked)
+            .contentShape(.rect)
+            .gesture(TermQuickTap { typing.latch.tap(flag, at: .now) })
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { typing.latch.tap(flag, at: .now) }
+            .accessibilityLabel(label)
+            .accessibilityValue(locked ? Text("Locked") : Text(verbatim: ""))
+            .accessibilityAddTraits(held ? .isSelected : [])
+    }
+}
+
+/// Each tap as it comes: a SwiftUI button drops the second of two quick
+/// ones, which is the one that locks.
+private struct TermQuickTap: UIGestureRecognizerRepresentable {
+    let action: () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer { UITapGestureRecognizer() }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        if recognizer.state == .ended { action() }
     }
 }
 
@@ -275,25 +186,103 @@ struct TermKeyCap: View {
     /// The modifiers are bolder, and filled while held.
     var modifier = false
     var held = false
+    /// Held until tapped again: underlined, as Shift's caps lock is.
+    var locked = false
 
     var body: some View {
         Text(label).font(.system(.callout, design: .monospaced).weight(modifier ? .semibold : .medium))
             .foregroundStyle(held ? AnyShapeStyle(.white) : AnyShapeStyle(tint ?? .primary))
             .termKeyFace(held: held)
+            .overlay(alignment: .bottom) {
+                if locked {
+                    Capsule().fill(.white).frame(width: Tokens.Space.xl, height: Tokens.Space.xxs).padding(.bottom, Tokens.Space.xs)
+                }
+            }
+    }
+}
+
+/// The arrow joystick at work (`TermJoystick`): it takes the touch at once,
+/// so a drag from it moves neither the key row nor anything else, and sends
+/// arrows as keys pressed one by one. A tap alone does nothing.
+private struct TermJoystickControl: View {
+    let typing: TermTyping
+    @State private var driver = TermJoystickDriver()
+
+    var body: some View {
+        TermJoystickKey(direction: driver.direction, held: driver.held)
+            .gesture(TermLongPress(duration: 0) { state, point in driver.touch(state, at: point, typing: typing) })
+            .onDisappear { driver.stop() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Arrow Joystick")
+            .accessibilityActions {
+                Button("Up") { typing.press("up") }
+                Button("Down") { typing.press("down") }
+                Button("Left") { typing.press("left") }
+                Button("Right") { typing.press("right") }
+            }
+    }
+}
+
+@MainActor
+@Observable
+final class TermJoystickDriver {
+    private(set) var direction: TermJoystick.Direction?
+    private(set) var held = false
+    @ObservationIgnored private var stick = TermJoystick()
+    @ObservationIgnored private var from: CGPoint?
+    @ObservationIgnored private var sending: Task<Void, Never>?
+
+    func touch(_ state: UIGestureRecognizer.State, at point: CGPoint, typing: TermTyping) {
+        switch state {
+        case .began:
+            stop()
+            from = point
+            held = true
+        case .changed:
+            guard let from else { return }
+            if stick.move(to: CGSize(width: point.x - from.x, height: point.y - from.y)) { Feedback.shared.touch(.select) }
+            if direction != stick.direction { direction = stick.direction }
+            send(to: typing)
+        default:
+            stop()
+        }
+    }
+
+    /// The finger lifted, the touch was taken away, or the terminal left.
+    func stop() {
+        sending?.cancel()
+        sending = nil
+        stick.end()
+        from = nil
+        direction = nil
+        held = false
+    }
+
+    private func send(to typing: TermTyping) {
+        guard sending == nil, stick.direction != nil else { return }
+        sending = Task { [weak self] in
+            while !Task.isCancelled, let self, let due = stick.due(at: .now) {
+                if let arrow = stick.arrow(at: .now, unsent: typing.pendingKeys) { typing.press(arrow.key) }
+                // Looks again soon: the finger may move further meanwhile.
+                let now = ContinuousClock.now
+                try? await Task.sleep(until: min(max(due, now.advanced(by: .milliseconds(5))), now.advanced(by: .milliseconds(15))), clock: .continuous)
+            }
+            if !Task.isCancelled { self?.sending = nil }
+        }
     }
 }
 
 extension View {
     /// A key's size and fill: about as narrow as a keyboard's letter key,
     /// so a row holds about ten, and wider to fill a row that holds them.
-    func termKeyFace(held: Bool = false) -> some View {
+    func termKeyFace(held: Bool = false, in shape: some Shape = .rect(cornerRadius: 8)) -> some View {
         frame(minWidth: 24, minHeight: 34)
             // Never narrower than its label, so a filled row shares only
             // the room left over and `shift` stays on one line.
             .fixedSize(horizontal: true, vertical: false)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 4)
-            .background(held ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary), in: .rect(cornerRadius: 8))
+            .background(held ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary), in: shape)
     }
 }
 
@@ -303,16 +292,20 @@ extension View {
 /// text (`TermInputView+TextInput.swift`) and type what they commit.
 struct TermKeyboard: UIViewRepresentable {
     let typing: TermTyping
+    /// The terminal's cell on screen, which a cursor drag steps by.
+    let cell: CGSize
     @Binding var shown: Bool
 
     func makeUIView(context: Context) -> TermInputView {
         let view = TermInputView()
         view.typing = typing
+        view.cell = cell
         return view
     }
 
     func updateUIView(_ view: TermInputView, context: Context) {
         view.typing = typing
+        view.cell = cell
         if shown, !view.isFirstResponder {
             DispatchQueue.main.async { view.becomeFirstResponder() }
         } else if !shown, view.isFirstResponder {
@@ -326,6 +319,9 @@ final class TermInputView: UIView {
     var composition = TermComposition() {
         didSet { typing?.composing = composition.marked }
     }
+    var cell = CGSize(width: 8, height: 16)
+    /// Holding the spacebar moves the cursor (`updateFloatingCursor`).
+    var drag = TermCursorDrag()
     var markedTextStyle: [NSAttributedString.Key: Any]?
     weak var inputDelegate: (any UITextInputDelegate)?
     lazy var tokenizer: any UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)

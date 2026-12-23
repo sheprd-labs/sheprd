@@ -41,6 +41,8 @@ fn addresses_that_are_not_a_github_pull_request_are_refused() {
         "https://github.com/o/r/pull/12abc",
         "https://github.com/o/r/pull/99999999999999999999999",
         "https://github.com/-o/r/pull/1",
+        "https://github.com/_o/r/pull/1",
+        "https://github.com/o_/r/pull/1",
         "https://github.com/o/../pull/1",
         "https://github.com/o/r r/pull/1",
         "https://github.com/o/r/pull/1 and more",
@@ -50,6 +52,13 @@ fn addresses_that_are_not_a_github_pull_request_are_refused() {
     }
     let long = format!("https://github.com/{}/r/pull/1", "o".repeat(40));
     assert_eq!(PullRequest::parse(&long), None);
+}
+
+#[test]
+fn an_enterprise_managed_user_owns_pull_requests() {
+    let pull = PullRequest::parse("https://github.com/mona_octocorp/hub/pull/2681").unwrap();
+    assert_eq!(pull.repo, "mona_octocorp/hub");
+    assert_eq!(pull.number, 2681);
 }
 
 #[test]
@@ -158,5 +167,42 @@ fn pull_requests_read_from_older_and_newer_programs() {
         Command::AddPullRequest {
             url: "https://github.com/o/r/pull/3".to_owned()
         }
+    );
+}
+
+#[test]
+fn pull_requests_other_than_the_checkouts_are_only_mentioned() {
+    let mut transcript = Transcript::new("Claude");
+    for pull in [
+        pull("o/r", 1, &[PullRequestAction::Viewed]),
+        pull("o/r", 2, &[PullRequestAction::Pushed]),
+        pull("o/r", 3, &[]),
+        pull("o/r", 4, &[PullRequestAction::Viewed]),
+    ] {
+        add(&mut transcript, pull).unwrap();
+    }
+    fn numbers<'a>(pulls: impl Iterator<Item = &'a PullRequest>) -> Vec<u64> {
+        pulls.map(|pull| pull.number).collect()
+    }
+    let own = pull("O/R", 2, &[]);
+    assert_eq!(
+        numbers(transcript.mentioned_pull_requests(Some(&own))),
+        [4, 3, 1]
+    );
+    assert_eq!(
+        numbers(transcript.mentioned_pull_requests(None)),
+        [4, 3, 2, 1]
+    );
+    assert_eq!(numbers(transcript.worked_pull_requests()), [2, 3]);
+    // Doing something to one makes it work of the agent's, in its place.
+    add(
+        &mut transcript,
+        pull("o/r", 1, &[PullRequestAction::Reviewed]),
+    )
+    .unwrap();
+    assert_eq!(numbers(transcript.worked_pull_requests()), [1, 2, 3]);
+    assert_eq!(
+        serde_json::to_value(PullRequestAction::Viewed).unwrap(),
+        "viewed"
     );
 }

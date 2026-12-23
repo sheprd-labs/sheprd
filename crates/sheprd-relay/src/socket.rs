@@ -14,8 +14,15 @@
 //! 3. Relay: `{"t":"ready","route"}`, or a close code.
 //! 4. Listener, any time: `{"t":"dial_keys","keys":[…]}` or
 //!    `{"t":"pairing_key","key","seconds"}`; relay: `{"t":"status","status"}`.
+//!    Either message may carry an `"id"` ([`Id`]), which the status echoes;
+//!    a relay older than ids ignores it and echoes nothing.
 //! 5. Relay, per dial: `{"t":"incoming","session","key"}`; the listener
 //!    opens `GET /v1/accept/{session}`.
+//! 6. Web shares ([`crate::web_share`]): the listener sends
+//!    `{"t":"web","on"}` and `{"t":"acme_txt","value"}` (`null` clears it),
+//!    each answered with a status. With web shares on, the relay sends
+//!    `{"t":"incoming_web","session","visitor"}` for each browser, and the
+//!    accepted socket carries the visitor's TLS bytes.
 //!
 //! Dialer, on `GET /v1/dial/{route}`:
 //!
@@ -26,6 +33,7 @@
 
 use crate::{
     RouteId,
+    web_share::AcmeValue,
     wire::{KEY_LEN, Key, MAX_DIAL_KEYS, MAX_PAIRING_SECS, Message, SIGNATURE_LEN, Status},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -48,14 +56,47 @@ pub enum ToPeer {
     Challenge { nonce: String, version: u8 },
     /// A dialer waits: open `/v1/accept/{session}`. `key` is the dialer's.
     Incoming { key: String, session: String },
+    /// A browser reached one of this listener's web shares: open
+    /// `/v1/accept/{session}` for its TLS bytes. `visitor` is its address
+    /// and port, as `203.0.113.7:51000` or `[2001:db8::7]:51000`.
+    IncomingWeb { session: String, visitor: String },
     /// Listening on `route`.
     Ready { route: String },
-    /// The answer to a dial or a listener's message.
-    Status { status: Status },
+    /// The answer to a dial or a listener's message, with the message's
+    /// [`Id`] when it carried one.
+    Status {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
+        status: Status,
+    },
+}
+
+/// A listener's name for one of its messages, echoed in the relay's status
+/// so a client with several in flight can tell the answers apart: a number,
+/// or text of at most [`MAX_ID`] bytes.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Id {
+    Number(u64),
+    Text(String),
+}
+
+/// The longest text [`Id`] the relay echoes.
+pub const MAX_ID: usize = 64;
+
+impl Id {
+    /// Whether the relay echoes this id: any number, or short text.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Number(_) => true,
+            Self::Text(text) => text.len() <= MAX_ID,
+        }
+    }
 }
 
 /// A peer's proof: the first thing it sends.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Hello {
     /// The SEC1 compressed public key, base64url.
     pub key: String,
@@ -64,6 +105,14 @@ pub struct Hello {
     /// The listen token, when the relay asks for one. Dialers send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for Hello {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hello")
+            .field("has_token", &self.token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Hello {
@@ -85,33 +134,76 @@ impl Hello {
 #[serde(rename_all = "snake_case", tag = "t")]
 pub enum FromListener {
     /// The keys allowed to dial, base64url, replacing the previous set.
-    DialKeys { keys: Vec<String> },
+    DialKeys {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
+        keys: Vec<String>,
+    },
     /// A key allowed one dial within `seconds`, for pairing.
-    PairingKey { key: String, seconds: u16 },
+    PairingKey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
+        key: String,
+        seconds: u16,
+    },
+    /// Whether browsers may reach this listener's web shares.
+    Web {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
+        on: bool,
+    },
+    /// The DNS-01 value to serve for this listener's host, or `null`.
+    AcmeTxt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
+        value: Option<String>,
+    },
 }
 
 impl FromListener {
-    /// The same message as `wire` carries it, when it is within bounds.
+    /// The id the status answering this message echoes, if it has one.
+    #[must_use]
+    pub fn id(&self) -> Option<&Id> {
+        match self {
+            Self::DialKeys { id, .. }
+            | Self::PairingKey { id, .. }
+            | Self::Web { id, .. }
+            | Self::AcmeTxt { id, .. } => id.as_ref(),
+        }
+    }
+
+    /// The same message as `wire` carries it, when it is within bounds,
+    /// its id included.
     #[must_use]
     pub fn decode(&self) -> Option<Message> {
+        if !self.id().is_none_or(Id::is_valid) {
+            return None;
+        }
         let key = |text: &str| -> Option<Key> {
             let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
             (bytes.len() == KEY_LEN).then(|| bytes.try_into().ok())?
         };
         match self {
-            Self::DialKeys { keys } if keys.len() <= MAX_DIAL_KEYS => keys
+            Self::DialKeys { keys, .. } if keys.len() <= MAX_DIAL_KEYS => keys
                 .iter()
                 .map(|text| key(text))
                 .collect::<Option<Vec<_>>>()
                 .map(Message::DialKeys),
             Self::DialKeys { .. } => None,
-            Self::PairingKey { key: text, seconds } => {
+            Self::PairingKey {
+                key: text, seconds, ..
+            } => {
                 ((1..=MAX_PAIRING_SECS).contains(seconds)).then_some(())?;
                 Some(Message::PairingKey {
                     key: key(text)?,
                     seconds: *seconds,
                 })
             }
+            Self::Web { on, .. } => Some(Message::Web(*on)),
+            Self::AcmeTxt { value: None, .. } => Some(Message::AcmeTxt(None)),
+            Self::AcmeTxt {
+                value: Some(value), ..
+            } => Some(Message::AcmeTxt(Some(AcmeValue::parse(value)?))),
         }
     }
 }
@@ -132,4 +224,29 @@ pub fn listen_signed(host: &str, nonce: &[u8; NONCE_LEN]) -> Vec<u8> {
 #[must_use]
 pub fn dial_signed(host: &str, nonce: &[u8; NONCE_LEN], route: &RouteId) -> Vec<u8> {
     proof(DIAL_CONTEXT, host, nonce, route.as_bytes())
+}
+
+/// WebSocket close codes a peer may see from the relay, in the private
+/// range. QUIC peers get [`crate::wire::code`] instead.
+pub mod code {
+    /// The other side closed or broke.
+    pub const PEER_GONE: u16 = 4000;
+    /// No route by that name, or no listener on it.
+    pub const OFFLINE: u16 = 4404;
+    /// Nothing crossed the session for the idle timeout.
+    pub const IDLE: u16 = 4408;
+    /// Another socket proved the same key and took over the route.
+    pub const REPLACED: u16 = 4409;
+    /// The session reached its longest allowed length.
+    pub const EXPIRED: u16 = 4410;
+    /// A text frame, or a frame larger than allowed.
+    pub const PROTOCOL: u16 = 4400;
+    /// The listener's proof or token was refused.
+    pub const REFUSED: u16 = 4401;
+    /// The relay holds as many listeners as it may.
+    pub const FULL: u16 = 4503;
+    /// The listener stopped allowing the dial key this session used.
+    pub const REVOKED: u16 = 4403;
+    /// One side's address was banned for misbehaving.
+    pub const BANNED: u16 = 4429;
 }

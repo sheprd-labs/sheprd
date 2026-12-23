@@ -11,7 +11,7 @@ use crate::code_server::{
     token,
 };
 use crate::{
-    browser::{EMBEDDED, WebUrl},
+    browser::{WebUrl, embedded},
     config::{CodeConfig, CodeMode},
 };
 use gpui::{App, Global};
@@ -80,7 +80,7 @@ impl Startup {
     /// its pages are not closed meanwhile.
     pub(crate) fn url<'a>(&'a self, code: &'a CodeConfig) -> Option<&'a WebUrl> {
         match self {
-            Self::Address => code.url.as_ref(),
+            Self::Address => code.address(),
             Self::Ready { url, .. } => Some(url),
             Self::Starting { url } | Self::Failed { url, .. } => url.as_ref(),
             Self::Finding | Self::Missing | Self::Consent | Self::Idle => None,
@@ -221,7 +221,7 @@ impl Launcher {
             })
         })
         .detach();
-        if !EMBEDDED {
+        if !embedded() {
             return;
         }
         cx.global_mut::<Self>().cli = Cli::Finding;
@@ -289,13 +289,13 @@ impl Launcher {
     pub(crate) fn startup(cx: &App, code: &CodeConfig) -> Startup {
         match cx.try_global::<Self>() {
             Some(launcher) => startup(
-                EMBEDDED,
+                embedded(),
                 code,
                 &launcher.cli,
                 launcher.server.is_some(),
                 launcher.report.as_ref(),
             ),
-            None => startup(EMBEDDED, code, &Cli::Missing, false, None),
+            None => startup(embedded(), code, &Cli::Missing, false, None),
         }
     }
 
@@ -316,7 +316,7 @@ impl Launcher {
                 return;
             }
         };
-        let Some(plan) = plan(EMBEDDED, code, &launcher.cli, token_file) else {
+        let Some(plan) = plan(embedded(), code, &launcher.cli, token_file) else {
             return;
         };
         let launcher = cx.global_mut::<Self>();

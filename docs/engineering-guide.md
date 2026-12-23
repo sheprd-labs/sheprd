@@ -110,10 +110,23 @@ agents in Herdr panes can use what only this client shows or keeps
 - Queue success is not daemon acknowledgement. Keep names such as `last_queued_options` honest and include cell pixel metrics in resize comparisons.
 - Use the same geometry for painting, hit testing, and IME placement. Popup input and composition bounds must target the popup, not the underlying pane.
 - Keep glyph visibility separate from decorations: spaces and wide-character continuation cells may still need underline/strikethrough painting.
+- In a desktop modal, route a fresh Enter press to the enabled default button and Escape to Cancel or Close. If a command or background event can open a consequential confirmation, require F6 to focus its affirmative button first. Use the same validation for keyboard and pointer activation.
 - Preserve menu input isolation, focus behavior, Unicode composition, and semantic input routing. Do not synthesize terminal keys for operations with endpoint API methods.
 - Activity indicators come from the daemon's snapshot, not guessed terminal output or a client-local seen ledger. Every client shows the same dot; do not reintroduce per-client acknowledgement without asking. Unread agents are the one read state, and it is not per client: each host's `sheprd-remote-control` keeps it (`control::read`), so every desktop and phone shows the same unread dots.
 - Animate UI that appears, disappears, moves, or changes in response to a click or hover when motion helps the user follow it: tabs, panels, popovers, revealed controls. Animate both ways, so what slides in slides back out, and reverse from where it is when interrupted. Skip it where motion would only delay the result, such as typing, scrolling content, or terminal output.
 - Time animations through `crate::motion`: read `motion::now()` instead of `Instant::now()` for start stamps and progress, pass GPUI `Animation` lengths through `motion::duration`, and prefer `motion::ENTER`/`LEAVE`, `progress`, and `Toggle` over new curves and constants. That keeps motion consistent and lets QA > Slow Animations slow every animation tenfold.
+
+## UI Feedback
+
+These rules apply to the desktop (GPUI) and iOS (SwiftUI) apps alike. A user must never wonder whether a tap, click, or key press registered.
+
+- Acknowledge every action on the next frame, within 50 ms and never later than 200 ms. Change local state before any await, socket round trip, or daemon reply: a pressed or disabled control, a row inserted in a pending state, a sheet that opens at once. Waiting for the server before anything changes on screen is a bug.
+- Show the result where it will land. Creating a workspace or worktree, for example, inserts the new row at once, marked as being created, instead of leaving the list unchanged until the daemon reports it.
+- Work that can last longer than about one second shows what it is doing: named steps (such as "Fetching origin", "Creating worktree", "Starting agent") or real progress when it is known. A bare spinner is acceptable only for work that is short or has no measurable steps. Send step updates from the daemon or worker. Do not guess them from timers.
+- Pending state always ends. On failure, replace it with the error in place and keep what the user entered so they can retry. Never silently drop the pending row or revert it. On cancel or disconnect, clear it the same way.
+- Prevent double submission while an action is pending, and keep the rest of the UI usable.
+- To avoid flicker, an indicator for fast work may wait until about 150 ms before appearing, but the immediate acknowledgement above may not. Once shown, keep it long enough to read rather than flashing it for one frame.
+- Test that the action handler sets the pending state synchronously, before the request completes, and that a failure clears it with an error.
 
 ## Protocol And Safety
 
@@ -182,7 +195,11 @@ requested or needed to investigate a specific failure. Report what ran and
 what was deferred to CI.
 
 - For linking, startup, or packaging changes, rely on CI build and CLI smoke checks; use `just test-build` locally when requested or needed to investigate a failure.
-- The `windows` CI job checks formatting, lints every target and feature, and
+- The `source-checks` CI job runs what no platform changes once, on Linux:
+  formatting, file sizes, sorted regions, translations, design tokens, and the
+  release script and update manifest tests. Those last script tests repeat on
+  macOS on `main` and in the merge queue.
+- The `windows` CI job lints every target and feature, and
   runs workspace tests with default and all features, including headless UI and
   CLI tests, split like `checks` into parallel `default` and `all` legs. The
   `windows-native` job runs `live_gui` (the `test-gui` and `test-sidebar`
@@ -206,7 +223,17 @@ what was deferred to CI.
   selection itself, or carries the `windows`, `macos`, or `full-ci` label,
   run every platform over the whole workspace, except that such a pull
   request runs Windows only for what a Windows build reads: not for macOS
-  files, `cfg` gates naming only macOS or Apple, or the `macos` label. The
+  files, `cfg` gates naming only macOS or Apple, or the `macos` label. Even
+  then it leaves the Windows ARM64 and macOS all-features legs to the merge
+  queue and `main`, unless it carries the `full-ci` label (a fork's never
+  runs the macOS one). A merge does not cancel the CI run in progress on
+  `main`; the newest commit runs after it. The
+  Android release APK and Play bundle build on `main`, not on pull requests.
+  The full dependency advisory check runs there and weekly; a pull request
+  fails only for advisories its base does not have
+  (`scripts/check-new-advisories.py`).
+  A merge outside CI's `paths` (documentation, the phone apps, the websites)
+  runs no CI on `main`; every other merge also publishes a desktop beta. The
   Nix flake builds on pull requests only when the flake or the toolchain pin
   changes, and on `main` and every release otherwise.
 - macOS jobs, and the ARM64 Linux legs, run on our own machines when the
@@ -244,12 +271,14 @@ just test-core /absolute/path/to/herdr-core
 just test-gui /absolute/path/to/herdr
 just test-sidebar
 just test-perf
+just test-demo
 ```
 
 - Live tests require an explicitly selected `HERDR_TEST_BINARY`; never fall back to discovering a user's daemon.
 - Reuse the shared sandbox: private unique short directory, cleared environment, isolated HOME/XDG/config/socket paths, and explicit desktop-variable allowlist for GUI children only.
 - Kill and wait only for exact children created by the test, before removing their sandbox. Never use `server stop`, process-name matching, or process-group kills. The one exception is herdr-core: its terminals live in holder processes the core starts, so `just test-core` ends them with `herdr-core server stop` against the sandbox's private `HC_SOCKET`, then reaps its own `serve` child.
 - `HERDR_TEST_TMPDIR`, when set, must point to an existing parent short enough for Unix socket paths.
+- `just test-demo` opens a demo (`docs/demo-mode-plan.md`) in a private state folder, shows every activity bar panel and tab, and fails if the demo started a process or opened a network socket. A new activity bar panel or background worker must keep it passing.
 - Native/sidebar/performance tests open windows and need an active desktop. State explicitly when these checks were not run; do not describe headless tests as native end-to-end verification.
 
 ## Git And Handoff

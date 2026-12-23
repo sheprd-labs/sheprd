@@ -110,7 +110,7 @@ impl Store {
     /// id yet is left out ([`Self::name_shared_tabs`]).
     pub(crate) fn shared_view(&self, scope: &Scope) -> View {
         let workspaces: Vec<spaces::Workspace> = self
-            .kept_workspaces(scope)
+            .shared_workspaces(scope)
             .map(|workspace| spaces::Workspace {
                 cwd: workspace.cwd.clone(),
                 custom: workspace.custom,
@@ -132,6 +132,7 @@ impl Store {
         self.in_scope(scope).any(|tab| {
             tab.space.is_none()
                 && drives(tab)
+                && !super::is_herdr_app(&tab.workspace_id)
                 && self.kept_workspace(scope, &tab.workspace_id).is_some()
         })
     }
@@ -145,7 +146,7 @@ impl Store {
         mut new_id: impl FnMut() -> String,
     ) -> bool {
         let kept: HashSet<String> = self
-            .kept_workspaces(scope)
+            .shared_workspaces(scope)
             .map(|workspace| workspace.id.clone())
             .collect();
         let mut named = false;
@@ -165,14 +166,28 @@ impl Store {
         named
     }
 
-    /// What `scope`'s document held when last read; empty when the app
-    /// never read it.
-    pub(crate) fn synced(&self, scope: &Scope) -> Option<&Synced> {
-        self.synced.get(scope.as_str())
+    /// `scope`'s kept workspaces the document holds: all but the Herdr
+    /// desktop app's spaces, which that app keeps.
+    fn shared_workspaces<'a>(
+        &'a self,
+        scope: &'a Scope,
+    ) -> impl Iterator<Item = &'a sheprd_session::SavedWorkspace> + 'a {
+        self.kept_workspaces(scope)
+            .filter(|workspace| !super::is_herdr_app(&workspace.id))
     }
 
+    /// What `key`'s document held when last read; empty when the app
+    /// never read it.
+    pub(crate) fn synced_key(&self, key: &str) -> Option<&Synced> {
+        self.synced.get(key)
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_synced(&mut self, scope: &Scope, synced: Option<Synced>) {
-        let key = scope.as_str();
+        self.set_synced_key(scope.as_str(), synced);
+    }
+
+    pub(crate) fn set_synced_key(&mut self, key: &str, synced: Option<Synced>) {
         if self.synced.get(key) == synced.as_ref() {
             return;
         }

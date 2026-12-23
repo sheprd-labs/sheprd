@@ -24,7 +24,7 @@ fn the_ports_section_and_its_question_show_only_messages_under_en_xa() {
         });
         cx.simulate_resize(size(px(1100.), px(700.)));
         draw(cx);
-        recorder.take();
+        recorder.baseline();
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.show_activity_panel(ActivityPanel::Ports, window, cx)
@@ -35,16 +35,27 @@ fn the_ports_section_and_its_question_show_only_messages_under_en_xa() {
         let data = [
             "node".to_owned(),
             "vite".to_owned(),
+            "/home/dev/app".to_owned(),
             "node /home/dev/app/node_modules/.bin/vite".to_owned(),
             "localhost:3000".to_owned(),
             "localhost:8080".to_owned(),
             // Truncating a line measures its first character alone.
             "v".to_owned(),
             "n".to_owned(),
+            "l".to_owned(),
         ];
         assert_translated("Ports", &recorder.take(), &data);
 
-        recorder.take();
+        // Open the slide-over inspector pane and confirm every label is translated.
+        recorder.baseline();
+        let first_row = cx.debug_bounds("local-port-0").unwrap().center();
+        cx.simulate_click(first_row, gpui::Modifiers::default());
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+        assert!(cx.debug_bounds("local-ports-inspector").is_some());
+        assert_translated("Ports > Inspector", &recorder.take(), &data);
+
+        recorder.baseline();
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.ask_to_signal_ports(
@@ -64,11 +75,11 @@ fn the_ports_section_and_its_question_show_only_messages_under_en_xa() {
         // Windows shows only that the section is unsupported.
         #[cfg(unix)]
         {
-            recorder.take();
+            recorder.baseline();
             cx.update(|window, cx| {
                 view.update(cx, |view, cx| {
                     view.dismiss_menu(window, cx);
-                    view.local_ports.seed_error(Error::Tool.into());
+                    view.local_ports.seed_error(scan_failure());
                     cx.notify();
                 })
             });
@@ -76,7 +87,7 @@ fn the_ports_section_and_its_question_show_only_messages_under_en_xa() {
             draw(cx);
             let shown = recorder.take();
             assert!(cx.debug_bounds("local-ports-error").is_some());
-            let english = Error::Tool.to_string();
+            let english = Error::Scan(std::io::Error::other("x")).to_string();
             assert!(
                 !shown.iter().any(|line| line.contains(english.as_str())),
                 "the failure is shown in English: {shown:?}"

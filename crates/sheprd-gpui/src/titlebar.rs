@@ -3,12 +3,14 @@
 mod decorations;
 mod details;
 mod navigation;
+mod origin;
 mod status;
 mod tabs;
 
 pub(crate) use tabs::{Ends, strip_height};
 
 pub(crate) use decorations::controls;
+pub(crate) use decorations::controls_width;
 pub(crate) use decorations::frame;
 pub(crate) use decorations::show_controls;
 
@@ -42,7 +44,52 @@ const NAVIGATION_MIN_WIDTH: f32 = 320.;
 const UNOPENED_NOTE_MIN_WIDTH: f32 = 720.;
 
 impl SheprdWindow {
-    fn open_profile(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The provider the account control speaks for: GitLab or Azure DevOps
+    /// when one waits for a token once GitHub has an account and nothing of
+    /// its own to ask, GitHub otherwise.
+    fn account_provider(&self, cx: &App) -> crate::settings_window::ProviderTab {
+        use crate::settings_window::ProviderTab;
+        let github_settled = self.pr_signed_in() && !self.github_needs_attention();
+        if github_settled
+            && self.github_rate_limit_message().is_none()
+            && self.orchestrator_gitlab_needs_sign_in(cx)
+        {
+            ProviderTab::GitLab
+        } else if github_settled
+            && self.orchestrator_needs_sign_in(crate::orchestrator::Provider::Azure, cx)
+        {
+            ProviderTab::AzureDevOps
+        } else {
+            ProviderTab::GitHub
+        }
+    }
+
+    /// The account's click: Settings > Providers on the provider it speaks
+    /// for. Signed out of GitHub, it also starts the browser sign-in, whose
+    /// code the GitHub tab then shows.
+    pub(crate) fn open_account_settings(&mut self, cx: &mut Context<Self>) {
+        let tab = self.account_provider(cx);
+        if tab == crate::settings_window::ProviderTab::GitHub
+            && !self.pr_signed_in()
+            && !self.github_auth().loading_profile()
+            && !self.menu.github.connected()
+            && !self.menu.github.busy()
+        {
+            let config = self.config.github.clone();
+            self.menu.github.start(&config);
+        }
+        #[cfg(not(test))]
+        crate::settings_window::open_providers(cx.weak_entity(), tab, cx);
+        #[cfg(test)]
+        {
+            self.menu.provider_settings_opened = Some(tab);
+        }
+        cx.notify();
+    }
+
+    /// The account's context menu: the in-window account pages, with every
+    /// GitHub account, the rate limit, and each device's own sign-in.
+    fn open_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = matches!(
             self.menu.page,
             Some(Page::GitHub | Page::GitLab | Page::AzureDevOps)
@@ -50,31 +97,14 @@ impl SheprdWindow {
         if !shown && !self.open_menu(window, cx) {
             return;
         }
-        // GitLab waiting for a token opens its page, once GitHub has an
-        // account and nothing of its own to ask.
-        if self.orchestrator_gitlab_needs_sign_in(cx)
-            && self.pr_signed_in()
-            && !self.github_needs_attention()
-            && self.github_rate_limit_message().is_none()
-        {
-            self.open_gitlab_page(window, cx);
-            return;
+        match self.account_provider(cx) {
+            crate::settings_window::ProviderTab::GitLab => self.open_gitlab_page(window, cx),
+            crate::settings_window::ProviderTab::AzureDevOps => self.open_azure_page(window, cx),
+            _ => {
+                self.menu.page = Some(Page::GitHub);
+                cx.notify();
+            }
         }
-        // Azure DevOps waiting for a token opens its page the same way.
-        if self.orchestrator_needs_sign_in(crate::orchestrator::Provider::Azure, cx)
-            && self.pr_signed_in()
-            && !self.github_needs_attention()
-        {
-            self.open_azure_page(window, cx);
-            return;
-        }
-        self.menu.page = Some(Page::GitHub);
-        // A device some account already reads with opens the page rather
-        // than starting another sign-in.
-        if connect && !self.pr_signed_in() && !self.github_auth().loading_profile() {
-            self.start_github();
-        }
-        cx.notify();
     }
 
     /// Git actions for the focused checkout, left of the account slot. Hidden
@@ -97,21 +127,24 @@ impl SheprdWindow {
         let uncommitted = self.git.uncommitted() == Some(true);
         let running = self.git.running().is_some();
         let anchor = self.git_anchor.clone();
-        let unopened = self.git_unopened_commits();
+        let checkout_status = self.git_checkout_status();
+        let unopened = match &checkout_status {
+            Some(crate::pull_request::CheckoutStatus::Unopened(commits)) => Some(*commits),
+            _ => None,
+        };
         let note =
             unopened.filter(|_| f32::from(window.viewport_size().width) >= UNOPENED_NOTE_MIN_WIDTH);
-        let pr = self
-            .git_pull_request()
-            .filter(|_| unopened.is_none())
-            .map(|pr| {
-                (
-                    format!("#{}", pr.number),
-                    crate::pull_request::color(&pr, theme),
-                    pr.additions,
-                    pr.deletions,
-                    pr.url.clone(),
-                )
-            });
+        let pr = match checkout_status {
+            Some(crate::pull_request::CheckoutStatus::PullRequest(pr)) => Some((
+                format!("#{}", pr.number),
+                crate::pull_request::color(&pr, theme),
+                pr.additions,
+                pr.deletions,
+                pr.url.clone(),
+                pr.has_details(),
+            )),
+            _ => None,
+        };
         Some(
             div()
                 .debug_selector(|| "titlebar-git-slot".into())
@@ -151,7 +184,7 @@ impl SheprdWindow {
                     )
                 })
                 .map(|button| match pr {
-                    Some((number, color, additions, deletions, url)) => button
+                    Some((number, color, additions, deletions, url, details)) => button
                         .child(
                             div()
                                 .id("titlebar-git-pr-link")
@@ -180,6 +213,8 @@ impl SheprdWindow {
                                 .child(
                                     div()
                                         .debug_selector(|| "titlebar-git-pr-lines".into())
+                                        // A host's report may not say.
+                                        .when(!details, |lines| lines.hidden())
                                         .row()
                                         .child(
                                             div()
@@ -394,6 +429,7 @@ impl SheprdWindow {
             .row()
             .flex_none()
             .items_center()
+            .children(self.render_origin_button(window, cx))
             .children(self.render_git_button(window, cx))
             .children(self.remote_indicator(cx))
             .child(
@@ -442,15 +478,15 @@ impl SheprdWindow {
                                 })
                             })
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.open_profile(true, window, cx);
+                                this.open_account_settings(cx);
                             }))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.open_profile(false, window, cx);
+                                    this.open_profile(window, cx);
                                 }),
                             )
                             .child(
@@ -530,10 +566,14 @@ pub(super) fn render(
     leading: Option<AnyElement>,
     window: &Window,
 ) -> Stateful<Div> {
+    movable(bar_content(background, leading), window)
+}
+
+fn bar_content(background: Hsla, leading: Option<AnyElement>) -> Stateful<Div> {
     // AppKit keeps the traffic lights on the left whatever the app's own
     // language, so a mirrored bar clears them on its end instead.
     let rtl = crate::direction::is_rtl();
-    let bar = div()
+    div()
         .id("titlebar")
         .debug_selector(|| "titlebar".into())
         .row()
@@ -548,8 +588,7 @@ pub(super) fn render(
                 .w(px(if rtl { MARGIN } else { LEADING }))
                 .h_full(),
         )
-        .children(leading);
-    movable(bar, window)
+        .children(leading)
 }
 
 /// Makes `area` do a title bar's job: pressing it moves the window, and a
@@ -603,10 +642,20 @@ pub(crate) fn header(
     window: &Window,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Option<Stateful<Div>> {
-    (cfg!(target_os = "macos") || decorations::client(window)).then(|| {
-        let buttons = controls(false, window, theme, close);
-        render(bar(theme.surface), None, window).children(buttons)
-    })
+    (cfg!(target_os = "macos") || decorations::client(window))
+        .then(|| custom_header(theme, window, close))
+}
+
+/// Moonframe can also hide the Windows title bar. GPUI still reports server
+/// decorations there, so supply the buttons and drag handler explicitly.
+pub(crate) fn custom_header(
+    theme: &crate::config::Theme,
+    window: &Window,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let buttons = controls(cfg!(windows), window, theme, close);
+    let content = bar_content(bar(theme.surface), None).children(buttons);
+    movable_with_controls(content, window, cfg!(windows))
 }
 
 /// Tall enough to clear the traffic lights at `options`' position.
@@ -639,6 +688,15 @@ const LEADING: f32 = if cfg!(target_os = "macos") {
 } else {
     MARGIN
 };
+/// Room a full-width row at the window's top leaves for the traffic lights.
+pub(crate) fn leading_room(window: &Window) -> f32 {
+    if window.is_fullscreen() {
+        MARGIN
+    } else {
+        LEADING
+    }
+}
+
 /// Room before the first control where nothing else needs clearing.
 const MARGIN: f32 = 8.;
 
@@ -672,7 +730,7 @@ pub(crate) fn sidebar_glyph(expanded: bool, theme: &crate::config::Theme) -> Div
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod git_button_tests;

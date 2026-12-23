@@ -1,6 +1,8 @@
 #![allow(clippy::expect_used)]
 
-use super::{AgentStatus, FRAC_PI_2, Paint, Ring, WINDOW_RADIUS};
+use super::{
+    AgentStatus, EdgeLight, FRAC_PI_2, Paint, Ring, WINDOW_RADIUS, cue_layer, layer, trail,
+};
 use gpui::{Bounds, Pixels, Point, point, px, rgb, size};
 
 fn bounds(w: f32, h: f32) -> Bounds<Pixels> {
@@ -118,4 +120,69 @@ fn custom_color_keeps_two_attention_beats_and_a_quieter_idle_breath() {
     assert!(first > second && second > trough);
     let breath = alpha(AgentStatus::Idle, 0.5);
     assert!(breath > alpha(AgentStatus::Idle, 0.) && breath < trough);
+}
+
+/// The off switch darkens the perimeter whatever the focused agent is doing;
+/// the light is off until the person turns it on.
+#[test]
+fn the_light_draws_only_while_enabled_and_the_status_says_something() {
+    assert!(!EdgeLight::default().enabled);
+    let on = EdgeLight {
+        enabled: true,
+        ..EdgeLight::default()
+    };
+    for status in [
+        AgentStatus::Working,
+        AgentStatus::Blocked,
+        AgentStatus::Done,
+        AgentStatus::Idle,
+    ] {
+        assert!(layer(status, on, false).is_some(), "{status:?}");
+    }
+    assert!(layer(AgentStatus::Unknown, on, false).is_none());
+    let off = EdgeLight {
+        enabled: false,
+        ..on
+    };
+    for status in [
+        AgentStatus::Working,
+        AgentStatus::Blocked,
+        AgentStatus::Done,
+        AgentStatus::Idle,
+        AgentStatus::Unknown,
+    ] {
+        assert!(layer(status, off, false).is_none(), "{status:?}");
+    }
+}
+
+/// Every interaction cue goes dark with the light, not only the status one.
+#[test]
+fn no_cue_draws_while_the_switch_is_off() {
+    use sheprd_control_protocol::protocol::modal::CueKind;
+    let on = EdgeLight {
+        enabled: true,
+        ..EdgeLight::default()
+    };
+    let off = EdgeLight {
+        enabled: false,
+        ..on
+    };
+    for &cue in CueKind::ALL {
+        assert!(cue_layer(cue, on, false).is_some(), "{cue:?}");
+        assert!(cue_layer(cue, off, false).is_none(), "{cue:?}");
+    }
+}
+
+/// Reduce Motion keeps the status ring but drops the traveling light, which
+/// would otherwise rest parked part way round the window.
+#[test]
+fn reduced_motion_draws_no_traveling_light() {
+    let settings = EdgeLight::default();
+    near(trail(settings, false), f32::from(settings.trail) / 100.);
+    let still = trail(settings, true);
+    near(still, 0.);
+    let ring = Ring::new(bounds(841., 397.), WINDOW_RADIUS, 5.).expect("drawable bounds");
+    let mut lit = 0;
+    ring.spans(0.11 - still, 0.11, |_, _, _, _, _, _| lit += 1);
+    assert_eq!(lit, 0);
 }

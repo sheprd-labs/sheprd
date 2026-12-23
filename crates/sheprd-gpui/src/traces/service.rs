@@ -8,15 +8,18 @@ use super::host_filter;
 use super::replication;
 use sheprd_client::device_tags::TaggedHost;
 use sheprd_client::herdr::AgentKind;
-use sheprd_traces::{Activity, Host, Session, Store, redact::Redactor};
+use sheprd_traces::{
+    Activity, Host, Session, Store, StoreReadPool, StoreWriter, StoreWriterHandle, redact::Redactor,
+};
 use std::{
     ops::ControlFlow,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 /// How far back the chart can look.
@@ -64,11 +67,12 @@ impl Mailbox {
 
 /// The global that owns the watcher thread; dropping it stops the thread.
 pub(crate) struct Service {
-    index_path: Option<PathBuf>,
     mailbox: Arc<Mailbox>,
+    readers: Option<StoreReadPool>,
     replication: replication::Replication,
     stop: Arc<AtomicBool>,
     tags: host_filter::Publisher,
+    writer: Arc<Mutex<Option<StoreWriterHandle>>>,
 }
 
 impl gpui::Global for Service {}
@@ -84,17 +88,19 @@ impl Service {
     pub(crate) fn install(cx: &mut gpui::App) {
         // Pure environment/path resolution; opening the file stays on workers.
         let index_path = sheprd_traces::path();
-        let worker_path = index_path.clone();
+        let readers = index_path.as_ref().map(StoreReadPool::new);
+        let worker_path = index_path;
         let mailbox = Arc::new(Mailbox {
             status: Mutex::new(Status::Starting),
             generation: AtomicU64::new(1),
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let (shared, flag) = (mailbox.clone(), stop.clone());
+        let writer = Arc::new(Mutex::new(None));
+        let (shared, flag, writer_slot) = (mailbox.clone(), stop.clone(), writer.clone());
         let started = thread::Builder::new()
             .name("sheprd-traces".into())
             .spawn(move || {
-                if let Err(error) = run(&shared, &flag, worker_path.as_deref()) {
+                if let Err(error) = run(&shared, &flag, worker_path.as_deref(), &writer_slot) {
                     tracing::warn!(%error, "traces watcher stopped");
                     shared.put(Status::Failed(error.to_string()));
                 }
@@ -103,25 +109,33 @@ impl Service {
             mailbox.put(Status::Failed(error.to_string()));
         }
         cx.set_global(Self {
-            index_path,
             mailbox,
+            readers,
             replication: Default::default(),
             stop,
             tags: Default::default(),
+            writer,
         });
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 cx.update(|cx| {
                     use gpui::BorrowAppContext as _;
                     let wanted = replication::wanted(cx);
                     let status = cx.global::<Self>().status();
                     let tags = host_filter::wanted(cx, &status);
                     cx.update_global::<Self, _>(|service, _| {
-                        service.replication.poll(wanted, &service.mailbox);
-                        service.tags.poll(tags, &service.mailbox);
+                        let writer = service.writer_handle();
+                        let readers = service.readers.as_ref();
+                        service.replication.poll(
+                            wanted,
+                            &service.mailbox,
+                            writer.as_ref(),
+                            readers,
+                        );
+                        service
+                            .tags
+                            .poll(tags, &service.mailbox, writer.as_ref(), readers);
                     });
                 });
             }
@@ -146,12 +160,22 @@ impl Service {
         self.replication.reports()
     }
 
-    pub(super) fn index_path(&self) -> Option<&Path> {
-        self.index_path.as_deref()
+    pub(crate) fn read_pool(&self) -> Option<StoreReadPool> {
+        self.readers.clone()
     }
 
-    #[cfg(test)]
-    pub(super) fn fixture(path: PathBuf, snapshot: Snapshot) -> (Self, impl Fn(Snapshot)) {
+    fn writer_handle(&self) -> Option<StoreWriterHandle> {
+        self.writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    #[cfg(any(test, feature = "integration-test"))]
+    pub(crate) fn fixture(
+        path: std::path::PathBuf,
+        snapshot: Snapshot,
+    ) -> (Self, impl Fn(Snapshot)) {
         let mailbox = Arc::new(Mailbox {
             status: Mutex::new(Status::Ready(Arc::new(snapshot))),
             generation: AtomicU64::new(1),
@@ -159,24 +183,35 @@ impl Service {
         let shared = mailbox.clone();
         (
             Self {
-                index_path: Some(path),
                 mailbox,
+                readers: Some(StoreReadPool::new(path)),
                 replication: Default::default(),
                 stop: Arc::new(AtomicBool::new(false)),
                 tags: Default::default(),
+                writer: Arc::new(Mutex::new(None)),
             },
             move |snapshot| shared.put(Status::Ready(Arc::new(snapshot))),
         )
     }
 }
 
-fn run(mailbox: &Mailbox, stop: &AtomicBool, path: Option<&Path>) -> sheprd_traces::Result<()> {
+fn run(
+    mailbox: &Mailbox,
+    stop: &AtomicBool,
+    path: Option<&Path>,
+    writer_slot: &Mutex<Option<StoreWriterHandle>>,
+) -> sheprd_traces::Result<()> {
     let path = path.ok_or(sheprd_traces::Error::NoStateDirectory)?;
     let state = path
         .parent()
         .ok_or(sheprd_traces::Error::NoStateDirectory)?;
     let home = std::env::home_dir().ok_or(sheprd_traces::Error::NoStateDirectory)?;
-    let mut store = Store::open(path)?;
+    let mut writer = StoreWriter::start(path)?;
+    let handle = writer.handle();
+    *writer_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle.clone());
+    let reader = Store::open_read_only(path)?.ok_or(sheprd_traces::Error::NoStateDirectory)?;
     let host = Host::local(state)?;
     let cwd = std::env::current_dir().map_err(|source| sheprd_traces::Error::Io {
         path: ".".into(),
@@ -185,9 +220,11 @@ fn run(mailbox: &Mailbox, stop: &AtomicBool, path: Option<&Path>) -> sheprd_trac
     let roots = sheprd_traces::configured_roots(&home, &cwd, sheprd_client::login_env::var);
     let redactor = Redactor::new(Some(&home));
     // What was indexed before, shown while the first scan runs.
-    mailbox.put(Status::Ready(Arc::new(snapshot(&store)?)));
-    sheprd_traces::watch(
-        &mut store,
+    mailbox.put(Status::Ready(Arc::new(snapshot(&reader)?)));
+    let mut activity = ActivityCache::default();
+    let result = sheprd_traces::watch_with_writer(
+        &reader,
+        &handle,
         &host,
         &roots,
         &redactor,
@@ -199,19 +236,32 @@ fn run(mailbox: &Mailbox, stop: &AtomicBool, path: Option<&Path>) -> sheprd_trac
             }
             // Idle rescans also pick up writes made by an incoming exchange
             // in another process, even when no local agent file changed.
-            match snapshot(store) {
+            match snapshot_cached(store, &mut activity, Instant::now(), now()) {
                 Ok(snapshot) => mailbox.put(Status::Ready(Arc::new(snapshot))),
                 Err(error) => tracing::warn!(%error, "traces snapshot failed"),
             }
             ControlFlow::Continue(())
         },
-    )
+    );
+    *writer_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    drop(reader);
+    writer.shutdown_fast(Duration::from_millis(500));
+    result
 }
 
-pub(super) fn snapshot(store: &Store) -> sheprd_traces::Result<Snapshot> {
+pub(crate) fn snapshot(store: &Store) -> sheprd_traces::Result<Snapshot> {
+    Ok(Snapshot {
+        activity: store.activity_for(now() - HISTORY_DAYS * DAY_MS, now(), None)?,
+        ..snapshot_without_activity(store)?
+    })
+}
+
+fn snapshot_without_activity(store: &Store) -> sheprd_traces::Result<Snapshot> {
     Ok(Snapshot {
         sessions: store.sessions(None::<AgentKind>, sheprd_traces::MAX_LIMIT)?,
-        activity: store.activity_for(now() - HISTORY_DAYS * DAY_MS, now(), None)?,
+        activity: Vec::new(),
         hosts: store.hosts()?,
         local_host: store.local_host_id()?,
         routes: store
@@ -220,6 +270,62 @@ pub(super) fn snapshot(store: &Store) -> sheprd_traces::Result<Snapshot> {
             .filter_map(|peer| Some((peer.route, peer.host_id?)))
             .collect(),
     })
+}
+
+/// How often the year of activity is read whole. Between, a change reads
+/// only today's: an agent writing reran a year-long aggregate on every line.
+/// Replication can add earlier days, which show by the next full read.
+const ACTIVITY_REFRESH: Duration = Duration::from_secs(60);
+
+/// The last whole read of the activity, and when it was taken.
+#[derive(Default)]
+pub(super) struct ActivityCache {
+    year: Vec<Activity>,
+    read_at: Option<Instant>,
+}
+
+/// [`snapshot`], reading the activity through `cache`: whole every
+/// [`ACTIVITY_REFRESH`], today's alone in between.
+pub(super) fn snapshot_cached(
+    store: &Store,
+    cache: &mut ActivityCache,
+    at: Instant,
+    now_ms: i64,
+) -> sheprd_traces::Result<Snapshot> {
+    let activity = activity_cached(store, cache, at, now_ms)?;
+    Ok(Snapshot {
+        activity,
+        ..snapshot_without_activity(store)?
+    })
+}
+
+fn activity_cached(
+    store: &Store,
+    cache: &mut ActivityCache,
+    at: Instant,
+    now_ms: i64,
+) -> sheprd_traces::Result<Vec<Activity>> {
+    let fresh = cache
+        .read_at
+        .is_some_and(|read| at.saturating_duration_since(read) < ACTIVITY_REFRESH);
+    if !fresh {
+        cache.year = store.activity_for(now_ms - HISTORY_DAYS * DAY_MS, now_ms, None)?;
+        cache.read_at = Some(at);
+        return Ok(cache.year.clone());
+    }
+    let midnight = now_ms - now_ms.rem_euclid(DAY_MS);
+    let today = chrono::DateTime::from_timestamp_millis(midnight)
+        .map(|day| day.date_naive().to_string())
+        .unwrap_or_default();
+    // Days come in order, today last, so today's rows replace the tail.
+    let mut activity: Vec<Activity> = cache
+        .year
+        .iter()
+        .filter(|row| row.day != today)
+        .cloned()
+        .collect();
+    activity.extend(store.activity_for(midnight, now_ms, None)?);
+    Ok(activity)
 }
 
 fn now() -> i64 {

@@ -7,6 +7,7 @@ mod agent_title;
 mod curved;
 mod dividers;
 mod launcher;
+mod locks;
 
 use super::{SheprdWindow, tab_drag::StripDrag};
 use crate::i18n::fl;
@@ -164,52 +165,58 @@ impl SheprdWindow {
         // What the strip lists, measured, so the ones that just opened grow
         // in and the ones that just closed shrink out where they stood.
         let now = crate::motion::now();
-        let herdr: Vec<((Pick, SharedString), Lead, bool, bool)> = self
+        let herdr: Vec<(Pick, SharedString, TabShape)> = self
             .live
             .snapshot
             .as_ref()
             .map(|snapshot| {
                 self.herdr_tabs_in_front()
                     .map(|t| {
-                        (
-                            (Pick::Herdr(t.tab_id.clone()), self.strip_label(snapshot, t)),
-                            herdr_mark(snapshot, t).lead(),
-                            t.zoomed,
-                            silenced.tab(&t.tab_id),
-                        )
+                        let tab = Pick::Herdr(t.tab_id.clone());
+                        let shape = TabShape {
+                            lead: herdr_mark(snapshot, t)
+                                .with_status(self.herdr_tab_status(snapshot, t))
+                                .lead(),
+                            zoomed: t.zoomed,
+                            muted: silenced.tab(&t.tab_id),
+                            locked: self.herdr_tab_has_locks(snapshot, &t.tab_id, cx),
+                            selected: pick.as_ref() == Some(&tab),
+                        };
+                        (tab, self.strip_label(snapshot, t), shape)
                     })
                     .collect()
             })
             .unwrap_or_default();
         let listed: Vec<Listed> = herdr
             .into_iter()
-            .chain(self.browser_tab_labels(cx).into_iter().map(|entry| {
+            .chain(self.browser_tab_labels(cx).into_iter().map(|(tab, label)| {
                 // A Herdr 2 terminal tab's marks take room as a Herdr tab's.
-                let face = match &entry.0 {
+                let (face, locked) = match &tab {
                     Pick::Page(id) => cx
                         .try_global::<crate::browser::Store>()
                         .and_then(|store| store.get(*id))
-                        .and_then(|tab| self.core_face(tab, cx)),
-                    _ => None,
+                        .map(|t| (self.core_face(t, cx), self.core_tab_has_locks(t, cx)))
+                        .unwrap_or((None, false)),
+                    _ => (None, false),
                 };
-                match face {
-                    Some(face) => (entry, face.lead(), face.zoomed, face.muted),
-                    None => (entry, Lead::Icon, false, false),
-                }
-            }))
-            .filter(|((pick, _), _, _, _)| self.group_lists(slot.id, pick))
-            .map(|((tab, label), lead, zoomed, muted)| {
+                let (lead, zoomed, muted) = match face {
+                    Some(face) => (face.lead(), face.zoomed, face.muted),
+                    None => (Lead::Icon, false, false),
+                };
                 let shape = TabShape {
                     lead,
                     zoomed,
                     muted,
+                    locked,
                     selected: pick.as_ref() == Some(&tab),
                 };
-                Listed {
-                    width: self.tab_width(&label, shape, indicators, window),
-                    pick: tab,
-                    label,
-                }
+                (tab, label, shape)
+            }))
+            .filter(|(tab, _, _)| self.group_lists(slot.id, tab))
+            .map(|(tab, label, shape)| Listed {
+                width: self.tab_width(&label, shape, indicators, window),
+                pick: tab,
+                label,
             })
             .collect();
         // Leaving tabs slot in among these below; `None` marks where.
@@ -268,11 +275,14 @@ impl SheprdWindow {
                     })
                     .aria_selected(selected)
                     .map(|control| faces.stop(control));
+                let lock = self.herdr_tab_lock_badge(snapshot, &id, label.as_ref(), cx);
                 let face = TabFace {
                     label,
-                    mark: herdr_mark(snapshot, tab),
+                    mark: herdr_mark(snapshot, tab)
+                        .with_status(self.herdr_tab_status(snapshot, tab)),
                     zoomed: tab.zoomed,
                     muted,
+                    lock,
                     probe: Probe::Herdr(id.clone()),
                     close: Box::new(cx.listener(move |this, _, window, cx| {
                         this.close_strip_tab(Pick::Herdr(close_id.clone()), window, cx);
@@ -403,6 +413,7 @@ impl SheprdWindow {
             .flex()
             .flex_none()
             .relative()
+            .child(crate::tour::probe_union(&self.tour.anchors.tabs))
             .bg(self.fill().panel(self.theme.surface))
             .text_color(rgb(self.theme.foreground))
             .when(self.tab_drag_in(slot.id), |strip| {
@@ -713,19 +724,16 @@ impl SheprdWindow {
             .child(div().max_w(px(360.)).px_4().text_center().child(note))
             // The group in use carries the window's flash, as a page's
             // toolbar and the terminal do.
-            .children(
-                self.flash_shown()
-                    .filter(|_| self.active_group() == Some(slot.id))
-                    .map(|(flash, shown)| {
-                        div()
-                            .debug_selector(|| "flash".into())
-                            .opacity(shown)
-                            .max_w_full()
-                            .truncate()
-                            .text_color(rgb(flash.accent(&self.theme)))
-                            .child(flash.text.clone())
-                    }),
-            )
+            .children(self.inline_flash_shown(slot).map(|(flash, shown)| {
+                div()
+                    .debug_selector(|| "flash".into())
+                    .opacity(shown)
+                    .max_w_full()
+                    .truncate()
+                    .text_color(rgb(flash.accent(&self.theme)))
+                    .child(flash.inline_text())
+            }))
+            .children(self.render_sticky_flash(slot, cx))
             .when(elsewhere, |stand_in| {
                 stand_in.child(
                     div()
@@ -934,6 +942,7 @@ fn herdr_mark(
         .map(|agent| AgentIcon::from_identity(agent.agent.as_deref()));
     Mark::Herdr {
         status: tab.agent_status,
+        mark: None,
         agent,
     }
 }

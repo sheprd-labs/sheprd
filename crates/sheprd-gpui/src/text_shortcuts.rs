@@ -17,7 +17,10 @@ pub use error::Error;
 
 use crate::device_tags::Daemon;
 use gpui::{App, BorrowAppContext, Global};
-use sheprd_remote_control::control::shortcuts::{TextShortcut, TextShortcuts};
+use sheprd_remote_control::control::shortcuts::{
+    ShortcutSort, TextShortcut, TextShortcuts, move_shortcut, record_use, same_or_stripped,
+    toggle_pin, with_defaults,
+};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, atomic::AtomicBool},
@@ -54,6 +57,8 @@ pub(crate) enum Settled {
 /// What `stood`, the computer's answer to an exchange made when the copy
 /// was edited at `offered_ms`, does to `current`, the copy now, at
 /// `now_ms`. `known` is what that computer answered before, whole.
+/// `drops_metadata` is true only after the computer was proven to strip
+/// `uses`/`pinned`/`sort` when accepting an offer with metadata.
 ///
 /// Edit times come from different clocks, so they only order edits made
 /// on one. An answer that changed since `known` without being newer than
@@ -66,13 +71,38 @@ pub(crate) fn settle(
     offered_ms: u64,
     stood: TextShortcuts,
     known: Option<&TextShortcuts>,
+    drops_metadata: bool,
     now_ms: u64,
 ) -> Settled {
     if stood.updated_ms > now_ms.saturating_add(FUTURE_TOLERANCE_MS) {
         Settled::Keep
-    } else if stood.shortcuts == current.shortcuts {
+    } else if stood.same_content(current) {
         if stood.updated_ms > current.updated_ms {
             Settled::Raise(stood)
+        } else {
+            Settled::Keep
+        }
+    } else if stood.updated_ms == 0 {
+        if current.updated_ms == 0 {
+            // Neither side has been edited yet (e.g. an older daemon returned
+            // an empty unedited list while this app holds starter defaults).
+            Settled::Keep
+        } else {
+            // Edited here; the peer is still unedited, so offer our copy again.
+            Settled::Again
+        }
+    } else if drops_metadata
+        && current.updated_ms == offered_ms
+        && same_or_stripped(&stood, current)
+    {
+        if stood.updated_ms > current.updated_ms {
+            // An older daemon stripped metadata; raise the stamp without
+            // losing the use counts, pins, or sort kept here.
+            Settled::Raise(TextShortcuts::with_sort(
+                current.shortcuts.clone(),
+                current.sort,
+                stood.updated_ms,
+            ))
         } else {
             Settled::Keep
         }
@@ -84,8 +114,46 @@ pub(crate) fn settle(
         Settled::Again
     } else {
         let updated_ms = stood.updated_ms.max(current.updated_ms.saturating_add(1));
-        Settled::Take(TextShortcuts::new(stood.shortcuts, updated_ms))
+        Settled::Take(TextShortcuts::with_sort(
+            stood.shortcuts,
+            stood.sort,
+            updated_ms,
+        ))
     }
+}
+
+/// Whether `stood` proves that a computer accepted `offered` (which carried
+/// `uses`, `pinned`, or non-default `sort`) and stripped that metadata, or
+/// preserves it.
+pub(crate) fn update_drops_metadata(
+    drops_metadata: bool,
+    offered: Option<&TextShortcuts>,
+    stood: &TextShortcuts,
+) -> bool {
+    if stood.has_metadata() {
+        false
+    } else if let Some(offered) = offered
+        && stood.updated_ms <= offered.updated_ms
+        && offered.has_metadata()
+        && same_or_stripped(stood, offered)
+    {
+        true
+    } else {
+        drops_metadata
+    }
+}
+
+/// Whether `held` (what a computer answered an exchange made at `offered_ms`
+/// with) acknowledges the copy now in `current`. An older reply from before a
+/// newer local edit never acknowledges the newer edit via stripped metadata.
+pub(crate) fn acknowledges(
+    held: &TextShortcuts,
+    current: &TextShortcuts,
+    unchanged_since_offer: bool,
+    drops_metadata: bool,
+) -> bool {
+    held.same_content(current)
+        || (drops_metadata && unchanged_since_offer && same_or_stripped(held, current))
 }
 
 /// Whether an exchange offers the copy edited at `current_ms` to a
@@ -97,14 +165,30 @@ pub(crate) fn offers(current_ms: u64, held_ms: Option<u64>) -> bool {
     held_ms != Some(current_ms)
 }
 
-/// `shortcuts` as edited here at `now_ms`: always later than `current`, so
-/// an edit stands even when this clock lags the one that made the last.
+/// `shortcuts` as edited here at `now_ms` under `sort`: always later than
+/// `current`, so an edit stands even when this clock lags the one that made
+/// the last.
+pub(crate) fn edited_with_sort(
+    current: &TextShortcuts,
+    shortcuts: Vec<TextShortcut>,
+    sort: ShortcutSort,
+    now_ms: u64,
+) -> TextShortcuts {
+    TextShortcuts::with_sort(
+        shortcuts,
+        sort,
+        now_ms.max(current.updated_ms.saturating_add(1)),
+    )
+}
+
+/// `shortcuts` as edited here at `now_ms`, keeping `current.sort`.
+#[cfg(test)]
 pub(crate) fn edited(
     current: &TextShortcuts,
     shortcuts: Vec<TextShortcut>,
     now_ms: u64,
 ) -> TextShortcuts {
-    TextShortcuts::new(shortcuts, now_ms.max(current.updated_ms.saturating_add(1)))
+    edited_with_sort(current, shortcuts, current.sort, now_ms)
 }
 
 /// Whether `shortcut` matches what was typed to find it: its label or its
@@ -129,12 +213,27 @@ pub(crate) fn drafted(draft: &str, text: &str) -> String {
     }
 }
 
-/// `list` with `shortcut` saved: in its place when one has its id, else
-/// last.
-pub(crate) fn with_saved(list: &[TextShortcut], shortcut: TextShortcut) -> Vec<TextShortcut> {
+/// The draft once `text` is staged into it with a trailing newline so another
+/// shortcut can follow before sending.
+pub(crate) fn drafted_line(draft: &str, text: &str) -> String {
+    let base = if draft.trim().is_empty() { "" } else { draft };
+    let mut next = drafted(base, text);
+    if !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next
+}
+
+/// `list` with `shortcut` saved: in its place when one has its id (keeping its
+/// use count and pinned state), else last.
+pub(crate) fn with_saved(list: &[TextShortcut], mut shortcut: TextShortcut) -> Vec<TextShortcut> {
     let mut list = list.to_vec();
     match list.iter_mut().find(|own| own.id == shortcut.id) {
-        Some(own) => *own = shortcut,
+        Some(own) => {
+            shortcut.uses = own.uses.max(shortcut.uses);
+            shortcut.pinned = own.pinned || shortcut.pinned;
+            *own = shortcut;
+        }
         None => list.push(shortcut),
     }
     list
@@ -145,22 +244,16 @@ pub(crate) fn without(list: &[TextShortcut], id: &str) -> Vec<TextShortcut> {
     list.iter().filter(|own| own.id != id).cloned().collect()
 }
 
-/// `list` with the shortcut whose id is `id` one place earlier (`up`) or
-/// later; unchanged at either end.
-pub(crate) fn moved(list: &[TextShortcut], id: &str, up: bool) -> Vec<TextShortcut> {
-    let mut list = list.to_vec();
-    let Some(index) = list.iter().position(|own| own.id == id) else {
-        return list;
-    };
-    let other = if up {
-        index.checked_sub(1)
-    } else {
-        Some(index + 1).filter(|other| *other < list.len())
-    };
-    if let Some(other) = other {
-        list.swap(index, other);
-    }
-    list
+/// Ensures built-in Markdown prompt files exist in `~/.config/sheprd/prompts/`
+/// without overwriting any user edits. Runs off the UI thread.
+pub(crate) fn ensure_prompt_files(cx: &App) {
+    cx.background_executor()
+        .spawn(async {
+            if let Err(error) = sheprd_client::prompts::ensure_builtins_default() {
+                tracing::debug!(%error, "Could not seed default prompt files");
+            }
+        })
+        .detach();
 }
 
 /// A new shortcut's id, as the phone makes them.
@@ -180,6 +273,9 @@ struct Link {
     /// The edit of this app's copy, by its time here, that the computer
     /// holds: an exchange offers only a later one.
     held_ms: Option<u64>,
+    /// True once this computer accepted an offer with metadata (`uses`,
+    /// `pinned`, or non-default `sort`) and answered with it stripped.
+    drops_metadata: bool,
 }
 
 /// The newest copy of the shortcuts and each computer's link to its daemon.
@@ -192,6 +288,12 @@ pub(crate) struct Store {
     /// Whether it meets daemons at all: the app's own store does, and one
     /// held for a test never touches this computer's.
     sharing: bool,
+    /// A secondary app's (see [`crate::instance`]): it reads the shortcuts
+    /// but offers none, so its edits end with it.
+    read_only: bool,
+    /// A read-only copy was edited here, so it stops taking the computers'
+    /// copies over its own.
+    kept: bool,
 }
 
 impl Global for Store {}
@@ -199,19 +301,26 @@ impl Global for Store {}
 impl Store {
     pub(crate) fn install(cx: &mut App) {
         cx.set_global(Self {
+            list: Arc::new(TextShortcuts::defaults()),
             sharing: true,
+            read_only: crate::instance::is_secondary(),
             ..Self::default()
         });
     }
 
-    /// Holds `list` without any computer to share it with, for tests of
-    /// what draws it.
-    #[cfg(test)]
+    /// Holds `list` without any computer to share it with, for tests and
+    /// the native chat preview (`chat::preview`) of what draws it.
+    #[cfg(any(test, feature = "integration-test"))]
     pub(crate) fn hold(cx: &mut App, list: TextShortcuts) {
         cx.set_global(Self {
             list: Arc::new(list),
             ..Self::default()
         });
+    }
+
+    /// Whether the store is backed by real user state rather than a test fixture.
+    pub(crate) fn is_sharing(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|this| this.sharing)
     }
 
     /// The copy to draw from; empty before [`Self::install`].
@@ -221,17 +330,46 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Replaces the list with an edit made here, and offers it to every
-    /// computer at once.
+    /// Replaces the list with an edit made here (keeping the current sort
+    /// mode), and offers it to every computer at once.
     pub(crate) fn set(cx: &mut App, shortcuts: Vec<TextShortcut>) {
+        let sort = Self::current(cx).sort;
+        Self::set_with_sort(cx, shortcuts, sort);
+    }
+
+    /// Appends any missing built-in starter shortcuts without altering
+    /// existing ones, and offers the updated list to every computer at once.
+    /// Also ensures built-in prompt files exist in `~/.config/sheprd/prompts/`.
+    pub(crate) fn add_defaults(cx: &mut App) {
+        if Self::is_sharing(cx) {
+            ensure_prompt_files(cx);
+        }
+        let current = Self::current(cx);
+        let next = with_defaults(&current.shortcuts);
+        Self::set_with_sort(cx, next, current.sort);
+    }
+
+    /// Switches how shortcuts are ordered below pinned items and offers the
+    /// change to every computer at once.
+    pub(crate) fn set_sort(cx: &mut App, sort: ShortcutSort) {
+        let current = Self::current(cx);
+        Self::set_with_sort(cx, current.shortcuts.clone(), sort);
+    }
+
+    fn set_with_sort(cx: &mut App, shortcuts: Vec<TextShortcut>, sort: ShortcutSort) {
         if !cx.has_global::<Self>() {
             return;
         }
         let changed = cx.update_global::<Self, _>(|this, _| {
-            if this.list.shortcuts == shortcuts {
+            let next = edited_with_sort(&this.list, shortcuts, sort, now_ms());
+            if this.list.same_content(&next) {
                 return false;
             }
-            this.list = Arc::new(edited(&this.list, shortcuts, now_ms()));
+            this.list = Arc::new(next);
+            if this.read_only {
+                this.kept = true;
+                return true;
+            }
             for id in this.daemons.keys() {
                 this.links.entry(id.clone()).or_default().due = true;
             }
@@ -241,6 +379,65 @@ impl Store {
             cx.refresh_windows();
             Self::tick(cx);
         }
+    }
+
+    /// Records that the shortcut whose id is `id` was used, raising its count
+    /// and (under `MostUsed`) moving it ahead of shortcuts in the same pin
+    /// group used no more often.
+    pub(crate) fn record_use(cx: &mut App, id: &str) {
+        let current = Self::current(cx);
+        let Some(next) = record_use(&current.shortcuts, current.sort, id) else {
+            return;
+        };
+        Self::set_with_sort(cx, next, current.sort);
+    }
+
+    /// What a prompt names of the shortcuts (`TextShortcuts::hints`) once
+    /// the shortcut whose id is `id` is used once more, as when the prompt
+    /// sends it: the agent hears the order that use makes.
+    pub(crate) fn hints_after_use(cx: &App, id: &str) -> Vec<sheprd_chat_protocol::ShortcutHint> {
+        let current = Self::current(cx);
+        match record_use(&current.shortcuts, current.sort, id) {
+            Some(next) => TextShortcuts::with_sort(next, current.sort, current.updated_ms).hints(),
+            None => current.hints(),
+        }
+    }
+
+    /// Records several shortcut uses in order as a single store update.
+    pub(crate) fn record_uses(cx: &mut App, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let current = Self::current(cx);
+        let mut next = current.shortcuts.clone();
+        let mut changed = false;
+        for id in ids {
+            if let Some(updated) = record_use(&next, current.sort, id) {
+                next = updated;
+                changed = true;
+            }
+        }
+        if changed {
+            Self::set_with_sort(cx, next, current.sort);
+        }
+    }
+
+    /// Pins or unpins the shortcut whose id is `id`, keeping pinned shortcuts
+    /// at the top whatever the sort order.
+    pub(crate) fn toggle_pin(cx: &mut App, id: &str) {
+        let current = Self::current(cx);
+        let Some(next) = toggle_pin(&current.shortcuts, current.sort, id) else {
+            return;
+        };
+        Self::set_with_sort(cx, next, current.sort);
+    }
+
+    /// Moves the shortcut whose id is `id` one place earlier (`up`) or later
+    /// within its pinned/unpinned group (manual sort).
+    pub(crate) fn move_shortcut(cx: &mut App, id: &str, up: bool) {
+        let current = Self::current(cx);
+        let next = move_shortcut(&current.shortcuts, id, up);
+        Self::set_with_sort(cx, next, current.sort);
     }
 
     /// Tells which computers a window can reach. Windows report every poll,
@@ -257,7 +454,10 @@ impl Store {
 
     /// Starts the exchanges that are due.
     fn tick(cx: &mut App) {
-        let Some(this) = cx.try_global::<Self>().filter(|this| this.sharing) else {
+        let Some(this) = cx
+            .try_global::<Self>()
+            .filter(|this| this.sharing && !this.kept)
+        else {
             return;
         };
         let due: Vec<(String, Daemon)> = this
@@ -267,7 +467,7 @@ impl Store {
                 let link = this.links.get(*id);
                 let interval = match daemon {
                     Daemon::Local => LOCAL_INTERVAL,
-                    Daemon::Remote(_) => REMOTE_INTERVAL,
+                    Daemon::Remote(_) => crate::stagger::period(id, REMOTE_INTERVAL),
                 };
                 !link.is_some_and(|link| link.running)
                     && link.is_none_or(|link| {
@@ -277,19 +477,22 @@ impl Store {
             .map(|(id, daemon)| (id.clone(), daemon.clone()))
             .collect();
         let current = this.list.clone();
+        let read_only = this.read_only;
         for (id, daemon) in due {
             let link = cx.global_mut::<Self>().links.entry(id.clone()).or_default();
             link.running = true;
             link.due = false;
             link.last = Some(Instant::now());
             let offer = offers(current.updated_ms, link.held_ms).then(|| (*current).clone());
+            let offer = offer.filter(|_| !read_only);
+            let offered = offer.clone();
             let offered_ms = current.updated_ms;
             let task = cx
                 .background_executor()
                 .spawn(async move { sync::exchange(&daemon, offer, &AtomicBool::new(false)) });
             cx.spawn(async move |cx| {
                 let answer = task.await;
-                cx.update(|cx| Self::answered(cx, &id, offered_ms, answer));
+                cx.update(|cx| Self::answered(cx, &id, offered_ms, offered, answer));
             })
             .detach();
         }
@@ -299,6 +502,7 @@ impl Store {
         cx: &mut App,
         id: &str,
         offered_ms: u64,
+        offered: Option<TextShortcuts>,
         answer: Result<Option<TextShortcuts>, Error>,
     ) {
         let stood = match answer {
@@ -308,15 +512,30 @@ impl Store {
                 None
             }
         };
+        if cx.global::<Self>().read_only {
+            Self::read(cx, id, stood);
+            return;
+        }
         let changed = cx.update_global::<Self, _>(|this, _| {
             let link = this.links.entry(id.to_owned()).or_default();
             link.running = false;
             let Some(stood) = stood else {
                 return false;
             };
+            link.drops_metadata =
+                update_drops_metadata(link.drops_metadata, offered.as_ref(), &stood);
+            let drops_metadata = link.drops_metadata;
             let known = link.known.replace(stood.clone());
-            let held = stood.shortcuts.clone();
-            let changed = match settle(&this.list, offered_ms, stood, known.as_ref(), now_ms()) {
+            let held = stood.clone();
+            let unchanged_since_offer = this.list.updated_ms == offered_ms;
+            let changed = match settle(
+                &this.list,
+                offered_ms,
+                stood,
+                known.as_ref(),
+                drops_metadata,
+                now_ms(),
+            ) {
                 Settled::Take(taken) => {
                     this.list = Arc::new(taken);
                     // Every other computer still holds the older copy.
@@ -338,7 +557,7 @@ impl Store {
                 Settled::Keep => false,
             };
             // The computer holds the copy as it stands here now.
-            if held == this.list.shortcuts {
+            if acknowledges(&held, &this.list, unchanged_since_offer, drops_metadata) {
                 let updated_ms = this.list.updated_ms;
                 this.links.entry(id.to_owned()).or_default().held_ms = Some(updated_ms);
             }
@@ -348,6 +567,32 @@ impl Store {
             cx.refresh_windows();
         }
         Self::tick(cx);
+    }
+
+    /// Takes a read-only copy's answer: the computer's shortcuts, unless
+    /// this copy was edited here since.
+    fn read(cx: &mut App, id: &str, stood: Option<TextShortcuts>) {
+        let changed = cx.update_global::<Self, _>(|this, _| {
+            this.links.entry(id.to_owned()).or_default().running = false;
+            // Of the computers' copies, the newest edited copy stands, as it
+            // would here; an unedited peer (updated_ms == 0) never replaces
+            // starter defaults.
+            let Some(stood) = stood.filter(|stood| {
+                !this.kept && stood.updated_ms > 0 && stood.updated_ms >= this.list.updated_ms
+            }) else {
+                return false;
+            };
+            // A newer copy with the same shortcuts still raises the time, so
+            // an older one answered later cannot replace it.
+            let differs = !this.list.same_content(&stood);
+            if differs || stood.updated_ms > this.list.updated_ms {
+                this.list = Arc::new(stood);
+            }
+            differs
+        });
+        if changed {
+            cx.refresh_windows();
+        }
     }
 }
 

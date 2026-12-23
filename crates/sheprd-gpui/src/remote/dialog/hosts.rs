@@ -31,14 +31,18 @@ pub(crate) fn ticked(choices: &[Choice]) -> Vec<HostId> {
         .collect()
 }
 
-impl SheprdWindow {
+/// The hosts listed and left unticked, which keep asking.
+pub(crate) fn unticked(choices: &[Choice]) -> Vec<HostId> {
+    choices
+        .iter()
+        .filter(|choice| !choice.ticked)
+        .map(|choice| choice.host.id.clone())
+        .collect()
+}
+
+impl PairingWindow {
     pub(super) fn toggle_pairing_host(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(choice) = self
-            .menu
-            .remote_pairing
-            .as_mut()
-            .and_then(|dialog| dialog.hosts.get_mut(index))
-        else {
+        let Some(choice) = self.dialog.hosts.get_mut(index) else {
             return;
         };
         choice.ticked = !choice.ticked;
@@ -48,7 +52,7 @@ impl SheprdWindow {
     /// The list under the matching code, or nothing when this app connects
     /// to no other machine.
     pub(super) fn pairing_hosts(&self, enabled: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let dialog = self.menu.remote_pairing.as_ref()?;
+        let dialog = &self.dialog;
         if dialog.hosts.is_empty() {
             return None;
         }

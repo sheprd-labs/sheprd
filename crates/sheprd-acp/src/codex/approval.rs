@@ -3,17 +3,23 @@
 
 use acp::v1 as wire;
 use serde_json::{Value, json};
+use sheprd_chat_protocol::{Question, QuestionOption};
 
-use crate::harness::out;
+use crate::harness::{Out, out};
 
 /// A question waiting for its answer: what each option tells Codex.
 #[derive(Debug)]
 pub(super) struct Ask {
     /// Codex's request id, answered with the reply.
-    pub request: Value,
+    request: Value,
+    /// A standalone approval has no Codex item/completed to close its card.
+    standalone: Option<String>,
     choices: Vec<(String, Value)>,
     /// What a dropped question tells Codex.
     dropped: Value,
+    /// A question a client may show whole and answer itself, and the id
+    /// Codex gave it.
+    shown: Option<(Question, String)>,
 }
 
 /// The tool call and options to offer for a server request, and the
@@ -25,7 +31,7 @@ pub(super) fn ask(
     params: &Value,
 ) -> Option<(wire::ToolCallUpdate, Vec<wire::PermissionOption>, Ask)> {
     let field = |key: &str| params.get(key).and_then(Value::as_str);
-    let call = field("itemId").unwrap_or("approval").to_owned();
+    let mut standalone = None;
     let reason = field("reason").map(str::to_owned);
     let decision = |decision: &str| json!({"decision": decision});
     // Titles say what the request does; Codex's own reason only follows,
@@ -36,6 +42,7 @@ pub(super) fn ask(
         }
     };
     let mut content = Vec::new();
+    let mut shown = None;
     let (title, options, dropped) = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             let title = match (method, field("command")) {
@@ -106,9 +113,19 @@ pub(super) fn ask(
             because(&mut content);
             ("Codex asks for more access".to_owned(), options, refused)
         }
-        "item/tool/requestUserInput" => question(params)?,
+        "mcpServer/elicitation/request" => {
+            standalone = Some(format!("codex-mcp-approval-{request}"));
+            mcp_tool(params, &mut content)?
+        }
+        "item/tool/requestUserInput" => {
+            shown = shown_question(params);
+            question(params)?
+        }
         _ => return None,
     };
+    let call = standalone
+        .clone()
+        .unwrap_or_else(|| field("itemId").unwrap_or("approval").to_owned());
     let (options, choices) = options.into_iter().unzip();
     let mut fields = wire::ToolCallUpdateFields::new().title(Some(title));
     if !content.is_empty() {
@@ -119,25 +136,134 @@ pub(super) fn ask(
         options,
         Ask {
             request,
+            standalone,
             choices,
             dropped,
+            shown,
         },
     ))
 }
 
 impl Ask {
-    /// The JSON-RPC response for the session's answer.
-    pub(super) fn answer(self, result: &Result<Value, wire::Error>) -> Value {
-        let reply = out::selected(result)
-            .and_then(|id| {
+    /// The permission request's `_meta`: the question in full, when it is
+    /// one a client may answer itself, as Claude's are.
+    pub(super) fn meta(&self) -> Option<wire::Meta> {
+        let (question, _) = self.shown.as_ref()?;
+        let mut meta = wire::Meta::new();
+        meta.insert(
+            out::QUESTION.to_owned(),
+            serde_json::to_value(question).ok()?,
+        );
+        Some(meta)
+    }
+
+    /// Codex's reply to answers a client gave the question in its own words.
+    fn answered(&self, result: &Result<Value, wire::Error>) -> Option<Value> {
+        let (_, id) = self.shown.as_ref()?;
+        let response = serde_json::from_value::<wire::RequestPermissionResponse>(
+            result.as_ref().ok()?.clone(),
+        )
+        .ok()?;
+        let wire::RequestPermissionOutcome::Selected(selected) = response.outcome else {
+            return None;
+        };
+        if selected.option_id.0.as_ref() != out::ANSWERS {
+            return None;
+        }
+        let answers: Vec<&str> = selected
+            .meta
+            .as_ref()?
+            .get(out::ANSWERS)?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        (!answers.is_empty()).then(|| json!({"answers": {id: {"answers": answers}}}))
+    }
+
+    /// Answer Codex and finish the standalone question, if any. The tool
+    /// itself reports its result separately.
+    pub(super) fn answer(self, session: &str, result: &Result<Value, wire::Error>) -> Vec<Out> {
+        let answered = self.answered(result);
+        let reply = answered
+            .or_else(|| {
+                let id = out::selected(result)?;
                 self.choices
                     .into_iter()
                     .find(|(known, _)| *known == id)
                     .map(|(_, reply)| reply)
             })
             .unwrap_or(self.dropped);
-        json!({"id": self.request, "result": reply})
+        let mut outs = vec![Out::Harness(json!({"id": self.request, "result": reply}))];
+        if let Some(call) = self.standalone {
+            let fields =
+                wire::ToolCallUpdateFields::new().status(Some(wire::ToolCallStatus::Completed));
+            outs.push(out::update(
+                session,
+                wire::SessionUpdate::ToolCallUpdate(wire::ToolCallUpdate::new(call, fields)),
+            ));
+        }
+        outs
     }
+}
+
+/// Codex marks its own tool confirmations with this discriminator. Other
+/// elicitations can require form data, sign-in, or a different kind of grant.
+fn mcp_tool(
+    params: &Value,
+    content: &mut Vec<wire::ToolCallContent>,
+) -> Option<(String, Vec<Offered>, Value)> {
+    fn name(value: &Value) -> Option<&str> {
+        value.as_str().filter(|name| {
+            !name.trim().is_empty() && name.len() <= 160 && !name.chars().any(char::is_control)
+        })
+    }
+
+    let meta = params.get("_meta")?;
+    let schema = params.get("requestedSchema")?;
+    if params.get("mode")? != "form"
+        || meta.get("codex_approval_kind")? != "mcp_tool_call"
+        || meta
+            .get("codex_requires_user_input")
+            .is_some_and(|flag| flag.as_bool() != Some(false))
+        || schema.get("type")? != "object"
+        || !schema.get("properties")?.as_object()?.is_empty()
+        || schema.get("required").is_some_and(|required| {
+            !required.is_null() && !required.as_array().is_some_and(Vec::is_empty)
+        })
+    {
+        return None;
+    }
+    let server = name(params.get("serverName")?)?;
+    let tool = name(meta.get("tool_name")?)?;
+    let title = format!("Allow MCP tool {tool} on {server}?");
+    let message = params.get("message")?.as_str()?;
+    content.push(out::text(&super::items::bounded_text(message)));
+    // Prefer the parameters Codex prepared for display to raw arguments.
+    if let Some(args) = meta
+        .get("tool_params_display")
+        .filter(|args| args.as_array().is_some_and(|fields| !fields.is_empty()))
+        .or_else(|| meta.get("tool_params").filter(|args| !args.is_null()))
+    {
+        content.push(out::text(&compact(args)));
+    }
+    // A tool may act on an external account. Only a person can grant this
+    // call, and no persistence metadata goes back even if Codex offers it.
+    let options = vec![
+        manual(
+            "accept",
+            "Allow once",
+            wire::PermissionOptionKind::AllowOnce,
+            json!({"action": "accept", "content": {}}),
+        ),
+        choice(
+            "decline",
+            "Decline",
+            wire::PermissionOptionKind::RejectOnce,
+            json!({"action": "decline"}),
+        ),
+    ];
+    Some((title, options, json!({"action": "cancel"})))
 }
 
 /// What an extra-access request grants, as the user reads it.
@@ -186,6 +312,41 @@ fn choice(id: &str, name: &str, kind: wire::PermissionOptionKind, reply: Value) 
 fn manual(id: &str, name: &str, kind: wire::PermissionOptionKind, reply: Value) -> Offered {
     let (option, reply) = choice(id, name, kind, reply);
     (out::manual(option), reply)
+}
+
+/// One question with choices, as clients show it; None for several, none
+/// to choose from, or a secret.
+fn shown_question(params: &Value) -> Option<(Question, String)> {
+    let [only] = params.get("questions")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if only.get("isSecret") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let field =
+        |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let options: Vec<QuestionOption> = only
+        .get("options")?
+        .as_array()?
+        .iter()
+        .filter_map(|option| {
+            Some(QuestionOption {
+                description: field(option, "description"),
+                label: field(option, "label")?,
+            })
+        })
+        .collect();
+    if options.is_empty() {
+        return None;
+    }
+    let question = Question {
+        file_token: None,
+        header: field(only, "header"),
+        multiple: false,
+        options,
+        text: field(only, "question")?,
+    };
+    Some((question, field(only, "id")?))
 }
 
 /// One question with choices becomes the options; anything else is left to

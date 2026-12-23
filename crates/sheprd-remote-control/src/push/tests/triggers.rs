@@ -1,8 +1,8 @@
 use super::*;
 use crate::push::triggers::{EXCERPT_CHARS, excerpt, sentences, tag};
 use sheprd_chat_protocol::{
-    Change, Cost, Entry, EntryId, EntryKind, NoticeLevel, Permission, PermissionId, Status,
-    Transcript, TurnEnd, TurnSummary, Usage,
+    Change, Cost, Entry, EntryId, EntryKind, NoticeLevel, Permission, PermissionId, Question,
+    QuestionOption, Status, Transcript, TurnEnd, TurnSummary, Usage,
 };
 
 const CHAT: Chat<'static> = Chat {
@@ -60,6 +60,7 @@ fn transcript_with_answer(text: &str) -> Transcript {
 
 fn turn(end: TurnEnd) -> Change {
     push(EntryKind::Turn(TurnSummary {
+        patch: None,
         ended_ms: None,
         duration_ms: 12_000,
         end,
@@ -70,20 +71,55 @@ fn turn(end: TurnEnd) -> Change {
 #[test]
 fn a_permission_is_an_urgent_question() {
     let before = Transcript::new("Claude");
+    let mut asked = permission(1, "Run rm -rf target");
+    asked.question = Some(Question {
+        file_token: None,
+        header: Some("Cleanup".to_owned()),
+        multiple: false,
+        options: vec![QuestionOption {
+            description: Some("Remove build outputs".to_owned()),
+            label: "Clean".to_owned(),
+        }],
+        text: "Run rm -rf target".to_owned(),
+    });
     let change = Change::PermissionAsked {
-        permission: permission(1, "Run rm -rf target"),
+        permission: asked.clone(),
     };
     let generic = decide(&CHAT, &before, &change, Privacy::Generic).unwrap();
     assert_eq!(generic.kind, Kind::Question);
     assert_eq!(generic.urgency, Urgency::High);
     assert!(!generic.clear);
-    assert_eq!(generic.title, "Claude needs an answer");
-    assert_eq!(generic.body, "");
-    assert_eq!(generic.subtitle, "herdr-gpui \u{b7} remote plan");
+    assert_eq!(generic.title, "herdr-gpui");
+    assert_eq!(generic.body, "Needs an answer");
+    assert!(generic.subtitle.is_empty());
     assert_eq!(generic.tag, "chat-w1-p3");
+    let generic_permission = generic.permission.as_ref().unwrap();
+    assert_eq!(generic_permission.title, "");
+    assert_eq!(generic_permission.question, None);
 
     let excerpt = decide(&CHAT, &before, &change, Privacy::Excerpt).unwrap();
-    assert_eq!(excerpt.body, "Run rm -rf target");
+    assert_eq!(excerpt.title, "Run rm -rf target");
+    assert_eq!(excerpt.body, "herdr-gpui · Needs an answer");
+    assert_eq!(excerpt.permission, Some(asked));
+}
+
+#[test]
+fn approvals_show_the_request_and_omit_the_generated_workspace() {
+    let chat = Chat {
+        workspace: "green-forest-f65b",
+        ..CHAT
+    };
+    let before = Transcript::new("Claude");
+    let change = Change::PermissionAsked {
+        permission: permission(7, "Publish version 2.4?"),
+    };
+    let alert = decide(&chat, &before, &change, Privacy::Excerpt).unwrap();
+    assert_eq!(alert.title, "Publish version 2.4?");
+    assert_eq!(alert.body, "Needs approval");
+    assert!(alert.subtitle.is_empty());
+    let private = decide(&chat, &before, &change, Privacy::Generic).unwrap();
+    assert_eq!(private.title, "Needs approval");
+    assert!(private.body.is_empty() && private.subtitle.is_empty());
 }
 
 #[test]
@@ -120,13 +156,14 @@ fn a_finished_turn_reports_its_summary() {
     let generic = decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Generic).unwrap();
     assert_eq!(generic.kind, Kind::TurnEnded);
     assert_eq!(generic.urgency, Urgency::Normal);
-    assert_eq!(generic.title, "Claude finished");
-    assert_eq!(generic.body, "Worked 12s");
-    assert_eq!(generic.subtitle, "herdr-gpui \u{b7} remote plan");
+    assert_eq!(generic.title, "herdr-gpui");
+    assert_eq!(generic.body, "Done");
+    assert!(generic.subtitle.is_empty());
     assert!(!generic.body.contains("tests"));
 
     let excerpt = decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Excerpt).unwrap();
-    assert_eq!(excerpt.body, "All tests pass.\nWorked 12s");
+    assert_eq!(excerpt.body, "All tests pass.");
+    assert_eq!(excerpt.title, "herdr-gpui");
 }
 
 #[test]
@@ -150,10 +187,10 @@ fn an_error_notice_is_an_error() {
     });
     let generic = decide(&CHAT, &before, &change, Privacy::Generic).unwrap();
     assert_eq!(generic.kind, Kind::Error);
-    assert_eq!(generic.title, "Claude hit an error");
+    assert_eq!(generic.body, "Failed");
     assert!(!generic.body.contains("Rate"));
     let excerpt = decide(&CHAT, &before, &change, Privacy::Excerpt).unwrap();
-    assert_eq!(excerpt.body, "Rate limited by the API");
+    assert_eq!(excerpt.title, "Rate limited by the API");
 
     let warning = push(EntryKind::Notice {
         answers: Vec::new(),
@@ -171,11 +208,13 @@ fn failing_or_quitting_while_asking_is_an_error() {
     let failed = Change::Status {
         status: Status::Failed {
             message: "crashed".to_owned(),
+            restarts: false,
         },
     };
     let exited = Change::Status {
         status: Status::Exited {
             message: "bye".to_owned(),
+            restarts: false,
         },
     };
     assert_eq!(
@@ -186,7 +225,7 @@ fn failing_or_quitting_while_asking_is_an_error() {
 
     before.permissions.push(permission(1, "Edit"));
     let stopped = decide(&CHAT, &before, &exited, Privacy::Generic).unwrap();
-    assert_eq!(stopped.title, "Claude stopped while asking");
+    assert_eq!(stopped.body, "Stopped while asking");
 }
 
 #[test]
@@ -266,13 +305,11 @@ fn messages_link_to_the_chat() {
 }
 
 #[test]
-fn the_web_message_shows_the_place_above_the_body() {
+fn a_bare_done_labels_the_task_without_claiming_it_succeeded() {
     let before = transcript_with_answer("Done.");
     let ended = decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Excerpt).unwrap();
-    assert_eq!(
-        ended.message(0).body,
-        "herdr-gpui \u{b7} remote plan\nDone.\nWorked 12s"
-    );
+    assert_eq!(ended.message(0).title, "herdr-gpui");
+    assert_eq!(ended.message(0).body, "Task: remote plan");
 }
 
 #[test]
@@ -281,13 +318,30 @@ fn a_reply_leads_with_the_sentence_set_larger() {
         "I checked the branch. :big[All 214 tests pass] on main. Next: docs.",
     );
     let ended = decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Excerpt).unwrap();
-    assert!(
-        ended
-            .body
-            .starts_with("All 214 tests pass on main. I checked the branch. Next: docs.\n"),
-        "{}",
-        ended.body
-    );
+    assert_eq!(ended.body, "All 214 tests pass on main.");
+}
+
+#[test]
+fn generated_names_and_elapsed_time_stay_out_of_every_turn_status() {
+    let chat = Chat {
+        workspace: "worktree-green-forest-f65b",
+        ..CHAT
+    };
+    let before = transcript_with_answer("**Build signing key missing**. More details.");
+    for (end, status) in [
+        (TurnEnd::Failed, "Failed"),
+        (TurnEnd::Refused, "Refused"),
+        (TurnEnd::Limit, "Limit reached"),
+        (TurnEnd::Other, "Stopped"),
+    ] {
+        let alert = decide(&chat, &before, &turn(end), Privacy::Excerpt).unwrap();
+        assert_eq!(alert.title, "Build signing key missing.");
+        assert_eq!(alert.body, status);
+        assert!(alert.subtitle.is_empty());
+        let private = decide(&chat, &before, &turn(end), Privacy::Generic).unwrap();
+        assert_eq!(private.title, status);
+        assert!(private.body.is_empty() && private.subtitle.is_empty());
+    }
 }
 
 #[test]
@@ -301,4 +355,153 @@ fn agent_text_is_cut_at_a_sentence_end() {
     let long = format!("{} end. more", "word ".repeat(30));
     let cut = sentences(&long);
     assert!(cut.ends_with("word\u{2026}"), "{cut}");
+}
+
+#[test]
+fn a_suggested_shortcut_becomes_its_text_or_goes() {
+    use crate::control::shortcuts::{TextShortcut, TextShortcuts};
+    let shortcut = |id: &str, text: String| TextShortcut {
+        id: id.into(),
+        title: "Title".into(),
+        text,
+        uses: 0,
+        pinned: false,
+    };
+    let shortcuts = TextShortcuts::new(
+        [
+            shortcut("ship", "  Commit and open a PR\n".into()),
+            shortcut("long", "x".repeat(500)),
+        ],
+        1,
+    );
+    let alert = Notification {
+        next: vec![
+            "shortcut:ship".into(),
+            "Run it".into(),
+            "shortcut:long".into(),
+            "shortcut:gone".into(),
+        ],
+        ..Notification::outcome(&CHAT, Kind::TurnEnded, "Tests passed", "Done")
+    }
+    .with_shortcuts(&shortcuts);
+    assert_eq!(alert.next, ["Commit and open a PR", "Run it"]);
+}
+
+#[test]
+fn inbox_defer_skips_routine_finish_but_not_questions() {
+    let mut before = transcript_with_answer("done");
+    before.inbox = Some(sheprd_chat_protocol::inbox::State {
+        until_ms: Some(500),
+        ..Default::default()
+    });
+    assert!(decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Generic).is_none());
+    let question = Change::PermissionAsked {
+        permission: permission(4, "Allow?"),
+    };
+    assert!(decide(&CHAT, &before, &question, Privacy::Generic).is_some());
+}
+
+#[test]
+fn push_mute_suppresses_turns_and_questions_but_keeps_clears() {
+    let mut before = transcript_with_answer("done");
+    before.inbox = Some(sheprd_chat_protocol::inbox::State {
+        push_enabled: Some(false),
+        ..Default::default()
+    });
+    let ask = permission(4, "Allow?");
+    let question = Change::PermissionAsked {
+        permission: ask.clone(),
+    };
+    for change in [question, turn(TurnEnd::Done)] {
+        assert!(decide(&CHAT, &before, &change, Privacy::Excerpt).is_none());
+    }
+    let resolved = Change::PermissionResolved { id: ask.id };
+    before.permissions = vec![ask];
+    assert!(
+        decide(&CHAT, &before, &resolved, Privacy::Generic)
+            .unwrap()
+            .clear
+    );
+    before.inbox.as_mut().unwrap().push_enabled = Some(true);
+    assert!(decide(&CHAT, &before, &turn(TurnEnd::Done), Privacy::Generic).is_some());
+}
+
+#[test]
+fn generated_workspace_keeps_the_task_above_the_result() {
+    let chat = Chat {
+        workspace: "worktree-green-forest-0c5b",
+        title: "a bug came back, the scrollbar…",
+        ..CHAT
+    };
+    let before = transcript_with_answer(
+        ":big[Done.] Fixed the scrollbar jumping when loading older messages.\n::next Commit",
+    );
+    let alert = decide(&chat, &before, &turn(TurnEnd::Done), Privacy::Excerpt).unwrap();
+    assert_eq!(alert.title, chat.title);
+    assert_eq!(
+        alert.body,
+        "Fixed the scrollbar jumping when loading older messages."
+    );
+    assert_eq!(alert.next, ["Commit"]);
+}
+
+#[test]
+fn only_a_completed_edit_this_turn_can_replace_a_bare_done() {
+    let mut before = transcript_with_answer("Done.");
+    let edit = |status: &str| Entry {
+        id: EntryId(3),
+        kind: EntryKind::Tool(
+            serde_json::from_value(serde_json::json!({
+                "call_id":"edit", "title":"private command", "status":status,
+                "content":[{"type":"diff","path":"/private/src/scroll.rs","new":"private code"}]
+            }))
+            .unwrap(),
+        ),
+    };
+    let body = |before: &Transcript, privacy| {
+        decide(&CHAT, before, &turn(TurnEnd::Done), privacy)
+            .unwrap()
+            .body
+    };
+    before.entries.insert(0, edit("failed"));
+    assert_eq!(body(&before, Privacy::Excerpt), "Task: remote plan");
+    before.entries[0] = edit("completed");
+    assert_eq!(body(&before, Privacy::Excerpt), "Edited scroll.rs");
+    assert_eq!(body(&before, Privacy::Generic), "Done");
+    let Change::Push { entry } = turn(TurnEnd::Done) else {
+        unreachable!()
+    };
+    before.entries.insert(1, entry);
+    assert_eq!(body(&before, Privacy::Excerpt), "Task: remote plan");
+}
+
+#[test]
+fn codex_edit_uses_only_a_completed_edits_file_name() {
+    let body = |kind: &str, status: &str, privacy| {
+        let mut before = transcript_with_answer("Done.");
+        before.entries.insert(0, Entry {
+            id: EntryId(3),
+            kind: EntryKind::Tool(serde_json::from_value(serde_json::json!({
+                "call_id":"codex", "title":"private title", "kind":kind, "status":status,
+                "content":[{"type":"text","text":"private diff"}],
+                "locations":["/private/first.rs",r"C:\private\scroll.rs","/bad/name\nsecret"]
+            })).unwrap()),
+        });
+        decide(&CHAT, &before, &turn(TurnEnd::Done), privacy)
+            .unwrap()
+            .body
+    };
+    assert_eq!(
+        body("edit", "completed", Privacy::Excerpt),
+        "Edited scroll.rs"
+    );
+    assert_eq!(
+        body("read", "completed", Privacy::Excerpt),
+        "Task: remote plan"
+    );
+    assert_eq!(
+        body("edit", "failed", Privacy::Excerpt),
+        "Task: remote plan"
+    );
+    assert_eq!(body("edit", "completed", Privacy::Generic), "Done");
 }
