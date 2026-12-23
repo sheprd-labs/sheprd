@@ -203,9 +203,7 @@ impl PrefsSyncClient {
                 self.outbound.iter().take(MAX_BATCH).cloned().collect();
             let push = PrefsPush { envelopes: batch };
             push.check()?;
-            transport
-                .push(&push)
-                .map_err(|error| Error::Transport(error))?;
+            transport.push(&push).map_err(Error::Transport)?;
             self.outbound.drain(..self.outbound.len().min(MAX_BATCH));
         }
         Ok(())

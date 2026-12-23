@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! In-memory fleet tests: three computers, real seals, a shared outbox
 //! behind `PrefsTransport`. These are the regression tests the design
 //! review required: LWW tie-break, unknown-key preservation, anti-echo,
@@ -346,7 +347,7 @@ fn tampered_ciphertext_is_dropped_not_applied() {
         for held in boxes.values_mut() {
             for envelope in held.iter_mut() {
                 let mut bytes = envelope.ciphertext_b64.clone().into_bytes();
-                if let Some(byte) = bytes.iter_mut().nth(8) {
+                if let Some(byte) = bytes.get_mut(8) {
                     *byte = if *byte == b'A' { b'B' } else { b'A' };
                 }
                 envelope.ciphertext_b64 = String::from_utf8(bytes).unwrap();
