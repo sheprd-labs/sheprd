@@ -26,6 +26,7 @@ fn forgetting_a_host_keeps_the_terminals_waiting_for_others() {
             file: None,
             backend: crate::config::TerminalBackend::Core,
             notify: None,
+            tab_name: None,
         });
     }
 
