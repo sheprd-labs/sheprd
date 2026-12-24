@@ -215,12 +215,14 @@ fn marked_runs(text: &str, marked: Range<usize>, base: &TextRun) -> Vec<TextRun>
     .collect()
 }
 
-/// Shape the whole text wrapped at `wrap_width`; one entry per logical line.
+/// Shape the whole text in `font`, wrapped at `wrap_width`; one entry per
+/// logical line. Callers pass the field's own face, not the window's
+/// default, so measured glyph widths match what the field draws.
 fn shape_lines(
     text: &str,
     text_color: u32,
     marked: Option<Range<usize>>,
-    font_size: f32,
+    font: &FontConfig,
     wrap_width: Pixels,
     window: &Window,
 ) -> Option<Vec<LineShape>> {
@@ -229,7 +231,7 @@ fn shape_lines(
     }
     let base = TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font: font.font(),
         color: rgb(text_color).into(),
         background_color: None,
         underline: None,
@@ -242,7 +244,7 @@ fn shape_lines(
     let wrapped =
         window
             .text_system()
-            .shape_text(text.into(), px(font_size), &runs, Some(wrap_width), None);
+            .shape_text(text.into(), px(font.size), &runs, Some(wrap_width), None);
     let Ok(wrapped) = wrapped else {
         tracing::warn!("the chat composer's text failed to shape");
         return None;
@@ -717,7 +719,7 @@ fn paint_field(
         &input.edit.text,
         input.theme.foreground,
         input.edit.marked.clone(),
-        font_size,
+        &input.font,
         bounds.size.width,
         window,
     )
