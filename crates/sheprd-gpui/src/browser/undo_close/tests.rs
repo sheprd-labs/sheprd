@@ -163,7 +163,10 @@ fn a_daemon_restart_drops_the_close_and_shows_the_tab_again(cx: &mut TestAppCont
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             // The daemon restarts and lists a tab under the same id.
-            view.browser.undo.pending[0].boot = "an older boot".into();
+            let Waiting::Herdr { boot, .. } = &mut view.browser.undo.pending[0].tab else {
+                panic!("a Herdr 1 tab waits");
+            };
+            *boot = "an older boot".into();
             view.poll_undo_close(cx);
         })
     });

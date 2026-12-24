@@ -339,7 +339,7 @@ impl SheprdWindow {
                     );
                 }
             }
-            (Action::Close, Target::Tab(_)) => self.close_browser_tab(tab, window, cx),
+            (Action::Close, Target::Tab(_)) => self.close_tab_with_undo(tab, window, cx),
             (Action::Close, Target::Pane { terminal, .. }) => {
                 self.close_core_pane(tab, terminal, window, cx)
             }
@@ -459,7 +459,7 @@ impl SheprdWindow {
             return;
         };
         if shown.panes.count() <= 1 {
-            self.close_browser_tab(tab, window, cx);
+            self.close_tab_with_undo(tab, window, cx);
             return;
         }
         // A mirror's pane stops watching; the terminal runs on.

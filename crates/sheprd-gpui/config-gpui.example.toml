@@ -1011,9 +1011,9 @@ message_effects = true
 # disabled = []
 
 # Undo closing a terminal tab (Settings > Tabs & panes > Undo closing a tab).
-# A closed tab stays open in Herdr, hidden in this window, for `seconds`
-# (1 to 60), and Reopen Closed Tab within that time brings it back with its
-# programs still running. Herdr's other clients list it until it closes.
+# A closed tab stays open in Herdr or herdr-core, hidden in this window, for
+# `seconds` (1 to 60), and Reopen Closed Tab within that time brings it back
+# with its programs still running. Other clients list it until it closes.
 # [undo_close_tab]
 # enabled = false
 # seconds = 10

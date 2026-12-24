@@ -1,9 +1,9 @@
 //! A newly spawned terminal belongs to its waiting window only once its
 //! result is handed back. A cancelled start must not leave an orphaned chat.
 
-use super::{Host, Purpose, Started, Wanted};
+use super::{Host, Purpose, Started};
 use crate::config::TerminalBackend;
-use sheprd_backend::{TerminalId, TerminalInfo};
+use sheprd_backend::{Spawn, TerminalId, TerminalInfo};
 use sheprd_core_client::CoreBackend;
 use std::{
     path::PathBuf,
@@ -15,11 +15,25 @@ use std::{
 /// has opened, or the failure message.
 pub(crate) type StartReply = Result<String, String>;
 
+/// A terminal to start, what for, and a file its program takes over once
+/// it starts: removed with the request if the start fails or is dropped.
+pub(super) struct Wanted {
+    pub(super) purpose: Purpose,
+    pub(super) host: Host,
+    pub(super) spawn: Spawn,
+    pub(super) file: Option<Handoff>,
+    pub(super) backend: TerminalBackend,
+    pub(super) notify: Option<SyncSender<StartReply>>,
+    /// The name the tab it opens takes, as a reopened tab keeps its own.
+    pub(super) tab_name: Option<String>,
+}
+
 /// A terminal spawn in flight on a worker thread.
 pub(super) struct Starting {
     pub(super) purpose: Purpose,
     pub(super) host: Host,
     pub(super) backend: TerminalBackend,
+    pub(super) tab_name: Option<String>,
     /// When a non-shell program (such as an ACP chat) fails to start as a
     /// kept workspace's only tab, a fallback shell starts in its folder.
     pub(super) fallback_shell: Option<(TerminalBackend, Option<PathBuf>)>,
@@ -113,6 +127,22 @@ impl Wanted {
 }
 
 impl crate::SheprdWindow {
+    /// Starts `spawn` on `backend` in a new tab named `name`, as
+    /// [`Self::start_on_provider`] does. False when it was dropped.
+    pub(crate) fn start_named_core_tab(
+        &mut self,
+        purpose: Purpose,
+        spawn: Spawn,
+        backend: TerminalBackend,
+        name: Option<String>,
+        cx: &gpui::App,
+    ) -> bool {
+        self.core_terminals.next_tab_name = name;
+        let queued = self.start_on_provider(purpose, spawn, None, Some(backend), cx);
+        self.core_terminals.next_tab_name = None;
+        queued
+    }
+
     /// Starts the wanted shell once the hub is connected.
     pub(super) fn start_core_shell(&mut self) {
         #[cfg(test)]
@@ -148,6 +178,7 @@ impl crate::SheprdWindow {
             spawn,
             file,
             notify,
+            tab_name,
         } = wanted;
         let (send, receive) = mpsc::sync_channel(1);
         let on = host.clone();
@@ -179,6 +210,7 @@ impl crate::SheprdWindow {
                     fallback_shell,
                     outcome: receive,
                     notify,
+                    tab_name,
                 })
             }
             Err(error) => {

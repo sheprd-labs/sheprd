@@ -53,6 +53,13 @@ impl CoreTerminals {
         Some((&wanted.purpose, &wanted.spawn))
     }
 
+    /// Moves what the window shows of tab `from` to tab `to`.
+    pub(crate) fn retab_for_test(&mut self, from: TabId, to: TabId) {
+        if let Some(shown) = self.tabs.remove(&from) {
+            self.tabs.insert(to, shown);
+        }
+    }
+
     /// Places `tab` in `workspace` of `scope`, as showing the workspace does.
     pub(crate) fn place_for_test(&mut self, tab: TabId, scope: Scope, workspace: &str) {
         if let Some(shown) = self.tabs.get_mut(&tab) {
