@@ -101,6 +101,7 @@ impl SheprdWindow {
                 .inset_0()
                 .child(
                     img(frame)
+                        .debug_selector(|| "live-screen-frame".into())
                         .size_full()
                         // The box's clip is square; round the frame itself.
                         .rounded(px(corners::CONTROL))

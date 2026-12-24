@@ -35,7 +35,9 @@ mod next_steps;
 #[cfg(feature = "integration-test")]
 pub(super) use machine::seed_preview as seed_machine_preview;
 #[cfg(test)]
-pub(super) use machine::shown_for_test as machine_shown_for_test;
+pub(super) use machine::{
+    show_frame_for_test as show_machine_frame_for_test, shown_for_test as machine_shown_for_test,
+};
 mod pane_menu;
 mod panels;
 mod pinned;

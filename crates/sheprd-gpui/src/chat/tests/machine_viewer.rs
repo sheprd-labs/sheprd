@@ -6,12 +6,13 @@ use super::{
     *,
 };
 use crate::{
-    chat::view::machine_shown_for_test,
+    chat::view::{machine_shown_for_test, show_machine_frame_for_test},
     machine::live::{self, ActionKind},
 };
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use sheprd_chat_protocol::{Tool, ToolKind, ToolStatus};
 use sheprd_client::ConnectTarget;
+use std::io::Cursor as IoCursor;
 
 fn call(id: u64, title: &str) -> Entry {
     Entry {
@@ -119,10 +120,11 @@ fn the_viewer_sits_in_the_conversation_and_stays_on_one_machine(cx: &mut TestApp
 }
 
 /// Expanded, the screen grows past the reading width to what the pane holds,
-/// and keeps its shape, without bands above and below the frame.
+/// and its frame fills it, without bands above and below, as when compact.
 #[gpui::test]
 fn the_expanded_screen_keeps_its_shape(cx: &mut TestAppContext) {
     const READING: u16 = 400;
+    const FRAME: (u32, u32) = (320, 180);
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let entries = vec![call(1, "prepare.py one")];
@@ -131,19 +133,48 @@ fn the_expanded_screen_keeps_its_shape(cx: &mut TestAppContext) {
     act("one", cx);
     poll(&view, &program, cx);
     poll(&view, &program, cx);
-    let compact = cx.debug_bounds("chat-vm-screen").unwrap();
-    let shape = |size: gpui::Size<gpui::Pixels>| size.width / size.height;
+    let mut png = IoCursor::new(Vec::new());
+    image::RgbaImage::new(FRAME.0, FRAME.1)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|_, cx| show_machine_frame_for_test("w1:p1", png.get_ref(), FRAME, cx));
+    view.update(cx, |_, cx| cx.notify());
+
+    // The frame covers the screen inside its border, give or take a pixel
+    // of rounding, in the frame's shape.
+    let filled = |cx: &mut VisualTestContext| {
+        poll(&view, &program, cx);
+        let screen = cx.debug_bounds("chat-vm-screen").unwrap();
+        let frame = cx.debug_bounds("live-screen-frame").unwrap();
+        let border = screen.size.width - frame.size.width;
+        assert!(
+            border >= gpui::px(0.) && border <= gpui::px(4.),
+            "{frame:?}"
+        );
+        assert!(
+            (screen.size.height - frame.size.height - border).abs() <= gpui::px(1.),
+            "{frame:?} in {screen:?}"
+        );
+        let shape = screen.size.width / screen.size.height;
+        assert!(
+            (shape - FRAME.0 as f32 / FRAME.1 as f32).abs() < 0.01,
+            "{screen:?}"
+        );
+        screen
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        let button = cx.debug_bounds("chat-vm-size").unwrap();
+        cx.simulate_click(button.center(), Modifiers::none());
+    };
+    let compact = filled(cx);
     assert_eq!(compact.size.width, gpui::px(f32::from(READING)));
 
-    let expand = cx.debug_bounds("chat-vm-size").unwrap();
-    cx.simulate_click(expand.center(), Modifiers::none());
-    poll(&view, &program, cx);
-    let wide = cx.debug_bounds("chat-vm-screen").unwrap();
+    toggle(cx);
+    let wide = filled(cx);
     assert!(wide.size.width > compact.size.width, "{wide:?}");
-    // Narrower than its full 960, so the height came down with the width.
+    // Narrower than its full width, so the height came down with it.
     assert!(wide.size.height < gpui::px(600.), "{wide:?}");
-    assert!(
-        (shape(wide.size) - shape(compact.size)).abs() < 0.01,
-        "{wide:?}"
-    );
+
+    toggle(cx);
+    assert_eq!(filled(cx).size, compact.size);
 }

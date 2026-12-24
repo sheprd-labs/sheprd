@@ -664,6 +664,18 @@ pub(crate) fn shown_for_test(pane_id: &str, cx: &App) -> Option<String> {
     open_watch(pane_id, cx).map(|watch| watch.machine.clone())
 }
 
+/// Gives `pane_id`'s open viewer a frame, as a capture would.
+#[cfg(test)]
+pub(crate) fn show_frame_for_test(pane_id: &str, png: &[u8], size: (u32, u32), cx: &mut App) {
+    if let Some(watch) = cx.default_global::<ChatMachineWatches>().0.get_mut(pane_id)
+        && let Ok(frame) = picture::decode(png, image::ImageFormat::Png)
+    {
+        let _ = watch.picture.show(frame);
+        watch.frame_size = size;
+        watch.frame_bytes = png.len();
+    }
+}
+
 #[cfg(feature = "integration-test")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn seed_preview(
