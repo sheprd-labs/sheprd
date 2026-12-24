@@ -53,6 +53,12 @@ impl LiveScreen<'_> {
         };
         (self.height() * aspect).max(MIN_WIDTH)
     }
+
+    /// How wide the column holding an expanded screen grows, past the
+    /// reading width; `None` while compact.
+    pub(super) fn widened(&self) -> Option<Pixels> {
+        self.tall.then(|| px(self.width()))
+    }
 }
 
 impl SheprdWindow {
@@ -60,6 +66,9 @@ impl SheprdWindow {
         let theme = &self.theme;
         let accent = crate::menu::accent(theme);
         let (width, height) = (screen.width(), screen.height());
+        // The box keeps this shape when its room is narrower than `width`,
+        // so it shrinks as a whole instead of padding the frame.
+        let shape = width / height;
         let LiveScreen {
             selector,
             frame,
@@ -85,12 +94,18 @@ impl SheprdWindow {
             }
         });
         let body = match frame {
-            // Sized outright: an image laid out at the full width takes its
-            // own aspect for its height and overflows the screen's box.
-            Some(frame) => img(frame)
-                .w_full()
-                .h(px(height))
-                .object_fit(ObjectFit::Contain)
+            // Out of flow: an image laid out in it takes its own aspect for
+            // its height and overflows the screen's box.
+            Some(frame) => div()
+                .absolute()
+                .inset_0()
+                .child(
+                    img(frame)
+                        .size_full()
+                        // The box's clip is square; round the frame itself.
+                        .rounded(px(corners::CONTROL))
+                        .object_fit(ObjectFit::Contain),
+                )
                 .into_any_element(),
             None => div()
                 .size_full()
@@ -104,11 +119,10 @@ impl SheprdWindow {
                 .child(placeholder)
                 .into_any_element(),
         };
-        div()
+        let screen = div()
             .debug_selector(move || selector.into())
-            .w(px(width))
-            .max_w_full()
-            .h(px(height))
+            .w_full()
+            .aspect_ratio(shape)
             .relative()
             .flex()
             .items_center()
@@ -185,7 +199,10 @@ impl SheprdWindow {
                                 .child(safe_text(&label, 48)),
                         ),
                 )
-            })
+            });
+        // The width sits on a wrapper: on the box itself, its height would
+        // be taken from `width` even when the room clamps it narrower.
+        div().w(px(width)).max_w_full().child(screen)
     }
 
     /// The chip beside a live screen's name saying whether it streams:

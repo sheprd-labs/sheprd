@@ -613,8 +613,12 @@ impl SheprdWindow {
         if anchor != Some(id) {
             return None;
         }
-        let viewer = self.render_display_viewer(chat, cx)?;
-        Some(self.chat_column(viewer).pt(px(6.)).into_any_element())
+        let (viewer, widened) = self.render_display_viewer(chat, cx)?;
+        Some(
+            self.chat_column_widened(viewer, widened)
+                .pt(px(6.))
+                .into_any_element(),
+        )
     }
 
     /// The viewer docked under the header, for a chat with no entry to draw
@@ -629,7 +633,7 @@ impl SheprdWindow {
         if anchor.is_some_and(|id| entries.iter().rev().any(|entry| entry.id == id)) {
             return None;
         }
-        let viewer = self.render_display_viewer(chat, cx)?;
+        let (viewer, _) = self.render_display_viewer(chat, cx)?;
         Some(
             div()
                 .flex_none()

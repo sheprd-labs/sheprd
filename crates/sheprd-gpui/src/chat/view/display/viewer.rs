@@ -76,12 +76,13 @@ fn details(mode: StreamMode, frame_bytes: usize, backend: Option<String>) -> Str
 }
 
 impl SheprdWindow {
-    /// The viewer for `chat`'s open display, or `None` when it has none.
+    /// The viewer for `chat`'s open display and how wide its column grows
+    /// while expanded, or `None` when it has none.
     pub(super) fn render_display_viewer(
         &self,
         chat: &ChatPane,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Option<Pixels>)> {
         let detected = actions::latest_from_transcript(chat.session.transcript());
         let (route, available, active) =
             self.resolve_chat_displays(chat, detected.as_ref(), true, cx)?;
@@ -369,7 +370,7 @@ impl SheprdWindow {
                 this.close_chat_display_panel(&close_pane, cx);
             }));
 
-        let screen = self.render_live_screen(LiveScreen {
+        let screen = LiveScreen {
             selector: "chat-display-screen",
             frame,
             frame_size,
@@ -381,7 +382,9 @@ impl SheprdWindow {
             notice: None,
             action: recent_action.as_ref(),
             ring,
-        });
+        };
+        let widened = screen.widened();
+        let screen = self.render_live_screen(screen);
 
         // The device's name, large enough to notice, and the chip saying
         // it streams; with several devices, the switcher in its place.
@@ -435,20 +438,19 @@ impl SheprdWindow {
                     .child(close_btn),
             );
 
-        Some(
-            div()
-                .debug_selector(|| "chat-display-panel".into())
-                .w_full()
-                .py(px(4.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .child(title)
-                .child(screen)
-                .child(dock)
-                .into_any_element(),
-        )
+        let panel = div()
+            .debug_selector(|| "chat-display-panel".into())
+            .w_full()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .child(title)
+            .child(screen)
+            .child(dock)
+            .into_any_element();
+        Some((panel, widened))
     }
 }
 

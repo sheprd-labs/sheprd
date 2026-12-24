@@ -117,3 +117,33 @@ fn the_viewer_sits_in_the_conversation_and_stays_on_one_machine(cx: &mut TestApp
     poll(&view, &program, cx);
     assert_eq!(shown(&view, cx).as_deref(), Some("two"));
 }
+
+/// Expanded, the screen grows past the reading width to what the pane holds,
+/// and keeps its shape, without bands above and below the frame.
+#[gpui::test]
+fn the_expanded_screen_keeps_its_shape(cx: &mut TestAppContext) {
+    const READING: u16 = 400;
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let entries = vec![call(1, "prepare.py one")];
+    let _stream = attach_with(&view, &program, snapshot(cursor(1, 0), entries), cx);
+    view.update(cx, |view, _| view.config.chat.max_width = READING);
+    act("one", cx);
+    poll(&view, &program, cx);
+    poll(&view, &program, cx);
+    let compact = cx.debug_bounds("chat-vm-screen").unwrap();
+    let shape = |size: gpui::Size<gpui::Pixels>| size.width / size.height;
+    assert_eq!(compact.size.width, gpui::px(f32::from(READING)));
+
+    let expand = cx.debug_bounds("chat-vm-size").unwrap();
+    cx.simulate_click(expand.center(), Modifiers::none());
+    poll(&view, &program, cx);
+    let wide = cx.debug_bounds("chat-vm-screen").unwrap();
+    assert!(wide.size.width > compact.size.width, "{wide:?}");
+    // Narrower than its full 960, so the height came down with the width.
+    assert!(wide.size.height < gpui::px(600.), "{wide:?}");
+    assert!(
+        (shape(wide.size) - shape(compact.size)).abs() < 0.01,
+        "{wide:?}"
+    );
+}

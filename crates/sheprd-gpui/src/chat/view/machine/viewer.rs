@@ -29,12 +29,13 @@ const DEFAULT_ASPECT: f32 = 16. / 10.;
 const MIN_CAPTION_WIDTH: f32 = 440.;
 
 impl SheprdWindow {
-    /// The viewer for `chat`'s machine, or `None` while it is closed.
+    /// The viewer for `chat`'s machine and how wide its column grows while
+    /// expanded, or `None` while it is closed.
     pub(super) fn render_machine_viewer(
         &self,
         chat: &ChatPane,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Option<Pixels>)> {
         let bound = self.chat_bound_machine(chat, cx)?;
         let pane_id = chat.target.pane_id.clone();
         let host_id = bound.remote.as_ref().map(|(id, _)| id.as_str());
@@ -354,6 +355,7 @@ impl SheprdWindow {
             ring: None,
         };
         let caption_width = screen.width().max(MIN_CAPTION_WIDTH);
+        let widened = screen.widened();
         let drawn_pane = pane_id.clone();
         let screen = self.render_live_screen(screen).child(
             canvas(
@@ -400,18 +402,17 @@ impl SheprdWindow {
             .child(open_tab_btn)
             .child(close_btn);
 
-        Some(
-            div()
-                .debug_selector(|| "chat-vm-panel".into())
-                .w_full()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(4.))
-                .child(screen)
-                .child(caption)
-                .child(dock)
-                .into_any_element(),
-        )
+        let panel = div()
+            .debug_selector(|| "chat-vm-panel".into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(screen)
+            .child(caption)
+            .child(dock)
+            .into_any_element();
+        Some((panel, widened))
     }
 }

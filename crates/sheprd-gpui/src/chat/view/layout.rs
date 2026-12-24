@@ -159,6 +159,26 @@ impl SheprdWindow {
         fill: bool,
         height: Option<Pixels>,
     ) -> Div {
+        self.chat_column_at_least(content, fill, height, None)
+    }
+
+    /// [`Self::chat_column`] grown to `least` where the conversation has the
+    /// room, for an expanded live screen.
+    pub(super) fn chat_column_widened(
+        &self,
+        content: impl IntoElement,
+        least: Option<Pixels>,
+    ) -> Div {
+        self.chat_column_at_least(content, false, None, least)
+    }
+
+    fn chat_column_at_least(
+        &self,
+        content: impl IntoElement,
+        fill: bool,
+        height: Option<Pixels>,
+        least: Option<Pixels>,
+    ) -> Div {
         let width = self.config.chat.max_width;
         let ruler = self
             .chat_ruler()
@@ -175,7 +195,10 @@ impl SheprdWindow {
                     .debug_selector(|| "chat-reading-column".into())
                     .w_full()
                     .min_w_0()
-                    .when(width != 0, |column| column.max_w(px(f32::from(width))))
+                    .when(width != 0, |column| {
+                        let width = px(f32::from(width));
+                        column.max_w(least.map_or(width, |least| least.max(width)))
+                    })
                     .when(fill || height.is_some(), |column| {
                         column
                             .flex()

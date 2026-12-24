@@ -330,8 +330,12 @@ impl SheprdWindow {
         if chat.session.transcript().entries.get(index)?.id != anchor {
             return None;
         }
-        let viewer = self.render_machine_viewer(chat, cx)?;
-        Some(self.chat_column(viewer).pt(px(6.)).into_any_element())
+        let (viewer, widened) = self.render_machine_viewer(chat, cx)?;
+        Some(
+            self.chat_column_widened(viewer, widened)
+                .pt(px(6.))
+                .into_any_element(),
+        )
     }
 
     /// The viewer opened by hand in a chat where nothing was said yet, so
@@ -344,8 +348,12 @@ impl SheprdWindow {
         if !chat.session.transcript().entries.is_empty() {
             return None;
         }
-        let viewer = self.render_machine_viewer(chat, cx)?;
-        Some(self.chat_column(viewer).pt(px(8.)).into_any_element())
+        let (viewer, widened) = self.render_machine_viewer(chat, cx)?;
+        Some(
+            self.chat_column_widened(viewer, widened)
+                .pt(px(8.))
+                .into_any_element(),
+        )
     }
 
     fn resume_chat_machine_watch(
