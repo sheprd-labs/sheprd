@@ -34,6 +34,7 @@ mod leaving;
 pub(crate) mod links;
 mod lock;
 mod me;
+pub(crate) mod member;
 mod plain;
 pub(crate) mod removals;
 pub(crate) mod scrub;

@@ -5,6 +5,7 @@
 
 use super::{Relays, Result, Served};
 use crate::control::DeviceId;
+use crate::fleet::member::ProvenTunnel;
 use crate::web::{Peer, Relayed, Shared};
 use axum::{Extension, extract::ConnectInfo};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
@@ -112,7 +113,10 @@ async fn serve(
     let service = TowerToHyperService::new(
         router
             .layer(Extension(ConnectInfo(Peer(peer))))
-            .layer(Extension(Relayed)),
+            .layer(Extension(Relayed))
+            // The key this handshake proved: what lets a request speak for
+            // the fleet member holding it (`fleet::member`).
+            .layer(Extension(ProvenTunnel(accepted.remote))),
     );
     let tls = tokio::time::timeout(
         HANDSHAKE,

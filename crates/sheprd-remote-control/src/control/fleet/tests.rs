@@ -212,6 +212,18 @@ impl Log {
         act(&mut log, &founder, remove_body(&computers[2]));
         (log, computers.map(|computer| computer.bundle))
     }
+
+    /// A fleet with one live computer member whose relay keys are `dial`
+    /// and `tunnel`, as a relay test that holds their private halves needs.
+    pub(crate) fn preferences_test_member(dial: [u8; 33], tunnel: [u8; 32]) -> (Self, Bundle) {
+        let founder = computer(1);
+        let mut log = found(&founder);
+        let mut member = computer(2);
+        member.bundle.dial = dial;
+        member.bundle.tunnel = tunnel;
+        admit(&mut log, &founder, &member);
+        (log, member.bundle)
+    }
 }
 
 /// Signs `body` as `by` on top of everything `log` holds.
