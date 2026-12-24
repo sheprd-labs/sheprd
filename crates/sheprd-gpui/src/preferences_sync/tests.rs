@@ -413,3 +413,202 @@ fn the_document_state_survives_a_restart() {
     .unwrap();
     assert_eq!(alien.document(), &PrefsDocument::default());
 }
+
+/// Seals `document` from `sender` to `recipient` as the real client
+/// would, for a member that does not run this client: a malicious one.
+fn sealed_from(
+    sender: &Computer,
+    recipient: &Computer,
+    seq: u64,
+    document: &PrefsDocument,
+) -> sheprd_remote_control::control::preferences_sync::PreferencesEnvelope {
+    use sheprd_credentials::vault::{Recipient, Sender, seal_document};
+    let plain = serde_json::to_vec(document).unwrap();
+    let seal = seal_document(
+        &Sender {
+            member_id: &sender.id,
+            secret: &sender.secret,
+        },
+        seq,
+        &Recipient {
+            member_id: &recipient.id,
+            public: &recipient.secret.public(),
+        },
+        &plain,
+    )
+    .unwrap();
+    sheprd_remote_control::control::preferences_sync::PreferencesEnvelope {
+        id: format!("junk-{seq}"),
+        sender_member_id: sender.id.clone(),
+        recipient_member_id: recipient.id.clone(),
+        seq,
+        created_secs: 1,
+        ciphertext_b64: seal.to_base64(),
+    }
+}
+
+fn junk_document(prefix: &str, count: usize, value_len: usize) -> PrefsDocument {
+    let mut document = PrefsDocument {
+        v: 1,
+        ..PrefsDocument::default()
+    };
+    for index in 0..count {
+        document.fields.insert(
+            format!("{prefix}-{index}"),
+            LwwEntry {
+                value: serde_json::Value::from("x".repeat(value_len)),
+                updated_at_ms: 1,
+                writer_id: "b".repeat(64),
+            },
+        );
+    }
+    document
+}
+
+#[test]
+fn junk_from_a_member_never_grows_the_document_past_what_seals() {
+    let fleet = fleet();
+    let (mac_dir, mut mac) = fleet.client("mac");
+    // Each document fits on its own; together they would not seal.
+    for (seq, prefix) in [(1, "first"), (2, "second")] {
+        let envelope = sealed_from(&fleet.vm, &fleet.mac, seq, &junk_document(prefix, 100, 900));
+        fleet
+            .daemon
+            .push(&PrefsPush {
+                envelopes: vec![envelope],
+            })
+            .unwrap();
+    }
+    fleet.round("mac", &mut mac, mac_dir.path());
+    let encoded = serde_json::to_vec(mac.document()).unwrap().len();
+    assert!(encoded <= sheprd_credentials::vault::MAX_PREFS_DOCUMENT_BYTES);
+    assert!(mac.document().fits());
+
+    // And mac's own preferences still reach its peers.
+    let context = fleet.context("mac");
+    mac.push_chrome(&base_chrome(), &context, &fleet.daemon)
+        .unwrap();
+    assert!(!mac.dirty());
+}
+
+#[test]
+fn two_saves_in_one_millisecond_still_converge() {
+    let writer = "a".repeat(64);
+    let mut document = PrefsDocument::default();
+    let mut chrome = base_chrome();
+    fields::record_chrome(&mut document, &chrome, &writer, 1000);
+    // A peer took this first save.
+    let mut peer = document.clone();
+    // The user drags again within the same millisecond.
+    chrome.sidebar_width = Some(280.0);
+    assert!(fields::record_chrome(&mut document, &chrome, &writer, 1000));
+    peer.merge(&document);
+    assert_eq!(peer, document);
+    assert_eq!(
+        peer.fields["sidebar_width"].value,
+        serde_json::Value::from(280.0)
+    );
+}
+
+#[test]
+fn a_newer_builds_value_for_a_known_field_survives_apply_then_save() {
+    // A newer build wrote values this one cannot read for known fields.
+    let mut document = PrefsDocument {
+        v: 1,
+        ..PrefsDocument::default()
+    };
+    for (key, value) in [
+        ("agent_sort", serde_json::json!("most-recent")),
+        ("details_position", serde_json::json!("floating")),
+    ] {
+        document.fields.insert(
+            key.to_owned(),
+            LwwEntry {
+                value,
+                updated_at_ms: 50,
+                writer_id: "b".repeat(64),
+            },
+        );
+    }
+    let before = document.clone();
+    // This build applies them as defaults and saves that chrome back.
+    let applied = fields_to_chrome(&document, &Chrome::default());
+    assert!(!fields::record_chrome(
+        &mut document,
+        &applied,
+        &"a".repeat(64),
+        100
+    ));
+    assert_eq!(document, before);
+
+    // A real edit of that field still takes it over.
+    let mut changed = applied.clone();
+    changed.agent_sort = Some(AgentSort::Grouped);
+    assert!(fields::record_chrome(
+        &mut document,
+        &changed,
+        &"a".repeat(64),
+        200
+    ));
+    assert_eq!(
+        document.fields["agent_sort"].value,
+        serde_json::json!("grouped")
+    );
+}
+
+#[test]
+fn a_computer_that_joins_later_gets_the_saved_document() {
+    let fleet = fleet();
+    let (mac_dir, mut mac) = fleet.client("mac");
+    let (vm_dir, mut vm) = fleet.client("vm");
+
+    // Mac saves while it is the only computer in the fleet.
+    let mut alone = fleet.context("mac");
+    alone.peers.clear();
+    mac.push_chrome(&base_chrome(), &alone, &fleet.daemon)
+        .unwrap();
+
+    // Vm joins; mac's next round, with no new edit, still reaches it.
+    fleet.round("mac", &mut mac, mac_dir.path());
+    fleet.round("vm", &mut vm, vm_dir.path());
+    assert_eq!(vm.document(), mac.document());
+    assert!(!vm.document().fields.is_empty());
+}
+
+#[test]
+fn a_long_offline_stretch_keeps_one_snapshot_per_peer() {
+    let fleet = fleet();
+    let (mac_dir, mut mac) = fleet.client("mac");
+    let (vm_dir, mut vm) = fleet.client("vm");
+    let context = fleet.context("mac");
+    let mut chrome = base_chrome();
+    for width in 0..50 {
+        chrome.sidebar_width = Some(200.0 + width as f32);
+        let _ = mac.push_chrome(&chrome, &context, &Offline);
+    }
+    // Every snapshot is whole, so only the newest waits per peer.
+    assert_eq!(mac.state().outbound.len(), 1);
+
+    fleet.round("mac", &mut mac, mac_dir.path());
+    fleet.round("vm", &mut vm, vm_dir.path());
+    let applied = fields_to_chrome(vm.document(), &Chrome::default());
+    assert_eq!(applied.sidebar_width, Some(249.0));
+}
+
+#[test]
+fn a_failed_save_does_not_block_the_next() {
+    let fleet = fleet();
+    let (dir, mut mac) = fleet.client("mac");
+    fleet.round_push("mac", &mut mac, &base_chrome());
+    // Something occupies the state file's name, so the rename fails.
+    let blocker = dir.path().join(super::state::FILE);
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("occupied"), b"x").unwrap();
+    assert!(mac.save(dir.path()).is_err());
+    // Once the problem clears, the next save works.
+    std::fs::remove_dir_all(&blocker).unwrap();
+    mac.save(dir.path()).unwrap();
+    let context = fleet.context("mac");
+    let reopened = PrefsSyncClient::open(dir.path(), context.me.clone(), context.secret).unwrap();
+    assert_eq!(reopened.document(), mac.document());
+}

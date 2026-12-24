@@ -136,6 +136,25 @@ fn duplicates_are_counted_not_kept_twice() {
 }
 
 #[test]
+fn an_uppercase_sender_id_is_kept_and_pulled() {
+    // Member ids parse in either case; the mailbox must name the file the
+    // way its index does, or saving the index deletes the envelope.
+    let (_dir, outbox) = outbox();
+    let mut upper = envelope(0xab, 2, 1, 100);
+    upper.sender_member_id = upper.sender_member_id.to_uppercase();
+    let reply = outbox.push(vec![upper.clone()], None, NOW).unwrap();
+    assert_eq!(reply.accepted, 1);
+    let pulled = outbox.pull(&id(2), &after(&[]), None, NOW).unwrap();
+    assert_eq!(pulled.envelopes, [upper]);
+    // And a second push after it does not lose it either.
+    outbox
+        .push(vec![envelope(0xab, 2, 2, 100)], None, NOW)
+        .unwrap();
+    let pulled = outbox.pull(&id(2), &after(&[]), None, NOW).unwrap();
+    assert_eq!(seqs(&pulled), [1, 2]);
+}
+
+#[test]
 fn a_sequence_gap_still_delivers_the_later_document() {
     // Unlike a vault entry update, a preferences document is a full LWW
     // state each time: what arrives after a gap already carries every

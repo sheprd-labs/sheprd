@@ -52,6 +52,8 @@ pub(crate) enum Error {
     Io(#[source] std::io::Error),
     #[error("an envelope's seal does not match its header")]
     SealMismatch,
+    #[error("merging the document would leave one too large to seal")]
+    TooLarge,
     #[error("the daemon could not be reached")]
     Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
     // keep-sorted end
@@ -143,13 +145,17 @@ impl PrefsSyncClient {
         record_chrome(&mut self.document, chrome, &self.me, now_ms())
     }
 
-    /// Seals the document once per peer and queues the envelopes. Only
-    /// called when the document changed; peers listed under
-    /// `exclude` are skipped, used by tests.
-    fn seal_for_peers(&mut self, peers: &[Peer]) -> Result<usize> {
+    /// Seals the document once for each of `peers` and queues the
+    /// envelopes. Every document is whole, so a newer one replaces any
+    /// still queued for the same peer: a long offline stretch keeps one
+    /// snapshot per peer, not one per save. The skipped sequence numbers
+    /// are a gap the daemon delivers across.
+    fn seal_for_peers<'a>(&mut self, peers: impl IntoIterator<Item = &'a Peer>) -> Result<usize> {
         let plain = serde_json::to_vec(&self.document).map_err(|_| Error::Format)?;
         let mut queued = 0;
         for peer in peers {
+            self.outbound
+                .retain(|queued| queued.recipient_member_id != peer.id);
             let seq = self.sent_seq.get(&peer.id).copied().unwrap_or(0) + 1;
             let seal = seal_document(
                 &Sender {
@@ -190,8 +196,26 @@ impl PrefsSyncClient {
     ) -> Result<()> {
         if self.record_local_chrome(chrome) {
             self.seal_for_peers(&context.peers)?;
+        } else {
+            self.seal_for_new_peers(&context.peers)?;
         }
         self.flush(transport)
+    }
+
+    /// Seals the document for every peer that never got one from us: a
+    /// computer that joined after the last change, or every peer when
+    /// the first save happened while this computer was alone. A change
+    /// reaches the others through [`Self::push_chrome`].
+    fn seal_for_new_peers(&mut self, peers: &[Peer]) -> Result<usize> {
+        if self.document.fields.is_empty() {
+            return Ok(0);
+        }
+        let sent = &self.sent_seq;
+        let fresh: Vec<&Peer> = peers
+            .iter()
+            .filter(|peer| !sent.contains_key(&peer.id))
+            .collect();
+        self.seal_for_peers(fresh)
     }
 
     /// Posts queued envelopes in batches; a failed post leaves the rest
@@ -282,17 +306,30 @@ impl PrefsSyncClient {
             return Err(Error::SealMismatch);
         }
         let document = PrefsDocument::from_json(&plain).ok_or(Error::Format)?;
-        self.document.merge(&document);
+        // A member could fill the fields this build preserves without
+        // knowing them, one document at a time, until nothing seals any
+        // more. Refuse a merge that would leave a document past the
+        // wire bounds instead of breaking sync for everything else.
+        let mut merged = self.document.clone();
+        merged.merge(&document);
+        if !merged.fits()
+            || merged.encoded_len() > sheprd_credentials::vault::MAX_PREFS_DOCUMENT_BYTES
+        {
+            return Err(Error::TooLarge);
+        }
+        self.document = merged;
         Ok(())
     }
 
-    /// `flush`, then `pull`, then the caller saves; one full round.
+    /// Seals for new peers, `flush`, then `pull`, then the caller saves;
+    /// one full round.
     pub(crate) fn sync(
         &mut self,
         context: &PrefsContext,
         transport: &dyn PrefsTransport,
         persist: impl FnMut(&PrefsState) -> Result<()>,
     ) -> Result<()> {
+        self.seal_for_new_peers(&context.peers)?;
         self.flush(transport)?;
         self.pull(context, transport, persist)
     }

@@ -79,13 +79,37 @@ fn chrome_value(chrome: &Chrome, key: &str) -> serde_json::Value {
     }
 }
 
+/// What applying `value` to the chrome and reading it back gives: the
+/// value itself when this build understands it, `null` when it does not.
+/// A newer build's value for a known field reads as the default here, so
+/// a chrome that still holds that default has not changed the field.
+fn applied_value(key: &str, value: &serde_json::Value) -> serde_json::Value {
+    let read = match key {
+        KEY_SIDEBAR_WIDTH => as_f32(value).map(number),
+        KEY_SIDEBAR_SPLIT => as_f32(value)
+            .filter(|split| (0.1..=0.9).contains(split))
+            .map(number),
+        KEY_AGENT_SORT => parse_agent_sort(value).map(agent_sort_value),
+        KEY_DETAILS_POSITION => parse_details_position(value)
+            .filter(|position| *position != DetailsPosition::Initial)
+            .map(details_position_value),
+        _ => None,
+    };
+    read.unwrap_or(serde_json::Value::Null)
+}
+
 /// Folds the curated fields of `chrome` into `document` as entries of
 /// `writer` at `now_ms`. Only a field whose chrome value differs from
 /// the document's winning value is written — equal values are already
 /// applied, and a remote winner's value saved back unchanged must not
 /// flip the field's ownership, or two computers would echo each
-/// other's changes forever. Tombstones work the same: resetting to a
-/// default writes `null` with this writer's clock.
+/// other's changes forever. A winning value this build cannot read
+/// counts as the default it applies, so an older build never resets a
+/// newer build's value without a real edit. Tombstones work the same:
+/// resetting to a default writes `null` with this writer's clock.
+///
+/// A new entry's clock always passes the one it replaces, so two saves
+/// in one millisecond still give every peer the same winner.
 ///
 /// Returns whether any entry changed.
 pub(crate) fn record_chrome(
@@ -105,19 +129,26 @@ pub(crate) fn record_chrome(
         KEY_DETAILS_POSITION,
     ] {
         let value = chrome_value(chrome, key);
-        let winning = document.fields.get(key).map(|entry| &entry.value);
+        let winning = document.fields.get(key);
         // Number equality compares exact bits; chrome writes f32 as
         // f64, so a round-tripped width always equals itself. A field
         // the document never held and the chrome keeps at its default
         // is no entry either: absence already reads as the default.
-        if winning == Some(&value) || (winning.is_none() && value.is_null()) {
+        let unchanged = match winning {
+            Some(entry) => applied_value(key, &entry.value) == value,
+            None => value.is_null(),
+        };
+        if unchanged {
             continue;
         }
+        let updated_at_ms = winning.map_or(now_ms, |entry| {
+            now_ms.max(entry.updated_at_ms.saturating_add(1))
+        });
         document.fields.insert(
             key.to_owned(),
             LwwEntry {
                 value,
-                updated_at_ms: now_ms,
+                updated_at_ms,
                 writer_id: writer.to_owned(),
             },
         );

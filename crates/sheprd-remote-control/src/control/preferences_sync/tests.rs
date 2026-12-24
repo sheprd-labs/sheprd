@@ -293,6 +293,24 @@ fn a_document_refuses_bad_keys_and_counts_bounds() {
 }
 
 #[test]
+fn a_document_over_the_field_bound_does_not_parse() {
+    // The wire bound holds on the receive path too, not only for writers:
+    // a member stuffing a document with junk keys is refused whole.
+    let mut document = PrefsDocument::default();
+    for index in 0..=MAX_FIELDS {
+        document.fields.insert(
+            format!("junk-{index}"),
+            entry(serde_json::json!(index), 1, 1),
+        );
+    }
+    let bytes = serde_json::to_vec(&document).unwrap();
+    assert!(PrefsDocument::from_json(&bytes).is_none());
+    document.fields.remove("junk-0");
+    let bytes = serde_json::to_vec(&document).unwrap();
+    assert!(PrefsDocument::from_json(&bytes).is_some());
+}
+
+#[test]
 fn a_push_checks_every_envelope() {
     let mut push = PrefsPush {
         envelopes: vec![envelope(1, 2, 1)],

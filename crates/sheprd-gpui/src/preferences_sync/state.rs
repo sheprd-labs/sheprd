@@ -74,28 +74,40 @@ impl PrefsState {
     }
 
     /// Writes the state atomically: a temporary file, synced, renamed
-    /// over the old one, so a crash mid-write never halves the file.
+    /// over the old one, so a crash mid-write never halves the file. A
+    /// failed write removes its temporary file, so the next save starts
+    /// clean; a state too large for [`Self::load`] is refused rather than
+    /// written unreadable.
     pub(crate) fn save(&self, dir: &Path) -> Result<()> {
         let json = serde_json::to_vec(self).map_err(|_| Error::Format)?;
+        if json.len() as u64 > FILE_LIMIT {
+            return Err(Error::Format);
+        }
         let path = Self::path(dir);
         let mut temp = path.clone();
         temp.set_extension(format!("tmp-{}", std::process::id()));
-        {
-            use std::io::Write as _;
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(Error::Io)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-            }
-            file.write_all(&json).map_err(Error::Io)?;
-            file.sync_all().map_err(Error::Io)?;
+        // A crash in an earlier run may have left one behind.
+        let _ = fs::remove_file(&temp);
+        let written = Self::write_new(&temp, &json).and_then(|()| fs::rename(&temp, &path));
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temp);
+            return Err(Error::Io(error));
         }
-        fs::rename(&temp, &path).map_err(Error::Io)?;
         Ok(())
+    }
+
+    /// Creates `path` (`0600` on Unix) with `bytes`, synced.
+    fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write as _;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
     }
 }

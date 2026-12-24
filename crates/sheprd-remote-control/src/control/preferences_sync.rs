@@ -231,18 +231,12 @@ pub struct PrefsDocument {
 }
 
 impl PrefsDocument {
-    /// Reads a document, refusing anything over the wire bounds; `v` is
-    /// not checked so a newer document still merges.
+    /// Reads a document, refusing anything over the wire bounds
+    /// ([`Self::fits`]); `v` is not checked so a newer document still
+    /// merges.
     pub fn from_json(bytes: &[u8]) -> Option<PrefsDocument> {
         let document: PrefsDocument = serde_json::from_slice(bytes).ok()?;
-        if document
-            .fields
-            .keys()
-            .any(|key| key.is_empty() || key.len() > MAX_FIELD_KEY)
-        {
-            return None;
-        }
-        Some(document)
+        document.fits().then_some(document)
     }
 
     /// Folds `other`'s fields into this one's: each field keeps the

@@ -94,7 +94,10 @@ pub(super) fn read_envelope(dir: &Path, item: &Item) -> Result<PreferencesEnvelo
 
 pub(super) fn write_envelope(dir: &Path, envelope: &PreferencesEnvelope) -> Result<(), Error> {
     private_dir(dir)?;
-    let path = dir.join(file_name(&envelope.sender_member_id, envelope.seq));
+    // The parsed id, as the index names it: a sender may spell its id in
+    // either case, and a name the index does not know is removed on save.
+    let sender = envelope.sender()?.to_string();
+    let path = dir.join(file_name(&sender, envelope.seq));
     let bytes = serde_json::to_vec(envelope).map_err(|source| Error::Format {
         path: path.clone(),
         source,
