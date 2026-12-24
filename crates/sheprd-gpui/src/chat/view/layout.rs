@@ -180,9 +180,12 @@ impl SheprdWindow {
         least: Option<Pixels>,
     ) -> Div {
         let width = self.config.chat.max_width;
-        let ruler = self
-            .chat_ruler()
-            .then_some(px(super::super::turns::MIN_GUTTER));
+        // Widened, the content reaches where the ruler is drawn over it.
+        let ruler = self.chat_ruler().then_some(px(if least.is_some() {
+            super::super::turns::RULER_WIDTH
+        } else {
+            super::super::turns::MIN_GUTTER
+        }));
         div()
             .w_full()
             .flex()

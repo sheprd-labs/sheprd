@@ -27,6 +27,9 @@ use std::{
 /// leave it, so the ruler always shows, its ticks smaller and without a
 /// card while the gutter is this narrow.
 pub(crate) const MIN_GUTTER: f32 = 32.;
+/// The most the native ruler takes of its gutter, and what an expanded live
+/// screen, wider than the reading column, leaves for any ruler.
+pub(crate) const RULER_WIDTH: f32 = 52.;
 /// Characters of a prompt or a reply on the card, as many as an outline has.
 const MAX_CHARS: usize = 240;
 /// The most bytes of text the timeline takes in a label or summary is 512,
@@ -63,6 +66,8 @@ struct Spot {
     frame: u64,
     /// The row at the entries' top.
     top: usize,
+    /// Whether an expanded live screen reaches into the gutter.
+    widened: bool,
 }
 
 /// One prompt, as its tick and card show it.
@@ -104,6 +109,7 @@ pub(crate) struct TurnsStamp {
     revision: (usize, Option<(EntryId, u64)>),
     seeking: Option<EntryId>,
     top: usize,
+    widened: bool,
     width: u16,
 }
 
@@ -262,6 +268,7 @@ impl SheprdWindow {
         let pane = chat.target.pane_id.clone();
         let list = chat.list.clone();
         let view = cx.entity().downgrade();
+        let widened = self.chat_screen_expanded(&pane, cx);
         Some(
             canvas(
                 move |area, _, cx| {
@@ -269,9 +276,12 @@ impl SheprdWindow {
                         area,
                         frame,
                         top: list.logical_scroll_top().item_ix,
+                        widened,
                     };
                     let old = spots.borrow_mut().insert(pane, spot);
-                    let moved = old.is_none_or(|old| old.area != area || old.top != spot.top);
+                    let moved = old.is_none_or(|old| {
+                        old.area != area || old.top != spot.top || old.widened != widened
+                    });
                     if moved {
                         let _ = view.update(cx, |_, cx| cx.notify());
                     }
@@ -342,6 +352,7 @@ impl SheprdWindow {
             revision: chat.revision(),
             seeking: chat.seeking(),
             top: spot.top,
+            widened: spot.widened,
             width: self.config.chat.max_width,
         })
     }
@@ -356,7 +367,10 @@ impl SheprdWindow {
         let Some((pane, spot, chat)) = self.turns_pane() else {
             return Value::Null;
         };
-        let width = gutter(f32::from(spot.area.size.width), self.config.chat.max_width);
+        let mut width = gutter(f32::from(spot.area.size.width), self.config.chat.max_width);
+        if spot.widened {
+            width = width.min(RULER_WIDTH);
+        }
         let (turns, total) = turns(
             chat.session.older_prompts(),
             &chat.session.transcript().entries,

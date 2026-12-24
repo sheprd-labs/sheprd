@@ -178,3 +178,46 @@ fn the_expanded_screen_keeps_its_shape(cx: &mut TestAppContext) {
     toggle(cx);
     assert_eq!(filled(cx).size, compact.size);
 }
+
+/// A ruler of turns is drawn over the conversation's left edge, where an
+/// expanded screen must not lie under it and lose its clicks.
+#[gpui::test]
+fn the_expanded_screen_leaves_the_turn_ruler_its_gutter(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let prompt = Entry {
+        id: EntryId(1),
+        kind: EntryKind::User {
+            guest: None,
+            text: "Prepare it".into(),
+            files: 0,
+            note: None,
+        },
+    };
+    let entries = vec![prompt, call(2, "prepare.py one")];
+    let _stream = attach_with(&view, &program, snapshot(cursor(1, 0), entries), cx);
+    view.update(cx, |view, _| {
+        view.hosted = true;
+        view.config.features.moonframe_tools = true;
+        view.config.chat.max_width = 400;
+    });
+    act("one", cx);
+    let ruler = |cx: &mut VisualTestContext| {
+        poll(&view, &program, cx);
+        poll(&view, &program, cx);
+        let turns = view.read_with(cx, |view, _| view.hosted_chat_turns());
+        let right = turns["left"].as_f64().unwrap() + turns["width"].as_f64().unwrap();
+        let screen = cx.debug_bounds("chat-vm-screen").unwrap();
+        assert!(
+            f64::from(screen.left()) >= right,
+            "{screen:?} under {right}"
+        );
+        (turns["width"].as_f64().unwrap(), screen.size.width)
+    };
+    let compact = ruler(cx);
+    let button = cx.debug_bounds("chat-vm-size").unwrap();
+    cx.simulate_click(button.center(), Modifiers::none());
+    let wide = ruler(cx);
+    assert!(wide.0 < compact.0, "{wide:?} from {compact:?}");
+    assert!(wide.1 > compact.1, "{wide:?} from {compact:?}");
+}

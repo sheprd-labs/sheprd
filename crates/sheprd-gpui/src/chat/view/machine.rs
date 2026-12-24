@@ -171,6 +171,13 @@ fn stream_spec(mode: StreamMode, tall: bool) -> StreamSpec {
 }
 
 impl SheprdWindow {
+    /// Whether `pane_id`'s open machine or display viewer is expanded, so it
+    /// may be wider than the reading column.
+    pub(in crate::chat) fn chat_screen_expanded(&self, pane_id: &str, cx: &App) -> bool {
+        open_watch(pane_id, cx).is_some_and(|watch| watch.tall)
+            || super::display::expanded(pane_id, cx)
+    }
+
     pub(crate) fn machine_recorder(
         &self,
         pane_id: &str,

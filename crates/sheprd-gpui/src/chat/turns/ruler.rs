@@ -4,7 +4,7 @@ use crate::{
     SheprdWindow,
     chat::{
         chats::ChatPane,
-        turns::{MARGINS, SPACING, gutter, history::History, marker, reading, stack},
+        turns::{MARGINS, RULER_WIDTH, SPACING, gutter, history::History, marker, reading, stack},
     },
     checkpoint::{Checkout, Checkpoint, direct},
     config::{Theme, corners},
@@ -38,7 +38,8 @@ impl SheprdWindow {
         let available = f32::from(spot.area.size.height);
         let (_, stack_height) = stack(history.rows.len(), available);
         let height = (stack_height - MARGINS).max(SPACING).min(available);
-        let width = gutter(f32::from(spot.area.size.width), self.config.chat.max_width).min(52.);
+        let width =
+            gutter(f32::from(spot.area.size.width), self.config.chat.max_width).min(RULER_WIDTH);
         Some(
             div()
                 .absolute()

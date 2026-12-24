@@ -175,6 +175,11 @@ fn watch<'a>(pane_id: &str, cx: &'a App) -> Option<&'a DisplayWatch> {
     cx.try_global::<ChatDisplayWatches>()?.watches.get(pane_id)
 }
 
+/// Whether `pane_id`'s viewer is open and expanded.
+pub(super) fn expanded(pane_id: &str, cx: &App) -> bool {
+    watch(pane_id, cx).is_some_and(|watch| watch.open && watch.tall)
+}
+
 fn watch_mut<'a>(pane_id: &str, cx: &'a mut App) -> Option<&'a mut DisplayWatch> {
     cx.default_global::<ChatDisplayWatches>()
         .watches
