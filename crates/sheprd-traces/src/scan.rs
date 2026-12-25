@@ -175,14 +175,11 @@ fn prepare_file(
         Some(cursor) => Some((cursor.ident.clone(), cursor.offset)),
         None => cursor_head(&reader.connection, &host.id, &key)?,
     };
-    let unchanged = |stat: &Metadata| {
+    let unchanged = |id: &str, len: u64| {
         head.as_ref()
-            .is_some_and(|(id, offset)| *offset == stat.len() && *id == ident(stat))
+            .is_some_and(|(head, offset)| *offset == len && head == id)
     };
-    if let Ok(stat) = fs::symlink_metadata(path)
-        && stat.is_file()
-        && unchanged(&stat)
-    {
+    if stat_unchanged(path, unchanged) {
         return Ok(None);
     }
     let Some(mut handle) = open::file(&root.dir, path).map_err(io)? else {
@@ -190,10 +187,10 @@ fn prepare_file(
     };
     let agent = root.agent;
     let metadata = handle.metadata().map_err(io)?;
-    if unchanged(&metadata) {
+    let ident = ident(&handle, &metadata);
+    if unchanged(&ident, metadata.len()) {
         return Ok(None);
     }
-    let ident = ident(&metadata);
     let saved = match pending {
         Some(cursor) => Some(cursor.clone()),
         None => reader.cursor(&host.id, &key)?,
@@ -471,15 +468,55 @@ fn session_id(host_id: &str, agent: AgentKind, path: &Path) -> String {
     .to_string()
 }
 
+/// Whether `path`'s identity and length match the cursor, judged without
+/// opening it. Only Unix can tell from a path alone; elsewhere it opens.
 #[cfg(unix)]
-fn ident(metadata: &Metadata) -> String {
+fn stat_unchanged(path: &Path, unchanged: impl Fn(&str, u64) -> bool) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|stat| stat.is_file() && unchanged(&ident_of(&stat), stat.len()))
+}
+
+#[cfg(not(unix))]
+fn stat_unchanged(_: &Path, _: impl Fn(&str, u64) -> bool) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn ident(_: &fs::File, metadata: &Metadata) -> String {
+    ident_of(metadata)
+}
+
+#[cfg(unix)]
+fn ident_of(metadata: &Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
     format!("{}:{}", metadata.dev(), metadata.ino())
 }
 
-#[cfg(not(unix))]
-fn ident(metadata: &Metadata) -> String {
-    // Without inodes, a file is known by when it was created.
+/// The volume and NTFS file index, what an inode is on Unix. Not the
+/// creation time: NTFS tunnelling gives a file written under a name just
+/// deleted or renamed away that file's creation time, so an agent rewriting
+/// a session in place would look unchanged.
+#[cfg(windows)]
+fn ident(file: &fs::File, _: &Metadata) -> String {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open for the call, and `info` is a writable
+    // struct of the size the call fills.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return String::new();
+    }
+    format!(
+        "{}:{}",
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
+fn ident(_: &fs::File, metadata: &Metadata) -> String {
     metadata
         .created()
         .ok()
