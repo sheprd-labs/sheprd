@@ -21,5 +21,6 @@ usage-warp-next-add-on-expiry = Следующее истечение add-on
 # же с разделителями, например 1,200, а $date — день, например Mar 1, 2026.
 usage-warp-credits-on = { $credits ->
         [one] { $count } кредит { $date }
+        [few] { $count } кредита { $date }
        *[other] { $count } кредитов { $date }
     }

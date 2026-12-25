@@ -23,7 +23,7 @@ worktree-popover-teleport-back = Телепортировать обратно
 worktree-popover-close = Закрыть
 # Закрывает рабочее пространство вместе со связанными рабочими деревьями, которыми оно управляет.
 worktree-popover-close-group = Закрыть группу
-worktree-popover-checkpoints = Контрольные точки...
+worktree-popover-checkpoints = История рабочего дерева…
 worktree-popover-note = Заметка...
 worktree-popover-orchestrator = Задачи и pull request'ы
 worktree-popover-open-worktree = Открыть рабочее дерево...
@@ -35,14 +35,8 @@ worktree-popover-collapse-group = Свернуть группу
 worktree-popover-delete-worktree = Удалить рабочую копию рабочего дерева
 
 # Подписи плиток, короче там, где иконка уже говорит остальное.
-worktree-popover-tile-new-worktree = Новое дерево
-worktree-popover-tile-fan-out = Fan-out
-worktree-popover-tile-comparison = Сравнение
+worktree-popover-tile-new-worktree = Новое
 worktree-popover-tile-rename = Переименовать
-worktree-popover-tile-go-to-teleported = К копии
-worktree-popover-tile-clear-teleported = Снять отметку
-worktree-popover-tile-teleport = Телепорт
-worktree-popover-tile-teleport-back = Назад
 worktree-popover-tile-close = Закрыть
 worktree-popover-tile-close-group = Закрыть группу
 
@@ -73,10 +67,20 @@ worktree-popover-backend = Бэкенд · { $backend }
 worktree-popover-mixed = Смешанный
 # Уведомление во всплывающем окне рабочего пространства, чья папка — основная
 # рабочая копия репозитория, в которой уже работает другое рабочее пространство; $workspace — его имя.
-worktree-popover-shared-checkout-title = Это не связанное рабочее дерево
+worktree-popover-shared-checkout-title = Общая рабочая копия
 worktree-popover-shared-checkout = Это рабочее пространство работает в той же папке, что и { $workspace }: оба видят одни и те же файлы, индекс и ветку.
 # То же уведомление, когда агенты работают в обоих одновременно.
 worktree-popover-shared-checkout-contended = Агенты работают здесь и в { $workspace } одновременно, в одной и той же папке: их изменения и коммиты могут перезаписывать друг друга.
 # Кнопка уведомления: открывает диалог нового рабочего дерева, чтобы работа
 # получила собственную папку.
 worktree-popover-shared-checkout-fix = Новое рабочее дерево…
+
+worktree-popover-protect = Защитить от очистки
+worktree-popover-allow-cleanup = Разрешить очистку
+worktree-popover-tile-delete-worktree = Удалить
+worktree-popover-copy-branch = Копировать имя ветки
+worktree-popover-copied = Имя ветки скопировано
+worktree-popover-protected = { $branch } защищена: очистка после слияния её не трогает
+worktree-popover-unprotected = { $branch } можно очистить после слияния её pull request
+worktree-popover-protect-too-long = Это рабочее дерево нельзя защитить: имя репозитория или ветки слишком длинное, или защищено уже 512 рабочих деревьев
+worktree-popover-move-to-group = Переместить в группу…

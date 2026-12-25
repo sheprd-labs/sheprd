@@ -60,3 +60,5 @@ status-bar-hosts-all-connected = Все устройства подключен�
 status-bar-hosts-overview = Обзор устройств
 # Приостановленное устройство в списке: клик возобновляет его.
 status-bar-hosts-resume = На паузе · нажмите для возобновления
+
+status-bar-hosts-network = Сеть хостов

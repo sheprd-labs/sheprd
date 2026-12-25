@@ -35,7 +35,6 @@ overview-search-placeholder = Фильтр по задаче, репозитор
 overview-group-status = Статус
 overview-group-repo = Репозиторий
 overview-group-host = Хост
-overview-inline-reply-placeholder = Ответить или поставить продолжение в очередь…
 overview-inline-reply-send = Отправить
 overview-no-matches = Нет агентов, подходящих под этот фильтр
 # Вторая строка отложенной записи; $time — когда она проснётся, например 18:00 или Mon 09:00.
@@ -161,3 +160,19 @@ overview-alerts-clear-hint = Очистить все уведомления во
 overview-clear-all = Очистить всё
 # Хост, который строка агента Herdr 2 показывает, когда на этом компьютере не запущен Herdr 1.
 overview-core-host = Этот компьютер
+
+overview-inline-when-free = Отправить, когда освободится…
+overview-inline-queue = В очередь
+overview-answer-sending = Отправка: { $answer }
+overview-answer-undo = Отменить
+overview-answer-sent = Отправлено: { $answer }
+overview-answer-in-chat = Откройте чат, чтобы ответить
+overview-run-dismiss = Скрыть
+overview-runs-more = { $count ->
+        [one] +{ $count } ещё упавший запуск
+        [few] +{ $count } ещё упавших запуска
+        [many] +{ $count } ещё упавших запусков
+       *[other] +{ $count } ещё упавших запусков
+    }
+overview-hosts-offline = +{ $count } не в сети
+overview-hosts-offline-hide = Скрыть неактивные

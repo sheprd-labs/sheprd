@@ -116,3 +116,5 @@ commands-worktree-notes = Заметки рабочего дерева
 commands-new-tmux-terminal = Новый терминал tmux
 commands-try-demo = Попробовать демо
 commands-demo-journal = Открыть журнал демо
+
+commands-floating-inbox = Плавающие входящие

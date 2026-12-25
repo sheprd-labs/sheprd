@@ -68,3 +68,8 @@ error-config-ssh-too-many = ssh.skip_host_key_verification должен соде
 
 # $name — имя раскладки в том виде, как оно записано в конфигурации, в кавычках.
 error-config-tab-layout-unknown = Неизвестная раскладка вкладок { $name }
+
+error-config-invalid-inbox-undo = inbox.undo_ms должен быть от 0 до 10000
+error-config-invalid-scrollbar-grab-width = scrollbar_grab_width должен быть от 8 до 48 логических пикселей
+error-config-invalid-scrollbar-width = scrollbar_width должен быть от 2 до 12 логических пикселей
+error-config-invalid-project-size-table = project_size должен быть таблицей TOML

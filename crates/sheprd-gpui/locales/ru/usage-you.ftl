@@ -18,14 +18,15 @@ usage-you-agents = Часы агентов
 usage-you-agents-note = Суммарно по агентам, работавшим одновременно
 usage-you-prompts = Отправлено промптов
 usage-you-prompts-note = { $sessions ->
-        [one] В одной сессии
+        [1] В одной сессии
+        [one] В { $sessions } сессии
        *[other] В { $sessions } сессиях
     }
 usage-you-worktrees = Новые рабочие деревья
 usage-you-worktrees-note = Впервые использованы за этот период
 usage-you-streak = Серия
 usage-you-streak-value = { $days ->
-        [one] Один день
+        [1] Один день
        *[other] { $days } дн.
     }
 usage-you-streak-note = Самая длинная { $longest } · активных дней { $active }
@@ -42,7 +43,7 @@ usage-you-chart-you = Вы
 usage-you-chart-agents = Агенты
 # День под курсором: $day — дата, $you и $agents — длительности, $prompts — количество.
 usage-you-chart-day = { $day } · вы { $you } · агенты { $agents } · { $prompts ->
-        [one] один промпт
+        [1] один промпт
        *[other] промптов: { $prompts }
     }
 usage-you-hours-of-day = Когда вы отправляете промпты

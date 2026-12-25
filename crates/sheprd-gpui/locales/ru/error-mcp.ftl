@@ -13,3 +13,8 @@ error-mcp-too-long = { $name } должен быть не длиннее { $max 
 # $expected — какое значение ожидается, например «строка».
 error-mcp-type = { $name } должен быть { $expected }
 error-mcp-unknown = Этот инструмент не принимает аргумент с именем { $name }
+
+error-mcp-decode = Не удалось прочитать снимок экрана машины: { $error }
+error-mcp-machines-off = Инструменты виртуальных машин MCP выключены; включите их в Sheprd в «Настройки > Общие»
+error-mcp-picture = Не удалось сохранить снимок экрана машины: { $error }
+error-mcp-picture-too-large = Экран машины не помещается в одно сообщение MCP, даже в самом маленьком размере

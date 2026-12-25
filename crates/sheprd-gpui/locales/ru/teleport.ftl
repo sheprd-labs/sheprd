@@ -4,7 +4,7 @@
 
 teleport-title = Телепорт
 # Под заголовком: $worktree — переносимое рабочее дерево, $host — где оно сейчас.
-teleport-subtitle = { $worktree } с { $host }
+teleport-subtitle = { $project } · { $worktree } с { $host }
 teleport-no-hosts = Других сохранённых хостов нет. Добавьте один в «Устройства» и попробуйте снова.
 teleport-host-connected = Подключён
 teleport-host-ssh = Не подключён; доступ по SSH
@@ -50,7 +50,7 @@ teleport-pane-handoff-to = { $program }: заметка передачи, про
 teleport-pane-start = Запустить { $command }
 teleport-pane-run = Выполнить { $command }
 teleport-pane-missing = { $program }: не установлен там, пропускается
-teleport-left-behind = Игнорируемые файлы, такие как .env, остаются на месте. Рабочее пространство здесь затем закроется; его рабочая копия останется и её можно будет снова открыть через «Открыть рабочее дерево».
+teleport-left-behind = Невыбранные игнорируемые файлы остаются здесь. Как только место назначения будет готово, программы здесь остановятся, а рабочая копия останется.
 teleport-moving-to = Перенос на { $host }...
 # Шаги переноса, как их называет строка прогресса.
 teleport-step-starting = Запуск
@@ -95,3 +95,17 @@ teleport-done-warnings = { $count ->
    [few] Телепортировано на { $host }, предупреждения ({ $count }): { $first }
    *[other] Телепортировано на { $host }, предупреждений: { $count }: { $first }
 }
+
+teleport-add-project = Добавить проект и телепортировать
+teleport-files-choose = Выбрать игнорируемые файлы для копирования…
+teleport-files-retry = Повторить поиск игнорируемых файлов
+teleport-files-scanning = Поиск игнорируемых файлов…
+teleport-files-failed = Не удалось перечислить игнорируемые файлы. На обоих хостах нужен Python 3. Телепортацию можно выполнить и без этих файлов. { $error }
+teleport-files-empty = Нет подходящих игнорируемых файлов. Целые игнорируемые папки и файлы больше 1 МиБ пропускаются.
+teleport-files-summary = Копировать игнорируемые файлы · выбрано { $count } из { $total } · { $bytes } Б
+teleport-files-hint = Выбирайте только секреты, которым доверяете этот хост. Существующие файлы никогда не заменяются. Игнорируемые папки и файлы больше 1 МиБ пропускаются.
+teleport-files-bytes = { $bytes } Б
+teleport-files-truncated = Показаны первые 64 подходящих файла.
+teleport-files-limit = Выберите меньше файлов, чтобы уложиться в 8 МиБ.
+teleport-choose-project = Подходят несколько проектов. Выберите, где создать рабочее дерево.
+teleport-change-host = Сменить хост

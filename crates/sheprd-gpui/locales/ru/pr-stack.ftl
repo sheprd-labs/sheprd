@@ -20,7 +20,7 @@ pr-stack-ready = { $count ->
    *[other] Готово к слиянию { $count } pull request'ов
 }
 pr-stack-ready-detail = { $count ->
-    [one] Ниже больше нет открытых.
+    [1] Ниже больше нет открытых.
    *[other] Слияние также затронет открытые pull request'ы ниже, снизу вверх.
 }
 pr-stack-merged = Слито
@@ -86,14 +86,14 @@ pr-stack-confirm-queue-title = Добавить #{ $number } в очередь �
 pr-stack-confirm-queue-body = Поставит в очередь { $numbers } на head-коммите { $head } для #{ $number }. Они будут слиты, когда проверки очереди пройдут.
 pr-stack-confirm-queue = Добавить в очередь
 pr-stack-confirm-dequeue-title = Убрать #{ $number } из очереди слияния?
-pr-stack-confirm-dequeue-body = Pull request'ы этого стека выше него тоже покинут очередь.
+pr-stack-confirm-dequeue-body = Запросы на слияние этого стека выше него тоже покинут очередь.
 pr-stack-confirm-dequeue = Убрать
 pr-stack-queue-add-one = Добавить в очередь слияния
 
 # Стек, вычисленный по базовым веткам, а не поддерживаемый GitHub.
 pr-stack-inferred = Вычислено по базовым веткам: каждый pull request сливается отдельно.
 pr-stack-inferred-ready-detail = { $count ->
-    [one] Ниже больше нет открытых.
+    [1] Ниже больше нет открытых.
    *[other] Сливайте их по одному, снизу вверх.
 }
 
@@ -104,5 +104,5 @@ pr-stack-dialog-add-title = Добавить в очередь слияния
 pr-stack-dialog-add-body = Поставит в очередь { $numbers } на head-коммите { $head }. Они будут слиты, когда проверки очереди пройдут.
 pr-stack-dialog-add = Добавить в очередь
 pr-stack-dialog-remove-title = Убрать из очереди слияния
-pr-stack-dialog-remove-body = Pull request'ы этого стека выше него тоже покинут очередь.
+pr-stack-dialog-remove-body = Запросы на слияние этого стека выше него тоже покинут очередь.
 pr-stack-dialog-remove = Убрать

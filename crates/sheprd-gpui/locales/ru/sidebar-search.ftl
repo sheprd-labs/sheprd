@@ -2,7 +2,7 @@
 
 # Как скринридер называет поле и его подсказка в фокусе.
 sidebar-search-spaces-label = Поиск пространств
-sidebar-search-spaces-placeholder = Устройства, деревья, ветки, PR, заметки
+sidebar-search-spaces-placeholder = Устройства, рабочие деревья, ветки, PR, заметки, сессии, трассы
 sidebar-search-devices-label = Поиск устройств
 sidebar-search-devices-placeholder = Поиск устройств и агентов
 sidebar-search-clear = Очистить поиск
@@ -19,3 +19,8 @@ sidebar-search-spaces = { $count ->
     [few] { $count } пространства
    *[other] { $count } пространств
 }
+
+sidebar-search-sessions = сессии
+sidebar-search-traces = трассы
+sidebar-search-traces-searching = Поиск трасс…
+sidebar-search-traces-failed = Не удалось найти историю трасс

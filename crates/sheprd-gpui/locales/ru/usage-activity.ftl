@@ -11,12 +11,12 @@ usage-activity-cost = Оценочная стоимость
 usage-activity-processed = Обработано токенов
 # Под итоговым значением.
 usage-activity-across = В { $sessions ->
-        [one] 1 сессии
+        [one] { $sessions } сессии
         [few] { $sessions } сессиях
         [many] { $sessions } сессиях
        *[other] { $sessions } сессиях
     } · на { $machines ->
-        [one] 1 машине
+        [one] { $machines } машине
         [few] { $machines } машинах
         [many] { $machines } машинах
        *[other] { $machines } машинах

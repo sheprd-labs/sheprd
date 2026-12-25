@@ -15,11 +15,11 @@ usage-machines-range-quarter = 90 д
 usage-machines-step = { $unit ->
         [minutes] Шаг: { $count } мин · пиковая нагрузка
         [hours] { $count ->
-            [one] Шаг: час · пиковая нагрузка
+            [1] Шаг: час · пиковая нагрузка
            *[other] Шаг: { $count } ч · пиковая нагрузка
         }
        *[days] { $count ->
-            [one] Шаг: день · пиковая нагрузка
+            [1] Шаг: день · пиковая нагрузка
            *[other] Шаг: { $count } дн. · пиковая нагрузка
         }
     }
@@ -44,8 +44,10 @@ usage-machines-verdict-upgrade = Пора обновлять
 # Причина. $metric — cpu или memory.
 usage-machines-reason-collecting = { $days ->
         [0] Данных пока нет
-        [one] Пока записан один день
-       *[other] Пока записано дней: { $days }
+        [1] Пока записан один день
+        [one] Пока записан { $days } день
+        [few] Пока записано { $days } дня
+       *[other] Пока записано { $days } дней
     }
 usage-machines-reason-full = { $metric ->
         [memory] Память на 90% и выше { $days } из { $of } дн.
@@ -53,11 +55,11 @@ usage-machines-reason-full = { $metric ->
     }
 usage-machines-reason-filling = { $metric ->
         [memory] { $months ->
-            [one] При таком темпе память заполнится примерно через месяц
+            [1] При таком темпе память заполнится примерно через месяц
            *[other] При таком темпе память заполнится примерно через { $months } мес.
         }
        *[cpu] { $months ->
-            [one] При таком темпе CPU заполнится примерно через месяц
+            [1] При таком темпе CPU заполнится примерно через месяц
            *[other] При таком темпе CPU заполнится примерно через { $months } мес.
         }
     }

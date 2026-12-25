@@ -3,11 +3,11 @@
 # скобках — клавиша, которая нажимает кнопку.
 
 # $device — имя сохранённого устройства.
-github-menu-host-own = Pull request'ы на { $device } используют этот аккаунт.
+github-menu-host-own = Запросы на слияние на { $device } используют этот аккаунт.
 # $login — логин GitHub.
-github-menu-host-main = Pull request'ы на { $device } используют ваш основной аккаунт @{ $login }. Войдите, чтобы использовать для этого устройства другой аккаунт.
-github-menu-host-signed-out = Войдите, чтобы просматривать pull request'ы на { $device }.
-github-menu-host-reported = Pull request'ы на { $device } читаются там, с аккаунтами, в которые выполнен вход на { $device }, и показываются здесь.
+github-menu-host-main = Запросы на слияние на { $device } используют ваш основной аккаунт @{ $login }. Войдите, чтобы использовать для этого устройства другой аккаунт.
+github-menu-host-signed-out = Войдите, чтобы просматривать запросы на слияние на { $device }.
+github-menu-host-reported = Запросы на слияние на { $device } читаются там, с аккаунтами, в которые выполнен вход на { $device }, и показываются здесь.
 github-menu-connected-cli = Подключено через GitHub CLI
 github-menu-connected = Подключено
 github-menu-rate-limited = GitHub ограничил частоту запросов для @{ $login }. Повтор через { $minutes } мин.
@@ -17,7 +17,7 @@ github-menu-copied = Скопировано
 github-menu-copy-code = Скопировать код
 github-menu-paste-code-step = 2. Откройте GitHub и вставьте код
 github-menu-checking = Проверка аккаунта GitHub...
-github-menu-ready = Ваш аккаунт готов для поиска pull request'ов.
+github-menu-ready = Ваш аккаунт готов для поиска запросов на слияние.
 github-menu-cli-available = GitHub CLI вошёл в аккаунт на этом компьютере. Используйте его сессию или войдите безопасно в браузере.
 github-menu-host-cli-available = GitHub CLI вошёл в аккаунт на { $device }. Используйте этот аккаунт для pull request'ов на { $device } или войдите здесь.
 github-menu-sign-in-note = Войдите безопасно в браузере, чтобы просматривать pull request'ы. GitHub CLI не требуется.

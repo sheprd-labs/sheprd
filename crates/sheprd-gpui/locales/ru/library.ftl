@@ -91,3 +91,6 @@ library-purge-done = { $count ->
        *[other] Очищено { $count } файлов, { $size }.
     }
 library-this-computer = этот компьютер
+
+library-viewer-actual = Реальный размер
+library-viewer-fit = По размеру окна

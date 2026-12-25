@@ -29,3 +29,5 @@ error-chat-protocol-settings-limit = настройки чата размеро�
 error-chat-protocol-thread = поток чата не мог быть использован
 error-chat-protocol-unknown-entry = нет записи { $id }
 error-chat-protocol-unknown-permission = нет ожидающего запроса разрешения { $id }
+
+error-chat-protocol-rail-tab = Вкладка правой панели недействительна или уже открыто { $count } вкладок

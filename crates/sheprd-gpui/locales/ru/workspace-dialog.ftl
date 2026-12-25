@@ -57,7 +57,7 @@ workspace-dialog-host-chooses = Демон { $host } выберет рабочу
 workspace-dialog-its-daemon-chooses = Его демон выберет рабочую копию.
 
 # Удаление рабочей копии рабочего дерева.
-workspace-dialog-merged = Pull request №{ $number } был слит.
+workspace-dialog-merged = Запрос на слияние №{ $number } был слит.
 workspace-dialog-force-removes = Это принудительно удалит папку рабочей копии:
 workspace-dialog-removes = Это удалит папку рабочей копии:
 workspace-dialog-path-pending = Ожидание, пока демон назовёт рабочую копию...
@@ -82,3 +82,11 @@ workspace-dialog-removing-note = Другие действия с рабочим
 workspace-dialog-backend = Бэкенд
 workspace-dialog-backend-t3 = T3 Code
 workspace-dialog-t3-pair = T3 Code откроет тред в этой рабочей копии. Выполните сопряжение на выбранном хосте командой sheprd-t3 pair --token-file ~/.sheprd-t3-token.
+
+workspace-dialog-shared-worktree = «{ $workspace }» тоже использует это рабочее дерево. При удалении файлы пропадут для обоих рабочих пространств.
+workspace-dialog-shared-worktrees = { $count } других рабочих пространств используют это рабочее дерево. При удалении файлы пропадут для всех них.
+workspace-dialog-archive-none = Проверено: скрипт архивации не найден.
+workspace-dialog-backend-herdr = Herdr
+workspace-dialog-backend-checking = Проверка доступных бэкендов…
+workspace-dialog-herdr-fallback = Используется Herdr 1, потому что Herdr 2 недоступен на этом компьютере.
+workspace-dialog-no-backend = На выбранном хосте нет доступного бэкенда.

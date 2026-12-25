@@ -54,3 +54,5 @@ update-panel-upgrade = Обновить через Homebrew
 update-panel-restart = Перезапустить
 update-panel-cancel = Отмена
 update-panel-update-all = Обновить все Sheprd…
+
+update-panel-open-failed = Не удалось открыть окно обновлений приложения.

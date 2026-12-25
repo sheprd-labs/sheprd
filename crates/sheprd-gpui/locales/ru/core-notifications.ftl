@@ -6,3 +6,7 @@ core-notifications-needs-you = { $agent } ждёт вас
 core-notifications-finished = { $agent } завершил работу
 # What a notification calls an agent that reports no name.
 core-notifications-agent = Агент
+
+core-notifications-approval = { $agent } ждёт вашего одобрения
+core-notifications-question = { $agent } задал вопрос
+core-notifications-open = Открыть

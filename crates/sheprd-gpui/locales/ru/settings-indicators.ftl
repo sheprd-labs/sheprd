@@ -37,4 +37,3 @@ settings-indicators-edge-light-width = Ширина подсветки краё�
 settings-indicators-edge-light-width-description = Ширина света вдоль края окна в логических пикселях.
 settings-indicators-edge-light-trail = Длина следа подсветки краёв
 settings-indicators-edge-light-trail-description = Длина движущегося следа в процентах периметра окна.
-

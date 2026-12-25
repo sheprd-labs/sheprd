@@ -5,6 +5,7 @@
 traces-title = Трассировки
 traces-subtitle = Сессии агентов на подключённых компьютерах, сохранённые здесь для доступа офлайн
 traces-search = Поиск по сессиям, папкам, веткам, моделям
+traces-disabled = Трассировка выключена. Укажите traces.enabled = true, чтобы индексировать сессии агентов.
 traces-starting = Чтение сессий агентов…
 traces-failed = Не удалось прочитать сессии агентов: { $error }
 traces-none = Подходящих сессий нет. Расширьте диапазон или очистите поиск.
@@ -100,3 +101,24 @@ traces-overlap-rule = Дневной пик. Каждая сессия учит�
 traces-overlap-selection = Сессии, активные в { $time }
 traces-overlap-clear = Показать все сессии
 traces-overlap-agent = { $count } { $agent }
+
+traces-pods-title = Виртуальные группы
+traces-pods-short = Группы
+traces-pods-open = Показать все группы
+traces-pods-sessions = История сессий
+traces-pods-subtitle = Sheprd группирует недавнюю работу между подключёнными хостами. У каждого агента остаётся своя ветка.
+traces-pods-all = Все
+traces-pods-overlap = Пересечения
+traces-pods-checkouts = Рабочие деревья
+traces-pods-empty = Активных групп пока нет. Когда два чата используют одну рабочую копию или работают с одним файлом, их активность появится здесь.
+traces-pods-filter-empty = Нет групп, подходящих под этот фильтр.
+traces-pods-footnote = По подключённым чатам и их участникам за последние 15 минут. Удалённые обновления могут запаздывать. Проверьте diff перед коммитом.
+traces-pods-symbol = Один и тот же символ
+traces-pods-worktree = Общая рабочая копия
+traces-pods-file = Общий файл
+traces-pods-members = { $count } агентов
+traces-pods-expand = Показать
+traces-pods-collapse = Скрыть
+traces-pods-open-chat = Открыть чат
+traces-pods-peer = Отчёт участника
+traces-pods-chat-gone = Этот чат отключился. Его группа обновится автоматически.

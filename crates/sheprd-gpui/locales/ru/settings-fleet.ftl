@@ -118,36 +118,32 @@ settings-fleet-join-card-through = Через { $machine }
 settings-fleet-join-card-create = Создать свой
 
 settings-fleet-invite-card = { $count ->
-    [one] Компьютер, до которого вы можете добраться, не в вашем fleet
-    [few] Компьютера, до которых вы можете добраться, нет в вашем fleet: { $count }
+    [1] Компьютер, до которого вы можете добраться, не в вашем fleet
    *[other] Компьютеров, до которых вы можете добраться, нет в вашем fleet: { $count }
 }
 settings-fleet-invite-card-description = { $machines }. Приглашение { $count ->
-    [one] позволит каждому участнику открывать на нём терминалы, а ему — на ваших.
+    [1] позволит каждому участнику открывать на нём терминалы, а ему — на ваших.
    *[other] позволит каждому участнику открывать на них терминалы, а им — на ваших.
 }
 settings-fleet-invite-card-invite = { $count ->
-    [one] Пригласить его
-    [few] Пригласить все: { $count }
+    [1] Пригласить его
    *[other] Пригласить все: { $count }
 }
 settings-fleet-invite-card-later = Не сейчас
 
 settings-fleet-share-plain-card = { $count ->
-    [one] Обычный SSH-хост, до которого вы можете добраться, не в вашем fleet
-    [few] Обычных SSH-хоста, до которых вы можете добраться, нет в вашем fleet: { $count }
+    [1] Обычный SSH-хост, до которого вы можете добраться, не в вашем fleet
    *[other] Обычных SSH-хостов, до которых вы можете добраться, нет в вашем fleet: { $count }
 }
 settings-fleet-share-plain-card-description = { $machines }. Общий доступ установит sheprd-relay-agent на { $count ->
-    [one] нём
+    [1] нём
    *[other] них
 } как пользовательскую службу на relay этого компьютера, чтобы ваш fleet мог подключаться к { $count ->
-    [one] нему
+    [1] нему
    *[other] ним
 } по SSH.
 settings-fleet-share-plain-card-share = { $count ->
-    [one] Поделиться им
-    [few] Поделиться всеми: { $count }
+    [1] Поделиться им
    *[other] Поделиться всеми: { $count }
 }
 
@@ -157,8 +153,7 @@ settings-fleet-join-ask = Допустить этот телефон? Он см�
 settings-fleet-admit = Допустить
 
 settings-fleet-update-card-title = { $count ->
-    [one] В вашем fleet доступно обновление Sheprd
-    [few] Обновления Sheprd доступны на { $count } компьютерах fleet
+    [1] В вашем fleet доступно обновление Sheprd
    *[other] Обновления Sheprd доступны на { $count } компьютерах fleet
 }
 settings-fleet-update-card-description = { $machines }. Каждый загрузит подписанный релиз, установит его и перезапустится (этот компьютер — последним). Терминалы и агенты продолжат работать.
@@ -169,8 +164,7 @@ settings-fleet-update-running-title = { $count ->
 }
 settings-fleet-update-running-description = Каждый компьютер загружает и устанавливает релиз, затем перезапускается. Терминалы и агенты продолжают работать.
 settings-fleet-update-failed-title = { $count ->
-    [one] Обновление Sheprd в fleet не завершилось
-    [few] Обновления Sheprd в fleet не завершились: { $count }
+    [1] Обновление Sheprd в fleet не завершилось
    *[other] Обновления Sheprd в fleet не завершились: { $count }
 }
 settings-fleet-update-working = Обновление…
@@ -188,3 +182,50 @@ settings-fleet-update-row-description = { $count ->
 settings-fleet-update-row-ask = Проверить и обновить { $machines }? Каждый загрузит подписанный релиз, установит его и перезапустится (этот компьютер — последним). Терминалы и агенты продолжат работать.
 settings-fleet-update-row-none = Сейчас ни один компьютер fleet нельзя обновить.
 settings-fleet-update-button = Обновить все…
+
+settings-fleet-homed-notice = Агент ретрансляции останавливается при выходе из системы
+settings-fleet-homed-notice-detail = { $count ->
+    [1] У аккаунта на { $hosts } домашний каталог systemd-homed: он остаётся зашифрованным, пока этот человек не войдёт в систему, поэтому linger не включается (systemd/systemd#34151), а агент ретрансляции работает только пока этот человек в системе.
+   *[other] У { $count } аккаунтов на { $hosts } домашние каталоги systemd-homed: они остаются зашифрованными, пока эти люди не войдут в систему, поэтому linger не включается (systemd/systemd#34151), а агенты ретрансляции работают только пока эти люди в системе.
+}
+settings-fleet-stuck-title = { $count ->
+    [1] Компьютер перестал синхронизировать парк
+    [one] { $count } компьютер перестал синхронизировать парк
+    [few] { $count } компьютера перестали синхронизировать парк
+   *[other] { $count } компьютеров перестали синхронизировать парк
+}
+settings-fleet-stuck-full-here = Журнал парка на этом компьютере заполнен.
+settings-fleet-stuck-full = Журнал парка на { $machine } заполнен.
+settings-fleet-stuck-behind = { $machine } не получает изменения парка уже { $duration }.
+settings-fleet-stuck-split-here = Парк разделился: этот компьютер и другие обрезали свои журналы парка по отдельности, и каждый отвергает изменения другого.
+settings-fleet-stuck-split-description = Компьютеры на другой стороне могут отклонять подключения с этого, а изменения доступа и удаления там не доходят сюда. Запустите «sheprd fleet status» на каждом компьютере, чтобы увидеть, какие журналы расходятся.
+settings-fleet-stuck-waiting-here = { $count ->
+    [1] На этом компьютере 1 изменение парка ждёт
+    [one] На этом компьютере { $count } изменение парка ждёт
+    [few] На этом компьютере { $count } изменения парка ждут
+   *[other] На этом компьютере { $count } изменений парка ждут
+} более ранних изменений, которые так и не пришли.
+settings-fleet-stuck-description = Пока они не догонят, они не видят новые компьютеры и отвергают их подключения. Перезапуск фонового сервиса загрузит текущую сборку и обрежет заполненный журнал; терминалы и агенты продолжат работать.
+settings-fleet-stuck-restart = { $count ->
+    [1] Перезапустить
+    [2] Перезапустить оба
+   *[other] Перезапустить все { $count }
+}
+settings-fleet-stuck-minutes = { $count ->
+    [1] минуту
+    [one] { $count } минуту
+    [few] { $count } минуты
+   *[other] { $count } минут
+}
+settings-fleet-stuck-hours = { $count ->
+    [1] час
+    [one] { $count } час
+    [few] { $count } часа
+   *[other] { $count } часов
+}
+settings-fleet-stuck-days = { $count ->
+    [1] день
+    [one] { $count } день
+    [few] { $count } дня
+   *[other] { $count } дней
+}

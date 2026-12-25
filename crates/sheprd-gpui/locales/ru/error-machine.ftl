@@ -58,3 +58,9 @@ error-machine-remote-request = Запрос к { $host } не удалось з�
 error-machine-remote-run = Невозможно связаться с { $host }: { $error }
 error-machine-remote-too-large = Ответ от { $host } больше, чем может быть изображение.
 error-machine-remote-too-old = Sheprd на { $host } слишком стар, чтобы одалживать виртуальные машины. Обновите его там.
+
+error-machine-install-another = Другое приложение на этом компьютере, например меню-бар ВМ, уже создаёт машину. Попробуйте снова, когда оно закончит.
+error-machine-service-lost = Служба виртуальных машин остановилась, а вместе с ней и машины.
+error-machine-service-missing = В этой сборке Sheprd нет службы виртуальных машин.
+error-machine-service-setup = Не удалось настроить службу виртуальных машин: { $error }
+error-machine-service-silent = Служба виртуальных машин не отвечает.

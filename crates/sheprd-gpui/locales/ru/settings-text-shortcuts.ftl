@@ -1,5 +1,5 @@
 settings-text-shortcuts-section = Текстовые сокращения
-settings-text-shortcuts-lead = Запросы, которые вы часто отправляете. Закрепите избранные, чтобы они оставались наверху, а остальные упорядочивайте автоматически по частоте использования или вручную. В чате введите / или используйте кнопку сокращений рядом с +: одно отправляется сразу, если сообщение пустое, или добавляется к тому, что вы пишете. Каждый компьютер хранит их для всех устройств, поэтому телефон и все подключённые компьютеры используют один список.
+settings-text-shortcuts-lead = Запросы, которые вы часто отправляете. Закрепите избранные, чтобы они оставались наверху, а остальные упорядочивайте автоматически по частоте использования или вручную. В чате введите / или нажмите +, чтобы вставить сокращение в черновик. Отредактируйте его перед отправкой. Каждый компьютер хранит их для всех устройств, поэтому телефон и все подключённые компьютеры используют один список.
 settings-text-shortcuts-add = Добавить сокращение
 settings-text-shortcuts-add-description = Текст, который часто отправляете, например просьба продолжить.
 settings-text-shortcuts-add-button = Добавить
@@ -25,3 +25,14 @@ settings-text-shortcuts-edit = Редактировать
 settings-text-shortcuts-delete = Удалить
 settings-text-shortcuts-cancel = Отмена
 settings-text-shortcuts-save = Сохранить
+
+settings-text-shortcuts-defaults = Стартовые сокращения
+settings-text-shortcuts-defaults-description = Добавить { $count } встроенных запросов Sheprd, не меняя ваши существующие сокращения.
+settings-text-shortcuts-defaults-button = Добавить стандартные
+settings-text-shortcuts-prompts = Файлы запросов
+settings-text-shortcuts-prompts-folder = Папка запросов
+settings-text-shortcuts-prompts-folder-description = Храните длинные запросы Markdown в ~/.config/sheprd/prompts/, чтобы сокращения могли указывать агентам на них, а вы могли редактировать или добавлять файлы в любой момент.
+settings-text-shortcuts-prompts-open-folder = Открыть папку
+settings-text-shortcuts-prompts-refresh = Обновить
+settings-text-shortcuts-prompts-open = Открыть
+settings-text-shortcuts-prompts-add-shortcut = Добавить сокращение

@@ -1,7 +1,7 @@
 # Раздел pull request во всплывающем меню рабочего пространства: карточка
 # pull request для ветки или строка с причиной, почему его нет.
 
-pr-menu-heading = Pull request
+pr-menu-heading = Запрос на слияние
 pr-menu-files = { $count ->
         [one] { $count } файл
         [few] { $count } файла

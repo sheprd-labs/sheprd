@@ -136,3 +136,5 @@ error-chat-card-too-large = интерактивная карточка прев
 error-chat-card-too-many-fields = неверная интерактивная карточка: слишком много редактируемых полей
 
 error-chat-visual-thumbnail = Предпросмотр файла недоступен.
+
+error-chat-rejection-watch-busy = чат занят, поэтому обновление отслеживания не отправлено

@@ -106,7 +106,8 @@ pane-menu-processes-pid = pid { $pid }
 pane-menu-processes-confirm-note = Каждому будет предложено завершиться (SIGTERM), и они могут потерять несохранённую работу. Процессы, которые они запустили, продолжат работать, если их тоже не выбрать.
 pane-menu-processes-cancel = Отмена
 pane-menu-processes-confirm = { $count ->
-        [one] Завершить процесс
+        [1] Завершить процесс
+        [one] Завершить { $count } процесс
         [few] Завершить { $count } процесса
        *[other] Завершить { $count } процессов
     }

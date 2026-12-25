@@ -20,17 +20,20 @@ usage-poe-points-by-model = Поинты по моделям за последн
 # например 1,500 или 42.5.
 usage-poe-point-count = { $points ->
         [one] { $amount } поинт
+        [few] { $amount } поинта
        *[other] { $amount } поинтов
     }
 # Расход за период; $points — usage-poe-point-count, $requests — количество
 # запросов, а $count — оно же с разделителями, например 1,204.
 usage-poe-summary = { $points } · { $requests ->
         [one] { $count } запрос
+        [few] { $count } запроса
        *[other] { $count } запросов
     }
 # То же, с $cost — стоимость периода в долларах, например $0.09.
 usage-poe-summary-cost = { $points } · { $requests ->
         [one] { $count } запрос
+        [few] { $count } запроса
        *[other] { $count } запросов
     } · { $cost }
 # Модель, которая потратила больше всего; $model — её имя, $points —

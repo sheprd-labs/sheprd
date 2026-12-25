@@ -34,3 +34,10 @@ chat-voice-retry = Повторить
 chat-voice-end = Завершить голосовой режим
 # Under a prompt the person said aloud in voice mode.
 chat-voice-spoken = Сказано
+
+chat-voice-dictation-start = Диктовать запрос
+chat-voice-dictation-stop = Остановить диктовку
+chat-voice-dictation-recording = Запись · { $seconds } с · Нажмите, чтобы остановить, Esc — отмена
+chat-voice-dictation-transcribing = Расшифровка…
+chat-voice-dictation-silent = Речь не распознана. Попробуйте записать снова.
+chat-voice-dictation-dismiss = Скрыть

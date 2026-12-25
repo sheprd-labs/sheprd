@@ -126,7 +126,7 @@ error-orchestrator-output-json = { $kind ->
 error-orchestrator-owner = Неизвестный владелец запуска { $owner }
 # $provider — прочитанный текст в кавычках.
 error-orchestrator-provider = Неизвестный провайдер задач { $provider }
-error-orchestrator-pull-request-changed = Pull request изменился после вашего подтверждения; посмотрите на него ещё раз перед слиянием
+error-orchestrator-pull-request-changed = Запрос на слияние изменился после вашего подтверждения; посмотрите на него ещё раз перед слиянием
 error-orchestrator-chat-elsewhere = Чат можно отправить только в Herdr на этой машине
 # Приватный файл, из которого чат читает отправленную задачу.
 error-orchestrator-chat-brief = Не удалось записать промпт чата: { $error }

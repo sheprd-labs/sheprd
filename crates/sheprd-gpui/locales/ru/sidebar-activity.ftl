@@ -4,7 +4,7 @@
 sidebar-activity-bar = Активность
 sidebar-activity-overview = Обзор
 sidebar-activity-workspaces = Пространства
-sidebar-activity-pull-requests = Pull request
+sidebar-activity-pull-requests = Запросы на слияние
 sidebar-activity-issues = Задачи
 sidebar-activity-tasks = Поручения
 sidebar-activity-security = Безопасность
@@ -18,3 +18,5 @@ sidebar-activity-settings = Настройки
 # Название кнопки со счётчиком для скринридера: $label — раздел, $count — число элементов.
 sidebar-activity-spoken = { $label }, { $count }
 sidebar-activity-spoken-new = { $label }, { $count }, новая активность
+
+sidebar-activity-bots = Боты

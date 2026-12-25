@@ -81,3 +81,5 @@ error-vcs-git-restack-moved = Рабочая копия перешла на др
 # $details — собственный вывод Git.
 error-vcs-git-restack-stopped = Rebase остановился: { $details }. Разрешите конфликты и выполните `git rebase --continue` или `git rebase --abort`, чтобы отменить его.
 error-vcs-git-restack-target = Нельзя выполнить rebase на базу стека или коммит слитого слоя.
+
+error-vcs-checkpoint-rewind = Нельзя безопасно откатить. Проверьте связанные контрольные точки, HEAD, индекс и рабочие файлы.

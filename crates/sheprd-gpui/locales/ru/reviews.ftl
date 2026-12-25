@@ -19,3 +19,7 @@ reviews-trigger-queued = Ревью { $service } поставлено в оче�
 reviews-trigger-no-pr = Для этого чата не найден pull request в GitHub или GitLab.
 reviews-trigger-no-service = Ни один сервис ревью с выполненным входом не может поставить ревью в очередь. Настройте его в «Настройки > Провайдеры > Сервисы ревью».
 reviews-trigger-failed = Не удалось поставить ревью { $service } в очередь: { $error }
+
+reviews-rail-compact = Ревью
+reviews-rail-loading = Загрузка…
+reviews-rail-fix-all = Исправить всё

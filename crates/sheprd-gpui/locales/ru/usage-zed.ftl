@@ -10,7 +10,7 @@ usage-zed-setting-cookie = Сессия браузера zed.dev для расх
 ## планов (например Zed Pro) оставлены как их называет Zed.
 
 usage-zed-plan = План
-usage-zed-edit-predictions = Edit predictions
+usage-zed-edit-predictions = Предсказания правок
 # Использованные edit predictions из лимита плана; $used и $limit — количества,
 # например 30 и 120.
 usage-zed-used-of = { $used } из { $limit }

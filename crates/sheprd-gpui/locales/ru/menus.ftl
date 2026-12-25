@@ -26,6 +26,8 @@ menus-close-tab = Закрыть вкладку…
 menus-reopen-closed-tab = Открыть закрытую вкладку
 
 menus-edit = Правка
+menus-undo = Отменить
+menus-redo = Повторить
 menus-cut = Вырезать
 menus-copy = Копировать
 menus-paste = Вставить
@@ -45,8 +47,6 @@ menus-toggle-zen-mode = Дзен-режим
 menus-terminal = Терминал
 menus-split-vertically-right = Разделить вертикально (вправо)
 menus-split-horizontally-down = Разделить горизонтально (вниз)
-menus-next-tab = Следующая вкладка
-menus-previous-tab = Предыдущая вкладка
 menus-back = Назад
 menus-forward = Вперёд
 menus-toggle-pane-zoom = Развернуть или восстановить панель
@@ -100,4 +100,15 @@ menus-qa-notification = Отправить уведомление через 3 �
 menus-menu = Меню
 menus-menu-bar = Строка меню
 # Возврат из подменю в меню $menu.
-menus-back-to = Назад к «{ $menu }»
+
+menus-floating-inbox = Плавающие входящие
+menus-workspace = Рабочее пространство
+menus-tab = Вкладка
+menus-pane = Панель
+menus-agent = Агент
+menus-tools = Инструменты
+menus-focus-workspace = Фокус на рабочем пространстве
+menus-focus-tab = Фокус на вкладке
+menus-focus-agent = Фокус на агенте
+menus-resize-pane = Изменить размер панели
+menus-swap-pane = Поменять панели местами

@@ -10,6 +10,10 @@ settings-tabs-section-session-restore = Восстановление сесси�
 
 ## Rows.
 
+settings-tabs-header-layout = Компоновка заголовка
+settings-tabs-header-layout-description = Размещать верхние вкладки в строке заголовка (одна строка) или под ней (две строки).
+settings-tabs-one-row = Одна строка
+settings-tabs-two-rows = Две строки
 settings-tabs-position-top = Сверху
 settings-tabs-position-bottom = Снизу
 # Under each SSH host's scrollback restore switch, which the host names.

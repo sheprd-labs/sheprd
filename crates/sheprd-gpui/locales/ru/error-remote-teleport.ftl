@@ -96,3 +96,5 @@ error-remote-teleport-session-missing = Файл сессии для { $agent } 
 error-remote-teleport-local-file = Не удалось использовать локальный временный файл
 error-remote-teleport-invalid-token = GitHub CLI вернул неожиданный токен
 error-remote-teleport-cancelled = Перенос Teleport отменён
+
+error-remote-teleport-ignored-files = Неверный список игнорируемых файлов или размер передачи

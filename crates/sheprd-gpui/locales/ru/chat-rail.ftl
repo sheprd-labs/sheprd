@@ -28,25 +28,13 @@ chat-rail-source-worktree = рабочее дерево
 chat-rail-source-automation = автоматизация
 chat-rail-drag-hint = Перетаскивайте заголовки, чтобы менять порядок
 chat-rail-reset-order = Сбросить порядок
-chat-rail-empty-title = Ожидание контекста
-chat-rail-empty-body = Здесь появятся pull request, автоматизации, панели рабочего дерева, панели агентов, TODO, оболочки и изменённые файлы. Перетаскивайте заголовки разделов, чтобы менять порядок.
+chat-rail-empty-title = Здесь пока ничего нет
 chat-rail-copied = Скопировано в буфер обмена
 chat-rail-copied-text = Скопировано: { $text }
-chat-rail-merge-clean = ✓ Чисто
-chat-rail-merge-conflicts = ✕ Конфликты
-chat-rail-merge-blocked = Заблокировано
-chat-rail-merge-behind = Отстаёт
 chat-rail-checks-passed = пройдено { $passed } из { $total } проверок
-chat-rail-checks-all-passed = { $total ->
-    [one] ✓ { $total } проверка пройдена
-    [few] ✓ { $total } проверки пройдены
-   *[other] ✓ { $total } проверок пройдено
-}
 chat-rail-checks-more = ещё { $count }
-chat-rail-check-failed = ошибка
 chat-rail-check-timed-out = превышено время ожидания
 chat-rail-check-cancelled = отменено
-chat-rail-check-running = выполняется
 chat-rail-check-steps-loading = Загрузка шагов…
 chat-rail-check-steps-unavailable = Шаги недоступны
 chat-rail-check-log = Журнал
@@ -68,11 +56,6 @@ chat-rail-merge-why-failed = { $count ->
     [one] { $count } проверка с ошибкой
     [few] { $count } проверки с ошибкой
    *[other] { $count } проверок с ошибкой
-}
-chat-rail-merge-why-pending = { $count ->
-    [one] Ожидание { $count } проверки
-    [few] Ожидание { $count } проверок
-   *[other] Ожидание { $count } проверок
 }
 chat-rail-merge-why-blocked = Заблокировано правилами ветки
 chat-rail-merge-why-unknown = Ожидание, пока GitHub проверит возможность слияния
@@ -112,3 +95,61 @@ chat-rail-main-ci-partial = { $verdict ->
 
 # Что было отправлено в этом чате: картинки, файлы, страницы и ссылки.
 chat-rail-shared = Отправлено здесь
+
+chat-rail-merge-cli = Слить через GitHub CLI
+chat-rail-merge-cli-confirm = Подтвердить #{ $number } через локальный gh
+chat-rail-check-fix-short = Исправить
+chat-rail-checks = Проверки
+chat-rail-checks-still-running = Всё ещё выполняются
+chat-rail-verdict-merged = Слито
+chat-rail-verdict-closed = Закрыто
+chat-rail-verdict-queued = В очереди слияния
+chat-rail-verdict-fix = { $count ->
+    [one] { $count } исправление
+    [few] { $count } исправления
+    [many] { $count } исправлений
+   *[other] { $count } исправлений
+}
+chat-rail-verdict-running = Проверки выполняются
+chat-rail-verdict-ready = Готово к слиянию
+chat-rail-verdict-review = Ожидание ревью
+chat-rail-verdict-conversations = { $count ->
+    [one] { $count } открытое обсуждение
+    [few] { $count } открытых обсуждения
+    [many] { $count } открытых обсуждений
+   *[other] { $count } открытых обсуждений
+}
+chat-rail-verdict-changes = Требуются изменения
+chat-rail-verdict-passed = { $count ->
+    [one] { $count } проверка пройдена
+    [few] { $count } проверки пройдены
+    [many] { $count } проверок пройдено
+   *[other] { $count } проверок пройдено
+}
+chat-rail-verdict-approvals = { $count ->
+    [one] { $count } одобрение
+    [few] { $count } одобрения
+    [many] { $count } одобрений
+   *[other] { $count } одобрений
+}
+chat-rail-verdict-no-conflicts = Конфликтов нет
+chat-rail-reviews = Ревью
+chat-rail-review-unresolved = { $count } не решено
+chat-rail-review-reviewing = Ревью…
+chat-rail-review-waiting = Ожидание
+chat-rail-review-again = Попросить { $name } о ещё одном ревью
+chat-rail-review-asked = У { $name } запрошено ещё одно ревью
+chat-rail-review-ask-failed = Не удалось запросить ревью: { $error }
+chat-rail-tabs-add = Новая вкладка
+chat-rail-tabs-new = Новая вкладка
+chat-rail-tabs-blank = Попросить { $agent } заполнить эту вкладку
+chat-rail-tabs-loading = Загрузка этой вкладки…
+chat-rail-tabs-missing = Не удалось прочитать файл этой вкладки.
+chat-rail-tabs-mode = { $agent } показывает здесь в вкладках то, что вы попросите
+chat-rail-tabs-off = Выключить
+chat-rail-tabs-close = Закрыть { $title }
+chat-rail-tabs-closed = Закрыто: { $title }
+chat-rail-tabs-undo = Отменить
+chat-rail-tabs-recent = Недавно закрытые
+chat-rail-tabs-reopen = Снова открыть { $title }
+chat-rail-tabs-reopen-short = Открыть снова

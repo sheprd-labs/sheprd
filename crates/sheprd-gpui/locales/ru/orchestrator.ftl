@@ -3,12 +3,12 @@
 # страница элемента и диалоги запуска или остановки агента.
 
 orchestrator-label = Оркестратор
-orchestrator-pull-requests = Pull request'ы
+orchestrator-pull-requests = Запросы на слияние
 orchestrator-issues = Задачи
 orchestrator-tasks = Задания
 orchestrator-no-workspace = Сначала откройте рабочее пространство
-orchestrator-activity-bar-off = Pull request'ы и задачи показываются на панели активности, которая выключена
-orchestrator-needs-host = Для pull request'ов и задач нужен локальный или SSH-хост
+orchestrator-activity-bar-off = Запросы на слияние и задачи показываются на панели активности, которая выключена
+orchestrator-needs-host = Для запросов на слияние и задач нужен локальный или SSH-хост
 orchestrator-opening = Открытие репозиториев…
 
 # Плейсхолдеры полей.
@@ -70,9 +70,10 @@ orchestrator-newer-schema = Общие данные имеют схему { $fou
 orchestrator-banner-of = { $project }: { $text }
 # Метка проблем в заголовке, для чтения вслух, и список, который она открывает.
 orchestrator-problems = { $count ->
-    [one] Проект требует внимания
-   [few] Проекта требуют внимания: { $count }
-   *[other] Проектов требуют внимания: { $count }
+    [1] Проект требует внимания
+    [one] { $count } проект требует внимания
+    [few] { $count } проекта требуют внимания
+   *[other] { $count } проектов требуют внимания
 }
 orchestrator-problems-title = Проблемы синхронизации
 orchestrator-problems-copy = Скопировать подробности
@@ -122,7 +123,7 @@ orchestrator-project-hosts = { $project } · хостов: { $count }
 
 # Пустой список. $query — то, что ввёл пользователь.
 orchestrator-no-repositories = Нет репозиториев
-orchestrator-no-repositories-about = Pull request'ы и задачи берутся из Git-checkout'ов, в которых находятся ваши рабочие пространства, на этой машине или SSH-хосте. Откройте рабочее пространство в таком checkout'е, чтобы показать их здесь.
+orchestrator-no-repositories-about = Запросы на слияние и задачи берутся из Git-checkout'ов, в которых находятся ваши рабочие пространства, на этой машине или SSH-хосте. Откройте рабочее пространство в таком checkout'е, чтобы показать их здесь.
 orchestrator-loading = Загрузка…
 orchestrator-no-issues-match = Нет открытых задач, соответствующих «{ $query }»
 orchestrator-no-pull-requests-match = Нет pull request'ов, соответствующих «{ $query }»

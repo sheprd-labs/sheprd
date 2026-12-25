@@ -46,6 +46,7 @@ chat-reconnecting = Переподключение…
 # Показывается в заголовке, пока сохранённая или кэшированная расшифровка
 # догоняет живой поток.
 chat-syncing = Синхронизация…
+chat-header-actions = Управление чатом
 chat-share = Поделиться
 chat-sharing = Общий доступ
 chat-sharing-watching = Общий доступ · смотрят: { $count }
@@ -97,7 +98,9 @@ chat-read-only-hint = Продолжите этот разговор в его �
 chat-reply-in-terminal = Ответить в терминале
 # Предложенные агентом следующие сообщения в виде чипов над полем ввода.
 chat-next-label = Далее
-chat-next-hint = ⌥-клик для изменения
+chat-next-hint = Удерживайте или Alt-клик, чтобы добавить в черновик
+chat-next-all = Добавить всё
+chat-next-add = Добавить в черновик
 # Предлагается, когда чат перехватил другой агент, а разговор передаётся ему
 # только вместе с запросом, или когда человек остановил ход: отправляется
 # как этот запрос.
@@ -313,7 +316,7 @@ chat-rail-mode-luau = Сессия (Luau)
 chat-rail-mode-classic = Классический
 chat-rail-plan = План
 chat-rail-changed = Изменено
-chat-rail-pull-requests = Pull request
+chat-rail-pull-requests = Запросы на слияние
 chat-rail-subagents = Субагенты
 chat-rail-shells = Оболочки
 chat-rail-tasks = Задачи
@@ -438,3 +441,60 @@ chat-sign-in-paste = Вставьте { $label } в поле сообщения 
 chat-button-expired = { $label }, истекло
 # Подсказка кнопки действия, у которой истекла ссылка.
 chat-button-expired-hint = Срок действия этой ссылки истёк
+
+chat-home-title = Над чем будем работать?
+chat-home-local = Этот компьютер
+chat-home-here = Здесь
+chat-home-worktree = Новое рабочее дерево
+chat-home-hosts = Запустить на
+chat-home-pair = Сопрячь другой компьютер…
+chat-home-online = В сети
+chat-home-base = От { $branch }
+chat-home-main-checkout = Основная рабочая копия
+chat-home-creating = Создание рабочего дерева…
+chat-home-setup = Настройка рабочего дерева…
+chat-home-setup-failed = Настройка рабочего дерева не завершена. Проверьте место назначения перед повтором.
+chat-home-starting = Запуск { $agent }…
+chat-home-sending = Отправка запроса…
+chat-home-unavailable = Эта рабочая копия или чат недоступны на выбранном компьютере.
+chat-home-launch-failed = Создано { $path }, но чат не запустился. { $reason }
+chat-home-timeout = Время запуска истекло. Проверьте место назначения перед повторной отправкой.
+chat-home-mode-mismatch = У нового чата другие разрешения. Ваш запрос остался здесь.
+chat-home-permissions = Разрешения
+chat-home-changing = Переключение на «{ $mode }»…
+chat-home-cycle = Shift+Tab переключает режимы
+chat-home-ci = Починить упавший CI
+chat-home-fix = Разобраться и починить упавшие проверки CI для { $branch } на { $commit }.
+chat-home-review = Ревью PR { $id }
+chat-home-review-prompt = Сделать ревью pull request { $id } и подытожить находки здесь.
+chat-home-handoff = Принять передачу дел
+chat-home-continue = Прочитайте передачу #{ $id } командой `sheprd memory get { $id }` и продолжите с того места.
+chat-home-recent = Недавние в { $repo }
+chat-file-opening = Открытие…
+chat-record-start = Запись
+chat-record-stop = Остановить { $time }
+chat-record-saving = Сохранение…
+chat-record-saved = Запись сохранена
+chat-record-failed = Ошибка записи
+chat-record-reveal = Показать файл
+chat-record-retry = Повторить запись
+chat-file-outside = Открыть снаружи
+chat-audio-play = Воспроизвести
+chat-audio-pause = Пауза
+chat-audio-error = Не удалось воспроизвести это аудио. Попробуйте открыть его снаружи.
+chat-push-approval = Разрешить команде менять push-уведомления?
+chat-push-approval-detail = Это затронет { $agent } в панели { $pane } на всех сопряжённых устройствах, включая запросы разрешений и ошибки. Запрос действует одну минуту.
+chat-push-cancel = Отмена
+chat-settings-mute-push = Отключить push-уведомления
+chat-settings-unmute-push = Включить push-уведомления
+
+chat-text-save = Сохранить
+chat-text-saving = Сохранение…
+chat-text-modified = Несохранённые изменения
+chat-text-open-error = Не удалось открыть текстовый редактор.
+chat-text-conflict = Файл изменился на диске. Скопируйте свои правки перед тем, как открыть его снова.
+chat-text-save-error = Не удалось сохранить файл. { $error }
+chat-text-edit-limit = Редактирование пропущено. Текст должен быть не длиннее 128 КиБ и не содержать нулевых символов.
+chat-text-close = Отменить несохранённые изменения?
+chat-text-cancel = Продолжить редактирование
+chat-text-discard = Отменить

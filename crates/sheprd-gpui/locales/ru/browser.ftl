@@ -47,3 +47,19 @@ browser-loopback-result-copied = Результат скопирован
 # Shown when more than one page result is waiting for confirmation.
 browser-loopback-result-queued = 1 из { $count }
 
+
+browser-xwayland-hint = Чтобы вкладки браузера работали, включите «Вкладки браузера на Wayland» в «Настройки → Общие» и перезапустите Sheprd.
+browser-phone-request = { $device } хочет посмотреть эту вкладку, в которой выполнен вход
+browser-phone-watching = { $device } смотрит эту вкладку
+browser-phone-claim = Разрешить { $device } управлять этой вкладкой?
+browser-phone-control = { $device } управляет этой вкладкой
+browser-phone-allow = Разрешить один раз
+browser-phone-stop = Остановить
+browser-phone-in-use = Остановите управление с телефона, чтобы использовать эту страницу здесь.
+browser-phone-pending-label = Запрос телефона · { $title }
+browser-phone-watch-label = Общий доступ · { $title }
+browser-phone-label = Управление с телефона · { $title }
+browser-simulator-view-request = { $phone } хочет смотреть { $target } вместе со всем, что на его экране.
+browser-simulator-claim-request = Разрешить { $phone } управлять { $target } и приостановить ввод агента?
+browser-simulator-watching = { $phone } смотрит { $target }
+browser-simulator-control = { $phone } управляет { $target } · Ввод агента приостановлен

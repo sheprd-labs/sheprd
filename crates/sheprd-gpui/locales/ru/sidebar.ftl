@@ -66,8 +66,8 @@ sidebar-spoken-separator = {", "}
 sidebar-spoken-linked-worktree = связанное рабочее дерево
 sidebar-spoken-closed-folder = закрытая папка
 # Что скринридер добавляет для пространства на основной копии, разделяемой с другим, и когда агенты работают в обоих сразу.
-sidebar-spoken-shared-checkout = использует общую основную копию
-sidebar-spoken-shared-checkout-contended = использует общую основную копию с работающим агентом
+sidebar-spoken-shared-checkout = использует общую рабочую копию
+sidebar-spoken-shared-checkout-contended = использует общую рабочую копию с работающим агентом
 sidebar-spoken-connected = подключено
 sidebar-spoken-disconnected = отключено
 # Сколько агентов устройства работает; $count выглядит как «2/5».
@@ -127,7 +127,7 @@ sidebar-origin-created-from = Создано из { $identifier }: { $title }
 sidebar-origin-created-from-id = Создано из { $identifier }
 
 # Подсказка при наведении на значок ссылки у пространства в основной копии, уже используемой другим пространством.
-sidebar-shared-checkout-hint = Не связанное рабочее дерево: работает в той же папке, что и { $workspace }, поэтому оба видят одни и те же файлы и ветку. Нажмите правой кнопкой, чтобы создать отдельное рабочее дерево.
+sidebar-shared-checkout-hint = Это рабочее пространство делит файлы и ветку с { $workspace }. Нажмите правой кнопкой, чтобы создать отдельное рабочее дерево.
 # То же самое, когда агенты работают одновременно в этом и другом пространстве.
 sidebar-shared-checkout-contended-hint = Агенты работают здесь и в { $workspace } одновременно в одной папке: их изменения могут перезаписать друг друга. Нажмите правой кнопкой, чтобы создать отдельное рабочее дерево.
 sidebar-agent-watching = { $count ->
@@ -141,7 +141,7 @@ sidebar-herdr-app-read-only-hint = Принадлежит приложению H
 # Переключатель в заголовке пространств между объединением проектов по хостам и группировкой по хосту.
 sidebar-merge-hosts-merged = Объединённо
 sidebar-merge-hosts-by-host = По хостам
-sidebar-merge-hosts-merged-hint = Показ уникальных проектов по всем хостам (нажмите для группировки по хостам)
+sidebar-merge-hosts-merged-hint = Уникальные проекты показаны с группировкой по хостам (нажмите, чтобы скрыть заголовки хостов)
 sidebar-merge-hosts-by-host-hint = Группировка по хостам (нажмите для объединения по проектам)
 
 # Индикатор в статусе строки пространства, пока чат в нём запускает монитор.
@@ -157,3 +157,27 @@ sidebar-older-worktrees = { $count ->
     [few] { $count } старых рабочих дерева
    *[other] { $count } старых рабочих деревьев
 }
+
+sidebar-origin-lan = Хост в локальной сети по SSH
+sidebar-origin-route = Маршрут: { $route }
+sidebar-merge-hosts-hide-host = Скрыть хост
+sidebar-merge-hosts-hide-host-hint = Все рабочие деревья показаны прямо под проектом, без заголовков хостов (нажмите, чтобы группировать по хостам)
+sidebar-view-section = ВИД БОКОВОЙ ПАНЕЛИ
+sidebar-view-workspaces-desc = Все хосты, репозитории и рабочие деревья
+sidebar-view-project-groups = Группы проектов
+sidebar-view-project-groups-desc = Свои папки и агенты на несколько репозиториев
+sidebar-view-switch-tooltip = Переключить вид боковой панели или группировку по хостам
+sidebar-host-grouping-section = ГРУППИРОВКА ПО ХОСТАМ
+sidebar-host-grouping-by-host-desc = Сгруппировано под каждым устройством
+sidebar-host-grouping-merged = По проектам
+sidebar-host-grouping-merged-desc = Один и тот же репозиторий объединён со всех хостов
+sidebar-host-grouping-hide-host = Скрыть заголовки хостов
+sidebar-host-grouping-hide-host-desc = Плоский список рабочих деревьев прямо под репозиториями
+sidebar-project-group-new = Новая группа проектов
+sidebar-project-group-placeholder = Имя группы
+sidebar-project-group-remove = Удалить группу
+sidebar-project-group-cancel = Отмена
+sidebar-project-group-ungrouped = Без группы
+sidebar-project-group-empty = Групп проектов пока нет. Нажмите +, чтобы объединить репозитории.
+sidebar-groups-by-repository = По репозиториям
+sidebar-group-folded = { $group }, свёрнута

@@ -6,14 +6,11 @@ settings-voice-api-key = API-ключ
 settings-voice-api-key-optional = API-ключ (необязательно)
 settings-voice-code = Код авторизации из OpenRouter
 settings-voice-sign-in = Войти через OpenRouter
-settings-voice-active = Используется { $provider }
 settings-voice-previewed = Предпросмотр завершён
 settings-voice-preview = Прослушать
 settings-voice-save = Использовать этот голос
 settings-voice-disconnect = Отключить
-settings-voice-disconnected = Облачный голос не подключён
 settings-voice-wispr = Чтобы диктовать с Wispr Flow на Mac или Windows, переведите фокус в поле ввода чата и используйте сочетание клавиш Flow.
-settings-voice-read = Прочитать вслух
 settings-voice-choose = Выбрать голос
 settings-voice-refresh = Загрузить мои голоса
 settings-voice-authorize = Завершить вход
@@ -24,20 +21,16 @@ settings-voice-providers = Выбрать провайдера
 settings-voice-in-use = Используется
 settings-voice-sign-in-or-key = Вход или API-ключ
 settings-voice-stop = Остановить предпросмотр
-settings-voice-stop-reading = Остановить чтение
 settings-voice-transcription = Транскрибация
 settings-voice-transcription-provider = Провайдер транскрибации
 settings-voice-transcription-lead = Голосовой режим отправляет то, что вы говорите, облачному провайдеру, который превращает это в текст сообщения.
 # $provider — провайдер голоса для озвучивания, чей ключ также используется для транскрибации.
 settings-voice-transcription-derived = Провайдер голоса для озвучивания ({ $provider })
-settings-voice-transcription-active = Используется { $provider }
-settings-voice-transcription-none = Нет — выберите провайдера, чтобы использовать голосовой режим
 settings-voice-transcription-providers = Выбрать провайдера транскрибации
 settings-voice-key-and-address = Адрес, ключ необязателен
-settings-voice-transcription-key-and-address = API-ключ и адрес
 settings-voice-transcription-model = Модель
 settings-voice-transcription-address = Адрес
-settings-voice-transcription-address-hint = Например https://example.com/v1
+settings-voice-transcription-address-hint = Например http://localhost:8000/v1
 settings-voice-address = Адрес
 settings-voice-address-hint = Например http://localhost:8000/v1
 settings-voice-model = Модель
@@ -72,3 +65,38 @@ settings-voice-elevenlabs-not-id = Похоже, это ID ключа. Вста�
 settings-voice-elevenlabs-permissions = Если вы ограничиваете ключ в ElevenLabs, разрешите Text to Speech и Voices: Read для «Загрузить мои голоса». Для транскрибации через ElevenLabs в голосовом режиме также нужен Speech to Text.
 settings-voice-gemini-key = Создайте API-ключ Gemini в Google AI Studio (https://aistudio.google.com/apikey). На бесплатном тарифе Google может использовать отправленные данные для улучшения своих продуктов.
 settings-voice-transcription-elevenlabs-permissions = Если вы ограничиваете ключ в ElevenLabs, разрешите Speech to Text.
+
+settings-voice-transcription-language = Язык
+settings-voice-transcription-language-hint = Автоопределение (например, fr, en)
+settings-voice-transcription-realtime-note = { $models } используют Realtime API от OpenAI, которая передаёт звук в реальном времени; здесь они не работают, так как голосовой режим сначала записывает, а затем расшифровывает.
+settings-voice-transcription-discover-none = { $count ->
+        [one] { $count } модель, ни одной для расшифровки
+        [few] { $count } модели, ни одной для расшифровки
+        [many] { $count } моделей, ни одной для расшифровки
+       *[other] { $count } моделей, ни одной для расшифровки
+    }
+settings-voice-transcription-compatible-note = Любой сервис, отвечающий по API расшифровки OpenAI, например локальный сервер Whisper. Простой HTTP работает только для машины в вашей сети, а ключ может быть пустым, если сервер его не требует.
+settings-voice-transcription-test = Проверить
+settings-voice-transcription-test-stop = Остановить
+settings-voice-transcription-test-busy = Расшифровка…
+settings-voice-transcription-test-recording = Говорите, затем нажмите «Остановить».
+settings-voice-transcription-test-heard = Расшифровано: «{ $text }»
+settings-voice-transcription-test-silent = Ничего не услышано. Проверьте микрофон и говорите подольше.
+settings-voice-speaking = Речь
+settings-voice-speaking-summary = { $provider } · голос { $voice }
+settings-voice-speaking-summary-custom = { $provider } · { $model } · голос { $voice }
+settings-voice-speaking-empty = Выберите облачный или локальный провайдер, совместимый с OpenAI, чтобы озвучивать ответы.
+settings-voice-status-connected = Подключено
+settings-voice-status-not-set = Не задано
+settings-voice-status-ready = Готово
+settings-voice-status-derived = Унаследовано
+settings-voice-status-none = Нет
+settings-voice-setup = Настроить…
+settings-voice-handoff = Передача на телефон
+settings-voice-handoff-auto-description = При сопряжении телефона без голосового аккаунта автоматически копируются активный голос и ключ.
+settings-voice-handoff-auto = Автоматически
+settings-voice-handoff-local-description = Пользовательские серверы речи остаются на этом компьютере и не копируются на сопряжённые телефоны.
+settings-voice-handoff-local = Только этот компьютер
+settings-voice-transcription-summary-auto = { $provider } · { $model } · автоопределение языка
+settings-voice-transcription-summary-lang = { $provider } · { $model } · { $language }
+settings-voice-transcription-test-mic = Проверить микрофон

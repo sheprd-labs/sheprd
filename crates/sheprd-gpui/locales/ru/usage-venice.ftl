@@ -25,6 +25,7 @@ usage-venice-bank-cap = Лимит накопления
 # например 3,000.
 usage-venice-credit-count = { $credits ->
         [one] { $count } кредит
+        [few] { $count } кредита
        *[other] { $count } кредитов
     }
 # Когда кредиты подписки пополнятся; значение — дата.

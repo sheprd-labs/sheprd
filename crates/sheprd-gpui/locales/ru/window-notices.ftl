@@ -70,10 +70,19 @@ window-notices-checkpoint-not-restored = Контрольная точка не 
 window-notices-checkpoint-not-restored-cause = Контрольная точка не восстановлена: { $error }: { $cause }
 
 # Фоновый auto-pull перемотал одну или несколько локальных веток вперёд с remote.
-window-notices-auto-pulled-branch = Ветка { $branch } обновлена из remote
-window-notices-auto-pulled-branches =
-    { $count ->
-        [one] Из remote обновлена { $count } ветка
-       [few] Из remote обновлено ветки: { $count }
-       *[other] Из remote обновлено веток: { $count }
+window-notices-auto-pulled-branch = Получена ветка { $branch }
+window-notices-auto-pulled-branches = { $count ->
+        [one] Получена { $count } ветка
+       [few] Получено ветки: { $count }
+       [many] Получено веток: { $count }
+       *[other] Получено веток: { $count }
+    }
+
+window-notices-cli-updated = Обновлён CLI { $agent }
+window-notices-cli-updated-version = Обновлён CLI { $agent } ({ $version })
+window-notices-clis-updated = { $count ->
+        [one] Обновлён { $count } CLI агента
+        [few] Обновлено { $count } CLI агента
+        [many] Обновлено { $count } CLI агентов
+       *[other] Обновлено { $count } CLI агентов
     }

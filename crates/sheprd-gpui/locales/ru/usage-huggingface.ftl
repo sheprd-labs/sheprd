@@ -12,7 +12,7 @@ usage-huggingface-setting-cookie = Необязательно, для балан
 ## PRO оставлены как их отправляет Hugging Face.
 
 # Продукт Hugging Face для запуска моделей через провайдеров-партнёров.
-usage-huggingface-inference-providers = Inference Providers
+usage-huggingface-inference-providers = Поставщики инференса
 usage-huggingface-billable = Тарифицируемое использование
 usage-huggingface-gross = Валовый расход на inference
 usage-huggingface-included = Включённая сумма inference

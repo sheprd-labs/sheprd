@@ -5,11 +5,13 @@
 cloud-setup-summary-nothing = Нечего запускать.
 cloud-setup-summary-runs = { $lines ->
         [one] Запустит { $lines } строку вашего скрипта.
+        [few] Запустит { $lines } строки вашего скрипта.
        *[other] Запустит { $lines } строк вашего скрипта.
     }
 cloud-setup-summary-installs = Установит { $agents }.
 cloud-setup-summary-installs-runs = { $lines ->
         [one] Установит { $agents }, затем запустит { $lines } строку вашего скрипта.
+        [few] Установит { $agents }, затем запустит { $lines } строки вашего скрипта.
        *[other] Установит { $agents }, затем запустит { $lines } строк вашего скрипта.
     }
 

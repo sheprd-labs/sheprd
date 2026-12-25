@@ -17,3 +17,6 @@ settings-status-bar-with-label = С подписью
 settings-status-bar-icon-only = Только иконка
 settings-status-bar-overflow-shelf = Полка
 settings-status-bar-overflow-shrink = Сжать
+
+settings-status-bar-dim-never = Никогда
+settings-status-bar-dim-minutes = { $minutes } мин

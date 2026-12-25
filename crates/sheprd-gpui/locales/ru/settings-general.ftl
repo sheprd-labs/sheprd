@@ -6,7 +6,6 @@ settings-general-section-interface = Интерфейс
 settings-general-section-features = Возможности
 settings-general-section-clipboard = Буфер обмена
 settings-general-section-worktrees = Рабочие деревья
-settings-general-section-browser-skill = Навык браузера
 settings-general-section-startup = Запуск
 settings-general-section-updates = Обновления
 
@@ -20,9 +19,9 @@ settings-general-language-system = Системный ({ $language })
 settings-general-language-unavailable = { $tag }, показывается на { $language }
 
 settings-general-menu-bar = Показывать строку меню
-settings-general-menu-bar-description = Строка меню в верхней части окна. Пока она скрыта, F10 открывает меню поверх окна, а «Переключить строку меню» возвращает её.
+settings-general-menu-bar-description = Показывать кнопку «Меню» рядом со вкладками в однострочном режиме или строку меню в остальных случаях. F10 открывает меню, даже когда строка скрыта.
 settings-general-window-controls = Показывать кнопки окна
-settings-general-window-controls-description = Рисовать кнопки свернуть, развернуть и закрыть в строке меню, а когда строка меню скрыта — в строке заголовка. Отключите серверные декорации в оконном менеджере, чтобы не было двойной панели.
+settings-general-window-controls-description = Рисовать кнопки свернуть, развернуть и закрыть в строке меню или в заголовке окна. Отключите серверные декорации в оконном менеджере, чтобы не было двойной панели.
 settings-general-browser-skill-missing = Не установлен.
 settings-general-browser-skill-install = Установить
 settings-general-browser-skill-remove = Удалить

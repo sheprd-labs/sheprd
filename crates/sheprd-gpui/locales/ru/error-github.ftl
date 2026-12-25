@@ -113,3 +113,6 @@ error-github-pr-actions-merge-method = Репозиторий не разреш�
 error-github-pr-actions-process = Не удалось запустить рабочий процесс запроса на вытягивание.
 error-github-pr-actions-target = С этим запросом на вытягивание нельзя работать здесь: он не открыт или его данные неполны. Обновите и повторите.
 error-github-pr-actions-worker = Рабочий процесс запроса на вытягивание остановился. Проверьте запрос на вытягивание на GitHub перед повтором.
+
+error-github-cli-account-mismatch = GitHub CLI выполнил вход под другим аккаунтом. Используйте `gh auth switch`, чтобы выбрать тот же аккаунт, что и в Sheprd.
+error-github-pr-actions-app-merge-denied = У GitHub App нет прав на слияние этого pull request. Проверьте его доступ к репозиторию или слейте его на GitHub.

@@ -13,6 +13,7 @@ usage-wayfinder-setting-base-url = Шлюз Wayfinder, запущенный ко
 # Строка аккаунта: сколько моделей обслуживает локальный шлюз.
 usage-wayfinder-account = { $models ->
         [one] { $models } модель · локальный шлюз
+        [few] { $models } модели · локальный шлюз
        *[other] { $models } моделей · локальный шлюз
     }
 # Строка плана, пока шлюз ничего не обслуживает вживую.
@@ -30,6 +31,7 @@ usage-wayfinder-gateway = Шлюз
 # оффлайн, в режиме пробного запуска, в обоих режимах или вживую.
 usage-wayfinder-gateway-state = { $status } · { $models ->
         [one] { $models } модель
+        [few] { $models } модели
        *[other] { $models } моделей
     }{ $mode ->
         [offline] { " · " }оффлайн

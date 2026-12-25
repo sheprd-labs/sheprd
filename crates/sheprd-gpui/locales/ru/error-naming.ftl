@@ -1,12 +1,10 @@
 # Почему агент не дал имени в диалоге переименования.
 
 # $agent — агент, к которому обратились, например Claude или Codex.
-error-naming-blocked = { $agent } ждёт ответа; сначала ответьте ему
 # $error — собственное сообщение herdr-core.
 error-naming-core = Невозможно связаться с herdr-core: { $error }
 error-naming-empty = Здесь ещё ничего не сказано и не показано
 # $agent — агент, запущенный первым, например Codex; $error — почему Claude, запущенный после него, тоже не дал имени.
-error-naming-fallback = { $agent } не дал имени, и Claude после него: { $error }
 error-naming-gone = Агент ушёл до того, как ответил
 # $agent — агент, к которому обратились.
 error-naming-no-name = { $agent } не предложил имени

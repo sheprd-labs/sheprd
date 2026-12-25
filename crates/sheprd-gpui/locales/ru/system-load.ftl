@@ -44,13 +44,13 @@ system-load-tooltip-joined = { $first } · { $second }
 system-load-tooltip-memory = Память { $used } из { $total } ({ $percent }%)
 system-load-tooltip-gpu =
     { $cards ->
-        [one] GPU { $percent }%
+        [1] GPU { $percent }%
        *[other] GPU { $percent }% по { $cards } картам
     }
 # GPU сообщает объём памяти, но не загруженность.
 system-load-tooltip-gpu-unmeasured =
     { $cards ->
-        [one] GPU
+        [1] GPU
        *[other] GPU по { $cards } картам
     }
 system-load-tooltip-video-memory = Видеопамять { $used } из { $total } ({ $percent }%)

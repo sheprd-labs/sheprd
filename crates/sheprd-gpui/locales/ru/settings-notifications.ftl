@@ -17,7 +17,4 @@ settings-notifications-finished-description = «Выкл.» скрывает у�
 settings-notifications-position-description = Элементы управления показывают действующие значения; переопределение из управляемого файла всё равно имеет приоритет.
 settings-notifications-delay-description = Подождать перед показом уведомления, чтобы короткие ходы не мешали. Элементы управления показывают действующие значения; переопределение из управляемого файла всё равно имеет приоритет.
 settings-notifications-delay-reset = Сбросить
-settings-notifications-sound-description = Используются пути звуков Herdr и переопределения для агентов. Если пользовательского звука нет, используются встроенные.
-settings-notifications-sound-description-no-window = Используются пути звуков Herdr и переопределения для агентов. Если пользовательского звука нет, используются встроенные. Откройте главное окно Sheprd, чтобы прослушать звук.
-settings-notifications-sound-test = Проверить
 settings-notifications-quiet-off = Выкл.

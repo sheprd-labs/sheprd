@@ -21,4 +21,3 @@ chat-text-turn-time = { $turn } · { $time }
 # $input, $output, and $thought are counts such as "3.2k".
 chat-text-turn-tokens = { $turn } · { $input } вход · { $output } выход
 chat-text-turn-tokens-thinking = { $turn } · { $input } вход · { $output } выход · { $thought } мышления
-

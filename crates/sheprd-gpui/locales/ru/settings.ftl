@@ -79,7 +79,7 @@ settings-search-open = Открыть
 settings-search-results-count = Найдено настроек: { $count }
 settings-drill-typography = Типографика
 settings-drill-surfaces = Поверхности и оформление
-settings-drill-agents-more = Голос и сочетания клавиш
+settings-drill-agents-more = Сочетания клавиш
 settings-drill-ecosystem = Экосистема
 settings-drill-cloud-providers = Облачные провайдеры
 settings-badge-on = Вкл. { $count }
@@ -245,6 +245,11 @@ settings-general-launch-at-login = Запускать при входе в си�
 settings-general-launch-at-login-description = Открывать Sheprd при входе в систему.
 settings-general-auto-update = Автоматически устанавливать обновления
 settings-general-auto-update-description = Загружает, устанавливает и перезапускает Sheprd, когда доступен новый релиз. Терминалы и агенты продолжают работать.
+
+settings-general-xwayland = Вкладки браузера на Wayland
+settings-general-xwayland-description = После перезапуска все окна Sheprd используют XWayland. Другие приложения на том же X11-дисплее могут видеть содержимое окон и перехватывать нажатия клавиш, включая пароли в терминале.
+settings-general-auto-update-clis = Автоматически обновлять CLI агентов
+settings-general-auto-update-clis-description = Держит установленные CLI агентов (Claude, Codex, Antigravity, OpenCode, Pi и другие) обновлёнными в фоне, чтобы новые модели появлялись сразу.
 settings-general-update-beta = Устанавливать бета-версии
 settings-general-update-beta-description = Бета-версии выходят до повышения до стабильных. Выключение этого параметра никогда не откатывает версию назад; установки через Homebrew обновляются на месте, пока он включён.
 settings-tabs-layout = Раскладка вкладок
@@ -300,7 +305,7 @@ settings-chat-agent-retry = Повторить
 settings-chat-agent-sign-in = Войти
 settings-chat-agent-auth-title = Вход в {$agent} на {$host}
 settings-chat-agent-auth-choose = Выберите способ входа, чтобы авторизовать {$agent} на {$host}.
-settings-chat-agent-auth-api-key-instructions = Вставьте API-ключ для {$agent}. Он будет сохранён приватно в ~/.herdr/agent-env/{$id}.env.
+settings-chat-agent-auth-api-key-instructions = Вставьте API-ключ для {$agent}. Он будет сохранён приватно в ~/.config/sheprd/agent-env/{$id}.env.
 settings-chat-agent-auth-api-key-label = API-ключ
 settings-chat-agent-auth-starting = Запуск {$method}…
 settings-chat-agent-auth-code-label = Код авторизации
@@ -319,6 +324,8 @@ settings-chat-launcher-description = Где полосы вкладок пред
 settings-chat-pi-program = Программа Pi
 settings-chat-pi-program-description = Какую программу семейства pi запускают чаты агентов: сам pi, Pi-Bolt или pig. Если одна не установлена, чат переключится на другую программу.
 settings-chat-pi-program-off = Сначала включите агента Pi выше.
+settings-chat-usage-suggestions = Выбирать агентов по лимитам плана
+settings-chat-usage-suggestions-description = Когда агент приближается к лимиту, предлагать переключение в поле ввода и запускать новые чаты с другим доступным агентом.
 settings-chat-auto-convert = Открывать новых агентов как чаты
 settings-chat-auto-convert-description = Перемещать каждого агента Claude, Codex, Copilot или OpenCode, запущенного в терминале вами или другим инструментом, в чат, когда он несколько секунд простаивает. Уже работающие агенты, те, в которые вы печатаете, и чаты, возвращённые обратно, остаются в своих терминалах.
 settings-chat-auto-rename-spaces = Автоматически переименовывать пространства
@@ -345,6 +352,10 @@ settings-chat-link-previews = Предпросмотр ссылок
 settings-chat-link-previews-description = «Отправленное здесь» показывает картинку, которую сайт отдаёт для ссылок на него. Запрос такой картинки сообщает сайту адрес этого компьютера; запрашиваются только публичные сайты, никогда этот компьютер и его сеть.
 settings-chat-component-look = Представления агента
 settings-chat-component-look-description = Как выглядят таблицы, диаграммы и формы, которые агент показывает в чате. «Авто» позволяет агенту выбирать для каждого случая; любой другой вариант рисует их все одинаково.
+settings-chat-device-view = Экран устройства
+settings-chat-device-view-button = Кнопка
+settings-chat-device-view-auto = Авто
+settings-chat-device-view-description = Когда чат использует инструменты Android (например, adb), показывать кнопку или автоматически открывать живой экран. «Выкл.» отключает определение. Вы всегда можете использовать sheprd display open.
 settings-chat-render-html = HTML-блоки
 settings-chat-long-paste = Прикреплять длинные вставки как файлы
 settings-chat-long-paste-description = Вставка в поле ввода, достигающая любого из лимитов ниже, сохраняется как файл .txt и прикрепляется, чтобы агент получил её как файл, а не как часть вашего сообщения. Когда выключено, каждая вставка вставляется как текст.
@@ -378,10 +389,10 @@ settings-notif-quiet-hours-description = Ежедневный период по 
 settings-notif-delay = Задержка
 settings-notif-delay-description = Подождать перед показом уведомления, чтобы короткие ходы оставались тихими.
 settings-notif-position = Положение
-settings-notif-sound = Воспроизводить звуки агента
-settings-notif-sound-description = Использует пути к звукам Herdr и переопределения для отдельных агентов.
+settings-notif-sound = Общие звуки агента
+settings-notif-sound-description = Выключение заглушает уведомления агентов и в Herdr, и в Sheprd.
 settings-notif-volume = Громкость
-settings-notif-volume-description = Звуки и тест воспроизводятся на этом уровне, даже когда звуки выключены.
+settings-notif-volume-description = Установите ноль, чтобы заглушить и предпрослушивание.
 settings-integrations-search = Интеграции
 settings-integrations-search-description = Агенты, которых Herdr может запускать и отслеживать.
 settings-plugins-values = Значения в боковой панели
@@ -433,3 +444,220 @@ settings-tabs-backend-core = Herdr 2
 settings-tabs-backend-tmux = tmux
 
 settings-section-voice = Голос
+
+settings-section-sound = Звук
+settings-status-keep-awake-dim = Затемнять при бездействии
+settings-status-keep-awake-dim-description = Пока чашка не даёт экрану погаснуть, каждый экран затемняется через это время без ввода. Касание клавиатуры, мыши или тачпада возвращает яркость. Воспроизводимое видео не затемняется.
+settings-unit-megabytes = МБ
+settings-section-mcp = MCP
+settings-lead-mcp = Подключите инструменты один раз и используйте их во всех агентах. Делитесь только серверами, которым доверяете.
+settings-mcp-installed = Установленные серверы
+settings-mcp-add = Добавить сервер
+settings-mcp-edit = Изменить
+settings-mcp-save = Сохранить
+settings-mcp-enable = Включить
+settings-mcp-disable = Отключить
+settings-mcp-approve = Разрешить на этом компьютере
+settings-mcp-remove = Удалить
+settings-mcp-confirm = Подтвердить удаление
+settings-mcp-cancel = Отмена
+settings-mcp-in = Войти
+settings-mcp-move = Перенести вход сюда
+settings-mcp-out = Выйти
+settings-mcp-share = Поделиться с парком
+settings-mcp-sync = Синхронизировать общие серверы с парком
+settings-mcp-refresh = Обновить
+settings-mcp-import = Импортировать из Claude или Codex
+settings-mcp-copy = Скопировать настройку для терминального агента
+settings-mcp-copied = Настройка скопирована в буфер обмена.
+settings-mcp-name = Имя
+settings-mcp-agents = Разрешённые агенты
+settings-mcp-tools = Разрешённые инструменты
+settings-mcp-workspace = Запускать в папке чата
+settings-mcp-loading = Чтение серверов и входов…
+settings-mcp-saving = Сохранение настроек…
+settings-mcp-authorizing = Поиск способов входа…
+settings-mcp-browser = Завершите вход в браузере.
+settings-mcp-needed = Требуется вход
+settings-mcp-waiting = Ожидание домашнего компьютера
+settings-mcp-untrusted = Проверьте настройки сервера, чтобы разрешить его на этом компьютере.
+settings-mcp-ready = Включено
+settings-mcp-off = Отключено
+settings-mcp-empty = Добавьте сервер ниже, чтобы его инструменты были доступны новым чатам.
+settings-mcp-review = Проверьте этот запрос перед изменением настроек.
+settings-mcp-recommended = Рекомендуемые
+settings-mcp-sync-note = Общие серверы видны компьютерам парка. Каждый компьютер одобряет подключение локально. Участники могут запрашивать только короткоживущие OAuth-токены.
+settings-mcp-bearer = Bearer-токен
+settings-mcp-header-auth = API-ключи
+settings-mcp-no-auth = Нет
+settings-mcp-probe = Проверить подключение
+settings-mcp-testing = Подключение и получение списка инструментов…
+settings-mcp-tool-count = { $count ->
+    [one] { $count } инструмент
+    [few] { $count } инструмента
+    [many] { $count } инструментов
+   *[other] { $count } инструментов
+}
+settings-mcp-read-tools = { $count ->
+    [one] { $count } инструмент чтения
+    [few] { $count } инструмента чтения
+    [many] { $count } инструментов чтения
+   *[other] { $count } инструментов чтения
+}
+settings-mcp-write-tools = { $count ->
+    [one] { $count } инструмент записи
+    [few] { $count } инструмента записи
+    [many] { $count } инструментов записи
+   *[other] { $count } инструментов записи
+}
+settings-mcp-tools-note = Названия, описания и права на чтение или запись поступают от сервера. Sheprd их не проверяет.
+settings-mcp-tools-limited = Показаны только разрешённые вами инструменты.
+settings-mcp-tools-none = Этот сервер не перечисляет ни одного разрешённого вами инструмента.
+settings-mcp-tool-undescribed = Без описания.
+settings-mcp-live = Подключено
+settings-mcp-no-import = Совместимые серверы не найдены.
+settings-mcp-sync-pending = Ожидание фонового сервиса парка. Обновите после его подключения.
+settings-mcp-search = Поиск рекомендуемых и импортированных серверов
+settings-mcp-connected = Подключено · { $count ->
+    [one] { $count } инструмент
+    [few] { $count } инструмента
+    [many] { $count } инструментов
+   *[other] { $count } инструментов
+}
+settings-mcp-hosts = Недавно подключено на { $hosts }
+settings-mcp-phone-review = Запрос с сопряжённого телефона. Проверьте цель, аргументы и разрешения перед применением. Команды выполняются от вашего имени. Пустые списки агентов и инструментов разрешают всё.
+settings-mcp-phone-add = Добавить и включить эти серверы на этом компьютере. Проверьте каждую команду и её аргументы.
+settings-mcp-phone-sync = Возобновить отправку и приём общих определений серверов. Каждый компьютер сам управляет своими одобрениями.
+settings-mcp-phone-pause = Приостановить синхронизацию парка на этом компьютере. У других компьютеров копии останутся.
+settings-mcp-phone-approve = Доверять этой цели на этом компьютере. После включения она сможет запускаться без повторного запроса.
+settings-mcp-phone-share = Поделиться определением и несекретными аргументами с компьютерами парка. Они смогут запрашивать временный OAuth-доступ.
+settings-mcp-phone-login = Открыть браузер здесь. Вход в общий сервер делает этот компьютер домашним для его входа.
+settings-mcp-phone-access = Применить предложенные правила доступа. Фильтры агентов и инструментов синхронизируются для общих серверов. Выбор папок и процессов остаётся здесь.
+settings-mcp-local-folders = Только выбранные папки
+settings-mcp-separate-sessions = Отдельные сессии для каждого агента
+settings-mcp-decline = Отклонить запрос
+settings-mcp-accept = Применить проверенный запрос
+settings-mcp-url = URL сервера
+settings-mcp-url-note = HTTPS или HTTP для сервера в вашей локальной сети.
+settings-mcp-http-warning = Не зашифровано: другие в сети могут читать передаваемые данные, включая ваш вход, а в другой сети на этот адрес может ответить другое устройство. По возможности используйте HTTPS.
+settings-mcp-command = Команда
+settings-mcp-command-note = Полная команда с аргументами. Заключите аргумент с пробелами в кавычки. Она выполняется с правами вашей учётной записи.
+settings-mcp-all-note = Разделяйте имена запятыми. Оставьте пустым, чтобы разрешить все.
+settings-mcp-token = Токен
+settings-mcp-token-note = Хранится в хранилище учётных данных этого компьютера.
+settings-mcp-token-kept = Токен сохранён. Оставьте пустым, чтобы сохранить его.
+settings-mcp-client = Client ID
+settings-mcp-client-note = Только если вы сами зарегистрировали приложение у провайдера. Оставьте пустым, и Sheprd зарегистрируется сам.
+settings-mcp-auth = Аутентификация
+settings-mcp-oauth-note = Для входа откроется браузер.
+settings-mcp-remote = Удалённый URL
+settings-mcp-local = Локальная команда
+settings-mcp-variables = Секретные переменные окружения
+settings-mcp-variables-note = Их получает только эта команда. Нужна команда с абсолютным путём. Оставьте все значения пустыми, чтобы сохранить прежние.
+settings-mcp-variable-add = Добавить переменную
+settings-mcp-variable-name = Имя переменной
+settings-mcp-variable-value = Значение переменной
+settings-mcp-workspace-note = Для серверов, работающих с проектом. Остальные запускаются в домашней папке.
+settings-mcp-advanced = Больше параметров
+settings-mcp-advanced-hide = Меньше параметров
+settings-mcp-new = Добавить сервер…
+settings-mcp-pick = Добавить
+settings-mcp-added = Добавлено
+settings-mcp-add-sign-in = Добавить и войти
+settings-mcp-add-connect = Добавить и подключить
+settings-mcp-in-again = Войти снова
+settings-mcp-review-server = Проверить
+settings-mcp-request = Запросить проверку
+settings-mcp-fleet = Парк
+settings-mcp-tools-unknown = Проверьте подключение, чтобы получить список инструментов этого сервера.
+settings-mcp-need-url = Введите URL сервера.
+settings-mcp-bad-url = Введите полный URL без имени пользователя. Обычный http:// работает только для серверов в вашей локальной сети.
+settings-mcp-need-command = Введите команду.
+settings-mcp-bad-quotes = Закройте кавычку в команде.
+settings-mcp-bad-header = Дайте каждому заголовку своё имя. Имена, которые задают сами HTTP или MCP (например, Host или Content-Type), использовать нельзя.
+settings-mcp-bad-variable = Дайте каждой переменной своё имя из букв, цифр и подчёркиваний.
+settings-mcp-bad-name = Используйте в имени буквы, цифры, дефисы и одиночные подчёркивания.
+settings-mcp-name-taken = Сервер с именем { $name } уже существует. Выберите другое имя.
+settings-mcp-need-token = Введите токен.
+settings-mcp-need-values = Введите значение для каждой переменной.
+settings-mcp-client-credentials = Учётные данные клиента
+settings-mcp-client-credentials-note = Приложение входит от собственного имени. Браузер не открывается.
+settings-mcp-client-secret = Секрет клиента
+settings-mcp-client-secret-optional = Только если провайдер выдал его вам. Хранится в хранилище учётных данных этого компьютера.
+settings-mcp-client-secret-kept = Секрет клиента сохранён. Оставьте пустым, чтобы сохранить его.
+settings-mcp-client-secret-missing = На этом компьютере ещё нет секрета клиента.
+settings-mcp-client-secret-remove = Удалить секрет клиента
+settings-mcp-client-secret-enter = Введите секрет клиента
+settings-mcp-needs-client-secret = Требуется секрет клиента
+settings-mcp-needs-access = Требуется больше прав: войдите снова
+settings-mcp-client-auth = Передавать секрет клиента в
+settings-mcp-client-basic = Заголовке Authorization
+settings-mcp-client-post = Теле запроса
+settings-mcp-scope = Области доступа (scopes)
+settings-mcp-scope-note = Необязательно. Разделите пробелами. Оставьте пустым, чтобы запросить то, что просит сервер.
+settings-mcp-authorize-url = URL авторизации
+settings-mcp-endpoints-note = Необязательно. Введите оба URL (авторизации и токена) или не вводите ни один, чтобы Sheprd нашёл их сам.
+settings-mcp-token-url = URL токена
+settings-mcp-token-url-note = Необязательно. Оставьте пустым, чтобы Sheprd нашёл его сам.
+settings-mcp-callback-url = Callback URL
+settings-mcp-callback-url-note = Необязательно. Для провайдера, которому нужен другой порт или путь: http://127.0.0.1:PORT/PATH или http://localhost:PORT/PATH.
+settings-mcp-callback-register = Зарегистрируйте этот адрес обратного вызова у провайдера:
+settings-mcp-callback-copy = Копировать
+settings-mcp-callback-copied = Скопировано
+settings-mcp-callback-port = Выбрать свободный порт
+settings-mcp-no-free-port = Свободный порт не найден. Введите Callback URL с другим портом.
+settings-mcp-keys-note = Передаются с каждым запросом. Значения хранятся в хранилище учётных данных этого компьютера.
+settings-mcp-keys-kept = Значения сохранены. Оставьте все значения пустыми, чтобы сохранить их, или заполните все, чтобы изменить любое.
+settings-mcp-key-header = Заголовок
+settings-mcp-key-param = Параметр URL
+settings-mcp-key-name = Имя
+settings-mcp-key-value = Значение
+settings-mcp-key-add = Добавить ключ
+settings-mcp-headers = Секретные заголовки
+settings-mcp-params = Секретные параметры URL
+settings-mcp-url-secret = URL содержит секрет ({ $names }). URL отображаются и могут передаваться в ваш парк, поэтому его нельзя сохранять там.
+settings-mcp-url-secret-move = Перенести в API-ключи
+settings-mcp-secret-in-url = Сначала уберите секрет из URL.
+settings-mcp-need-client = Введите Client ID.
+settings-mcp-need-client-secret = Введите секрет клиента.
+settings-mcp-need-endpoints = Введите оба URL (авторизации и токена) или оставьте оба пустыми.
+settings-mcp-bad-endpoint = Введите полный HTTPS URL для URL авторизации и URL токена.
+settings-mcp-bad-callback = Введите адрес обратного вызова, например http://127.0.0.1:17823/callback, с портом и без параметров запроса.
+settings-mcp-bad-param = Дайте каждому параметру URL своё имя длиной до 64 символов без пробелов.
+settings-mcp-param-in-url = В URL уже есть параметр { $name }. Сначала удалите его оттуда.
+settings-mcp-need-key = Добавьте хотя бы один заголовок или параметр URL.
+settings-mcp-need-key-values = Введите значение для каждого ключа.
+
+# Страница, которую браузер показывает после входа. Первая строка — код языка этого файла, например ru.
+settings-mcp-page-lang = ru
+settings-mcp-page-signed-in = Вход выполнен
+settings-mcp-page-signed-in-detail = Можете закрыть эту вкладку и вернуться в Sheprd.
+settings-mcp-page-declined = Вход отклонён
+settings-mcp-page-declined-detail = Ничего не подключено. Чтобы попробовать снова, войдите из Sheprd.
+settings-mcp-page-failed = Вход не завершился
+settings-mcp-page-failed-detail = Если вы вошли в другой вкладке, Sheprd использует её. Иначе попробуйте снова из Sheprd.
+settings-mcp-page-expired = Срок этого входа истёк
+settings-mcp-page-expired-detail = Начните новый вход из Sheprd.
+settings-mcp-page-no-token = Сервер не предоставил Sheprd доступ.
+settings-mcp-page-other-server = На этот вход ответил другой сервер.
+settings-mcp-page-open = Открыть Sheprd
+
+settings-indicators-still = Индикаторы не движутся
+settings-indicators-still-system = Система просит уменьшить анимацию, поэтому работающие индикаторы и свет у края окна неподвижны.
+settings-indicators-still-always = Энергосбережение включено навсегда: работающие индикаторы и свет у края окна неподвижны. Укажите still_motion = "auto" или "never" в разделе [power] конфигурации, чтобы вернуть движение.
+settings-indicators-still-low-power = Включён режим энергосбережения, поэтому работающие индикаторы и свет у края окна неподвижны. Выйдите из «Экономии энергии» или «Режима низкого энергопотребления» либо укажите still_motion = "never" в разделе [power] конфигурации, чтобы вернуть движение.
+settings-indicators-still-battery = При работе от батареи работающие индикаторы и свет у края окна неподвижны ради экономии. Подключите питание или укажите still_motion = "never" в разделе [power] конфигурации, чтобы вернуть движение.
+settings-chat-agents-update-all = Обновить CLI
+settings-chat-agents-updating-all = Обновление…
+settings-chat-agent-update = Обновить
+settings-chat-agent-updating = Обновление…
+settings-chat-agent-updated = Обновлено ({ $version })
+settings-chat-agent-updated-plain = Обновлено
+settings-chat-agent-up-to-date = Актуально ({ $version })
+settings-chat-agent-up-to-date-plain = Актуально
+settings-chat-agent-update-not-installed = Не установлено на этом хосте.
+settings-chat-agent-update-pinned = Закреплено на { $version } в mise ({ $tool }).
+settings-chat-agent-update-unresolved-mise = Управляется mise; не удалось проверить закреплённую версию.
+settings-chat-agent-update-manual-only = Управляется { $method }; нажмите «Обновить», чтобы обновить вручную.
+settings-chat-agent-update-unsupported = Автоматическое обновление недоступно.
+settings-tabs-backend-sheprd = Sheprd

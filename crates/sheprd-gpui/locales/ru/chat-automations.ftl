@@ -2,7 +2,7 @@
 chat-automations-button = Автоматизации
 # Heading of the popover; $number is the pull request's number.
 chat-automations-pr = PR #{ $number }
-chat-automations-no-pr = Pull request этого чата
+chat-automations-no-pr = Запрос на слияние этого чата
 # The popover's switch: run for this chat's pull request, or every open one.
 chat-automations-scope-pane = PR этого чата
 chat-automations-scope-all = Все открытые PR
@@ -25,3 +25,5 @@ chat-automations-check-ci = CI
 chat-automations-check-greptile = Greptile
 chat-automations-check-approved = Одобрено
 chat-automations-not-started = Запуск не начался; смотрите раздел «Автоматизации».
+
+chat-automations-check-merged = Слито

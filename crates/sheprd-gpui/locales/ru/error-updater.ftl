@@ -167,3 +167,5 @@ error-updater-windows-missing-signer = Windows проверила установ
 # $found — имя в подписи установщика, в кавычках.
 error-updater-windows-signer = Установщик обновления подписан { $found }, а не издателем Sheprd
 error-updater-windows-launch = Не удалось запустить установщик обновления
+
+error-updater-pacman-managed = Обновляйте Sheprd через службу пакетов. На Omarchy выполните `omarchy update`.

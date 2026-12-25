@@ -133,3 +133,25 @@ settings-remote-relay-linked = Добавить приватный relay по с
 # $relay — адрес relay из ссылки.
 settings-remote-relay-linked-note = { $relay }. Его токен прослушивания пришёл вместе со ссылкой; Sheprd хранит его на этом компьютере. Добавляйте его только если вы развернули этот relay или доверяете тому, кто прислал ссылку.
 settings-remote-relay-linked-dismiss = Закрыть
+
+settings-remote-firewalld = Правило межсетевого экрана нужно изменить
+settings-remote-firewalld-declined = Вы решили не одобрять изменение межсетевого экрана. Повторите, чтобы вас спросили снова.
+settings-remote-firewalld-applying = Изменение правила межсетевого экрана для удалённого управления…
+settings-remote-firewalld-note = На этом компьютере работает firewalld, но правило для порта удалённого управления изменить не удалось: { $error }. Повторите, чтобы одобрить изменение, или измените правило для порта { $port } сами с помощью firewall-cmd.
+settings-remote-relay-share = Поделиться с вашими компьютерами
+settings-remote-relay-share-button = Поделиться сейчас
+settings-remote-relay-share-none = Компьютеры вашего парка и машины, к которым вы подключаетесь, получат эти реле и их токены прослушивания, чтобы оставаться доступными через них. Пока не с кем поделиться.
+settings-remote-relay-share-running = Поделились с { $running } из { $machines } { $machines ->
+    [one] компьютера
+   *[other] компьютеров
+}
+settings-remote-relay-share-took = { $took } из { $machines } { $machines ->
+    [one] компьютера слушает
+   *[other] компьютеров слушают
+}
+settings-remote-relay-departed = Сменить токены ваших приватных реле
+settings-remote-relay-departed-dismiss = Скрыть
+settings-remote-relay-departed-note = { $computers } покинули ваш парк, но { $count ->
+    [one] всё ещё хранит
+   *[other] всё ещё хранят
+}
