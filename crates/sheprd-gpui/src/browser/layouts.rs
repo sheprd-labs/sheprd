@@ -3,8 +3,8 @@
 //! app keeps one per workspace of each daemon; a window restores it the
 //! first time it shows that workspace, and saves it whenever it changes.
 use super::{Scope, groups::SavedLayout};
-use crate::state_file;
-use gpui::{App, Global};
+use crate::{SheprdWindow, state_file};
+use gpui::{App, Context, Global};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -197,6 +197,29 @@ impl Layouts {
                     })
                     .collect(),
             });
+        }
+    }
+}
+
+impl SheprdWindow {
+    /// Saves each layout this window changed, for the next start. One it left
+    /// alone is not saved again: two windows showing a workspace differently
+    /// would otherwise take turns replacing each other's on every tick.
+    pub(crate) fn save_group_layouts(&mut self, cx: &mut Context<Self>) {
+        let browser = &mut self.browser;
+        browser
+            .recorded
+            .retain(|key, _| browser.layouts.contains_key(key));
+        for (key, layout) in &browser.layouts {
+            let layout = layout.saved();
+            if browser.recorded.get(key) == layout.as_ref() {
+                continue;
+            }
+            Layouts::record(cx, key, layout.clone());
+            match layout {
+                Some(layout) => browser.recorded.insert(key.clone(), layout),
+                None => browser.recorded.remove(key),
+            };
         }
     }
 }

@@ -1,8 +1,12 @@
 use super::*;
 use crate::{
-    browser::{GroupId, Pick, Shown},
+    browser::{
+        GroupId, Pick, Shown,
+        groups::{Layout, SavedLayout},
+    },
     controls::Command,
 };
+use gpui::AppContext as _;
 
 fn groups(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> Vec<GroupId> {
     draw(cx);
@@ -460,13 +464,13 @@ fn a_saved_layout_comes_back_and_changes_are_recorded(cx: &mut gpui::TestAppCont
     let (view, cx) = window(cx);
     let saved = r#"{"groups":[{"pick":{"kind":"herdr","id":"t0"},"share":0.3,"tabs":[{"kind":"herdr","id":"t0"}]},{"pick":{"kind":"herdr","id":"t1"},"share":0.7,"tabs":[{"kind":"herdr","id":"t1"}]}],"active":0}"#;
     cx.update(|_, cx| {
-        view.update(cx, |view, _| {
+        view.update(cx, |view, cx| {
             // As on a first show of the workspace since the restart.
             let key = view.browser_key().unwrap();
             view.browser.layouts.remove(&key);
-            view.browser
-                .saved
-                .insert(key, serde_json::from_str(saved).unwrap());
+            let saved: SavedLayout = serde_json::from_str(saved).unwrap();
+            crate::browser::Layouts::record(cx, &key, Some(saved.clone()));
+            view.browser.saved.insert(key, saved);
         })
     });
     let shown = shown(&view, cx);
@@ -507,6 +511,49 @@ fn a_saved_layout_comes_back_and_changes_are_recorded(cx: &mut gpui::TestAppCont
     });
     let recorded = cx.update(|_, cx| crate::browser::Layouts::snapshot(cx));
     assert!(!recorded.contains_key(&key));
+}
+
+/// Two windows showing one workspace differently keep their own views. Only
+/// the one last changed is saved, and neither saves again while idle.
+#[gpui::test]
+fn windows_that_disagree_do_not_replace_each_others_saved_layout(cx: &mut gpui::TestAppContext) {
+    let (split, cx) = window(cx);
+    draw(cx);
+    let plain = cx.update(|window, cx| cx.new(|cx| fixture_window(window, cx)));
+    let key = split.read_with(cx, |view, _| view.browser_key().unwrap());
+    cx.update(|_, cx| plain.update(cx, |view, _| view.layout_for(key.clone()).len()));
+    let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let save = |view: &Entity<SheprdWindow>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.update(cx, |view, cx| view.save_group_layouts(cx)));
+        cx.update(|_, cx| crate::browser::Layouts::snapshot(cx).get(&key).cloned())
+    };
+    run(&split, cx, Command::SplitEditor);
+    let saved = save(&split, cx);
+    assert!(saved.is_some());
+    let _observer = cx.update(|_, cx| {
+        let writes = writes.clone();
+        cx.observe_global::<crate::browser::Layouts>(move |_| writes.set(writes.get() + 1))
+    });
+    for _ in 0..3 {
+        assert_eq!(save(&plain, cx), saved);
+        assert_eq!(save(&split, cx), saved);
+    }
+    assert_eq!(writes.get(), 0);
+    // Splitting the other window saves its layout, which then stays.
+    cx.update(|_, cx| {
+        plain.update(cx, |view, _| {
+            let other =
+                r#"{"groups":[{"pick":null,"share":0.2},{"pick":null,"share":0.8}],"active":1}"#;
+            let other: SavedLayout = serde_json::from_str(other).unwrap();
+            let layout = Layout::restore(&other, &mut view.browser.group_ids);
+            view.browser.layouts.insert(key.clone(), layout);
+        })
+    });
+    let other = save(&plain, cx);
+    assert!(other.is_some() && other != saved);
+    assert_eq!(save(&split, cx), other);
+    assert_eq!(save(&plain, cx), other);
+    assert_eq!(writes.get(), 1);
 }
 
 #[gpui::test]

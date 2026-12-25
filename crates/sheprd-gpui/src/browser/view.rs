@@ -31,6 +31,9 @@ pub(crate) struct Browser {
     /// Layouts saved before this window opened, restored the first time it
     /// shows each workspace.
     pub(crate) saved: HashMap<(Scope, String), SavedLayout>,
+    /// Each layout as this window last saved or restored it. A workspace
+    /// missing here had one group following its terminal.
+    pub(super) recorded: HashMap<(Scope, String), SavedLayout>,
     /// The workspace whose layout was just restored, whose group in use is
     /// taken back to its tab once, rather than following wherever the
     /// daemon's focus was left.
@@ -124,6 +127,7 @@ impl Browser {
         Self {
             layouts: HashMap::new(),
             saved: super::Layouts::snapshot(cx),
+            recorded: HashMap::new(),
             restored: None,
             fallback_group: group_ids.next(),
             group_ids,

@@ -73,19 +73,14 @@ impl SheprdWindow {
                 let layout = match browser.saved.remove(entry.key()) {
                     Some(saved) => {
                         browser.restored = Some(entry.key().clone());
-                        Layout::restore(&saved, &mut browser.group_ids)
+                        let layout = Layout::restore(&saved, &mut browser.group_ids);
+                        browser.recorded.insert(entry.key().clone(), saved);
+                        layout
                     }
                     None => Layout::new(browser.group_ids.next()),
                 };
                 entry.insert(layout)
             }
-        }
-    }
-
-    /// Saves each of this window's layouts that changed, for the next start.
-    pub(crate) fn save_group_layouts(&mut self, cx: &mut Context<Self>) {
-        for (key, layout) in &self.browser.layouts {
-            super::Layouts::record(cx, key, layout.saved());
         }
     }
 
