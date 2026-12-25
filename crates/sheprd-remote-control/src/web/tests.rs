@@ -47,6 +47,7 @@ mod new_terminal;
 mod origins;
 mod pace;
 mod pairing;
+mod preferences_sync;
 mod presence;
 mod prompt;
 mod pull_requests;
@@ -172,6 +173,7 @@ pub(crate) fn state_lending(
         // Never this computer's own keychain.
         vault: crate::vault::Vault::new(dir, sheprd_credentials::Store::File),
         vault_sync: crate::vault_sync::Outbox::new(dir),
+        preferences_sync: crate::preferences_sync::Outbox::new(dir),
         agents: Default::default(),
     })
 }

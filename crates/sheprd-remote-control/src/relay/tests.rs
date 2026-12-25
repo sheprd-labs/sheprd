@@ -30,6 +30,7 @@ mod forbidden;
 mod install;
 mod ios_vectors;
 mod labels;
+mod member;
 mod nearest;
 mod shared;
 mod standby;

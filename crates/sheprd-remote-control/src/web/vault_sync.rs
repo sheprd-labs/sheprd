@@ -7,6 +7,7 @@
 
 use super::{ApiError, Device, Shared};
 use crate::control::{DeviceId, fleet::MemberId};
+use crate::fleet::member::{ProvenTunnel, caller_member};
 use crate::{
     control::vault::{
         lease::{LeaseGrant, LeaseRequest},
@@ -20,7 +21,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
@@ -50,8 +51,10 @@ pub(super) fn routes() -> Router<Shared> {
 async fn push(
     State(state): State<Shared>,
     device: Device,
+    tunnel: Option<Extension<ProvenTunnel>>,
     body: Bytes,
 ) -> Result<Json<SyncPushReply>, ApiError> {
+    let tunnel = tunnel.map(|Extension(tunnel)| tunnel);
     let SyncPush { envelopes } = parse(&body)?;
     drop(body);
     if !(1..=crate::control::vault::sync::MAX_SYNC_ENVELOPES).contains(&envelopes.len()) {
@@ -60,7 +63,8 @@ async fn push(
     let reply = blocking(move || {
         // A forged sender could occupy another writer's sequence before
         // the real update arrives. Check the whole batch before storing it.
-        let sender = caller_member(&state, &device.0).ok_or(crate::auth::Error::UnknownDevice)?;
+        let sender =
+            caller_member(&state, &device.0, tunnel).ok_or(crate::auth::Error::UnknownDevice)?;
         for envelope in &envelopes {
             if envelope.sender().map_err(crate::vault_sync::Error::from)? != sender {
                 return Err(ApiError::from(crate::auth::Error::UnknownDevice));
@@ -79,13 +83,15 @@ async fn push(
 async fn pull(
     State(state): State<Shared>,
     device: Device,
+    tunnel: Option<Extension<ProvenTunnel>>,
     body: Bytes,
 ) -> Result<Json<SyncPullReply>, ApiError> {
+    let tunnel = tunnel.map(|Extension(tunnel)| tunnel);
     let query: SyncPullQuery = parse(&body)?;
     let recipient = member(&query.recipient).map_err(crate::vault_sync::Error::from)?;
     let after = sender_seqs(&query.after_seq).map_err(crate::vault_sync::Error::from)?;
     let reply = blocking(move || {
-        let members = mailbox_members(&state, &device.0, recipient)?;
+        let members = mailbox_members(&state, &device.0, tunnel, recipient)?;
         state
             .vault_sync
             .pull(&recipient, &after, Some(&members), now_secs())
@@ -98,13 +104,15 @@ async fn pull(
 async fn ack(
     State(state): State<Shared>,
     device: Device,
+    tunnel: Option<Extension<ProvenTunnel>>,
     body: Bytes,
 ) -> Result<Json<SyncAckReply>, ApiError> {
+    let tunnel = tunnel.map(|Extension(tunnel)| tunnel);
     let query: SyncAck = parse(&body)?;
     let recipient = member(&query.recipient).map_err(crate::vault_sync::Error::from)?;
     let through = sender_seqs(&query.through_seq).map_err(crate::vault_sync::Error::from)?;
     let freed = blocking(move || {
-        let members = mailbox_members(&state, &device.0, recipient)?;
+        let members = mailbox_members(&state, &device.0, tunnel, recipient)?;
         state
             .vault_sync
             .ack(&recipient, &through, Some(&members))
@@ -126,8 +134,10 @@ struct LeaseQuery {
 async fn lease(
     State(state): State<Shared>,
     device: Device,
+    tunnel: Option<Extension<ProvenTunnel>>,
     body: Bytes,
 ) -> Result<Json<LeaseGrant>, Refused> {
+    let tunnel = tunnel.map(|Extension(tunnel)| tunnel);
     let LeaseQuery {
         request,
         member: claimed,
@@ -140,7 +150,7 @@ async fn lease(
         .transpose()
         .map_err(|_| LeaseError::Invalid)?;
     let grant = blocking(move || {
-        let requester = caller_member(&state, &device.0).ok_or(LeaseError::Forbidden)?;
+        let requester = caller_member(&state, &device.0, tunnel).ok_or(LeaseError::Forbidden)?;
         if claimed.is_some_and(|id| id != requester) {
             return Err(LeaseError::Forbidden);
         }
@@ -197,29 +207,13 @@ impl IntoResponse for Refused {
     }
 }
 
-/// Match both relay keys from the pairing to the same live member.
-fn caller_member(state: &Shared, device: &DeviceId) -> Option<MemberId> {
-    let relay = state.auth().devices().get(device)?.relay.clone()?;
-    let dial = relay.dial_key()?;
-    let tunnel = relay.tunnel_key()?;
-    let inner = state.fleet.as_ref()?.inner();
-    inner
-        .log
-        .as_ref()?
-        .state()
-        .members
-        .iter()
-        .find_map(|(&id, member)| {
-            (member.bundle.dial == dial && member.bundle.tunnel == tunnel).then_some(id)
-        })
-}
-
 fn mailbox_members(
     state: &Shared,
     device: &DeviceId,
+    tunnel: Option<ProvenTunnel>,
     recipient: MemberId,
 ) -> Result<Members, ApiError> {
-    if caller_member(state, device) != Some(recipient) {
+    if caller_member(state, device, tunnel) != Some(recipient) {
         return Err(crate::auth::Error::UnknownDevice.into());
     }
     members(state)

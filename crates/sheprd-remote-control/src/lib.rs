@@ -29,6 +29,8 @@ mod native;
 #[cfg(feature = "server")]
 pub mod ops;
 #[cfg(feature = "server")]
+mod preferences_sync;
+#[cfg(feature = "server")]
 mod push;
 pub mod recording;
 #[cfg(feature = "server")]
