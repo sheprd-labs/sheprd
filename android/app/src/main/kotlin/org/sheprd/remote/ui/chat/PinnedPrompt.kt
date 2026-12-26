@@ -108,7 +108,11 @@ internal fun PinnedPromptBanner(
         exit = if (still) fadeOut(leaving) else fadeOut(leaving) + shrinkVertically(tween(Tokens.Motion.leaveMillis, easing = Tokens.Easing.exit)),
         modifier = modifier,
     ) {
-        shown?.let { active -> PinnedPromptCard(active.text, onReveal = { onReveal(active) }) }
+        shown?.let { active ->
+            // An update Sheprd sent is pinned by its news, not its preamble.
+            val line = remember(active.text) { AutomaticUpdates.of(active.text)?.headline ?: active.text }
+            PinnedPromptCard(line, onReveal = { onReveal(active) })
+        }
     }
 }
 
