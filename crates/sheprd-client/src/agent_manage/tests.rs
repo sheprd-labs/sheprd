@@ -301,6 +301,22 @@ fn install_scripts_are_pinned_and_never_pipe_remote_scripts_to_shell() {
     }
 }
 
+/// A Mac without Node.js can install these: the script fetches Node on Linux
+/// only, so it must not ask for npm first.
+#[test]
+fn the_big_agents_install_without_node() {
+    for agent in [Agent::Antigravity, Agent::Claude, Agent::Codex] {
+        let script = unix_install_script(agent).unwrap_or_default();
+        assert!(
+            !script.lines().any(|line| line == "ensure_npm"),
+            "{} asks for npm",
+            agent.name()
+        );
+        // One pinned digest per system it is for.
+        assert!(script.matches("_SHA=\"").count() >= 5, "{}", agent.name());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn timed_out_install_kills_process_group_without_hanging_on_child_pipes() {
