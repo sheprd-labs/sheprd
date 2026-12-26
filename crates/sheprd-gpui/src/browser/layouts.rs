@@ -3,8 +3,8 @@
 //! app keeps one per workspace of each daemon; a window restores it the
 //! first time it shows that workspace, and saves it whenever it changes.
 use super::{Scope, groups::SavedLayout};
-use crate::state_file;
-use gpui::{App, Global};
+use crate::{SheprdWindow, state_file};
+use gpui::{App, Context, Global};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -118,12 +118,12 @@ impl Layouts {
     /// Records `layout` for `key`; `None` forgets it. Writes only a change,
     /// and reads before claiming the global so an unchanged layout wakes
     /// nothing.
-    pub(crate) fn record(cx: &mut App, key: &Key, layout: Option<SavedLayout>) {
+    pub(crate) fn record(cx: &mut App, key: &Key, layout: Option<SavedLayout>) -> bool {
         let unchanged = cx.try_global::<Self>().map_or(layout.is_none(), |layouts| {
             layouts.layouts.get(key) == layout.as_ref()
         });
         if unchanged {
-            return;
+            return true;
         }
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
@@ -135,12 +135,13 @@ impl Layouts {
             {
                 layouts.layouts.insert(key.clone(), layout);
             }
-            Some(_) => return,
+            Some(_) => return false,
             None => {
                 layouts.layouts.remove(key);
             }
         }
         layouts.save();
+        true
     }
 
     /// Moves a saved layout from a closing Herdr 1 workspace to the kept
@@ -197,6 +198,32 @@ impl Layouts {
                     })
                     .collect(),
             });
+        }
+    }
+}
+
+impl SheprdWindow {
+    /// Saves each layout this window changed, for the next start. One it left
+    /// alone is not saved again: two windows showing a workspace differently
+    /// would otherwise take turns replacing each other's on every tick.
+    pub(crate) fn save_group_layouts(&mut self, cx: &mut Context<Self>) {
+        let browser = &mut self.browser;
+        browser
+            .recorded
+            .retain(|key, _| browser.layouts.contains_key(key));
+        for (key, layout) in &browser.layouts {
+            let layout = layout.saved();
+            if browser.recorded.get(key) == layout.as_ref() {
+                continue;
+            }
+            // One refused while the store is full is tried again next time.
+            if !Layouts::record(cx, key, layout.clone()) {
+                continue;
+            }
+            match layout {
+                Some(layout) => browser.recorded.insert(key.clone(), layout),
+                None => browser.recorded.remove(key),
+            };
         }
     }
 }
