@@ -51,7 +51,8 @@ impl SheprdWindow {
         let machine = machine_of(&chat.target.route)?;
         let status = self.automations.host(&machine)?.status()?;
         let pane = automate_pane(&chat.target);
-        let (run, hook) = status.runs.iter().find_map(|run| {
+        let runs = status.runs.iter().chain(&status.webhook_chats);
+        let (run, hook) = runs.into_iter().find_map(|run| {
             let hook = run.hook.as_deref()?;
             hook.panes.contains(&pane).then_some((run, hook))
         })?;

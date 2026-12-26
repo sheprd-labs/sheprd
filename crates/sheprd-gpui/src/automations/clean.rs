@@ -69,6 +69,7 @@ pub(crate) fn status(status: Status) -> Status {
             .collect(),
         scripts: status.scripts.into_iter().map(script).collect(),
         runs: status.runs.into_iter().map(run).collect(),
+        webhook_chats: status.webhook_chats.into_iter().map(run).collect(),
         webhooks: status.webhooks.into_iter().map(webhook).collect(),
         ..status
     }

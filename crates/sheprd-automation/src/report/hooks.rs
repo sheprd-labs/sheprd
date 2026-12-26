@@ -67,7 +67,8 @@ pub struct DeliveryAbout {
     /// filter it did not match, such as `body.workflow_run.head_branch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<String>,
-    /// What it had at that path, when it had a single value there.
+    /// What it had at that path, when that is a single value of a field
+    /// known to hold no credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<String>,
 }

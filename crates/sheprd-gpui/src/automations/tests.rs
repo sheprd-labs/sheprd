@@ -92,6 +92,7 @@ pub(crate) fn status() -> Status {
     waiting.reason = Some("Changed by git pull".to_owned());
     let paused = script("cleanup", ScriptState::Paused);
     Status {
+        webhook_chats: Vec::new(),
         protocol: sheprd_automation::report::PROTOCOL,
         version: "0.3.1".to_owned(),
         daemon: Daemon {

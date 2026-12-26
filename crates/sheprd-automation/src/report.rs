@@ -63,9 +63,14 @@ pub struct Status {
     pub scripts: Vec<ScriptStatus>,
     /// Recent runs of every script, newest first, at most [`RECENT_RUNS`].
     pub runs: Vec<RunSummary>,
+    /// Older runs a webhook started that opened a chat, newest first, at
+    /// most [`WEBHOOK_CHATS`], so the chat still tells where it came from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhook_chats: Vec<RunSummary>,
 }
 
 pub const RECENT_RUNS: usize = 50;
+pub const WEBHOOK_CHATS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Daemon {

@@ -254,6 +254,36 @@ impl Webhook {
 /// The longest value of a delivery's body a log keeps.
 const KEPT_VALUE: usize = 100;
 
+/// Where GitHub names the branch a delivery is about.
+const BRANCHES: [&str; 5] = [
+    "body.workflow_run.head_branch",
+    "body.check_suite.head_branch",
+    "body.check_run.check_suite.head_branch",
+    "body.pull_request.head.ref",
+    "body.ref",
+];
+/// Where GitHub says what happened.
+const ACTIONS: [&str; 4] = [
+    "body.workflow_run.conclusion",
+    "body.check_suite.conclusion",
+    "body.check_run.conclusion",
+    "body.action",
+];
+/// The other values a log may keep of a filter that missed. A filter reads
+/// any header, query value or body field, and any of those may hold a
+/// credential, so only these known ones are kept.
+const HARMLESS: [&str; 9] = [
+    "body.workflow_run.name",
+    "body.workflow_run.event",
+    "body.workflow_run.status",
+    "body.check_run.name",
+    "body.check_run.status",
+    "body.check_suite.status",
+    "body.pull_request.base.ref",
+    "body.repository.full_name",
+    "body.sender.login",
+];
+
 /// `value` when it is a single one, cut to what a log keeps.
 fn kept(value: &Value) -> Option<String> {
     match value {
@@ -272,34 +302,20 @@ fn first_kept(delivery: &Value, paths: &[&str]) -> String {
 }
 
 /// What a GitHub delivery was about, and with `missed` ([`Webhook::misses`])
-/// what it had there.
+/// what it had there, where that cannot be a credential.
 pub fn about(delivery: &Value, missed: Option<&str>) -> DeliveryAbout {
-    let branch = first_kept(
-        delivery,
-        &[
-            "body.workflow_run.head_branch",
-            "body.check_suite.head_branch",
-            "body.check_run.check_suite.head_branch",
-            "body.pull_request.head.ref",
-            "body.ref",
-        ],
-    );
+    let branch = first_kept(delivery, &BRANCHES);
     DeliveryAbout {
-        action: first_kept(
-            delivery,
-            &[
-                "body.workflow_run.conclusion",
-                "body.check_suite.conclusion",
-                "body.check_run.conclusion",
-                "body.action",
-            ],
-        ),
+        action: first_kept(delivery, &ACTIONS),
         branch: branch
             .strip_prefix("refs/heads/")
             .unwrap_or(&branch)
             .to_owned(),
         missed: missed.map(str::to_owned),
         found: missed
+            .filter(|path| {
+                BRANCHES.contains(path) || ACTIONS.contains(path) || HARMLESS.contains(path)
+            })
             .and_then(|path| lookup(delivery, path))
             .and_then(kept),
     }

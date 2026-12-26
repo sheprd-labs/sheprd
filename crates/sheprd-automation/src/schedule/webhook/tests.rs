@@ -214,3 +214,22 @@ fn a_delivery_that_is_let_go_says_which_condition_it_missed() {
     let long = delivery_data(Some(json!({"action": "é".repeat(500)})), &[], "");
     assert_eq!(about(&long, None).action.chars().count(), 100);
 }
+
+#[test]
+fn a_value_that_may_be_a_credential_is_never_kept() {
+    let d = delivery_data(
+        Some(json!({"token": "s3cret", "action": "opened"})),
+        &[("Authorization".into(), "Bearer s3cret".into())],
+        "key=s3cret",
+    );
+    for path in ["headers.authorization", "query.key", "body.token"] {
+        assert!(lookup(&d, path).is_some(), "{path}");
+        let told = about(&d, Some(path));
+        assert_eq!(told.missed.as_deref(), Some(path));
+        assert_eq!(told.found, None, "{path}");
+    }
+    assert_eq!(
+        about(&d, Some("body.action")).found.as_deref(),
+        Some("opened")
+    );
+}

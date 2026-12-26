@@ -318,7 +318,7 @@ impl SheprdWindow {
                 .text_color(rgb(color))
                 .child(text)
         };
-        let Some(Listing { machine, found }) =
+        let Some(Listing { machine, found, .. }) =
             self.automations.webhooks.lists.get(&repository.slug)
         else {
             return card;

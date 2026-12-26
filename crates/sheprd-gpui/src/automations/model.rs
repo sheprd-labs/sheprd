@@ -120,15 +120,15 @@ pub(crate) fn next_firing(script: &ScriptStatus) -> Option<i64> {
         .min()
 }
 
-/// The run `id` among the host's recent runs.
+/// The run `id` among those the host's status holds.
 pub(crate) fn find_run(status: &Status, id: i64) -> Option<&RunSummary> {
-    status.runs.iter().find(|run| run.id == id).or_else(|| {
-        status
-            .scripts
-            .iter()
-            .filter_map(|script| script.last_run.as_ref())
-            .find(|run| run.id == id)
-    })
+    let last_runs = status.scripts.iter().filter_map(|s| s.last_run.as_ref());
+    status
+        .runs
+        .iter()
+        .chain(&status.webhook_chats)
+        .chain(last_runs)
+        .find(|run| run.id == id)
 }
 
 /// How long after a run ends its agents may still be spending: the daemon

@@ -9,7 +9,7 @@
 //! A repository's own webhook, which only sends nudges, is a row here too:
 //! its path is [`REPOSITORY`] and `owner/name`, which no script's can be.
 
-use super::Store;
+use super::{RunRow, Store};
 use crate::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{OptionalExtension, params};
@@ -378,6 +378,20 @@ impl Store {
             }
         }
         Ok(runs)
+    }
+
+    /// The newest runs a webhook started that opened a chat, among those
+    /// before run `before`.
+    pub fn webhook_chats(&self, before: i64, limit: usize) -> Result<Vec<RunRow>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {} FROM runs WHERE hook IS NOT NULL AND id < ?1
+             AND EXISTS (SELECT 1 FROM agents WHERE agents.run = runs.id)
+             ORDER BY id DESC LIMIT ?2",
+            super::rows::RUN_COLUMNS
+        ))?;
+        let rows = statement.query_map(params![before, limit], RunRow::read)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Forgets a webhook, so its URL stops working for good; the trigger

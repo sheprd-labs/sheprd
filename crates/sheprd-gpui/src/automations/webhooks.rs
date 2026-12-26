@@ -39,6 +39,8 @@ pub(super) struct Listing {
     pub(super) machine: Machine,
     /// `None` until the first answer.
     pub(super) found: Option<Result<Arc<RepoWebhooks>, Arc<Error>>>,
+    /// When the host was last asked, so the ones that waited longest go first.
+    asked: Option<Instant>,
 }
 
 /// What a host said of its repositories' own webhooks.
@@ -70,6 +72,7 @@ pub(super) struct Repository {
     pub(super) slug: String,
     /// The host that would connect it: this computer when it has it.
     pub(super) machine: Machine,
+    /// What `machine` has: another host's webhook refreshes nothing on it.
     pub(super) link: Link,
 }
 
@@ -103,9 +106,11 @@ impl Webhooks {
                     machine: host.machine.clone(),
                     link,
                 });
-                entry.link = entry.link.better(link);
-                if host.machine.is_local() {
+                if entry.machine == host.machine {
+                    entry.link = entry.link.better(link);
+                } else if host.machine.is_local() {
                     entry.machine = host.machine.clone();
+                    entry.link = link;
                 }
             }
         }
@@ -154,9 +159,11 @@ impl Webhooks {
     }
 
     /// The repositories `machine` lists this time: its own that no other
-    /// host lists already.
+    /// host lists already, those asked about longest ago first.
     fn claim(&mut self, machine: &Machine, slugs: BTreeSet<String>) -> Vec<String> {
         let mut claimed = Vec::new();
+        let mut slugs: Vec<_> = slugs.into_iter().collect();
+        slugs.sort_by_key(|slug| self.lists.get(slug).and_then(|list| list.asked));
         for slug in slugs {
             let taken = self.lists.get(&slug).is_some_and(|list| {
                 list.machine != *machine && !matches!(list.found, Some(Err(_)))
@@ -168,11 +175,13 @@ impl Webhooks {
             let list = self.lists.entry(slug.clone()).or_insert_with(|| Listing {
                 machine: machine.clone(),
                 found: None,
+                asked: None,
             });
             if list.machine != *machine {
                 *list = Listing {
                     machine: machine.clone(),
                     found: None,
+                    asked: None,
                 };
             }
             claimed.push(slug);
@@ -188,8 +197,8 @@ impl Webhooks {
 }
 
 impl Link {
-    /// The better of what two hosts say: any webhook that delivers keeps
-    /// the whole repository live.
+    /// The better of what one host's webhooks for a repository say: a
+    /// script's own beside the one that refreshes pull requests.
     fn better(self, other: Self) -> Self {
         match (self, other) {
             (Self::Live(a), Self::Live(b)) => Self::Live(a.max(b)),
@@ -290,7 +299,17 @@ impl SheprdWindow {
                     return;
                 };
                 // One at a time: each is a call of `gh` on that host.
+                let mut left = false;
                 for slug in claimed {
+                    // Nobody reads on for a section that was left.
+                    match this.update(cx, |this, _| this.ask_webhooks_of(&slug, &machine)) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            left = true;
+                            break;
+                        }
+                        Err(_) => return,
+                    }
                     let (asked, stop) = (host.clone(), cancelled.clone());
                     let repo = slug.clone();
                     let found = cx
@@ -316,6 +335,10 @@ impl SheprdWindow {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(read) = this.automations.webhooks.hosts.get_mut(&machine) {
                         read.task = None;
+                        if left {
+                            // The rest is read as soon as it is shown again.
+                            read.at = None;
+                        }
                     }
                     cx.notify();
                 });
@@ -324,6 +347,24 @@ impl SheprdWindow {
             read.at = Some(now);
             read.task = Some(task);
         }
+    }
+
+    /// Whether `machine` should still be asked for `slug`'s webhooks, as the
+    /// section is shown; notes when it was.
+    fn ask_webhooks_of(&mut self, slug: &str, machine: &Machine) -> bool {
+        if self.activity_section() != Some(ActivityPanel::Webhooks) {
+            return false;
+        }
+        if let Some(list) = self
+            .automations
+            .webhooks
+            .lists
+            .get_mut(slug)
+            .filter(|list| list.machine == *machine)
+        {
+            list.asked = Some(Instant::now());
+        }
+        true
     }
 
     /// Keeps what `machine` said, and the repositories it is to list.

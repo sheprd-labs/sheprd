@@ -199,6 +199,7 @@ fn the_section_shows_each_repository_and_asks_before_removing(cx: &mut gpui::Tes
                 super::Listing {
                     machine: Machine::Local,
                     found: Some(Ok(Arc::new(list))),
+                    asked: None,
                 },
             );
             let shown: Vec<_> = webhooks
@@ -299,4 +300,80 @@ fn a_scripts_page_shows_its_webhook_and_opens_the_run(cx: &mut gpui::TestAppCont
     });
     click(cx, "automations-delivery-0-0");
     assert!(cx.debug_bounds("automations-delivery-details").is_none());
+}
+
+/// A host with `o/r`, connected when its webhook last delivered `at`.
+fn has(at: Option<i64>) -> Status {
+    Status {
+        webhooks: vec![WebhookStatus {
+            // A script's own webhook leaves its pull requests on the timer.
+            script: at.is_none().then(|| SCRIPT.into()),
+            repo: Some("o/r".into()),
+            last_delivery: at,
+            ..WebhookStatus::default()
+        }],
+        ..status()
+    }
+}
+
+#[gpui::test]
+fn another_computers_webhook_does_not_hide_connect_here(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = section::window(cx);
+    let studio = Machine::Ssh("studio".into());
+    let shown = |view: &crate::SheprdWindow| {
+        view.automations
+            .webhooks
+            .repositories(&view.automations.hosts)
+            .into_iter()
+            .map(|one| (one.machine, one.link))
+            .collect::<Vec<_>>()
+    };
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let automations = &mut view.automations;
+            let live = Read::Ready(Arc::new(has(Some(900))));
+            automations.install_for_test(wanted(studio.clone(), "studio"), live);
+            assert_eq!(shown(view), [(studio, Link::Live(900))]);
+            view.automations.install_for_test(
+                wanted(Machine::Local, "This computer"),
+                Read::Ready(Arc::new(has(None))),
+            );
+            assert_eq!(shown(view), [(Machine::Local, Link::Polled)]);
+            // The same whichever host is listed first.
+            view.automations.hosts.reverse();
+            assert_eq!(shown(view), [(Machine::Local, Link::Polled)]);
+            view.show_activity_panel(ActivityPanel::Webhooks, window, cx);
+        });
+    });
+    section::draw(cx);
+    assert!(cx.debug_bounds("automations-webhook-connect-0").is_some());
+}
+
+#[gpui::test]
+fn every_repository_gets_its_turn_and_none_once_the_section_is_left(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = section::window(cx);
+    let slugs: std::collections::BTreeSet<_> = (0..super::MAX_REPOSITORIES + 5)
+        .map(|n| format!("o/r{n:03}"))
+        .collect();
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.show_activity_panel(ActivityPanel::Webhooks, window, cx);
+            let claim = |view: &mut crate::SheprdWindow| {
+                view.automations
+                    .webhooks
+                    .claim(&Machine::Local, slugs.clone())
+            };
+            let first = claim(view);
+            assert_eq!(first.len(), super::MAX_REPOSITORIES);
+            for slug in &first {
+                assert!(view.ask_webhooks_of(slug, &Machine::Local));
+            }
+            let second = claim(view);
+            for slug in slugs.iter().filter(|slug| !first.contains(slug)) {
+                assert!(second[..5].contains(slug), "{slug} waits for ever");
+            }
+            view.show_activity_panel(ActivityPanel::Workspaces, window, cx);
+            assert!(!view.ask_webhooks_of(&second[0], &Machine::Local));
+        });
+    });
 }

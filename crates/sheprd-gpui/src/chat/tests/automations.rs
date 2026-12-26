@@ -196,3 +196,32 @@ fn a_chat_a_webhook_started_names_it_above_the_first_prompt(cx: &mut TestAppCont
         assert_eq!(view.activity.panel, ActivityPanel::Automations);
     });
 }
+
+#[gpui::test]
+fn a_chat_still_names_its_webhook_once_its_run_is_not_recent(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut transcript = Transcript::new("Claude");
+    transcript.status = Status::Idle;
+    transcript.entries = vec![user(1, "Fix CI."), agent(2, "Done.")];
+    let snapshot = ServerMessage::Snapshot {
+        cursor: cursor(1, 0),
+        transcript: Box::new(transcript),
+    };
+    let _stream = attach_with(&view, &program, snapshot, cx);
+    let pane = view.update(cx, |view, _| {
+        automate_pane(&view.chats.panes().next().unwrap().target)
+    });
+    let mut status = chat_fixtures::status();
+    let mut run = chat_fixtures::prompted().run;
+    run.id = 3;
+    run.hook = Some(Box::new(RunHook {
+        panes: vec![pane],
+        ..RunHook::default()
+    }));
+    status.webhook_chats = vec![run];
+    assert!(crate::automations::find_run(&status, 3).is_some());
+    install(&view, status, cx);
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-webhook").is_some());
+}

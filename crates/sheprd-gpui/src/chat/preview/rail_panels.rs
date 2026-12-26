@@ -542,6 +542,7 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
     };
     let now = unix_now();
     let status = Status {
+        webhook_chats: Vec::new(),
         protocol: PROTOCOL,
         version: "0.1.0".into(), // i18n: data
         daemon: Daemon {

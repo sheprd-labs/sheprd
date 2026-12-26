@@ -4,7 +4,7 @@ use super::schedule::daemon;
 use super::*;
 use crate::{
     hooks::{Fired, Gate},
-    store::Switch,
+    store::{AgentRow, Switch},
 };
 use sheprd_automation::HookValues;
 use sheprd_remote_control::hooks::Delivery;
@@ -470,4 +470,54 @@ end)
     fire.send(take(br#"{"branch":"main"}"#)).unwrap();
     daemon.take_hooks(1_009);
     assert!(daemon.live.contains_key(&path));
+}
+
+#[test]
+fn a_chat_keeps_the_webhook_it_came_from_past_the_recent_runs() {
+    use sheprd_automation::report::{RECENT_RUNS, RunHook};
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let start = || {
+        let run = NewRun {
+            path: "/s/ci.luau".into(),
+            name: "ci".into(),
+            trigger: 0,
+            trigger_name: Some("main-ci".into()),
+            reason: Reason::Webhook,
+            scheduled: None,
+            hash: "abc".into(),
+            started_at: 100,
+            input: None,
+        };
+        store.start_run(&run).unwrap().unwrap()
+    };
+    let hooked = |pane: Option<&str>| {
+        let run = start();
+        store.set_run_hook(run, &RunHook::default()).unwrap();
+        if let Some(pane) = pane {
+            store
+                .add_agent(&AgentRow {
+                    run,
+                    pane: pane.into(),
+                    ..AgentRow::default()
+                })
+                .unwrap();
+        }
+        run
+    };
+    let report = || crate::report::status(&fixture.paths, &store, &Settings::default(), 200);
+    let chat = hooked(Some("t1"));
+    // One that opened no chat has none to tell.
+    hooked(None);
+    assert!(report().unwrap().webhook_chats.is_empty(), "still recent");
+    for _ in 0..RECENT_RUNS {
+        start();
+    }
+    let status = report().unwrap();
+    assert!(status.runs.iter().all(|run| run.id != chat));
+    let [older] = status.webhook_chats.as_slice() else {
+        panic!("{:?}", status.webhook_chats);
+    };
+    assert_eq!(older.id, chat);
+    assert_eq!(older.hook.as_ref().unwrap().panes, ["t1"]);
 }

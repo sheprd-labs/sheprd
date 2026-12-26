@@ -327,7 +327,8 @@ for those can use a sender with its own retries or keep the computer up.
   deliveries or 7 days, whichever is less: arrival, status, delivery id,
   event, size, what it did, and of its body only a few short values (100
   characters each): the conclusion or action, the branch, and the filter it
-  missed with what it had there. No headers and no other part of the body
+  missed, with what it had there only for a few GitHub fields that cannot
+  hold a credential. No headers and no other part of the body
   are kept. A run records the same few values, the repository and the
   delivery id of the delivery it started for. Secrets and tokens
   live in the same store (0600); the plain token is shown only by `hooks

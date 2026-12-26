@@ -17,7 +17,7 @@ use crate::{
 use sheprd_automation::report::{
     Daemon, PROTOCOL, RECENT_DELIVERIES, RECENT_RUNS, RunDetail, RunHook, RunState, RunSummary,
     ScriptState, ScriptStatus, Status, StepRecord, StepState, Tokens, Usage, UsageReport, UsageRow,
-    WebhookDelivery, WebhookStatus,
+    WEBHOOK_CHATS, WebhookDelivery, WebhookStatus,
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -49,6 +49,15 @@ pub fn status(paths: &Paths, store: &Store, settings: &Settings, now: i64) -> Re
             .iter()
             .map(|run| summary(store, run))
             .collect::<Result<Vec<_>>>()?;
+        // Older than the runs above, which hold the newer ones already.
+        let webhook_chats = match runs.last() {
+            Some(oldest) if runs.len() == RECENT_RUNS => store
+                .webhook_chats(oldest.id, WEBHOOK_CHATS)?
+                .iter()
+                .map(|run| summary(store, run))
+                .collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
         let repos = store.repos()?;
         let hooks = store.hooks()?;
         let connected = hooks
@@ -67,6 +76,7 @@ pub fn status(paths: &Paths, store: &Store, settings: &Settings, now: i64) -> Re
             webhooks: webhooks(store, &hooks)?,
             scripts,
             runs,
+            webhook_chats,
         })
     })
 }
