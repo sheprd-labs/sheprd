@@ -581,6 +581,8 @@ impl<R: FnMut(Update)> Session<R> {
 
     /// Loads and watches worktree-scoped right-sidebar panels stored under `dir`.
     pub(crate) fn keep_worktree_rail(&mut self, dir: PathBuf) {
+        self.watches
+            .follow_nudges(&sheprd_chat_protocol::nudge::dir_beside(&dir));
         let panels = self
             .worktree_rail
             .enable(dir, &self.config.cwd, std::time::Instant::now());
@@ -711,6 +713,7 @@ impl<R: FnMut(Update)> Session<R> {
             .chain(self.temporary.deadline())
             .chain(self.briefs.worker_deadline())
             .chain(self.watches.deadline())
+            .chain(self.pictures.deadline())
             .min()
     }
 
@@ -730,6 +733,7 @@ impl<R: FnMut(Update)> Session<R> {
             self.emit(Change::WorktreeRailPanels { panels });
         }
         self.poll_watches(now);
+        self.poll_pictures(now);
         self.poll_watchdog(now);
     }
 

@@ -4,7 +4,7 @@
 
 use crate::{
     control::{self, DeviceId, ErrorCode, Request, Response, Status},
-    web::{State, now_ms},
+    web::{Shared, State, now_ms},
 };
 use sheprd_chat_protocol::{read_frame, write_frame};
 use sheprd_client::private_endpoint::Listener;
@@ -116,7 +116,7 @@ pub(super) fn serve(
     Ok(alive)
 }
 
-pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request) -> Response {
+pub(crate) fn answer(state: &Shared, stop: &watch::Sender<bool>, request: Request) -> Response {
     let now = now_ms();
     let result = match request {
         Request::HostSharing(poll) => return crate::native::host_sharing::poll(state, *poll),
@@ -474,6 +474,9 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
                     message: "a read change names one to 1024 pane ids".into(),
                 },
             };
+        }
+        Request::AgentRows => {
+            return Response::AgentRows(crate::native::agent_rows(state));
         }
         Request::Labels {
             target,
@@ -956,7 +959,14 @@ fn status(state: &State) -> Status {
             .relay
             .as_ref()
             .and_then(|relay| relay.web_share())
-            .map(|web| Box::new(web.status())),
+            .and_then(|web| web.ui_status())
+            .map(Box::new),
+        hooks: state
+            .relay
+            .as_ref()
+            .and_then(|relay| relay.web_share())
+            .and_then(|web| web.hooks_status())
+            .map(Box::new),
         relays: state
             .relay
             .as_ref()

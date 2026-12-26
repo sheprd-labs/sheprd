@@ -186,6 +186,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         toasts_hidden: false,
         tour: crate::tour::Tour::new(cx.focus_handle()),
         traces: Default::default(),
+        pod_board: Default::default(),
         pending_releases: Vec::new(),
         selected_generation: 0,
         live: {
@@ -243,6 +244,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         project_activity: Default::default(),
         rail_merge: Default::default(),
         rail_pulls: Default::default(),
+        nudges: Default::default(),
         rail_reviewers: Default::default(),
         recent_panes: Default::default(),
         regions: Vec::new(),
@@ -315,6 +317,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         _agent_favorites: cx
             .observe_global::<crate::agent_favorites::AgentFavorites>(|_, cx| cx.notify()),
         _agent_read: cx.observe_global::<crate::agent_read::AgentRead>(|_, cx| cx.notify()),
+        _agent_rows: cx.observe_global::<crate::agent_rows::AgentRowSets>(|_, cx| cx.notify()),
         _chat_drafts: SheprdWindow::observe_chat_drafts(cx),
         _device_tags: cx.observe_global::<crate::device_tags::DeviceTags>(|_, cx| cx.notify()),
         _worktree_notes: SheprdWindow::observe_worktree_notes(window, cx),

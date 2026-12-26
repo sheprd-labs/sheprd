@@ -9,6 +9,7 @@
 
 pub use sheprd_chat_protocol::{SlashCommand, inbox};
 use sheprd_chat_protocol::{read_frame, write_frame};
+pub mod agent_rows;
 pub mod app_update;
 pub mod autopilot;
 pub mod browser_live;
@@ -378,6 +379,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<read::Change>,
     },
+    /// This computer's agents as phones list them (`agent_rows`).
+    AgentRows,
     /// This computer's text shortcuts: offers Sheprd's copy, if any, and
     /// answers with the ones that stand (`shortcuts`).
     Shortcuts {
@@ -623,6 +626,7 @@ pub enum Response {
     },
     Favorites(favorites::Favorites),
     Read(read::Unread),
+    AgentRows(agent_rows::AgentRows),
     Shortcuts(shortcuts::TextShortcuts),
     /// The relays the daemon listens on, its own and those shared with it.
     Relays {
@@ -801,6 +805,10 @@ pub struct Status {
     /// leaves it out. Boxed, as it is rare and the status is kept by value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<Box<WebShareState>>,
+    /// Webhooks (`[remote] webhooks`), when they are on: the certificate's
+    /// state with the URL deliveries go under. An older daemon leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Box<WebShareState>>,
 }
 
 /// Where the web share stands (`docs/web-share-plan.md`): this computer's

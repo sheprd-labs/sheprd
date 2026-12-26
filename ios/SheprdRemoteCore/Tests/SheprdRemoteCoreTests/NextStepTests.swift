@@ -37,6 +37,18 @@ import Testing
         #expect(next("Done.\n   ::next\tRun it  ") == "Run it")
     }
 
+    @Test func aBracketedSuggestionReadsTheSame() {
+        let text = "Ready.\n\n::next[Merge the plan]\n::next[ Fix [a] and [b] ]"
+        #expect(nexts(text) == ["Merge the plan", "Fix [a] and [b]"])
+        #expect(!shown(text).contains("::next"))
+        for line in ["::next[", "::next[]", "::next[Merge the", "::next[Merge] it"] {
+            #expect(nexts(line) == [], "\(line)")
+            #expect(!shown(line).contains("::next"), "\(line)")
+        }
+        #expect(next("::next [WIP] Push") == "[WIP] Push")
+        #expect(AgentMessage.rowLine("Ready. ::next[Merge the plan] ::next[Wait]") == "Ready.")
+    }
+
     @Test func upToThreeAreOfferedInTheOrderWritten() {
         let text = "Tests pass.\n::next Commit and open a PR\n::next Run it 50 times to confirm\n::next Apply the fix to iOS too"
         #expect(nexts(text) == ["Commit and open a PR", "Run it 50 times to confirm", "Apply the fix to iOS too"])
@@ -106,6 +118,18 @@ import Testing
         transcript.status = .idle
         transcript.entries = entries
         return transcript
+    }
+
+    @Test func submittingWithAPhotoDismissesTheOriginalHints() throws {
+        let chat = finished([Entry(id: 2, kind: .agent(text: "Done."))])
+        let live = NextStep.Recommendations(hints: [.init(key: "job", label: "Fix CI", shortcut: nil)], passed: false)
+        let offer = try #require(NextStep.offer(in: chat, live: live))
+        var draft = NextStep.Draft(entry: offer.entry)
+        draft.add(offer.suggestions(shortcuts: []), live: live)
+        // During upload the composer clears before the transcript changes.
+        #expect(NextStep.offer(in: chat, dismissed: draft.entry, live: live, hidden: draft.hintKeys) == nil)
+        let fresh = NextStep.Recommendations(hints: [.init(key: "new", label: "Review", shortcut: nil)], passed: true)
+        #expect(NextStep.offer(in: chat, dismissed: draft.entry, live: fresh, hidden: draft.hintKeys)?.texts == ["Review"])
     }
 
     @Test func liveSuggestionsChangeWithoutAnotherReply() {

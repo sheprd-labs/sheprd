@@ -12419,6 +12419,9 @@ dependencies = [
 name = "sheprd-automate"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
  "jiff 0.2.38",
  "rusqlite",
  "rustix",
@@ -12450,6 +12453,7 @@ version = "0.1.0"
 dependencies = [
  "jiff 0.2.38",
  "mlua",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -12556,6 +12560,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -12836,6 +12841,7 @@ dependencies = [
  "winresource",
  "x11rb",
  "zed-font-kit 0.3.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -13276,6 +13282,8 @@ dependencies = [
  "listeners",
  "maud",
  "mdns-sd",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "p256 0.14.0",
  "percent-encoding",
  "process-wrap",
@@ -13480,6 +13488,7 @@ dependencies = [
  "sheprd-client",
  "tempfile",
  "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -13522,6 +13531,7 @@ dependencies = [
  "tracing",
  "ureq",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

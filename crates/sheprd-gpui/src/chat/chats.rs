@@ -1,6 +1,7 @@
 //! The chats a window attaches to: one per chat pane of its daemon, each
 //! with its connection, retries, and the view state drawn from it.
 
+mod arrival;
 mod cache_sync;
 mod connect;
 mod diagnostics;
@@ -21,6 +22,7 @@ mod selected_route;
 mod tab_source;
 mod view_sync;
 
+pub(crate) use arrival::{Arrival, Stage, Step};
 pub(crate) use connect::connect;
 use history::HISTORY_PAGE_LIMIT;
 pub(crate) use input::{ChatInput, SendButton};
@@ -61,6 +63,8 @@ pub(crate) type Connect<'a> =
     dyn FnMut(&Target, Option<Cursor>, Vec<ClientMessage>) -> Result<Link> + 'a;
 
 pub(crate) struct ChatPane {
+    /// What a chat on another machine waits for.
+    pub(crate) arrival: Arrival,
     pub(crate) chat_target: String,
     /// Whether each prompt shows what was sent to the agent ahead of it.
     pub(crate) as_sent: bool,
@@ -79,9 +83,7 @@ pub(crate) struct ChatPane {
     /// Which slash-command completion is selected.
     pub(crate) completion: usize,
     pub(in crate::chat) palette: crate::chat::shortcuts::Palette,
-    /// The agent message whose `::next` suggestions the person put away.
-    pub(crate) next_dismissed: Option<EntryId>,
-    pub(crate) hidden_hints: Vec<String>,
+    pub(crate) next: super::next_steps::State,
     /// Auto: follows the Next suggestions until the pull request is ready.
     pub(crate) autopilot: sheprd_remote_control::control::autopilot::Autopilot,
     pub(crate) composer: Option<Entity<MultilineInput>>,
@@ -289,6 +291,7 @@ impl ChatPane {
         prepared.set_long_message(crate::config::chat::ChatConfig::default().long_message());
         Self {
             chat_target: target.endpoint.chat_target(),
+            arrival: Default::default(),
             as_sent: false,
             sign_in: Default::default(),
             attachments: Vec::new(),
@@ -298,8 +301,7 @@ impl ChatPane {
             code: Default::default(),
             completion: 0,
             palette: Default::default(),
-            next_dismissed: None,
-            hidden_hints: Vec::new(),
+            next: Default::default(),
             autopilot: Default::default(),
             composer: None,
             long_form: Default::default(),
@@ -373,35 +375,6 @@ impl ChatPane {
     /// transcript, and its program is reachable or only briefly away.
     pub(crate) fn available(&self) -> bool {
         self.session.synced() && !self.permanent && self.failures < MAX_FAILURES
-    }
-
-    /// Whether this chat's first transcript is still on its way.
-    /// Visual only: input stays with the original pane until `available`.
-    /// Local `herdr-acp` chats wait out [`LOCAL_LOADING_GRACE`] so instant
-    /// local attaches never flash; remote chats and observed agents show
-    /// immediately.
-    pub(crate) fn loading_at(&self, now: Instant) -> bool {
-        if self.session.synced() || self.permanent || self.failures > 0 {
-            return false;
-        }
-        // The helper lookup leaves no link yet, but no failed attempt either.
-        let connected = self.link.is_some()
-            || self.cache_pending()
-            || (self.generation > 0 && self.retry_at.is_none());
-        #[cfg(feature = "integration-test")]
-        let connected = connected || self.preview;
-        if !connected {
-            return false;
-        }
-        if self.target.existing.is_some() || !self.target.is_local() {
-            return true;
-        }
-        self.loading_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= LOCAL_LOADING_GRACE)
-    }
-
-    pub(crate) fn loading(&self) -> bool {
-        self.loading_at(Instant::now())
     }
 
     /// Whether this chat is rendering a rested or disk-cached transcript while
@@ -518,7 +491,7 @@ impl ChatPane {
             let now_loading = self.loading_at(now);
             let loading_changed = self.loading_shown != now_loading;
             self.loading_shown = now_loading;
-            return caught_up || loading_changed;
+            return self.follow_arrival(now, shown) | caught_up | loading_changed;
         };
         if *generation != self.generation {
             self.link = None;
@@ -609,7 +582,7 @@ impl ChatPane {
         let now_loading = self.loading_at(now);
         let loading_changed = self.loading_shown != now_loading;
         self.loading_shown = now_loading;
-        changed || caught_up || loading_changed
+        self.follow_arrival(now, shown) | changed | caught_up | loading_changed
     }
 
     /// What takes the user's typing for this chat.
