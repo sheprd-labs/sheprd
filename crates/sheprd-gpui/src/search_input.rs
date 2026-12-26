@@ -501,13 +501,12 @@ impl EntityInputHandler for SearchInput {
         &mut self,
         range: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let line = self.layout.as_ref()?;
         let bounds = self.bounds?;
-        // An empty field's layout is the placeholder's, which can read the
-        // other way: the input method's box is the caret where text starts.
+        // An empty field's caret waits where text starts, whatever its
+        // laid-out placeholder reads: the input method's box is there.
         if self.text().is_empty() {
             let x = match crate::direction::is_rtl() {
                 false => bounds.left(),
@@ -518,8 +517,37 @@ impl EntityInputHandler for SearchInput {
                 point(x, bounds.bottom()),
             ));
         }
+        // The platform can ask mid-composition, right after the marked
+        // text arrived and before the next frame relaid the field, so the
+        // laid-out carets may be gone; shape the display text now instead
+        // of answering nothing, which the platform reads as the screen's
+        // origin and opens the candidate window there.
+        let shaped;
+        let carets = match self.layout.as_ref() {
+            Some(carets) => carets,
+            None => {
+                let text = if self.masked {
+                    "*".repeat(self.text().chars().count())
+                } else {
+                    self.text().to_owned()
+                };
+                let run = TextRun {
+                    len: text.len(),
+                    // The field's own face, not the window's default, so the
+                    // measured glyph widths match what the field draws.
+                    font: self.font.font(),
+                    color: rgb(self.theme.foreground).into(),
+                    ..Default::default()
+                };
+                let line = window
+                    .text_system()
+                    .shape_line(text.into(), px(self.font.size), &[run], None);
+                shaped = Carets::new(&line.text, &line);
+                &shaped
+            }
+        };
         let range = byte_range(self.text(), range);
-        let extent = line.extent(self.shown(range.start)..self.shown(range.end));
+        let extent = carets.extent(self.shown(range.start)..self.shown(range.end));
         let x = |x| {
             (bounds.left() + x - self.scroll)
                 .max(bounds.left())
