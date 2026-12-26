@@ -37,6 +37,7 @@ import org.sheprd.github.HostedReview
 import org.sheprd.github.MergeMethod
 import org.sheprd.github.methodKey
 import org.sheprd.github.GitHubClient
+import org.sheprd.github.GitHubPullSummary
 import org.sheprd.github.IssueDemoData
 import org.sheprd.github.IssueDetail
 import org.sheprd.github.IssueFilter
@@ -197,6 +198,7 @@ class FleetController(
                 _state.update {
                     it.copy(
                         pullRequests = null,
+                        mentionedPulls = emptyMap(),
                         pullRequestsError = null,
                         issues = null,
                         issuesError = null,
@@ -404,6 +406,7 @@ class FleetController(
                 demoMode = false,
                 machines = saved.map { pc -> MachineState(pc, MachineLinkState.CONNECTING) },
                 pullRequests = null,
+                mentionedPulls = emptyMap(),
                 issues = null,
             )
         }
@@ -1433,6 +1436,7 @@ class FleetController(
             state.copy(
                 merges = merges,
                 pullRequests = state.pullRequests?.let(merges::apply),
+                mentionedPulls = state.mentionedPulls.mapValues { merges.apply(it.value) },
                 machines = state.machines.map { it.copy(home = it.home?.let(merges::apply)) },
             )
         }
@@ -1456,7 +1460,15 @@ class FleetController(
             res
                 .onSuccess { lists ->
                     android.util.Log.d("SheprdGitHub", "Loaded PRs: mine=${lists.mine.size}, reviewRequested=${lists.reviewRequested.size}")
-                    _state.update { it.copy(pullRequests = it.merges.apply(lists), pullRequestsLoading = false, pullRequestsError = null) }
+                    val ids = (lists.mine + lists.reviewRequested).mapTo(HashSet()) { it.id.lowercase() }
+                    _state.update {
+                        it.copy(
+                            pullRequests = it.merges.apply(lists),
+                            mentionedPulls = it.mentionedPulls - ids,
+                            pullRequestsLoading = false,
+                            pullRequestsError = null,
+                        )
+                    }
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
@@ -1464,6 +1476,33 @@ class FleetController(
                     if (message != null) android.util.Log.w("SheprdGitHub", "PR refresh failed: $message")
                     _state.update { it.copy(pullRequestsLoading = false, pullRequestsError = message) }
                 }
+        }
+    }
+
+    /**
+     * Reads where [pulls] stand on github.com, one query per repository. A
+     * merged one stays merged, so it is not read again; one that could not be
+     * read keeps its last answer.
+     */
+    internal suspend fun refreshMentionedPulls(pulls: List<GitHubPullSummary>) {
+        if (_state.value.demoMode) return
+        val account = settings.value.githubToken
+        val merged = _state.value.knownPulls.filter { it.state == "MERGED" }.mapTo(HashSet()) { it.id.lowercase() }
+        pulls.filter { it.id.lowercase() !in merged }.groupBy { it.fullRepo.lowercase() }.values.forEach { members ->
+            val first = members.first()
+            val found = withGitHubRetry(first.host) { token ->
+                github.fetchPulls(token, first.host, first.owner, first.repo, members.map { it.number })
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                if (err.message != "NO_GITHUB_TOKEN") android.util.Log.w("SheprdGitHub", "Mentioned PR read failed: ${err.message}")
+                return@forEach
+            }
+            // An answer read with an account since signed out is not kept.
+            if (account != settings.value.githubToken) return
+            _state.update { state ->
+                val kept = if (state.mentionedPulls.size + found.size > MENTIONED_PULLS_KEPT) emptyMap() else state.mentionedPulls
+                state.copy(mentionedPulls = kept + found.associate { it.id.lowercase() to state.merges.apply(it) })
+            }
         }
     }
 
@@ -2110,6 +2149,14 @@ class FleetController(
             clearSession(computer.device)
             old?.close(1000, "stopped")
         }
+    }
+
+    internal companion object {
+        /** How often a chat's pull requests are read again while its Activity sheet shows. */
+        const val MENTIONED_PULLS_REFRESH_MS = 60_000L
+
+        /** Pull requests kept that were read by address; past it only the latest chat's stay. */
+        private const val MENTIONED_PULLS_KEPT = 256
     }
 }
 
