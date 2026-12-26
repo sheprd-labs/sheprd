@@ -5,6 +5,14 @@
 
 use serde::{Deserialize, Serialize};
 
+mod hooks;
+
+pub use hooks::{
+    DeliveryAbout, RECENT_DELIVERIES, REPOSITORY_WEBHOOK, RepoConnection, RepoConnections,
+    RepoWebhook, RepoWebhooks, RunHook, WebhookDelivery, WebhookOwner, WebhookSecrets,
+    WebhookStatus,
+};
+
 /// Bumped when a client could misread a report.
 pub const PROTOCOL: u32 = 1;
 
@@ -48,6 +56,10 @@ pub struct Status {
     /// host's daemon, scripts or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connected: Vec<String>,
+    /// Every webhook the host takes, by script and trigger, a repository's
+    /// own ones last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<WebhookStatus>,
     pub scripts: Vec<ScriptStatus>,
     /// Recent runs of every script, newest first, at most [`RECENT_RUNS`].
     pub runs: Vec<RunSummary>,
@@ -484,6 +496,9 @@ pub struct RunSummary {
     /// What a person started the run for; `None` for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<RunInput>,
+    /// The webhook delivery it was started for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<Box<RunHook>>,
 }
 
 /// `herdr-automate runs show ID --json`.

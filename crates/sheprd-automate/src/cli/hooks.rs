@@ -9,6 +9,7 @@ pub(super) mod github;
 pub(super) mod repository;
 pub(super) mod turn;
 use serde::Serialize;
+use sheprd_automation::report::DeliveryAbout;
 use std::{fmt::Write as _, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +142,15 @@ struct Shown {
     deliveries: Vec<crate::store::hooks::DeliveryRow>,
 }
 
+/// Which condition a delivery missed and what it had there, in brackets.
+fn why(about: &DeliveryAbout) -> String {
+    match (&about.missed, &about.found) {
+        (Some(path), Some(found)) => sheprd_automation::visible(&format!(" ({path} is {found})")),
+        (Some(path), None) => sheprd_automation::visible(&format!(" ({path})")),
+        (None, _) => String::new(),
+    }
+}
+
 /// Deliveries `show` lists.
 const SHOWN: i64 = 10;
 
@@ -241,9 +251,10 @@ pub(super) fn answer(
                     .unwrap_or_default();
                 let _ = write!(
                     text,
-                    "\n  {at}  {} {}  {}  {} bytes  {}",
+                    "\n  {at}  {} {}{}  {}  {} bytes  {}",
                     delivery.status,
                     delivery.outcome,
+                    why(&delivery.about),
                     sheprd_automation::visible(&delivery.event),
                     delivery.size,
                     sheprd_automation::visible(&delivery.delivery),

@@ -25,6 +25,7 @@ impl Localize for Error {
                 host = host.as_str()
             ),
             Self::NotRead { host } => fl!("error-automations-not-read", host = host.as_str()),
+            Self::NoWebhookAddress => fl!("error-automations-no-webhook-address"),
             Self::Off => fl!("error-automations-off"),
             Self::Protocol { found, expected } => fl!(
                 "error-automations-protocol",

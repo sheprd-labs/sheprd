@@ -13,6 +13,7 @@ fn status_with(scripts: Vec<ScriptStatus>, runs: Vec<RunSummary>) -> Status {
         today: Tokens::default(),
         repos: Vec::new(),
         connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts,
         runs,
     }
@@ -136,6 +137,7 @@ fn pane_runs_matches_pane_and_pr_pane_and_excludes_composer_run() {
         agents: 1,
         tokens: None,
         input,
+        hook: None,
     };
     let status = status_with(
         Vec::new(),
@@ -188,6 +190,7 @@ fn pane_runs_prioritizes_older_running_job_over_newer_finished_jobs() {
         agents: 1,
         tokens: None,
         input: Some(RunInput::panes(["pane-a".into()])),
+        hook: None,
     };
     // Status lists runs newest-ID first: three finished runs before one older running job.
     let status = status_with(

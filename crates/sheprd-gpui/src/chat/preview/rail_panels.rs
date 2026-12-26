@@ -552,6 +552,7 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
         today: Tokens::default(),
         repos: vec!["/work/sheprd".into()], // i18n: data
         connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts: vec![
             ScriptStatus {
                 path: "/work/sheprd/.herdr/automations/security-check.luau".into(), // i18n: data
@@ -652,6 +653,7 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
             agents: 1,
             tokens: None,
             input: Some(RunInput::pr_pane(pane_id)),
+            hook: None,
         },
         steps: vec![
             StepRecord {

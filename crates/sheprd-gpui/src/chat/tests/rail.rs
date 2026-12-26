@@ -652,6 +652,7 @@ fn rail_shows_scheduled_and_tab_attached_automations_and_toggles_visibility(
         today: Tokens::default(),
         repos: vec!["/work/sheprd".into()],
         connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts: vec![
             ScriptStatus {
                 path: "/work/sheprd/.herdr/automations/security-check.luau".into(),

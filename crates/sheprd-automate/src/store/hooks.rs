@@ -2,9 +2,9 @@
 //! and trigger name. They outlive edits and restarts, so the URL and secret
 //! registered with GitHub keep working; a renamed trigger gets new ones.
 //! Beside them, each hook's delivery log: what came and what became of it,
-//! never a body or a header, for the last [`KEEP`] deliveries or
-//! [`KEEP_SECONDS`], whichever is less. It also keeps a redelivery from
-//! running twice across daemon restarts.
+//! never a header, nor more of its body than [`DeliveryAbout`], for the last
+//! [`KEEP`] deliveries or [`KEEP_SECONDS`], whichever is less. It also keeps
+//! a redelivery from running twice across daemon restarts.
 //!
 //! A repository's own webhook, which only sends nudges, is a row here too:
 //! its path is [`REPOSITORY`] and `owner/name`, which no script's can be.
@@ -13,6 +13,8 @@ use super::Store;
 use crate::Result;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{OptionalExtension, params};
+use sheprd_automation::report::{DeliveryAbout, REPOSITORY_WEBHOOK, RunHook};
+use std::collections::HashMap;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hooks (
@@ -31,13 +33,23 @@ CREATE INDEX IF NOT EXISTS hook_deliveries_by_hook ON hook_deliveries (path, nam
 pub(crate) const PENDING: &str =
     "ALTER TABLE hooks ADD COLUMN github_pending INTEGER NOT NULL DEFAULT 0;";
 
+/// What schema 8 adds: what a delivery was about, and on each run the
+/// delivery it was started for.
+pub(crate) const ABOUT: &str = "
+ALTER TABLE hook_deliveries ADD COLUMN action TEXT NOT NULL DEFAULT '';
+ALTER TABLE hook_deliveries ADD COLUMN branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE hook_deliveries ADD COLUMN missed TEXT;
+ALTER TABLE hook_deliveries ADD COLUMN found TEXT;
+ALTER TABLE runs ADD COLUMN hook TEXT;
+";
+
 /// What the path of a repository's own webhook starts with.
 const REPOSITORY: &str = "repo:";
-/// The name of a repository's own webhook.
-const NUDGES: &str = "nudges";
+
+/// The outcome of a delivery GitHub was asked for again and not made yet.
+pub const REQUESTED: &str = "requested";
 
 /// Deliveries kept per hook.
-#[cfg(any(unix, test))]
 pub const KEEP: i64 = 100;
 /// How long GitHub is given to make a delivery it was asked for again.
 #[cfg(unix)]
@@ -63,6 +75,8 @@ pub struct DeliveryRow {
     /// are not known yet), or `requested` (catching up asked GitHub for it
     /// again; status 0).
     pub outcome: String,
+    #[serde(flatten)]
+    pub about: DeliveryAbout,
 }
 
 /// One trigger's webhook.
@@ -88,7 +102,7 @@ impl HookRow {
     pub fn repository(&self) -> Option<&str> {
         self.path
             .strip_prefix(REPOSITORY)
-            .filter(|_| self.name == NUDGES)
+            .filter(|_| self.name == REPOSITORY_WEBHOOK)
     }
 
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -150,7 +164,7 @@ impl Store {
     pub fn repository_hook(&self, slug: &str, now: i64) -> Result<HookRow> {
         self.hook(
             &format!("{REPOSITORY}{}", slug.to_ascii_lowercase()),
-            NUDGES,
+            REPOSITORY_WEBHOOK,
             now,
         )
     }
@@ -197,8 +211,9 @@ impl Store {
     pub fn record_delivery(&self, path: &str, name: &str, row: &DeliveryRow) -> Result<()> {
         self.connection.execute(
             "INSERT INTO hook_deliveries
-             (path, name, delivery, event, size, received_at, status, outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (path, name, delivery, event, size, received_at, status, outcome,
+              action, branch, missed, found)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 path,
                 name,
@@ -207,7 +222,11 @@ impl Store {
                 i64::try_from(row.size).unwrap_or(i64::MAX),
                 row.received_at,
                 row.status,
-                row.outcome
+                row.outcome,
+                row.about.action,
+                row.about.branch,
+                row.about.missed,
+                row.about.found
             ],
         )?;
         self.connection.execute(
@@ -309,7 +328,8 @@ impl Store {
     /// The last `limit` deliveries of `name`, newest first.
     pub fn deliveries(&self, path: &str, name: &str, limit: i64) -> Result<Vec<DeliveryRow>> {
         let mut statement = self.connection.prepare(
-            "SELECT delivery, event, size, received_at, status, outcome FROM hook_deliveries
+            "SELECT delivery, event, size, received_at, status, outcome,
+                 action, branch, missed, found FROM hook_deliveries
              WHERE path = ?1 AND name = ?2 ORDER BY id DESC LIMIT ?3",
         )?;
         let rows = statement.query_map(params![path, name, limit], |row| {
@@ -320,9 +340,44 @@ impl Store {
                 received_at: row.get(3)?,
                 status: row.get(4)?,
                 outcome: row.get(5)?,
+                about: DeliveryAbout {
+                    action: row.get(6)?,
+                    branch: row.get(7)?,
+                    missed: row.get(8)?,
+                    found: row.get(9)?,
+                },
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records the delivery `run` was started for.
+    pub fn set_run_hook(&self, run: i64, hook: &RunHook) -> Result<()> {
+        self.connection.execute(
+            "UPDATE runs SET hook = ?2 WHERE id = ?1",
+            params![run, serde_json::to_string(hook)?],
+        )?;
+        Ok(())
+    }
+
+    /// The runs of trigger `name` of the script at `path` started for a
+    /// delivery that has an id, by that id.
+    pub fn runs_by_delivery(&self, path: &str, name: &str) -> Result<HashMap<String, i64>> {
+        let mut statement = self.connection.prepare(
+            "SELECT json_extract(hook, '$.delivery'), id FROM runs
+             WHERE path = ?1 AND trigger_name = ?2 AND hook IS NOT NULL
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(params![path, name, KEEP], |row| {
+            Ok((row.get::<_, Option<String>>(0)?, row.get(1)?))
+        })?;
+        let mut runs = HashMap::new();
+        for row in rows {
+            if let (Some(delivery), run) = row? {
+                runs.entry(delivery).or_insert(run);
+            }
+        }
+        Ok(runs)
     }
 
     /// Forgets a webhook, so its URL stops working for good; the trigger

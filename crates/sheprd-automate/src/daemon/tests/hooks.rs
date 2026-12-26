@@ -133,11 +133,7 @@ end)
     let hash = Source::read(&script).unwrap().hash;
     daemon.store.approve(&path, &hash, "test", 1_001).unwrap();
     let send = |sha: &str, n: u32| {
-        let data = sheprd_automation::webhook::delivery_data(
-            Some(serde_json::json!({ "sha": sha, "n": n })),
-            &[],
-            "",
-        );
+        let data = webhook::delivery_data(Some(serde_json::json!({ "sha": sha, "n": n })), &[], "");
         fire.send(Fired {
             path: path.clone(),
             trigger: 0,
@@ -209,11 +205,7 @@ end)
         let now = 1_000 + round * 200;
         for n in 0..QUEUE {
             let sha = format!("{round}-{n}");
-            let data = sheprd_automation::webhook::delivery_data(
-                Some(serde_json::json!({ "sha": sha })),
-                &[],
-                "",
-            );
+            let data = webhook::delivery_data(Some(serde_json::json!({ "sha": sha })), &[], "");
             fire.send(Fired {
                 path: path.clone(),
                 trigger: 0,
@@ -293,4 +285,116 @@ end)
         daemon.take_hooks(9_001);
         assert!(daemon.live.is_empty());
     }
+}
+
+#[test]
+fn the_status_tells_what_each_delivery_did_and_the_run_it_started() {
+    use crate::hooks::gate::{Outcome, Sent};
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let script = fixture.script(
+        &repo,
+        "ci",
+        r#"sheprd.on_webhook({ name = "main-ci", verify = "none",
+  filter = { { "body.workflow_run.conclusion", "equals", "failure" } } }, function(fire)
+  notify("ci")
+end)
+"#,
+    );
+    let (mut daemon, finished) = daemon(&fixture);
+    let (fire, fired) = mpsc::sync_channel(crate::hooks::QUEUE);
+    daemon.hooks.fired = fired;
+    let path = script.to_string_lossy().into_owned();
+    daemon.store.add_repo(&repo.to_string_lossy(), 1).unwrap();
+    daemon.refresh(1_000).unwrap();
+    let hash = Source::read(&script).unwrap().hash;
+    daemon.store.approve(&path, &hash, "test", 1_001).unwrap();
+    daemon.sync_hooks(false, 1_002);
+    let token = daemon.store.hooks().unwrap()[0].token.clone();
+    // Catching up asked GitHub for the failed one again.
+    daemon
+        .store
+        .record_delivery(
+            &path,
+            "main-ci",
+            &crate::store::hooks::DeliveryRow {
+                delivery: "d-2".into(),
+                event: "workflow_run".into(),
+                size: 0,
+                received_at: 1_002,
+                status: 0,
+                outcome: "requested".into(),
+                about: Default::default(),
+            },
+        )
+        .unwrap();
+
+    let mut gate = Gate::new(daemon.hooks.registry.clone()).with_store(fixture.store());
+    let deliver = |gate: &mut Gate, id: &str, conclusion: &str, at: u64| {
+        let delivery = Delivery {
+            token: token.clone(),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("X-GitHub-Event".into(), "workflow_run".into()),
+                ("X-GitHub-Delivery".into(), id.into()),
+            ],
+            query: None,
+            sender: None,
+            received_at: at,
+        };
+        let body = serde_json::json!({
+            "action": "completed",
+            "workflow_run": { "conclusion": conclusion, "head_branch": "main" },
+            "repository": { "full_name": "o/r" },
+        });
+        gate.decide(&delivery, body.to_string().as_bytes())
+    };
+    assert!(matches!(
+        deliver(&mut gate, "d-1", "success", 1_003),
+        Outcome::Answer(_)
+    ));
+    let Outcome::Fire(one) = deliver(&mut gate, "d-2", "failure", 1_004) else {
+        panic!("the delivery did not fire");
+    };
+    gate.fired(Sent::of(&one, 0), 202);
+    fire.send(*one).unwrap();
+    daemon.take_hooks(1_004);
+    let (_, run, ended) = finished.recv_timeout(Duration::from_secs(20)).unwrap();
+    daemon.live.remove(&path);
+    daemon.finish(&path, run, ended).unwrap();
+
+    let status =
+        crate::report::status(&fixture.paths, &daemon.store, &Settings::default(), 1_010).unwrap();
+    let [hook] = status.webhooks.as_slice() else {
+        panic!("{:?}", status.webhooks);
+    };
+    assert_eq!(hook.script.as_deref(), Some(path.as_str()));
+    assert_eq!(hook.trigger, "main-ci");
+    // The request itself is not a second row.
+    let [fired, skipped] = hook.deliveries.as_slice() else {
+        panic!("{:?}", hook.deliveries);
+    };
+    assert_eq!(
+        (fired.outcome.as_str(), fired.run, fired.late),
+        ("fired", Some(run), true)
+    );
+    assert_eq!(
+        (fired.about.action.as_str(), fired.about.branch.as_str()),
+        ("failure", "main")
+    );
+    assert_eq!((skipped.run, skipped.late), (None, false));
+    assert_eq!(
+        (
+            skipped.about.missed.as_deref(),
+            skipped.about.found.as_deref()
+        ),
+        (Some("body.workflow_run.conclusion"), Some("success"))
+    );
+    let summary = crate::report::summary(&daemon.store, &daemon.store.run(run).unwrap().unwrap());
+    let started_for = summary.unwrap().hook.unwrap();
+    assert_eq!(started_for.repo, "o/r");
+    assert_eq!(started_for.delivery, "d-2");
+    assert!(started_for.late);
+    // Neither the URL's token nor the secret is in a report.
+    assert!(!serde_json::to_string(&status).unwrap().contains(&token));
 }

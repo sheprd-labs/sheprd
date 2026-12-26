@@ -113,6 +113,7 @@ fn initialize_or_migrate(connection: &mut Connection) -> Result<()> {
             transaction.execute_batch(graph::SCHEMA)?;
             transaction.execute_batch(hooks::SCHEMA)?;
             transaction.execute_batch(hooks::PENDING)?;
+            transaction.execute_batch(hooks::ABOUT)?;
             transaction.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema', ?1)",
                 params![SCHEMA_VERSION.to_string()],
@@ -202,6 +203,7 @@ impl Store {
         connection.execute_batch(graph::SCHEMA)?;
         connection.execute_batch(hooks::SCHEMA)?;
         connection.execute_batch(hooks::PENDING)?;
+        connection.execute_batch(hooks::ABOUT)?;
         wal::configure_read_only(&mut connection)?;
         Ok(Self { connection })
     }

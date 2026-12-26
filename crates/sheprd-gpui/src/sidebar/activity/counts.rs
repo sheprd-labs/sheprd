@@ -68,6 +68,7 @@ impl Counts {
             | ActivityPanel::Traces
             | ActivityPanel::Memory
             | ActivityPanel::Bots
+            | ActivityPanel::Webhooks
             | ActivityPanel::Library => None,
             ActivityPanel::Ports => Some(self.ports),
             ActivityPanel::PullRequests => Some(self.pull_requests),

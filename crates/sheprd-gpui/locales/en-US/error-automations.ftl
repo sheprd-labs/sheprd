@@ -8,6 +8,7 @@ error-automations-missing = sheprd-automate is not installed on this host
 # $platform is a system and processor, such as linux-x86_64.
 error-automations-no-build = This app has no sheprd-automate build for { $platform }
 error-automations-no-script = { $host } has no automation script { $path }
+error-automations-no-webhook-address = This computer has no webhooks address yet: turn on Receive webhooks in Settings, Remote control
 error-automations-not-read = { $host } has not been read yet; try again in a moment
 error-automations-off = Automations are turned off in Sheprd: Settings, Sidebar, Show automations
 # $found and $expected are report protocol version numbers.

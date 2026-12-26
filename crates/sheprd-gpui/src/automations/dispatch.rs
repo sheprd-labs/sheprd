@@ -550,6 +550,7 @@ mod tests {
             today: Tokens::default(),
             repos: Vec::new(),
             connected: Vec::new(),
+            webhooks: Vec::new(),
             scripts,
             runs: Vec::new(),
         }

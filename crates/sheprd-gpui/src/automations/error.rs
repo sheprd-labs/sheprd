@@ -19,6 +19,10 @@ pub enum Error {
     NoScript { path: String, host: String },
     #[error("{host} has not been read yet; try again in a moment")]
     NotRead { host: String },
+    #[error(
+        "This computer has no webhooks address yet: turn on Receive webhooks in Settings, Remote control"
+    )]
+    NoWebhookAddress,
     #[error("Automations are turned off in Sheprd: Settings, Sidebar, Show automations")]
     Off,
     #[error(

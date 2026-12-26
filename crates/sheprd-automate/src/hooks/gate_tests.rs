@@ -240,6 +240,7 @@ fn the_log_keeps_the_last_hundred_deliveries_of_a_hook() {
     let store = Store::open(&dir.path().join("state.db")).unwrap();
     for n in 0..120 {
         let row = DeliveryRow {
+            about: Default::default(),
             delivery: n.to_string(),
             event: "push".into(),
             size: 2,
@@ -254,6 +255,7 @@ fn the_log_keeps_the_last_hundred_deliveries_of_a_hook() {
     assert_eq!(rows[0].delivery, "119");
     // A week later, older ones go too.
     let late = DeliveryRow {
+        about: Default::default(),
         received_at: 1_000 + 7 * 86_400 + 110,
         ..rows[0].clone()
     };
@@ -322,6 +324,7 @@ fn a_delivery_catching_up_asked_for_comes_late() {
     let database = dir.path().join("state.db");
     let store = Store::open(&database).unwrap();
     let requested = DeliveryRow {
+        about: Default::default(),
         delivery: "lost".into(),
         event: String::new(),
         size: 0,

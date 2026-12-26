@@ -157,3 +157,43 @@ fn query_names_and_values_are_decoded() {
         })
     );
 }
+
+#[test]
+fn a_delivery_that_is_let_go_says_which_condition_it_missed() {
+    let hook = Webhook {
+        verify: Verify::None,
+        repo: None,
+        events: vec!["workflow_run".into()],
+        from_github: false,
+        filters: vec![
+            filter("body.action", FilterOp::Equals, &["completed"]),
+            filter("body.workflow_run.head_branch", FilterOp::Equals, &["next"]),
+        ],
+        max_age: None,
+        coalesce: None,
+    };
+    let d = delivery();
+    assert_eq!(hook.misses(Some("push"), &d), Some("event"));
+    let missed = hook.misses(Some("workflow_run"), &d);
+    assert_eq!(missed, Some("body.workflow_run.head_branch"));
+    assert_eq!(
+        about(&d, missed),
+        DeliveryAbout {
+            action: "failure".into(),
+            branch: "main".into(),
+            missed: missed.map(str::to_owned),
+            found: Some("main".into()),
+        }
+    );
+    // A push names its branch as a ref; a missing or nested value is not kept.
+    let push = delivery_data(
+        Some(json!({"ref": "refs/heads/a/b", "x": {"y": 1}})),
+        &[],
+        "",
+    );
+    let told = about(&push, Some("body.x"));
+    assert_eq!((told.branch.as_str(), told.found), ("a/b", None));
+    // Long values are cut, by characters.
+    let long = delivery_data(Some(json!({"action": "é".repeat(500)})), &[], "");
+    assert_eq!(about(&long, None).action.chars().count(), 100);
+}

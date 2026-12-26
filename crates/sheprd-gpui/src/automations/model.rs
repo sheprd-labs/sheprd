@@ -179,6 +179,13 @@ pub(crate) fn detail(script: &ScriptStatus, status: &Status, now: i64) -> String
             Some(run) if failed(run.state) => failure(run),
             _ => match next_firing(script) {
                 Some(next) => fl!("automations-next", when = format::when(next, now)),
+                None if status
+                    .webhooks
+                    .iter()
+                    .any(|hook| hook.script.as_ref() == Some(&script.path)) =>
+                {
+                    fl!("automations-runs-on-webhook")
+                }
                 None => fl!("automations-runs-when-started"),
             },
         },
