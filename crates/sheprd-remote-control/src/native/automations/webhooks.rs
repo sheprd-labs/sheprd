@@ -12,11 +12,7 @@ const SHOWN: usize = 10;
 
 /// Whether GitHub reaches this computer now.
 pub(super) fn reachable(state: &Shared) -> bool {
-    state
-        .relay
-        .as_ref()
-        .and_then(|relay| relay.web_share())
-        .and_then(|web| web.hooks_status())
+    crate::web_share::hooks_status(state)
         .is_some_and(|status| matches!(status, WebShareState::Ready { .. }))
 }
 
