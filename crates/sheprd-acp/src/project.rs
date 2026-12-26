@@ -21,7 +21,7 @@ const MAX_ACTIVITIES_TRACKED: usize = 2 * sheprd_chat_protocol::MAX_ACTIVITIES;
 pub(crate) const MAX_ENTRY_TEXT: usize = 256 * 1024;
 const TRUNCATED: &str = "\n… (truncated)";
 /// The most steps of one sub-agent the transcript shows; later ones only
-/// update its activity's detail.
+/// update its activity's detail and are named in its `hidden_steps`.
 pub(crate) const MAX_STEPS: usize = 64;
 /// Steps past [`MAX_STEPS`] remembered until they end, so their results do
 /// not show as calls of their own.
@@ -374,6 +374,7 @@ impl Projector {
         // its result.
         let skipped = self.skipped.contains_key(call_id);
         let mut tool = None;
+        let mut hidden = None;
         if !skipped && step.is_none_or(|parent| self.admit(transcript, parent)) {
             let change = self.tool(transcript, call_id, |tool| {
                 update(tool);
@@ -408,6 +409,7 @@ impl Projector {
             } else if let Some(parent) = step {
                 self.skip(transcript, call_id, parent);
             }
+            hidden = Some(call_id);
             tool = Some(found);
         }
         let Some(tool) = tool else {
@@ -423,7 +425,7 @@ impl Projector {
             ));
         }
         if let Some(parent) = &tag.parent {
-            changes.extend(activity::step(transcript, parent, &tool.title));
+            changes.extend(activity::step(transcript, parent, &tool.title, hidden));
         }
         changes
     }
