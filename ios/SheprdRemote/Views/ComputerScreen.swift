@@ -1,3 +1,4 @@
+import SheprdRelay
 import SheprdRemoteCore
 import SwiftUI
 
@@ -30,6 +31,7 @@ struct ComputerScreen: View {
         let addresses = Self.addresses(computer)
         let connected: String? = if case let .online(origin) = status, addresses.contains(where: { $0.origin == origin }) { origin } else { nil }
         let relayed = model.fleet.throughRelay(device)
+        let candidates = model.savedRelays.candidates(for: computer)
         let attempts = model.fleet.attempts[device] ?? AddressAttempts()
         let relayAttempt = model.fleet.relayOrigin(device).flatMap { attempts[$0] }
         return List {
@@ -102,11 +104,11 @@ struct ComputerScreen: View {
             } footer: {
                 if connected != nil {
                     Text("Connected through the checked address. When it stops answering, this phone tries the others.")
-                } else if !attempts.byOrigin.isEmpty {
+                } else if !attempts.byOrigin.isEmpty, !candidates.isEmpty {
                     Text("This \(UIDevice.current.model) tries these in order, then the relay, and keeps retrying on its own.")
                 }
             }
-            if !computer.relayHosts.isEmpty {
+            if relayed || !candidates.isEmpty {
                 Section {
                     // Which relay carries the connection is the proxy's to
                     // know, so the section says it once, not on every row.
@@ -119,14 +121,15 @@ struct ComputerScreen: View {
                     if let record = computer.relay {
                         // By position: a list written by hand may name a
                         // relay twice.
-                        ForEach(Array(record.relays.enumerated()), id: \.offset) { _, relay in
-                            RelayLabelView(relay: relay, label: record.label(for: relay))
+                        ForEach(Array(candidates.enumerated()), id: \.offset) { _, relay in
+                            let label = record.label(for: relay) ?? model.savedRelayLabel(for: relay)
+                            RelayLabelView(relay: relay, label: label)
                                 .padding(.vertical, 2)
                                 .accessibilityElement(children: .combine)
                         }
                     }
                 } header: {
-                    Text("Relays")
+                    Text("Relay options")
                 } footer: {
                     Text("When none of the addresses answers, such as with Tailscale off, this \(UIDevice.current.model) reaches \(name) through a relay, end to end encrypted.")
                 }
