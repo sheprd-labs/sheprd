@@ -47,6 +47,12 @@ pub(crate) enum Stream {
     Thought,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ToolEvent {
+    Start,
+    Update,
+}
+
 #[derive(Debug)]
 struct Open {
     entry: EntryId,
@@ -364,6 +370,7 @@ impl Projector {
         transcript: &Transcript,
         call_id: &str,
         tag: &Tag,
+        event: ToolEvent,
         now: u64,
         update: impl FnOnce(&mut Tool),
     ) -> Vec<Change> {
@@ -409,7 +416,9 @@ impl Projector {
             } else if let Some(parent) = step {
                 self.skip(transcript, call_id, parent);
             }
-            hidden = Some(call_id);
+            // A tagged update can arrive after both eviction and completion.
+            // Only a new start advances the list of recent calls.
+            hidden = (event == ToolEvent::Start && !skipped).then_some(call_id);
             tool = Some(found);
         }
         let Some(tool) = tool else {
@@ -552,8 +561,12 @@ impl Projector {
             U::UserMessageChunk(chunk) => self.chunk(transcript, Stream::User, chunk),
             U::AgentMessageChunk(chunk) => self.chunk(transcript, Stream::Agent, chunk),
             U::AgentThoughtChunk(chunk) => self.chunk(transcript, Stream::Thought, chunk),
-            U::ToolCall(call) => return self.project_tool(transcript, call.into(), now),
-            U::ToolCallUpdate(update) => return self.project_tool(transcript, update, now),
+            U::ToolCall(call) => {
+                return self.project_tool(transcript, call.into(), ToolEvent::Start, now);
+            }
+            U::ToolCallUpdate(update) => {
+                return self.project_tool(transcript, update, ToolEvent::Update, now);
+            }
             U::Plan(plan) => {
                 self.planned = true;
                 Some(plan_change(plan))

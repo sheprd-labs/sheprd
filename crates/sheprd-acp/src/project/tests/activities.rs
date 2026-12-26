@@ -2,7 +2,7 @@ use sheprd_chat_protocol::{
     ActivityKind, ActivityState, MAX_ACTIVITIES, MAX_ACTIVITY_TEXT, MAX_HIDDEN_STEPS,
 };
 
-use super::*;
+use crate::project::tests::*;
 
 fn tagged(projector: &mut Projector, transcript: &mut Transcript, value: Value, now: u64) {
     for change in projector.update(transcript, update(value), now) {
@@ -227,6 +227,14 @@ fn steps_past_the_cap_are_named_on_their_subagent() {
         .map(|index| format!("step-{index}"))
         .collect();
     assert_eq!(hidden(&transcript), latest);
+    // Neither a duplicate start nor tagged results can revive an evicted id.
+    start(&mut transcript, MAX_STEPS);
+    assert_eq!(hidden(&transcript), latest);
+    for _ in 0..2 {
+        let result = ended(&format!("step-{MAX_STEPS}"), "completed", &step);
+        tagged(&mut projector, &mut transcript, result, 1_400);
+        assert_eq!(hidden(&transcript), latest);
+    }
     // A later report keeps them; the end drops them.
     let progress = Report {
         detail: Some("Reading".to_owned()),

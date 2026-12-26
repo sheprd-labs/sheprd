@@ -170,7 +170,7 @@ pub(crate) fn record(
 }
 
 /// The change that shows a running sub-agent's latest step. `hidden` is its
-/// call id when the conversation does not show it.
+/// call id only when a new step starts past the display cap.
 pub(crate) fn step(
     transcript: &Transcript,
     parent: &str,
