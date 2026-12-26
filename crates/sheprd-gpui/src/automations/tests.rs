@@ -93,6 +93,7 @@ pub(crate) fn status() -> Status {
     let paused = script("cleanup", ScriptState::Paused);
     Status {
         webhook_chats: Vec::new(),
+        receiving: false,
         protocol: sheprd_automation::report::PROTOCOL,
         version: "0.3.1".to_owned(),
         daemon: Daemon {

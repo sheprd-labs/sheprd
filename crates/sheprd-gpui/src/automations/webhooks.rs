@@ -83,8 +83,27 @@ pub(crate) enum Link {
     Live(i64),
     /// It has one that GitHub has sent nothing to yet.
     Waiting,
+    /// It has one, but nothing GitHub sends reaches the host now, so it is
+    /// read on a timer.
+    Stopped,
     /// Read from GitHub on a timer.
     Polled,
+}
+
+/// Whether deliveries reach `host` now; `here` is whether this computer is
+/// set to receive them, which its report may be a moment behind.
+fn receives(host: &HostState, here: bool) -> bool {
+    host.status().is_some_and(|status| status.receiving) && (here || !host.machine.is_local())
+}
+
+/// What a repository's own webhook does on a host, whether deliveries reach
+/// it (`receiving`) and when the last one came.
+fn own_link(receiving: bool, last_delivery: Option<i64>) -> Link {
+    match last_delivery {
+        _ if !receiving => Link::Stopped,
+        Some(at) => Link::Live(at),
+        None => Link::Waiting,
+    }
 }
 
 impl Webhooks {
@@ -97,10 +116,11 @@ impl Webhooks {
 
     /// The repositories to show, by name, from what `hosts` report and what
     /// each said of those not connected.
-    pub(super) fn repositories(&self, hosts: &[HostState]) -> Vec<Repository> {
+    /// `here` is whether this computer is set to receive webhooks.
+    pub(super) fn repositories(&self, hosts: &[HostState], here: bool) -> Vec<Repository> {
         let mut found: BTreeMap<String, Repository> = BTreeMap::new();
         for host in hosts {
-            for (slug, link) in self.links(host) {
+            for (slug, link) in self.links(host, here) {
                 let entry = found.entry(slug.clone()).or_insert_with(|| Repository {
                     slug,
                     machine: host.machine.clone(),
@@ -118,15 +138,15 @@ impl Webhooks {
     }
 
     /// `host`'s repositories: those with a webhook, and those without.
-    fn links(&self, host: &HostState) -> Vec<(String, Link)> {
+    fn links(&self, host: &HostState, here: bool) -> Vec<(String, Link)> {
         let mut links = Vec::new();
+        let receiving = receives(host, here);
         for hook in host.status().map_or(&[][..], |status| &status.webhooks) {
             if let Some(repo) = &hook.repo {
-                let link = match (&hook.script, hook.last_delivery) {
+                let link = match &hook.script {
                     // A trigger's own does not refresh pull requests alone.
-                    (Some(_), _) => Link::Polled,
-                    (None, Some(at)) => Link::Live(at),
-                    (None, None) => Link::Waiting,
+                    Some(_) => Link::Polled,
+                    None => own_link(receiving && !hook.out_of_date, hook.last_delivery),
                 };
                 links.push((repo.to_ascii_lowercase(), link));
             }
@@ -204,6 +224,7 @@ impl Link {
             (Self::Live(a), Self::Live(b)) => Self::Live(a.max(b)),
             (live @ Self::Live(_), _) | (_, live @ Self::Live(_)) => live,
             (Self::Waiting, _) | (_, Self::Waiting) => Self::Waiting,
+            (Self::Stopped, _) | (_, Self::Stopped) => Self::Stopped,
             (Self::Polled, Self::Polled) => Self::Polled,
         }
     }
@@ -232,7 +253,9 @@ impl SheprdWindow {
     /// What `owner/name`'s own webhook to this computer does for its pull
     /// requests.
     pub(crate) fn repository_link(&self, slug: &str) -> Option<Link> {
-        let status = self.automations.host(&Machine::Local)?.status()?;
+        let host = self.automations.host(&Machine::Local)?;
+        let status = host.status()?;
+        let receiving = self.host_receives(host);
         status
             .webhooks
             .iter()
@@ -243,7 +266,18 @@ impl SheprdWindow {
                         .as_ref()
                         .is_some_and(|repo| repo.eq_ignore_ascii_case(slug))
             })
-            .map(|hook| hook.last_delivery.map_or(Link::Waiting, Link::Live))
+            .map(|hook| own_link(receiving && !hook.out_of_date, hook.last_delivery))
+    }
+
+    /// Whether what GitHub sends reaches `host` now.
+    pub(super) fn host_receives(&self, host: &HostState) -> bool {
+        receives(host, self.receives_webhooks())
+    }
+
+    /// Whether this computer is set to receive webhooks. The demo's samples
+    /// come without the setting.
+    pub(super) fn receives_webhooks(&self) -> bool {
+        self.config.remote.webhooks || crate::demo::active()
     }
 
     /// Opens Settings where webhooks are turned on.
@@ -385,7 +419,8 @@ impl SheprdWindow {
         else {
             return Vec::new();
         };
-        let slugs = webhooks.links(host).into_iter().map(|(slug, _)| slug);
+        // Only their names count here.
+        let slugs = webhooks.links(host, true).into_iter().map(|(slug, _)| slug);
         let slugs = slugs.collect();
         webhooks.claim(machine, slugs)
     }

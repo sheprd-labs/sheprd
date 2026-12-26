@@ -8,12 +8,14 @@ automations-webhook-section-none = No GitHub repository yet. Choose repositories
 # A repository's state, at the right of its name. $ago is a time such as "2 min ago".
 automations-webhook-live = Live · { $ago }
 automations-webhook-waiting = Connected · waiting for the first delivery
+automations-webhook-stopped = Not receiving · checked every { $seconds } s
 automations-webhook-polled = Checked every { $seconds } s
 automations-webhook-connect = Connect
 automations-webhook-update = Update GitHub
 automations-webhook-asking = Asking GitHub which computers it tells…
 # What a webhook does or why it does nothing, after the computer's name.
 automations-webhook-connected = Connected
+automations-webhook-not-receiving = Not receiving
 automations-webhook-refreshes = Refreshes pull requests
 # $trigger is a trigger's name, such as main-ci.
 automations-webhook-runs = Runs { $trigger }

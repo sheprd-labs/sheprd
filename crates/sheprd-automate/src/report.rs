@@ -73,12 +73,20 @@ pub fn status(paths: &Paths, store: &Store, settings: &Settings, now: i64) -> Re
             today: store.tokens_on(None, today)?.unwrap_or_default(),
             repos,
             connected,
+            receiving: false,
             webhooks: webhooks(store, &hooks)?,
             scripts,
             runs,
             webhook_chats,
         })
     })
+}
+
+/// `status` with whether deliveries reach this computer, which `reachable`
+/// asks remote control. Apart from [`status`], which reads the store alone.
+pub fn with_receiving(mut status: Status, reachable: impl FnOnce() -> bool) -> Status {
+    status.receiving = status.daemon.running && !status.webhooks.is_empty() && reachable();
+    status
 }
 
 /// Every webhook in `hooks`, a repository's own after the triggers'. One

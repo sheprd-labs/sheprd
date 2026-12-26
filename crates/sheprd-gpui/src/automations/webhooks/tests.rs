@@ -48,6 +48,7 @@ fn connected() -> Status {
         came("unsigned"),
     ];
     Status {
+        receiving: true,
         webhooks: vec![
             WebhookStatus {
                 script: Some(SCRIPT.into()),
@@ -202,18 +203,37 @@ fn the_section_shows_each_repository_and_asks_before_removing(cx: &mut gpui::Tes
                     asked: None,
                 },
             );
-            let shown: Vec<_> = webhooks
-                .repositories(&view.automations.hosts)
-                .into_iter()
-                .map(|one| (one.slug, one.link))
-                .collect();
+            let shown = |view: &crate::SheprdWindow| {
+                view.automations
+                    .webhooks
+                    .repositories(&view.automations.hosts, view.receives_webhooks())
+                    .into_iter()
+                    .map(|one| (one.slug, one.link))
+                    .collect::<Vec<_>>()
+            };
+            // Turned off here: what came before does not make it live.
+            assert_eq!(shown(view)[0].1, Link::Stopped);
+            assert_eq!(view.repository_link("o/live"), Some(Link::Stopped));
+            view.config.remote.webhooks = true;
+            assert_eq!(view.repository_link("o/live"), Some(Link::Live(900)));
             assert_eq!(
-                shown,
+                shown(view),
                 [
                     ("o/live".to_owned(), Link::Live(900)),
                     ("o/polled".to_owned(), Link::Polled)
                 ]
             );
+            // On, but nothing reaches it, as while its relay is away.
+            let away = Status {
+                receiving: false,
+                ..connected()
+            };
+            view.automations.install_for_test(
+                wanted(Machine::Local, "This computer"),
+                Read::Ready(Arc::new(away)),
+            );
+            assert_eq!(shown(view)[0].1, Link::Stopped);
+            view.config.remote.webhooks = false;
             view.show_activity_panel(ActivityPanel::Webhooks, window, cx);
         });
     });
@@ -290,6 +310,14 @@ fn a_scripts_page_shows_its_webhook_and_opens_the_run(cx: &mut gpui::TestAppCont
     ] {
         assert!(cx.debug_bounds(selector).is_some(), "no {selector}");
     }
+    // It is connected only while deliveries reach this computer.
+    assert!(
+        cx.debug_bounds("automations-webhook-state-0-Waiting")
+            .is_some()
+    );
+    view.update(cx, |view, _| view.config.remote.webhooks = true);
+    section::draw(cx);
+    assert!(cx.debug_bounds("automations-webhook-state-0-Ok").is_some());
     // The repository's own webhook is the Webhooks section's, not this script's.
     assert!(cx.debug_bounds("automations-webhook-card-1").is_none());
     assert!(cx.debug_bounds("automations-delivery-details").is_none());
@@ -305,6 +333,7 @@ fn a_scripts_page_shows_its_webhook_and_opens_the_run(cx: &mut gpui::TestAppCont
 /// A host with `o/r`, connected when its webhook last delivered `at`.
 fn has(at: Option<i64>) -> Status {
     Status {
+        receiving: true,
         webhooks: vec![WebhookStatus {
             // A script's own webhook leaves its pull requests on the timer.
             script: at.is_none().then(|| SCRIPT.into()),
@@ -323,7 +352,7 @@ fn another_computers_webhook_does_not_hide_connect_here(cx: &mut gpui::TestAppCo
     let shown = |view: &crate::SheprdWindow| {
         view.automations
             .webhooks
-            .repositories(&view.automations.hosts)
+            .repositories(&view.automations.hosts, true)
             .into_iter()
             .map(|one| (one.machine, one.link))
             .collect::<Vec<_>>()

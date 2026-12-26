@@ -7,6 +7,7 @@ use sheprd_automation::report::{
 fn status_with(scripts: Vec<ScriptStatus>, runs: Vec<RunSummary>) -> Status {
     Status {
         webhook_chats: Vec::new(),
+        receiving: false,
         protocol: PROTOCOL,
         version: "0.1.0".into(),
         daemon: Daemon::default(),

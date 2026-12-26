@@ -177,7 +177,7 @@ impl SheprdWindow {
         let said = match self.repository_link(repo)? {
             WebhookLink::Live(at) => fl!("chat-rail-pull-live", ago = ago(at, unix_now())),
             WebhookLink::Waiting => fl!("chat-rail-pull-live-waiting"),
-            WebhookLink::Polled => return None,
+            WebhookLink::Stopped | WebhookLink::Polled => return None,
         };
         Some(
             div()

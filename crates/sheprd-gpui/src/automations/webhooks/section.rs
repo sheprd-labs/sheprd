@@ -170,8 +170,7 @@ impl SheprdWindow {
                     .text_color(rgb(theme.subtext()))
                     .child(fl!("automations-webhook-section-intro")),
             );
-        // The demo's sample webhooks come without one.
-        if !self.config.remote.webhooks && !crate::demo::active() {
+        if !self.receives_webhooks() {
             body = body.child(
                 div()
                     .debug_selector(|| "automations-webhooks-off".into())
@@ -204,7 +203,7 @@ impl SheprdWindow {
         let repositories = self
             .automations
             .webhooks
-            .repositories(&self.automations.hosts);
+            .repositories(&self.automations.hosts, self.receives_webhooks());
         if repositories.is_empty() {
             let reading = self.automations.webhooks.reading()
                 || self
@@ -256,6 +255,10 @@ impl SheprdWindow {
             Link::Waiting => (
                 fl!("automations-webhook-waiting"),
                 theme.ink(theme.palette[2]),
+            ),
+            Link::Stopped => (
+                fl!("automations-webhook-stopped", seconds = POLLED),
+                theme.ink(theme.palette[3]),
             ),
             Link::Polled => (
                 fl!("automations-webhook-polled", seconds = POLLED),

@@ -521,3 +521,24 @@ fn a_chat_keeps_the_webhook_it_came_from_past_the_recent_runs() {
     assert_eq!(older.id, chat);
     assert_eq!(older.hook.as_ref().unwrap().panes, ["t1"]);
 }
+
+#[test]
+fn a_host_receives_only_with_a_webhook_a_daemon_and_an_address() {
+    use sheprd_automation::report::{Daemon, Status, WebhookStatus};
+    let host = |running, hooks: usize| Status {
+        daemon: Daemon {
+            running,
+            ..Daemon::default()
+        },
+        webhooks: vec![WebhookStatus::default(); hooks],
+        ..Status::default()
+    };
+    let receives =
+        |status, reachable| crate::report::with_receiving(status, || reachable).receiving;
+    assert!(receives(host(true, 1), true));
+    assert!(!receives(host(true, 1), false));
+    assert!(!receives(host(false, 1), true));
+    // Remote control is not even asked for a host without one.
+    let asked = crate::report::with_receiving(host(true, 0), || unreachable!());
+    assert!(!asked.receiving);
+}

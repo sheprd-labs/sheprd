@@ -56,6 +56,11 @@ pub struct Status {
     /// host's daemon, scripts or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connected: Vec<String>,
+    /// Whether deliveries reach the host now: its daemon runs, and remote
+    /// control has an address GitHub can send to. What a webhook last
+    /// delivered does not tell. Asked only of a host that has a webhook.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receiving: bool,
     /// Every webhook the host takes, by script and trigger, a repository's
     /// own ones last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

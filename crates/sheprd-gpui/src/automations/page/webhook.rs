@@ -63,6 +63,9 @@ impl SheprdWindow {
         let (state, look) = match &hook.repo {
             None => (fl!("automations-webhook-not-on-github"), Look::Paused),
             Some(_) if hook.out_of_date => (fl!("automations-webhook-old-url"), Look::Waiting),
+            Some(_) if !self.host_receives(host) => {
+                (fl!("automations-webhook-not-receiving"), Look::Waiting)
+            }
             Some(_) => (fl!("automations-webhook-connected"), Look::Ok),
         };
         let last = hook.last_delivery.map_or_else(
@@ -149,6 +152,9 @@ impl SheprdWindow {
                             )
                             .child(
                                 div()
+                                    .debug_selector(move || {
+                                        format!("automations-webhook-state-{index}-{look:?}")
+                                    })
                                     .flex_none()
                                     .text_size(small)
                                     .text_color(rgb(look.color(theme)))

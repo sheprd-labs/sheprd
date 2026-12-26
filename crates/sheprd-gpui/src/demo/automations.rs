@@ -211,6 +211,7 @@ pub(crate) fn run(args: &[&str]) -> Vec<u8> {
             let repos: Vec<String> = st.scripts.iter().filter_map(|s| s.repo.clone()).collect();
             let status = Status {
                 webhook_chats: Vec::new(),
+                receiving: true,
                 protocol: PROTOCOL,
                 version: crate::APP_VERSION.to_owned(),
                 daemon: Daemon {

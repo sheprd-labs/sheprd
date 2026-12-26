@@ -646,6 +646,7 @@ fn rail_shows_scheduled_and_tab_attached_automations_and_toggles_visibility(
     let prompted_summary = prompted_detail.run.clone();
     let status = AutoStatus {
         webhook_chats: Vec::new(),
+        receiving: false,
         protocol: PROTOCOL,
         version: "0.1.0".into(),
         daemon: Daemon::default(),
