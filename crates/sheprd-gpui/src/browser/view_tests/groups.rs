@@ -556,6 +556,32 @@ fn windows_that_disagree_do_not_replace_each_others_saved_layout(cx: &mut gpui::
     assert_eq!(writes.get(), 1);
 }
 
+/// A layout refused because the store is full is saved once there is room.
+#[gpui::test]
+fn a_layout_refused_by_a_full_store_is_saved_once_there_is_room(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = window(cx);
+    draw(cx);
+    let key = view.read_with(cx, |view, _| view.browser_key().unwrap());
+    let other = r#"{"groups":[{"pick":null,"share":0.5},{"pick":null,"share":0.5}],"active":0}"#;
+    let other: SavedLayout = serde_json::from_str(other).unwrap();
+    let filler = |index: usize| (key.0.clone(), format!("filler-{index}"));
+    cx.update(|_, cx| {
+        let mut stored = 0;
+        while crate::browser::Layouts::record(cx, &filler(stored), Some(other.clone())) {
+            stored += 1;
+        }
+        assert!(stored > 0);
+    });
+    let save = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.update(cx, |view, cx| view.save_group_layouts(cx)));
+        cx.update(|_, cx| crate::browser::Layouts::snapshot(cx).contains_key(&key))
+    };
+    run(&view, cx, Command::SplitEditor);
+    assert!(!save(cx));
+    cx.update(|_, cx| crate::browser::Layouts::record(cx, &filler(0), None));
+    assert!(save(cx));
+}
+
 #[gpui::test]
 fn a_split_opens_from_the_right_and_a_close_folds_away(cx: &mut gpui::TestAppContext) {
     let (view, cx) = window(cx);
