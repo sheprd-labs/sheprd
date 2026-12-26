@@ -102,6 +102,7 @@ fn lists_shows_and_forgets_a_hook() {
             &path,
             "main-ci",
             &crate::store::hooks::DeliveryRow {
+                about: Default::default(),
                 delivery: "d1".into(),
                 event: "workflow_run".into(),
                 size: 12,

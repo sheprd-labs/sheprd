@@ -257,6 +257,7 @@ impl Keeper {
                 // Written first: GitHub may deliver before it answers, and
                 // that run must know it comes late.
                 let row = DeliveryRow {
+                    about: Default::default(),
                     delivery: guid.clone(),
                     event: String::new(),
                     size: 0,
@@ -400,6 +401,7 @@ mod tests {
 
         // It came and was refused as too many: the next hour asks again.
         let refused = DeliveryRow {
+            about: Default::default(),
             delivery: "lost".into(),
             event: "push".into(),
             size: 2,
@@ -418,6 +420,7 @@ mod tests {
         assert_eq!(asked(), 2);
         // It ran: never again.
         let fired = DeliveryRow {
+            about: Default::default(),
             status: 202,
             outcome: "fired".into(),
             ..refused

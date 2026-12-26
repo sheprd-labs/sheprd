@@ -4,7 +4,7 @@ use super::schedule::daemon;
 use super::*;
 use crate::{
     hooks::{Fired, Gate},
-    store::Switch,
+    store::{AgentRow, Switch},
 };
 use sheprd_automation::HookValues;
 use sheprd_remote_control::hooks::Delivery;
@@ -135,11 +135,7 @@ end)
     let hash = Source::read(&script).unwrap().hash;
     daemon.store.approve(&path, &hash, "test", 1_001).unwrap();
     let send = |sha: &str, n: u32| {
-        let data = sheprd_automation::webhook::delivery_data(
-            Some(serde_json::json!({ "sha": sha, "n": n })),
-            &[],
-            "",
-        );
+        let data = webhook::delivery_data(Some(serde_json::json!({ "sha": sha, "n": n })), &[], "");
         fire.send(Fired {
             path: path.clone(),
             approved: hash.clone(),
@@ -213,11 +209,7 @@ end)
         let now = 1_000 + round * 200;
         for n in 0..QUEUE {
             let sha = format!("{round}-{n}");
-            let data = sheprd_automation::webhook::delivery_data(
-                Some(serde_json::json!({ "sha": sha })),
-                &[],
-                "",
-            );
+            let data = webhook::delivery_data(Some(serde_json::json!({ "sha": sha })), &[], "");
             fire.send(Fired {
                 path: path.clone(),
                 approved: hash.clone(),
@@ -302,6 +294,118 @@ end)
 }
 
 #[test]
+fn the_status_tells_what_each_delivery_did_and_the_run_it_started() {
+    use crate::hooks::gate::{Outcome, Sent};
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let script = fixture.script(
+        &repo,
+        "ci",
+        r#"sheprd.on_webhook({ name = "main-ci", verify = "none",
+  filter = { { "body.workflow_run.conclusion", "equals", "failure" } } }, function(fire)
+  notify("ci")
+end)
+"#,
+    );
+    let (mut daemon, finished) = daemon(&fixture);
+    let (fire, fired) = mpsc::sync_channel(crate::hooks::QUEUE);
+    daemon.hooks.fired = fired;
+    let path = script.to_string_lossy().into_owned();
+    daemon.store.add_repo(&repo.to_string_lossy(), 1).unwrap();
+    daemon.refresh(1_000).unwrap();
+    let hash = Source::read(&script).unwrap().hash;
+    daemon.store.approve(&path, &hash, "test", 1_001).unwrap();
+    daemon.sync_hooks(false, 1_002);
+    let token = daemon.store.hooks().unwrap()[0].token.clone();
+    // Catching up asked GitHub for the failed one again.
+    daemon
+        .store
+        .record_delivery(
+            &path,
+            "main-ci",
+            &crate::store::hooks::DeliveryRow {
+                delivery: "d-2".into(),
+                event: "workflow_run".into(),
+                size: 0,
+                received_at: 1_002,
+                status: 0,
+                outcome: "requested".into(),
+                about: Default::default(),
+            },
+        )
+        .unwrap();
+
+    let mut gate = Gate::new(daemon.hooks.registry.clone()).with_store(fixture.store());
+    let deliver = |gate: &mut Gate, id: &str, conclusion: &str, at: u64| {
+        let delivery = Delivery {
+            token: token.clone(),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("X-GitHub-Event".into(), "workflow_run".into()),
+                ("X-GitHub-Delivery".into(), id.into()),
+            ],
+            query: None,
+            sender: None,
+            received_at: at,
+        };
+        let body = serde_json::json!({
+            "action": "completed",
+            "workflow_run": { "conclusion": conclusion, "head_branch": "main" },
+            "repository": { "full_name": "o/r" },
+        });
+        gate.decide(&delivery, body.to_string().as_bytes())
+    };
+    assert!(matches!(
+        deliver(&mut gate, "d-1", "success", 1_003),
+        Outcome::Answer(_)
+    ));
+    let Outcome::Fire(one) = deliver(&mut gate, "d-2", "failure", 1_004) else {
+        panic!("the delivery did not fire");
+    };
+    gate.fired(Sent::of(&one, 0), 202);
+    fire.send(*one).unwrap();
+    daemon.take_hooks(1_004);
+    let (_, run, ended) = finished.recv_timeout(Duration::from_secs(20)).unwrap();
+    daemon.live.remove(&path);
+    daemon.finish(&path, run, ended).unwrap();
+
+    let status =
+        crate::report::status(&fixture.paths, &daemon.store, &Settings::default(), 1_010).unwrap();
+    let [hook] = status.webhooks.as_slice() else {
+        panic!("{:?}", status.webhooks);
+    };
+    assert_eq!(hook.script.as_deref(), Some(path.as_str()));
+    assert_eq!(hook.trigger, "main-ci");
+    // The request itself is not a second row.
+    let [fired, skipped] = hook.deliveries.as_slice() else {
+        panic!("{:?}", hook.deliveries);
+    };
+    assert_eq!(
+        (fired.outcome.as_str(), fired.run, fired.late),
+        ("fired", Some(run), true)
+    );
+    assert_eq!(
+        (fired.about.action.as_str(), fired.about.branch.as_str()),
+        ("failure", "main")
+    );
+    assert_eq!((skipped.run, skipped.late), (None, false));
+    assert_eq!(
+        (
+            skipped.about.missed.as_deref(),
+            skipped.about.found.as_deref()
+        ),
+        (Some("body.workflow_run.conclusion"), Some("success"))
+    );
+    let summary = crate::report::summary(&daemon.store, &daemon.store.run(run).unwrap().unwrap());
+    let started_for = summary.unwrap().hook.unwrap();
+    assert_eq!(started_for.repo, "o/r");
+    assert_eq!(started_for.delivery, "d-2");
+    assert!(started_for.late);
+    // Neither the URL's token nor the secret is in a report.
+    assert!(!serde_json::to_string(&status).unwrap().contains(&token));
+}
+
+#[test]
 fn a_held_delivery_never_runs_in_an_edited_script() {
     let source = |branch: &str| {
         format!(
@@ -366,4 +470,75 @@ end)
     fire.send(take(br#"{"branch":"main"}"#)).unwrap();
     daemon.take_hooks(1_009);
     assert!(daemon.live.contains_key(&path));
+}
+
+#[test]
+fn a_chat_keeps_the_webhook_it_came_from_past_the_recent_runs() {
+    use sheprd_automation::report::{RECENT_RUNS, RunHook};
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let start = || {
+        let run = NewRun {
+            path: "/s/ci.luau".into(),
+            name: "ci".into(),
+            trigger: 0,
+            trigger_name: Some("main-ci".into()),
+            reason: Reason::Webhook,
+            scheduled: None,
+            hash: "abc".into(),
+            started_at: 100,
+            input: None,
+        };
+        store.start_run(&run).unwrap().unwrap()
+    };
+    let hooked = |pane: Option<&str>| {
+        let run = start();
+        store.set_run_hook(run, &RunHook::default()).unwrap();
+        if let Some(pane) = pane {
+            store
+                .add_agent(&AgentRow {
+                    run,
+                    pane: pane.into(),
+                    ..AgentRow::default()
+                })
+                .unwrap();
+        }
+        run
+    };
+    let report = || crate::report::status(&fixture.paths, &store, &Settings::default(), 200);
+    let chat = hooked(Some("t1"));
+    // One that opened no chat has none to tell.
+    hooked(None);
+    assert!(report().unwrap().webhook_chats.is_empty(), "still recent");
+    for _ in 0..RECENT_RUNS {
+        start();
+    }
+    let status = report().unwrap();
+    assert!(status.runs.iter().all(|run| run.id != chat));
+    let [older] = status.webhook_chats.as_slice() else {
+        panic!("{:?}", status.webhook_chats);
+    };
+    assert_eq!(older.id, chat);
+    assert_eq!(older.hook.as_ref().unwrap().panes, ["t1"]);
+}
+
+#[test]
+fn a_host_receives_only_with_a_webhook_a_daemon_and_an_address() {
+    use sheprd_automation::report::{Daemon, Status, WebhookStatus};
+    let host = |running, hooks: usize| Status {
+        daemon: Daemon {
+            running,
+            ..Daemon::default()
+        },
+        webhooks: vec![WebhookStatus::default(); hooks],
+        ..Status::default()
+    };
+    let receives =
+        |status, reachable| crate::report::with_receiving(status, || reachable).receiving;
+    assert!(receives(host(true, 1), true));
+    assert!(!receives(host(true, 1), false));
+    assert!(!receives(host(false, 1), true));
+    // Remote control is not even asked for a host without one.
+    let asked = crate::report::with_receiving(host(true, 0), || unreachable!());
+    assert!(!asked.receiving);
 }

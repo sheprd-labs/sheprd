@@ -13,7 +13,10 @@
 use super::Error;
 use crate::teleport::Host;
 use serde::de::DeserializeOwned;
-use sheprd_automation::report::{Done, LogText, PROTOCOL, RunDetail, RunSummary, Status};
+use sheprd_automation::report::{
+    Done, LogText, PROTOCOL, RepoConnections, RepoWebhooks, RunDetail, RunSummary, Status,
+    WebhookSecrets,
+};
 use sheprd_client::{ScriptLimits, shell_quote};
 use std::{io::Read, path::PathBuf, sync::atomic::AtomicBool, time::Duration};
 
@@ -207,6 +210,35 @@ pub(crate) fn runs(
     query(host, &["runs", script], cancelled).map(super::clean::runs)
 }
 
+/// Which of the host's repositories have a webhook of their own.
+pub(crate) fn repo_connections(
+    host: &Host,
+    cancelled: &AtomicBool,
+) -> Result<RepoConnections, Error> {
+    query(host, &["hooks", "github", "status"], cancelled)
+}
+
+/// Every webhook GitHub has for `repo`, by the computer it reaches.
+pub(crate) fn repo_webhooks(
+    host: &Host,
+    repo: &str,
+    cancelled: &AtomicBool,
+) -> Result<RepoWebhooks, Error> {
+    let args = ["hooks", "github", "list", "--repo", repo];
+    query_within(host, &args, super::webhooks::GITHUB_IDLE, cancelled).map(super::webhooks::cleaned)
+}
+
+/// The URL and secret of a trigger's webhook, for the clipboard only.
+pub(crate) fn webhook_secrets(
+    host: &Host,
+    script: &str,
+    trigger: &str,
+    cancelled: &AtomicBool,
+) -> Result<WebhookSecrets, Error> {
+    let args = ["hooks", "show", script, "--trigger", trigger];
+    query(host, &args, cancelled)
+}
+
 /// A run's whole output, or one step's.
 pub(crate) fn run_log(
     host: &Host,
@@ -233,11 +265,6 @@ pub(crate) fn daemon_log(
     query(host, &["log", "--daemon", "--lines", &lines], cancelled)
 }
 
-/// A command that changes something; its message when it worked.
-pub(crate) fn act(host: &Host, args: &[&str], cancelled: &AtomicBool) -> Result<Done, Error> {
-    act_within(host, args, IDLE, cancelled)
-}
-
 /// A command that changes something and reads its payload from stdin (such as
 /// `personal put NAME --sha256 HASH`).
 pub(crate) fn act_with_input(
@@ -250,8 +277,9 @@ pub(crate) fn act_with_input(
     answered(parse(&run_within(host, &args, input, IDLE, cancelled)?)?)
 }
 
-/// [`act`] for a command that may stay quiet a while, such as `shutdown`
-/// waiting for runs to finish.
+/// A command that changes something, its message when it worked. It may go
+/// `idle` without output: [`IDLE`], or longer for one that waits, as
+/// `shutdown` does for runs to finish.
 pub(crate) fn act_within(
     host: &Host,
     args: &[&str],
