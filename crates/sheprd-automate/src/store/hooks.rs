@@ -41,6 +41,7 @@ ALTER TABLE hook_deliveries ADD COLUMN branch TEXT NOT NULL DEFAULT '';
 ALTER TABLE hook_deliveries ADD COLUMN missed TEXT;
 ALTER TABLE hook_deliveries ADD COLUMN found TEXT;
 ALTER TABLE runs ADD COLUMN hook TEXT;
+CREATE INDEX IF NOT EXISTS runs_by_webhook ON runs (id) WHERE hook IS NOT NULL;
 ";
 
 /// What the path of a repository's own webhook starts with.
@@ -381,11 +382,12 @@ impl Store {
     }
 
     /// The newest runs a webhook started that opened a chat, among those
-    /// before run `before`.
+    /// before run `before`. Every status asks, so it reads only runs a
+    /// webhook started: SQLite would walk the whole history by itself.
     pub fn webhook_chats(&self, before: i64, limit: usize) -> Result<Vec<RunRow>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut statement = self.connection.prepare(&format!(
-            "SELECT {} FROM runs WHERE hook IS NOT NULL AND id < ?1
+            "SELECT {} FROM runs INDEXED BY runs_by_webhook WHERE hook IS NOT NULL AND id < ?1
              AND EXISTS (SELECT 1 FROM agents WHERE agents.run = runs.id)
              ORDER BY id DESC LIMIT ?2",
             super::rows::RUN_COLUMNS

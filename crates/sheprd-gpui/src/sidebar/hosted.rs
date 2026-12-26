@@ -256,6 +256,7 @@ fn panel_id(panel: ActivityPanel) -> &'static str {
         ActivityPanel::Usage => "usage",
         ActivityPanel::Traces => "traces",
         ActivityPanel::Webhooks => "webhooks",
+        ActivityPanel::Pods => "pods",
         ActivityPanel::Workspaces => "workspaces",
     }
 }

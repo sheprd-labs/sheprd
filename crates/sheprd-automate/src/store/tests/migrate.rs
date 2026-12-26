@@ -173,6 +173,7 @@ fn a_schema_6_hook_keeps_its_token_and_its_deliveries() {
              ALTER TABLE hook_deliveries DROP COLUMN branch;
              ALTER TABLE hook_deliveries DROP COLUMN missed;
              ALTER TABLE hook_deliveries DROP COLUMN found;
+             DROP INDEX runs_by_webhook;
              ALTER TABLE runs DROP COLUMN hook;
              INSERT INTO hook_deliveries
                  (path, name, delivery, event, size, received_at, status, outcome)
