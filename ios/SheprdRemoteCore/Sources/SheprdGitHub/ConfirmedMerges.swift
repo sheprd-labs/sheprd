@@ -27,16 +27,17 @@ public struct ConfirmedMerges: Sendable {
 
     public func applying(to lists: PullRequestLists) -> PullRequestLists {
         guard !keys.isEmpty else { return lists }
-        func apply(_ pull: GitHubSearchPull) -> GitHubSearchPull {
-            guard contains(.init(host: pull.host, owner: pull.owner, repo: pull.repo, number: pull.number)) else { return pull }
-            var updated = pull
-            updated.state = .merged
-            updated.isDraft = false
-            return updated
-        }
         var updated = lists
-        updated.mine = lists.mine.map(apply)
-        updated.reviewRequested = lists.reviewRequested.map(apply)
+        updated.mine = lists.mine.map(applying)
+        updated.reviewRequested = lists.reviewRequested.map(applying)
+        return updated
+    }
+
+    public func applying(to pull: GitHubSearchPull) -> GitHubSearchPull {
+        guard contains(.init(host: pull.host, owner: pull.owner, repo: pull.repo, number: pull.number)) else { return pull }
+        var updated = pull
+        updated.state = .merged
+        updated.isDraft = false
         return updated
     }
 }
