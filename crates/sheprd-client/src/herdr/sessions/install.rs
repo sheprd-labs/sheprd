@@ -118,7 +118,13 @@ pub fn run(agent: AgentKind, home: &Path, env: impl Fn(&str) -> Option<OsString>
             let starts = object(hooks, &config)?
                 .entry("SessionStart")
                 .or_insert_with(|| json!([]));
-            replace_hook(starts, registration, &script, &config)?;
+            replace_hook(
+                starts,
+                registration,
+                &script,
+                &config,
+                codex || agent == AgentKind::Claude,
+            )?;
             writes.push((script, source));
             writes.push((config.clone(), encode(&value, &config)?));
             if codex {
@@ -242,7 +248,13 @@ fn append(value: &mut Value, entry: Value, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn replace_hook(value: &mut Value, entry: Value, script: &Path, path: &Path) -> Result<()> {
+fn replace_hook(
+    value: &mut Value,
+    mut entry: Value,
+    script: &Path,
+    path: &Path,
+    preserve_timeout: bool,
+) -> Result<()> {
     let array = value.as_array_mut().ok_or_else(|| Error::Shape {
         path: path.to_owned(),
         expected: "a JSON array",
@@ -262,6 +274,18 @@ fn replace_hook(value: &mut Value, entry: Value, script: &Path, path: &Path) -> 
                 })
         })
     };
+    // Only the Codex and Claude registrations use a timeout in seconds.
+    if preserve_timeout
+        && let Some(timeout) = entry.pointer_mut("/hooks/0/timeout")
+        && let Some(seconds) = array
+            .iter()
+            .filter_map(|group| group.get("hooks")?.as_array())
+            .flatten()
+            .filter(|hook| owned(hook))
+            .find_map(|hook| hook.get("timeout")?.as_u64().filter(|n| *n > 0))
+    {
+        *timeout = Value::from(seconds);
+    }
     array.retain_mut(|group| {
         if owned(group) {
             return false;

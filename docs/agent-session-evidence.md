@@ -21,7 +21,9 @@ sheprd-acp session-install letta
 
 Run only the commands for integrations you want installed, then restart those
 agents. Installation preserves other hooks and settings, uses separately named
-Sheprd assets, and is idempotent. Codex uses `CODEX_HOME`, Copilot uses
+Sheprd assets, and is idempotent. Reinstalling the Codex or Claude reporter
+keeps a positive integer `timeout` on its managed hook. A new registration
+defaults to five seconds. Codex uses `CODEX_HOME`, Copilot uses
 `COPILOT_HOME`, and OpenCode's TUI config uses `XDG_CONFIG_HOME`. Invalid JSON,
 JSONC comments and unexpected config shapes are refused before writing assets;
 they are not rewritten as empty configurations. Linux/macOS use POSIX hooks;

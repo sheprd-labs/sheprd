@@ -143,3 +143,27 @@ fn carried_extension_agents_get_separately_named_producers() {
         true
     );
 }
+
+#[test]
+fn reinstall_preserves_only_the_managed_session_timeout() {
+    let script = std::env::current_dir().unwrap().join("report.sh");
+    let command = format!("sh {}", crate::shell_quote(script.to_str().unwrap()));
+    let entry = json!({"hooks": [{"type":"command", "command":command, "timeout":5}]});
+    let other = json!({"type":"command", "command":"echo keep", "timeout":99});
+    for (previous, expected) in [
+        (json!(45), 45),
+        (json!(2), 2),
+        (json!("bad"), 5),
+        (json!(0), 5),
+    ] {
+        let mut old = entry["hooks"][0].clone();
+        old["timeout"] = previous;
+        let mut starts = json!([{"hooks": [other, old]}]);
+        for _ in 0..2 {
+            replace_hook(&mut starts, entry.clone(), &script, &script, true).unwrap();
+            assert_eq!(starts.as_array().unwrap().len(), 2);
+            assert_eq!(starts[0]["hooks"], json!([other]));
+            assert_eq!(starts[1]["hooks"][0]["timeout"], expected);
+        }
+    }
+}
