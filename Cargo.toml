@@ -161,7 +161,7 @@ sheprd-vm             = { path = "crates/sheprd-vm" }
 interprocess         = "2.4.2"
 # Local interface addresses, so Bonjour discovery skips this machine; the
 # version mdns-sd already uses.
-if-addrs             = "0.15"
+if-addrs             = "0.16"
 # ACME DNS-01 for web shares' certificates (`sheprd-remote-control`), on the
 # workspace's ring provider rather than its default aws-lc-rs.
 instant-acme         = { default-features = false, features = ["hyper-rustls", "rcgen", "ring"], version = "0.8.5" }
