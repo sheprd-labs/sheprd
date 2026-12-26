@@ -45,7 +45,7 @@ import org.sheprd.remote.ui.design.Tokens
 import org.sheprd.remote.ui.design.rememberReduceMotion
 
 /** The prompt for the response currently scrolled into view. */
-internal data class StickyPrompt(val index: Int, val text: String)
+internal data class StickyPrompt(val index: Int, val text: String, val guest: Boolean = false)
 
 /** How a chat's title relates to its prompts. */
 internal object ChatTitle {
@@ -75,7 +75,7 @@ internal object ChatTitle {
         for (i in start downTo 0) {
             val item = items[i]
             if (item is ChatListItem.Prompt) {
-                return if (i == firstVisibleIndex) null else StickyPrompt(i, item.text)
+                return if (i == firstVisibleIndex) null else StickyPrompt(i, item.text, item.guest)
             }
         }
         return null
@@ -110,7 +110,10 @@ internal fun PinnedPromptBanner(
     ) {
         shown?.let { active ->
             // An update Sheprd sent is pinned by its news, not its preamble.
-            val line = remember(active.text) { AutomaticUpdates.of(active.text)?.headline ?: active.text }
+            val line = remember(active) {
+                val update = if (active.guest) null else AutomaticUpdates.of(active.text)
+                update?.headline ?: active.text
+            }
             PinnedPromptCard(line, onReveal = { onReveal(active) })
         }
     }

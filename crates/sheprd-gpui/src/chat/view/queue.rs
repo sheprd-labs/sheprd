@@ -237,6 +237,25 @@ impl SheprdWindow {
             Some(_) if !open.full => Automatic::news(&queued.text),
             _ => Vec::new(),
         };
+        // Only a bounded part is drawn; the rest is copied.
+        let cut = news.is_empty() && is_cut(&queued.text);
+        let copy = cut.then(|| {
+            self.chat_copy_button(
+                ("chat-queue-copy", index),
+                format!("chat-queue-copy-{index}"),
+                queued.text.clone(),
+                fl!("chat-copy-message-done"),
+                cx,
+            )
+            .role(Role::Button)
+            .flex_none()
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(corners::CONTROL))
+            .bg(rgb(theme.active))
+            .text_color(rgb(theme.text_on(theme.active)))
+            .child(fl!("chat-copy"))
+        });
         let body = if news.is_empty() {
             whole(&queued.text).into_any_element()
         } else {
@@ -326,6 +345,7 @@ impl SheprdWindow {
                         self.chat_automatic_open(("chat-queue-pull", index as u64), url, cx)
                     }))
                     .children(toggle)
+                    .children(copy)
                     .child(div().flex_1())
                     .child(div().text_color(rgb(theme.subtext())).child(note)),
             )
@@ -339,6 +359,11 @@ fn update_of(queued: &Queued) -> Option<Automatic> {
         .is_none()
         .then(|| Automatic::of(&queued.text))
         .flatten()
+}
+
+/// Whether [`whole`] leaves any of `text` out.
+fn is_cut(text: &str) -> bool {
+    text.lines().count() > OPEN_LINES || text.lines().any(|line| line.chars().count() > OPEN_LINE)
 }
 
 /// The whole text, a line each.

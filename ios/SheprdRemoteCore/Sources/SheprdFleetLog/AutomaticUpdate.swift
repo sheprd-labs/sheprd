@@ -16,6 +16,12 @@ public struct AutomaticUpdate: Decodable, Equatable, Sendable {
         public let subject: String
         public let url: String?
         public let items: [String]
+
+        public init(subject: String, url: String?, items: [String]) {
+            self.subject = subject
+            self.url = url
+            self.items = items
+        }
     }
 
     public let kind: Kind

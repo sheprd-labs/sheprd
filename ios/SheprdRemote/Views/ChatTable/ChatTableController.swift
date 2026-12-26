@@ -295,16 +295,23 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         interactionStates = snapshot.interactionStates(queued: transcript.queued)
         chatPictures = transcript.pictures.map(GalleryPicture.init)
 
+        guestPromptRows = Set((store.history.olderPrompts + store.history.entries + transcript.entries)
+            .filter { $0.guest != nil }
+            .flatMap { ["prompt/\($0.id)", "archive/\($0.id)"] })
+
         var activePromptKeys: Set<PromptTextCache.Key> = []
-        func cachedPrompt(_ text: String, brief: Bool) -> (pinned: String, full: String) {
+        func cachedPrompt(_ text: String, brief: Bool, guest: Bool) -> (pinned: String, full: String) {
             activePromptKeys.insert(PromptTextCache.Key(text: text, isBrief: brief))
             let resolved = promptTextCache.resolve(text, brief: brief)
-            guard let headline = AutomaticUpdate.of(text)?.headline else { return resolved }
+            guard !guest, let headline = AutomaticUpdate.of(text)?.headline else { return resolved }
             return (pinned: headline, full: resolved.full)
         }
 
         let latest: (pinned: String, full: String)? = if case let .user(text, _) = snapshot.turns.last?.first?.kind {
-            cachedPrompt(text, brief: snapshot.latestTurnId.flatMap(transcript.brief) != nil)
+            cachedPrompt(
+                text, brief: snapshot.latestTurnId.flatMap(transcript.brief) != nil,
+                guest: snapshot.turns.last?.first?.guest != nil
+            )
         } else {
             nil
         }
@@ -347,10 +354,6 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             }
         }
 
-        guestPromptRows = Set((store.history.olderPrompts + store.history.entries + transcript.entries)
-            .filter { $0.guest != nil }
-            .flatMap { ["prompt/\($0.id)", "archive/\($0.id)"] })
-
         var hasReview = false
         for row in snapshot.rows {
             switch row.kind {
@@ -362,7 +365,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
                 let id = "prompt/\(turnId)"
                 let brief = transcript.brief(turnId)
                 if !config.filter.promptsOnly {
-                    let pinned = cachedPrompt(text, brief: brief != nil).pinned
+                    let pinned = cachedPrompt(text, brief: brief != nil, guest: guestPromptRows.contains(id)).pinned
                     nextPromptAnchors.append((rowID: id, turnId: turnId, text: pinned))
                 }
                 let peeked = config.filter.isPeeked(turnId)
