@@ -185,7 +185,7 @@ class FleetController(
     internal val reviewArchive = ReviewArchive(context)
     val githubAuth: GitHubCoordinator = GitHubCoordinator(
         onReviewSignOut = { epoch ->
-            _state.update { it.copy(merges = ConfirmedMerges()) }
+            _state.update { it.copy(merges = ConfirmedMerges(), mentionedPulls = emptyMap()) }
             scope.launch { runCatching { reviewArchive.clear(epoch) } }
         },
         scope = scope,
@@ -1486,7 +1486,7 @@ class FleetController(
      */
     internal suspend fun refreshMentionedPulls(pulls: List<GitHubPullSummary>) {
         if (_state.value.demoMode) return
-        val account = settings.value.githubToken
+        val epoch = githubAuth.signOuts.value
         val merged = _state.value.knownPulls.filter { it.state == "MERGED" }.mapTo(HashSet()) { it.id.lowercase() }
         pulls.filter { it.id.lowercase() !in merged }.groupBy { it.fullRepo.lowercase() }.values.forEach { members ->
             val first = members.first()
@@ -1497,13 +1497,19 @@ class FleetController(
                 if (err.message != "NO_GITHUB_TOKEN") android.util.Log.w("SheprdGitHub", "Mentioned PR read failed: ${err.message}")
                 return@forEach
             }
-            // An answer read with an account since signed out is not kept.
-            if (account != settings.value.githubToken) return
+            // An answer read with an account since signed out is not kept. Checked inside the
+            // update: a sign-out counts itself first, then clears the state.
             _state.update { state ->
+                if (epoch != githubAuth.signOuts.value) return
                 val kept = if (state.mentionedPulls.size + found.size > MENTIONED_PULLS_KEPT) emptyMap() else state.mentionedPulls
                 state.copy(mentionedPulls = kept + found.associate { it.id.lowercase() to state.merges.apply(it) })
             }
         }
+    }
+
+    /** Drops what [refreshMentionedPulls] read, as when a token typed in Settings may be another account's. */
+    internal fun forgetMentionedPulls() {
+        _state.update { it.copy(mentionedPulls = emptyMap()) }
     }
 
     internal suspend fun contextPulls(repo: org.sheprd.model.Home.GitHubRepository) =
