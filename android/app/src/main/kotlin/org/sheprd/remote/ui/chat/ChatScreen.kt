@@ -772,7 +772,6 @@ fun ChatScreen(
                         }
                         NextStepSuggestions(
                             suggestions = nextSuggestions,
-                            asks = shownNext.asks && nextSuggestions.first() == offered.first(),
                             adding = adding != null,
                             onSend = { step ->
                                 if (draft.isNotBlank() || sending) return@NextStepSuggestions
