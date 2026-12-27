@@ -143,7 +143,8 @@ struct ChatScreen: View {
             // name stays visible alongside the trailing controls.
             if let pill = observer.workspacePill {
                 ToolbarItem(placement: .topBarLeading) {
-                    spacePill(pill)
+                    WorkspaceChatSwitcher(device: key.device, workspace: pill.id, pane: key.pane,
+                                          label: spacePill(pill))
                 }
             }
             // Keeps the system from drawing a second truncated title between

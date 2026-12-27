@@ -227,6 +227,11 @@ struct Composer: View {
                 )
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
+            if nextStep == nil, destination == .chat, !focused, !readOnly, !dictation.active,
+               draft.isEmpty, contexts.isEmpty, pictures.isEmpty, transcript.status == .idle,
+               !LockState.shared.hidesNames, model.shortcuts.offered.contains(where: \.pinned) {
+                pinnedActions
+            }
             contextPanel
             if focused, !composing, !readOnly, !dictation.active, let query = ComposerChoice.slashQuery(draft) {
                 SlashResults(choices: choices, query: query, busy: transcript.status == .working,
@@ -369,6 +374,26 @@ struct Composer: View {
         ComposerChoice.choices(commands: transcript.commands, shortcuts: model.shortcuts.offered,
                                session: destination == .chat && openSession != nil,
                                model: transcript.options.contains { $0.category == .model })
+    }
+
+    private var pinnedActions: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: Tokens.Space.m) {
+                ForEach(choices.filter { $0.shortcut?.pinned == true }) { row in
+                    Button {
+                        guard !focused, sendsImmediately(row), transcript.status == .idle else { return }
+                        pick(row, send: true)
+                    } label: {
+                        Label(row.title, systemImage: "arrow.up.circle")
+                    }
+                    .buttonStyle(ActionPillStyle(primary: false))
+                    .accessibilityIdentifier("pinned." + row.id)
+                    .accessibilityHint("Send this shortcut now")
+                    .disabled(!sendsImmediately(row))
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
     }
 
     private func browse() {

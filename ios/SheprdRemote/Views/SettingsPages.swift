@@ -12,6 +12,12 @@ struct ChatSettingsView: View {
     var body: some View {
         List {
             Section {
+                NavigationLink {
+                    FontSettingsView().makesRoomForConnectionToast().raisesSheet()
+                } label: {
+                    Label("Font & Text Size", systemImage: "textformat.size")
+                }
+                .accessibilityIdentifier("chat-font-size")
                 Picker("Title Lines", selection: $titleLines) {
                     ForEach(RowLines.choices, id: \.self) { Text($0, format: .number).tag($0) }
                 }
@@ -21,6 +27,15 @@ struct ChatSettingsView: View {
                 .agentHighlight(.chatRows)
             } footer: {
                 Text("How much of a chat's title, and of its latest reply or summary, its row shows in the lists.")
+            }
+            Section("Preview") {
+                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                    Text("Review the changes and run the tests before the next release")
+                        .font(.headline).lineLimit(RowLines.clamped(titleLines))
+                    Text("Tests passed. The updated screens are ready for review. Open the chat to see the changes and next steps.")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(RowLines.clamped(rowLines))
+                }
+                .accessibilityIdentifier("chat-row-preview")
             }
             Section {
                 Picker("Open on Your Computer", selection: $openNearby) {
@@ -57,6 +72,7 @@ struct ChatSettingsView: View {
 
 /// Settings > Voice.
 struct VoiceSettingsView: View {
+    @AppStorage(Dictation.languageKey) private var dictationLanguage = ""
     @AppStorage(VoiceSettings.speaksKey) private var voiceSpeaks = true
     @AppStorage(VoiceSettings.confirmsKey) private var voiceConfirms = false
     @AppStorage(VoiceSettings.languageKey) private var voicePhoneLanguage = false
@@ -65,6 +81,16 @@ struct VoiceSettingsView: View {
         List {
             SpeakingVoiceSettings()
             TranscriptionSettings()
+            Section {
+                Picker("Dictation Language", selection: $dictationLanguage) {
+                    Text("Phone Language").tag("")
+                    Text(verbatim: "Українська").tag("uk-UA")
+                    Text(verbatim: "English").tag("en-US")
+                }
+                .accessibilityIdentifier("dictation-language")
+            } footer: {
+                Text("For the microphone in the message field. Available languages depend on this device.")
+            }
             Section {
                 Toggle("Speak Results", isOn: $voiceSpeaks).agentHighlight(.speakResults)
             }

@@ -8,6 +8,8 @@ import Speech
 @MainActor
 @Observable
 final class Dictation {
+    static let languageKey = "composerDictationLanguage"
+
     enum Phase: Equatable {
         case idle
         case preparing
@@ -44,10 +46,12 @@ final class Dictation {
             phase = .failed("Allow the microphone in Settings to dictate.")
             return
         }
-        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: .current)
+        let identifier = UserDefaults.standard.string(forKey: Self.languageKey) ?? ""
+        let requested = identifier.isEmpty ? Locale.current : Locale(identifier: identifier)
+        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: requested)
         guard mine == attempt else { return }
         guard let locale = supported else {
-            phase = .failed("Dictation does not support your language yet.")
+            phase = .failed("This device cannot dictate in that language. Choose another in Settings › Voice or use the keyboard microphone.")
             return
         }
         let transcriber = SpeechTranscriber(

@@ -237,7 +237,7 @@ private struct ProblemRow: View {
 }
 
 /// Settings > Font & Text Size: live-previewed system & geek monospace fonts plus text scaling.
-private struct FontSettingsView: View {
+struct FontSettingsView: View {
     @AppStorage(AppFont.key) private var appFont = AppFont.system
     @AppStorage(AppTextSize.key) private var textSize = AppTextSize.standard
 

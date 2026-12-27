@@ -19,6 +19,7 @@ struct SessionSheet: View {
     var history: (() -> Void)?
     let onClosed: () -> Void
     @State private var problem: String?
+    @State private var settingsPage: AgentSettingsPage?
     @State private var confirmingClose = false
     @State private var closing = false
     @State private var pendingPush: Bool?
@@ -45,6 +46,10 @@ struct SessionSheet: View {
                 if let transcript = store.transcript.map({ model.fleet.chat($0, for: key) }) {
                     VStack(spacing: 14) {
                         nameCard()
+                        if !transcript.readOnly,
+                           let live = model.fleet.chatItems.first(where: { $0.key == key })?.chat.summary?.inbox {
+                            pushSetting(live)
+                        }
                         contextCard(transcript)
                         if let history, !transcript.readOnly {
                             Button("Agent history and related chats", systemImage: "clock.arrow.circlepath", action: history)
@@ -68,9 +73,6 @@ struct SessionSheet: View {
                             if let mode = settings.mode { choiceCard(mode) }
                             if let thinking = settings.thinking { choiceCard(thinking) }
                             if !settings.others.isEmpty { optionsCard(settings.others) }
-                            if let live = model.fleet.chatItems.first(where: { $0.key == key })?.chat.summary?.inbox {
-                                pushSetting(live)
-                            }
                             autoAcceptCard(transcript)
                             closeButton(transcript)
                         }
@@ -80,6 +82,12 @@ struct SessionSheet: View {
                 }
             }
             .navigationTitle("Session")
+            .navigationDestination(item: $settingsPage) { page in
+                AgentSettingsDestination(page: page).makesRoomForConnectionToast()
+            }
+            .navigationDestination(for: AgentSettingsPage.self) { page in
+                AgentSettingsDestination(page: page).makesRoomForConnectionToast()
+            }
             .navigationDestination(isPresented: $sharing) {
                 ShareSessionView(key: key).environment(model)
             }
@@ -89,6 +97,17 @@ struct SessionSheet: View {
             #endif
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button("Chats", systemImage: "bubble.left.and.bubble.right") { settingsPage = .chats }
+                        Button("Text Shortcuts", systemImage: "text.badge.plus") { settingsPage = .textShortcuts }
+                        Button("Voice", systemImage: "waveform") { settingsPage = .voice }
+                        Button("Notifications", systemImage: "bell") { settingsPage = .notifications }
+                    } label: {
+                        Label("Phone Settings", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("session-phone-settings")
+                }
                 if let favorite = favoriteTarget {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
