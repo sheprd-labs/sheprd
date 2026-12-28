@@ -6,12 +6,6 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +13,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,12 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarOutline
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Terminal
@@ -53,14 +45,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -72,25 +65,20 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.sheprd.github.GitHubPullSummary
 import org.sheprd.model.AgentRoute
 import org.sheprd.model.ChatCommand
 import org.sheprd.model.ChatCreditTrigger
-import org.sheprd.model.ChatItem
 import org.sheprd.model.FileLink
 import org.sheprd.model.Home
 import org.sheprd.model.NextStep
@@ -101,13 +89,11 @@ import org.sheprd.model.PaneKey
 import org.sheprd.model.ScreenEffect
 import org.sheprd.model.ScreenLink
 import org.sheprd.model.SharedFileLink
-import org.sheprd.model.TerminalItem
 import org.sheprd.model.Transcript
 import org.sheprd.model.WorkspaceKey
+import org.sheprd.terminal.TermInput
 import org.sheprd.remote.data.ChatCreditFeed
-import org.sheprd.model.displayName
 import org.sheprd.remote.data.FleetController
-import org.sheprd.remote.data.FleetUiState
 import org.sheprd.remote.data.MachineLinkState
 import org.sheprd.remote.data.loadChatCredit
 import org.sheprd.remote.ui.DetailRoute
@@ -119,44 +105,7 @@ import org.sheprd.remote.ui.components.JumpToLatestFab
 import org.sheprd.remote.ui.components.openWebLink
 import org.sheprd.remote.ui.design.AnswerCard
 import org.sheprd.remote.ui.design.ComposerAction
-import org.sheprd.remote.ui.design.WorkingOrbit
 import org.sheprd.remote.ui.design.rememberReduceMotion
-import org.sheprd.remote.ui.theme.SheprdColors
-
-private data class ChatScreenMeta(
-    val item: ChatItem? = null,
-    val terminal: TerminalItem? = null,
-    val workspace: Home.Workspace? = null,
-    val activeMachine: Home.Machine? = null,
-    val title: String = "",
-    val link: MachineLinkState? = null,
-    val pin: String? = null,
-    val computerName: String = "",
-    /** The computer's name as the session sheet shows it, told apart from same-named ones. */
-    val hostName: String? = null,
-    val secrets: List<Home.Secret> = emptyList(),
-    val devices: List<org.sheprd.model.Simulator> = emptyList(),
-)
-
-private fun chatMeta(st: FleetUiState, key: PaneKey, fallbackTitle: String): ChatScreenMeta {
-    val foundItem = st.chatItems.firstOrNull { it.key == key }
-    val foundTerm = st.terminalItems.firstOrNull { it.computer.device == key.device && it.agent?.pane == key.pane }
-    val ws = foundItem?.workspace ?: foundTerm?.workspace
-    val computer = st.machines.firstOrNull { it.computer.device == key.device }
-    val machine = computer?.home?.liveTargetFor(key.pane, ws?.id)
-    val resolvedTitle = foundItem?.chat?.title?.takeIf { it.isNotBlank() } ?: foundTerm?.title ?: fallbackTitle
-    return ChatScreenMeta(
-        foundItem, foundTerm, ws, machine, resolvedTitle,
-        // The raw link, not presentedStatus: a stale "needs update" must
-        // never hide that the computer went offline or unpaired.
-        link = computer?.status.takeUnless { st.demoMode },
-        pin = computer?.computer?.fingerprint?.hex.takeUnless { st.demoMode },
-        computerName = computer?.computer?.name.orEmpty(),
-        hostName = st.machines.map { it.computer }.displayName(forDevice = key.device),
-        devices = computer?.home?.simulators.orEmpty().filter { it.pane == key.pane },
-        secrets = computer?.home?.secrets.orEmpty().filter { it.pane == key.pane },
-    )
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -210,8 +159,10 @@ fun ChatScreen(
         if (!edit.folded) HostMessageEditor(fleet, key, chatState, edit) { queuedEdit = null }
     }
 
-    var promptsOnly by remember { mutableStateOf(false) }
+    var promptsOnly by remember(key) { mutableStateOf(false) }
     var hideSessionRibbon by remember { mutableStateOf(false) }
+    var composerFocused by remember(key) { mutableStateOf(false) }
+    val typing = composerFocused && WindowInsets.imeAnimationTarget.getBottom(LocalDensity.current) > 0
     var continuation by rememberContinuation(key)
     fun fork(request: org.sheprd.model.ContinueRequest) {
         workspace?.let { continuation = ContinuationDestination(WorkspaceKey(key.device, it.id), key.pane, request) }
@@ -334,9 +285,7 @@ fun ChatScreen(
             } else if (transcript?.readOnly == true && chatState.stale) {
                 "Wait for the terminal to reconnect."
             } else if (transcript?.readOnly == true) {
-                fleet.sendTermPaste(key, text)
-                fleet.sendTermKeys(key, listOf("Enter"))
-                null
+                fleet.sendTerm(key, TermInput.pastes(text) + TermInput.Send.Keys(listOf("enter")))
             } else {
                 val imgs = try {
                     org.sheprd.remote.data.readPictures(context, uris)
@@ -385,9 +334,12 @@ fun ChatScreen(
     }
 
     val dismissedNext = NextStepDismissals.of(key)
-    val composerEmpty = draft.isBlank() && pickedImages.isEmpty() && contexts.isEmpty()
+    val textOnly = pickedImages.isEmpty() && contexts.isEmpty()
+    val composerEmpty = draft.isBlank() && textOnly
     val (dictation, dictate) = rememberDictation(key, { draft }, { draft = it }, { sendError = it })
-    val composerIdle = composerEmpty && !dictation.active
+    var nextDraft by remember(key) { mutableStateOf<NextStep.Draft?>(null) }
+    val adding = nextDraft?.takeIf { draft.isNotEmpty() && it.text == draft }
+    val composerIdle = textOnly && !dictation.active && (draft.isBlank() || adding != null)
     val liveSteps = item?.chat?.recommendations.takeIf { online }
     val nextStep = remember(transcript, composerIdle, dismissedNext, liveSteps, settings.shortcuts) {
         NextStep.shown(
@@ -406,9 +358,11 @@ fun ChatScreen(
     }
     LaunchedEffect(creditTrigger, draft) { creditTrigger?.let { creditFeed.offer(it, draft) } }
     // A suggested text shortcut shows as its label and sends its text; one this phone lacks is left out.
-    val nextSuggestions = remember(nextStep, settings.shortcuts) {
+    val offered = remember(nextStep, settings.shortcuts) {
         nextStep?.let { NextSuggestion.resolve(it.suggestions, settings.shortcuts) }.orEmpty()
     }
+
+    val nextSuggestions = if (adding != null && nextStep != null) adding.remaining(nextStep, offered) else offered
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = MAX_CHAT_PICTURES),
@@ -431,53 +385,34 @@ fun ChatScreen(
         }
     }
 
-    // Split turns and parse Markdown blocks off the UI thread so streaming multi-MB transcripts
-    // never block frames, and flatten into per-block LazyColumn items for silky 120Hz scrolling.
-    val flatItems by produceState<List<ChatListItem>>(initialValue = emptyList(), transcript?.entries, promptsOnly) {
-        val entries = transcript?.entries.orEmpty()
-        value = if (entries.isEmpty()) {
-            emptyList()
-        } else {
-            withContext(Dispatchers.Default) { flattenChatTurns(entries, promptsOnly) }
-        }
+    val historyEnabled = !chatState.stale && meta.link == MachineLinkState.ONLINE
+    val earlier = rememberEarlierMessages(key, chatState.cursor?.epoch, transcript, promptsOnly, historyEnabled) { epoch, before ->
+        fleet.earlierPage(key, epoch, before)
     }
-    var jumpedInitially by remember(key) { mutableStateOf(false) }
-
-    LaunchedEffect(flatItems.size) {
-        val jump = fleet.responseJump?.takeIf { it.first == key }
-        if (jump != null && flatItems.isNotEmpty()) {
-            val index = flatItems.indexOfFirst { it is ChatListItem.TurnFooter && it.point?.through == jump.second }
-            if (index >= 0) {
-                jumpedInitially = true
-                listState.scrollToItem((index - 1).coerceAtLeast(0))
-                fleet.responseJump = null
-                return@LaunchedEffect
-            }
-        }
-        if (flatItems.isNotEmpty()) {
-            val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(flatItems.lastIndex)
-            if (!jumpedInitially) {
-                jumpedInitially = true
-                listState.scrollToItem(target)
-            } else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                if (target - lastVisible <= 4) {
-                    listState.animateScrollToItem(target)
-                }
-            }
-        }
+    val header = earlier?.takeUnless { it.history.endFor(promptsOnly) == org.sheprd.model.ChatHistory.End.COMPLETE }
+    val headerCount = if (header == null) 0 else 1
+    val history = earlier?.history
+    val displayed = remember(history, transcript?.entries, promptsOnly) {
+        val live = transcript?.entries.orEmpty()
+        val prefix = history?.entries.orEmpty()
+        val archive = if (promptsOnly) history?.olderPrompts.orEmpty() else emptyList()
+        if (prefix.isEmpty() && archive.isEmpty()) live else archive + prefix + live
     }
+    val openedRuns = remember(key) { mutableStateOf(emptySet<Long>()) }
+    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns)
 
     // Components whose message went stop; "prompts only" hides them without ending them.
     LaunchedEffect(flatItems, transcript?.entries?.isEmpty()) {
         heldComponents(transcript?.entries, flatItems, promptsOnly)?.let { ChatComponents.store.retain(key, it) }
     }
+    ChatVideosOf(key)
     // Keep the home feed for notifications, but stream the transcript only while visible.
     LifecycleStartEffect(key, fleet) {
         chatFlow = fleet.observeChat(key)
         ChatComponents.store.enter(key)
         onStopOrDispose {
             fleet.closeChat(key)
+            ChatVideos.pause(key)
             ChatComponents.store.leave(key)
         }
     }
@@ -489,11 +424,23 @@ fun ChatScreen(
         }
     }
 
+    // A command one asked for after a tap runs at once, where the chat runs.
+    val chatNow by rememberUpdatedState(transcript)
+    LaunchedEffect(key) {
+        ChatComponents.asked(key).collect { line ->
+            when {
+                chatNow?.readOnly != false -> sendError = "Reconnect to this chat before running a command."
+                chatNow?.runsCommands != true -> sendError = "This chat cannot run commands. Start a new chat to use that."
+                else -> fleet.runCommand(key, line)
+            }
+        }
+    }
+
     // Pin the prompt of whichever response is currently scrolled into view so a single tap
     // jumps straight back to its start, across turns and even when the title repeats the prompt.
     val latestPromptIndex = remember(flatItems) { flatItems.indexOfLast { it is ChatListItem.Prompt } }
-    val stickyPrompt by remember(flatItems) {
-        derivedStateOf { ChatTitle.stickyPrompt(flatItems, listState.firstVisibleItemIndex) }
+    val stickyPrompt by remember(flatItems, headerCount) {
+        derivedStateOf { ChatTitle.stickyPrompt(flatItems, listState.firstVisibleItemIndex - headerCount) }
     }
     val ribbonLine = transcript?.let { tr ->
         val modelName = tr.options.firstOrNull { it.category == OptionCategory.MODEL }?.let { opt ->
@@ -506,19 +453,22 @@ fun ChatScreen(
     val lastPromptText = remember(transcript?.entries) { ChatTitle.latestPrompt(transcript?.entries.orEmpty()) }
     val titlePrompt = remember(title, lastPromptText) { lastPromptText?.takeIf { ChatTitle.repeats(title, it) } }
     var showPromptPanel by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(titlePrompt == null) { if (titlePrompt == null) showPromptPanel = false }
+    LaunchedEffect(titlePrompt == null, hideSessionRibbon) {
+        if (titlePrompt == null || hideSessionRibbon) showPromptPanel = false
+    }
     var topBarHeight by remember { mutableIntStateOf(0) }
     val reduceMotion = rememberReduceMotion()
     fun revealPrompt(index: Int) {
         if (index < 0) return
         scope.launch {
-            if (reduceMotion) listState.scrollToItem(index) else listState.animateScrollToItem(index)
+            if (reduceMotion) listState.scrollToItem(index + headerCount) else listState.animateScrollToItem(index + headerCount)
         }
     }
     fun revealLatestPrompt() = revealPrompt(latestPromptIndex)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().imePadding()) {
+            val hasActivityPanel = transcript?.hasActivityPanel == true
             ChatTopBar(
                 title = title,
                 promptOpen = showPromptPanel.takeIf { titlePrompt != null },
@@ -529,37 +479,42 @@ fun ChatScreen(
                 answering = transcript?.answering == true,
                 running = transcript?.runningActivities ?: 0,
                 workspace = workspace,
-                onOpenWorkspace = { onOpenWorkspace(WorkspaceKey(key.device, it.id)) },
+                onOpenWorkspace = {
+                    showPromptPanel = false
+                    onOpenWorkspace(WorkspaceKey(key.device, it.id))
+                },
                 onBack = onBack.takeIf { showBack },
                 modifier = Modifier.onSizeChanged { topBarHeight = it.height },
+                subtitle = ribbonLine.orEmpty(),
+                showTitleRibbon = !hideSessionRibbon && !typing,
+                onOpenSession = { showSessionSheet = true }.takeIf { transcript != null && terminal == null },
+                isFavorite = isFavorite,
+                onToggleFavorite = ::toggleFavorite.takeIf { favoriteKey != null },
+                overflowActions = meta.barActions(
+                    showFilter = promptsOnly || flatItems.isNotEmpty() || earlier != null,
+                    promptsOnly = promptsOnly,
+                    showLiveMachine = showLiveMachine,
+                    openTerminal = { onOpenTerm(key, it) },
+                    openDevices = { showDevices = true },
+                    toggleMachine = { showLiveMachine = !showLiveMachine },
+                    toggleFilter = { promptsOnly = !promptsOnly },
+                ),
+                pinnedActionCount = (if (hasActivityPanel) 1 else 0) + 1,
+                belowBar = {
+                    meta.origin?.let { parent ->
+                        val name = parent.title.ifBlank { parent.agent ?: "Chat" }
+                        TextButton(onClick = { onOpenRoute(AgentRoute.Chat(PaneKey(key.device, parent.pane), name)) }) {
+                            val prefix = if (item?.chat?.creator != null) "Created by" else "Coordinator"
+                            Text("$prefix · $name", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
+                    meta.unlistedCreator?.let { UnlistedCreator(it) }
+                    workspace?.let {
+                        org.sheprd.remote.ui.github.LinkedIssue(fleet, key.device, it, onOpenIssue)
+                    }
+                },
                 actions = {
-                    if (terminal != null) {
-                        IconButton(onClick = { onOpenTerm(key, terminal.title) }) {
-                            Icon(Icons.Default.Terminal, contentDescription = "Open terminal")
-                        }
-                    }
-                    if (meta.devices.isNotEmpty()) {
-                        IconButton(onClick = { showDevices = true }) {
-                            DeviceCount(meta.devices.size)
-                        }
-                    }
-                    if (activeMachine != null) {
-                        LiveMachineToolbarAction(
-                            machine = activeMachine,
-                            active = showLiveMachine,
-                            onClick = { showLiveMachine = !showLiveMachine },
-                        )
-                    }
-                    if (flatItems.isNotEmpty()) {
-                        IconButton(onClick = { promptsOnly = !promptsOnly }) {
-                            Icon(
-                                Icons.Default.FilterList,
-                                contentDescription = "Prompts only",
-                                tint = if (promptsOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (transcript?.hasActivityPanel == true) {
+                    if (hasActivityPanel) {
                         IconButton(onClick = { showActivityPanel = true }) {
                             Icon(Icons.Default.Layers, contentDescription = "Agent activity panel")
                         }
@@ -571,46 +526,6 @@ fun ChatScreen(
                     )
                 },
             )
-
-            workspace?.let {
-                org.sheprd.remote.ui.github.LinkedIssue(fleet, key.device, it, onOpenIssue)
-            }
-            // Session subtitle ribbon ("Claude Opus · Default")
-            transcript?.let { tr ->
-                val ribbon = ribbonLine.orEmpty()
-                AnimatedVisibility(
-                    visible = !hideSessionRibbon && titlePrompt == null,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().clickable { if (terminal == null) showSessionSheet = true },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (tr.answering) WorkingOrbit(size = 11.dp)
-                            Text(ribbon, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (tr.runningActivities > 0) {
-                                Text("${tr.runningActivities} running", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                            if (favoriteKey != null) {
-                                IconButton(onClick = { toggleFavorite() }, modifier = Modifier.size(32.dp)) {
-                                    Icon(
-                                        if (isFavorite) Icons.Default.Star else Icons.Default.StarOutline,
-                                        contentDescription = if (isFavorite) "Remove from Favorites" else "Add to Favorites",
-                                        tint = if (isFavorite) SheprdColors.PrWaiting else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             ChatRefreshIndicator(meta.link, chatState.refreshing, chatState.problem.takeIf { transcript != null })
 
@@ -670,10 +585,15 @@ fun ChatScreen(
                     else -> {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().nestedScroll(ribbonScrollConnection),
+                            modifier = Modifier.fillMaxSize().keepsEnd(listState).nestedScroll(ribbonScrollConnection),
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (header != null) {
+                                item(key = "chat-history", contentType = "history") {
+                                    header.Header(enabled = historyEnabled, promptsOnly = promptsOnly)
+                                }
+                            }
                             if (flatItems.isEmpty() && transcript.entries.isEmpty() && transcript.permissions.isEmpty() && transcript.queued.isEmpty()) {
                                 item(key = "chat-empty", contentType = "empty") {
                                     EmptyStateView(
@@ -688,19 +608,11 @@ fun ChatScreen(
                             }
                             items(flatItems, key = { it.key }, contentType = { it.contentType }) { row ->
                                 when (row) {
-                                    is ChatListItem.Prompt -> {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                            shape = MaterialTheme.shapes.large,
-                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                        ) {
-                                            Text(
-                                                text = row.text,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                modifier = Modifier.padding(14.dp),
-                                            )
-                                        }
-                                    }
+                                    is ChatListItem.Prompt -> ChatPrompt(row.text, row.guest)
+
+                                    is ChatListItem.Update -> ChatPrompt(row.text, line = row.line, onRun = { show ->
+                                        openedRuns.value = if (show) openedRuns.value + row.turnId else openedRuns.value - row.line.run
+                                    })
 
                                     is ChatListItem.Tools -> ToolStepsCard(row.tools)
 
@@ -708,7 +620,7 @@ fun ChatScreen(
                                         row.point, key, transcript, false, ::fork,
                                     ) {
                                         if (row.video != null) {
-                                            PlayChatVideo(row.video, row.entry, fleet, key, chatState.cursor?.epoch)
+                                            PlayChatVideo(row.video, row.entry, fleet, key, chatState.cursor?.epoch, openChatLink)
                                         } else {
                                             MarkdownBlockItem(row.block, openChatLink, ComponentKey(key, row.id), settling = transcript.answering)
                                         }
@@ -752,8 +664,8 @@ fun ChatScreen(
                                         if (review != null && row.summary.end == org.sheprd.model.TurnEnd.DONE) {
                                             TurnReviewCard(
                                                 row,
-                                                transcript.entries,
-                                                open = { review.open(row.turnId, transcript.entries) },
+                                                displayed,
+                                                open = { review.open(row.turnId, displayed) },
                                             ) { completion ->
                                                 ResponseActions(row.point, key, transcript, true, ::fork, completion)
                                             }
@@ -807,7 +719,7 @@ fun ChatScreen(
                 }
                 PinnedPromptBanner(
                     prompt = stickyPrompt,
-                    visible = !promptsOnly && !showPromptPanel,
+                    visible = !promptsOnly && !showPromptPanel && !typing,
                     onReveal = { revealPrompt(it.index) },
                     modifier = Modifier.align(Alignment.TopCenter),
                     resetKey = key,
@@ -820,6 +732,8 @@ fun ChatScreen(
                 }
             }
 
+            val canSendShortcut = !sending && !dictation.active && transcript != null &&
+                (!transcript.readOnly || terminal != null)
             val browse = composerActions(
                 fleet, settings, transcript, draft, picker.takeIf { contextScope != null && !sending },
                 full = pickedImages.size >= MAX_CHAT_PICTURES || pasting || sending,
@@ -831,6 +745,10 @@ fun ChatScreen(
                 },
                 onPaste = ::pastePhotos,
                 onSession = { showSessionSheet = true },
+                onSendShortcut = if (!canSendShortcut) null else { text ->
+                    draft = text
+                    submit(text, emptyList()) { draft = draft.removePrefix(text) }
+                },
                 onText = { text, focus ->
                     dictation.cancel()
                     draft = text
@@ -873,19 +791,30 @@ fun ChatScreen(
                         }
                     }
                     if (sending) Text("Preparing message…", style = MaterialTheme.typography.labelSmall)
-                    val shownNext = nextStep?.takeUnless { sending }
-                    if (shownNext != null && nextSuggestions.isNotEmpty()) {
+                    // Typing hides them, except the ones left to add to a draft made of them.
+                    val nextCard = nextStep?.takeIf { !sending && nextSuggestions.isNotEmpty() && (!typing || adding != null) }
+                        ?.let { NextCard(it, nextSuggestions, adding != null) }
+                    ComposerReveal(nextCard) { card ->
+                        val shownNext = card.offer
                         val dismiss = {
                             NextStepDismissals.dismiss(key, shownNext.entry, liveSteps?.hints.orEmpty().map { it.key }.toSet())
                         }
                         NextStepSuggestions(
-                            suggestions = nextSuggestions,
+                            suggestions = card.suggestions,
+                            adding = card.adding,
+                            runs = transcript?.runsCommands == true,
                             onSend = { step ->
+                                if (draft.isNotBlank() || sending) return@NextStepSuggestions
                                 if (settings.haptics) {
                                     view.performHapticFeedback(
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) HapticFeedbackConstants.CONFIRM
                                         else HapticFeedbackConstants.VIRTUAL_KEY,
                                     )
+                                }
+                                step.run?.takeIf { transcript?.runsCommands == true }?.let { line ->
+                                    fleet.runCommand(key, line)
+                                    dismiss()
+                                    return@NextStepSuggestions
                                 }
                                 // A shortcut counts as used, as when picked in the composer.
                                 step.shortcut?.let { id ->
@@ -897,8 +826,12 @@ fun ChatScreen(
                                 }
                                 submit(step.text, emptyList()) { dismiss() }
                             },
-                            onEdit = { step ->
-                                draft = step.text
+                            onEdit = { choices ->
+                                val unchanged = adding?.let { it.text == draft } ?: draft.isBlank()
+                                if (sending || !unchanged) return@NextStepSuggestions
+                                val combined = (adding ?: NextStep.Draft(shownNext.entry)).add(choices, liveSteps)
+                                nextDraft = combined
+                                draft = combined.text
                                 composerFocus.requestFocus()
                                 keyboard?.show()
                             },
@@ -921,6 +854,7 @@ fun ChatScreen(
                         onDraftChange = { next ->
                             // Typing takes over from the voice, which would overwrite it.
                             dictation.cancel()
+                            nextDraft = null
                             draft = if (next.endsWith(" ")) {
                                 val (expanded, matchedId) = settings.shortcuts.expandWithMatch(next.dropLast(1))
                                 if (matchedId != null) {
@@ -965,6 +899,11 @@ fun ChatScreen(
                                     val sentImages = pickedImages
                                     submit(if (contexts.isEmpty()) sentDraft.trim() else sentDraft, sentImages, includeContext = contexts.isNotEmpty(), typed = true) {
                                         if (contexts.isNotEmpty()) ChatDrafts.update(key) { it.copy(context = it.context - contexts.toSet()) }
+                                        // Attachments can hide the card before submission.
+                                        if (adding != null) {
+                                            NextStepDismissals.dismiss(key, adding.entry, adding.hintKeys)
+                                        }
+                                        nextDraft = null
                                         draft = draft.removePrefix(sentDraft)
                                         pickedImages = pickedImages - sentImages.toSet()
                                     }
@@ -972,8 +911,9 @@ fun ChatScreen(
                             }
                         },
                         focusRequester = composerFocus,
+                        modifier = Modifier.onFocusChanged { composerFocused = it.hasFocus },
                     )
-                    credit?.let { ChatCreditLine(it, Modifier.padding(top = 4.dp)) }
+                    ComposerReveal(credit?.takeUnless { typing }) { ChatCreditLine(it, Modifier.padding(top = 4.dp)) }
                 }
             }
         }
@@ -1020,6 +960,11 @@ fun ChatScreen(
             canFavorite = favoriteKey != null,
             isFavorite = isFavorite,
             onToggleFavorite = { toggleFavorite() },
+            inbox = meta.item?.chat?.summary?.inbox,
+            updatePush = { edit ->
+                val (client, token) = fleet.sessionFor(key.device)
+                client.editInbox(key.pane, edit, token)
+            },
             onDismiss = { showSessionSheet = false },
             onHistory = workspace?.let { ws ->
                 {
@@ -1038,13 +983,23 @@ fun ChatScreen(
     }
 
     if (showActivityPanel && transcript != null) {
-        val pullRequests by remember(fleet) {
-            fleet.state.map { it.pullRequests }.distinctUntilChanged()
-        }.collectAsState(initial = fleet.state.value.pullRequests)
+        val knownPulls by remember(fleet) {
+            fleet.state.map { it.knownPulls }.distinctUntilChanged()
+        }.collectAsState(initial = fleet.state.value.knownPulls)
+        val branchPull = workspace?.pullRequest?.url
+        val listedPulls = remember(transcript.pullRequests, branchPull) { transcript.withPullRequest(branchPull).pullRequests }
+        LaunchedEffect(listedPulls, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    fleet.refreshMentionedPulls(listedPulls.mapNotNull { it.summary(fleet.state.value.knownPulls) })
+                    kotlinx.coroutines.delay(FleetController.MENTIONED_PULLS_REFRESH_MS)
+                }
+            }
+        }
         AgentActivitySheet(
             transcript = transcript,
-            branchPullRequest = workspace?.pullRequest?.url,
-            pullRequests = pullRequests,
+            branchPullRequest = branchPull,
+            knownPulls = knownPulls,
             onDismiss = { showActivityPanel = false },
             onWatch = { showActivityPanel = false; onWatch(it) },
             onOpenPullRequest = { pull ->

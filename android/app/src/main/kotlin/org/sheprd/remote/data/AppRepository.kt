@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -44,6 +45,8 @@ import org.sheprd.model.SheprdJson
 import org.sheprd.model.TextShortcuts
 import org.sheprd.relay.SavedRelay
 import org.sheprd.terminal.TermKeysLayout
+import org.sheprd.terminal.TermPinch
+import org.sheprd.terminal.TermThemes
 import org.sheprd.voice.SpeechAccount
 
 private val Context.dataStore by preferencesDataStore(name = "sheprd_prefs")
@@ -63,6 +66,7 @@ data class UserSettings(
     val detailLines: Int = RowLines.DETAIL_DEFAULT,
     val agentSort: AgentSort = AgentSort.PRIORITY,
     val unreadOnly: Boolean = false,
+    val onlineOnly: Boolean = false,
     val effectSounds: Boolean = true,
     val haptics: Boolean = true,
     val voiceSpeaks: Boolean = true,
@@ -71,7 +75,12 @@ data class UserSettings(
     val requireBiometricLock: Boolean = false,
     val speechAccount: SpeechAccount = SpeechAccount(),
     val termKeys: TermKeysLayout = TermKeysLayout(),
-    val shortcuts: TextShortcuts = TextShortcuts(),
+    /** The terminal's text size, in points, on every terminal (`TermPinch`). */
+    val termPoints: Int = TermPinch.DEFAULT,
+    /** The terminal's colors, by `TermTheme.id`. */
+    val termTheme: String = TermThemes.named(null).id,
+    val termFont: AppFont = AppFont.MONO,
+    val shortcuts: TextShortcuts = TextShortcuts.DEFAULTS,
     val relays: List<SavedRelay> = defaultRelays,
     val githubToken: String = "",
     val githubRefreshToken: String = "",
@@ -85,8 +94,18 @@ data class UserSettings(
 ) {
     companion object {
         val defaultRelays = listOf(
-            SavedRelay("https://sfo3.relay.sheprd.org", name = "San Francisco", region = "sfo3"),
-            SavedRelay("https://ams3.relay.sheprd.org", name = "Amsterdam", region = "ams3"),
+            SavedRelay(
+                "https://sfo3.relay.sheprd.org",
+                name = "San Francisco",
+                region = "sfo3",
+                quicPin = "CwavFJ088phCb422oqSczCoLrBYTe4rOm1L5pvaSmj4",
+            ),
+            SavedRelay(
+                "https://ams3.relay.sheprd.org",
+                name = "Amsterdam",
+                region = "ams3",
+                quicPin = "EPheL3TQ_cfMtzIEHjaV1lPx2Ynm-ygKbPRJcyfoj5U",
+            ),
         )
     }
 }
@@ -121,7 +140,10 @@ internal data class AgentStartSetting(
  */
 class AppRepository(private val context: Context) {
     internal val cache = MobileCache(context.cacheDir, CoroutineScope(Dispatchers.IO))
-    private val computersFile = File(context.filesDir, "computers.json")
+    private val computersStore = ComputersStore(
+        file = File(context.filesDir, "computers.json"),
+        logWarning = { message, error -> Log.w(TAG, message, error) },
+    )
     private val homesCacheFile = File(cache.lists, "homes.json")
 
     /** The Library's first pages, previews, and opened files; cleared with the rest of the cache. */
@@ -148,6 +170,7 @@ class AppRepository(private val context: Context) {
             detailLines = p[KEY_DETAIL_LINES] ?: RowLines.DETAIL_DEFAULT,
             agentSort = p[KEY_SORT]?.let { runCatching { AgentSort.valueOf(it) }.getOrNull() } ?: AgentSort.PRIORITY,
             unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
+            onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
             effectSounds = p[KEY_SOUNDS] ?: true,
             haptics = p[KEY_HAPTICS] ?: true,
             voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -155,8 +178,11 @@ class AppRepository(private val context: Context) {
             voicePhoneLanguage = p[KEY_VOICE_LANG] ?: false,
             requireBiometricLock = p[KEY_BIOMETRIC_LOCK] ?: false,
             speechAccount = p[KEY_SPEECH]?.let { runCatching { SheprdJson.decodeFromString<SpeechAccount>(it) }.getOrNull() } ?: SpeechAccount(),
-            termKeys = p[KEY_TERM_KEYS]?.let { runCatching { SheprdJson.decodeFromString<TermKeysLayout>(it) }.getOrNull() } ?: TermKeysLayout(),
-            shortcuts = p[KEY_SHORTCUTS]?.let { runCatching { SheprdJson.decodeFromString<TextShortcuts>(it) }.getOrNull() } ?: TextShortcuts(),
+            termKeys = p[KEY_TERM_KEYS]?.let { runCatching { SheprdJson.decodeFromString<TermKeysLayout>(it).normalized() }.getOrNull() } ?: TermKeysLayout(),
+            termPoints = TermPinch.valid(p[KEY_TERM_POINTS]),
+            termTheme = TermThemes.named(p[KEY_TERM_THEME]).id,
+            termFont = termFont(p[KEY_TERM_FONT]),
+            shortcuts = p[KEY_SHORTCUTS]?.let { runCatching { SheprdJson.decodeFromString<TextShortcuts>(it) }.getOrNull() } ?: TextShortcuts.DEFAULTS,
             relays = p[KEY_RELAYS]?.let { runCatching { SheprdJson.decodeFromString(ListSerializer(SavedRelay.serializer()), it) }.getOrNull() }
                 ?: UserSettings.defaultRelays,
             githubToken = decryptSecret(p[KEY_GH_TOKEN]),
@@ -186,6 +212,7 @@ class AppRepository(private val context: Context) {
                 detailLines = p[KEY_DETAIL_LINES] ?: RowLines.DETAIL_DEFAULT,
                 agentSort = p[KEY_SORT]?.let { runCatching { AgentSort.valueOf(it) }.getOrNull() } ?: AgentSort.PRIORITY,
                 unreadOnly = p[KEY_UNREAD_ONLY] ?: false,
+                onlineOnly = p[KEY_ONLINE_ONLY] ?: false,
                 effectSounds = p[KEY_SOUNDS] ?: true,
                 haptics = p[KEY_HAPTICS] ?: true,
                 voiceSpeaks = p[KEY_VOICE_SPEAKS] ?: true,
@@ -193,8 +220,11 @@ class AppRepository(private val context: Context) {
                 voicePhoneLanguage = p[KEY_VOICE_LANG] ?: false,
                 requireBiometricLock = p[KEY_BIOMETRIC_LOCK] ?: false,
                 speechAccount = p[KEY_SPEECH]?.let { runCatching { SheprdJson.decodeFromString<SpeechAccount>(it) }.getOrNull() } ?: SpeechAccount(),
-                termKeys = p[KEY_TERM_KEYS]?.let { runCatching { SheprdJson.decodeFromString<TermKeysLayout>(it) }.getOrNull() } ?: TermKeysLayout(),
-                shortcuts = p[KEY_SHORTCUTS]?.let { runCatching { SheprdJson.decodeFromString<TextShortcuts>(it) }.getOrNull() } ?: TextShortcuts(),
+                termKeys = p[KEY_TERM_KEYS]?.let { runCatching { SheprdJson.decodeFromString<TermKeysLayout>(it).normalized() }.getOrNull() } ?: TermKeysLayout(),
+                termPoints = TermPinch.valid(p[KEY_TERM_POINTS]),
+                termTheme = TermThemes.named(p[KEY_TERM_THEME]).id,
+                termFont = termFont(p[KEY_TERM_FONT]),
+                shortcuts = p[KEY_SHORTCUTS]?.let { runCatching { SheprdJson.decodeFromString<TextShortcuts>(it) }.getOrNull() } ?: TextShortcuts.DEFAULTS,
                 relays = p[KEY_RELAYS]?.let { runCatching { SheprdJson.decodeFromString(ListSerializer(SavedRelay.serializer()), it) }.getOrNull() }
                     ?: UserSettings.defaultRelays,
                 githubToken = decryptSecret(p[KEY_GH_TOKEN]),
@@ -220,6 +250,7 @@ class AppRepository(private val context: Context) {
             p[KEY_DETAIL_LINES] = next.detailLines
             p[KEY_SORT] = next.agentSort.name
             p[KEY_UNREAD_ONLY] = next.unreadOnly
+            p[KEY_ONLINE_ONLY] = next.onlineOnly
             p[KEY_SOUNDS] = next.effectSounds
             p[KEY_HAPTICS] = next.haptics
             p[KEY_VOICE_SPEAKS] = next.voiceSpeaks
@@ -227,6 +258,9 @@ class AppRepository(private val context: Context) {
             p[KEY_VOICE_LANG] = next.voicePhoneLanguage
             p[KEY_BIOMETRIC_LOCK] = next.requireBiometricLock
             p[KEY_SPEECH] = SheprdJson.encodeToString(SpeechAccount.serializer(), next.speechAccount)
+            p[KEY_TERM_POINTS] = next.termPoints
+            p[KEY_TERM_THEME] = next.termTheme
+            p[KEY_TERM_FONT] = next.termFont.name
             p[KEY_TERM_KEYS] = SheprdJson.encodeToString(TermKeysLayout.serializer(), next.termKeys)
             p[KEY_SHORTCUTS] = SheprdJson.encodeToString(TextShortcuts.serializer(), next.shortcuts)
             p[KEY_RELAYS] = SheprdJson.encodeToString(ListSerializer(SavedRelay.serializer()), next.relays)
@@ -284,16 +318,16 @@ class AppRepository(private val context: Context) {
         return next
     }
 
-    fun loadComputers(): List<Computer> = runCatching {
-        if (!computersFile.exists()) emptyList()
-        else SheprdJson.decodeFromString(ListSerializer(Computer.serializer()), computersFile.readText())
-    }.getOrDefault(emptyList())
+    fun loadComputers(): List<Computer> = computersStore.load()
 
     fun saveComputers(list: List<Computer>) {
-        runCatching {
-            computersFile.writeText(SheprdJson.encodeToString(ListSerializer(Computer.serializer()), list))
-        }
+        computersStore.save(list)
     }
+
+    internal fun <R> mutateComputers(
+        fallback: List<Computer>? = null,
+        transform: (List<Computer>) -> Pair<List<Computer>, R>,
+    ): R? = computersStore.mutate(fallback = fallback, transform = transform)
 
     fun loadCachedHomes(): Map<String, Home> = runCatching {
         if (!homesCacheFile.exists()) emptyMap()
@@ -303,7 +337,13 @@ class AppRepository(private val context: Context) {
     fun saveCachedHomes(homes: Map<String, Home>) {
         runCatching {
             cache.lists.mkdirs()
-            homesCacheFile.writeText(SheprdJson.encodeToString(MapSerializer(String.serializer(), Home.serializer()), homes))
+            val encoded = SheprdJson.encodeToString(MapSerializer(String.serializer(), Home.serializer()), homes)
+            val tmp = File(homesCacheFile.parentFile, "${homesCacheFile.name}.tmp")
+            tmp.writeText(encoded)
+            if (!tmp.renameTo(homesCacheFile)) {
+                homesCacheFile.writeText(encoded)
+                tmp.delete()
+            }
         }
     }
 
@@ -358,6 +398,7 @@ class AppRepository(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "SheprdRepo"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val GITHUB_WRAP_KEY_ALIAS = "sheprd_github_wrap_v1"
         private const val SECRET_FORMAT_AES_GCM: Byte = 1
@@ -375,6 +416,7 @@ class AppRepository(private val context: Context) {
         private val KEY_DETAIL_LINES = intPreferencesKey("detail_lines")
         private val KEY_SORT = stringPreferencesKey("agent_sort")
         private val KEY_UNREAD_ONLY = booleanPreferencesKey("unread_only")
+        private val KEY_ONLINE_ONLY = booleanPreferencesKey("home_online_only")
         private val KEY_SOUNDS = booleanPreferencesKey("effect_sounds")
         private val KEY_HAPTICS = booleanPreferencesKey("haptics")
         private val KEY_VOICE_SPEAKS = booleanPreferencesKey("voice_speaks")
@@ -383,6 +425,12 @@ class AppRepository(private val context: Context) {
         private val KEY_BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         private val KEY_SPEECH = stringPreferencesKey("speech_account")
         private val KEY_TERM_KEYS = stringPreferencesKey("term_keys")
+        private val KEY_TERM_POINTS = intPreferencesKey("term_points")
+        private val KEY_TERM_THEME = stringPreferencesKey("term_theme")
+        private val KEY_TERM_FONT = stringPreferencesKey("term_font")
+
+        /** A saved terminal font, or the default for one this build does not have. */
+        internal fun termFont(saved: String?): AppFont = AppFont.entries.firstOrNull { it.name == saved && it.isMonospace } ?: AppFont.MONO
         private val KEY_SHORTCUTS = stringPreferencesKey("text_shortcuts")
         private val KEY_RELAYS = stringPreferencesKey("saved_relays")
         private val KEY_GH_TOKEN = stringPreferencesKey("github_token")

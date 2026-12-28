@@ -1,5 +1,5 @@
 //! `chat`: the native views of `herdr-acp` chats over their panes.
-use super::{Args, ChatRailCommand, CliError, Switch, unknown};
+use super::{Args, ChatRailCommand, CliError, Switch, duration, unknown};
 use std::ffi::OsString;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,11 +19,22 @@ pub enum ChatCommand {
         pane: Option<String>,
         /// A brief it starts with, as another agent's first prompt.
         brief: Option<BriefSource>,
+        no_push: bool,
     },
     NewSpace {
         agent: Option<sheprd_chat_protocol::Agent>,
         label: String,
         brief: Option<BriefSource>,
+        no_push: bool,
+        /// The host to create the space on, by ID or label; absent, the
+        /// caller's.
+        host: Option<String>,
+    },
+    /// Tell a chat the caller's chat started something more.
+    Message {
+        /// The pane it runs in, or its endpoint id.
+        pane: String,
+        text: BriefSource,
     },
     /// List the earlier sessions of a project a chat can continue, or
     /// continue one, by its session id, in a new chat tab.
@@ -58,6 +69,12 @@ pub enum ChatCommand {
         /// The pane, else the caller's own.
         pane: Option<String>,
     },
+    /// Turn Auto on or off in a pane's chat.
+    Auto {
+        switch: Switch,
+        /// The pane, else the caller's own.
+        pane: Option<String>,
+    },
     /// Mark a pane's agent unread (`On`) or read (`Off`).
     Unread {
         switch: Switch,
@@ -67,6 +84,9 @@ pub enum ChatCommand {
     /// The pull requests the caller's chat lists in its rail, as the agent
     /// of that chat.
     PullRequests(ChatPrCommand),
+    /// What the caller's chat watches to wake its agent, as the agent of
+    /// that chat.
+    Watch(ChatWatchCommand),
     /// Agent-authored panels in the caller's chat right sidebar.
     Rail(ChatRailCommand),
     /// Open voice mode over a pane's chat (`On`), or end it (`Off`).
@@ -112,6 +132,30 @@ fn brief(args: &mut Args) -> Result<Option<BriefSource>, CliError> {
     }
 }
 
+/// `chat watch`: what wakes the caller's chat's agent on its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatWatchCommand {
+    List,
+    /// Watch the pull request at `url`; `each` also wakes the agent for
+    /// every check that passes.
+    PullRequest {
+        url: String,
+        each: bool,
+    },
+    /// Wake the agent once CPU use averages under `below` percent over
+    /// `seconds`.
+    Cpu {
+        below: u8,
+        seconds: u32,
+    },
+    /// Stop watching the pull request at `url`, or everything.
+    Stop {
+        url: Option<String>,
+    },
+    /// Stop waiting for the CPU.
+    StopCpu,
+}
+
 /// `chat pr`: read or add to the pull requests the caller's chat lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatPrCommand {
@@ -119,6 +163,12 @@ pub enum ChatPrCommand {
     /// Add the pull request at `url`, one the chat did not see `gh` change.
     Add {
         url: String,
+    },
+    /// Print what was written on the pull request at `url` by those the
+    /// project trusts, or by everyone else when `outside`.
+    Comments {
+        url: String,
+        outside: bool,
     },
 }
 
@@ -128,6 +178,21 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
     };
     let switch = match verb.to_str() {
         Some("status" | "list") => return Ok(ChatCommand::Status),
+        Some("push") => {
+            use sheprd_chat_protocol::inbox::Action;
+            let pane = args.text_option("--pane")?;
+            let action = match args.optional_text()?.as_deref() {
+                None => None,
+                Some("on") => Some(Action::UnmutePush),
+                Some("off") => Some(Action::MutePush),
+                _ => return Err(CliError::InvalidValue("chat push")),
+            };
+            return Ok(ChatCommand::Inbox {
+                pane,
+                action,
+                until_ms: None,
+            });
+        }
         Some("inbox") => {
             use sheprd_chat_protocol::inbox::Action;
             let pane = args.text_option("--pane")?;
@@ -145,6 +210,15 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                 Some("wake" | "reopen") => Some(Action::Wake),
                 Some("undo") => Some(Action::Undo),
                 Some("cancel") => Some(Action::Cancel),
+                Some("failover") => {
+                    let agent = args
+                        .optional_text()?
+                        .ok_or(CliError::InvalidValue("AGENT"))?
+                        .to_ascii_lowercase()
+                        .parse()
+                        .map_err(|_| CliError::InvalidValue("AGENT"))?;
+                    Some(Action::RequestFailover(agent))
+                }
                 _ => return Err(CliError::InvalidValue("chat inbox")),
             };
             if (action == Some(Action::Snooze)) != until_ms.is_some() {
@@ -168,11 +242,20 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
             });
         }
         Some("pr") => return pull_requests(args).map(ChatCommand::PullRequests),
+        Some("watch") => return watch(args).map(ChatCommand::Watch),
         Some("rail") => return super::rail::rail(args).map(ChatCommand::Rail),
         Some("new") => {
             let pane = args.text_option("--pane")?;
             let space = args.text_option("--new-space")?;
+            let host = args.text_option("--host")?;
+            let no_push = args.flag("--no-push");
             let brief = brief(args)?;
+            if no_push && brief.is_none() {
+                return Err(CliError::MissingArgument {
+                    command: "chat new --no-push",
+                    what: "--prompt or --prompt-file",
+                });
+            }
             let agent = args
                 .optional_text()?
                 .map(|agent| agent.parse())
@@ -186,9 +269,31 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                     agent,
                     label,
                     brief,
+                    no_push,
+                    host,
                 });
             }
-            return Ok(ChatCommand::New { agent, pane, brief });
+            if host.is_some() {
+                return Err(CliError::MissingArgument {
+                    command: "chat new --host",
+                    what: "--new-space",
+                });
+            }
+            return Ok(ChatCommand::New {
+                agent,
+                pane,
+                brief,
+                no_push,
+            });
+        }
+        Some("message") => {
+            let missing = |what| CliError::MissingArgument {
+                command: "chat message",
+                what,
+            };
+            let pane = args.text_option("--pane")?.ok_or(missing("--pane ID"))?;
+            let text = brief(args)?.ok_or(missing("--prompt or --prompt-file"))?;
+            return Ok(ChatCommand::Message { pane, text });
         }
         Some("resume") => {
             let pane = args.text_option("--pane")?;
@@ -211,6 +316,10 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
         Some("favorite") => {
             let (switch, pane) = pane_switch(args, "chat favorite")?;
             return Ok(ChatCommand::Favorite { switch, pane });
+        }
+        Some("auto") => {
+            let (switch, pane) = pane_switch(args, "chat auto")?;
+            return Ok(ChatCommand::Auto { switch, pane });
         }
         Some("unread") => {
             let (switch, pane) = pane_switch(args, "chat unread")?;
@@ -274,15 +383,75 @@ fn pull_requests(args: &mut Args) -> Result<ChatPrCommand, CliError> {
     let Some(verb) = args.verb() else {
         return Ok(ChatPrCommand::List);
     };
+    let url = |args: &mut Args| {
+        let url = args.required_text("a pull request URL")?;
+        // Refused here, before anything reaches the chat or GitHub.
+        sheprd_chat_protocol::PullRequest::parse(url.trim())
+            .map(|_| url)
+            .ok_or(CliError::InvalidValue("URL"))
+    };
     match verb.to_str() {
         Some("list") => Ok(ChatPrCommand::List),
-        Some("add") => {
-            let url = args.required_text("a pull request URL")?;
-            // Refused here, before anything reaches the chat.
-            sheprd_chat_protocol::PullRequest::parse(url.trim())
-                .ok_or(CliError::InvalidValue("URL"))?;
-            Ok(ChatPrCommand::Add { url })
+        Some("add") => Ok(ChatPrCommand::Add { url: url(args)? }),
+        Some("comments") => {
+            let outside = args.flag("--outside");
+            Ok(ChatPrCommand::Comments {
+                url: url(args)?,
+                outside,
+            })
         }
         _ => Err(unknown("chat pr", verb)),
+    }
+}
+
+fn watch(args: &mut Args) -> Result<ChatWatchCommand, CliError> {
+    let Some(verb) = args.verb() else {
+        return Ok(ChatWatchCommand::List);
+    };
+    // Refused here, before anything reaches the chat.
+    let valid = |url: &str| {
+        sheprd_chat_protocol::PullRequest::parse(url.trim())
+            .map(|_| ())
+            .ok_or(CliError::InvalidValue("URL"))
+    };
+    match verb.to_str() {
+        Some("list") => Ok(ChatWatchCommand::List),
+        Some("pr") => {
+            let each = args.flag("--each");
+            let url = args.required_text("a pull request URL")?;
+            valid(&url)?;
+            Ok(ChatWatchCommand::PullRequest { url, each })
+        }
+        Some("cpu") => {
+            use sheprd_chat_protocol::cpu_watch;
+            let below =
+                args.number("--below", cpu_watch::BELOW)?
+                    .ok_or(CliError::MissingArgument {
+                        command: "chat watch cpu",
+                        what: "--below PERCENT",
+                    })?;
+            let seconds = args
+                .text_option("--for")?
+                .map(|text| {
+                    duration(&text)
+                        .and_then(|seconds| u32::try_from(seconds).ok())
+                        .filter(|seconds| cpu_watch::SECONDS.contains(seconds))
+                        .ok_or(CliError::InvalidValue("--for (10s to 1h)"))
+                })
+                .transpose()?
+                .unwrap_or(cpu_watch::DEFAULT_SECONDS);
+            Ok(ChatWatchCommand::Cpu { below, seconds })
+        }
+        Some("stop") => {
+            let url = args.optional_text()?;
+            if url.as_deref() == Some("cpu") {
+                return Ok(ChatWatchCommand::StopCpu);
+            }
+            if let Some(url) = &url {
+                valid(url)?;
+            }
+            Ok(ChatWatchCommand::Stop { url })
+        }
+        _ => Err(unknown("chat watch", verb)),
     }
 }

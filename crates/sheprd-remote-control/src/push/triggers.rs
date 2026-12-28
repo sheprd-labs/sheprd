@@ -9,8 +9,8 @@ use super::{
 use crate::control::shortcuts::TextShortcuts;
 use serde::{Deserialize, Serialize};
 use sheprd_chat_protocol::{
-    Change, EntryKind, NoticeLevel, Permission, Status, Transcript, TurnEnd, TurnSummary,
-    next_step, shortcut_hint,
+    Author, Change, Digest, EntryKind, NoticeLevel, Permission, Status, Transcript, TurnEnd,
+    TurnSummary, next_step, shortcut_hint,
 };
 
 /// The most characters of chat text an excerpt shows.
@@ -32,7 +32,7 @@ pub(crate) struct Chat<'a> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Privacy {
-    /// Only a meaningful workspace name and the status.
+    /// Only a meaningful workspace name, else the agent's, and the status.
     Generic,
     /// Also a short excerpt: the question, the error, or the answer's end.
     #[default]
@@ -110,7 +110,11 @@ pub(crate) struct Notification {
 
 impl Notification {
     pub(super) fn outcome(chat: &Chat<'_>, kind: Kind, headline: &str, status: &str) -> Self {
-        let (title, body) = summary(chat.workspace, headline, status);
+        let (title, body) = summary(chat, headline, status);
+        Self::alert(chat, kind, title, body)
+    }
+
+    pub(super) fn alert(chat: &Chat<'_>, kind: Kind, title: String, body: String) -> Self {
         Self {
             body,
             clear: false,
@@ -176,6 +180,9 @@ impl Notification {
                 shortcuts
                     .named_by(step)
                     .map(|shortcut| shortcut.text.trim())
+            } else if sheprd_chat_protocol::run_step::parse(step).is_some() {
+                // A notification's button only sends words.
+                None
             } else {
                 Some(step.as_str())
             }
@@ -267,6 +274,12 @@ pub(crate) fn decide(
     change: &Change,
     privacy: Privacy,
 ) -> Option<Notification> {
+    // Silent clears must still dismiss a question shown before muting.
+    if before.inbox.is_some_and(|s| s.push_enabled == Some(false))
+        && !matches!(change, Change::PermissionResolved { .. })
+    {
+        return None;
+    }
     let shown = privacy == Privacy::Excerpt;
     match change {
         Change::PermissionAsked { permission } => {
@@ -350,8 +363,23 @@ fn turn_ended(
         TurnEnd::Other => "Stopped",
     };
     let shown = privacy == Privacy::Excerpt;
-    let this_turn = this_turns_answer(before);
+    let mut entries = this_turn_entries(before);
+    let this_turn = entries.find_map(|kind| match kind {
+        EntryKind::Agent { text } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    });
     let wizz = this_turn.is_some_and(wizzes);
+    let update = Digest::of_running_turn(before);
+    // Some checks passed and others still run: nothing to look at yet. The
+    // chat and its row say so; the end of the checks alerts.
+    if summary.end == TurnEnd::Done
+        && !wizz
+        && update
+            .as_ref()
+            .is_some_and(|update| update.passing.is_some())
+    {
+        return None;
+    }
     let next = this_turn
         .filter(|_| shown)
         .map(next_steps)
@@ -360,15 +388,45 @@ fn turn_ended(
         .filter(|_| shown)
         .map(|text| verdict(&without_directives(text)))
         .unwrap_or_default();
-    let headline = if shown && answer.is_empty() {
-        chat.task_title()
+    let mut ended = if shown && summary.end == TurnEnd::Done {
+        let result = if answer.is_empty() {
+            // The final message can be just a separate suggestion or
+            // effect. Only look back through adjacent reply fragments.
+            entries
+                // pictures_before inserts linked images after their reply.
+                .filter(|kind| {
+                    !matches!(
+                        kind,
+                        EntryKind::Image {
+                            author: Author::Agent,
+                            ..
+                        }
+                    )
+                })
+                .take(3)
+                .map_while(|kind| match kind {
+                    EntryKind::Agent { text } => Some(verdict(&without_directives(text))),
+                    _ => None,
+                })
+                .find(|line| !line.is_empty())
+                .unwrap_or_else(|| super::finish::last_edit(before))
+        } else {
+            answer
+        };
+        let ended = Notification::finished(chat, Kind::TurnEnded, chat.task_title(), &result);
+        match &update {
+            Some(update) => ended.about(update, &result),
+            None => ended,
+        }
     } else {
-        &answer
+        let headline = if shown && answer.is_empty() {
+            chat.task_title()
+        } else {
+            &answer
+        };
+        Notification::outcome(chat, Kind::TurnEnded, headline, status)
     };
-    let ended = Notification {
-        next,
-        ..Notification::outcome(chat, Kind::TurnEnded, headline, status)
-    };
+    ended.next = next;
     // Whether it asked is no part of what was said: a generic push buzzes too.
     Some(if wizz {
         Notification {
@@ -381,18 +439,14 @@ fn turn_ended(
     })
 }
 
-/// The agent's last answer since the user last spoke, if the turn that
-/// ends wrote one.
-fn this_turns_answer(transcript: &Transcript) -> Option<&str> {
+/// Newest first, never crossing into another prompt or turn.
+pub(super) fn this_turn_entries(transcript: &Transcript) -> impl Iterator<Item = &EntryKind> {
     transcript
         .entries
         .iter()
         .rev()
-        .take_while(|entry| !matches!(entry.kind, EntryKind::User { .. } | EntryKind::Turn(_)))
-        .find_map(|entry| match &entry.kind {
-            EntryKind::Agent { text } if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        })
+        .map(|entry| &entry.kind)
+        .take_while(|kind| !matches!(kind, EntryKind::User { .. } | EntryKind::Turn(_)))
 }
 
 impl Chat<'_> {
@@ -400,6 +454,7 @@ impl Chat<'_> {
         let title = self.title.trim();
         if title.eq_ignore_ascii_case(self.agent)
             || sheprd_chat_protocol::naming::generated_workspace(title)
+            || sheprd_chat_protocol::Automatic::titled(title)
         {
             return "";
         }
@@ -407,19 +462,25 @@ impl Chat<'_> {
     }
 }
 
-/// Keep status visible even when the workspace is long. A private or
-/// empty result falls back to the workspace and status alone.
-pub(super) fn summary(workspace: &str, headline: &str, status: &str) -> (String, String) {
+pub(super) fn workspace_name(workspace: &str) -> String {
     let workspace = workspace.trim();
-    let name = if sheprd_chat_protocol::naming::generated_workspace(workspace) {
+    if sheprd_chat_protocol::naming::generated_workspace(workspace) {
         String::new()
     } else {
         sheprd_chat_protocol::naming::prompt_title(workspace, 32).unwrap_or_default()
-    };
+    }
+}
+
+/// Keep status visible even when the workspace is long. A private or
+/// empty result falls back to the workspace and status alone, or to the
+/// agent when the workspace has no name worth showing: a status by itself
+/// says nothing about who sent it.
+fn summary(chat: &Chat<'_>, headline: &str, status: &str) -> (String, String) {
+    let name = workspace_name(chat.workspace);
     let title = sentences(headline);
     if title.is_empty() || title == name || title.eq_ignore_ascii_case(status) {
         return if name.is_empty() {
-            (status.to_owned(), String::new())
+            (sentences(chat.agent), status.to_owned())
         } else {
             (name, status.to_owned())
         };

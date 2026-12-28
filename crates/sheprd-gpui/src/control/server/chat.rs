@@ -45,7 +45,13 @@ pub(super) fn serve(call: Call<ChatOp>, cx: &mut App) -> Response {
             agent,
             pane,
             prompt: None,
+            no_push: false,
         } => start_new(&caller, agent, Destination::Tab(pane), None, cx).answer(cx),
+        ChatOp::New {
+            prompt: None,
+            no_push: true,
+            ..
+        } => Response::error(ErrorCode::InvalidRequest, "A muted launch requires a brief"),
         ChatOp::NewSpace { .. } => Response::error(
             ErrorCode::Failed,
             "A new space is answered once its chat tab opens",
@@ -62,22 +68,9 @@ pub(super) fn serve(call: Call<ChatOp>, cx: &mut App) -> Response {
             ErrorCode::Failed,
             "A resume is answered by the parked server",
         ),
-        ChatOp::Convert { pane } => {
-            let pane = pane.or_else(|| callers_pane(&caller));
-            in_window(&caller, cx, move |view, _, cx| {
-                match view.convert_to_chat(pane.as_deref()) {
-                    Ok((pane_id, agent)) => {
-                        cx.notify();
-                        Response::Chat {
-                            reply: Reply::Converting {
-                                agent: agent.name().into(),
-                                pane_id,
-                            },
-                        }
-                    }
-                    Err(error) => Response::error(convert_code(&error), error.to_string()),
-                }
-            })
+        // Parked by `serve_parked` until the agent has moved or stayed.
+        ChatOp::Convert { .. } => {
+            Response::error(ErrorCode::Failed, "A move is answered by the parked server")
         }
         ChatOp::Commands { pane } => in_window(&caller, cx, |view, window, cx| {
             let Some(pane_id) = target_pane(&caller, pane, view, window, cx) else {
@@ -108,12 +101,13 @@ pub(super) fn serve(call: Call<ChatOp>, cx: &mut App) -> Response {
             let suggestions = crate::chat::next_steps::with_history(
                 chat.session.transcript(),
                 &shortcuts,
-                &view.chat_recommendations(chat),
+                &view.chat_recommendations(chat, cx),
             )
             .into_iter()
             .map(|row| crate::control::protocol::chat::SuggestionInfo {
                 label: row.chip.label,
                 shortcut: row.chip.shortcut,
+                run: row.chip.run,
                 sent: row.sent,
             })
             .collect();
@@ -177,6 +171,39 @@ pub(super) fn serve(call: Call<ChatOp>, cx: &mut App) -> Response {
                 reply: Reply::Favorite {
                     pane_id: pane,
                     favorite,
+                },
+            }
+        }),
+        ChatOp::Auto { switch, pane } => in_window(&caller, cx, |view, window, cx| {
+            let Some(pane_id) = target_pane(&caller, pane, view, window, cx) else {
+                return Response::error(ErrorCode::InvalidRequest, "Name a pane with --pane");
+            };
+            let Some(chat) = view.chats.pane(&pane_id).filter(|chat| chat.available()) else {
+                return not_found(format!("Pane {pane_id} has no available chat"));
+            };
+            let was = chat.autopilot.enabled();
+            let on = switch.apply(was);
+            // A chat's own agent may turn Auto off but never on: turning it
+            // off and on again would reset its step limit and stops.
+            if on && callers_pane(&caller).as_deref() == Some(pane_id.as_str()) {
+                return Response::error(
+                    ErrorCode::Unsupported,
+                    "A chat's own agent cannot turn its Auto on; the person does that",
+                );
+            }
+            // Asking again for the state it is in changes nothing, so the
+            // step count and any stop stay.
+            // A script never clears the step limit or a stop, whoever it
+            // claims to be.
+            view.choose_chat_autopilot(&pane_id, on, was, cx);
+            let status = view.chats.pane(&pane_id).and_then(|chat| {
+                crate::chat::autopilot_status(&chat.autopilot.phase(), chat.autopilot.steps())
+            });
+            Response::Chat {
+                reply: Reply::Auto {
+                    pane_id,
+                    on,
+                    status,
                 },
             }
         }),
@@ -285,7 +312,8 @@ pub(super) fn serve(call: Call<ChatOp>, cx: &mut App) -> Response {
 #[derive(Clone)]
 enum Destination {
     Tab(Option<String>),
-    Space(String),
+    /// A new space with this label, on the named host or else the caller's.
+    Space(String, Option<String>),
 }
 
 struct Opening {
@@ -403,13 +431,18 @@ fn start_new(
             .as_ref()
             .filter(|(own, _)| *own == agent)
             .map(|(_, settings)| settings);
+        let creator = own
+            .as_deref()
+            .and_then(|key| view.chats.launching_chat(key))
+            .map(|pane| pane.target.endpoint.clone());
         let beside = match destination {
             Destination::Tab(pane) => pane.or(own),
-            Destination::Space(label) => {
-                let space = match spaces::ChatSpace::plan(view, caller, label, cx) {
+            Destination::Space(label, host) => {
+                let space = match spaces::ChatSpace::plan(view, caller, label, host, cx) {
                     Ok(space) => space,
                     Err(response) => return Started::Answered(response),
                 };
+                view.chats.creator = creator;
                 view.chats.brief = brief;
                 // Prepare before saving a space. A remote brief may need a copy
                 // and a retry, and neither attempt should leave a placeholder.
@@ -421,6 +454,7 @@ fn start_new(
                             .start(view, spawn, window, cx)
                             .map_err(Started::Answered)
                     });
+                view.chats.creator = None;
                 view.chats.brief = None;
                 let wait = match result {
                     Ok(wait) => wait,
@@ -439,6 +473,7 @@ fn start_new(
             .is_none()
             .then(|| view.core_chat_group_tab(None, cx))
             .flatten();
+        view.chats.creator = creator;
         view.chats.brief = brief;
         let started = if let Some(key) = beside
             .as_deref()
@@ -454,6 +489,7 @@ fn start_new(
                 None => view.start_chat_with_focus(agent, beside.as_deref(), carry, false),
             }
         };
+        view.chats.creator = None;
         view.chats.brief = None;
         match started {
             Ok(()) => {
@@ -520,31 +556,37 @@ pub(super) fn serve_parked(
     if let ChatOp::Switch { agent, model, pane } = op {
         return switch::serve_parked(caller, agent, model, pane, incoming, watches, cx);
     }
+    if let ChatOp::Convert { pane } = op {
+        return convert::serve_parked(&caller, pane, incoming, watches, cx);
+    }
     let timeout = Duration::from_secs(op.wait_seconds());
-    let (agent, destination, prompt) = match op {
+    let (agent, destination, prompt, no_push) = match op {
         ChatOp::New {
             agent,
             pane,
             prompt: Some(prompt),
-        } => (agent, Destination::Tab(pane), Some(prompt)),
+            no_push,
+        } => (agent, Destination::Tab(pane), Some(prompt), no_push),
         ChatOp::NewSpace {
             agent,
             label,
             prompt,
-        } => (agent, Destination::Space(label), prompt),
+            no_push,
+            host,
+        } => (agent, Destination::Space(label, host), prompt, no_push),
         op => {
             incoming.respond(serve(Call { caller, op }, cx));
             return;
         }
     };
-    if prompt.as_deref().is_some_and(|text| !valid_brief(text)) {
+    if (no_push && prompt.is_none()) || prompt.as_deref().is_some_and(|text| !valid_brief(text)) {
         incoming.respond(Response::error(
             ErrorCode::InvalidRequest,
             format!("A brief is text of at most {MAX_BRIEF} bytes"),
         ));
         return;
     }
-    let written = prompt.map(|prompt| write_brief(&caller, prompt, cx));
+    let written = prompt.map(|prompt| write_brief(&caller, prompt, no_push, cx));
     let mut opening: Option<Box<Opening>> = None;
     let mut copied: Option<brief_copy::Slot> = None;
     let abandon = brief_copy::Abandon::default();
@@ -580,12 +622,12 @@ pub(super) fn serve_parked(
     );
 }
 
-fn write_brief(caller: &Caller, prompt: String, cx: &mut App) -> brief_copy::Slot {
+fn write_brief(caller: &Caller, prompt: String, no_push: bool, cx: &mut App) -> brief_copy::Slot {
     let parent = callers_pane(caller).and_then(|key| {
         let handle = window_for(caller, cx).ok()?;
         handle
             .read_with(cx, |view, _| {
-                let pane = view.chats.pane(&key)?;
+                let pane = view.chats.launching_chat(&key)?;
                 let transcript = pane.session.transcript();
                 let turn = transcript.turn?;
                 Some(transcript.delegated_brief().map_or_else(
@@ -607,6 +649,7 @@ fn write_brief(caller: &Caller, prompt: String, cx: &mut App) -> brief_copy::Slo
             // the host's before a copy goes there.
             let mut brief = Brief::write(&prompt, None)?;
             brief.parent = parent;
+            brief.no_push = no_push;
             if let Some(owner) = &brief.parent {
                 let task = sheprd_chat_protocol::brief::DelegatedTask::new(owner.clone(), &prompt);
                 brief.report_launch(Some(task.label));
@@ -621,7 +664,7 @@ fn write_brief(caller: &Caller, prompt: String, cx: &mut App) -> brief_copy::Slo
 /// The caller's own pane, as chats key it: its Herdr pane, or its
 /// herdr-core terminal as `core:t7`, so a caller in one moves its own
 /// terminal's agent rather than Herdr 1's focused pane.
-fn callers_pane(caller: &Caller) -> Option<String> {
+pub(super) fn callers_pane(caller: &Caller) -> Option<String> {
     crate::control::origin(caller.pane_id.as_deref(), caller.terminal_id.as_deref())
         .map(std::borrow::Cow::into_owned)
 }
@@ -650,50 +693,8 @@ fn start_code(error: &crate::chat::StartError) -> ErrorCode {
     }
 }
 
-/// How an agent that did not move is reported to the caller.
-fn convert_code(error: &crate::chat::ConvertError) -> ErrorCode {
-    use crate::chat::ConvertError;
-    use sheprd_client::herdr::convert;
-    match error {
-        ConvertError::Program(error) => start_code(error),
-        ConvertError::Convert(
-            convert::Error::Line
-            | convert::Error::NoCoreSession(_)
-            | convert::Error::NoSession(_)
-            | convert::Error::NoShell(_)
-            | convert::Error::Unknown(_)
-            | convert::Error::Unsupported(_),
-        )
-        | ConvertError::Disabled
-        | ConvertError::HostProgram(_)
-        | ConvertError::NoHome
-        | ConvertError::NotReachable => ErrorCode::Unsupported,
-        ConvertError::Convert(
-            convert::Error::AlreadyChat
-            | convert::Error::FolderGone(_)
-            | convert::Error::NoAgent
-            | convert::Error::NotRunning(_),
-        ) => ErrorCode::NotFound,
-        ConvertError::AlreadyConverting
-        | ConvertError::Claimed
-        | ConvertError::Convert(convert::Error::Busy(_)) => ErrorCode::Busy,
-        ConvertError::Convert(
-            convert::Error::Moved | convert::Error::StillRunning(_) | convert::Error::Stopped,
-        )
-        | ConvertError::Answer(_)
-        | ConvertError::Core(_)
-        | ConvertError::Existing(_)
-        | ConvertError::NotConnected
-        | ConvertError::Remote(_)
-        | ConvertError::Stale
-        | ConvertError::Type(_)
-        | ConvertError::Worker(_) => ErrorCode::Failed,
-        #[cfg(feature = "tmux")]
-        ConvertError::Tmux(_) => ErrorCode::Failed,
-    }
-}
-
 mod brief_copy;
+mod convert;
 mod inbox;
 mod resume;
 mod switch;
@@ -736,6 +737,10 @@ mod info {
                     }
                 };
                 ChatInfo {
+                    creator_pane_id: view
+                        .chats
+                        .creator_of(chat)
+                        .map(|parent| parent.target.pane_id.clone()),
                     backend: Some(backend.name().into()),
                     service: match transcript.service {
                         Some(sheprd_chat_protocol::ChatService::T3Code) => Some("t3_code".into()),

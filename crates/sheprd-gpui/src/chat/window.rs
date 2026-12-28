@@ -24,6 +24,19 @@ pub(super) mod space_title;
 mod submit;
 pub(super) mod visuals;
 
+// A normal body render already drew current times. Check once per second
+// even when no turn is running, and catch up when a hidden window returns.
+fn clock_due(last: &mut Option<Instant>, now: Instant, visible: bool) -> bool {
+    if !visible
+        || last
+            .is_some_and(|at| now.saturating_duration_since(at) < std::time::Duration::from_secs(1))
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 impl SheprdWindow {
     /// Runs every tick: attaches to the selected daemon's chat panes when it
     /// is local, applies what their programs sent, and keeps each composer
@@ -148,8 +161,10 @@ impl SheprdWindow {
         }
         self.poll_chat_restore(enabled, route.as_ref(), cx);
         self.poll_chat_start(cx);
+        self.poll_launched_chats(cx);
         self.poll_chat_convert(cx);
         self.poll_chat_auto_convert(now);
+        self.poll_chat_autopilot(now, cx);
         self.chats.set_selected_route(route.clone());
         self.chats
             .set_cache_enabled(super::cache::TranscriptCache::is_enabled(cx));
@@ -194,6 +209,7 @@ impl SheprdWindow {
         changed |= self.name_generated_core_spaces(cx);
         changed |= self.poll_chat_audio(shown, cx);
         changed |= self.poll_chat_voice(shown, window, cx);
+        changed |= self.poll_chat_dictation(shown, cx);
         self.sync_chat_interactions(window, cx);
         self.poll_chat_components(window, cx);
         self.chats.log_focused_attachment(
@@ -222,7 +238,7 @@ impl SheprdWindow {
         }
         self.prepare_chat_visuals(window, cx);
         let font = self.chat_font();
-        let theme = self.theme.clone();
+        let theme = &self.theme;
         let shortcuts = crate::text_shortcuts::Store::current(cx);
         let resume = self.can_resume_chat();
         // What a composer about to be made starts with: the draft its chat
@@ -277,6 +293,8 @@ impl SheprdWindow {
                         pane.draft_seen = Some(*version);
                         pane.shared_draft.restored(text);
                     }
+                    let remember = !super::view::sign_in::wants_code(pane);
+                    composer.update(cx, |input, _| input.reset_history(remember));
                     pane.composer_typed = Some(cx.subscribe_in(
                         &composer,
                         window,
@@ -284,14 +302,19 @@ impl SheprdWindow {
                             if let Some(pane) = this.chats.pane_mut(&pane_id) {
                                 pane.palette.dismissed = false;
                                 if pane.menu.is_none() {
+                                    if !pane.has_slash_query(cx) {
+                                        pane.palette.inline_category = None;
+                                    }
                                     pane.reset_palette_selection();
                                 }
                             }
+                            cx.notify();
                             this.save_chat_draft(&pane_id, cx);
                             this.shared_draft_typed(&pane_id, cx);
                             this.close_chat_menu_on_typing(&pane_id, window, cx);
                         },
                     ));
+                    pane.composer_hint = None;
                     pane.composer = Some(composer.clone());
                     composer
                 }
@@ -303,14 +326,15 @@ impl SheprdWindow {
                 Status::Exited { restarts: true, .. }
             )
             .then(|| pane.session.transcript().agent.clone());
+            pane.sync_markers(cx);
             // The selected command shows as ghost text after the typed name.
-            let text = composer.read(cx).text().to_owned();
+            let text = composer.read(cx).text();
             if pane.long_form.open {
                 changed |= pane
                     .long_form
-                    .sync(&text, super::drafts::Drafts::kept(cx, &text));
+                    .sync(text, super::drafts::Drafts::kept(cx, text));
             }
-            let send = pane.send_button(&text);
+            let send = pane.send_button(text);
             if pane.send != send {
                 pane.send = send;
                 changed = true;
@@ -331,9 +355,23 @@ impl SheprdWindow {
             if pane.completion >= count {
                 pane.completion = 0;
             }
+            let hint = (accepts, restarts);
+            let new_hint = pane.composer_hint.as_ref() != Some(&hint);
+            if !new_hint
+                && composer
+                    .read(cx)
+                    .presentation_matches(&font, theme, ghost.as_deref())
+            {
+                continue;
+            }
             composer.update(cx, |input, cx| {
                 input.set_completion(ghost, cx);
                 input.set_appearance(font.clone(), theme.clone(), cx);
+                if !new_hint {
+                    return;
+                }
+                pane.composer_hint = Some(hint.clone());
+                let (_, restarts) = hint;
                 input.set_placeholder_with(
                     move || {
                         if let Some(agent) = &restarts {
@@ -351,17 +389,19 @@ impl SheprdWindow {
         self.follow_shared_drafts(cx);
         // A running turn's timer moves once a second, and so does the time
         // of a shell that outlives its turn.
-        let now_ms = super::now_ms();
-        changed |= self.chats.age_clock.refresh_due(now_ms);
-        let second = now_ms / 1000;
-        if self.chats.ticked != second
+        let visible = window.is_visible();
+        if visible {
+            changed |= self.chats.age_clock.refresh_due(super::now_ms());
+        }
+        if clock_due(&mut self.chats.clock_checked, now, visible)
+            && !changed
             && self.chats.panes().any(|pane| {
                 let transcript = pane.session.transcript();
                 shown_target(&pane.target)
                     && (transcript.turn.is_some() || transcript.running().total() > 0)
             })
         {
-            self.chats.ticked = second;
+            crate::redraw::count(cx, "request.chat_timer");
             changed = true;
         }
         self.follow_chat_focus(window, cx);
@@ -377,6 +417,7 @@ impl SheprdWindow {
         // The views are drawn with the terminal, so a surface redraw shows
         // them without rebuilding the cached sidebar.
         if changed {
+            crate::redraw::count(cx, "request.chat");
             self.redraw_terminal(cx);
         }
     }
@@ -547,13 +588,16 @@ impl SheprdWindow {
         command: Command,
         cx: &mut Context<Self>,
     ) -> super::Result<sheprd_chat_protocol::CommandId> {
-        self.remember_chat_mode(pane_id, &command, cx);
-        let Some(pane) = self.chats.pane_mut(pane_id) else {
+        if self.chats.is_foreground_target(target) {
+            self.remember_chat_mode(pane_id, &command, cx);
+        }
+        let Some(pane) = self
+            .chats
+            .at_mut(target)
+            .filter(|pane| pane.target.pane_id == pane_id)
+        else {
             return Err(super::Error::NotAttached);
         };
-        if pane.target != *target {
-            return Err(super::Error::NotAttached);
-        }
         let result = pane.send(command);
         pane.error = result.as_ref().err().map(|error| error.localize());
         cx.notify();
@@ -697,6 +741,14 @@ impl SheprdWindow {
             window.prevent_default();
             return;
         }
+        if event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+            && self.cancel_chat_dictation(pane_id, cx)
+        {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         if self.chat_reader_key(pane_id, event, window, cx) {
             return;
         }
@@ -721,12 +773,20 @@ impl SheprdWindow {
         let Some(pane) = self.chats.pane(pane_id) else {
             return;
         };
-        // The menu's search field takes its own keys.
-        if pane
-            .menu_search
-            .as_ref()
-            .is_some_and(|(search, _)| search.read(cx).focus.is_focused(window))
+        // The menu's search field takes its own keys, except Left on an empty
+        // submenu search which steps back to the parent + menu.
+        if let Some((search, _)) = pane.menu_search.as_ref()
+            && search.read(cx).focus.is_focused(window)
         {
+            if pane.menu == Some(chats::Menu::Shortcuts)
+                && event.keystroke.key == "left"
+                && !search.read(cx).is_composing()
+                && search.read(cx).text().is_empty()
+                && self.chat_palette_key(pane_id, "left", false, window, cx)
+            {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
             return;
         }
         let Some(input) = pane.composer.clone() else {
@@ -760,7 +820,9 @@ impl SheprdWindow {
                 let Some(recalled) = recalled.map(str::to_owned) else {
                     return;
                 };
-                self.set_chat_prompt(&input, &recalled, window, cx);
+                input.update(cx, |field, cx| {
+                    field.set_text_at(&recalled, recalled.len(), cx)
+                });
             }
             _ => {
                 if key != "up" && key != "down" {
@@ -810,9 +872,12 @@ impl SheprdWindow {
         }) {
             return true;
         }
+        // Sign-in accepts text directly. Never turn a pasted key into
+        // an attachment that could outlive the sign-in.
         let Some(input) = self
             .chats
             .pane(pane_id)
+            .filter(|pane| !super::view::sign_in::wants_code(pane))
             .and_then(|pane| pane.composer.clone())
         else {
             return false;
@@ -856,9 +921,7 @@ impl SheprdWindow {
             return false;
         }
         // Newlines paste as newlines into the multi-line field.
-        input.update(cx, |input, cx| {
-            input.replace_text_in_range(None, &text, window, cx)
-        });
+        input.update(cx, |input, cx| input.paste(&text, cx));
         self.redraw_terminal(cx);
         cx.notify();
         true
@@ -878,22 +941,6 @@ impl SheprdWindow {
             }
             None => false,
         }
-    }
-
-    /// Puts `text` in the composer, replacing it; `text` may hold several lines.
-    fn set_chat_prompt(
-        &mut self,
-        input: &Entity<MultilineInput>,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        input.update(cx, |input, cx| {
-            input.clear(cx);
-            input.replace_text_in_range(None, text, window, cx);
-        });
-        self.redraw_terminal(cx);
-        cx.notify();
     }
 
     /// Shows the terminal under the chat over `pane_id`, or the chat again;
@@ -917,5 +964,26 @@ impl SheprdWindow {
         self.follow_chat_focus(window, cx);
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::chat::window::clock_due;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn clock_coalesces_with_rendering_and_catches_up_when_visible() {
+        let now = Instant::now();
+        let mut last = Some(now);
+        assert!(!clock_due(
+            &mut last,
+            now + Duration::from_millis(999),
+            true
+        ));
+        assert!(!clock_due(&mut last, now + Duration::from_secs(5), false));
+        assert!(clock_due(&mut last, now + Duration::from_secs(5), true));
+        assert!(!clock_due(&mut last, now + Duration::from_secs(5), true));
+        assert!(clock_due(&mut last, now + Duration::from_secs(6), true));
     }
 }

@@ -243,7 +243,9 @@ response per connection, as length-prefixed JSON frames
 
 With `[remote] relays = ["https://relay.example.org"]` (`--relay URL`), the
 daemon listens on each relay over QUIC (`relay`), so a paired phone reaches
-it from any network (`docs/relay-plan.md`). Its route key and tunnel keys
+it from any network (`docs/relay-plan.md`). Where QUIC does not get through,
+it listens over the relay's WebSocket API (`relay::listen::socket`) and
+tries QUIC again every five minutes. Its route key and tunnel keys
 live in `STATE_DIR/relay/` (0600). A signed-in phone reads
 `GET /api/relay` (the route, the relays, and the tunnel identity to pin)
 and sends its own keys with `POST /api/relay` (`{dial, tunnel}`, base64url),
@@ -315,7 +317,16 @@ On a machine, Sheprd runs `sheprd-remote-control enroll` over SSH, which
 on stdin. No APNs key travels: every computer notifies the phone through the
 push relay. An older Sheprd's `apns` field is ignored, and a key an earlier
 enroll copied to `STATE_DIR/apns/` is left there unused, since the machine
-cannot tell it from one its owner put there. It installs the user service unless one is installed, turns
+cannot tell it from one its owner put there.
+
+On Linux, when the packaged Sheprd service runs an older release, phone
+enrollment switches the generated systemd user unit to the newer SSH copy.
+It keeps the launch arguments, checks the running version after restart and
+restores the previous unit if the switch fails. It leaves custom units and
+the package binary alone. An older desktop keeps the enrolled release when
+reapplying settings until the package catches up.
+
+Enrollment installs the user service if missing, turns
 on `[remote]` in that machine's Sheprd settings when there are any, and
 asks the running daemon to add the phone (`Enroll`). Then it prints the
 machine's fingerprint and addresses. `sheprd-remote-control revoke --device ID`
@@ -403,8 +414,8 @@ and `fleet bundle` are the halves Sheprd on another computer runs here
 over SSH, and `fleet checkpoint` compacts and prunes the log on demand
 (online through the daemon, or offline under the fleet lock). Live
 computer members also checkpoint and prune automatically before signing
-when the log nears or hits its operation bounds and proactively on
-background ticks, and `fleet apply` / `POST /api/v2/fleet/sync` carry the
+when the log hits its operation bounds and proactively on background
+ticks, once the members connected to them hold the same log, and `fleet apply` / `POST /api/v2/fleet/sync` carry the
 pruned checkpoint snapshot to peers whose heads predate the root.
 Removals pass from daemon to daemon inside the relay tunnel,
 so they land while every Sheprd window is shut; a removal whose history
@@ -436,7 +447,15 @@ for blocked/behind, red for attention, purple for merged, and muted for drafts
 or unknown state. Tapping the badge opens its PR.
 
 By default, Sheprd publishes its PR cache through the private control socket.
-Standalone reads require explicit permission **on each computer**:
+While Sheprd is away (nothing published for 90 seconds), the daemon keeps the
+badges and uncommitted marks current itself with that computer's `gh` sign-in,
+if there is one, looking each checkout up again every ten minutes. Paired phones
+see those badges as they see Sheprd's. A report tells another computer whether
+anything keeps it current (`live`), so that computer reads the PRs itself when
+nothing does.
+
+Standalone check and log reads, and badges the daemon always reads itself,
+require explicit permission **on each computer**:
 
 1. Sign in with `gh auth login` on that computer as the user running the
    remote-control service. For least privilege, use a repository-scoped token
@@ -497,7 +516,7 @@ Issue-dispatched agents keep explicit issue/PR captions. Old wrapper-only
 The CA, its key, and server certificates/keys live in the daemon's persistent
 `STATE_DIR/tls/` directory (`ca.pem`, `ca-key.pem`, `leaf.pem`, and per-IP
 `leaf-ip4-*.pem` / `leaf-ip6-*.pem` files), under Herdr
-UI's state directory: for example `~/.local/state/herdr/gpui/remote/tls/`.
+UI's state directory: for example `~/.local/state/sheprd/app/remote/tls/`.
 Certificate files are private (`0600` on Unix), written
 atomically, and reused across ordinary restarts and rebuilds. Each IP has its own
 saved server certificate, signed by the same CA: a new LAN IP gets a new leaf
@@ -557,11 +576,14 @@ HTTPS post to the phone's push service, the triggers that turn chat changes
 into questions, finished turns, and errors, and a per-device throttle. The
 service worker receives `push::Message` as JSON.
 
-With excerpt previews, an agent alert leads with the outcome, question or
-error. The next line gives the workspace and status, omitting generated
-workspace names. A chat finish takes the sentence the agent emphasized or
-the first sentence of this turn's reply, falling back to the task title.
-Generic previews show only the workspace and status.
+With excerpt previews, a successful turn puts the result in the notification
+body so it can wrap. The title identifies the workspace or task, skipping
+generated workspace names. A chat uses the emphasized sentence or the first
+substantive sentence of the final reply. If the agent only says “Done”, the
+alert can name the last file edited successfully this turn. A terminal uses
+its final screen recap. Without a result, the alert labels the task when
+available. Questions and errors still lead with their text. Generic previews
+show only the workspace and status.
 
 Agents in plain terminal tabs, Herdr 1 or Herdr 2, have no transcript, so
 `push::terminals` follows their status in the layout on the notifier's

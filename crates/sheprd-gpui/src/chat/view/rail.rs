@@ -2,17 +2,20 @@
 //! requests, agent-authored panels (`RailPanel`), the agent's plan, running
 //! work (sub-agents, shells, monitors, tasks), and changed files. Every
 //! section folds to one line, can be shown/hidden via `Sections`, and can be
-//! reordered by dragging its title. The `◫` header button is always available
-//! when the pane fits so the sidebar can be opened even on an empty chat.
+//! reordered by dragging its title. The `◫` button, at the end of the tab strip
+//! or in the pane's own header, is always available when the pane fits so the
+//! sidebar can be opened even on an empty chat.
 
 pub(crate) mod activity;
 mod automations;
+mod board;
 pub(super) mod checks;
 mod chrome;
 mod components;
 mod controls;
 mod live_buttons;
 mod main_ci;
+mod marks;
 mod merge_now;
 pub(super) mod order;
 mod panels;
@@ -20,6 +23,9 @@ pub(super) mod pull_requests;
 #[cfg(feature = "reviews")]
 mod reviews;
 mod shared;
+mod status;
+mod tabs;
+mod verdict;
 
 use self::{
     activity::{Group, running_height},
@@ -125,6 +131,7 @@ impl SheprdWindow {
                 .iter()
                 .any(|p| self.rail_panel_enabled(&p.id))
             || !transcript.worktree_rail_panels.is_empty()
+            || !transcript.rail_tabs.open.is_empty()
             || self.chat_rail_has_automations(chat)
             || self.chat_main_ci(chat).is_some()
             || self.chat_library(chat).is_some()
@@ -139,10 +146,22 @@ impl SheprdWindow {
 
     /// Whether the rail is drawn in a pane of `bounds`.
     pub(super) fn chat_rail_shows(&self, chat: &ChatPane, bounds: Bounds<Pixels>) -> bool {
-        if !fits(bounds) || !chat.rail {
-            return false;
-        }
-        chat.rail_state.pinned_open || self.chat_rail_has_view(chat)
+        self.chat_rail_shown(chat, fits(bounds))
+    }
+
+    fn chat_rail_shown(&self, chat: &ChatPane, fits: bool) -> bool {
+        fits && chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat))
+    }
+
+    pub(super) fn rail_displays_pull_request(&self, chat: &ChatPane, url: &str) -> bool {
+        let section = RailSection::PullRequests;
+        !self.chat_rail_uses_luau()
+            && chat.rail_state.tabs.front == crate::chat::rail_tabs::Front::Context
+            && !is_hidden(&self.chat_rail_hidden, section_key(section))
+            && self.chat_rail_fold(chat, section).is_open()
+            && self
+                .chat_own_pull_request(chat)
+                .is_some_and(|pr| pr.url == url)
     }
 
     fn chat_rail_has_view(&self, chat: &ChatPane) -> bool {
@@ -294,19 +313,20 @@ impl SheprdWindow {
             })
     }
 
-    /// The header's rail button (always shown when `fits`), and the plan's
-    /// progress pill while the rail is hidden.
+    /// The rail's button (always shown when `fits`), after the plan's progress
+    /// pill while the rail is hidden. They end the pane's own header, or, for
+    /// a chat that shares the window's controls, its `strip` of tabs.
     pub(super) fn render_chat_rail_controls(
         &self,
         chat: &ChatPane,
         fits: bool,
+        strip: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = &self.theme;
         let hues = Hues::of(theme);
         let plan = &chat.session.transcript().plan;
-        let shown =
-            fits && chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat));
+        let shown = self.chat_rail_shown(chat, fits);
         let mut controls = Vec::new();
         if !shown && !plan.is_empty() {
             let done = plan
@@ -320,6 +340,7 @@ impl SheprdWindow {
                 div()
                     .debug_selector(|| "chat-plan-pill".into())
                     .flex_none()
+                    .self_center()
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -344,43 +365,19 @@ impl SheprdWindow {
             );
         }
         if fits {
-            let pane_id = chat.target.pane_id.clone();
-            controls.push(
-                div()
-                    .id("chat-rail-toggle")
-                    .debug_selector(|| "chat-rail-toggle".into())
-                    .flex_none()
-                    .flex()
-                    .items_center()
+            let toggle = self.chat_rail_toggle(chat, shown, cx);
+            controls.push(if strip {
+                self.chrome_stop(crate::window::chrome_focus::Region::TitleBar, toggle)
+                    .w(px(30.))
+                    .into_any_element()
+            } else {
+                toggle
                     .px(px(6.))
                     .h(px(22.))
                     .rounded(px(corners::CONTROL))
-                    .cursor_pointer()
                     .when(shown, |button| button.bg(rgb(theme.active)))
-                    .hover(|button| button.bg(rgb(theme.active)))
-                    .child(
-                        svg()
-                            .path("icons/panel-right.svg")
-                            .size(px(13.))
-                            .text_color(rgb(theme.foreground)),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(pane) = this.chats.pane_mut(&pane_id) {
-                            if shown {
-                                pane.rail = false;
-                                pane.rail_state.pinned_open = false;
-                                pane.rail_state.customize_open = false;
-                            } else {
-                                pane.rail = true;
-                                pane.rail_state.pinned_open = true;
-                            }
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            });
         }
         controls
     }
@@ -667,15 +664,19 @@ impl SheprdWindow {
                     .into_any_element(),
             );
         } else if visible_count == 0 {
-            body_children.push(self.render_chat_rail_empty().into_any_element());
+            body_children.push(self.render_chat_rail_empty(chat, cx).into_any_element());
         }
 
         let moving = chat.rail_folds.moving(motion::now());
         let topbar = self.render_chat_rail_topbar(chat, visible_count, cx);
-        let customize = chat
-            .rail_state
-            .customize_open
+        let tab_body = self.render_chat_rail_tab_body(chat, cx);
+        let customize = (chat.rail_state.customize_open && tab_body.is_none())
             .then(|| self.render_chat_rail_customize(chat, cx));
+        let tab_notes = self.render_chat_rail_tab_notes(chat, cx);
+        let body_children = match tab_body {
+            Some(body) => vec![body],
+            None => body_children,
+        };
 
         let rail = div()
             .id("chat-rail")
@@ -687,6 +688,7 @@ impl SheprdWindow {
             .border_color(rgb(theme.active))
             .bg(self.fill().panel(theme.sidebar_background()))
             .child(topbar)
+            .children(tab_notes)
             .children(customize)
             .child(
                 div()

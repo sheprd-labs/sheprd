@@ -12,7 +12,7 @@ mod tests;
 use crate::chat::{
     Route,
     chats::ChatPane,
-    rail_pulls::{RailPr, RailPulls, Reader},
+    rail_pulls::{RailPulls, Reader},
 };
 use crate::{
     SheprdWindow, browser,
@@ -40,7 +40,7 @@ const READ_EVERY: Duration = Duration::from_secs(300);
 
 /// The section's reader of pull requests.
 pub(crate) fn reads() -> RailPulls {
-    RailPulls::every(READ_EVERY)
+    RailPulls::section(READ_EVERY)
 }
 
 /// Where a pull request stands, as its one status icon shows it.
@@ -320,19 +320,6 @@ impl SheprdWindow {
             && self.sidebar_wants_pull_requests()
     }
 
-    /// What the section knows of the pull request at `url` apart from the
-    /// Pull requests page: a checkout's live lookup, else its own read,
-    /// else what the lookups remember.
-    fn section_read(&self, url: &str) -> Option<RailPr<'_>> {
-        let cache = &self.menu.pr_cache;
-        if !cache.has_live(url)
-            && let Some(pr) = self.sidebar_pulls.get(url)
-        {
-            return Some(RailPr::Read(pr));
-        }
-        cache.by_url(url).map(RailPr::Cached)
-    }
-
     /// Whether the section would draw other rows than it last did, as one
     /// number: its pull requests with what a lookup or a read knows of them,
     /// and every Orchestrator view's revision, which
@@ -344,7 +331,7 @@ impl SheprdWindow {
         for pull in pulls.iter() {
             pull.url.hash(&mut hasher);
             // A title, and whether it is still open.
-            if let Some(read) = self.section_read(&pull.url) {
+            if let Some(read) = self.rail_pull_request(&pull.url) {
                 read.title.hash(&mut hasher);
                 std::mem::discriminant(&read.state).hash(&mut hasher);
                 read.is_draft.hash(&mut hasher);
@@ -425,7 +412,7 @@ impl SheprdWindow {
                     .as_ref()
                     .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))
                     .copied();
-                let read = self.section_read(&pull.url);
+                let read = self.rail_pull_request(&pull.url);
                 row(pull, found, read.as_deref())
             })
             .filter(Row::open)

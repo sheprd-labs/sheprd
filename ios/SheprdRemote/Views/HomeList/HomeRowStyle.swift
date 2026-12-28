@@ -25,6 +25,17 @@ final class HomeRowStyle {
     let chevron: UIImage?
     /// The chevron painted in its color, for a layer.
     let chevronImage: UIImage?
+    /// Keep the symbol visible even when the name truncates.
+    var offlineWidth: CGFloat { max(Tokens.Icon.sm, glyphSide) }
+    var offlineImage: UIImage? { art.painted("wifi.slash", font: footnote, color: .secondaryLabel) }
+
+    func reserveOfflineIcon(in label: inout CGRect) -> CGRect {
+        let width = min(offlineWidth, label.width)
+        let icon = CGRect(x: label.maxX - width, y: label.minY, width: width, height: label.height)
+        label.size.width = max(0, label.width - width - Self.glyphGap)
+        return icon
+    }
+
     /// A question card's title, place, status, and problem.
     let cardTitle: UIFont
     let caption: UIFont
@@ -50,8 +61,6 @@ final class HomeRowStyle {
     nonisolated static let railSymbolSide: CGFloat = Tokens.Icon.xs
     /// Offset from the row's leading text edge to the status symbol's leading edge.
     nonisolated static let railSymbolInset: CGFloat = 16
-    /// Diameter of the unread dot in the disclosure column.
-    nonisolated static let dotSide: CGFloat = Tokens.Size.unreadDot
     /// Between items on a line.
     nonisolated static let itemGap: CGFloat = 6
     /// Between the title, preview, footer, and tag lines.
@@ -60,7 +69,7 @@ final class HomeRowStyle {
     nonisolated static let glyphGap: CGFloat = Tokens.Space.s
     /// Above the button under a row.
     nonisolated static let buttonGap: CGFloat = Tokens.Space.m
-    /// Between the text and the trailing dot or chevron.
+    /// Between the text and the disclosure chevron.
     nonisolated static let chevronGap: CGFloat = 10
     /// Between tag pills, across and down.
     nonisolated static let tagGap: CGFloat = 4

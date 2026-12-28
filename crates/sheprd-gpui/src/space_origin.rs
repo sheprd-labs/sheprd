@@ -33,6 +33,7 @@ use std::path::Path;
 /// The kind of work item a space or tab was created from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OriginKind {
+    Chat,
     Issue,
     PullRequest,
     Task,
@@ -41,6 +42,7 @@ pub(crate) enum OriginKind {
 impl OriginKind {
     pub(crate) fn icon(self) -> &'static str {
         match self {
+            Self::Chat => "icons/chat.svg",
             Self::Issue => "icons/issue.svg",
             Self::PullRequest => "icons/pull-request.svg",
             Self::Task => "icons/beads.svg",
@@ -49,15 +51,16 @@ impl OriginKind {
 
     pub(crate) fn color(self, theme: &Theme) -> u32 {
         let index = match self {
-            Self::Issue => 2,       // green
-            Self::PullRequest => 5, // magenta
-            Self::Task => 6,        // cyan
+            Self::Issue => 2,             // green
+            Self::PullRequest => 5,       // magenta
+            Self::Task | Self::Chat => 6, // cyan
         };
         theme.ink(theme.palette[index])
     }
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Self::Chat => "chat",
             Self::Issue => "issue",
             Self::PullRequest => "pull_request",
             Self::Task => "task",
@@ -68,11 +71,20 @@ impl OriginKind {
 /// Where clicking a [`SpaceOrigin`] navigates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OriginTarget {
+    Chat(Box<crate::chat::Target>),
+    /// The chat that started this one, which no listed chat is: it is
+    /// closed, or runs on another host. Only names it.
+    UnlistedChat,
     /// An item known to the window's Orchestrator view, by canonical `ItemKey`.
-    OrchestratorItem { key: String, url: Option<String> },
+    OrchestratorItem {
+        key: String,
+        url: Option<String>,
+    },
     /// A worktree note or closed/unlisted forge item; tries matching a live
     /// Orchestrator item by URL first, else opens `url` in the browser.
-    ExternalItem { url: String },
+    ExternalItem {
+        url: String,
+    },
 }
 
 /// Display metadata and navigation target for where a space or tab came from.
@@ -370,6 +382,40 @@ impl SheprdWindow {
     ) {
         self.dismiss_menu(window, cx);
         let (key, fallback_url) = match target {
+            OriginTarget::UnlistedChat => return,
+            OriginTarget::Chat(chat) => {
+                if !self
+                    .chats
+                    .origin_candidates()
+                    .any(|pane| &pane.target == chat.as_ref())
+                {
+                    return;
+                }
+                match &chat.surface {
+                    crate::chat::Surface::Core(terminal) => {
+                        self.show_local_core_terminal(terminal, window, cx);
+                    }
+                    crate::chat::Surface::RemoteCore { host, terminal } => {
+                        if let Some(index) = self.endpoints.iter().position(|device| {
+                            crate::core_terminals::Host::of(&crate::browser::scope(device)) == *host
+                        }) {
+                            self.show_core_terminal_on(index, terminal, window, cx);
+                        }
+                    }
+                    crate::chat::Surface::Herdr => {
+                        let endpoint = self.endpoints[self.selected_endpoint].id.clone();
+                        if self.navigate_endpoint(
+                            &endpoint,
+                            crate::NavigationTarget::Pane(&chat.pane_id),
+                            cx,
+                        ) {
+                            self.reveal_herdr_pane(&chat.pane_id);
+                            cx.notify();
+                        }
+                    }
+                }
+                return;
+            }
             OriginTarget::OrchestratorItem { key, url } => (Some(key.clone()), url.clone()),
             OriginTarget::ExternalItem { url } => {
                 let key = self.section_view().and_then(|view| {

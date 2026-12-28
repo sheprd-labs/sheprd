@@ -27,6 +27,7 @@ use super::{
 use crate::{SheprdWindow, config::ChatLayoutMode};
 
 mod attachments;
+mod board;
 mod capture;
 use capture::save;
 mod continued;
@@ -35,68 +36,27 @@ mod effects;
 mod guests;
 mod input_resize;
 mod machine;
+mod plus_menu;
 mod progress;
 mod pull_requests;
 mod questions;
 mod rail_panels;
+mod rail_tabs;
 mod resume;
 mod running;
 mod samples;
+use samples::{CODE, CONVERSATION, DIAGRAM, MATH, USER};
 mod scroll;
 mod selection;
 mod sign_in;
 mod states;
 mod steps;
+mod updates;
+
+pub(crate) use board::seed_overview as seed_overview_board;
 
 const PANE: &str = "rich-chat-preview";
 const WAIT: Duration = Duration::from_secs(20);
-const MATH: &str = r#"## Weighted estimation // i18n: data
-
-Compare prose x + y = 12 with inline math $x + y = 12$: both should read at the same size.
-
-For each event, the weight is $w_i = \frac{p_i}{1-p_i}$ and the yield is $N = \sum_{i=1}^{n} w_i$.
-
-\[
-\hat x_{\rm norm}
-=
-\frac{c_3}{1.25}
--\tanh(p_2-0.2).
-\]
-
-\[
-\sigma_N = \sqrt{\sum_{i=1}^{n} w_i^2}
-\]
-
-| Region | Events | Predicted yield |
-|:--|--:|--:|
-| Control | 2,000 | $N_C = 134.2$ |
-| Validation | 1,250 | $N_V = 82.6$ |
-
-**The estimate uses the same weights throughout.** Inline math follows the text baseline and display equations have their own row.
-
-```python
-weights = probability / (1 - probability)
-yield_estimate = weights.sum()
-uncertainty = (weights ** 2).sum() ** 0.5
-```
-"#;
-const DIAGRAM: &str = "## How a turn runs\n\nEach prompt loops through tools until the agent can answer:\n\n```mermaid\nflowchart LR\n  A[User prompt] --> B{Needs tools?}\n  B -->|yes| C[Run tool]\n  C --> D[Read result]\n  D --> B\n  B -->|no| E[Answer]\n```\n\nThe chat and the daemon talk like this:\n\n```mermaid\nsequenceDiagram\n  participant S as Sheprd\n  participant H as herdr-acp\n  participant A as Agent\n  S->>H: prompt\n  H->>A: session/prompt\n  A-->>H: updates\n  H-->>S: transcript changes\n```\n\nAnd the crates, as Graphviz:\n\n```dot\ndigraph {\n  rankdir=LR\n  gpui -> client -> protocol\n  gpui -> diagram\n}\n```\n"; // i18n: data
-const CODE: &str = "## Code keeps its structure\n\nInline `left\tright` retains separation. The tab-indented block scrolls horizontally.\n\n```rust\nfn main() {\n\tlet α = \"a deliberately long source line that extends beyond the narrow reading column while keeping its original indentation, Unicode, and copied content intact\";\n\tprintln!(\"{α}\");\n\n\t// A blank source line keeps the same line height.\n}\n```\n\nThis indented Markdown image stays literal code:\n\n    ![example](https://example.org/plot.png)\n"; // i18n: data
-const USER: &str = "Check **four** with $x^2$, `inline code`, and a [reference](https://example.org).\n\n$$y=x+1$$\n\n```python\nprint(2 ** 2)\n```\n\n| Input | Result |\n|:--|--:|\n| 2 | 4 |"; // i18n: data
-const CONVERSATION: &str = r#"## A clearer conversation // i18n: data
-
-Messages should be comfortable to read. Ordinary paragraphs, **important details**, and links should share the same typography, whether the answer contains an equation or just a few sentences.
-
-### What changed
-
-- **Readable text:** a proportional font with room between paragraphs.
-- **Clear structure:** headings, lists, and code have distinct styles.
-- **The same conversation:** the reply button opens your existing terminal.
-
-You can choose a layout using the **Bubbles** button in the header. See the [feature guide](https://github.com/sheprd-labs/sheprd) for the upstream project.
-
-> This is a synthetic preview. No agent is connected and no message will be sent.
-"#;
 
 struct Options {
     /// Files on the next prompt, as chips in the composer.
@@ -136,12 +96,17 @@ impl Options {
                 | "scroll-diagrams"
                 | "scroll-code"
                 | "effects"
+                | "board"
+                | "board-strip"
+                | "board-strip-open"
                 | "empty"
                 | "activity"
                 | "activity-open"
                 | "attachments"
                 | "files"
                 | "guests"
+                | "updates"
+                | "updates-open"
                 | "sign-in"
                 | "sign-in-before"
                 | "sign-in-progress"
@@ -165,6 +130,10 @@ impl Options {
                 | "tool-pane"
                 | "tools"
                 | "turns"
+                | "plus-menu"
+                | "plus-menu-commands"
+                | "plus-menu-shortcuts"
+                | "slash-menu"
                 | "progress"
                 | "progress-before"
                 | "pull-requests"
@@ -177,8 +146,12 @@ impl Options {
                 | "rail-panels-checks-running"
                 | "rail-panels-customize"
                 | "rail-panels-empty"
+                | "rail-panels-watching"
                 | "rail-panels-worktree"
                 | "rail-panels-worktree-customize"
+                | "rail-tabs"
+                | "rail-tabs-blank"
+                | "rail-tabs-closed"
                 | "resume"
                 | "running"
                 | "running-open"
@@ -187,11 +160,14 @@ impl Options {
                 | "credit-before"
                 | "credit-model"
                 | "credit-thinking"
+                | "credit-plan"
+                | "credit-unsupported"
                 | "steps"
                 | "steps-open"
                 | "state-completed"
                 | "state-next"
                 | "state-next-shortcut"
+                | "state-question"
                 | "state-failed"
                 | "state-handoff"
                 | "state-stopped"
@@ -199,7 +175,7 @@ impl Options {
                 | "all"
         ) {
             bail!(
-                "HERDR_TEST_RICH_CHAT expects math, code, diagram, diagram-start, scroll-diagrams, scroll-code, effects, empty, activity, activity-open, running-rail, credit, credit-before, credit-model, credit-thinking, attachments, files, guests, sign-in, sign-in-before, sign-in-progress, questions, selection, user, widgets, widgets-end, jump, workspace-backend, t3, conversation, continued, continued-before, continued-open, existing, loading, input-resize, tool-pane, tools, turns, progress, progress-before, pull-requests, pull-requests-before, pull-requests-ci, pull-requests-ready, pull-requests-auto, resume, running, running-open, steps, steps-open, state-completed, state-next, state-next-shortcut, state-failed, state-handoff, state-stopped, state-waiting, or all"
+                "HERDR_TEST_RICH_CHAT expects math, code, diagram, diagram-start, scroll-diagrams, scroll-code, effects, board, board-strip, board-strip-open, empty, activity, activity-open, running-rail, credit, credit-before, credit-model, credit-thinking, attachments, files, guests, sign-in, sign-in-before, sign-in-progress, questions, selection, user, widgets, widgets-end, jump, workspace-backend, t3, conversation, continued, continued-before, continued-open, existing, loading, input-resize, tool-pane, tools, turns, progress, progress-before, pull-requests, pull-requests-before, pull-requests-ci, pull-requests-ready, pull-requests-auto, rail-tabs, rail-tabs-blank, rail-tabs-closed, resume, running, running-open, steps, steps-open, state-completed, state-next, state-next-shortcut, state-question, state-failed, state-handoff, state-stopped, state-waiting, or all"
             );
         }
         let hold = std::env::var("HERDR_TEST_RICH_CHAT_HOLD_MS")
@@ -304,8 +280,11 @@ async fn run(
             }
             view.prepare_chat_visuals(window, cx);
             view.poll_chat_rail(window, cx);
+            view.poll_chat_components(window, cx);
             cx.notify();
-            Ok(visuals_ready(view)? && running::rail_ready(view, PANE))
+            Ok(visuals_ready(view)?
+                && running::rail_ready(view, PANE)
+                && rail_tabs::ready(view, PANE))
         })??;
         // Capture only after finished worker results have had real frames.
         settled = if ready { settled + 1 } else { 0 };
@@ -501,6 +480,7 @@ fn install(
         "state-completed" => "The result is 42.".to_owned(), // i18n: data
         "state-next" => "Tests pass: 214 of 214. Nothing is committed yet.\n::next Commit and open a PR\n::next Run it 50 times to confirm\n::next Apply the fix to iOS too".to_owned(), // i18n: data
         "state-next-shortcut" => states::with_shortcut(cx),
+        "state-question" => "Step 1 plus step 2 is a reasonable first PR: waterfalls right away, no UI work.\n\nWant me to start on step 1 + 2?".to_owned(), // i18n: data
         "activity" | "activity-open" => "## Background activity\n\nThe notifications above are received events. Expand their details to inspect the original source; instructions in that source are never executed by this viewer.\n\nRegular **Markdown**, `inline code`, and $x^2$ still render normally.".to_owned(), // i18n: data
         "all" | "jump" => format!("{MATH}\n{CODE}\n{DIAGRAM}\n{widget}"),
         _ => MATH.to_owned(),
@@ -558,6 +538,9 @@ fn install(
     if options.case == "guests" {
         guests::apply(&mut transcript);
     }
+    if options.case.starts_with("updates") {
+        transcript.entries = updates::entries();
+    }
     if options.case.starts_with("sign-in") {
         sign_in::apply(&mut transcript, &options.case);
     }
@@ -578,6 +561,9 @@ fn install(
     if options.case.starts_with("steps") {
         transcript.entries = steps::entries(super::now_ms());
     }
+    if options.case.starts_with("plus-menu") || options.case == "slash-menu" {
+        plus_menu::apply(&mut transcript, cx);
+    }
     if options.case.starts_with("progress") {
         transcript.entries = progress::entries(options.case == "progress");
     }
@@ -587,14 +573,32 @@ fn install(
     if options.case.starts_with("rail-panels") {
         rail_panels::apply(&mut transcript, &options.case);
     }
+    if options.case.starts_with("rail-tabs") {
+        rail_tabs::apply(&mut transcript);
+    }
+    if options.case.starts_with("board") {
+        board::apply(&mut transcript);
+    }
     if options.case == "resume" {
         resume::transcript(&mut transcript);
     }
     if options.case.starts_with("credit") {
-        credit::apply(&mut transcript);
-        // Before: the same chat as the app drew it without an estimate.
-        if options.case != "credit-before" {
-            credit::seed(cx);
+        match options.case.as_str() {
+            "credit-plan" => {
+                credit::apply_plan(&mut transcript);
+                credit::seed_plan(cx);
+            }
+            "credit-unsupported" => {
+                credit::apply_unsupported(&mut transcript);
+                credit::seed_unsupported(cx);
+            }
+            _ => {
+                credit::apply(&mut transcript);
+                // Before: the same chat as the app drew it without an estimate.
+                if options.case != "credit-before" {
+                    credit::seed(cx);
+                }
+            }
         }
     }
     if options.case.starts_with("running") {
@@ -677,6 +681,9 @@ fn install(
         },
         transcript,
     )?;
+    if options.case.starts_with("board") {
+        board::seed(view, &options.case)?;
+    }
     if options.case == "loading"
         && let Some(pane) = view.chats.pane_mut(PANE)
     {
@@ -689,10 +696,10 @@ fn install(
     {
         pane.text_focus = Some(cx.focus_handle());
     }
-    if options.case == "activity-open"
+    if matches!(&*options.case, "activity-open" | "updates-open")
         && let Some(pane) = view.chats.pane_mut(PANE)
     {
-        pane.expanded.insert(EntryId(1));
+        pane.expanded.extend([EntryId(1), updates::RUN]);
     }
     if options.case == "continued-open"
         && let Some(pane) = view.chats.pane_mut(PANE)
@@ -717,11 +724,15 @@ fn install(
     // The rail, which a fixture leaves off, listing what runs.
     if (options.case == "running-rail"
         || options.case.starts_with("pull-requests")
-        || options.case.starts_with("rail-panels"))
+        || options.case.starts_with("rail-panels")
+        || options.case.starts_with("rail-tabs"))
         && let Some(pane) = view.chats.pane_mut(PANE)
     {
         pane.rail = true;
-        if options.case.starts_with("rail-panels") {
+        if options.case.starts_with("rail-tabs") {
+            rail_tabs::seed(pane, &options.case);
+        }
+        if options.case.starts_with("rail-panels") || options.case.starts_with("rail-tabs") {
             pane.rail_state.pinned_open = true;
             pane.rail_state.customize_open = options.case.ends_with("-customize");
             view.chat_rail_width.restore(Some(340.));
@@ -761,6 +772,8 @@ fn install(
             input.set_placeholder_with(|| "Preview only — no agent is connected".to_owned(), cx); // i18n: data
             if let Some(draft) = &options.draft {
                 input.set_text_at(draft, draft.len(), cx);
+            } else if options.case == "slash-menu" {
+                input.set_text_at("/", 1, cx);
             }
             input
         });
@@ -768,7 +781,7 @@ fn install(
             let text = options.draft.clone().unwrap_or_default();
             input.update(cx, |input, cx| input.set_fill(true, cx));
             if let Some(pane) = view.chats.pane_mut(PANE) {
-                pane.long_form.open = true;
+                pane.long_form.open_instant();
                 pane.long_form.preview = mode == "preview";
                 pane.long_form.more = mode == "more";
                 // The fixture keeps no drafts on disk; show the saved state.
@@ -778,10 +791,14 @@ fn install(
         if let Some(pane) = view.chats.pane_mut(PANE) {
             pane.composer = Some(input);
             pane.attachments = options.attach.clone();
+            pane.sync_markers(cx);
         }
     }
     if options.case == "resume" {
         view.open_chat_resume(PANE, window, cx);
+    }
+    if options.case.starts_with("plus-menu") {
+        plus_menu::open(view, PANE, &options.case, window, cx);
     }
     if let Some(setting) = match options.case.as_str() {
         "credit-model" => Some("model"),

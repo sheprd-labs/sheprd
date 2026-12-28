@@ -35,13 +35,15 @@ impl Render for SettingsWindow {
                 Section::RemoteControl => self.render_remote_control(cx),
                 Section::ServerDeploy => self.render_server_deploy(cx),
                 Section::Fleet => self.render_fleet(cx),
+                Section::Vault => self.render_vault(cx),
                 #[cfg(feature = "cloud")]
                 Section::CloudDevices => self.render_cloud_devices(cx),
                 _ => self.render_controls(window, cx),
             }
         };
         let body_toolbar = self.body_toolbar(cx);
-        let hero = (!searching).then(|| {
+        // An item's page has the item's own card on top instead.
+        let hero = (!searching && self.open_item().is_none()).then(|| {
             let title = if self.section.is_pane_root() {
                 self.section.pane().label()
             } else {

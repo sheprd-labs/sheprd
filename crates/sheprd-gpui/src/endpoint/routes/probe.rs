@@ -5,7 +5,7 @@
 use super::{
     ProbeResult, RouteProbe,
     discover::{
-        DiscoverySnapshot, VerifiedRoute, discover_peers, verify_discovered_routes,
+        DiscoverySnapshot, LocalNetwork, VerifiedRoute, discover_peers, verify_discovered_routes,
         verify_fleet_targets,
     },
     duration_to_rtt_ms,
@@ -22,6 +22,8 @@ use std::{
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How often an endpoint re-probes its routes while connected.
 pub(crate) const PROBE_INTERVAL: Duration = Duration::from_secs(3 * 60);
+/// How often it does while a preferred route is proving itself.
+pub(crate) const CONFIRM_INTERVAL: Duration = Duration::from_secs(30);
 /// Minimum age before opening the host right-click menu starts a fresh probe.
 pub(crate) const MENU_PROBE_AGE: Duration = Duration::from_secs(10);
 /// Per-route probe timeout for direct TCP+SSH banner checks.
@@ -49,8 +51,13 @@ pub(crate) struct HostProbeOutcome {
     pub(crate) saved_target: String,
     pub(crate) generation: u64,
     pub(crate) verified_fleet_targets: Vec<String>,
+    /// Fleet relay targets checked without proving the host's key.
+    pub(crate) unverified_fleet_targets: Vec<String>,
     pub(crate) verified_routes: Vec<VerifiedRoute>,
     pub(crate) results: Vec<ProbeResult>,
+    /// Whether macOS refused this app the local network while checking a
+    /// route over it; `None` when no check went over it.
+    pub(crate) local_network_refused: Option<bool>,
 }
 
 /// Owned by `SheprdWindow` to run route discovery and per-host ping probes off
@@ -175,26 +182,50 @@ fn run_host_probe(
     state_dir: Option<PathBuf>,
 ) -> HostProbeOutcome {
     let mut host_keys = request.host_keys;
-    if host_keys.is_empty()
-        && let Ok(keys) = sheprd_client::known_host_keys(&request.saved_target)
-    {
-        for key in keys {
-            if !host_keys.contains(&key) {
-                host_keys.push(key);
+    let from_profile = host_keys.len();
+    if host_keys.is_empty() {
+        match sheprd_client::known_host_keys(&request.saved_target) {
+            Ok(keys) => {
+                for key in keys {
+                    if !host_keys.contains(&key) {
+                        host_keys.push(key);
+                    }
+                }
             }
+            Err(error) if !request.pending_fleet_targets.is_empty() => tracing::warn!(
+                category = "host_route",
+                id = request.endpoint_id,
+                ?error,
+                "Could not read the saved host's known host keys"
+            ),
+            Err(_) => {}
         }
+    }
+    if !request.pending_fleet_targets.is_empty() {
+        tracing::info!(
+            category = "host_route",
+            id = request.endpoint_id,
+            pending = request.pending_fleet_targets.len(),
+            from_profile,
+            host_keys = host_keys.len(),
+            "Checking fleet routes"
+        );
     }
     let ssh_user = request.ssh_user.or_else(|| {
         sheprd_client::resolve_destination(&request.saved_target)
             .ok()
             .map(|destination| destination.user)
     });
+    let local_network = LocalNetwork::default();
     let verified_fleet_targets = verify_fleet_targets(
         &request.pending_fleet_targets,
         ssh_user.as_deref(),
         &host_keys,
         state_dir.as_deref(),
+        &local_network,
     );
+    let mut unverified_fleet_targets = request.pending_fleet_targets;
+    unverified_fleet_targets.retain(|target| !verified_fleet_targets.contains(target));
     let verified_routes = verify_discovered_routes(
         &request.label,
         &request.saved_target,
@@ -203,6 +234,7 @@ fn run_host_probe(
         &request.targets,
         peers,
         state_dir.as_deref(),
+        &local_network,
     );
     let mut all_targets = request.targets;
     for target in &verified_fleet_targets {
@@ -215,18 +247,26 @@ fn run_host_probe(
             all_targets.push(route.target.clone());
         }
     }
-    let results = probe_targets_parallel(&all_targets);
+    let results = probe_targets_parallel(&all_targets)
+        .into_iter()
+        .map(|(result, outcome)| {
+            local_network.note_probe(&result.target, outcome);
+            result
+        })
+        .collect();
     HostProbeOutcome {
         endpoint_id: request.endpoint_id,
         saved_target: request.saved_target,
         generation: request.generation,
         verified_fleet_targets,
+        unverified_fleet_targets,
         verified_routes,
         results,
+        local_network_refused: local_network.refused(),
     }
 }
 
-fn probe_targets_parallel(targets: &[String]) -> Vec<ProbeResult> {
+fn probe_targets_parallel(targets: &[String]) -> Vec<(ProbeResult, RouteProbeOutcome)> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = targets
             .iter()
@@ -238,21 +278,27 @@ fn probe_targets_parallel(targets: &[String]) -> Vec<ProbeResult> {
                     } else {
                         DIRECT_PROBE_TIMEOUT
                     };
-                    let probe = match sheprd_client::probe_ssh_route_rtt(target, timeout) {
+                    let outcome = sheprd_client::probe_ssh_route_rtt(target, timeout);
+                    let probe = match outcome {
                         RouteProbeOutcome::Reachable(rtt) => RouteProbe::Reachable {
                             rtt_ms: duration_to_rtt_ms(rtt),
                         },
-                        RouteProbeOutcome::Unreachable => RouteProbe::Unreachable,
+                        RouteProbeOutcome::Unreachable | RouteProbeOutcome::LocalNetworkDenied => {
+                            RouteProbe::Unreachable
+                        }
                         RouteProbeOutcome::Unsupported => RouteProbe::Unknown,
                     };
                     let detail = (kind == RouteKind::Relay)
                         .then(|| sheprd_client::relay_region(target))
                         .flatten();
-                    ProbeResult {
-                        target: target.clone(),
-                        probe,
-                        detail,
-                    }
+                    (
+                        ProbeResult {
+                            target: target.clone(),
+                            probe,
+                            detail,
+                        },
+                        outcome,
+                    )
                 })
             })
             .collect();

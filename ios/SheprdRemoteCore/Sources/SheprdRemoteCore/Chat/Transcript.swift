@@ -74,6 +74,8 @@ public struct Transcript: Codable, Hashable, Sendable {
     public var pullRequests: [ChatPullRequest] = []
     public var queued: [Queued] = []
     public var promptDelivery = false
+    /// Runs the person's commands without the agent (`ChatCommand.runCommand`).
+    public var runsCommands = false
     public var readOnly = false
     /// The service that owns the conversation, such as T3 Code, when it
     /// runs apart from the chat's pane; `nil` from programs that name none.
@@ -93,6 +95,7 @@ public struct Transcript: Codable, Hashable, Sendable {
         case pullRequests = "pull_requests"
         case promptDelivery = "prompt_delivery_v1"
         case readOnly = "read_only"
+        case runsCommands = "runs_commands"
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,6 +117,7 @@ public struct Transcript: Codable, Hashable, Sendable {
         pullRequests = try c.decodeIfPresent([ChatPullRequest].self, forKey: .pullRequests) ?? []
         queued = try c.decodeIfPresent([Queued].self, forKey: .queued) ?? []
         promptDelivery = try c.decodeIfPresent(Bool.self, forKey: .promptDelivery) ?? false
+        runsCommands = try c.decodeIfPresent(Bool.self, forKey: .runsCommands) ?? false
         readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
         service = try c.decodeIfPresent(ChatService.self, forKey: .service)
         session = try c.decodeIfPresent(SessionInfo.self, forKey: .session)
@@ -331,8 +335,10 @@ public struct Queued: Codable, Hashable, Sendable {
     /// step; it can no longer be withdrawn.
     public var steered: Bool
     public var text: String
+    /// Who wrote it, for a guest's prompt the person allowed.
+    public var guest: Guest?
 
-    enum CodingKeys: String, CodingKey { case attachments, held, id, steered, text, editToken = "edit_token" }
+    enum CodingKeys: String, CodingKey { case attachments, guest, held, id, steered, text, editToken = "edit_token" }
 
     public init(
         id: UUID = UUID(),
@@ -340,8 +346,10 @@ public struct Queued: Codable, Hashable, Sendable {
         attachments: [Attachment] = [],
         held: Bool = false,
         steered: Bool = false,
-        editToken: UUID? = nil
+        editToken: UUID? = nil,
+        guest: Guest? = nil
     ) {
+        self.guest = guest
         self.editToken = editToken
         self.id = id
         self.text = text
@@ -357,6 +365,7 @@ public struct Queued: Codable, Hashable, Sendable {
         held = try c.decodeIfPresent(Bool.self, forKey: .held) ?? false
         id = try c.decode(UUID.self, forKey: .id)
         steered = try c.decodeIfPresent(Bool.self, forKey: .steered) ?? false
+        guest = try c.decodeIfPresent(Guest.self, forKey: .guest)
         text = try c.decode(String.self, forKey: .text)
     }
 }

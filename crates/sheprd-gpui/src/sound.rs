@@ -182,6 +182,8 @@ enum PlaybackRequest {
         event: SemanticNotification,
     },
     Preview,
+    /// Open the audio output ahead of a likely preview.
+    Warm,
     /// Explicit playback, optionally auditioning a theme without saving it.
     Play(
         sheprd_client::protocol::SemanticNotificationSound,
@@ -221,6 +223,53 @@ struct Job {
     cancel: Arc<AtomicBool>,
     connection_cancel: Arc<AtomicBool>,
     queued: Instant,
+    /// The explicit play's place in [`Turns`]; zero for other jobs.
+    turn: u64,
+}
+
+/// Orders explicit plays so the newest one wins: it cuts the sound playing
+/// short, and older plays still queued behind it are skipped.
+#[derive(Default)]
+struct Turns {
+    /// Held while a play is queued and while the worker takes a job, so
+    /// neither sees the other half done. Never held while a sound plays.
+    state: Mutex<TurnState>,
+    /// Whether a play newer than the job the worker last took is queued.
+    /// Written only with `state` held.
+    interrupt: AtomicBool,
+}
+
+#[derive(Default)]
+struct TurnState {
+    /// The newest turn whose job is queued.
+    queued: u64,
+    /// The newest turn the worker took.
+    served: u64,
+}
+
+impl Turns {
+    /// Queues an explicit play through `send`, which must not block, and cuts
+    /// the playing sound short. A play that is not queued interrupts nothing.
+    fn queue(&self, send: impl FnOnce(u64) -> bool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = state.queued + 1;
+        if !send(turn) {
+            return false;
+        }
+        state.queued = turn;
+        self.interrupt.store(true, Ordering::Release);
+        true
+    }
+
+    /// Records that the worker took the job of `turn`, zero for one that is
+    /// not an explicit play. False when a newer play replaces it.
+    fn take(&self, turn: u64) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.served = state.served.max(turn);
+        self.interrupt
+            .store(state.served < state.queued, Ordering::Release);
+        turn == 0 || turn == state.queued
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -236,12 +285,84 @@ impl Preferences {
     }
 }
 
+/// How often a hovered preview asks the worker to keep its output open.
+const WARM_EVERY: Duration = Duration::from_secs(10);
+
+/// What the worker plays sounds through, called only on the worker thread.
+trait Backend: Send + 'static {
+    fn play(
+        &mut self,
+        sound: sheprd_client::protocol::SemanticNotificationSound,
+        path: Option<&std::path::Path>,
+        config: SoundConfig,
+        cancel: &[&AtomicBool],
+        stop: &AtomicBool,
+    ) -> crate::Result<()>;
+    /// Prepares the output so the next sound starts at once.
+    fn warm(&mut self) {}
+    /// Called between jobs, to release resources no sound used lately.
+    fn idle(&mut self, _now: Instant) {}
+}
+
+impl Backend for playback::Speaker {
+    fn play(
+        &mut self,
+        sound: sheprd_client::protocol::SemanticNotificationSound,
+        path: Option<&std::path::Path>,
+        config: SoundConfig,
+        cancel: &[&AtomicBool],
+        stop: &AtomicBool,
+    ) -> crate::Result<()> {
+        playback::Speaker::play(self, sound, path, config, cancel, stop)
+    }
+
+    fn warm(&mut self) {
+        playback::Speaker::warm(self);
+    }
+
+    fn idle(&mut self, now: Instant) {
+        playback::Speaker::idle(self, now);
+    }
+}
+
+/// A plain playback function, for tests' recording backends.
+#[cfg(test)]
+struct Function<F>(F);
+
+#[cfg(test)]
+impl<F> Backend for Function<F>
+where
+    F: FnMut(
+            sheprd_client::protocol::SemanticNotificationSound,
+            Option<&std::path::Path>,
+            SoundConfig,
+            &[&AtomicBool],
+            &AtomicBool,
+        ) -> crate::Result<()>
+        + Send
+        + 'static,
+{
+    fn play(
+        &mut self,
+        sound: sheprd_client::protocol::SemanticNotificationSound,
+        path: Option<&std::path::Path>,
+        config: SoundConfig,
+        cancel: &[&AtomicBool],
+        stop: &AtomicBool,
+    ) -> crate::Result<()> {
+        (self.0)(sound, path, config, cancel, stop)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Service {
     sender: Option<mpsc::SyncSender<Job>>,
     settings: Arc<Mutex<Option<Arc<Settings>>>>,
     reload: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    turns: Arc<Turns>,
+    /// When a warm-up was last asked for, so hovering sends few.
+    warmed: Mutex<Option<Instant>>,
     /// Only held to copy preferences, never across audio or file I/O.
     preferences: Arc<Mutex<Preferences>>,
 }
@@ -279,19 +400,20 @@ impl Service {
         if cfg!(test) || playback::muted() {
             return Self::default();
         }
-        Self::start(Settings::load, playback::play)
+        Self::start_with(Settings::load, playback::Speaker::default())
     }
 
-    /// Starts the worker with an injectable playback backend, called serially and
+    /// Starts the worker with an injectable playback function, called serially and
     /// only on that worker with the preferences current when the sound
     /// starts. `play` blocks until completion or error, observing
     /// boot/connection cancellation flags and service shutdown.
     /// It must release per-job audio/device resources before returning; no player
     /// or device objects cross this boundary. Return typed errors with their
     /// sources intact: the worker logs failures without replaying or stopping.
+    #[cfg(test)]
     fn start(
-        mut load: impl FnMut() -> crate::Result<Settings> + Send + 'static,
-        mut play: impl FnMut(
+        load: impl FnMut() -> crate::Result<Settings> + Send + 'static,
+        play: impl FnMut(
             sheprd_client::protocol::SemanticNotificationSound,
             Option<&std::path::Path>,
             SoundConfig,
@@ -301,12 +423,22 @@ impl Service {
         + Send
         + 'static,
     ) -> Self {
+        Self::start_with(load, Function(play))
+    }
+
+    /// Starts the worker with `backend`, which keeps whatever output it opens
+    /// on the worker until its `idle` releases it.
+    fn start_with(
+        mut load: impl FnMut() -> crate::Result<Settings> + Send + 'static,
+        mut backend: impl Backend,
+    ) -> Self {
         let mut service = Self::default();
         let (sender, receiver) = mpsc::sync_channel::<Job>(8);
         let settings = service.settings.clone();
         let preferences = service.preferences.clone();
         let reload = service.reload.clone();
         let stop = service.stop.clone();
+        let turns = service.turns.clone();
         let result = std::thread::Builder::new()
             .name("herdr-sound".into())
             .spawn(move || {
@@ -331,8 +463,16 @@ impl Service {
                         }
                     }
                     let Some(job) = job else {
+                        backend.idle(Instant::now());
                         continue;
                     };
+                    if matches!(job.request, PlaybackRequest::Warm) {
+                        backend.warm();
+                        continue;
+                    }
+                    if !turns.take(job.turn) {
+                        continue;
+                    }
                     if job.cancel.load(Ordering::Acquire)
                         || job.connection_cancel.load(Ordering::Acquire)
                         || job.queued.elapsed() >= Duration::from_secs(1)
@@ -366,17 +506,18 @@ impl Service {
                             }
                             sound
                         }
+                        PlaybackRequest::Warm => continue,
                     };
                     let path = if config.theme == SoundTheme::Classic && !qa {
                         current.path_for(sound)
                     } else {
                         None
                     };
-                    if let Err(error) = play(
+                    if let Err(error) = backend.play(
                         sound,
                         path.as_deref(),
                         config,
-                        &[&job.cancel, &job.connection_cancel],
+                        &[&job.cancel, &job.connection_cancel, &turns.interrupt],
                         &stop,
                     ) {
                         tracing::debug!(%error, "Sound not played");
@@ -393,6 +534,20 @@ impl Service {
     /// Explicit local test, independent of endpoint state and notification settings.
     pub(crate) fn preview(&self) {
         self.request(PlaybackRequest::Preview);
+    }
+
+    /// Opens the audio output ahead of a likely preview, such as when the
+    /// pointer reaches the preview buttons, so the click plays at once.
+    /// Asks at most once per [`WARM_EVERY`].
+    pub(crate) fn warm(&self) {
+        let now = Instant::now();
+        let mut warmed = self.warmed.lock().unwrap_or_else(|e| e.into_inner());
+        if warmed.is_some_and(|at| now.duration_since(at) < WARM_EVERY) {
+            return;
+        }
+        if self.request(PlaybackRequest::Warm) {
+            *warmed = Some(now);
+        }
     }
 
     /// Explicit playback uses the selected theme even with notifications off. Muted
@@ -452,16 +607,29 @@ impl Service {
     }
 
     fn request(&self, request: PlaybackRequest) -> bool {
-        self.sender.as_ref().is_some_and(|sender| {
+        let explicit = matches!(
+            request,
+            PlaybackRequest::Preview | PlaybackRequest::Play(..)
+        );
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        let send = |turn| {
             sender
                 .try_send(Job {
                     request,
                     cancel: self.stop.clone(),
                     connection_cancel: self.stop.clone(),
                     queued: Instant::now(),
+                    turn,
                 })
                 .is_ok()
-        })
+        };
+        if explicit {
+            self.turns.queue(send)
+        } else {
+            send(0)
+        }
     }
 
     #[cfg(test)]
@@ -537,6 +705,7 @@ impl Service {
                         cancel: cancel.clone(),
                         connection_cancel: connection_cancel.clone(),
                         queued: now,
+                        turn: 0,
                     });
                 }
             },

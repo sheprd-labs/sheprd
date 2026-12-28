@@ -22,13 +22,13 @@ pub(crate) fn with_card(image: &str) -> axum::response::Response {
     let tags = format!(
         r#"<meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="{image}">
-  <meta name="twitter:image:alt" content="Preview of a shared Sheprd conversation">
+  <meta name="twitter:image:alt" content="Preview of a shared conversation">
   <meta property="og:image" content="{image}">
   <meta property="og:image:secure_url" content="{image}">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Preview of a shared Sheprd conversation">"#
+  <meta property="og:image:alt" content="Preview of a shared conversation">"#
     );
     page(INDEX.replacen(SMALL_CARD, &tags, 1))
 }
@@ -89,6 +89,13 @@ pub(super) fn router() -> Router {
         "/share/" => ("index.html", "text/html; charset=utf-8"),
         "/share/viewer.js" => ("viewer.js", "text/javascript"),
         "/share/rich.js" => ("rich.js", "text/javascript"),
+        "/share/diagram.js" => ("diagram.js", "text/javascript"),
+        "/share/diagram-worker.js" => ("diagram-worker.js", "text/javascript"),
+        "/share/tools.js" => ("tools.js", "text/javascript"),
+        "/share/luau-ui.js" => ("luau-ui.js", "text/javascript"),
+        "/share/luau-worker.js" => ("luau-worker.js", "text/javascript"),
+        "/share/luau.js" => ("luau.js", "text/javascript"),
+        "/share/luau.wasm" => ("luau.wasm", "application/wasm"),
         "/share/viewer.css" => ("viewer.css", "text/css"),
         "/share/worker.js" => ("worker.js", "text/javascript"),
         "/share/guest.js" => ("guest.js", "text/javascript"),

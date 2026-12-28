@@ -7,7 +7,7 @@ pub(super) const NAVIGATION_PADDING: f32 = 12.;
 
 impl SettingsWindow {
     pub(super) fn navigation(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        use crate::panel_resize::{PanelDrag, Side, handle};
+        use crate::panel_resize::{PanelDrag, Side, outer_handle};
         let theme = &self.theme;
         let mut items: Vec<AnyElement> = Vec::new();
         let mut prev_cluster = None;
@@ -81,7 +81,9 @@ impl SettingsWindow {
                     cx,
                 ),
             )
-            .child(handle(
+            // Outside the border, so the section list's scrollbar can sit
+            // flush with it as the page's does with the window's edge.
+            .child(outer_handle(
                 "settings-navigation-resize",
                 Side::start(),
                 PanelDrag::SettingsNavigation,
@@ -274,12 +276,23 @@ impl SettingsWindow {
             .on_click(cx.listener(move |this, _, window, cx| this.select_section(root, window, cx)))
     }
 
+    /// The name of the one item whose own page shows within the section, such
+    /// as an MCP server.
+    pub(super) fn open_item(&self) -> Option<String> {
+        #[cfg(feature = "mcp")]
+        if self.section == Section::Mcp {
+            return self.gateway_open_server().map(|r| r.server.name.clone());
+        }
+        None
+    }
+
     /// Top breadcrumb & Back/Forward history bar above the Settings body.
     pub(super) fn body_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let searching = self.showing_search();
         let pane = self.section.pane();
-        let is_subpage = !searching && !self.section.is_pane_root();
+        let item = self.open_item();
+        let is_subpage = !searching && (item.is_some() || !self.section.is_pane_root());
         let can_back = !self.nav_back.is_empty() || is_subpage;
         let can_forward = !self.nav_forward.is_empty();
         let nav_button = |id: &'static str, icon: &'static str, label: String, enabled: bool| {
@@ -362,6 +375,10 @@ impl SettingsWindow {
                         .hover(|s| s.text_color(rgb(theme.foreground)))
                         .child(pane.label())
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            #[cfg(feature = "mcp")]
+                            if this.close_gateway_server(cx) {
+                                return;
+                            }
                             this.select_section(root, window, cx)
                         })),
                 )
@@ -375,7 +392,7 @@ impl SettingsWindow {
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(self.section.label()),
+                        .child(item.unwrap_or_else(|| self.section.label())),
                 )
         } else {
             div()
@@ -529,6 +546,10 @@ impl SettingsWindow {
     }
 
     pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "mcp")]
+        if self.section == Section::Mcp && !self.showing_search() && self.close_gateway_server(cx) {
+            return;
+        }
         let from_history = self.nav_back.last().copied();
         let target = if let Some(prev) = from_history {
             prev
@@ -591,6 +612,8 @@ impl SettingsWindow {
             self.dismiss_voice_sheet(cx);
         }
         self.section = section;
+        #[cfg(feature = "mcp")]
+        self.close_gateway_server(cx);
         // A page opened from search or elsewhere shows in a short list too.
         self.navigation_scroll.scroll_to_item(section.nav_item());
         if section == Section::Code {
@@ -612,7 +635,7 @@ impl SettingsWindow {
             self.open_text_shortcuts_page(cx);
         }
         #[cfg(feature = "mcp")]
-        if section == Section::Mcp {
+        if matches!(section, Section::Mcp | Section::Browser) {
             self.open_gateway(cx);
         }
         if section == Section::Providers {
@@ -630,6 +653,11 @@ impl SettingsWindow {
             self.open_fleet(cx);
         } else {
             self.close_fleet();
+        }
+        if section == Section::Vault {
+            self.open_vault_page(cx);
+        } else {
+            self.close_vault_page();
         }
         self.body_scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);

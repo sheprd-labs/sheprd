@@ -10,7 +10,7 @@ use sheprd_updater::Error;
 
 /// The local minute to retry at, as `sheprd_updater::retry_hint` words it:
 /// the first whole minute at or after `reset`.
-fn retry_time(reset: DateTime<Utc>) -> String {
+pub(crate) fn retry_time(reset: DateTime<Utc>) -> String {
     reset
         .duration_round_up(TimeDelta::minutes(1))
         .unwrap_or(reset)
@@ -74,6 +74,7 @@ impl Localize for Error {
             Self::MissingPolicyKit => fl!("error-updater-missing-policy-kit"),
             Self::PackageCommand { .. } => fl!("error-updater-package-command"),
             Self::PackageAuthorization => fl!("error-updater-package-authorization"),
+            Self::AuthorizationTimeout => fl!("error-updater-authorization-timeout"),
             Self::PackageElevation => fl!("error-updater-package-elevation"),
             Self::UnsafePackageHelper => fl!("error-updater-unsafe-package-helper"),
             Self::PackageVersion => fl!("error-updater-package-version"),

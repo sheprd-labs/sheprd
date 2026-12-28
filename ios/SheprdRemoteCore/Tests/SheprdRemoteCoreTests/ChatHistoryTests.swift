@@ -42,6 +42,55 @@ struct ChatHistoryTests {
         #expect(prompts.visibleTurns(from: turns, shownTurns: 1).turns.count == 4)
     }
 
+    @Test func oneTapSkipsReplyPagesUntilANewPrompt() throws {
+        var history = ChatHistory()
+        let live = transcript([8])
+        let start = history.begin(live, epoch: epoch)
+        var request = try #require(start)
+        for id: EntryId in [7, 6] {
+            let reply = Entry(id: id, kind: .agent(text: "Working…"))
+            let page = ChatHistory.Page(entries: [reply], hasMore: true, trimmed: false)
+            let result = history.receiveUntilPrompt(page, for: request)
+            #expect(result.accepted)
+            request = try #require(result.next)
+            #expect(request.before == id)
+            #expect(request.epoch == epoch)
+            #expect(history.state == .loading)
+            #expect(history.begin(live, epoch: epoch) == nil)
+        }
+        let entries = [Entry(id: 3, kind: .thought(text: "Earlier"))]
+            + transcript([4]).entries + [Entry(id: 5, kind: .agent(text: "Starting"))]
+        let result = history.receiveUntilPrompt(.init(entries: entries, hasMore: true, trimmed: false), for: request)
+        #expect(result.accepted)
+        #expect(result.next == nil)
+        #expect(history.state == .available)
+        #expect(history.entries.map(\.id) == [3, 4, 5, 6, 7])
+    }
+
+    @Test func retryResumesAfterPartialLoadAndStopsAtEndWithoutAPrompt() throws {
+        var history = ChatHistory()
+        let live = transcript([3])
+        let start = history.begin(live, epoch: epoch)
+        let first = try #require(start)
+        let reply = Entry(id: 2, kind: .agent(text: "Still working"))
+        let page = ChatHistory.Page(entries: [reply], hasMore: true, trimmed: false)
+        let result = history.receiveUntilPrompt(page, for: first)
+        let second = try #require(result.next)
+        history.fail(second, message: "offline")
+        let retryStart = history.begin(live, epoch: epoch)
+        let retry = try #require(retryStart)
+        #expect(retry.before == 2)
+        let oldest = Entry(id: 1, kind: .agent(text: "Starting"))
+        let end = ChatHistory.Page(entries: [oldest], hasMore: false, trimmed: true)
+        let stale = history.receiveUntilPrompt(end, for: second)
+        #expect(!stale.accepted)
+        #expect(stale.next == nil)
+        let done = history.receiveUntilPrompt(end, for: retry)
+        #expect(done.next == nil)
+        #expect(history.state == .trimmed)
+        #expect(history.entries.map(\.id) == [1, 2])
+    }
+
     @Test func failureAllowsRetryAndInvalidPagesAreAtomic() throws {
         var history = ChatHistory()
         let live = transcript([4])
@@ -142,5 +191,65 @@ struct ChatHistoryTests {
         history.update(from: live, epoch: epoch, to: transcript([123]), epoch: epoch)
         #expect(history.entries.isEmpty)
         #expect(history.state == .available)
+    }
+
+    @Test func filterScansPastPromptsAndReplyBudgetWithoutMixingSparseEntries() throws {
+        var history = ChatHistory()
+        var live = transcript([100])
+        live.entries = [Entry(id: 100, kind: .agent(text: "Still working"))]
+        for id in (68...99).reversed() {
+            #expect(history.promptBoundary(live, epoch: epoch) != nil)
+            let started = history.begin(live, epoch: epoch, promptsOnly: true)
+            let request = try #require(started)
+            #expect(history.promptBoundary(live, epoch: epoch) == nil)
+            let entries = transcript([EntryId(UInt64(id))]).entries
+            history.receive(.init(entries: entries, hasMore: true, trimmed: false), for: request)
+        }
+        #expect(history.state == .limit)
+        #expect(history.begin(live, epoch: epoch) == nil)
+        let boundary = history.promptBoundary(live, epoch: epoch)
+        let start = history.begin(live, epoch: epoch, promptsOnly: true)
+        let request = try #require(start)
+        let reply = Entry(id: 67, kind: .agent(text: "older reply"))
+        history.receive(.init(entries: [reply], hasMore: true, trimmed: false), for: request)
+        #expect(history.promptBoundary(live, epoch: epoch) != boundary)
+        let next = history.begin(live, epoch: epoch, promptsOnly: true)
+        let failed = try #require(next)
+        #expect(failed.before == 67)
+        history.fail(failed, message: "offline")
+        #expect(history.promptBoundary(live, epoch: epoch) == nil)
+        let retryStart = history.begin(live, epoch: epoch, promptsOnly: true)
+        let retry = try #require(retryStart)
+        #expect(retry.before == 67)
+        let entries = transcript([1, 2]).entries + [Entry(id: 3, kind: .agent(text: "reply"))]
+        history.receive(.init(entries: entries, hasMore: false, trimmed: false), for: retry)
+        #expect(history.olderPrompts.map(\.id) == [1, 2])
+        #expect(history.entries.first?.id == 68)
+        #expect(history.promptState == .complete)
+        #expect(history.promptBoundary(live, epoch: epoch) == nil)
+        history.update(from: live, epoch: epoch, to: live, epoch: UUID())
+        #expect(history.olderPrompts.isEmpty)
+        #expect(history.promptState == .available)
+    }
+
+    @Test func streamingKeepsOldPromptsWhenFullHistoryIsAtCapacity() throws {
+        let live = transcript([3301, 3302])
+        var history = ChatHistory()
+        for page in 0..<32 {
+            let start = history.begin(live, epoch: epoch, promptsOnly: true)
+            let request = try #require(start)
+            let last = 3300 - page * 100
+            let entries = transcript(((last - 99)...last).map { EntryId(UInt64($0)) }).entries
+            history.receive(.init(entries: entries, hasMore: true, trimmed: false), for: request)
+        }
+        let start = history.begin(live, epoch: epoch, promptsOnly: true)
+        let pending = try #require(start)
+        let next = transcript([3302, 3303])
+        history.update(from: live, epoch: epoch, to: next, epoch: epoch)
+        history.receive(.init(entries: transcript([1]).entries, hasMore: false, trimmed: false), for: pending)
+        #expect(history.olderPrompts.map(\.id) == [1, 101])
+        #expect(history.entries.first?.id == 102)
+        #expect(history.entries.last?.id == 3301)
+        #expect(history.promptState == .complete)
     }
 }

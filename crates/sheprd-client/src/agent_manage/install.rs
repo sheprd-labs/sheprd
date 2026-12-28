@@ -6,7 +6,7 @@
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -27,7 +27,8 @@ const STEP_PREFIX: &str = "SHEPRD_STEP:";
 pub fn is_installable_unix(agent: Agent) -> bool {
     matches!(
         agent,
-        Agent::Claude
+        Agent::Antigravity
+            | Agent::Claude
             | Agent::Codex
             | Agent::Copilot
             | Agent::Gemini
@@ -141,9 +142,39 @@ fi
 "#
         }
         Agent::Codex => {
-            r#"ensure_npm
-echo "SHEPRD_STEP:Installing Codex…"
-npm install --ignore-scripts -g --prefix "$HOME/.local" @openai/codex@0.174.0 @agentclientprotocol/codex-acp@2.13.0
+            // The release's own binary, so a Mac without Node.js gets it too.
+            r#"echo "SHEPRD_STEP:Installing Codex…"
+if ! command -v codex >/dev/null 2>&1; then
+  CODEX_TRIPLE=""
+  CODEX_SHA=""
+  if [ "$OS" = "Linux" ] && [ "$ARCH" = "x64" ]; then
+    CODEX_TRIPLE="x86_64-unknown-linux-musl"
+    CODEX_SHA="f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1"
+  elif [ "$OS" = "Linux" ] && [ "$ARCH" = "arm64" ]; then
+    CODEX_TRIPLE="aarch64-unknown-linux-musl"
+    CODEX_SHA="0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f"
+  elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
+    CODEX_TRIPLE="aarch64-apple-darwin"
+    CODEX_SHA="129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0"
+  elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "x64" ]; then
+    CODEX_TRIPLE="x86_64-apple-darwin"
+    CODEX_SHA="aa52912c59d71e6bfd61ec8af2b5da193a36a333fb54bb81cc2a51da45d5957c"
+  else
+    echo "No pinned Codex binary is available for ${OS}/${ARCH:-unknown}." >&2
+    exit 1
+  fi
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  fetch_verified "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-${CODEX_TRIPLE}.tar.gz" "$CODEX_SHA" "$TMP/codex.tar.gz"
+  tar -xzf "$TMP/codex.tar.gz" -C "$TMP" "codex-${CODEX_TRIPLE}"
+  install -m 0755 "$TMP/codex-${CODEX_TRIPLE}" "$HOME/.local/bin/codex"
+  rm -rf "$TMP"
+  trap - EXIT
+fi
+if command -v npm >/dev/null 2>&1; then
+  echo "SHEPRD_STEP:Installing Codex ACP adapter…"
+  npm install --ignore-scripts -g --prefix "$HOME/.local" @agentclientprotocol/codex-acp@2.13.0 || true
+fi
 "#
         }
         Agent::Copilot => {
@@ -224,7 +255,44 @@ fi
 uv tool install --python 3.12 'kimi-cli==1.52.0'
 "#
         }
-        Agent::Antigravity | Agent::Muse => return None,
+        Agent::Antigravity => {
+            // Its own installer also edits the shell's profile, which nobody
+            // asked for here: `search_path` looks in ~/.local/bin anyway.
+            r#"echo "SHEPRD_STEP:Installing Antigravity…"
+if ! command -v agy >/dev/null 2>&1; then
+  AGY_BUILD=""
+  AGY_SHA=""
+  if [ "$OS" = "Linux" ] && { [ -f /lib/libc.musl-x86_64.so.1 ] || [ -f /lib/libc.musl-aarch64.so.1 ]; }; then
+    echo "Antigravity needs a Linux distribution with glibc." >&2
+    exit 1
+  fi
+  if [ "$OS" = "Linux" ] && [ "$ARCH" = "x64" ]; then
+    AGY_BUILD="linux-x64/cli_linux_x64"
+    AGY_SHA="67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0"
+  elif [ "$OS" = "Linux" ] && [ "$ARCH" = "arm64" ]; then
+    AGY_BUILD="linux-arm/cli_linux_arm64"
+    AGY_SHA="eeade1b2b4f13bb950c1eceea202ba3ed3476ddc09a356ee442c711293361564"
+  elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
+    AGY_BUILD="darwin-arm/cli_mac_arm64"
+    AGY_SHA="3efb2d78bd8f0d22fa8114b04c915b242511fe7c857ebba16ab70a7126fa5ad8"
+  elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "x64" ]; then
+    AGY_BUILD="darwin-x64/cli_mac_x64"
+    AGY_SHA="9429e0cc40d6c7cca1318101afb1896cfd5ac841b27ae7100b5293fa034ef5d7"
+  else
+    echo "No pinned Antigravity binary is available for ${OS}/${ARCH:-unknown}." >&2
+    exit 1
+  fi
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  fetch_verified "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/${AGY_BUILD}.tar.gz" "$AGY_SHA" "$TMP/agy.tar.gz"
+  tar -xzf "$TMP/agy.tar.gz" -C "$TMP" antigravity
+  install -m 0755 "$TMP/antigravity" "$HOME/.local/bin/agy"
+  rm -rf "$TMP"
+  trap - EXIT
+fi
+"#
+        }
+        Agent::Muse => return None,
     };
 
     Some(format!("{preamble}{body}"))
@@ -302,54 +370,67 @@ pub(crate) fn run_bounded_command(
         source,
     })?;
 
+    let child_id = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let last_error = Arc::new(Mutex::new(String::new()));
     let step_cb = Arc::new(on_step);
 
-    let out_handle = stdout.map(|stream| {
-        let cb = Arc::clone(&step_cb);
-        let err_tail = Arc::clone(&last_error);
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let trimmed = line.trim();
-                if let Some(step) = trimmed.strip_prefix(STEP_PREFIX) {
-                    let msg = step.trim();
-                    if !msg.is_empty() {
-                        cb(msg.to_owned());
+    let (out_handle, out_done) = match stdout {
+        Some(stream) => {
+            let cb = Arc::clone(&step_cb);
+            let err_tail = Arc::clone(&last_error);
+            let (tx, rx) = mpsc::sync_channel(1);
+            let handle = thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim();
+                    if let Some(step) = trimmed.strip_prefix(STEP_PREFIX) {
+                        let msg = step.trim();
+                        if !msg.is_empty() {
+                            cb(msg.to_owned());
+                        }
+                    } else if !trimmed.is_empty() {
+                        let mut guard = err_tail.lock().unwrap_or_else(PoisonError::into_inner);
+                        *guard = trimmed.chars().take(MAX_AGENT_DETAIL_BYTES).collect();
                     }
-                } else if !trimmed.is_empty() {
-                    let mut guard = err_tail.lock().unwrap_or_else(PoisonError::into_inner);
-                    *guard = trimmed.chars().take(MAX_AGENT_DETAIL_BYTES).collect();
+                    line.clear();
                 }
-                line.clear();
-            }
-        })
-    });
+                let _ = tx.send(());
+            });
+            (Some(handle), Some(rx))
+        }
+        None => (None, None),
+    };
 
-    let err_handle = stderr.map(|stream| {
-        let err_tail = Arc::clone(&last_error);
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    let mut guard = err_tail.lock().unwrap_or_else(PoisonError::into_inner);
-                    *guard = trimmed.chars().take(MAX_AGENT_DETAIL_BYTES).collect();
+    let (err_handle, err_done) = match stderr {
+        Some(stream) => {
+            let err_tail = Arc::clone(&last_error);
+            let (tx, rx) = mpsc::sync_channel(1);
+            let handle = thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let mut guard = err_tail.lock().unwrap_or_else(PoisonError::into_inner);
+                        *guard = trimmed.chars().take(MAX_AGENT_DETAIL_BYTES).collect();
+                    }
+                    line.clear();
                 }
-                line.clear();
-            }
-        })
-    });
+                let _ = tx.send(());
+            });
+            (Some(handle), Some(rx))
+        }
+        None => (None, None),
+    };
 
-    let started = Instant::now();
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() >= timeout => {
+            Ok(None) if Instant::now() >= deadline => {
                 kill_process_tree(&mut child);
                 break Err(Error::InstallTimedOut(timeout.as_secs()));
             }
@@ -376,6 +457,22 @@ pub(crate) fn run_bounded_command(
         }
     };
 
+    // Keep the wall-clock deadline active while draining stdout/stderr so a
+    // wrapper that exits while a background grandchild holds a pipe open cannot
+    // leave the caller stuck until restart.
+    for done in [out_done, err_done].into_iter().flatten() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if matches!(
+            done.recv_timeout(remaining),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            kill_process_group_id(child_id);
+            drop(out_handle);
+            drop(err_handle);
+            return Err(Error::InstallTimedOut(timeout.as_secs()));
+        }
+    }
+
     if let Some(h) = out_handle {
         let _ = h.join();
     }
@@ -399,13 +496,19 @@ pub(crate) fn run_bounded_command(
     }
 }
 
-fn kill_process_tree(child: &mut std::process::Child) {
+fn kill_process_group_id(child_id: u32) {
     #[cfg(unix)]
-    if let Ok(raw) = i32::try_from(child.id())
+    if let Ok(raw) = i32::try_from(child_id)
         && let Some(pid) = rustix::process::Pid::from_raw(raw)
     {
         let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
+    #[cfg(not(unix))]
+    let _ = child_id;
+}
+
+fn kill_process_tree(child: &mut std::process::Child) {
+    kill_process_group_id(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

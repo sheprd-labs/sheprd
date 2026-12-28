@@ -99,15 +99,11 @@ impl SheprdWindow {
                         && !picker.search.read(cx).is_composing()
                 }))
             && (action != WorkspaceAction::Close
-                || self.menu.close_check.as_ref().is_some_and(|check| {
-                    check.allows(
-                        self.menu
-                            .input
-                            .as_ref()
-                            .map_or("", |input| input.text.as_str()),
-                        self.config.confirm_close_workspace,
-                    )
-                }))
+                || self
+                    .menu
+                    .close_check
+                    .as_ref()
+                    .is_some_and(|check| check.ready()))
             && !creating
             && !(action == WorkspaceAction::NewWorktree
                 && (self.worktree_base_pending() || !self.worktree_backend_available()))
@@ -158,6 +154,7 @@ impl SheprdWindow {
                 fl!("workspace-dialog-remove").into(),
             ),
         };
+        let inline = action == WorkspaceAction::Rename && self.menu.inline_rename;
         let mut body = div().flex().flex_col().gap(px(10.)).px(px(16.)).py(px(12.));
         body = match action {
             WorkspaceAction::OpenWorktree => body,
@@ -225,6 +222,11 @@ impl SheprdWindow {
                 .min_h_0()
                 .child(self.render_new_worktree_form(destination, creating, cx)),
             WorkspaceAction::DeleteWorktree => body
+                .children(
+                    deletion
+                        .and_then(|d| d.path.as_deref())
+                        .and_then(|path| self.shared_removal_warning(path)),
+                )
                 .children(deletion.and_then(|deletion| deletion.merged.as_ref()).map(
                     |suggestion| {
                         let number = suggestion.candidate.number;
@@ -267,13 +269,11 @@ impl SheprdWindow {
                         self.menu
                             .close_check
                             .as_ref()
-                            .map_or_else(checking, |check| {
-                                check.status(self.config.confirm_close_workspace)
-                            }),
+                            .map_or_else(checking, |check| check.status()),
                     ),
             );
         }
-        if self.menu.input.is_some() && action != WorkspaceAction::NewWorktree {
+        if self.menu.input.is_some() && action != WorkspaceAction::NewWorktree && !inline {
             body = body.child(self.render_dialog_input(cx));
         }
         if action == WorkspaceAction::Rename {
@@ -326,7 +326,13 @@ impl SheprdWindow {
                 listing || action == WorkspaceAction::NewWorktree,
                 |dialog| dialog.size_full().min_h_0(),
             )
-            .child(
+            .child(if inline {
+                div()
+                    .debug_selector(|| "workspace-rename-header".into())
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .child(self.render_dialog_input(cx))
+            } else {
                 div()
                     .debug_selector(|| "dialog-header".into())
                     .flex()
@@ -393,8 +399,8 @@ impl SheprdWindow {
                                     this.dismiss_menu(window, cx);
                                 })),
                         )
-                    }),
-            )
+                    })
+            })
             .when(action == WorkspaceAction::NewWorktree, |dialog| {
                 dialog.child(self.render_worktree_tabs(cx)).when(
                     listing

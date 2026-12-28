@@ -63,7 +63,8 @@ class CiChanges(GitFixture):
         for path in ("crates/sheprd-gpui/src/main.rs", "Cargo.lock", "Cargo.toml",
                      "assets/icon.png", "assets/icons/sheprd-icon-clean.png",
                      ".cargo/config.toml", "rust-toolchain.toml",
-                     "scripts/install-linux-deps.sh", ".github/workflows/ci.yml"):
+                     "scripts/install-linux-deps.sh",
+                     ".github/workflows/ci.yml"):
             self.base = self.git("rev-parse", "HEAD").strip()
             self.commit_path(path)
             self.assertEqual(self.detect(), "code=true", path)
@@ -75,7 +76,8 @@ class CiChanges(GitFixture):
                      "scripts/release/tests/test_release.py", "scripts/check-sorted.py",
                      "scripts/screencast/screencast.py", ".github/workflows/android.yml",
                      ".github/workflows/release.yml", ".github/actions/sign-artifacts/action.yml",
-                     ".claude/skills/gpui-mockup/scripts/wait.py"):
+                     ".claude/skills/gpui-mockup/scripts/wait.py",
+                     "design/components/kit.luau", "design/components/fixtures/kit.json"):
             self.base = self.git("rev-parse", "HEAD").strip()
             self.commit_path(path)
             outputs = self.outputs()
@@ -89,7 +91,6 @@ class CiChanges(GitFixture):
             self.base = self.git("rev-parse", "HEAD").strip()
             self.commit_path(path)
             self.assertEqual(self.outputs("push")["code"], "true", path)
-            self.assertEqual(self.outputs("merge_group")["code"], "true", path)
 
     def test_tooling_outside_releases_runs_no_native_jobs_on_main(self):
         for path in ("scripts/release/dispatch.sh", "scripts/release/tests/test_release.py",

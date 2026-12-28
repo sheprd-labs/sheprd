@@ -1,6 +1,8 @@
 //! Native Overview captures with synthetic hosts, agents, excerpts, and load
 //! samples; never reads a person's real sessions or daemons.
 
+mod board;
+
 use super::{excerpt::Excerpt, filter::GroupBy, selection::Pick};
 use crate::{
     SheprdWindow,
@@ -55,6 +57,27 @@ async fn run(handle: WindowHandle<SheprdWindow>, cx: &mut AsyncApp) -> Result<()
         capture(handle, label, cx).await?;
     }
 
+    // A native chat's question, answered from its row or the drawer.
+    for (theme, label) in [
+        ("Catppuccin Mocha", "answers-dark"),  // i18n: data
+        ("Catppuccin Latte", "answers-light"), // i18n: data
+        ("Catppuccin Mocha", "sending-dark"),  // i18n: data
+        ("Catppuccin Latte", "sending-light"), // i18n: data
+    ] {
+        handle.update(cx, |view, _, cx| -> Result<()> {
+            view.config.theme = theme.into();
+            view.theme = view.config.theme(label.ends_with("light"))?;
+            view.overview.answers = super::answers::Answers::sample("local", "p1");
+            if label.starts_with("sending") {
+                view.overview.answers.hold_sample(cx);
+            }
+            cx.notify();
+            Ok(())
+        })??;
+        capture(handle, label, cx).await?;
+    }
+    handle.update(cx, |view, _, _| view.overview.answers = Default::default())?;
+
     // Group by Repo + Host detail popover open on stressed host (dark).
     handle.update(cx, |view, window, cx| -> Result<()> {
         view.config.theme = "Catppuccin Mocha".into(); // i18n: data
@@ -82,6 +105,23 @@ async fn run(handle: WindowHandle<SheprdWindow>, cx: &mut AsyncApp) -> Result<()
         Ok(())
     })??;
     capture(handle, "narrow", cx).await?;
+
+    // The board over a chat and the ones it started.
+    for (theme, label) in [
+        ("Catppuccin Mocha", "board-dark"),  // i18n: data
+        ("Catppuccin Latte", "board-light"), // i18n: data
+    ] {
+        handle.update(cx, |view, window, cx| -> Result<()> {
+            view.config.theme = theme.into();
+            view.theme = view.config.theme(label.ends_with("light"))?;
+            board::seed(view)?;
+            view.poll_overview(cx);
+            window.resize(size(px(1280.), px(800.)));
+            cx.notify();
+            Ok(())
+        })??;
+        capture(handle, label, cx).await?;
+    }
 
     Ok(())
 }

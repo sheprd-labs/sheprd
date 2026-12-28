@@ -351,7 +351,43 @@ pub(super) fn machine(command: MachineCommand, context: &Context) -> crate::Resu
             button,
             count,
         }),
-        MachineCommand::Type { name, text } => on.act(TabOp::MachineType { name, text }),
+        MachineCommand::Scroll {
+            name,
+            x,
+            y,
+            delta_x,
+            delta_y,
+        } => on.act(TabOp::MachineScroll {
+            name,
+            x,
+            y,
+            delta_x,
+            delta_y,
+        }),
+        MachineCommand::Drag {
+            name,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button,
+        } => on.act(TabOp::MachineDrag {
+            name,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            button,
+        }),
+        MachineCommand::Move { name, x, y } => on.act(TabOp::MachineMove { name, x, y }),
+        MachineCommand::Wait { name, timeout } => machine_agent::wait(name, timeout, &on),
+        MachineCommand::Type { name, text } => {
+            let text = match text {
+                Some(text) => text,
+                None => machine_agent::piped_text()?,
+            };
+            on.act(TabOp::MachineType { name, text })
+        }
         MachineCommand::Key {
             name,
             key,

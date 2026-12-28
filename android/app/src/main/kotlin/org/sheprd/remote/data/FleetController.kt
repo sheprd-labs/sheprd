@@ -35,8 +35,10 @@ import org.sheprd.github.ComputerWorkspaces
 import org.sheprd.github.ConfirmedMerges
 import org.sheprd.github.HostedReview
 import org.sheprd.github.MergeMethod
+import org.sheprd.github.keeping
 import org.sheprd.github.methodKey
 import org.sheprd.github.GitHubClient
+import org.sheprd.github.GitHubPullSummary
 import org.sheprd.github.IssueDemoData
 import org.sheprd.github.IssueDetail
 import org.sheprd.github.IssueFilter
@@ -75,6 +77,7 @@ import org.sheprd.model.NewSources
 import org.sheprd.model.NewWorkspaceRequest
 import org.sheprd.model.PairingLink
 import org.sheprd.model.PaneKey
+import org.sheprd.model.PromptOrigin
 import org.sheprd.model.WorkspaceKey
 import org.sheprd.model.ProviderUsage
 import org.sheprd.model.PullRequestChecks
@@ -90,6 +93,9 @@ import org.sheprd.model.TermPrompt
 import org.sheprd.model.TermScreen
 import org.sheprd.model.TermSize
 import org.sheprd.model.TerminalItem
+import org.sheprd.terminal.TermInput
+import org.sheprd.terminal.TermSent
+import org.sheprd.terminal.TermWait
 import org.sheprd.model.Transcript
 import org.sheprd.nearby.NearbyComputer
 import org.sheprd.remote.net.DeviceKey
@@ -102,6 +108,7 @@ import org.sheprd.remote.net.UnauthorizedDeviceException
 import org.sheprd.remote.push.PushCoordinator
 import org.sheprd.remote.system.NeedsYouWidget
 import org.sheprd.remote.system.SheprdNotifications
+import org.sheprd.remote.ui.chat.ChatDrafts
 import org.sheprd.voice.VoiceCatalog
 import java.util.concurrent.ConcurrentHashMap
 
@@ -179,7 +186,7 @@ class FleetController(
     internal val reviewArchive = ReviewArchive(context)
     val githubAuth: GitHubCoordinator = GitHubCoordinator(
         onReviewSignOut = { epoch ->
-            _state.update { it.copy(merges = ConfirmedMerges()) }
+            _state.update { it.copy(merges = ConfirmedMerges(), mentionedPulls = emptyMap()) }
             scope.launch { runCatching { reviewArchive.clear(epoch) } }
         },
         scope = scope,
@@ -192,6 +199,7 @@ class FleetController(
                 _state.update {
                     it.copy(
                         pullRequests = null,
+                        mentionedPulls = emptyMap(),
                         pullRequestsError = null,
                         issues = null,
                         issuesError = null,
@@ -378,6 +386,7 @@ class FleetController(
                 status = MachineLinkState.ONLINE,
                 activeOrigin = DemoData.ORIGIN,
                 home = DemoData.home(pc.device),
+                homeLive = true,
             )
         }
         _state.update {
@@ -398,6 +407,7 @@ class FleetController(
                 demoMode = false,
                 machines = saved.map { pc -> MachineState(pc, MachineLinkState.CONNECTING) },
                 pullRequests = null,
+                mentionedPulls = emptyMap(),
                 issues = null,
             )
         }
@@ -428,15 +438,25 @@ class FleetController(
 
     fun addComputer(computer: Computer) {
         if (_state.value.demoMode) exitDemo()
-        val existing = repository.loadComputers()
-        // Never overwrite a directly paired computer with a vouched/fleet-linked copy of the same host.
-        if (computer.via != null && existing.any { it.fingerprint == computer.fingerprint && it.via == null }) {
+        val liveComputers = _state.value.machines.map { it.computer }.filterNot { DemoData.owns(it.device) }
+        var ignored = false
+        var replaced: List<Computer> = emptyList()
+        repository.mutateComputers(fallback = liveComputers) { existing ->
+            // Never overwrite a directly paired computer with a vouched/fleet-linked copy of the same host.
+            if (computer.via != null && existing.any { it.fingerprint == computer.fingerprint && it.via == null }) {
+                ignored = true
+                return@mutateComputers existing to Unit
+            }
+            replaced = existing.filter {
+                it.device == computer.device || (it.fingerprint == computer.fingerprint && it.via != null)
+            }
+            val updated = existing.filterNot { old -> replaced.any { it.device == old.device } } + computer
+            updated to Unit
+        }
+        if (ignored) {
             fleetMembership.onComputersChanged()
             hostLinks.onComputersChanged()
             return
-        }
-        val replaced = existing.filter {
-            it.device == computer.device || (it.fingerprint == computer.fingerprint && it.via != null)
         }
         replaced.forEach { old ->
             if (old.device != computer.device || old.fingerprint != computer.fingerprint) forgetChats(old.device)
@@ -445,12 +465,11 @@ class FleetController(
                 cachedSessions.remove(old.device)
             }
         }
-        val updated = existing.filterNot { old -> replaced.any { it.device == old.device } } + computer
-        repository.saveComputers(updated)
         _state.update { st ->
             st.copy(
-                machines = st.machines.filterNot { m -> replaced.any { it.device == m.computer.device } } +
-                    MachineState(computer),
+                machines = st.machines.filterNot { m ->
+                    m.computer.device == computer.device || replaced.any { it.device == m.computer.device }
+                } + MachineState(computer),
             )
         }
         startLink(computer)
@@ -477,8 +496,9 @@ class FleetController(
         shortcutSync.offline(computer.device)
         library.forget(computer.device)
         scope.launch { runCatching { FileDraftStore(context, computer.device).forget() } }
-        val remaining = repository.loadComputers().filterNot { it.device == computer.device }
-        repository.saveComputers(remaining)
+        repository.mutateComputers { current ->
+            current.filterNot { it.device == computer.device } to Unit
+        }
         if (repository.recentWorkspace?.device == computer.device) repository.recentWorkspace = null
         _state.update { st ->
             st.copy(
@@ -521,9 +541,9 @@ class FleetController(
     }
 
     fun updateComputer(device: String, transform: (Computer) -> Computer) {
-        val current = repository.loadComputers()
-        val updated = current.map { if (it.device == device) transform(it) else it }
-        repository.saveComputers(updated)
+        repository.mutateComputers { current ->
+            current.map { if (it.device == device) transform(it) else it } to Unit
+        }
         _state.update { st ->
             st.copy(machines = st.machines.map { m -> if (m.computer.device == device) m.copy(computer = transform(m.computer)) else m })
         }
@@ -620,6 +640,8 @@ class FleetController(
         }
         paneCommands.keys.removeAll { it.device == device }
         chatCache.forget(device)
+        // Composers read the drafts on the main thread, and links end on others.
+        scope.launch(Dispatchers.Main.immediate) { ChatDrafts.forget(device) }
     }
 
     private fun rememberCommands(key: PaneKey, transcript: Transcript?) {
@@ -703,22 +725,70 @@ class FleetController(
         }
     }
 
-    fun observeTerm(key: PaneKey, size: TermSize? = null): StateFlow<TermViewState> {
+    fun observeTerm(key: PaneKey): StateFlow<TermViewState> {
         paneViewOwners.acquire(LiveView.Term(key.pane) to key.device)
-        val flow = terms.getOrPut(key) { MutableStateFlow(TermViewState(key, size = size)) }
+        val flow = terms.getOrPut(key) { MutableStateFlow(TermViewState(key)) }
+        flow.update { it.copy(askedAtMs = android.os.SystemClock.elapsedRealtime()) }
         if (DemoData.owns(key.device)) {
-            val screen = DemoData.screen(key.pane)
-            flow.value = TermViewState(key, screen = screen, size = size)
+            flow.update { it.copy(screen = DemoData.screen(key.pane), live = true) }
             return flow.asStateFlow()
         }
-        subscribe(key.device, LiveView.Term(key.pane), size = size)
+        subscribe(key.device, LiveView.Term(key.pane))
         return flow.asStateFlow()
     }
+
+    /** The last screen [key]'s terminal showed, without watching it. */
+    fun lastTermScreen(key: PaneKey): TermScreen? =
+        if (DemoData.owns(key.device)) DemoData.screen(key.pane) else terms[key]?.value?.screen
 
     /** Closes one screen's hold on [key]'s terminal; the subscription ends with the last one. */
     fun closeTerm(key: PaneKey) {
         if (!paneViewOwners.release(LiveView.Term(key.pane) to key.device)) return
+        terms[key]?.update { it.copy(size = null, live = false) }
         if (!DemoData.owns(key.device)) unsubscribe(key.device, LiveView.Term(key.pane))
+    }
+
+    /**
+     * Asks the computer to size [key]'s terminal to fit this phone while it is
+     * watched; Sheprd gives it back to the desktop afterwards. The size is kept
+     * for resubscribing after a reconnect.
+     */
+    fun sizeTerm(key: PaneKey, size: TermSize) {
+        val flow = terms[key] ?: return
+        if (flow.value.size == size) return
+        flow.update { it.copy(size = size) }
+        if (DemoData.owns(key.device)) return
+        if (LiveView.Term(key.pane) in subscribedViews[key.device].orEmpty()) {
+            activeLinks[key.device]?.send(subscription(key.device, LiveView.Term(key.pane)))
+        }
+    }
+
+    /** Asks for a terminal again, from scratch, after it did not show; a link that is down retries now. */
+    fun retryTerm(key: PaneKey) {
+        val flow = terms[key] ?: return
+        flow.update { it.copy(problem = null, askedAtMs = android.os.SystemClock.elapsedRealtime()) }
+        if (DemoData.owns(key.device)) return
+        val view = LiveView.Term(key.pane)
+        val link = activeLinks[key.device]
+        val online = _state.value.machines.firstOrNull { it.computer.device == key.device }?.status == MachineLinkState.ONLINE
+        if (link != null && online) {
+            link.send(LiveRequest.Unsubscribe(view))
+            link.send(subscription(key.device, view))
+        } else {
+            retry(listOf(key.device))
+        }
+    }
+
+    /** [device]'s link as a terminal waiting for its screen reads it; null when it is not paired. */
+    fun termLink(device: String): TermWait.Link? {
+        val machine = _state.value.machines.firstOrNull { it.computer.device == device } ?: return null
+        return when (machine.presentedStatus) {
+            MachineLinkState.ONLINE -> TermWait.Link.Online
+            MachineLinkState.CONNECTING -> TermWait.Link.Connecting
+            MachineLinkState.OFFLINE -> TermWait.Link.Offline(machine.diagnostic)
+            MachineLinkState.REVOKED -> TermWait.Link.Revoked
+            MachineLinkState.OUTDATED -> TermWait.Link.Outdated
+        }
     }
 
     fun scrollTerm(key: PaneKey, lines: Int) {
@@ -746,6 +816,12 @@ class FleetController(
     private fun withShortcutHints(command: ChatCommand): ChatCommand =
         if (command is ChatCommand.Prompt) command.copy(shortcuts = settings.value.shortcuts.hints()) else command
 
+    private fun withPromptOrigin(req: NewWorkspaceRequest): NewWorkspaceRequest =
+        req.copy(origin = req.origin ?: PromptOrigin.phoneApp(settings.value.shortcuts.hints()))
+
+    private fun withPromptOrigin(req: NewChatRequest): NewChatRequest =
+        req.copy(origin = req.origin ?: PromptOrigin.phoneApp(settings.value.shortcuts.hints()))
+
     /**
      * Asks the agent to end one activity; returns why it could not, or null.
      * Sent in the fleet's scope, so leaving the chat while its computer
@@ -753,6 +829,15 @@ class FleetController(
      */
     suspend fun stopActivity(key: PaneKey, callId: String): String? =
         scope.async { sendChatCommand(key, ChatCommand.StopActivity(callId)) }.await()
+
+    /** Runs [line] where the chat runs, without its agent, and shows a refusal as a notice. */
+    fun runCommand(key: PaneKey, line: String) {
+        scope.launch {
+            sendChatCommand(key, ChatCommand.RunCommand(line))?.let { error ->
+                _state.update { it.copy(notice = "Could not run the command: $error") }
+            }
+        }
+    }
 
     /**
      * Starts a failed chat's agent again; returns why it could not, or null,
@@ -775,20 +860,32 @@ class FleetController(
         }.getOrElse { it.message ?: "Could not send prompt" }
     }
 
-    suspend fun sendTermKeys(key: PaneKey, keys: List<String>) {
-        if (DemoData.owns(key.device)) return
-        runCatching {
-            val (client, bearer) = sessionFor(key.device)
-            client.termKeys(keys, key.pane, bearer)
-        }
+    /**
+     * Sends one request of terminal input; returns what became of it. Sent in
+     * the fleet's scope, so leaving the terminal right after Enter does not
+     * drop it, though it does not leave once [current] is false.
+     */
+    suspend fun sendTerm(key: PaneKey, send: TermInput.Send, current: () -> Boolean = { true }): TermSent {
+        if (DemoData.owns(key.device)) return TermSent.Delivered
+        return scope.async {
+            sendTermInput(
+                now = android.os.SystemClock::elapsedRealtime,
+                paired = { _state.value.machines.any { it.computer.device == key.device } },
+                current = current,
+                connect = { sessionFor(key.device) },
+            ) { (client, bearer) ->
+                when (send) {
+                    is TermInput.Send.Keys -> client.termKeys(send.keys, key.pane, bearer)
+                    is TermInput.Send.Paste -> client.termPaste(send.text, key.pane, bearer)
+                }
+            }
+        }.await()
     }
 
-    suspend fun sendTermPaste(key: PaneKey, text: String) {
-        if (DemoData.owns(key.device)) return
-        runCatching {
-            val (client, bearer) = sessionFor(key.device)
-            client.termPaste(text, key.pane, bearer)
-        }
+    /** Sends [sends] in order, stopping at the first that fails; returns why, or null. */
+    suspend fun sendTerm(key: PaneKey, sends: List<TermInput.Send>): String? {
+        for (send in sends) (sendTerm(key, send) as? TermSent.Failed)?.let { return it.reason }
+        return null
     }
 
     suspend fun sendTermAction(key: PaneKey, action: TermAction): String? {
@@ -1060,7 +1157,7 @@ class FleetController(
         if (DemoData.owns(device)) return Result.failure(IllegalStateException("Demo mode"))
         return runCatching {
             val (client, bearer) = sessionFor(device)
-            val created = client.createWorkspace(req, bearer)
+            val created = client.createWorkspace(withPromptOrigin(req), bearer)
             if (req.opens != "shell") recordRecentAgent(req.agent)
             created
         }
@@ -1071,7 +1168,7 @@ class FleetController(
         scope = scope,
         begin = { device, req ->
             val (client, bearer) = sessionFor(device)
-            client.startCreation(req, bearer)
+            client.startCreation(withPromptOrigin(req), bearer)
         },
         poll = { device, remote ->
             val (client, bearer) = sessionFor(device)
@@ -1165,7 +1262,7 @@ class FleetController(
         if (DemoData.owns(device)) Result.failure(IllegalStateException("Demo mode")) else runCatching {
             val (client, bearer) = sessionFor(device)
             val ids = images.map { client.uploadImage(it, bearer) }
-            val built = if (ids.isEmpty()) req else req.copy(attachments = ids)
+            val built = withPromptOrigin(if (ids.isEmpty()) req else req.copy(attachments = ids))
             val expectsPrompt = built.prompt.isNotBlank() || ids.isNotEmpty()
             val created = try {
                 val accepted = client.startCreation(built, bearer)
@@ -1186,7 +1283,7 @@ class FleetController(
         if (DemoData.owns(device)) Result.failure(IllegalStateException("Demo mode")) else runCatching {
             val (client, bearer) = sessionFor(device)
             val ids = images.map { client.uploadImage(it, bearer) }
-            val built = if (ids.isEmpty()) req else req.copy(attachments = ids)
+            val built = withPromptOrigin(if (ids.isEmpty()) req else req.copy(attachments = ids))
             val expectsPrompt = built.prompt.isNotBlank() || ids.isNotEmpty()
             val created = client.startChat(built, workspaceId, bearer)
             if (expectsPrompt && !created.prompted) {
@@ -1225,7 +1322,7 @@ class FleetController(
         if (DemoData.owns(device)) return Result.failure(IllegalStateException("Demo mode"))
         return runCatching {
             val (client, bearer) = sessionFor(device)
-            val created = client.startChat(req, workspaceId, bearer)
+            val created = client.startChat(withPromptOrigin(req), workspaceId, bearer)
             recordRecentAgent(req.agent)
             created.pane?.let { PaneKey(device, it) }
         }
@@ -1349,6 +1446,7 @@ class FleetController(
             state.copy(
                 merges = merges,
                 pullRequests = state.pullRequests?.let(merges::apply),
+                mentionedPulls = state.mentionedPulls.mapValues { merges.apply(it.value) },
                 machines = state.machines.map { it.copy(home = it.home?.let(merges::apply)) },
             )
         }
@@ -1372,7 +1470,15 @@ class FleetController(
             res
                 .onSuccess { lists ->
                     android.util.Log.d("SheprdGitHub", "Loaded PRs: mine=${lists.mine.size}, reviewRequested=${lists.reviewRequested.size}")
-                    _state.update { it.copy(pullRequests = it.merges.apply(lists), pullRequestsLoading = false, pullRequestsError = null) }
+                    val ids = (lists.mine + lists.reviewRequested).mapTo(HashSet()) { it.id.lowercase() }
+                    _state.update {
+                        it.copy(
+                            pullRequests = it.merges.apply(lists),
+                            mentionedPulls = it.mentionedPulls - ids,
+                            pullRequestsLoading = false,
+                            pullRequestsError = null,
+                        )
+                    }
                 }
                 .onFailure { err ->
                     if (err is CancellationException) throw err
@@ -1381,6 +1487,38 @@ class FleetController(
                     _state.update { it.copy(pullRequestsLoading = false, pullRequestsError = message) }
                 }
         }
+    }
+
+    /**
+     * Reads where [pulls] stand on github.com, one query per repository. A
+     * merged one stays merged, so it is not read again; one that could not be
+     * read keeps its last answer.
+     */
+    internal suspend fun refreshMentionedPulls(pulls: List<GitHubPullSummary>) {
+        if (_state.value.demoMode) return
+        val epoch = githubAuth.signOuts.value
+        val merged = _state.value.knownPulls.filter { it.state == "MERGED" }.mapTo(HashSet()) { it.id.lowercase() }
+        pulls.filter { it.id.lowercase() !in merged }.groupBy { it.fullRepo.lowercase() }.values.forEach { members ->
+            val first = members.first()
+            val found = withGitHubRetry(first.host) { token ->
+                github.fetchPulls(token, first.host, first.owner, first.repo, members.map { it.number })
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                if (err.message != "NO_GITHUB_TOKEN") android.util.Log.w("SheprdGitHub", "Mentioned PR read failed: ${err.message}")
+                return@forEach
+            }
+            // An answer read with an account since signed out is not kept. Checked inside the
+            // update: a sign-out counts itself first, then clears the state.
+            _state.update { state ->
+                if (epoch != githubAuth.signOuts.value) return
+                state.copy(mentionedPulls = state.mentionedPulls.keeping(found.map(state.merges::apply), shown = pulls))
+            }
+        }
+    }
+
+    /** Drops what [refreshMentionedPulls] read, as when a token typed in Settings may be another account's. */
+    internal fun forgetMentionedPulls() {
+        _state.update { it.copy(mentionedPulls = emptyMap()) }
     }
 
     internal suspend fun contextPulls(repo: org.sheprd.model.Home.GitHubRepository) =
@@ -1572,14 +1710,16 @@ class FleetController(
     // Screens holding each chat or terminal view, keyed by view and device.
     private val paneViewOwners = ViewOwners<Pair<LiveView, String>>()
 
-    private fun subscription(device: String, view: LiveView, size: TermSize? = null): LiveRequest.Subscribe {
+    private fun subscription(device: String, view: LiveView): LiveRequest.Subscribe {
         val cached = if (view is LiveView.Chat) chats[PaneKey(device, view.pane)]?.value else null
+        // A terminal keeps the phone's size across reconnects and reloads.
+        val size = if (view is LiveView.Term) terms[PaneKey(device, view.pane)]?.value?.size else null
         return LiveRequest.Subscribe(view, since = cached?.resumeCursor, size = size)
     }
 
-    private fun subscribe(device: String, view: LiveView, size: TermSize? = null) {
+    private fun subscribe(device: String, view: LiveView) {
         subscribedViews.getOrPut(device) { ConcurrentHashMap.newKeySet() }.add(view)
-        activeLinks[device]?.send(subscription(device, view, size))
+        activeLinks[device]?.send(subscription(device, view))
     }
 
     private fun unsubscribe(device: String, view: LiveView) {
@@ -1593,6 +1733,7 @@ class FleetController(
             forgetChats(device)
         }
         if (status != MachineLinkState.ONLINE) {
+            terms.forEach { (key, flow) -> if (key.device == device) flow.update { it.copy(live = false) } }
             chats.forEach { (key, flow) ->
                 if (key.device == device) {
                     resetChatFlush(key)
@@ -1616,6 +1757,7 @@ class FleetController(
                             status = status,
                             activeOrigin = origin ?: m.activeOrigin,
                             diagnostic = diagnostic,
+                            homeLive = m.homeLive && status == MachineLinkState.ONLINE,
                         )
                     } else m
                 },
@@ -1630,7 +1772,7 @@ class FleetController(
                 _state.update { st ->
                     st.copy(
                         machines = st.machines.map { m ->
-                            if (m.computer.device == device) m.copy(home = st.merges.apply(event.home), status = MachineLinkState.ONLINE, diagnostic = null) else m
+                            if (m.computer.device == device) m.copy(home = st.merges.apply(event.home), status = MachineLinkState.ONLINE, diagnostic = null, homeLive = true) else m
                         },
                         pendingFavorites = st.pendingFavorites.settle({ it.device == device }) { event.home.favoriteState(it.pane) },
                     )
@@ -1688,7 +1830,7 @@ class FleetController(
             is LiveEvent.TermScreenEvent -> {
                 val key = PaneKey(device, event.pane)
                 terms.getOrPut(key) { MutableStateFlow(TermViewState(key)) }.update {
-                    it.copy(screen = event.toScreen(), problem = null)
+                    it.copy(screen = event.toScreen(), problem = null, live = true)
                 }
             }
 
@@ -2022,6 +2164,11 @@ class FleetController(
             clearSession(computer.device)
             old?.close(1000, "stopped")
         }
+    }
+
+    internal companion object {
+        /** How often a chat's pull requests are read again while its Activity sheet shows. */
+        const val MENTIONED_PULLS_REFRESH_MS = 60_000L
     }
 }
 

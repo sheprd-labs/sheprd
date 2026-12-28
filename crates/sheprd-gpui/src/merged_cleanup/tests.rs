@@ -29,6 +29,7 @@ fn candidate(snapshot: &ClientShellSnapshot, index: usize) -> Candidate {
 fn clean() -> Report {
     Report {
         head: HEAD.into(),
+        checkout: crate::sidebar::layout_tests::CHILD_CWD.into(),
         ..Report::default()
     }
 }
@@ -37,14 +38,35 @@ fn clean() -> Report {
 fn only_linked_worktrees_with_a_merged_pull_request_are_candidates() {
     let snapshot = snapshot();
     let pr = merged(State::Merged);
-    let found: Vec<_> = candidates(&snapshot, |_| Some(&pr)).collect();
+    let found: Vec<_> = candidates(&snapshot, |_| Some(&pr), |_, _| false).collect();
     // Workspace 3 is the main checkout; 4 and 5 are linked worktrees.
     assert_eq!(found, [candidate(&snapshot, 4), candidate(&snapshot, 5)]);
     for state in [State::Open, State::Closed, State::Unknown] {
         let pr = merged(state);
-        assert_eq!(candidates(&snapshot, |_| Some(&pr)).count(), 0, "{state:?}");
+        assert_eq!(
+            candidates(&snapshot, |_| Some(&pr), |_, _| false).count(),
+            0,
+            "{state:?}"
+        );
     }
-    assert_eq!(candidates(&snapshot, |_| None::<&PullRequest>).count(), 0);
+    assert_eq!(
+        candidates(&snapshot, |_| None::<&PullRequest>, |_, _| false).count(),
+        0
+    );
+}
+
+#[test]
+fn a_protected_checkout_is_never_a_candidate() {
+    let snapshot = snapshot();
+    let pr = merged(State::Merged);
+    let protected = &snapshot.workspaces[4];
+    let (key, branch) = (
+        protected.worktree.as_ref().unwrap().key.clone(),
+        protected.branch.clone().unwrap(),
+    );
+    let found: Vec<_> =
+        candidates(&snapshot, |_| Some(&pr), |k, b| k == key && b == branch).collect();
+    assert_eq!(found, [candidate(&snapshot, 5)]);
 }
 
 #[test]
@@ -223,6 +245,7 @@ fn the_probe_reads_a_linked_checkouts_head_status_and_archive_script() {
         check(),
         Report {
             head: head.clone(),
+            checkout: git(&linked, &["rev-parse", "--show-toplevel"]),
             ..Report::default()
         }
     );
@@ -261,5 +284,6 @@ fn the_probe_reads_a_linked_checkouts_head_status_and_archive_script() {
 mod kept;
 mod kept_identity;
 mod kept_paths;
+mod shared;
 mod sweep;
 mod window;

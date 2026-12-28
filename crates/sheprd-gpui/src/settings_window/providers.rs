@@ -13,9 +13,22 @@ use super::{SettingsWindow, ui};
 use crate::{config::Config, direction::Logical, i18n::fl, search_input::SearchInput};
 use gpui::{prelude::*, *};
 
+/// Opens Settings > Providers on `tab`, as the title bar's account asks.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, tab: ProviderTab, cx: &mut App) {
+    super::open(source, cx);
+    super::open::once_open(
+        move |view, window, cx| {
+            view.providers.tab = tab;
+            view.select_section(super::Section::Providers, window, cx);
+        },
+        cx,
+    );
+}
+
 /// One provider tab inside Settings > Providers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ProviderTab {
+pub(crate) enum ProviderTab {
     #[default]
     GitHub,
     GitLab,
@@ -76,7 +89,7 @@ impl ProviderTab {
 #[derive(Default)]
 pub(super) struct ProvidersPage {
     tab: ProviderTab,
-    github: github::GitHubProvider,
+    pub(super) github: github::GitHubProvider,
     gitlab: gitlab::GitLabProvider,
     azure_devops: azure_devops::AzureDevOpsProvider,
     #[cfg(feature = "reviews")]
@@ -146,7 +159,11 @@ pub(super) fn labeled_input(
 /// Renders a status badge ("Connected", "Not connected", etc.): `color` marks
 /// the dot, while the label keeps the theme's own text color. Tinted text on a
 /// wash of the same tint is unreadable in themes with dark ANSI colors.
-pub(super) fn status_pill(theme: &crate::config::Theme, text: String, color: u32) -> Div {
+pub(in crate::settings_window) fn status_pill(
+    theme: &crate::config::Theme,
+    text: String,
+    color: u32,
+) -> Div {
     let ink = rgb(theme.ink(color));
     div()
         .row()
@@ -211,6 +228,7 @@ impl SettingsWindow {
 
     pub(super) fn open_providers(&mut self, cx: &mut Context<Self>) {
         self.ensure_github_provider(cx);
+        self.watch_github_limits(cx);
         self.open_gitlab_provider(cx);
         self.open_azure_devops_provider(cx);
         #[cfg(feature = "reviews")]

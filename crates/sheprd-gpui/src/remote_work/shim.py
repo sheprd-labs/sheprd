@@ -17,6 +17,8 @@ MAX_TAB_IDS = 64
 # dialog answers once Git is done, as the full CLI waits for it.
 WAIT = 30
 CREATE_WAIT = 120
+# The app answers a move it must decide about within 40 seconds.
+DECIDE_WAIT = 45
 CHAT_CREATE_WAIT = 600
 BACKENDS = ("herdr", "herdr-core", "tmux", "t3code")
 EXIT = {"usage": 2, "invalid_url": 2, "not_found": 5, "workspace_not_found": 5,
@@ -76,6 +78,25 @@ def progress(args):
     if label is not None:
         report["label"] = label
     return {"op": "set_progress", "progress": report}
+
+
+def rename(args):
+    """The operation for space rename LABEL|--prefix TEXT|--remove-prefix TEXT."""
+    namings, iterator = [], iter(args)
+    for arg in iterator:
+        flag, joined, value = arg.partition("=")
+        if flag in ("--prefix", "--remove-prefix"):
+            namings.append((flag[2:].replace("-", "_"), value if joined else next(iterator, "")))
+        elif arg.startswith("-"):
+            raise ValueError("Unknown option: " + arg)
+        else:
+            namings.append(("label", arg))
+    if len(namings) != 1:
+        raise ValueError("Use space rename LABEL|--prefix TEXT|--remove-prefix TEXT")
+    kind, text = namings[0]
+    if not text.strip() or len(text.encode()) > 256 or any(unicodedata.category(char) == "Cc" for char in text):
+        raise ValueError("The name needs 1 to 256 bytes, not blank, without control characters")
+    return {"op": "space_rename", "naming": {kind: text}}
 
 
 def describe_progress(info):
@@ -140,6 +161,9 @@ def parse(arguments):
                     prompt = next(iterator, "") if arg == "--prompt" else arg.split("=", 1)[1]
                     if not prompt.strip() or len(prompt.encode()) > 16384:
                         raise ValueError("--prompt needs text up to 16 KiB")
+                elif arg == "--host" or arg.startswith("--host="):
+                    # Another host is named only from a terminal on the desktop.
+                    raise Unsupported("--host works only from a terminal on the computer running Sheprd; a terminal on an SSH host creates on its own host")
                 elif arg == "--yes":
                     yes = True
                 elif arg.startswith("-"):
@@ -168,6 +192,10 @@ def parse(arguments):
             operation = {"op": "kept_" + verb}
         elif verb in ("mute", "unmute"):
             operation = {"op": "mute", "muted": verb == "mute"}
+        elif verb in ("protect", "unprotect"):
+            operation = {"op": "protect", "protected": verb == "protect"}
+        elif verb == "protection":
+            operation = {"op": "protect_status"}
         elif verb == "status":
             operation = {"op": "mute_status"}
         else:
@@ -183,6 +211,11 @@ def parse(arguments):
             operation = {"op": "notes" if verb == "list" else "note"}
         else:
             raise ValueError("Use notes list|get|set TEXT|clear")
+    elif family == "space":
+        verb = args.pop(0) if args else None
+        if verb != "rename":
+            raise Unsupported("Only space rename works from an SSH host; run the other space commands on the computer running Sheprd")
+        operation, args = rename(args), []
     elif family == "progress":
         operation, args = progress(args), []
     elif family == "scripts" and args and args[0] in ("run", "setup", "archive"):
@@ -192,9 +225,8 @@ def parse(arguments):
         if checkpoint is not None and (not checkpoint.isascii() or not checkpoint.isdigit() or len(checkpoint) > 32):
             raise ValueError("Invalid checkpoint ID")
         operation = {"op": "restore", "id": checkpoint}
-    elif family == "teleport" and len(args) == 2 and args[0] == "--to":
-        operation = {"op": "teleport", "host": args[1]}
-        args = []
+    elif family == "teleport":
+        operation, args = teleport(args), []
     elif family == "fan-out":
         words, agents = [], []
         iterator = iter(args)
@@ -243,13 +275,67 @@ def parse(arguments):
         else:
             raise ValueError("Use tab [list] or tab close-finished [ID...] [--dry-run]")
     else:
-        raise ValueError("Remote work supports tab, notes, progress, worktree, scripts setup/run, checkpoint restore, teleport --to, and fan-out")
+        raise ValueError("Remote work supports tab, notes, progress, worktree, scripts setup/run, checkpoint restore, teleport, and fan-out")
     if args:
         raise ValueError("Unexpected arguments: " + " ".join(args))
     request = json.dumps({"version": 1, "window": window, "operation": operation}, ensure_ascii=False)
     if len(request.encode()) > MAX_REQUEST:
         raise ValueError("Remote work request exceeds 4096 bytes")
     return request, as_json
+
+
+def teleport(args):
+    if args in (["status"], ["cancel"]):
+        return {"op": "teleport_" + args[0]}
+    host, flags = None, set()
+    iterator = iter(args)
+    for arg in iterator:
+        if arg == "--to" or arg.startswith("--to="):
+            if host is not None:
+                raise ValueError("--to may only be specified once")
+            host = next(iterator, "") if arg == "--to" else arg.split("=", 1)[1]
+            if not host or host.startswith("-"):
+                raise ValueError("--to requires a value")
+        elif arg in ("--when-idle", "--yes", "--dry-run"):
+            flags.add(arg)
+        else:
+            raise ValueError("Unexpected argument: " + arg)
+    if host is None:
+        raise ValueError("--to requires a value")
+    if host != "auto" and not flags:
+        return {"op": "teleport", "host": host}
+    if "--when-idle" in flags and "--yes" not in flags:
+        raise ValueError("teleport --when-idle requires --yes")
+    operation = {"op": "teleport_auto"}
+    if host != "auto":
+        operation["host"] = host
+    for flag in flags:
+        operation[flag[2:].replace("-", "_")] = True
+    return operation
+
+
+def describe_decision(decision):
+    if decision.get("to"):
+        return f"Would move from {decision['from']} to {decision['to']}: {decision['reason']}"
+    return f"Would stay on {decision['from']}: {decision['reason']}"
+
+
+def describe_move(move):
+    if move is None:
+        return "This worktree has no automatic move"
+    origin, to = move["from"], move.get("to") or "a less busy host"
+    text = move["worktree"] + ": " + {
+        "queued": f"queued to move from {origin} to {to}",
+        "deciding": f"deciding whether to move from {origin}",
+        "moving": f"moving from {origin} to {to}",
+        "moved": f"moved from {origin} to {to}",
+        "stayed": f"stayed on {origin}",
+    }[move["state"]]
+    if move.get("detail"):
+        text += ": " + move["detail"]
+    if move.get("expires_in_seconds") is not None:
+        text += f" (dropped in {-(-move['expires_in_seconds'] // 60)} min)"
+    return text
 
 
 def format_tabs(tabs, omitted):
@@ -355,12 +441,28 @@ def output(response, as_json):
             text = result["workspace"] + (" is muted" if result["muted"] else " is not muted")
             if result["host_muted"]:
                 text += "; its host is muted"
+        elif kind == "protect":
+            result = reply["protect"]
+            text = result["branch"] + (
+                " is protected from merged cleanup"
+                if result["protected"]
+                else " is not protected from merged cleanup"
+            )
         elif kind == "note":
             result = {"note": reply["note"]}
             text = reply["note"]["text"] if reply["note"] else "This checkout has no note"
         elif kind == "progress":
             result = reply["progress"]
             text = describe_progress(result)
+        elif kind == "teleport_decision":
+            result = reply["decision"]
+            text = describe_decision(result)
+        elif kind == "teleport_move":
+            result = {"move": reply["move"]}
+            text = describe_move(reply["move"])
+        elif kind == "space_renamed":
+            result = reply["space"]
+            text = result["workspace"] + "\t" + result["label"]
         elif kind in ("notes", "worktrees"):
             result = {key: value for key, value in reply.items() if key != "kind"}
             text = json.dumps(result, ensure_ascii=False)
@@ -372,6 +474,7 @@ def output(response, as_json):
     # Exit 4 means nothing to show, as the full CLI reports it.
     nothing = reply is not None and (
         (reply["kind"] == "note" and reply["note"] is None)
+        or (reply["kind"] == "teleport_move" and reply["move"] is None)
         or (reply["kind"] == "notes" and not reply["notes"] and not reply["omitted"])
     )
     if nothing and reply["kind"] == "notes":
@@ -381,6 +484,8 @@ def output(response, as_json):
 
 
 def wait_seconds(operation):
+    if operation["op"] == "teleport_auto":
+        return DECIDE_WAIT
     if not operation.get("yes"):
         return WAIT
     return CHAT_CREATE_WAIT if operation.get("agent") else CREATE_WAIT
@@ -391,19 +496,24 @@ def run(arguments):
         print("""Remote Herdr 2 work and tab commands [--json] [--window ID]:
   tab [list]                                   (scoped to this workspace and host)
   tab close-finished [ID...] [--dry-run]       (closes only definitively finished tabs)
-  worktree [status|mute|unmute|list|open|delete]
+  worktree [status|mute|unmute|protection|protect|unprotect|list|open|delete]
   worktree create [BRANCH] [--base REF] [--cwd DIR] [--backend NAME] [--agent NAME [--prompt TEXT]] [--yes]
                                                (--yes creates without the dialog;
                                                --cwd picks another repository)
   notes [list|get|set TEXT|clear]              (list is restricted to this host)
   progress [PERCENT|busy|done|failed [PERCENT]|clear] [--label TEXT]
                                                (shown on this space's sidebar row)
+  space rename LABEL|--prefix TEXT|--remove-prefix TEXT
+                                               (this space's name in the sidebar)
   scripts setup|run                            (unseen scripts ask in Sheprd)
   checkpoint restore [ID]
-  teleport --to HOST
+  teleport --to HOST                           (opens the dialog)
+  teleport --to auto|HOST [--when-idle] [--yes] [--dry-run]
+                                               (moves by itself once allowed in Settings)
+  teleport status|cancel
   fan-out PROMPT [--agent KIND[:COUNT]]...
 Dialogs only prepare work; confirm in Sheprd. A request waits at most 30s,
-120s for worktree create --yes, or 600s with --agent.
+45s for an automatic teleport, 120s for worktree create --yes, or 600s with --agent.
 After timeout or cancellation check the app before retrying: no retry is sent.
 Requires python3 and a window driving this terminal on its saved host.
 Checkpoint reads/diffs and scripts list need the full CLI on this host.""")

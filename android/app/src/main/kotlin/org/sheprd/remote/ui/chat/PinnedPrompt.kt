@@ -39,13 +39,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.sheprd.model.AutomaticUpdate
 import org.sheprd.model.Entry
 import org.sheprd.model.EntryKind
 import org.sheprd.remote.ui.design.Tokens
 import org.sheprd.remote.ui.design.rememberReduceMotion
 
 /** The prompt for the response currently scrolled into view. */
-internal data class StickyPrompt(val index: Int, val text: String)
+internal data class StickyPrompt(val index: Int, val text: String, val guest: Boolean = false)
 
 /** How a chat's title relates to its prompts. */
 internal object ChatTitle {
@@ -60,9 +61,10 @@ internal object ChatTitle {
         return head.isNotEmpty() && oneLine(prompt).startsWith(head)
     }
 
-    /** The text of the latest prompt in [entries]; null before the first one. */
-    fun latestPrompt(entries: List<Entry>): String? =
-        (entries.lastOrNull { it.kind is EntryKind.User }?.kind as? EntryKind.User)?.text
+    /** The text of the latest prompt in [entries] that no update from Sheprd is; null before the first one. */
+    fun latestPrompt(entries: List<Entry>): String? = entries.asReversed().firstNotNullOfOrNull { entry ->
+        (entry.kind as? EntryKind.User)?.takeIf { it.guest != null || !AutomaticUpdate.mayBe(it.text) || AutomaticUpdates.of(it.text) == null }?.text
+    }
 
     /**
      * The prompt that owns the row at [firstVisibleIndex] once that prompt itself has scrolled
@@ -75,7 +77,7 @@ internal object ChatTitle {
         for (i in start downTo 0) {
             val item = items[i]
             if (item is ChatListItem.Prompt) {
-                return if (i == firstVisibleIndex) null else StickyPrompt(i, item.text)
+                return if (i == firstVisibleIndex) null else StickyPrompt(i, item.text, item.guest)
             }
         }
         return null
@@ -108,7 +110,9 @@ internal fun PinnedPromptBanner(
         exit = if (still) fadeOut(leaving) else fadeOut(leaving) + shrinkVertically(tween(Tokens.Motion.leaveMillis, easing = Tokens.Easing.exit)),
         modifier = modifier,
     ) {
-        shown?.let { active -> PinnedPromptCard(active.text, onReveal = { onReveal(active) }) }
+        shown?.let { active ->
+            PinnedPromptCard(active.text, onReveal = { onReveal(active) })
+        }
     }
 }
 

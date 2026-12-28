@@ -27,6 +27,16 @@ macro_rules! agent_icons {
                 }
             }
 
+            /// Herdr's name for the agent, or `generic` for one it has none for.
+            #[cfg(feature = "prometheus")]
+            pub(crate) fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                    Self::Coordinator => "coordinator",
+                    Self::Generic => "generic",
+                }
+            }
+
             pub(crate) fn path(self) -> &'static str {
                 match self {
                     $(Self::$variant => concat!("icons/agent-", $label, ".", $extension),)+
@@ -335,6 +345,7 @@ embedded_icons! {
     "mic-off.svg",
     "mic.svg",
     "more.svg",
+    "network/lan.svg",
     "network/tailscale.svg",
     "note.svg",
     "panel-left.svg",
@@ -347,6 +358,7 @@ embedded_icons! {
     "play.svg",
     "plug.svg",
     "plus.svg",
+    "pods.svg",
     "pull-request.svg",
     "pulse.svg",
     "refresh.svg",
@@ -377,6 +389,7 @@ embedded_icons! {
     "user.svg",
     "vscode.svg",
     "waveform.svg",
+    "webhook.svg",
     "whitespace.svg",
     "window-maximize.svg",
     "window-minimize.svg",

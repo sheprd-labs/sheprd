@@ -34,6 +34,7 @@ mod fleet_copy;
 mod github;
 mod handoff;
 mod home_folder;
+mod host_sharing;
 mod hosts;
 mod indicators;
 mod layout;
@@ -74,6 +75,7 @@ mod uploads;
 mod usage;
 #[cfg(unix)]
 mod vault;
+mod vault_sync;
 mod workspace;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod worktree_files;
@@ -146,6 +148,7 @@ pub(crate) fn state_lending(
         pull_requests,
         browser_tabs,
         machines: tokio::sync::watch::channel(Arc::new(Default::default())).0,
+        host_sharing: Default::default(),
         machine_frames: Default::default(),
         displays: tokio::sync::watch::channel(Arc::new(Default::default())).0,
         display_frames: Default::default(),
@@ -168,6 +171,7 @@ pub(crate) fn state_lending(
         usage: Default::default(),
         // Never this computer's own keychain.
         vault: crate::vault::Vault::new(dir, sheprd_credentials::Store::File),
+        vault_sync: crate::vault_sync::Outbox::new(dir),
         agents: Default::default(),
     })
 }

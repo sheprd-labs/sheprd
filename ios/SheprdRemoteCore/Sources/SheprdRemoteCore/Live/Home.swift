@@ -9,6 +9,9 @@ public struct Home: Codable, Hashable, Sendable {
 
     /// What the computer's daemon offers phones; older computers leave it out.
     public var api: Int?
+    /// What its live socket offers besides `api` (`Capability`); older
+    /// computers leave it out.
+    public var capabilities: [String]?
     public var computer: String
     public var fingerprint: String
     /// Standalone GitHub reads explicitly enabled on this computer.
@@ -38,6 +41,7 @@ public struct Home: Codable, Hashable, Sendable {
     /// The commits there waiting for this phone's signature, by id; older
     /// computers leave them out.
     public var signatures: [String]?
+    public var hostRequest: UUID?
     /// What the last workspace a phone made here was made with; nil until
     /// one is, and from older computers.
     public var recentWorkspace: RecentWorkspace?
@@ -97,11 +101,12 @@ public struct Home: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case api, computer, fingerprint, github, connected, waiting, load, working, version, workspaces, tags, machines, displays, secrets, signatures
+        case api, capabilities, computer, fingerprint, github, connected, waiting, load, working, version, workspaces, tags, machines, displays, secrets, signatures
         case shortcutsMs = "shortcuts_ms"
         case recapSeen = "recap_seen"
         case recentWorkspace = "recent_workspace"
         case githubHosts = "github_hosts"
+        case hostRequest = "host_request"
     }
 
     public init(api: Int? = nil, computer: String, fingerprint: String, connected: Bool, waiting: Int, load: Load? = nil, working: Int? = nil, version: String? = nil, workspaces: [Workspace], tags: Tags? = nil, shortcutsMs: UInt64? = nil, githubHosts: [GitHubAccount]? = nil, machines: [Machine]? = nil, displays: [Display]? = nil) {
@@ -432,10 +437,35 @@ public struct Home: Codable, Hashable, Sendable {
         }
     }
 
+    /// Resolve only within this computer. A missing creator must never
+    /// redirect to a different chat with the same title or pane number.
+    public func origin(of pane: String) -> (chat: ChatRow, direct: Bool)? {
+        let rows = workspaces.lazy.flatMap(\.chats)
+        guard let child = rows.first(where: { $0.pane == pane }),
+              let target = child.creator ?? child.coordinator, !target.isEmpty,
+              target != child.labelTarget,
+              let parent = rows.first(where: { $0.labelTarget == target && $0.pane != pane })
+        else { return nil }
+        return (parent, child.creator != nil)
+    }
+
+    /// What names the creator of the chat in `pane` when no chat listed here
+    /// is it, as when it was closed; nil while it is listed or there is none.
+    public func unlistedCreator(of pane: String) -> String? {
+        guard let child = workspaces.lazy.flatMap(\.chats).first(where: { $0.pane == pane }),
+              child.creator?.isEmpty == false, origin(of: pane) == nil
+        else { return nil }
+        return child.creatorTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "another chat"
+    }
+
     public struct ChatRow: Codable, Hashable, Sendable, Identifiable {
         public var recommendations: NextStep.Recommendations? = nil
         public var labels: [String]? = nil
         public var labelTarget: String? = nil
+        public var creator: String? = nil
+        /// What the creator worked on, for when no listed chat is `creator`.
+        public var creatorTitle: String? = nil
+        public var coordinator: String? = nil
         public var pane: String
         public var tab: String
         public var title: String
@@ -458,6 +488,8 @@ public struct Home: Codable, Hashable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case labels, pane, tab, title, agent, status, favorite, unread, backend, summary, recommendations
+            case creator, coordinator
+            case creatorTitle = "creator_title"
             case labelTarget = "label_target"
         }
 
@@ -493,6 +525,9 @@ public struct Home: Codable, Hashable, Sendable {
         /// The start of the first prompt, for a chat its agent has not
         /// titled; absent before one is sent, and from older computers.
         public var firstPrompt: String? = nil
+        /// The update Sheprd sent that woke the latest turn; absent when the
+        /// person's own prompt did, and from older computers.
+        public var update: UpdateDigest? = nil
         /// What the chat's agent said of where it stands when the person
         /// asked; absent until then, and from older computers.
         public var rowSummary: RowSummary? = nil
@@ -510,7 +545,7 @@ public struct Home: Codable, Hashable, Sendable {
         public var stillRunning: Bool { (running ?? 0) > 0 }
 
         enum CodingKeys: String, CodingKey {
-            case connected, status, standing, question, questions, running, inbox, epoch
+            case connected, status, standing, question, questions, running, inbox, epoch, update
             case threadID = "thread_id"
             case lastText = "last_text"
             case firstPrompt = "first_prompt"
@@ -565,6 +600,15 @@ public struct Home: Codable, Hashable, Sendable {
 
         /// The pane a phone opens first: the focused one, else the first.
         public var firstPane: Pane? { panes.first { $0.focused } ?? panes.first }
+
+        /// What to call the pane at `index`: its label, or its number when it
+        /// has none or a blank one.
+        public func paneName(at index: Int) -> String {
+            guard panes.indices.contains(index), let label = panes[index].label,
+                  !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return "Pane \(index + 1)" }
+            return label
+        }
 
         /// What a terminal tab's menu may do with it.
         public enum Action: String, Sendable {

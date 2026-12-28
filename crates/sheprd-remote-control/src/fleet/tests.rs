@@ -38,15 +38,21 @@ mod catch_up;
 #[cfg(unix)]
 mod checkpoint;
 #[cfg(unix)]
+mod direct;
+#[cfg(unix)]
 mod earlier_shapes;
 #[cfg(unix)]
 mod flood;
 #[cfg(unix)]
 mod folding;
 #[cfg(unix)]
+mod full;
+#[cfg(unix)]
 mod handover;
 #[cfg(unix)]
 mod held_agent;
+#[cfg(unix)]
+mod hook_labels;
 #[cfg(unix)]
 mod joining;
 #[cfg(unix)]
@@ -98,6 +104,8 @@ mod sessions;
 mod settling;
 #[cfg(unix)]
 mod shared_records;
+#[cfg(unix)]
+mod split;
 #[cfg(unix)]
 mod spread;
 #[cfg(unix)]

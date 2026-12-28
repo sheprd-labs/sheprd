@@ -1,5 +1,5 @@
 //! The `rail-panels`, `rail-panels-checks`, `rail-panels-checks-running`,
-//! `rail-panels-customize`, `rail-panels-empty`,
+//! `rail-panels-customize`, `rail-panels-empty`, `rail-panels-watching`,
 //! `rail-panels-worktree`, and `rail-panels-worktree-customize` preview cases:
 //! native screenshots of the enriched GitHub PR stats, agent-authored and
 //! worktree-scoped `RailPanel` components, `Sections` customize/reorder panel,
@@ -9,7 +9,7 @@ use sheprd_chat_protocol::{
     Entry, EntryId, EntryKind, PlanEntry, PlanPriority, PlanStatus, PullRequest, PullRequestAction,
     RailAction, RailBadge, RailButton, RailCheckItem, RailComponent, RailKvRow, RailListItem,
     RailMetric, RailPanel, RailProgress, RailSource, RailStat, RailTone, SessionInfo, Tool,
-    ToolContent, ToolKind, ToolStatus, Transcript, WorktreeRailPanel,
+    ToolContent, ToolKind, ToolStatus, Transcript, WorktreeRailPanel, watch,
 };
 
 const REPO: &str = "sheprd-labs/sheprd"; // i18n: data
@@ -24,6 +24,20 @@ pub(super) fn apply(transcript: &mut Transcript, case: &str) {
         transcript.rail_panels = crate::chat::rail_run::preview::panel(running)
             .into_iter()
             .collect();
+        return;
+    }
+    if case == "rail-panels-watching" {
+        let row = |number: u32, status: &str, tone, outside| watch::Listed {
+            url: format!("https://github.com/{REPO}/pull/{number}"), // i18n: data
+            status: status.to_owned(),
+            tone,
+            outside,
+        };
+        let rows = [
+            row(2771, "7 of 24 checks running", RailTone::Accent, 2), // i18n: data
+            row(2768, "24 checks passed", RailTone::Success, 0),      // i18n: data
+        ];
+        transcript.rail_panels = watch::panel(&rows, None).into_iter().collect();
         return;
     }
     if case.starts_with("rail-panels-worktree") {
@@ -542,6 +556,8 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
     };
     let now = unix_now();
     let status = Status {
+        webhook_chats: Vec::new(),
+        receiving: false,
         protocol: PROTOCOL,
         version: "0.1.0".into(), // i18n: data
         daemon: Daemon {
@@ -551,6 +567,8 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
         caps: HostCaps::default(),
         today: Tokens::default(),
         repos: vec!["/work/sheprd".into()], // i18n: data
+        connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts: vec![
             ScriptStatus {
                 path: "/work/sheprd/.herdr/automations/security-check.luau".into(), // i18n: data
@@ -651,6 +669,7 @@ pub(super) fn seed_automations(automations: &mut crate::automations::Automations
             agents: 1,
             tokens: None,
             input: Some(RunInput::pr_pane(pane_id)),
+            hook: None,
         },
         steps: vec![
             StepRecord {

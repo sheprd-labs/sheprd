@@ -106,8 +106,36 @@ struct ChatScreen: View {
         .toolbar(.hidden, for: .tabBar)
         .hidesConnectionToast()
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let space = observer.workspacePill {
-                LinkedIssue(key: WorkspaceKey(device: key.device, workspace: space.id))
+            VStack(spacing: 0) {
+                if !LockState.shared.hidesNames,
+                   let origin = model.fleet.machines.first(where: { $0.id == key.device })?.home?.origin(of: key.pane) {
+                    let parent = origin.chat
+                    let name = parent.title.isEmpty ? (parent.agent ?? "Chat") : parent.title
+                    RouteLink(.chat(PaneKey(device: key.device, pane: parent.pane), title: name)) {
+                        Label {
+                            if origin.direct { Text("Created by · \(name)") }
+                            else { Text("Coordinator · \(name)") }
+                        } icon: {
+                            Image(systemName: "arrow.turn.up.left")
+                        }
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .frame(minHeight: Tokens.Size.tapTargetIOS)
+                    }
+                    .padding(.horizontal)
+                } else if !LockState.shared.hidesNames,
+                          let name = model.fleet.machines.first(where: { $0.id == key.device })?.home?.unlistedCreator(of: key.pane) {
+                    // Closed, so there is nothing to open.
+                    Label("Created by · \(name)", systemImage: "arrow.turn.up.left")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .frame(minHeight: Tokens.Size.tapTargetIOS)
+                        .padding(.horizontal)
+                }
+                if let space = observer.workspacePill {
+                    LinkedIssue(key: WorkspaceKey(device: key.device, workspace: space.id))
+                }
             }
         }
         .toolbar {
@@ -254,6 +282,7 @@ struct ChatScreen: View {
         .onDisappear {
             if !expandedMachine { machineStream.recording.stop() }
             observer.detach()
+            ChatVideos.shared.leave(key)
             if let store { model.fleet.closeChat(store) }
             nearby.stop()
         }
@@ -346,7 +375,7 @@ struct ChatScreen: View {
                         filter.toggleFilter()
                     }
                 }
-                .disabled(observer.promptCount == 0 && !filter.promptsOnly)
+                .disabled(observer.promptCount == 0 && !observer.hasEarlierMessages && !filter.promptsOnly)
                 AgentPanelButton(running: observer.runningActivities) { showingPanel = true }
                     .disabled(!observer.hasTranscript)
                 Button { showingSession = true } label: {
@@ -508,6 +537,11 @@ struct ChatDocument: View {
             actions: tableActions
         )
         .equatable()
+        .task(id: filter.promptsOnly && !observer.stale && scenePhase == .active ? observer.promptBoundary : nil) {
+            guard filter.promptsOnly, !observer.stale, scenePhase == .active, !Task.isCancelled,
+                  observer.promptBoundary != nil, store.history.promptState == .available else { return }
+            store.loadHistory(using: model.fleet)
+        }
         .task(id: jumps?.request(for: key)?.id) {
             guard let jumps, let request = jumps.request(for: key) else { return }
             filter.clear()
@@ -617,6 +651,7 @@ struct ChatDocument: View {
                     Composer(
                         key: key,
                         store: store,
+                        chrome: chrome,
                         transcript: composerTranscript,
                         reviewDraft: reviewDraft,
                         destination: terminal == nil ? .chat : .terminal,
@@ -816,13 +851,13 @@ private struct ChatTopChromeOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let barsVisible = !chrome.topBarsHidden
+        let barsVisible = !chrome.topBarsHidden && !chrome.typing
         // A title cut from the latest prompt opens a panel with the whole
         // prompt; a brief's title repeats its goal, and the panel shows all of it.
         let titlePrompt = chrome.latestPrompt.flatMap { ChatTitle.repeats(title, prompt: $0) ? chrome.latestPromptFull ?? $0 : nil }
         // Keep the active turn's sticky prompt available across turns and scroll
         // directions so a single tap jumps back to the start of the current response.
-        let stickyPrompt = (!promptsOnly && !panelOpen) ? chrome.stickyPrompt : nil
+        let stickyPrompt = (!promptsOnly && !panelOpen && !chrome.typing) ? chrome.stickyPrompt : nil
         VStack(spacing: 6) {
             if barsVisible {
                 Group {

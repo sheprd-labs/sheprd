@@ -28,6 +28,9 @@ struct RootView: View {
     @State private var window = WindowState()
     @State private var jumps = ChatJumps()
     @State private var account = AccountState()
+    #if DEBUG
+    @State private var debugSshInstall = false
+    #endif
 
     /// What the avatar follows: the links, and the GitHub accounts the
     /// computers offer, which change apart from them.
@@ -139,6 +142,7 @@ struct RootView: View {
         }
         .onChange(of: model.pendingRoute, initial: true) { _, route in
             guard let route else { return }
+            if case let .term(key, _) = route { model.termOpens[key, default: 0] += 1 }
             let replaced = model.pendingRouteReplaces
             model.pendingRouteReplaces = nil
             window.account = false
@@ -206,6 +210,7 @@ struct RootView: View {
             await model.signing.follow(model.fleet, computers: read.online, waiting: read.waiting)
         }
         // Along the top edge on every screen; sheets carry their own.
+        .overlay(alignment: .top) { HostSharingNotice() }
         .overlay(alignment: .top) { SyncBar().ignoresSafeArea(edges: .top) }
         // The split view reports its own.
         .onChange(of: wide ? nil : compactFront, initial: true) { _, front in
@@ -246,6 +251,11 @@ struct RootView: View {
             .sheet(isPresented: Binding(get: { window.pairing && !wide && !window.account }, set: { window.pairing = $0 })) {
                 PairView().environment(model)
             }
+            #if DEBUG
+            .sheet(isPresented: $debugSshInstall) {
+                SshInstallView().environment(model)
+            }
+            #endif
             .alert(model.noticeTitle ?? "Not sent", isPresented: Binding(get: { model.notice != nil && !accountCovers }, set: { if !$0 { model.notice = nil; model.noticeTitle = nil } })) {
             } message: {
                 Text(model.notice ?? "")
@@ -326,7 +336,7 @@ struct RootView: View {
     }
 
     private var showsTabs: Bool {
-        model.hasComputers || model.serverDeploy.hasWorkspaceEntry
+        model.hasComputers || model.serverDeploy.hasWorkspaceEntry || model.sshInstall.hasWorkspaceEntry
     }
 
     /// The selected tab shows its first screen, with the tab bar under it.
@@ -353,7 +363,7 @@ struct RootView: View {
                 .pushesRoutes(onto: $homePath)
                 // No tabs until there is something to show in them.
                 .slidesTabBar(hidden: !homePath.isEmpty || !showsTabs)
-                .connectionToast(pairing: $window.pairing)
+                .connectionToast(pairing: $window.pairing, skipping: homePath.isEmpty ? LinkNotice.agentListSkips : [])
             }
             .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: RootTab.workspaces) {
@@ -560,6 +570,13 @@ extension RootView {
             if let item = model.fleet.terminalItems.first(where: { $0.terminal.panes.contains { $0.pane == pane } }) {
                 model.pendingRoute = .term(PaneKey(device: item.computer.device, pane: pane), title: item.terminal.label)
             }
+        }
+        if defaults.bool(forKey: "openPair") {
+            window.pairing = true
+        }
+        if let stage = defaults.string(forKey: "sshInstallStage") {
+            model.sshInstall.applyPreviewStage(stage)
+            debugSshInstall = true
         }
         await PullRequestsBench.runIfAsked(model: model)
         await HomeBench.runIfAsked()

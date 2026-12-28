@@ -26,6 +26,8 @@ menus-close-tab = Close Tab...
 menus-reopen-closed-tab = Reopen Closed Tab
 
 menus-edit = Edit
+menus-undo = Undo
+menus-redo = Redo
 menus-cut = Cut
 menus-copy = Copy
 menus-paste = Paste
@@ -39,6 +41,7 @@ menus-increase-font-size = Increase Font Size
 menus-decrease-font-size = Decrease Font Size
 menus-reset-font-size = Reset Font Size
 menus-devices-overview = Devices Overview
+menus-floating-inbox = Floating Inbox
 menus-toggle-full-screen = Toggle Full Screen
 menus-toggle-zen-mode = Toggle Zen Mode
 

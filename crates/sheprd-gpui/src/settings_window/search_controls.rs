@@ -68,6 +68,11 @@ impl SettingsWindow {
             "sidebar-row-gap" => c.sidebar_style.overrides.gap.is_some(),
             "sidebar-host-gap" => c.sidebar_style.overrides.host_gap.is_some(),
             "sidebar-host-colours" => !c.sidebar_style.hosts.is_empty(),
+            "sidebar-project-size-green" => c.project_size.green != d.project_size.green,
+            "sidebar-project-size-yellow" => c.project_size.yellow != d.project_size.yellow,
+            "sidebar-project-size-orange" => c.project_size.orange != d.project_size.orange,
+            "sidebar-project-size-red" => c.project_size.red != d.project_size.red,
+            "indicators-still-motion" => c.power.still_motion != d.power.still_motion,
             "indicators-edge-rail" => c.edge_rail != d.edge_rail,
             "indicators-edge-light-enabled" => c.edge_light.enabled != d.edge_light.enabled,
             "indicators-edge-light-color" => c.edge_light.color != d.edge_light.color,
@@ -100,6 +105,9 @@ impl SettingsWindow {
                 c.status_bar.keep_awake != d.status_bar.keep_awake
                     || c.status_bar.keep_awake_scope != d.status_bar.keep_awake_scope
             }
+            "status-keep-awake-dim" => {
+                c.status_bar.keep_awake_dim_minutes != d.status_bar.keep_awake_dim_minutes
+            }
             "status-keep-awake-on-launch" => {
                 c.status_bar.keep_awake_on_launch != d.status_bar.keep_awake_on_launch
             }
@@ -107,6 +115,7 @@ impl SettingsWindow {
             "status-shortcuts" => c.status_bar.shortcuts != d.status_bar.shortcuts,
             "status-report-issue" => c.status_bar.report_issue != d.status_bar.report_issue,
             "general-language" => c.language != d.language,
+            "browser-open-links" => c.open_links_in != d.open_links_in,
             "general-ports" => c.show_listening_ports != d.show_listening_ports,
             "general-checkpoints" => c.agent_checkpoints != d.agent_checkpoints,
             "general-smooth-scroll" => c.smooth_scroll != d.smooth_scroll,
@@ -115,8 +124,12 @@ impl SettingsWindow {
             "general-clipboard-position" => c.clipboard_overrides.position().is_some(),
             "general-merged-worktrees" => c.remove_merged_worktrees != d.remove_merged_worktrees,
             "general-auto-pull" => c.auto_pull != d.auto_pull,
+            "general-auto-moves" => c.teleport.auto_moves != d.teleport.auto_moves,
+            "general-auto-move-hosts" => c.teleport.auto_move_hosts != d.teleport.auto_move_hosts,
             "general-auto-update" => c.updates.auto_update != d.updates.auto_update,
+            "general-auto-update-clis" => c.updates.auto_update_clis != d.updates.auto_update_clis,
             "general-update-beta" => c.updates.channel != d.updates.channel,
+            "tabs-header-layout" => c.header_layout != d.header_layout,
             "tabs-layout" => c.tab_layout != d.tab_layout,
             "tabs-position" => {
                 shared.is_some_and(|s| s.tab_bar_position != TabBarPosition::default())
@@ -136,8 +149,10 @@ impl SettingsWindow {
             "chat-full-width" | "chat-width" => c.chat.max_width != d.chat.max_width,
             "chat-agents" => c.chat.agents != d.chat.agents || !c.chat.host_agents.is_empty(),
             "chat-launcher" => c.chat.launcher != d.chat.launcher,
+            "chat-usage-suggestions" => c.chat.usage_suggestions != d.chat.usage_suggestions,
             "chat-auto-convert" => c.chat.auto_convert != d.chat.auto_convert,
             "chat-auto-rename-spaces" => c.chat.auto_rename_spaces != d.chat.auto_rename_spaces,
+            "chat-device-view" => c.chat.device_view != d.chat.device_view,
             "chat-glide" => c.chat.glide != d.chat.glide,
             "chat-message-effects" => c.chat.message_effects != d.chat.message_effects,
             "chat-wizz-shake" => c.chat.wizz_shake != d.chat.wizz_shake,
@@ -158,6 +173,8 @@ impl SettingsWindow {
             "notif-when-closed" => !c.notification_overrides.when_closed(),
             "notif-finished" => c.notifications.finished != d.notifications.finished,
             "notif-quiet-hours" => c.notifications.quiet_hours != d.notifications.quiet_hours,
+            "notif-inbox-shortcut" => c.inbox.shortcut != d.inbox.shortcut,
+            "notif-inbox-undo" => c.inbox.undo_ms != d.inbox.undo_ms,
             "notif-delay" => c.notification_overrides.delay_seconds().is_some(),
             "notif-position" => c.notification_overrides.position().is_some(),
             "notif-sound" => shared.is_some_and(|s| !s.sound_enabled),
@@ -172,6 +189,8 @@ impl SettingsWindow {
             "remote-notifications" => c.remote.notifications != d.remote.notifications,
             "remote-push-relay" => c.remote.push_relay != d.remote.push_relay,
             "remote-idle" => c.remote.device_idle_days != d.remote.device_idle_days,
+            "machine-external-menubar" => c.machine.vm_menubar != d.machine.vm_menubar,
+            "machine-external-broker" => c.machine.mcp_broker != d.machine.mcp_broker,
             _ => false,
         }
     }
@@ -249,9 +268,17 @@ impl SettingsWindow {
                         Preference::RemoveMergedWorktrees(!c.remove_merged_worktrees),
                     ),
                     "general-auto-pull" => (c.auto_pull, Preference::AutoPull(!c.auto_pull)),
+                    "general-auto-moves" => (
+                        c.teleport.auto_moves,
+                        Preference::TeleportAutoMoves(!c.teleport.auto_moves),
+                    ),
                     "general-auto-update" => (
                         c.updates.auto_update,
                         Preference::AutoUpdate(!c.updates.auto_update),
+                    ),
+                    "general-auto-update-clis" => (
+                        c.updates.auto_update_clis,
+                        Preference::AutoUpdateClis(!c.updates.auto_update_clis),
                     ),
                     "general-update-beta" => {
                         let beta = c.updates.channel == crate::config::UpdateChannel::Beta;
@@ -357,6 +384,10 @@ impl SettingsWindow {
                     "tabs-focus-follows-mouse" => (
                         c.focus_follows_mouse,
                         Preference::FocusFollowsMouse(!c.focus_follows_mouse),
+                    ),
+                    "chat-usage-suggestions" => (
+                        c.chat.usage_suggestions,
+                        Preference::ChatUsageSuggestions(!c.chat.usage_suggestions),
                     ),
                     "chat-auto-convert" => (
                         c.chat.auto_convert,

@@ -18,16 +18,75 @@ fn command(args: &[&str]) -> Result<ControlCommand, CliError> {
 fn update_install_is_unconfirmed_unless_said() {
     assert_eq!(
         command(&["update", "install"]).unwrap(),
-        ControlCommand::Update(UpdateCommand::Install { confirmed: false })
+        ControlCommand::Update(UpdateCommand::Install {
+            confirmed: false,
+            password_stdin: false,
+            remember: false,
+        })
     );
     assert_eq!(
         command(&["update", "install", "--confirmed", "--json"]).unwrap(),
-        ControlCommand::Update(UpdateCommand::Install { confirmed: true })
+        ControlCommand::Update(UpdateCommand::Install {
+            confirmed: true,
+            password_stdin: false,
+            remember: false,
+        })
     );
+    assert_eq!(
+        command(&[
+            "update",
+            "install",
+            "--confirmed",
+            "--password-stdin",
+            "--remember-password",
+            "--json",
+        ])
+        .unwrap(),
+        ControlCommand::Update(UpdateCommand::Install {
+            confirmed: true,
+            password_stdin: true,
+            remember: true,
+        })
+    );
+    // A password comes only with another Sheprd's confirmation.
+    assert!(command(&["update", "install", "--password-stdin"]).is_err());
+    assert!(command(&["update", "install", "--confirmed", "--remember-password"]).is_err());
     assert_eq!(
         command(&["update"]).unwrap(),
         ControlCommand::Update(UpdateCommand::Status)
     );
+    assert_eq!(
+        command(&["update", "clis"]).unwrap(),
+        ControlCommand::Update(UpdateCommand::Clis {
+            run: false,
+            agent: None,
+        })
+    );
+    assert_eq!(
+        command(&["update", "clis", "status", "--json"]).unwrap(),
+        ControlCommand::Update(UpdateCommand::Clis {
+            run: false,
+            agent: None,
+        })
+    );
+    assert_eq!(
+        command(&["update", "clis", "run"]).unwrap(),
+        ControlCommand::Update(UpdateCommand::Clis {
+            run: true,
+            agent: None,
+        })
+    );
+    assert_eq!(
+        command(&["update", "clis", "run", "codex"]).unwrap(),
+        ControlCommand::Update(UpdateCommand::Clis {
+            run: true,
+            agent: Some("codex".into()),
+        })
+    );
+    assert!(matches!(
+        command(&["update", "clis", "run", "not-an-agent"]),
+        Err(CliError::InvalidValue("AGENT"))
+    ));
 }
 
 #[test]

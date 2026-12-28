@@ -59,7 +59,7 @@ permissions: {}
 
 concurrency:
   group: android-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -78,6 +78,13 @@ jobs:
       - name: Clean the self-hosted checkout but keep Cargo's target directory
         if: runner.environment == 'self-hosted'
         run: bash scripts/ci-clean-self-hosted.sh
+      # A runner registered again looks in the system's folders first, where
+      # python3 is Apple's 3.9: the steps below need 3.11 or later.
+      - name: Look for tools in Homebrew first
+        if: runner.environment == 'self-hosted' && runner.os == 'macOS'
+        run: |
+          echo /opt/homebrew/bin >> "$GITHUB_PATH"
+          /opt/homebrew/bin/python3 -c 'import sys, tomllib; print(sys.version)'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -115,7 +122,7 @@ jobs:
           fi
       - name: Reject regular expressions Android's ICU cannot compile
         run: python3 -I android/tools/check_icu_regex.py --self-test && python3 -I android/tools/check_icu_regex.py
-      - name: Check Gradle retry policy
+      - name: Check Gradle retry policy and cache reporting
         run: python3 -I android/tools/test_gradle_ci.py
       - name: Run Kotlin unit tests (fixtures and vectors shared with Rust)
         working-directory: android
@@ -232,7 +239,8 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Builds take 21 to 30 minutes; a limit of 30 cut one off.
+    timeout-minutes: 45
     environment: android
     outputs:
       signed: ${{ steps.build.outputs.signed }}

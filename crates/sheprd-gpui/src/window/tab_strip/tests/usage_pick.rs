@@ -62,6 +62,24 @@ fn a_short_plan_starts_the_agent_with_room_and_keeps_the_preference(cx: &mut Tes
     });
 }
 
+/// A hosted layout's New agent is the Agent button by another name.
+#[gpui::test]
+fn a_layouts_new_chat_keeps_the_preference_too(cx: &mut TestAppContext) {
+    let (view, cx, mut peer) = strip(cx, ChatLauncher::Agent);
+    view.update_in(cx, |view, window, cx| {
+        view.chats.last_started = Some(Agent::Claude);
+        view.usage = Usage::showing(
+            Host::Local,
+            vec![reading("claude", 92.), reading("codex", 10.)],
+        );
+        view.hosted_action(crate::sidebar::hosted::Action::NewChat, window, cx);
+    });
+    assert_eq!(peer.request()["params"]["label"], "Codex");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.chats.last_started, Some(Agent::Claude));
+    });
+}
+
 #[gpui::test]
 fn a_plan_with_room_keeps_the_agent_last_used(cx: &mut TestAppContext) {
     let (view, cx, mut peer) = strip(cx, ChatLauncher::Agent);
@@ -99,6 +117,36 @@ fn the_reason_names_the_agent_its_use_and_the_reset() {
         None
     );
     assert_eq!(crate::chat::short_text(Agent::Codex, &Room::Unknown), None);
+}
+
+#[gpui::test]
+fn opting_out_keeps_the_last_agent_and_preserves_usage_readings(cx: &mut TestAppContext) {
+    let (view, cx, mut peer) = strip(cx, ChatLauncher::Agent);
+    view.update(cx, |view, _| {
+        view.config.chat.usage_suggestions = false;
+        view.chats.last_started = Some(Agent::Codex);
+        view.usage = Usage::showing(
+            Host::Local,
+            vec![reading("claude", 10.), reading("codex", 100.)],
+        );
+        let now = SystemTime::now();
+        let agents = [Agent::Claude, Agent::Codex];
+        let rooms = view.chat_agent_rooms(&agents, now);
+        assert!(matches!(rooms[1].1, Room::Spent { .. }));
+        let pick = view.suggested_chat_agent(&agents, now).unwrap();
+        assert_eq!(pick.chosen, Agent::Codex);
+        assert_eq!(pick.instead_of, None);
+        assert!(view.suggested_chat_agent(&[], now).is_none());
+        // Without the preferred agent, use launcher order even if the first plan is spent.
+        view.chats.last_started = Some(Agent::Pi);
+        let fallback = view.suggested_chat_agent(&[Agent::Codex, Agent::Claude], now);
+        assert_eq!(fallback.unwrap().chosen, Agent::Codex);
+        view.chats.last_started = Some(Agent::Codex);
+    });
+    draw(cx);
+    let agent = cx.debug_bounds(AGENT).unwrap().center();
+    cx.simulate_click(agent, Modifiers::none());
+    assert_eq!(peer.request()["params"]["label"], "Codex");
 }
 
 #[gpui::test]

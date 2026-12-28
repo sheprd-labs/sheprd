@@ -3,11 +3,15 @@
 The updater authenticates a small JSON manifest using an Ed25519 public key
 embedded in the executable. macOS updates replace the installed app with the
 `Sheprd.app` payload, moving a standalone legacy `Herdr.app` to that name; the Linux archive
-contract replaces a standalone executable. By default (`[updates] auto_update = true`,
-Settings > General > Automatically install updates), new releases download, install,
-and restart Sheprd on their own with the same signature and digest checks; turning
-that setting off restores explicit approval in the App Updates window. Updating the GUI
-must not stop or upgrade the daemon or its terminals.
+contract replaces a standalone executable. By default (`[updates] auto_update = false`),
+background checks highlight **Update available** in the status bar and wait
+for approval in the App Updates window. Enabling **Settings > General >
+Automatically install updates** lets Sheprd download, install, and restart
+automatically with the same signature and digest checks. Updating the GUI
+must not stop or upgrade the daemon or its terminals. Virtual machines on a Mac
+also keep running: `sheprd-vm`, a launch agent, owns them. An updated
+`sheprd-vm` takes over once its last machine has stopped, or, when the new app
+cannot talk to the old one, after it has saved or shut down its machines.
 
 The protected release pipeline builds macOS on Apple Silicon and Intel, combining
 both executables into a universal app, and Linux on native Ubuntu 24.04 x86_64 and

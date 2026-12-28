@@ -57,6 +57,7 @@ error-chat-convert-host-program = sheprd-acp was not found on this host
 error-chat-convert-line = the session's folder or flags cannot be typed safely
 error-chat-convert-moved = the pane changed before its agent could stop
 error-chat-convert-no-agent = the pane runs no agent
+error-chat-convert-no-arguments = Herdr does not report how { $agent } was started, as on WSL, so moving it could lose its launch options
 error-chat-convert-no-core-session = No verified session is available for { $agent }; install its Sheprd session integration and restart the agent
 error-chat-convert-no-home = no home folder to find the agent's session in
 error-chat-convert-core = herdr-core: { $error }
@@ -124,6 +125,10 @@ error-chat-rejection-denied = the person declined the guest's prompt
 error-chat-rejection-guest-only = a connection that relays guest prompts can send only guest prompts
 error-chat-rejection-invalid-guest = the guest's name or tool is empty, too long, or holds control characters or quotes
 error-chat-rejection-hidden-text = the guest's prompt holds control, invisible, or direction-changing characters
+error-chat-rejection-not-creator = only the chat that started that one can message it
+error-chat-rejection-stopped-by-person = the person stopped that chat; it takes no messages until they write to it
+error-chat-rejection-invalid-command = the command is empty, too long, or holds hidden characters
+error-chat-rejection-too-many-commands = too many commands are running; wait for one to end
 error-chat-rejection-other = the program refused the command
 
 # An interactive card an agent's answer holds, whose JSON the window checks.

@@ -373,11 +373,13 @@ impl SheprdWindow {
             }
         };
         let mut changed = self.mods.chat_rail.sync(source);
+        self.take_nudges();
         if !self.chat_rail_uses_luau() {
             let focused = self.focused_chat_pane_id(window, cx);
             for pane_id in focused.into_iter().chain(self.on_screen_chat_panes(cx)) {
                 self.poll_chat_rail_pulls(&pane_id, cx);
                 self.poll_chat_ci_steps(&pane_id, cx);
+                self.poll_chat_reviewers(&pane_id, cx);
             }
         }
         {

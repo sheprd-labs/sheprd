@@ -45,6 +45,7 @@ import org.sheprd.model.Home
 import org.sheprd.model.ChatInbox
 import org.sheprd.model.InstallLink
 import org.sheprd.model.LabelEdit
+import org.sheprd.model.ByteRange
 import org.sheprd.model.ChatVideoRequest
 import org.sheprd.model.LibraryCursor
 import org.sheprd.model.LibraryItem
@@ -57,6 +58,7 @@ import org.sheprd.model.NewOptions
 import org.sheprd.model.NewProjectRequest
 import org.sheprd.model.NewSources
 import org.sheprd.model.NewWorkspaceRequest
+import org.sheprd.model.PromptOrigin
 import org.sheprd.model.ProviderUsage
 import org.sheprd.model.PullRequestChecks
 import org.sheprd.model.PushApiPayloads
@@ -177,6 +179,9 @@ class RemoteClient(
 
     suspend fun getChat(pane: String, bearer: String): ChatSnapshot =
         send("GET", "/api/v2/chat/${seg(pane)}", bearer = bearer)
+
+    suspend fun chatHistory(pane: String, bearer: String, epoch: String, before: Long): org.sheprd.model.ChatHistoryPage =
+        send("GET", "/api/v2/chat/${seg(pane)}/history?epoch=${q(epoch)}&before=$before", bearer = bearer, timeoutSec = 30)
 
     suspend fun browserAction(tab: String, request: org.sheprd.model.BrowserRequest, bearer: String): org.sheprd.model.BrowserReply =
         send("POST", "/api/v2/browser/${seg(tab)}/live", bodyJson = SheprdJson.encodeToString(
@@ -334,6 +339,37 @@ class RemoteClient(
         }
     }
 
+    /**
+     * The bytes from [start], [count] of them, of a video at [path], and the
+     * file's whole size. Null from a computer too old to send a part, without
+     * taking the whole file from it. Blocks, as a player's own thread waits.
+     */
+    fun videoPart(path: VideoPath, start: Long, count: Int, bearer: String): Pair<ByteArray, Long>? {
+        val route = when (path) {
+            is VideoPath.Library -> "/api/v2/library/${seg(path.id)}/file"
+            is VideoPath.Shared -> "/api/v2/files/${seg(path.id)}"
+        }
+        val req = Request.Builder().url(origin + route)
+            .header("Authorization", "Bearer $bearer")
+            .header("Range", "bytes=$start-${start + count - 1}")
+            // Compressed, a part would not be the bytes asked for.
+            .header("Accept-Encoding", "identity")
+            .build()
+        client.newBuilder().readTimeout(30, TimeUnit.SECONDS).build().newCall(req).execute().use { res ->
+            if (res.code == 200) return null
+            if (res.code == 404 || res.code == 410) throw RemoteStatusException(res.code, "This video is no longer on the computer.")
+            val part = res.header("Content-Range")?.let(ByteRange::parse)
+            if (res.code != 206 || part == null || part.start != start) {
+                throw RemoteStatusException(res.code, "The computer couldn’t send this video (HTTP ${res.code}).")
+            }
+            val length = part.last - part.start + 1
+            if (length > count) throw IOException("More of the video than asked for")
+            val bytes = (res.body ?: throw IOException("Empty response body")).bytes()
+            if (bytes.size.toLong() != length) throw IOException("The video was cut short")
+            return bytes to part.total
+        }
+    }
+
     /** A Library item's JPEG preview, or null when the computer has none. */
     suspend fun libraryThumb(id: String, bearer: String): ByteArray? = withContext(Dispatchers.IO) {
         val req = Request.Builder()
@@ -467,7 +503,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/workspaces",
-            bodyJson = SheprdJson.encodeToString(NewWorkspaceRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewWorkspaceRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = if (req.source?.kind == "pull") 100 else 30,
         )
@@ -477,7 +516,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/creations",
-            bodyJson = SheprdJson.encodeToString(NewWorkspaceRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewWorkspaceRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = 15,
         )
@@ -495,7 +537,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/workspaces/${seg(workspace)}/chats",
-            bodyJson = SheprdJson.encodeToString(NewChatRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewChatRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = 30,
         )
@@ -824,22 +869,21 @@ class RemoteClient(
         HostState.fromJson(obj)
     }
 
-    /** Pending secret requests on this computer (`GET /api/v2/vault/requests`); a 404 means the daemon predates the vault. */
+    internal suspend fun vaultPost(route: String, body: String, bearer: String) =
+        executeRaw("POST", "/api/v2/vault/$route", body, bearer, 30)
+
     suspend fun vaultRequests(bearer: String): VaultRequestsResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeRequests(executeRaw("GET", "/api/v2/vault/requests", null, bearer, 15))
     }
 
-    /** Writes up to 16 values (`POST /api/v2/vault/deliver`); one receipt per item, in order. The body is never logged. */
     suspend fun vaultDeliver(body: VaultDeliverRequest, bearer: String): VaultDeliverResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeDeliver(executeRaw("POST", "/api/v2/vault/deliver", VaultWire.encodeDeliver(body), bearer, 30))
     }
 
-    /** Removes what earlier deliveries wrote, while each is still the latest (`POST /api/v2/vault/remove`). */
     suspend fun vaultRemove(body: VaultRemoveRequest, bearer: String): VaultRemoveResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeRemove(executeRaw("POST", "/api/v2/vault/remove", VaultWire.encodeRemove(body), bearer, 30))
     }
 
-    /** What this computer holds from this phone (`GET /api/v2/vault/held`). */
     suspend fun vaultHeld(bearer: String): VaultHeldResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeHeld(executeRaw("GET", "/api/v2/vault/held", null, bearer, 15))
     }
@@ -925,7 +969,8 @@ class RemoteClient(
                                 val text = res.body?.string().orEmpty()
                                 if (!res.isSuccessful) {
                                     if (cont.isActive) {
-                                        cont.resumeWithException(RemoteStatusException(res.code, extractRefusal(res.code, text)))
+                                        val reason = if ("/vault/" in path) "Vault request refused" else extractRefusal(res.code, text)
+                                        cont.resumeWithException(RemoteStatusException(res.code, reason))
                                     }
                                     return
                                 }
@@ -971,7 +1016,8 @@ internal fun OkHttpClient.Builder.jsonRequest(
     val path = url.encodedPath
     val oneShot = path.endsWith("/command") || "/deliveries/" in path ||
         "/auth/" in path || "/vault/" in path || path.endsWith("/changes/git") ||
-        path.endsWith("/chats") || path.endsWith("/chat-moves") || path.endsWith("/automations/actions")
+        path.endsWith("/chats") || path.endsWith("/chat-moves") || path.endsWith("/automations/actions") ||
+        ("/api/term/" in path && (path.endsWith("/keys") || path.endsWith("/paste")))
     val json = bodyJson ?: "{}"
     val media = "application/json".toMediaType()
     if (!oneShot) return request.method(method, json.toRequestBody(media)).build()
@@ -985,4 +1031,10 @@ internal fun OkHttpClient.Builder.jsonRequest(
         override fun contentLength() = bytes.size.toLong()
         override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }
     }).build()
+}
+
+/** Where a computer keeps a video the phone plays. */
+sealed interface VideoPath {
+    data class Library(val id: String) : VideoPath
+    data class Shared(val id: String) : VideoPath
 }

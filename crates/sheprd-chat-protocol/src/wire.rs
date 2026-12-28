@@ -34,7 +34,12 @@ pub const VERSION: u32 = 1;
 /// A program sends a client of an earlier revision
 /// only what that client can decode; it names a guest's words in their text.
 /// Revision 18 adds the optional inbox and conditional inbox edits.
-pub const REVISION: u32 = 18;
+/// Revision 19 adds rail tabs: `Transcript::rail_tabs`, `Change::RailTabWrite`,
+/// `Change::RailTabClose`, `Change::RailTabReopen`, `Change::RailTabsOn`,
+/// `Command::WriteRailTab`, `Command::LoadRailTab`, `Command::CloseRailTab`,
+/// `Command::ReopenRailTab`, `Command::SetRailTabs`, and
+/// `ServerMessage::RailTabSource`.
+pub const REVISION: u32 = 19;
 
 /// The longest prompt a client may send, in bytes.
 pub const MAX_PROMPT_SIZE: usize = 256 * 1024;
@@ -236,10 +241,30 @@ pub enum Command {
     SetVirtualPods {
         on: bool,
     },
+    /// Whether live share `share` lets guests read this chat now, and their
+    /// view includes its tool calls, so the agent can be told to keep
+    /// secrets out of it. Lasts until turned off or the connection ends.
+    /// Sent only by the remote control daemon; programs before it refuse it
+    /// as [`Rejection::Unsupported`].
+    SetShared {
+        share: Uuid,
+        on: bool,
+        tools: bool,
+    },
     /// Ends one running sub-agent or background shell the agent marked
     /// stoppable, leaving the turn and everything else running.
     StopActivity {
         call_id: String,
+    },
+    /// Runs `line` with `sh` in the chat's folder, as the person's own
+    /// command: the agent is not asked and hears nothing of it. It shows as
+    /// a tool call of its own. Send it only to a chat whose transcript says
+    /// it [`runs_commands`](crate::Transcript::runs_commands), and only for
+    /// something the person clicked. Refused with
+    /// [`Rejection::InvalidCommand`] unless it is a
+    /// [`valid_line`](crate::run_step::valid_line).
+    RunCommand {
+        line: String,
     },
     /// Runs another agent in the chat, in place of the one it runs, while
     /// the transcript's `harnesses` offers it.
@@ -260,6 +285,51 @@ pub enum Command {
     /// `sheprd chat pr add` asks for one changed without `gh`.
     AddPullRequest {
         url: String,
+    },
+    /// A chat this one delegated work to finished, asks, or failed. Sent
+    /// only over the local attach socket; programs before it refuse it as
+    /// [`Rejection::Unsupported`].
+    ReportWorker {
+        report: Box<crate::WorkerReport>,
+    },
+    /// The chat that started this one has more to say to it. Sent only over
+    /// the local attach socket; refused with [`Rejection::NotCreator`] from
+    /// any other chat, and by programs before it as
+    /// [`Rejection::Unsupported`].
+    MessageWorker {
+        message: Box<crate::WorkerMessage>,
+    },
+    /// How the automatic move this chat's agent asked for ended: wakes the
+    /// agent to go on. Sent only over the local attach socket; programs
+    /// before it refuse it as [`Rejection::Unsupported`].
+    HearMove {
+        news: crate::MoveNews,
+    },
+    /// Watches the pull request at `url` and wakes the agent when its checks
+    /// fail or finish, a review or comment arrives, or it merges or closes
+    /// ([`crate::watch`]); `each` also wakes it for every check that passes.
+    /// Programs before it refuse it as [`Rejection::Unsupported`].
+    WatchPullRequest {
+        url: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        each: bool,
+    },
+    /// Wakes the agent once, when CPU use on the chat's computer averages
+    /// under `below` percent of all cores over `seconds`, or has not for a
+    /// day ([`crate::cpu_watch`]). Replaces the chat's earlier CPU watch.
+    /// Programs before it refuse it as [`Rejection::Unsupported`].
+    WatchCpu {
+        below: u8,
+        seconds: u32,
+    },
+    /// Stops waiting for the CPU.
+    UnwatchCpu,
+    /// Stops watching the pull request at `url`, or, when `None`, every one
+    /// and the CPU.
+    /// A stopped pull request is not watched again when the agent pushes to it.
+    UnwatchPullRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// Keeps what a composer holds and has not sent as the chat's draft,
     /// for every client to show; empty text clears it. Refused with
@@ -321,6 +391,30 @@ pub enum Command {
         id: String,
         source: String,
     },
+    /// Publishes tab `id` from the file the agent wrote
+    /// ([`crate::rail_tab::file`]) under `title`: a new version when its
+    /// source changed (revision 19).
+    WriteRailTab {
+        id: String,
+        title: String,
+    },
+    /// Asks for tab `id`'s current source, answered with
+    /// [`ServerMessage::RailTabSource`] to this client only (revision 19).
+    LoadRailTab {
+        id: String,
+    },
+    /// Closes a tab, keeping it to reopen (revision 19).
+    CloseRailTab {
+        id: String,
+    },
+    /// Opens a closed tab again (revision 19).
+    ReopenRailTab {
+        id: String,
+    },
+    /// Turns the tabs on (the **+** button) or off (revision 19).
+    SetRailTabs {
+        on: bool,
+    },
     /// Starts an agent that failed or exited again, continuing its session.
     /// Send it only to a chat whose [`Status`](crate::Status) says it
     /// `restarts` (revision 14).
@@ -361,6 +455,19 @@ pub enum ServerMessage {
         /// thread file itself.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         trimmed: bool,
+    },
+    /// A tab's source answering [`Command::LoadRailTab`], sent only to the
+    /// client that asked (revision 19).
+    RailTabSource {
+        /// The command that asked.
+        id: CommandId,
+        /// The tab.
+        tab: String,
+        /// The SHA-256 of `source`, as the transcript names it.
+        hash: String,
+        /// The Luau, or `None` when the program no longer has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// Full image payload answering [`Command::LoadMedia`], sent only to the
     /// client that requested it (`Hello::lazy_media`).
@@ -489,6 +596,16 @@ pub enum Rejection {
     /// A guest's prompt holds characters that do not show as themselves.
     #[error("the guest's prompt holds control, invisible, or direction-changing characters")]
     HiddenText,
+    /// Only the chat that started another one messages it.
+    #[error("only the chat that started that one can message it")]
+    NotCreator,
+    /// The person's stop stands until they write there themselves.
+    #[error("the person stopped that chat; it takes no messages until they write to it")]
+    StoppedByPerson,
+    #[error("the command is empty, too long, or holds hidden characters")]
+    InvalidCommand,
+    #[error("too many commands are running; wait for one to end")]
+    TooManyCommands,
     /// A command this program's version does not know, from a newer client.
     #[error("this chat program is older than Sheprd; start a new chat to use that")]
     Unsupported,

@@ -17,9 +17,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Home
@@ -94,8 +96,9 @@ import org.sheprd.remote.ui.design.CompactSwitch
 import org.sheprd.remote.ui.design.FloatingTab
 import org.sheprd.remote.ui.design.FloatingTabBar
 import org.sheprd.remote.ui.design.IconCircleButton
-import org.sheprd.remote.ui.design.InlineUnreadDot
 import org.sheprd.remote.ui.design.LibraryCard
+import org.sheprd.remote.ui.design.VideoPlayerCard
+import org.sheprd.remote.ui.design.VideoPosterCard
 import org.sheprd.remote.ui.design.LibraryRow
 import org.sheprd.remote.ui.design.LibraryTile
 import org.sheprd.remote.ui.design.Pill
@@ -157,7 +160,7 @@ internal fun StatusPage() {
             WorkingOrbit(color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    CatalogSection("Status rail · color, then Color Correction") {
+    CatalogSection("Unread rail · color, then Color Correction") {
         Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xl), verticalAlignment = Alignment.CenterVertically) {
             statuses.forEach { StatusRail(it, Modifier.height(36.dp), differentiateWithoutColor = false) }
             StatusRail(Home.AgentStatus.WORKING, Modifier.height(36.dp), dashed = true, differentiateWithoutColor = false)
@@ -205,7 +208,6 @@ internal fun StatusPage() {
             UncommittedMark()
             RepositoryAvatar("sheprd")
             RepositoryAvatar("moonframe", size = Tokens.Size.agentIconLarge)
-            InlineUnreadDot()
         }
     }
 }
@@ -293,6 +295,12 @@ private fun LibrarySection() {
         }
         LibraryCard(items.first(), null, "22:04", onClick = {}, strip = true)
         CatalogCaption("Without a preview, a tile shows the file's type or the kind's glyph.")
+    }
+    CatalogSection("Video · poster, player") {
+        VideoPosterCard("Settings tour", onPlay = {}, detail = "Three scenes", size = 68_682_444, lengthMillis = 475_000)
+        VideoPosterCard("Settings tour", onPlay = {}, problem = "This video is no longer on the computer.")
+        VideoPlayerCard("Settings tour", 16f / 9, 133_000, 475_000, playing = true, onToggle = {}, onScrub = {}, onScrubbed = {}, onExpand = {}) {}
+        CatalogCaption("A video in a reply: a poster at rest, the player in its place once tapped.")
     }
 }
 
@@ -442,17 +450,80 @@ internal fun ControlsPage() {
             editing = org.sheprd.remote.ui.chat.MessageEdit(row.text, emptyList(), row)
         })
         editing?.let { org.sheprd.remote.ui.chat.MessageEditor(it, { editing = null }) { null } }
+        org.sheprd.remote.ui.chat.QueuedPromptRow(
+            org.sheprd.model.Queued("update", "The whole text the agent gets.", steered = true), {}, {},
+            update = org.sheprd.model.AutomaticUpdate(
+                "pull_requests",
+                "#7: A check failed · Conflicts with main",
+                news = listOf(
+                    org.sheprd.model.AutomaticUpdate.News(
+                        "acme/trails#7", "https://github.com/acme/trails/pull/7",
+                        listOf("A check failed", "Conflicts with main"),
+                    ),
+                ),
+            ),
+        )
         org.sheprd.remote.ui.design.QuestionFileRow("survey.csv", false, true, true) {}
         org.sheprd.remote.ui.design.QuestionFileRow("map.csv", true, false, false) {}
         org.sheprd.remote.ui.design.QuestionFileRow("notes.txt", false, false, true) {}
     }
+    CatalogSection("Update line") {
+        val at = 1_798_422_720_000L
+        var shown by remember { mutableStateOf(false) }
+        for ((line, news) in listOf(
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("pull_requests", "passed", "#7 · 6 checks passed"),
+                earlier = 5, isOpen = shown, fromMs = at - 660_000, toMs = at,
+            ) to "A check passed",
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("pull_requests", "failed", "#7 · A check failed"), toMs = at,
+            ) to "A check failed",
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("workers", "note", "“Fix the parser” finished"), toMs = at,
+            ) to null,
+        )) {
+            org.sheprd.remote.ui.chat.AutomaticUpdateLine(
+                line,
+                org.sheprd.model.AutomaticUpdate(
+                    line.digest.kind,
+                    news = listOf(
+                        if (news == null) {
+                            org.sheprd.model.AutomaticUpdate.News(line.digest.text)
+                        } else {
+                            org.sheprd.model.AutomaticUpdate.News(
+                                "acme/trails#7", "https://github.com/acme/trails/pull/7", listOf(news),
+                            )
+                        },
+                    ),
+                ),
+                "The whole text the agent gets.",
+                onRun = { shown = it },
+            )
+        }
+    }
     CatalogSection("Composer and next step") {
         NextStepPill("Run the full test suite", onSend = {}, onEdit = {}, onDismiss = {})
+        NextStepPill("Run the tests", onSend = {}, onEdit = {}, onDismiss = {}, command = "just test", runs = true)
+        NextStepSuggestions(
+            listOf(
+                "Merge PR #830 `$ gh pr merge 830 --repo acme/api --merge`",
+                "Run the tests `$ just test`",
+                "Test the Update button first",
+            ).map(NextSuggestion::plain),
+            onSend = {},
+            onEdit = {},
+            onDismiss = {},
+            runs = true,
+        )
         NextStepSuggestions(
             listOf("Commit and open a PR", "Run it 50 times to confirm", "Apply the fix to iOS too").map(NextSuggestion::plain),
             onSend = {},
             onEdit = {},
             onDismiss = {},
+        )
+        NextStepSuggestions(
+            listOf(NextSuggestion.plain("Apply the fix to iOS too")),
+            onSend = {}, onEdit = {}, onDismiss = {}, adding = true,
         )
         ComposerBarSamples()
         org.sheprd.remote.ui.design.ComposerPaletteSample()
@@ -507,7 +578,12 @@ internal fun SurfacesPage() {
             text = "Fix the widget refresh and open a pull request once the tests pass.\nKeep the timeline when the app is in the background.",
             onReveal = {},
         )
-        PromptTitle("Fix the widget refresh and open a pull request once…", open, onToggle = { open = !open })
+        PromptTitle(
+            "Fix the widget refresh and open a pull request once…",
+            open,
+            onToggle = { open = !open },
+            subtitle = "Claude · Opus 5.5 · Default",
+        )
         if (open) {
             PromptPanel(
                 prompt = "Fix the widget refresh and open a pull request once the tests pass. Keep the timeline when the app is in the background.",
@@ -520,6 +596,8 @@ internal fun SurfacesPage() {
         }
     }
     CatalogSection("Toasts") {
+        Toast("Pulled main", ToastLead.Glyph(Icons.Rounded.AccountTree, Tokens.Status.idle.current), detail = "herdr-gpui", compact = true)
+        Toast("Copied to clipboard", ToastLead.Glyph(Icons.Rounded.Check, Tokens.Status.done.current), compact = true)
         Toast("studio is offline", ToastLead.Glyph(Icons.Rounded.WifiOff, Tokens.Tone.held.current), detail = "Last seen 4 min ago")
         Toast("Creating relay-fix", ToastLead.Progress, detail = "Git is checking out files · 3 s", progress = 0.4f)
         Toast("relay-fix is ready", ToastLead.Glyph(Icons.Rounded.CheckCircle, Tokens.Status.idle.current), actionLabel = "Open", onAction = {})

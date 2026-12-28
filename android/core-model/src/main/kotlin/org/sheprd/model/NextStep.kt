@@ -6,24 +6,34 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Recommendations(val hints: List<Hint>, val passed: Boolean) {
     @Serializable
-    data class Hint(val key: String, val label: String, val shortcut: String? = null)
+    data class Hint(
+        val key: String,
+        val label: String,
+        val shortcut: String? = null,
+        /** The command following it runs, in place of prompting the agent. */
+        val run: String? = null,
+    )
 
-    fun merge(agent: List<String>, hidden: Set<String>, shortcuts: TextShortcuts): List<String> {
-        val result = mutableListOf<String>()
-        for (hint in hints) {
-            if (hint.key in hidden) continue
-            val shortcut = hint.shortcut?.let { name ->
-                shortcuts.shortcuts.firstOrNull { !it.isReserved && it.trigger.equals(name, ignoreCase = true) }
+    /** The live suggestions, then the [agent]'s; when those are [answers] to its question, they come first. */
+    fun merge(agent: List<String>, answers: Boolean, hidden: Set<String>, shortcuts: TextShortcuts): List<String> {
+        fun resolved(step: String) = NextSuggestion.resolve(listOf(step), shortcuts).firstOrNull()?.let { step to it }
+        val chips = agent.mapNotNull(::resolved).filterNot { (_, chip) -> passed && chip.label.equals("Fix CI", ignoreCase = true) }
+        fun same(hint: Hint, chip: NextSuggestion) =
+            hint.label.equals(chip.label, true) ||
+                RunStep.merges(hint.label).let { it != null && it == RunStep.merges(chip.label) } || hint.shortcut.equals(chip.label, true)
+        val live = hints
+            .filterNot { hint -> hint.key in hidden || (answers && chips.any { (_, chip) -> same(hint, chip) }) }
+            .mapNotNull { hint ->
+                val shortcut = hint.shortcut?.let { name ->
+                    shortcuts.shortcuts.firstOrNull { !it.isReserved && it.trigger.equals(name, ignoreCase = true) }
+                }
+                resolved(shortcut?.let { "shortcut:${it.id}" }
+                    ?: hint.run?.let { RunStep.text(hint.label, it) } ?: hint.label)
             }
-            NextStep.offer(result, shortcut?.let { "shortcut:${it.id}" } ?: hint.label)
-        }
-        for (step in agent) {
-            val chip = NextSuggestion.resolve(listOf(step), shortcuts).firstOrNull() ?: continue
-            if (passed && chip.label.equals("Fix CI", ignoreCase = true)) continue
-            if (hints.any { it.label.equals(chip.label, true) || it.shortcut.equals(chip.label, true) }) continue
-            if (NextSuggestion.resolve(result, shortcuts).any { it.text == chip.text }) continue
-            NextStep.offer(result, step)
-        }
+        val ranked = if (answers) chips + live else live + chips.filterNot { (_, chip) -> hints.any { same(it, chip) } }
+        val result = mutableListOf<String>()
+        // Two that send the same words are one, whatever they are called.
+        ranked.distinctBy { (_, chip) -> chip.text }.forEach { (step, _) -> NextStep.offer(result, step) }
         return result
     }
 }
@@ -38,11 +48,137 @@ data class NextStep(
     /** One to [MAX_SUGGESTIONS] distinct suggestions, in the order written; the first is the main one. */
     val suggestions: List<String>,
 ) {
+    /** Keep offering the other rows only while this reply's draft is unchanged. */
+    data class Draft(
+        val entry: Long,
+        private val picked: List<String> = emptyList(),
+        val hintKeys: Set<String> = emptySet(),
+    ) {
+        val text = picked.joinToString("\n")
+
+        fun add(choices: List<NextSuggestion>, live: Recommendations? = null) = Draft(
+            entry,
+            (picked + choices.map { it.text }).distinct(),
+            hintKeys + live?.hints.orEmpty().map { it.key },
+        )
+
+        fun remaining(offer: NextStep, suggestions: List<NextSuggestion>): List<NextSuggestion> =
+            if (entry != offer.entry) emptyList() else suggestions.filterNot { it.text in picked }
+    }
+
     /** The main suggestion. */
     val text: String get() = suggestions.first()
 
+    /**
+     * Reads a reply line by line to tell whether it ends with a question (`next_step::Question`
+     * on the computer): its last line of prose asks one, and no code or interaction block follows.
+     * A bubble's text counts as prose, without its `:::`. The reader skips code fences itself and
+     * gives each of their lines to [code]; [line] also tells indented code (four columns after a
+     * blank line) from prose.
+     */
+    class Question {
+        var asks = false
+            private set
+        private var blank = true
+        private var indented = false
+        private var form = false
+
+        fun line(line: String) {
+            if (line.isBlank()) {
+                blank = true
+                return
+            }
+            if (!form && (blank || indented) && columns(line) >= 4) {
+                code()
+                indented = true
+                return
+            }
+            blank = false
+            indented = false
+            if (form) {
+                form = !ChatDirective.closes(line)
+                return
+            }
+            val answer = when (val directive = ChatDirective.of(line)) {
+                is ChatDirective.Interaction -> {
+                    form = true
+                    false
+                }
+                is ChatDirective.Bubble -> NextStep.question(directive.text)
+                null -> NextStep.question(ChatDirective.bubbleEnd(line) ?: line)
+                else -> null
+            }
+            if (answer != null) asks = answer
+        }
+
+        fun code() {
+            asks = false
+            blank = false
+            indented = false
+        }
+
+        /** How far [line] is indented, a tab reaching the next multiple of four. */
+        private fun columns(line: String): Int {
+            var width = 0
+            for (c in line) {
+                when (c) {
+                    ' ' -> width += 1
+                    '\t' -> width += 4 - width % 4
+                    else -> return width
+                }
+            }
+            return width
+        }
+    }
+
     companion object {
         const val DIRECTIVE = "::next"
+
+        /** Closing marks that may follow a question's mark at a line's end. */
+        private val CLOSERS = setOf('*', '_', ')', '"', '\'', '\u201D', '\u2019', '\u00BB')
+
+        /**
+         * How [text], one line of prose, bears on whether a reply ends with a question
+         * (`next_step::question` on the computer): true when its last mark is `?` or `？`,
+         * perhaps inside emphasis, parentheses or quotes, false for other prose, and null for a
+         * blank line or one starting with `::`, which leave the answer to the lines before.
+         */
+        fun question(text: String): Boolean? {
+            val trimmed = text.trim()
+            val unindented = text.trimStart(' ')
+            if (trimmed.isEmpty() || (text.length - unindented.length <= 3 && unindented.startsWith("::"))) return null
+            val end = trimmed.trimEnd { it.isWhitespace() || it in CLOSERS }
+            return end.endsWith('?') || end.endsWith('\uFF1F')
+        }
+
+        /**
+         * Whether [text], an agent's reply, ends with a question ([Question]), skipping code
+         * fences, including one opened beside a bubble's name.
+         */
+        fun asks(text: String): Boolean {
+            if ('?' !in text && '\uFF1F' !in text) return false
+            var fence: Pair<Char, Int>? = null
+            val question = Question()
+            for (raw in text.split('\n')) {
+                val line = raw.removeSuffix("\r")
+                val open = fence
+                if (open != null) {
+                    if (MarkdownBlock.closesFence(line, open.first, open.second)) fence = null
+                    question.code()
+                    continue
+                }
+                var opening = MarkdownBlock.parseFence(line)
+                val bubble = ChatDirective.of(line) as? ChatDirective.Bubble
+                if (opening == null && bubble != null && !bubble.closed) opening = MarkdownBlock.parseFence(bubble.text)
+                if (opening != null) {
+                    fence = opening.first to opening.second
+                    question.code()
+                } else {
+                    question.line(line)
+                }
+            }
+            return question.asks
+        }
 
         /** The most characters (Unicode code points) a suggestion may have; a longer one is dropped, not cut. */
         const val MAX_CHARS = 200
@@ -67,15 +203,20 @@ data class NextStep(
         /**
          * For a `::next` directive line, its suggestion: empty when the line has no text or
          * too long a text, as the line is still hidden. Null for any other line. Like every
-         * directive, the line is indented by three spaces at most, and no tab.
+         * directive, the line is indented by three spaces at most, and no tab. Agents also write
+         * `::next[suggestion]`, as they do `::button[label]`; one the line does not end by
+         * closing suggests nothing.
          */
         fun fromLine(line: String): String? {
             val trimmed = directiveLine(line) ?: return null
             if (!trimmed.startsWith(DIRECTIVE)) return null
             val rest = trimmed.substring(DIRECTIVE.length)
             if (rest.isEmpty()) return ""
-            if (rest[0] != ' ' && rest[0] != '\t') return null
-            val text = rest.trim()
+            val text = when (rest[0]) {
+                '[' -> if (rest.length > 1 && rest.endsWith(']')) rest.substring(1, rest.length - 1).trim() else ""
+                ' ', '\t' -> rest.trim()
+                else -> return null
+            }
             return if (text.codePointCount(0, text.length) <= MAX_CHARS) text else ""
         }
 
@@ -84,16 +225,17 @@ data class NextStep(
          * message after it. Tool calls, thoughts, notices, and turn ends after it do not count.
          */
         fun latest(entries: List<Entry>): NextStep? =
-            lastReply(entries)?.takeIf { it.suggestions.isNotEmpty() }
+            lastReply(entries)?.first?.takeIf { it.suggestions.isNotEmpty() }
 
-        private fun lastReply(entries: List<Entry>): NextStep? {
+        /** The latest agent message's suggestions, perhaps none, and its text. */
+        private fun lastReply(entries: List<Entry>): Pair<NextStep, String>? {
             for (index in entries.indices.reversed()) {
                 val entry = entries[index]
                 when (val kind = entry.kind) {
                     is EntryKind.User -> return null
                     is EntryKind.Image -> if (kind.author == Author.USER) return null
                     is EntryKind.Agent ->
-                        return NextStep(entry.id, AgentMessage.parse(kind.text).nextSteps)
+                        return NextStep(entry.id, AgentMessage.parse(kind.text).nextSteps) to kind.text
                     else -> Unit
                 }
             }
@@ -103,7 +245,8 @@ data class NextStep(
         /**
          * The suggestions the chat shows above its composer, or null: only when the turn ended
          * (idle, nothing asked, nothing queued), the chat takes prompts, the composer is empty
-         * and not dictating, and the person has not dismissed this entry's suggestion.
+         * and not dictating, and the person has not dismissed this entry's suggestion. They come
+         * after [live]'s, unless the reply ends with a question they answer.
          */
         fun shown(
             transcript: Transcript?,
@@ -116,9 +259,9 @@ data class NextStep(
         ): NextStep? {
             if (transcript == null || !composerEmpty || dictating) return null
             if (!transcript.isTurnEnded || transcript.readOnly) return null
-            val reply = lastReply(transcript.entries) ?: return null
+            val (reply, text) = lastReply(transcript.entries) ?: return null
             val agent = if (reply.entry == dismissedEntry) emptyList() else reply.suggestions
-            val steps = live?.merge(agent, hidden, shortcuts) ?: agent
+            val steps = live?.merge(agent, agent.isNotEmpty() && asks(text), hidden, shortcuts) ?: agent
             return if (steps.isEmpty()) null else NextStep(reply.entry, steps)
         }
 

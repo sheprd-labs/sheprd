@@ -99,6 +99,7 @@ fn remote_control_status_row_and_failed_relay_offer_restart(cx: &mut TestAppCont
             },
             token: false,
             static_share_max_secs: None,
+            websocket: false,
         },
     );
     cx.update(|_, cx| Supervisor::set_health(cx, Health::Running(Box::new(status)), None));
@@ -232,6 +233,13 @@ fn fleet_machines_restart_individual_and_all_services(cx: &mut TestAppContext) {
                     view: Some(Box::new(View {
                         tunneled: Vec::new(),
                         online: Vec::new(),
+                        anchor: None,
+                        follow_parent: None,
+                        followers: Vec::new(),
+                        active_relays: Default::default(),
+                        full: None,
+                        split: None,
+                        stuck_since_ms: None,
                         fleet: "f".repeat(64),
                         me: "a".into(),
                         members: vec![MemberView {
@@ -249,6 +257,7 @@ fn fleet_machines_restart_individual_and_all_services(cx: &mut TestAppContext) {
                             grants: Vec::new(),
                             relays: Vec::new(),
                             target: None,
+                            direct_target: None,
                             ssh_host_keys: Vec::new(),
                             rev: 1,
                             held: false,

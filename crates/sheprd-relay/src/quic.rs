@@ -9,13 +9,13 @@ pub mod tls;
 mod window;
 
 pub use error::Error;
-pub use window::{Widened, Window};
+pub use window::{BASE, EXTRA, Need, SESSION, Way, Widened, Window};
 
 use crate::{
     broker,
     bucket::Outcome,
     hub::{Accepted, Hub, Registration, invitations::Reading},
-    metrics::{Kind, Listen, Offense, Refused},
+    metrics::{Arrival, HandshakeFailure, Kind, Listen, Offense, Refusal, Refused, Stage},
     splice::{Peer, splice},
     web_share::{INCOMING_WEB, encode_visitor},
     wire::{
@@ -23,10 +23,16 @@ use crate::{
         Message, Parse, Request, Status,
     },
 };
-use quinn::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig, VarInt};
+use quinn::{
+    Connection, ConnectionError, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig,
+    VarInt,
+};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tls::Identity;
-use tokio::{sync::broadcast::error::RecvError, time::timeout};
+use tokio::{
+    sync::broadcast::error::RecvError,
+    time::{Instant, timeout},
+};
 
 /// How long a new stream has to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,9 +51,9 @@ pub fn bind(address: SocketAddr, identity: &Identity) -> Result<Endpoint, Error>
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
         .max_idle_timeout(IDLE.try_into().ok())
-        .stream_receive_window(VarInt::from_u32(window::SESSION))
-        .receive_window(VarInt::from_u32(window::BASE))
-        .send_window(u64::from(window::BASE));
+        .stream_receive_window(VarInt::from_u32(window::STREAM))
+        .receive_window(VarInt::from_u32(BASE))
+        .send_window(u64::from(BASE));
     let mut config = ServerConfig::with_crypto(Arc::new(identity.server_crypto()?));
     config.transport_config(Arc::new(transport));
     Endpoint::server(config, address).map_err(|source| Error::Bind { address, source })
@@ -58,7 +64,7 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
     while let Some(incoming) = endpoint.accept().await {
         // A banned address is refused before any work, even a retry.
         if hub.is_banned(incoming.remote_address().ip()) {
-            hub.metrics.refuse(Refused::Banned);
+            hub.metrics.refuse(Some(Kind::Quic), Refused::Banned);
             incoming.refuse();
             continue;
         }
@@ -82,11 +88,17 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
         match hub.allow_connect(address) {
             Outcome::Allowed => {}
             Outcome::Limited => {
+                hub.metrics
+                    .signals
+                    .arrived(Kind::Quic, Arrival::RateLimited);
                 hub.offend(address, Offense::Limited);
                 incoming.refuse();
                 continue;
             }
             Outcome::Full => {
+                hub.metrics
+                    .signals
+                    .arrived(Kind::Quic, Arrival::RateLimited);
                 incoming.refuse();
                 continue;
             }
@@ -98,7 +110,7 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
         // The connection's base windows, from the buffer budget: when that
         // is spent, the relay takes no more connections.
         let Some(base) = hub.reserve_buffer(address, window::base_cost()) else {
-            hub.metrics.refuse(Refused::Total);
+            hub.metrics.refuse_buffer();
             incoming.refuse();
             continue;
         };
@@ -106,11 +118,18 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
         // Subscribed before the handshake, so a ban during it is not missed.
         let mut notices = hub.ban_notices();
         tokio::spawn(async move {
-            let Ok(connection) = incoming.await else {
-                return;
+            let started = Instant::now();
+            let connection = match incoming.await {
+                Ok(connection) => connection,
+                Err(error) => {
+                    let failure = handshake_failure(&error);
+                    let signals = &hub.metrics.signals;
+                    return signals.handshake(started.elapsed(), Some(failure));
+                }
             };
-            if hub.is_banned(connection.remote_address().ip()) {
-                close_banned(&connection, &hub);
+            hub.metrics.signals.handshake(started.elapsed(), None);
+            if hub.is_banned(address) {
+                close_banned(&connection, &hub, address);
                 return;
             }
             // A ban that evicts ends the whole connection, not only its
@@ -120,7 +139,7 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
                 loop {
                     match notices.recv().await {
                         Ok(()) | Err(RecvError::Lagged(_)) => {
-                            if hub.is_evicted(connection.remote_address().ip()) {
+                            if hub.is_evicted(address) {
                                 return;
                             }
                         }
@@ -128,23 +147,35 @@ pub async fn run(endpoint: Endpoint, hub: Arc<Hub>) {
                     }
                 }
             };
-            let window = Window::new(connection.clone());
+            let window = Window::new(connection.clone(), address);
             tokio::select! {
                 () = serve(connection.clone(), window, Arc::clone(&hub)) => {}
-                () = banned => close_banned(&connection, &hub),
+                () = banned => close_banned(&connection, &hub, address),
             }
             drop((permit, base));
         });
     }
 }
 
+/// Why a QUIC handshake failed, by kind alone: the error's own text may
+/// repeat what the peer sent.
+fn handshake_failure(error: &ConnectionError) -> HandshakeFailure {
+    match error {
+        ConnectionError::TimedOut => HandshakeFailure::Timeout,
+        ConnectionError::ApplicationClosed(_)
+        | ConnectionError::LocallyClosed
+        | ConnectionError::Reset => HandshakeFailure::Closed,
+        ConnectionError::CidsExhausted
+        | ConnectionError::ConnectionClosed(_)
+        | ConnectionError::TransportError(_)
+        | ConnectionError::VersionMismatch => HandshakeFailure::Transport,
+    }
+}
+
 /// Closes a banned peer's connection, saying why and for how long
 /// ([`crate::ban`]).
-fn close_banned(connection: &Connection, hub: &Hub) {
-    let reason = hub
-        .ban(connection.remote_address().ip())
-        .map(|ban| ban.encode())
-        .unwrap_or_default();
+fn close_banned(connection: &Connection, hub: &Hub, address: std::net::IpAddr) {
+    let reason = hub.ban(address).map(|ban| ban.encode()).unwrap_or_default();
     connection.close(VarInt::from_u32(wire::code::BANNED), reason.as_bytes());
 }
 
@@ -171,11 +202,18 @@ async fn stream(
 ) {
     // Checked on every stream too, so nothing slips in between a ban and
     // its connection closing.
-    if hub.is_banned(connection.remote_address().ip()) {
+    let address = window.address;
+    if hub.is_banned(address) {
         let _ = send.reset(VarInt::from_u32(wire::code::BANNED));
         return;
     }
-    let address = connection.remote_address().ip();
+    // Whatever the stream is for, its peer can already fill window that
+    // ended sessions left; without budget for that it is not read at all.
+    let Some(opened) = window.open(&hub) else {
+        hub.metrics.signals.refused(Refusal::BufferFull);
+        drop(recv);
+        return reply_and_end(&mut send, Status::Busy).await;
+    };
     let request = match timeout(REQUEST_TIMEOUT, read_request(&mut recv)).await {
         Ok(Ok(request)) => request,
         // Bytes that are not a request: fishy.
@@ -185,9 +223,9 @@ async fn stream(
         }
         // The peer gave up on the stream, which a client may do.
         Ok(Err(Unread::Closed)) => return,
-        // A stream held open with no request: a slow probe.
+        // A slow network is not evidence of abuse.
         Err(_) => {
-            hub.offend(address, Offense::Probe);
+            hub.metrics.signals.timed_out(Stage::Request);
             return reply_and_end(&mut send, Status::Malformed).await;
         }
     };
@@ -216,7 +254,10 @@ async fn stream(
             // The session's share of the windows, taken first: a relay
             // out of buffer budget turns dials away before any listener
             // hears of them.
+            drop(opened);
             let Some(widened) = window.widen(&hub) else {
+                hub.metrics.signals.refused(Refusal::BufferFull);
+                drop(recv);
                 return reply_and_end(&mut send, Status::Busy).await;
             };
             let signed = wire::dial_signed(&exported, &route);
@@ -225,10 +266,16 @@ async fn stream(
                     if !reply(&mut send, Status::Ok).await {
                         return;
                     }
-                    let _held = (widened, accepted.permit, accepted.window);
-                    splice(Peer::Stream { recv, send }, accepted.peer, session).await;
+                    let _held = accepted.permit;
+                    let windows = [Some(widened), accepted.window];
+                    splice(Peer::Stream { recv, send }, accepted.peer, session, windows).await;
                 }
-                Err(status) => reply_and_end(&mut send, status).await,
+                Err(status) => {
+                    // Unread bytes go before the room they were let into.
+                    drop(recv);
+                    drop(widened);
+                    reply_and_end(&mut send, status).await;
+                }
             }
         }
         Request::PublishStatic {
@@ -314,7 +361,7 @@ async fn publish_static(
         Err(status) => return reply_and_end(&mut send, status).await,
     };
     let total = payload_size.saturating_add(card_size);
-    let reading = hub.large_messages();
+    let reading = Arc::clone(&hub.uploads);
     if !reading.hold(total) {
         return reply_and_end(&mut send, Status::Busy).await;
     }
@@ -342,7 +389,7 @@ async fn publish_static(
         Ok(Ok(body)) => body,
         Ok(Err(_)) => return,
         Err(_) => {
-            hub.offend(address, Offense::Probe);
+            hub.metrics.signals.timed_out(Stage::StaticUpload);
             return reply_and_end(&mut send, Status::Timeout).await;
         }
     };
@@ -408,6 +455,7 @@ pub(crate) struct Messages {
     bytes: Vec<u8>,
     budget: Option<Arc<Reading>>,
     held: usize,
+    skipping: usize,
 }
 
 impl Messages {
@@ -418,16 +466,32 @@ impl Messages {
             bytes: Vec::new(),
             budget: Some(budget),
             held: 0,
+            skipping: 0,
         }
     }
 
-    /// Adds `chunk`, then takes every whole message now buffered. `None`
-    /// when the bytes are not messages, more than one could hold, or a
-    /// large one finds the shared budget spent.
+    #[cfg(all(test, feature = "server"))]
     pub(crate) fn take(&mut self, chunk: &[u8]) -> Option<Vec<Message>> {
+        self.decode(chunk)?
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .ok()
+    }
+
+    /// Skip exactly a refused card's declared body, across arbitrary reads.
+    pub(crate) fn decode(&mut self, chunk: &[u8]) -> Option<Vec<Result<Message, Status>>> {
         let mut messages = Vec::new();
         let mut chunk = chunk;
         loop {
+            if self.skipping > 0 {
+                let n = self.skipping.min(chunk.len());
+                self.skipping -= n;
+                chunk = &chunk[n..];
+                if self.skipping != 0 {
+                    return Some(messages);
+                }
+                messages.push(Err(Status::Busy));
+            }
             // Never buffer past what the message being read needs, so a
             // large message's reservation bounds what is held.
             let wanted = match Message::parse(&self.bytes).ok()? {
@@ -439,7 +503,7 @@ impl Messages {
                         self.bytes.shrink_to(MAX_SMALL_MESSAGE);
                     }
                     self.release();
-                    messages.push(message);
+                    messages.push(Ok(message));
                     continue;
                 }
                 Parse::Need(total) if total <= MAX_MESSAGE => total,
@@ -447,8 +511,11 @@ impl Messages {
             };
             if wanted > MAX_SMALL_MESSAGE && self.held < wanted {
                 let more = wanted - self.held;
-                if !self.budget.as_ref().is_some_and(|budget| budget.hold(more)) {
-                    return None;
+                if !self.budget.as_ref()?.hold(more) {
+                    self.skipping = wanted - self.bytes.len();
+                    self.bytes.clear();
+                    self.release();
+                    continue;
                 }
                 self.held = wanted;
                 // Exactly what was held, never doubled by growth.
@@ -512,15 +579,20 @@ async fn listen(
         tokio::select! {
             incoming = registration.incoming.recv() => {
                 let Some(incoming) = incoming else {
-                    hub.metrics.listen(Listen::Replaced);
-                    let _ = send.reset(VarInt::from_u32(wire::code::REPLACED));
+                    let code = match (&mut registration.removed).await {
+                        Ok(crate::hub::Removal::Banned) => wire::code::BANNED,
+                        Ok(crate::hub::Removal::Revoked) => wire::code::REVOKED,
+                        Err(_) => { hub.metrics.listen(Listen::Replaced); wire::code::REPLACED }
+                    };
+                    let _ = send.reset(VarInt::from_u32(code));
                     return;
                 };
                 let Some(accepted) = hub.accept(incoming.session) else {
                     continue;
                 };
-                // Out of buffer budget, the dial is left to time out.
+                // Dropping the acceptance sender reports Busy.
                 let Some(widened) = window.widen(&hub) else {
+                    hub.metrics.signals.refused(Refusal::BufferFull);
                     continue;
                 };
                 let connection = connection.clone();
@@ -562,11 +634,16 @@ async fn listen(
                     return;
                 };
                 // Bytes that are not messages: stop listening.
-                let Some(taken) = messages.take(&chunk.bytes) else {
+                let Some(taken) = messages.decode(&chunk.bytes) else {
                     return;
                 };
                 for message in taken {
-                    if !reply(&mut send, broker::apply(&hub, &registration, message)).await {
+                    let status = match message {
+                        Ok(message) => broker::apply(&hub, &registration, message),
+                        Err(status) if registration.allow_message() => status,
+                        Err(_) => Status::Limited,
+                    };
+                    if !reply(&mut send, status).await {
                         return;
                     }
                 }

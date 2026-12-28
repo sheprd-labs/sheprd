@@ -12,6 +12,7 @@ mod dashboard;
 mod guard;
 mod handshake;
 mod history;
+mod hooks;
 mod identity;
 mod install;
 mod keys;
@@ -30,18 +31,22 @@ mod races;
 mod relay;
 mod review;
 mod review2;
+mod scrapes;
 mod shared_address;
+mod signals;
 mod snapshots;
 mod status_ids;
 #[cfg(feature = "client")]
 mod through;
 mod tokens;
 mod viewer;
+mod web_blocks;
 mod web_dns;
 mod web_edge;
 mod web_hub;
 #[cfg(feature = "client")]
 mod web_quic;
+mod windows;
 
 pub(crate) use crate::tests::{hello, public, sign, signing_key};
 use crate::{

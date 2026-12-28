@@ -327,6 +327,7 @@ pub fn rest<T: DeserializeOwned>(
     if cancelled() {
         return Err(crate::pull_request::Error::Cancelled.into());
     }
+    crate::idle::mark_used(&token.token);
     if let Some(transport) = crate::transport::transport() {
         let reply = transport.send(crate::transport::TransportRequest {
             method: crate::transport::TransportMethod::Get,
@@ -382,6 +383,7 @@ pub fn rest_put(
     body: &Value,
     timeout: Duration,
 ) -> Result<Value> {
+    crate::idle::mark_used(&token.token);
     if let Some(transport) = crate::transport::transport() {
         let reply = transport.send(crate::transport::TransportRequest {
             method: crate::transport::TransportMethod::Put,
@@ -534,6 +536,9 @@ fn post(
     deadline: Instant,
     cooldown: &mut Option<Duration>,
 ) -> Result<(Value, log::Exchange)> {
+    if context != crate::idle::ORGANIZATIONS {
+        crate::idle::mark_used(&token.token);
+    }
     let payload = serde_json::json!({"query":query,"variables":variables});
     if let Some(transport) = crate::transport::transport() {
         let started = Instant::now();

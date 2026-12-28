@@ -42,6 +42,8 @@ data class Transcript(
     @SerialName("pull_requests") val pullRequests: List<ChatPullRequest> = emptyList(),
     val queued: List<Queued> = emptyList(),
     @SerialName("prompt_delivery_v1") val promptDelivery: Boolean = false,
+    /** Runs the person's commands without the agent ([ChatCommand.RunCommand]). */
+    @SerialName("runs_commands") val runsCommands: Boolean = false,
     @SerialName("read_only") val readOnly: Boolean = false,
     /** The service that owns the conversation, such as `t3_code`, when it runs apart from the chat's agent. */
     val service: String? = null,
@@ -266,7 +268,13 @@ data class Queued(
     val held: Boolean = false,
     val steered: Boolean = false,
     @SerialName("edit_token") val editToken: String? = null,
+    /** Who wrote it, for a guest's prompt the person allowed. */
+    val guest: Guest? = null,
 )
+
+/** Someone else whose prompt the person allowed, and the tool that relayed it. */
+@Serializable
+data class Guest(val name: String, val tool: String)
 
 @Serializable
 data class Attachment(val path: String)
@@ -321,7 +329,7 @@ data class Entry(
 @Serializable(with = EntryKind.Serializer::class)
 sealed class EntryKind {
     @Serializable
-    data class User(val text: String, val files: Int = 0) : EntryKind()
+    data class User(val text: String, val files: Int = 0, val guest: Guest? = null) : EntryKind()
 
     @Serializable
     data class Agent(val text: String) : EntryKind()

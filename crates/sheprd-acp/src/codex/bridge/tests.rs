@@ -166,6 +166,62 @@ fn a_loaded_session_resumes_its_thread() {
     let resume = harness(&outs[2]);
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["threadId"], THREAD);
+    bridge.on_harness(&answer(&harness(&outs[1])["id"], models()));
+    bridge.on_harness(&answer(&resume["id"], json!({"thread": {"id": THREAD}})));
+    assert!(start_with_title(&mut bridge, "Follow up").is_empty());
+}
+
+fn start_with_title(bridge: &mut Bridge, title: &str) -> Vec<Out> {
+    let session = bridge.session().to_owned();
+    let outs = bridge.on_session(request(
+        2,
+        "session/prompt",
+        json!({"sessionId": session, "_meta": {"sheprd.promptTitle": title}, "prompt": [
+            {"type": "text", "text": "This note comes from Sheprd"},
+            {"type": "text", "text": title},
+        ]}),
+    ));
+    assert_eq!(outs.len(), 1);
+    let start = harness(&outs[0]);
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(
+        start["params"]["input"][0]["text"],
+        "This note comes from Sheprd"
+    );
+    assert_eq!(start["params"]["input"][1]["text"], title);
+    bridge.on_harness(&answer(&start["id"], json!({"turn": {"id": "one"}})))
+}
+
+#[test]
+fn a_new_thread_takes_the_first_prompt_title_once_and_naming_is_optional() {
+    let mut bridge = opened();
+    let outs = start_with_title(&mut bridge, "Update Android settings");
+    let name = harness(&outs[0]);
+    assert_eq!(name["method"], "thread/name/set");
+    assert_eq!(
+        name["params"],
+        json!({"threadId": THREAD, "name": "Update Android settings"})
+    );
+    let refused = json!({"id": name["id"], "error": {"code": -32601, "message": "unknown method"}});
+    assert!(bridge.on_harness(&refused).is_empty());
+    let done = notify(
+        &mut bridge,
+        "turn/completed",
+        json!({"turn":{"id":"one","status":"completed"}}),
+    );
+    assert!(response(done.last().unwrap(), 2).is_ok());
+    assert!(start_with_title(&mut bridge, "Commit").is_empty());
+}
+
+#[test]
+fn a_title_chosen_before_the_first_prompt_wins() {
+    let mut bridge = opened();
+    notify(
+        &mut bridge,
+        "thread/name/updated",
+        json!({"threadId": THREAD, "threadName": "My title"}),
+    );
+    assert!(start_with_title(&mut bridge, "Update Android settings").is_empty());
 }
 
 #[test]
@@ -517,6 +573,12 @@ fn a_question_with_choices_is_answered_by_its_id() {
         panic!("{:?}", outs[0]);
     };
     assert_eq!(params["toolCall"]["title"], "Which one?");
+    // Shown whole, so the Overview and the inbox can offer its choices.
+    assert_eq!(
+        params["_meta"][out::QUESTION],
+        json!({"header": "Database", "multiple": false, "text": "Which one?",
+            "options": [{"label": "Postgres"}, {"label": "SQLite"}]})
+    );
     let reply = bridge.on_session(Inbound::Response {
         id: wire::RequestId::Number(*asked),
         result: Ok(json!({"outcome": {"outcome": "selected", "optionId": "answer-1"}})),
@@ -634,6 +696,9 @@ fn continuation_fork_is_inclusive_and_refuses_a_missing_or_later_boundary() {
         ));
         assert_eq!(response(&reply[0], 1).is_ok(), valid);
         assert_eq!(bridge.thread.is_some(), valid);
+        if valid {
+            assert!(start_with_title(&mut bridge, "Continue the fork").is_empty());
+        }
     }
 }
 
@@ -668,5 +733,129 @@ fn inbox_requires_a_typed_quota_failure_of_the_current_turn() {
             error.data.as_ref().and_then(|d| d["reset_ms"].as_u64()),
             typed.then_some(500_000)
         );
+    }
+}
+
+#[test]
+fn failover_requires_both_thread_and_turn_ids() {
+    for (thread, turn, matched) in [
+        (json!(THREAD), json!("turn-1"), true),
+        (Value::Null, json!("turn-1"), false),
+        (json!(THREAD), Value::Null, false),
+    ] {
+        let mut bridge = opened();
+        prompt(&mut bridge, 2);
+        let end = notify(
+            &mut bridge,
+            "turn/completed",
+            json!({"threadId":thread,"turn":{"id":turn,"status":"failed",
+                "error":{"codexErrorInfo":"usageLimitExceeded"}}}),
+        );
+        let data = response(&end[0], 2)
+            .as_ref()
+            .unwrap_err()
+            .data
+            .as_ref()
+            .unwrap();
+        assert_eq!(data["matched_turn"], matched);
+        assert_eq!(data["sheprd_codex_limit"], true);
+    }
+}
+
+#[test]
+fn network_details_reach_the_session_without_a_premature_error_notice() {
+    let mut bridge = opened();
+    prompt(&mut bridge, 2);
+    let error = json!({"message":"Connection failed", "additionalDetails":"dns error: nodename nor servname provided, or not known"});
+    assert!(
+        notify(
+            &mut bridge,
+            "error",
+            json!({"threadId":THREAD,"error":error,"willRetry":false})
+        )
+        .is_empty()
+    );
+    let end = notify(
+        &mut bridge,
+        "turn/completed",
+        json!({"threadId":THREAD,"turn":{"id":"turn-1","status":"failed","error":error}}),
+    );
+    let failure = response(&end[0], 2).as_ref().unwrap_err();
+    assert_eq!(failure.data.as_ref().unwrap()["sheprd_network"], true);
+}
+
+#[test]
+fn network_disconnect_is_distinct_from_http_refusal() {
+    for kind in [
+        "httpConnectionFailed",
+        "responseStreamConnectionFailed",
+        "responseStreamDisconnected",
+    ] {
+        for status in [None, Some(403), Some(429)] {
+            let error = json!({"message":"request failed","codexErrorInfo":{(kind):{"httpStatusCode":status}}});
+            assert_eq!(network_error(&error), status.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_question_answered_in_a_clients_own_words_reaches_codex() {
+    let mut bridge = opened();
+    let ask = |bridge: &mut _, id: i64, question: Value| {
+        let outs = Bridge::on_harness(
+            bridge,
+            &json!({
+                "id": id,
+                "method": "item/tool/requestUserInput",
+                "params": {"threadId": THREAD, "turnId": "t", "itemId": "ask", "questions": [question]},
+            }),
+        );
+        let Out::Session(Inbound::Request {
+            id: wire::RequestId::Number(asked),
+            params,
+            ..
+        }) = &outs[0]
+        else {
+            panic!("{:?}", outs[0]);
+        };
+        (*asked, params.clone())
+    };
+    let (asked, _) = ask(
+        &mut bridge,
+        4,
+        json!({"id": "db", "question": "Which one?", "options": [{"label": "Postgres"}]}),
+    );
+    let answers = |answers: Value| {
+        Ok(
+            json!({"outcome": {"outcome": "selected", "optionId": out::ANSWERS,
+            "_meta": {out::ANSWERS: answers}}}),
+        )
+    };
+    let reply = bridge.on_session(Inbound::Response {
+        id: wire::RequestId::Number(asked),
+        result: answers(json!(["Postgres"])),
+    });
+    assert_eq!(
+        harness(&reply[0])["result"],
+        json!({"answers": {"db": {"answers": ["Postgres"]}}})
+    );
+    // An answer without words is no answer.
+    let (asked, _) = ask(
+        &mut bridge,
+        5,
+        json!({"id": "db", "question": "Which one?", "options": [{"label": "Postgres"}]}),
+    );
+    let reply = bridge.on_session(Inbound::Response {
+        id: wire::RequestId::Number(asked),
+        result: answers(json!([])),
+    });
+    assert_eq!(harness(&reply[0])["result"], json!({"answers": {}}));
+    // A secret, or one without choices, stays a plain request.
+    for question in [
+        json!({"id": "pw", "question": "Token?", "isSecret": true, "options": [{"label": "a"}]}),
+        json!({"id": "free", "question": "Why?"}),
+    ] {
+        let (_, params) = ask(&mut bridge, 6, question);
+        assert!(params.get("_meta").is_none_or(Value::is_null), "{params}");
     }
 }

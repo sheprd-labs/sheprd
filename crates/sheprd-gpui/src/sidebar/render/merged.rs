@@ -309,7 +309,7 @@ impl SheprdWindow {
                     let sub_icon = (multi_host
                         && self.config.show_device_icons
                         && self.config.layout.mode.device_icons())
-                    .then(|| crate::endpoint::origin::Origin::of(&sub_endpoint.connection.target));
+                    .then(|| crate::endpoint::origin::Origin::of_endpoint(sub_endpoint));
                     let sub_font_size = (font.size * 0.82).max(9.5);
                     let sub_line_h = (line_height(font) * 0.9).max(14.);
                     let sub_icon_size = (font.size * 0.78).round();
@@ -416,7 +416,6 @@ impl SheprdWindow {
                     space_rows += 1;
 
                     let mark = host_mark(endpoint, selected);
-                    let sharing = crate::shared_checkout::HostSharing::of_sessions([&host.session]);
                     let activity = self.device_activity(
                         host.index,
                         endpoint,
@@ -450,8 +449,12 @@ impl SheprdWindow {
                     // single-remote project header), and omitted in HideHost mode,
                     // so only standalone remote rows in Merged mode carry an inline
                     // host suffix on the same line.
-                    let standalone_host = (!show_header && !hide_host && meta.show_host)
-                        .then_some(endpoint.label.as_str());
+                    let standalone_host = if project.inline_backend {
+                        Some(meta.backend.short_label())
+                    } else {
+                        (!show_header && !hide_host && meta.show_host)
+                            .then_some(endpoint.label.as_str())
+                    };
                     let row_cx = RowContext {
                         indicators: args.indicators,
                         font,
@@ -518,12 +521,13 @@ impl SheprdWindow {
                                     (
                                         (host.index == 0).then_some(&self.git),
                                         self.config.sidebar_style.change_counts,
+                                        self.uncommitted_source(host.index, cx).as_ref(),
                                     ),
                                     (&self.teleport_marks, &endpoint.id),
                                     (note, muted),
                                     theme,
                                 ),
-                                SharedMark::of(&sharing, 0, item.ws_index),
+                                SharedMark::of(&host.sharing, 0, item.ws_index),
                             ),
                             removing: removing_row,
                             closed: closed_project,

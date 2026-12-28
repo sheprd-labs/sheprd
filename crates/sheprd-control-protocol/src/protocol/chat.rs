@@ -24,6 +24,8 @@ pub enum ChatOp {
         /// as another agent's, at most [`MAX_BRIEF`] bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_push: bool,
     },
     /// Start the chat as the only tab of a new background space.
     NewSpace {
@@ -32,6 +34,11 @@ pub enum ChatOp {
         agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_push: bool,
+        /// The host to create on, by ID or label; absent, the caller's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     /// Moves a pane's terminal agent into a chat in the same pane and
     /// conversation: stops its CLI, then continues its session in the chat.
@@ -74,6 +81,14 @@ pub enum ChatOp {
     /// Stars (`on`) or unstars (`off`) a pane's agent, which the agents
     /// panel and phones then list first. Any agent, not only a chat's.
     Favorite {
+        switch: Switch,
+        /// The pane, else the caller's own, else the focused one.
+        #[serde(default)]
+        pane: Option<String>,
+    },
+    /// Turns Auto on or off in a pane's chat: it sends the Next suggestions
+    /// itself after each turn until the pull request is ready.
+    Auto {
         switch: Switch,
         /// The pane, else the caller's own, else the focused one.
         #[serde(default)]
@@ -139,10 +154,21 @@ pub const BRIEF_WAIT_SECONDS: u64 = 90;
 /// command before timing out.
 pub const SWITCH_WAIT_SECONDS: u64 = 5;
 
+/// How long `chat convert` waits for the agent to move: its checks may ask an
+/// SSH host, and the agent then has 30 seconds to stop.
+pub const CONVERT_WAIT_SECONDS: u64 = 90;
+
+/// Time allowed to approve a push change in the host window.
+pub const PUSH_APPROVAL_SECONDS: u64 = 60;
+
 impl ChatOp {
     /// How long the request may take on purpose, beyond a plain answer.
     pub fn wait_seconds(&self) -> u64 {
         match self {
+            Self::Inbox {
+                action: Some(action),
+                ..
+            } if action.changes_push() => PUSH_APPROVAL_SECONDS,
             Self::New {
                 prompt: Some(_), ..
             } => BRIEF_WAIT_SECONDS,
@@ -154,6 +180,7 @@ impl ChatOp {
                         0
                     }
             }
+            Self::Convert { .. } => CONVERT_WAIT_SECONDS,
             Self::Switch { agent: Some(_), .. } | Self::Switch { model: Some(_), .. } => {
                 SWITCH_WAIT_SECONDS
             }
@@ -182,6 +209,9 @@ pub enum InputMode {
 /// One chat pane of the window's selected host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatInfo {
+    /// Immediate launching chat, while its pane is still known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_pane_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +259,13 @@ pub enum Reply {
         pane_id: String,
         favorite: bool,
     },
+    /// Whether Auto is on in the pane's chat now, and what its band says.
+    Auto {
+        pane_id: String,
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
     /// Whether the pane's agent is unread now.
     Unread {
         pane_id: String,
@@ -247,8 +284,8 @@ pub enum Reply {
     Space {
         space: Box<super::work::SpaceInfo>,
     },
-    /// The agent is moving into a chat, which attaches once it has stopped
-    /// and the program reports.
+    /// The agent has stopped and is continuing in a chat, which attaches once
+    /// the program reports.
     Converting {
         agent: String,
         pane_id: String,
@@ -306,6 +343,9 @@ pub struct SuggestionInfo {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// The command choosing it runs, in place of prompting the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
     pub sent: bool,
 }
 

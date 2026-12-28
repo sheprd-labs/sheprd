@@ -2,16 +2,19 @@
 //! `security`, and `automation approve`: what the
 //! window gathers about its hosts, read from the state it already keeps.
 //! Nothing here starts a lookup, a scan, or a sample of its own; a request
-//! answers from the latest one, and says why when there is none. The one
-//! exception is `ports all`, which keeps the Ports section's scan of this
-//! computer running for a minute (see `local_ports`).
+//! answers from the latest one, and says why when there is none. The
+//! exceptions are `ports all`, which keeps the Ports section's scan of this
+//! computer running for a minute (see `local_ports`), and `host rank`, which
+//! has every host's load sampled for a moment (see `rank`).
 mod automation;
+mod calls;
 mod capacity;
 mod local_ports;
 mod mute;
 mod pause;
 mod ports;
 mod pr;
+mod rank;
 mod security;
 mod update;
 mod usage_pick;
@@ -45,6 +48,12 @@ pub(super) fn serve(
                 hosts: view.control_hosts(cx),
             },
         }),
+        HostOp::Calls => in_window(caller, cx, |view, _, cx| Response::Host {
+            reply: Reply::Calls {
+                hosts: calls::by_host(sheprd_client::ssh_calls(), &view.control_hosts(cx)),
+            },
+        }),
+        HostOp::Rank => return rank::run(call.caller, incoming, watches, cx),
         HostOp::Mute { host, muted } => in_window(caller, cx, |view, _, cx| {
             mute::set(view, caller, host.as_deref(), muted, cx)
         }),

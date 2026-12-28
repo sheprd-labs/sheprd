@@ -5,7 +5,6 @@ use super::chosen_label;
 use crate::{
     NavigationTarget, SheprdWindow,
     connection::DialogSlot,
-    dialog_input::DialogInput,
     i18n::fl,
     menu::{Page, Removal, Submission, WorkspaceAction, endpoint_error},
 };
@@ -109,7 +108,7 @@ impl SheprdWindow {
         if self.menu.draft.is_some() {
             self.with_worktree(|this| this.update_checkout_dialog(window, cx));
         }
-        if self.dismiss_stale_suggestion(window, cx) {
+        if self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx) {
             return;
         }
         if let Some(check) = &mut self.menu.close_check
@@ -119,12 +118,6 @@ impl SheprdWindow {
                 // Submitting rechecks the connection and the group, so a
                 // refusal still shows in the dialog.
                 self.submit_workspace_dialog(window, cx);
-            } else if check
-                .report
-                .as_ref()
-                .is_some_and(|report| report.needs_consent())
-            {
-                self.menu.input = Some(DialogInput::new(String::new()));
             }
             cx.notify();
         }
@@ -296,7 +289,9 @@ impl SheprdWindow {
         let Some(Page::Dialog(action)) = self.workspace_dialog_page() else {
             return;
         };
-        if action == WorkspaceAction::DeleteWorktree && self.dismiss_stale_suggestion(window, cx) {
+        if action == WorkspaceAction::DeleteWorktree
+            && (self.dismiss_stale_suggestion(window, cx) || self.refresh_removal_folders(cx))
+        {
             return;
         }
         if action == WorkspaceAction::Note {
@@ -435,7 +430,7 @@ impl SheprdWindow {
                 if !check.current(snapshot, target) {
                     return Err(crate::Error::WorkspaceGroupChanged);
                 }
-                if !check.allows(text, self.config.confirm_close_workspace) {
+                if !check.ready() {
                     return Ok(Submission::Awaiting {
                         focus_changed: false,
                     });

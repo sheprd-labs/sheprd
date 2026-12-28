@@ -80,6 +80,10 @@ pub(crate) struct View {
 /// A chat as a list row shows it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Summary {
+    pub(crate) creator: Option<String>,
+    pub(crate) creator_thread: Option<sheprd_chat_protocol::thread::CreatorThread>,
+    /// Older programs only know the outer turn that owns the Live Activity.
+    pub(crate) coordinator: Option<String>,
     pub(crate) failed_tests: Option<u64>,
     /// Only the writer that confirmed a cursor can accept a targeted prompt.
     pub(crate) epoch: Option<uuid::Uuid>,
@@ -99,6 +103,12 @@ pub(crate) struct Summary {
     /// The start of the first prompt sent, on one line: what a row calls a
     /// chat its agent has not titled.
     pub(crate) first_prompt: Option<String>,
+    /// The start of the person's latest prompt, for a chat whose title an
+    /// update took.
+    pub(crate) last_prompt: Option<String>,
+    /// The update Sheprd sent that woke the latest turn, when no words of
+    /// the person's are in it.
+    pub(crate) update: Option<sheprd_chat_protocol::Digest>,
     /// What the chat's agent last said of where it stands, when asked.
     pub(crate) row_summary: Option<crate::hub::RowSummary>,
     pub(crate) turn_started_ms: Option<u64>,
@@ -113,24 +123,43 @@ pub(crate) struct Summary {
 }
 
 /// The start of the first prompt in `transcript` that says anything, on
-/// one line.
+/// one line. What Sheprd itself wrote is not a prompt here.
 pub(crate) fn first_prompt(transcript: &Transcript) -> Option<String> {
-    transcript
-        .entries
-        .iter()
-        .find_map(|entry| match &entry.kind {
-            sheprd_chat_protocol::EntryKind::User { text, .. } => {
-                Some(excerpt(text, 80)).filter(|line| !line.is_empty())
-            }
-            _ => None,
-        })
+    transcript.entries.iter().find_map(prompt)
+}
+
+/// The start of the latest one.
+pub(crate) fn last_prompt(transcript: &Transcript) -> Option<String> {
+    transcript.entries.iter().rev().find_map(prompt)
+}
+
+fn prompt(entry: &sheprd_chat_protocol::Entry) -> Option<String> {
+    let sheprd_chat_protocol::EntryKind::User { text, guest, .. } = &entry.kind else {
+        return None;
+    };
+    if guest.is_none() && sheprd_chat_protocol::Automatic::of(text).is_some() {
+        return None;
+    }
+    sheprd_client::text::caption(text).map(|body| excerpt(body, 80))
 }
 
 /// The first `limit` characters of `text` on one line.
 pub(crate) use sheprd_chat_protocol::excerpt::one_line as excerpt;
 
+/// A queued alert keeps the gate it entered with. Muting closes that gate
+/// permanently, even if the notifier is behind on the broadcast stream.
+#[derive(Clone, Default)]
+pub(crate) struct PushGate(Arc<AtomicBool>);
+
+impl PushGate {
+    pub(crate) fn muted(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Default)]
 struct State {
+    push_gate: PushGate,
     thread: Option<sheprd_chat_protocol::thread::Thread>,
     cursor: Option<Cursor>,
     transcript: Transcript,
@@ -148,6 +177,17 @@ impl State {
     }
 
     fn confirm(&mut self, cursor: Cursor) {
+        let muted = self
+            .transcript
+            .inbox
+            .is_some_and(|s| s.push_enabled == Some(false));
+        if muted != self.push_gate.muted() {
+            if muted {
+                self.push_gate.0.store(true, Ordering::Release);
+            } else {
+                self.push_gate = PushGate::default();
+            }
+        }
         self.cursor = Some(cursor);
         self.cursor_confirmed = true;
     }
@@ -358,6 +398,10 @@ impl Chat {
         state.connected_cursor()
     }
 
+    pub(crate) fn push_gate(&self) -> PushGate {
+        lock(&self.state).push_gate.clone()
+    }
+
     /// Reads the transcript in place, for work that must not copy it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&Transcript) -> R) -> R {
         read(&lock(&self.state).transcript)
@@ -368,6 +412,11 @@ impl Chat {
         let state = lock(&self.state);
         let transcript = &state.transcript;
         Summary {
+            creator: transcript.creator.clone(),
+            creator_thread: transcript.creator_thread.clone(),
+            coordinator: transcript
+                .delegated_brief()
+                .map(|(owner, _)| owner.endpoint.chat_target()),
             failed_tests: crate::control::recommendations::failed_tests(transcript),
             epoch: state.connected_cursor().map(|cursor| cursor.epoch),
             connected: state.connected,
@@ -377,18 +426,10 @@ impl Chat {
             status: transcript.status.clone(),
             question: transcript.permissions.first().cloned(),
             questions: transcript.permissions.len(),
-            last_text: transcript
-                .entries
-                .iter()
-                .rev()
-                .find_map(|entry| match &entry.kind {
-                    sheprd_chat_protocol::EntryKind::Agent { text } => Some(excerpt(
-                        &crate::push::directives::without_next_steps(text),
-                        140,
-                    )),
-                    _ => None,
-                }),
+            last_text: crate::control::agent_rows::last_answer(transcript),
             first_prompt: first_prompt(transcript),
+            last_prompt: last_prompt(transcript),
+            update: sheprd_chat_protocol::Digest::of_latest_turn(transcript),
             row_summary: lock(&self.row_summary).clone(),
             turn_started_ms: transcript.turn.map(|turn| turn.started_ms),
             last_turn_ended_ms: transcript.last_turn_ended_ms(),
@@ -581,8 +622,8 @@ impl Chat {
                 let transcript = {
                     let mut state = lock(&self.state);
                     state.phone_snapshot(&mut transcript);
-                    state.confirm(cursor);
                     state.transcript = Transcript::clone(&transcript);
+                    state.confirm(cursor);
                     Arc::new(*transcript)
                 };
                 self.publish(Event::Reset { transcript, cursor }, all);
@@ -649,7 +690,9 @@ impl Chat {
                 }
                 true
             }
-            ServerMessage::Media { .. } | ServerMessage::Outline { .. } => false,
+            ServerMessage::Media { .. }
+            | ServerMessage::RailTabSource { .. }
+            | ServerMessage::Outline { .. } => false,
             ServerMessage::Ack { id, rejected } => {
                 if let Some(sender) = lock(&self.replies).remove(&id) {
                     let _ = sender.send(Reply::Ack(rejected));
@@ -793,6 +836,50 @@ mod tests {
         ));
         assert!(commands.try_recv().is_err());
         Ok(())
+    }
+
+    #[test]
+    fn unmuting_does_not_revive_queued_alerts_on_any_device() {
+        let chat = Chat::dummy_for_test("worker");
+        let sibling = Chat::dummy_for_test("other").push_gate();
+        let cursor = Cursor::new_epoch();
+        assert!(chat.receive(
+            ServerMessage::Snapshot {
+                cursor,
+                transcript: Box::new(Transcript::new("Agent")),
+            },
+            &chat.all
+        ));
+        let first = chat.push_gate();
+        let second = chat.push_gate();
+        let mut inbox = sheprd_chat_protocol::inbox::State::new();
+        for (seq, enabled) in [(1, false), (2, true)] {
+            inbox.push_enabled = Some(enabled);
+            inbox.revision = seq;
+            assert!(chat.receive(
+                ServerMessage::Change {
+                    cursor: Cursor { seq, ..cursor },
+                    change: sheprd_chat_protocol::Change::Inbox { state: inbox },
+                },
+                &chat.all
+            ));
+            assert_eq!(chat.push_gate().muted(), !enabled);
+            assert!(first.muted() && second.muted());
+            assert!(!sibling.muted());
+        }
+        let fresh = chat.push_gate();
+        assert!(!fresh.muted());
+        let mut transcript = Transcript::new("Agent");
+        inbox.push_enabled = Some(false);
+        transcript.inbox = Some(inbox);
+        assert!(chat.receive(
+            ServerMessage::Snapshot {
+                cursor: Cursor::new_epoch(),
+                transcript: Box::new(transcript),
+            },
+            &chat.all
+        ));
+        assert!(fresh.muted());
     }
 
     #[tokio::test]

@@ -423,6 +423,9 @@ impl SheprdWindow {
                 ends.filter(|ends| ends.leading)
                     .and_then(|_| self.strip_leading(window, cx)),
             )
+            .when(ends.is_some_and(|end| end.leading), |strip| {
+                strip.children(self.application_menu_button(cx))
+            })
             .children(self.strip_launcher(slot, launcher::Spot::Leading, cx))
             // Tabs size to their content and shrink when the row is full, so
             // the button sits after the last tab instead of at the far right
@@ -480,6 +483,7 @@ impl SheprdWindow {
                     this.open_group_menu(slot.id, event.position(), window, cx);
                 },
             ))
+            .children(self.strip_rail_controls(slot.id, cx))
             .when(ends.is_some_and(|ends| ends.trailing), |strip| {
                 // A host draws the end as its own region over this room.
                 if self.hosted {
@@ -487,7 +491,7 @@ impl SheprdWindow {
                         div()
                             .debug_selector(|| "strip-titlebar-trailing".into())
                             .flex_none()
-                            .w(px(self.titlebar_width)),
+                            .w(px(self.titlebar_width + self.switcher_room)),
                     )
                 } else {
                     strip.child(self.strip_trailing(window, cx))
@@ -731,7 +735,7 @@ impl SheprdWindow {
                     .max_w_full()
                     .truncate()
                     .text_color(rgb(flash.accent(&self.theme)))
-                    .child(flash.text.clone())
+                    .child(flash.inline_text())
             }))
             .children(self.render_sticky_flash(slot, cx))
             .when(elsewhere, |stand_in| {

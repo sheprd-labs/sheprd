@@ -47,11 +47,25 @@ final class FleetSignals {
     private(set) var recapItems: [MorningRecap.Item] = []
     private(set) var waiting = 0
     private(set) var connections: [MachineConnection] = []
+    /// Use the last confirmed state during retries, just as the account sheet does.
+    var offlineDevices: Set<String> {
+        Set(connections.compactMap { connection in
+            if case .offline = connection.presentedStatus { return connection.id }
+            return nil
+        })
+    }
+
     /// The GitHub accounts each computer offers (`github_hosts`), for the
     /// avatar, which changes without the links changing.
     private(set) var gitHubAccounts: [[Home.GitHubAccount]] = []
     /// The commits waiting for this phone's signature, by computer.
     private(set) var signatures: [String: [String]] = [:]
+    struct HostRequest: Identifiable, Equatable {
+        let id: UUID
+        let device: String
+        let name: String
+    }
+    private(set) var hostRequests: [HostRequest] = []
     private(set) var gitHubRepositories: [String] = []
     private(set) var filterWorkspaces: [FilterWorkspace] = []
 
@@ -78,6 +92,12 @@ final class FleetSignals {
             if let waiting = machine.home?.signatures, !waiting.isEmpty { all[machine.id] = waiting }
         }
         if signatures != nextSignatures { signatures = nextSignatures }
+
+        let requests = machines.compactMap { machine -> HostRequest? in
+            guard !machine.stale, case .online = machine.status, let id = machine.home?.hostRequest else { return nil }
+            return HostRequest(id: id, device: machine.id, name: machine.computer.name)
+        }
+        if requests != hostRequests { hostRequests = requests }
 
         var badges: [MorningRecap.Item] = []
         var repoSet = Set<String>()

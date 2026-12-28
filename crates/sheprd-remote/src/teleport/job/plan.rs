@@ -2,7 +2,7 @@
 //! decide what each pane becomes.
 use super::{Candidate, Destination, Keeping, Source};
 use crate::teleport::{
-    core, credentials,
+    chat, core, credentials,
     error::{Error, Result, Step},
     git,
     host::Host,
@@ -10,10 +10,11 @@ use crate::teleport::{
     layout::{Node, tree},
     provision::Arrival,
     remote::MatchReason,
-    snapshot::{HostSnapshot, ProcessInfo, ProcessInfoResult, SnapshotResult},
+    snapshot::{HostSnapshot, Pane, ProcessInfo, ProcessInfoResult, SnapshotResult},
     terminals::{self, tab_backend},
 };
 use sheprd_backend::TerminalBackend;
+use sheprd_chat_protocol::Agent;
 use sheprd_client::shell_quote;
 use sheprd_session::{Keeper, panes::MAX_PANES};
 use std::{collections::HashMap, sync::atomic::AtomicBool};
@@ -25,6 +26,11 @@ pub enum Action {
     Shell,
     /// Move the agent's session and resume it.
     Resume(AgentKind),
+    /// Move the chat's thread and its agent's session, and go on with both.
+    ResumeChat(Agent),
+    /// Start a chat like it afresh: it has no history, or its agent keeps
+    /// one Teleport cannot move.
+    NewChat(Agent),
     /// Ask the source agent for a note, then start `to` with it.
     Handoff { note: String, to: AgentKind },
     /// Start the same program afresh.
@@ -73,6 +79,7 @@ pub struct Review {
     /// Why an open repository was chosen; `None` when it arrives fresh.
     pub reason: Option<MatchReason>,
     pub github: GitHubAccess,
+    pub ignored: crate::teleport::ignored::Files,
 }
 
 /// Whether the destination can pull and push to GitHub by itself.
@@ -124,6 +131,29 @@ pub(in crate::teleport) fn process_infos(
         .collect())
 }
 
+/// Fails a read that does not say what a pane runs: taken for an idle shell,
+/// a running command would end unseen with the source.
+pub(in crate::teleport) fn unread() -> Error {
+    Error::Decode {
+        step: Step::Review,
+        source: serde::de::Error::custom("a pane's program could not be read"),
+    }
+}
+
+/// Whether the host reported the pane's own shell in the foreground.
+fn at_prompt(process: &ProcessInfo) -> bool {
+    process.shell_pid.is_some() && process.foreground_process_group_id == process.shell_pid
+}
+
+/// What a Herdr 1 pane runs, when it is no chat. Only a shell reported at
+/// its prompt is idle.
+pub(in crate::teleport) fn pane_work(pane: &Pane, process: &ProcessInfo) -> Result<Work> {
+    match Work::classify(pane, process) {
+        Work::Shell if !at_prompt(process) => Err(unread()),
+        work => Ok(work),
+    }
+}
+
 /// Choose what each pane becomes on a destination with `installed` programs.
 pub(in crate::teleport) fn plan_action(
     work: &Work,
@@ -154,6 +184,9 @@ pub(in crate::teleport) fn plan_action(
                 |to| Action::Handoff { note: note(), to },
             ),
         },
+        Work::Chat(chat) if !has(chat.program()) => Action::Missing(chat.program().to_owned()),
+        Work::Chat(chat) if chat.carries() => Action::ResumeChat(chat.agent),
+        Work::Chat(chat) => Action::NewChat(chat.agent),
         Work::Command(argv) => Action::Run(argv.clone()),
     }
 }
@@ -208,15 +241,22 @@ pub fn review(source: &Source, destination: &Candidate, cancelled: &AtomicBool) 
         .iter()
         .filter_map(|id| {
             let pane = snapshot.pane(id)?;
-            let process = processes.get(id).cloned().unwrap_or_default();
+            let Some(process) = processes.get(id) else {
+                return Some(Err(unread()));
+            };
             let cwd = process
                 .foreground_job()
                 .and_then(|job| job.cwd.clone())
                 .or_else(|| pane.foreground_cwd.clone())
                 .or_else(|| pane.cwd.clone());
-            Some((id.clone(), Work::classify(pane, &process), cwd))
+            let work = match chat::in_pane(&source.place, pane, process, cancelled) {
+                Ok(Some((chat, _))) => Ok(Work::Chat(Box::new(chat))),
+                Ok(None) => pane_work(pane, process),
+                Err(error) => Err(error),
+            };
+            Some(work.map(|work| (id.clone(), work, cwd)))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     // The app's Herdr 2 and tmux tabs in the workspace, read from the
     // backend that runs each.
     let app_ids = core::ids(&source.core_tabs);
@@ -224,8 +264,18 @@ pub fn review(source: &Source, destination: &Candidate, cancelled: &AtomicBool) 
     // transport failures and unmapped configuration must not masquerade as it.
     let (app_terminals, sessions) = terminals::read(host, &app_ids, cancelled)?;
     for id in app_ids {
-        let terminal = app_terminals.get(&id).cloned().unwrap_or_default();
-        let work = core::work(&terminal, sessions.sessions.get(&id));
+        // One its backend does not know has ended, and is an idle shell there.
+        let Some(terminal) = app_terminals.get(&id) else {
+            works.push((id, Work::Shell, None));
+            continue;
+        };
+        if !terminal.known() {
+            return Err(unread());
+        }
+        let work = match chat::in_terminal(&source.place, terminal, cancelled)? {
+            Some((chat, _)) => Work::Chat(Box::new(chat)),
+            None => core::work(terminal, sessions.sessions.get(&id)),
+        };
         let cwd = terminal.cwd();
         works.push((id, work, cwd));
     }
@@ -237,6 +287,13 @@ pub fn review(source: &Source, destination: &Candidate, cancelled: &AtomicBool) 
         .place
         .host
         .installed(Step::Review, &programs, cancelled)?;
+
+    if works
+        .iter()
+        .any(|(_, work, _)| matches!(work, Work::Chat(_)))
+    {
+        chat::program(&destination.place, Step::Review, cancelled)?;
+    }
 
     let github = match destination
         .origin
@@ -321,6 +378,7 @@ pub fn review(source: &Source, destination: &Candidate, cancelled: &AtomicBool) 
         branch,
         state,
         tabs: planned,
+        ignored: Default::default(),
         reason: match &destination.destination {
             Destination::Open { reason, .. } => Some(*reason),
             Destination::Arrive(_) | Destination::Reclaim { .. } => None,
@@ -497,9 +555,12 @@ fn plan_tree(
 fn refuse_joined(action: &Action, host: &str) -> Result<()> {
     let argv = match action {
         Action::Run(argv) | Action::Start(argv) => argv,
-        Action::Shell | Action::Resume(_) | Action::Handoff { .. } | Action::Missing(_) => {
-            return Ok(());
-        }
+        Action::Shell
+        | Action::Resume(_)
+        | Action::ResumeChat(_)
+        | Action::NewChat(_)
+        | Action::Handoff { .. }
+        | Action::Missing(_) => return Ok(()),
     };
     Err(Error::ArgumentsJoined {
         program: argv.first().cloned().unwrap_or_default(),

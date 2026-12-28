@@ -159,16 +159,25 @@ the last open main window. Fullscreen windows restore to their normal rectangle.
 Each window reopens on the display it was on; if that display is disconnected,
 it opens on the primary display, resized and moved to fit. Logs windows
 are not restored. Geometry is stored in `window-state.json` under
-`$XDG_STATE_HOME/herdr/gpui`, or `~/.local/state/herdr/gpui` by default
-(`%LOCALAPPDATA%\herdr\gpui` on Windows when `HOME` is unset). Native
+`$XDG_STATE_HOME/sheprd/app`, or `~/.local/state/sheprd/app` by default
+(`%LOCALAPPDATA%\sheprd\app` on Windows when `HOME` is unset). Native
 test modes skip this state. Up to 64 main windows are restored.
+
+Versions before this kept Sheprd's state in Herdr's folder, `herdr/gpui` and
+`herdr/acp` for chats. On macOS and Linux the first new Sheprd program to run
+moves them to `sheprd/app` and `sheprd/chats` in one step and leaves links at
+the old paths, which running chats, daemons, and older versions still use. On
+Windows, or when they cannot be moved in one step, the folders stay where they
+are and Sheprd keeps using them.
 
 The Rust GitHub updater verifies signed archive manifests. Open the separate,
 resizable **App Updates** window from the status bar version, the sidebar menu,
 or **Check for Updates...**. You can keep using the workspace while it is open.
-Background offers change the status version label without taking focus.
-With automatic updates off, **Download** and **Install Update** are separate
-approvals. Closing the window leaves work running. **Cancel** requests cancellation.
+By default, background checks highlight **Update available** in the lower
+right without taking focus. Click it to review the release. **Download** and
+**Install Update** are separate approvals. To allow automatic installation
+and restart, enable **Settings > General > Automatically install updates**.
+Closing the window leaves work running. **Cancel** requests cancellation.
 The window shows archive download progress and an animated bar for work without a
 known percentage. Homebrew-managed installs use `brew upgrade --cask` on their cask;
 if the installed version is behind the offer, `brew update` refreshes metadata
@@ -271,8 +280,12 @@ height, Settings and Sessions keep their shortcuts and palette entries, and
 
 The current session has an accent highlight; status dots and delete icons stay
 aligned across rows. The **Add session…** row has no status dot.
-Session and worktree context-menu actions share right-aligned 14-pixel icons
-in 24-pixel slots. Trash buttons have a separate high-contrast hover background,
+Right-click a worktree to copy its branch name or choose **New**, **Delete**,
+**Rename**, or **Close** in one fixed row. Delete opens the checkout removal
+confirmation and is disabled on main checkouts. Close keeps the checkout.
+Rename edits the name at the menu anchor. The pull request card follows the
+shortcuts, above secondary actions including chat, fan-out, folder reveal,
+scripts and Teleport when available. Trash buttons have a separate high-contrast hover background,
 including on highlighted session rows.
 
 Each section offers **Add session…**, opening a centered modal. Enter a name and choose **Create and connect**
@@ -969,12 +982,12 @@ scrollbar_width = 6        # Resting width, 2–12
 scrollbar_grab_width = 24  # Hover and drag area, 8–48 (default 16)
 ```
 
-The thumb defaults to 6 pixels and doubles in width on hover or drag, up to
-12 pixels. Increase `scrollbar_grab_width` to make it easier to catch without
-changing its appearance. The grab area always covers at least the expanded
-thumb and its 2-pixel outer margin. This applies to chat, orchestrator,
-review and Settings. Terminal scrollbars keep a one-column grab area to
-preserve text selection. Update notes display only the resting thumb.
+The default thumb widens from 6 to 11 pixels on hover or drag. Other resting
+widths double up to 12 pixels. Increase `scrollbar_grab_width` to make the thumb
+easier to catch without changing its appearance. The grab area always covers
+at least the expanded thumb and its 2-pixel outer margin. This applies to
+chat, orchestrator, review and Settings. Terminal scrollbars keep a one-column
+grab area to preserve text selection. Update notes display only the resting thumb.
 
 Settings opens a separate, reusable native window with **Appearance, Fonts,
 Indicators, Sound, Notifications, Integrations, Plugins, Code, and General** in
@@ -1236,8 +1249,14 @@ A workspace close still asks when its Git check finds uncommitted files or
 unpushed commits, whatever `confirm_close_workspace` says.
 
 **Reopen Closed Tab** (`cmd-shift-t` on macOS, `ctrl-alt-shift-t` elsewhere)
-brings back the focused workspace's most recently closed tab. A terminal tab
-comes back as a new shell in the folder the closed one was in, since Herdr
+brings back the focused workspace's most recently closed tab. A Herdr 1 chat
+reopens with its agent in the same folder. Sheprd resumes a local Claude,
+Codex, Copilot, or OpenCode conversation when the chat has messages and a
+usable session ID and folder. If the session is already open, Sheprd shows
+that chat. Remote chats and chats without a resumable session start fresh
+with the same agent.
+
+A terminal tab comes back as a new shell in its previous folder, since Herdr
 ends a tab's programs as it closes it. Turn on **Settings > Tabs & panes >
 Undo closing a tab**, or set `enabled = true` under `[undo_close_tab]`, to
 bring back the same tab instead: a closed terminal tab then stays open in
@@ -1329,7 +1348,9 @@ Custom agent row templates continue to control their own text.
 sidebars or with the activity bar off, the header actions sit in a separate
 row above search. The field follows macOS, Windows, or Linux styling (Breeze
 on KDE Plasma, Adwaita elsewhere on Linux). It finds devices, worktrees,
-branches, pull requests, and notes. While it holds text, results grouped by
+branches, pull requests, notes, live agent sessions, and synced trace history
+(both session metadata and full-text transcript events from all replicated
+hosts, narrowed to the active device tag tab and device scope). While it holds text, results grouped by
 kind replace the spaces list. Type a pull request's number (`2206`, `#2206`, or `PR 2206`)
 to find the space that holds it: the one on its branch, a closed one that was,
 or one whose chat worked on it. The command palette's rows and the Overview's
@@ -1391,7 +1412,10 @@ averages, memory in gigabytes, free space on the volume holding the home
 directory, and uptime in its tooltip. With more than one host, each
 host row in the sidebar shows its own: right-aligned gauges after the name in
 compact layouts, and the sparkline and meter on a second line otherwise. This
-machine is read in process; each connected Linux or macOS remote host is read
+machine is read in process. On macOS, each local sample reads the home
+volume's available capacity for important usage, including space macOS can
+reclaim, falling back to ordinary free space when unavailable.
+Each connected Linux or macOS remote host is read
 every two seconds over its own SSH shell, kept open while the host is connected
 (`/proc` on Linux; `vm_stat` and a one-second `iostat` on macOS; `df -Pk
 "$HOME"` on both, with `/proc/uptime` on Linux and `kern.boottime` on macOS).
@@ -1522,6 +1546,19 @@ own summary with `herdr notification show`. It does not change sounds, which
 follow the sound settings, and QA previews still appear. Settings > Notifications
 has the same switch, and `sheprd config set notifications.finished false`
 writes it.
+
+`[inbox] shortcut` is the system-wide shortcut that opens the floating inbox,
+the panel of waiting agents, over any app. It defaults to `ctrl-cmd-i` on macOS,
+`ctrl-alt-shift-i` on Windows, and none on Linux, where only X11 lets apps take
+one; an empty value takes none. Settings > Notifications > Inbox offers common
+shortcuts and says when one cannot be used. `sheprd run floating_inbox` opens the
+same panel.
+
+`[inbox] undo_ms` is how long an answer given from the Overview or the inbox is
+held before it goes out, 1500 by default and at most 10000; 0 sends it at once.
+Undo or Escape takes it back meanwhile. It is dropped, with a notice, when the
+chat's request changes or is answered elsewhere, and silently when its window
+closes or Sheprd quits. Settings > Notifications > Inbox has the same choice.
 
 Delivery defaults off, matching upstream. The delay accepts integer seconds from
 0 through 3600; Custom notifications always bypass the delay. Corners are
@@ -1949,9 +1986,22 @@ audio deduplication. Native playback and device-switch/unplug behavior require m
 
 ## Title Bar
 
-With Herdr's tab bar at the top (`ui.tab_bar_position = "top"`, the default),
-the tab row is the title bar, as in Chrome or Conductor, and the window draws
-no separate header. Strips along the top grow to the header's 34px. The
+**Settings → Tabs & panes → Layout → Header layout** places top tabs
+(`ui.tab_bar_position = "top"`, the default) independently of their style.
+**Two rows** (`header_layout = "two-rows"`) puts the window controls and
+current Git branch above a dedicated tab row. **One row**
+(`header_layout = "one-row"`, the default) puts tabs and window controls
+on the same row. Set it from a script with `sheprd config set header_layout
+two-rows` or `sheprd config set header_layout one-row`.
+
+In either layout a single attached chat with a composer puts its status,
+sharing and Context controls in the title bar. Use the arrow beside the
+status to reveal the chat name, As sent, layout, terminal and other controls;
+right-click there for the pane menu. Split panes and chats without a visible
+top tab strip keep their own headers. When Context shows the same PR, the
+one-row header omits the duplicate link and two rows keeps only its number.
+
+With **One row**, the window draws no separate header. Strips along the top grow to the header's 34px. The
 sidebar column starts with a row holding the traffic-light clearance, the
 sidebar toggle, and Back and Forward; with the sidebar collapsed to its rail or hidden, the leftmost
 group's strip leads with whatever clearance the column leaves and the toggle.
@@ -2589,6 +2639,8 @@ only after a host is chosen, on the background worker.
    worktree goes there: the checkout it once left (see below), else the
    repository if it is open, matched by normalized Git remote (`origin` first,
    then any remote) or, only when this repository has no remotes, by name.
+   Multiple matching projects prompt for a choice by Git directory. Changing
+   hosts discards the previous review and its file selections.
    Otherwise Teleport sets it up: a checkout of the same repository at the same
    place under the home directory (`~/code/app`) is opened as a space; failing
    that, the repository is cloned there from `origin` without prompting, or,
@@ -2608,8 +2660,18 @@ index so the source checkout, index and branch are not modified. The branch is
 set to the source's commit, fast-forwarding a branch already there but never
 overwriting one that diverged. The destination's `herdr worktree create` checks
 it out under the same name, then the staged index and working tree are restored exactly, binary files
-included. Ignored files such as `.env` and build output stay behind, and so do
-submodule contents.
+included. Submodule contents and ignored files stay behind by default.
+
+**Choose ignored files to copy…** runs an optional Python 3 helper on the
+hosts. The review lists paths and sizes only, all unchecked. It skips whole
+ignored folders, linked files, nested repositories, the root `.envrc` managed
+by Teleport, and files over 1 MiB. Up to 64 entries are offered, with 8 MiB
+allowed per move. File identity and ignore rules are checked again at capture.
+Selected bytes travel outside Git through the script pipes. After restore,
+before programs launch, the helper checks destination ignore rules and creates
+private files exclusively (0600). A conflict stops the move before source
+retirement. The destination checkout may remain. Moves opened by command or
+including ignored files need a click or F6 then Enter to confirm.
 
 When `origin` is on GitHub and the destination cannot reach it by itself (no
 SSH key there, or an unknown host key), the review says so and the move lends
@@ -2648,6 +2710,19 @@ reported session, is asked first to write a handoff note to
 `.herdr` is ignored. The same agent, or else the first installed of Claude Code,
 Codex, opencode and pi, then starts with that note. Anything nothing can continue
 is listed as skipped.
+
+A Sheprd chat (`sheprd-acp` in a Herdr 1, Herdr 2, or tmux terminal) moves its
+thread, the record and transcript clients show, beside its agent's session, for
+the agents above that a chat runs. Teleport finds the chat by the endpoint its
+terminal reports and asks it, through `sheprd-acp chat-state`, for its session,
+thread, and newest entry. It must be idle, and the newest entry must be the
+same until the source stops. `chat-export` and `chat-import` carry the thread,
+with checkout paths rewritten in its transcript, and the destination runs
+`sheprd-acp --resume SESSION --thread THREAD AGENT`. The source stops only
+after the chat there reports that session and thread and is idle. A chat with
+no messages, or whose agent's storage is unknown, starts afresh, which the
+review lists. A host whose `sheprd-acp` lacks these commands is refused at the
+review. Attachments, panels in the chat's sidebar, and drafts stay behind.
 
 Herdr can resume Devin, Droid, Kimi, Mastra Code, Hermes, Qoder, Qwen Code, Kilo,
 Cursor Agent, Antigravity and Grok sessions too, but only on the host that
@@ -2905,7 +2980,9 @@ window at once, and `sheprd ui panel NAME` shows a section.
   counts what needs you.
 - **Pull requests** and **Issues** list every repository the connected hosts'
   workspaces hold (see [Orchestrator](#orchestrator)). Refresh spins while a
-  sync runs.
+  sync runs. Each icon counts its open items; `[sidebar] pull_requests_count =
+  false` and `[sidebar] issues_count = false` (**Settings > Sidebar**) turn a
+  count off and keep its section.
 - **Ports** lists every TCP port your user listens on in this computer,
   whoever started it: the app or script behind it (`vite`, `next dev`,
   `manage.py runserver`), its project, CPU and memory, uptime, and the
@@ -3455,7 +3532,7 @@ shell, so the file's path must not contain a quote, backslash, or control
 character; such a file opens in the system's application instead.
 
 A Neovim editor is started with `--listen` on a socket in this app's private
-state folder (`herdr/gpui/nvim` under `$XDG_STATE_HOME` or `~/.local/state`,
+state folder (`sheprd/app/nvim` under `$XDG_STATE_HOME` or `~/.local/state`,
 created with mode 700), and
 reused with `nvim --server … --remote-expr`, which opens the file with `:drop`,
 so `nvim` must be on the app's `PATH`. If that Neovim has quit, the file opens
@@ -3552,7 +3629,7 @@ tabs. Splitting opens nothing new and moves no tab.
   per workspace. A group's own connection closes with the group, or when the
   window leaves the workspace or host; returning reconnects it.
 - Each workspace's groups, their tabs and widths, and the group in use are
-  saved in `$XDG_STATE_HOME/herdr/gpui/editor-groups.json` and come back
+  saved in `$XDG_STATE_HOME/sheprd/app/editor-groups.json` and come back
   after a restart; the group in use returns to its own tab. Closing a
   workspace in Herdr forgets its groups, and a damaged file starts every
   workspace unsplit. With several windows on one workspace, the last change
@@ -3569,7 +3646,9 @@ tabs. Splitting opens nothing new and moves no tab.
   except the ones closed in it, still restores: each tab goes to a group
   that had kept it.
 - Right-click a tab for **New Tab** (opening in that group), **Rename**, and
-  **Close Tab**, as in Herdr's own tab menu. A zoomed tab, where one pane
+  **Close Tab**, as in Herdr's own tab menu, and **Add to Favorites** or
+  **Remove from Favorites** for its agent (the one in use when it runs
+  several). A zoomed tab, where one pane
   fills the tab, shows a corner mark after its title, and the pane menu
   offers **Zoom** or **Unzoom** to match.
 - **…** also offers **Split Right**.
@@ -3587,7 +3666,7 @@ workspace's Herdr tabs. Herdr panes are always terminals, so browser tabs
 belong to this app alone: the daemon, the TUI, and other clients never see
 them. Every window lists the same tabs for a workspace, and each window has its
 own page for each one. Tabs are saved in
-`$XDG_STATE_HOME/herdr/gpui/browser-tabs.json` (default `~/.local/state/`) and
+`$XDG_STATE_HOME/sheprd/app/browser-tabs.json` (default `~/.local/state/`) and
 come back after a restart; closing a workspace in Herdr removes its tabs.
 
 **Linux on Wayland.** Enable **Settings → General → Browser tabs on Wayland**
@@ -3675,7 +3754,7 @@ in view from the keyboard; it has no default key.
   looks on screen and without the annotation overlay, shown in the note. It
   comes from WebKit's own snapshot, the one place the app calls WebKit
   directly (`browser/snapshot.rs`). Screenshots are saved when you send, as
-  private files in `$XDG_STATE_HOME/herdr/gpui/annotations/`, removed after a
+  private files in `$XDG_STATE_HOME/sheprd/app/annotations/`, removed after a
   week, and the prompt names each file. Windows notes have no screenshots.
 - Notes are written in the panel beside the page, not in the page, so the
   page never sees them. Queued notes are numbered on the page. Up to 20 wait
@@ -3903,7 +3982,7 @@ created manually in the app still take focus.
 The tab joins the caller's own workspace, which Herdr names in the pane's
 `HERDR_WORKSPACE_ID`, and remembers the caller's `HERDR_PANE_ID` so notes on
 the page go back to it. The command talks to the running app over a socket at
-`$XDG_STATE_HOME/herdr/gpui/control.sock`, readable only by you, and exits with
+`$XDG_STATE_HOME/sheprd/app/control.sock`, readable only by you, and exits with
 3 when the app is not running. On Windows it is a named pipe only your user
 can open ([details](../../docs/cli.md#windows)). Only processes on this
 machine can reach it.
@@ -3980,7 +4059,7 @@ updates. Only files carrying the app's managed-skill marker are rewritten or
 removed; a skill of the same name you wrote yourself is left alone.
 
 - The offer appears in the first window after it connects. **Not now**, or
-  closing it, is remembered in `$XDG_STATE_HOME/herdr/gpui/agent-skill.json`
+  closing it, is remembered in `$XDG_STATE_HOME/sheprd/app/agent-skill.json`
   and it is not asked again.
 - Preferences > Agents installs or removes it at any time; so does the
   palette's **Install Browser Skill for Agents**.
@@ -4220,7 +4299,7 @@ code-tunnel serve-web --host 127.0.0.1 --port <port> \
   use the worker's answer without another probe; a page is made only while
   the process still runs.
 - The connection token is made once and kept in `vscode-token` in the app's
-  state folder (`~/.local/state/herdr/gpui` unless `XDG_STATE_HOME` is set),
+  state folder (`~/.local/state/sheprd/app` unless `XDG_STATE_HOME` is set),
   readable only by you on macOS; on Windows it has your profile folder's
   permissions. It is passed by that file's path,
   never shown, and never logged; messages name only the host and port.
@@ -4384,6 +4463,24 @@ only focuses the window when that connection has since reconnected, the daemon
 restarted, the target is gone, or a menu page is open. Clicks are handled only
 while the GUI runs: a click cannot reopen a closed window.
 
+Notifications about Herdr 2 agents name the agent a chat runs (Claude, Codex,
+and so on), never the chat program. A finished turn leads with the task, with
+"Claude finished · workspace · tab" below it. When a chat waits on a
+permission or a single-choice question, the notification says so ("Claude
+needs your approval", "Claude has a question"), shows the request, and offers up
+to two answer buttons (allow and deny, or the question's first two choices)
+beside **Open**. An answer button sends the answer through the window that
+holds the chat and leaves the window and focus where they are. It answers only
+while that chat on the same host, in the same run of its agent, still waits on
+the very request the banner showed, and only once. Otherwise, for example after
+the request was answered in the chat, the agent restarted, or a newer
+notification replaced the banner, it opens the chat instead. Guest prompts, questions that take several answers, and read-only
+chats show only **Open**. Notifications that `sheprd-notify` posts while the
+app is closed have no answer buttons: it cannot read the chat's request. On
+Linux the app hears button presses only from the notification server itself.
+On Windows, toasts opened through `herdr-gpui://` links show no answer buttons,
+because any program can open a link.
+
 **Clear All Notifications** withdraws the last 256 notifications the app posted
 in this run, Herdr 1 and Herdr 2 alike, including older ones a click no longer
 opens, and drops those still waiting out the delay or in a connection's queue. macOS removes them from Notification Center and Linux asks the
@@ -4462,7 +4559,7 @@ attention can keep the badge visible. This QA setting is not saved.
 ## Logs
 
 The client's own logs are written to
-`$XDG_STATE_HOME/herdr/gpui/logs/herdr-gpui.jsonl` (falling back to
+`$XDG_STATE_HOME/sheprd/app/logs/herdr-gpui.jsonl` (falling back to
 `$HOME/.local/state`, or `%LOCALAPPDATA%` on Windows when `HOME` is unset), one
 JSON record per line, readable only by you on Unix. Windows installations with
 `HOME` set retain their existing state directory after upgrading. If both
@@ -4483,7 +4580,9 @@ before it exits. The report has the version, platform, thread, panic message,
 source location, and a backtrace. The app also writes a `Sheprd panicked`
 error record to the log, naming the report, and waits up to two seconds for the
 log writer to save it. Release builds ship without debug symbols, so their
-backtraces are mostly addresses; the message and location are exact. On Windows
+backtraces are addresses; the message and location are exact, and the release's
+[kept symbols](../../scripts/release/README.md#crash-report-symbols) turn the
+addresses back into function names. On Windows
 it also writes a minidump, `crash-….dmp`, for a panic and for a crash Rust never
 sees, such as an access violation or a stack overflow (an unhandled-exception
 filter; `src/crash/windows.rs`). Such a crash gets a short `.txt` report with the
@@ -4651,6 +4750,9 @@ Ctrl+Shift+U is left unbound for
   reloading the window, so the theme being previewed stays on screen. Each
   star is applied to the list the file holds when it is written, so stars
   made in another window's picker stay.
+- Right-click a space that runs one agent for **Add to Favorites** or **Remove
+  from Favorites**. For a space with several, right-click the agent's own row,
+  tab, or pane.
 - Right-click spaces for Rename, Close (Close group on a repository's only
   non-linked parent while linked worktrees sharing its `worktree.key` are open;
   a parent beside another parent closes alone), and New worktree /
@@ -4673,9 +4775,9 @@ Ctrl+Shift+U is left unbound for
   enabling Close, the dialog checks every affected local checkout for uncommitted
   files (including staged, untracked, and submodule changes) and commits absent
   from all local remote-tracking refs. It does not fetch. If either is present,
-  type `close` to consent explicitly. Unverifiable status, including remote
-  endpoints and missing Git metadata, also requires this consent. Cancel keeps
-  the workspaces open. New
+  or the status cannot be verified (remote endpoints, missing Git metadata),
+  the dialog warns; pressing Close, as for deleting a worktree, closes anyway
+  with no typing. Cancel keeps the workspaces open. New
   worktree proposes a random `worktree/adjective-noun-xxxx` branch, previews the
   checkout path derived from it, rejects invalid Git branch names before submission,
   reports failures in the active dialog tab rather than the connection status, and selects
@@ -5919,7 +6021,13 @@ Agent, Tools, Window, and Help. Use **Tab** to switch tabs, **Pane** to move
 or resize panes, **View** to change themes, and **Terminal** to open a Herdr 2
 or tmux terminal in builds that include tmux. Turn on `features.qa_menu` to add QA.
 
-On Linux and Windows, the headings use the configured font and language.
+On Linux and Windows, **One row** with top tabs puts a **Menu** button
+beside the tabs. It opens the menus over the window, just like **F10**,
+without resizing the terminal. Sheprd's window buttons stay on the same
+row as the tabs. This does not replace an OS or window manager title bar.
+**Two rows** keeps the full in-window menu bar above the header.
+
+The headings use the configured font and language.
 When they no longer fit beside the window controls, **Menu** opens the list
 of headings instead.
 Hiding the sidebar leaves the bar visible. Set `show_menu_bar = false` to

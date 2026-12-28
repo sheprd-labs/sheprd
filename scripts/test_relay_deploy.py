@@ -5,6 +5,7 @@ only a relay image whose signature it verified."""
 
 import json
 import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -31,17 +32,44 @@ def rendered(domain: str, listen_token: str = "open") -> str:
 
 
 def first_secrets(text: str) -> tuple[str, str]:
-    """Runs start.sh's first-boot secrets block for relay.example.org in an
-    empty directory, and returns the .env and the login file it writes."""
+    """The .env and the login file start.sh writes at first boot."""
+    env, login, _ = first_files(text)
+    return env, login
+
+
+def first_files(text: str) -> tuple[str, str, str]:
+    """The .env, the login file and the metrics token start.sh writes at
+    first boot, all private to their owner."""
+    with tempfile.TemporaryDirectory() as directory:
+        write_secrets(text, directory)
+        contents = []
+        for name in (".env", "login.txt", os.path.join("metrics", "token")):
+            path = os.path.join(directory, name)
+            assert os.stat(path).st_mode & 0o777 == 0o600, f"{path} is not private"
+            with open(path, encoding="utf-8") as file:
+                contents.append(file.read())
+        env, login, metrics = contents
+        return env, login, metrics
+
+
+def write_secrets(text: str, directory: str) -> None:
+    """Runs start.sh's first-boot secrets block for relay.example.org in
+    DIRECTORY, which stands for /opt/sheprd-relay and /root."""
     block = re.search(r"\n(\s*)if \[ ! -f \.env \]; then\n.*?\n\1fi\n", text, re.S)
     assert block, "start.sh's secrets block is missing"
     script = "\n".join(line.strip() for line in block.group(0).splitlines())
-    with tempfile.TemporaryDirectory() as directory:
-        login = os.path.join(directory, "login.txt")
-        script = 'domain=relay.example.org\n' + script.replace("/root/sheprd-relay-login.txt", login)
-        subprocess.run(["sh", "-c", script], cwd=directory, check=True)
-        with open(os.path.join(directory, ".env"), encoding="utf-8") as env, open(login, encoding="utf-8") as file:
-            return env.read(), file.read()
+    login = os.path.join(directory, "login.txt")
+    script = "set -eu\ndomain=relay.example.org\n" + script.replace("/root/sheprd-relay-login.txt", login)
+    subprocess.run(["sh", "-c", script], cwd=directory, check=True)
+
+
+def files_in(directory: str) -> dict[str, str]:
+    """Every file under DIRECTORY, by relative path, with its contents."""
+    return {
+        str(path.relative_to(directory)): path.read_text(encoding="utf-8")
+        for path in pathlib.Path(directory).rglob("*")
+        if path.is_file()
+    }
 
 
 def script_function(name: str) -> str:
@@ -71,20 +99,20 @@ def chosen_domain(text: str) -> str:
 def bans_mode(text: str) -> tuple[int, int]:
     """Runs start.sh's ban list setup under the umask start.sh has by then,
     and returns the directory's and the list's permissions."""
-    block = re.search(r"\n\s*\(umask 022; mkdir -p bans.*?chmod 644 bans/list\n", text, re.S)
+    block = re.search(r"\n\s*\(umask 022; mkdir -p bans.*?chmod 644 bans/list bans/web-hosts\n", text, re.S)
     assert block, "start.sh's ban list block is missing"
     script = "umask 077\n" + "\n".join(line.strip() for line in block.group(0).splitlines())
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run(["sh", "-c", script], cwd=directory, check=True)
         bans = os.path.join(directory, "bans")
-        return os.stat(bans).st_mode & 0o777, os.stat(os.path.join(bans, "list")).st_mode & 0o777
+        modes = {os.stat(os.path.join(bans, name)).st_mode & 0o777 for name in ("list", "web-hosts")}
+        assert len(modes) == 1, "the two lists' permissions differ"
+        return os.stat(bans).st_mode & 0o777, modes.pop()
 
 
-# The workflows that may sign the relay image: this repository's, and the
-# one in sheprd-labs/relay, where the relay is moving.
+# The monorepo alone signs the image.
 IDENTITY = "https://github.com/sheprd-labs/sheprd/.github/workflows/relay-image.yml@refs/heads/main"
-NEW_IDENTITY = "https://github.com/sheprd-labs/relay/.github/workflows/relay-image.yml@refs/heads/main"
-PATTERN = r"^https://github\.com/sheprd-labs/(sheprd|relay)/\.github/workflows/relay-image\.yml@refs/heads/main$"
+PATTERN = r"^https://github\.com/sheprd-labs/sheprd/\.github/workflows/relay-image\.yml@refs/heads/main$"
 README = os.path.join(ROOT, "deploy", "relay", "README.md")
 ISSUER = "https://token.actions.githubusercontent.com"
 DIGEST = "sha256:" + "ab" * 32
@@ -152,13 +180,17 @@ class SignerTest(unittest.TestCase):
     """cosign matches the pattern as Go's regexp.MatchString does: a search,
     so only the anchors keep it to whole identities."""
 
-    def test_both_workflows_on_main_may_sign(self) -> None:
-        for identity in (IDENTITY, NEW_IDENTITY):
-            self.assertIsNotNone(re.search(PATTERN, identity), identity)
+    def test_monorepo_on_main_may_sign(self) -> None:
+        self.assertIsNotNone(re.search(PATTERN, IDENTITY))
 
     def test_nothing_else_may_sign(self) -> None:
         for identity in (
-            "https://github.com/sheprd-labs/relayx/.github/workflows/relay-image.yml@refs/heads/main",
+            IDENTITY.replace("/sheprd/", "/relay/"),
+            IDENTITY.replace("heads/main", "heads/dev"),
+            IDENTITY.replace("relay-image.yml", "other.yml"),
+            IDENTITY + "2",
+            "https://evil.example/" + IDENTITY,
+            IDENTITY.replace("github.com", "githubXcom"),
             "https://github.com/sheprd-labs/relay/.github/workflows/relay-image.yml@refs/heads/dev",
             "https://github.com/sheprd-labs/relay/.github/workflows/other.yml@refs/heads/main",
             "https://github.com/other/relay/.github/workflows/relay-image.yml@refs/heads/main",
@@ -174,22 +206,9 @@ class SignerTest(unittest.TestCase):
         with open(README, encoding="utf-8") as file:
             self.assertIn(flag, file.read())
 
-    @unittest.skipUnless(shutil.which("sed"), "sed is not installed")
-    def test_the_readmes_rewrite_brings_an_old_start_sh_up_to_date(self) -> None:
-        with open(README, encoding="utf-8") as file:
-            script = re.search(r"<<'EOF'\n(s#.*)\nEOF\n", file.read())
-        assert script, "the README's sed script is missing"
-        new = next(line for line in rendered("").splitlines() if "--certificate-identity" in line)
-        old = new.replace(f"--certificate-identity-regexp '{PATTERN}'", f"--certificate-identity {IDENTITY}")
-        self.assertNotEqual(old, new)
-        with tempfile.NamedTemporaryFile("w", suffix=".sed", delete=False) as file:
-            file.write(script.group(1) + "\n")
-        try:
-            result = subprocess.run(["sed", "-f", file.name], input=old + "\n", capture_output=True, text=True)
-        finally:
-            os.unlink(file.name)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, new + "\n")
+    def test_existing_droplets_accept_the_same_signer(self) -> None:
+        previous = PATTERN.replace("/sheprd/", "/(sheprd|relay)/")
+        self.assertIsNotNone(re.search(previous, IDENTITY))
 
 
 class StartTest(unittest.TestCase):
@@ -202,6 +221,77 @@ class StartTest(unittest.TestCase):
     def test_cosign_is_checked_against_a_pinned_hash(self) -> None:
         hashes = re.findall(r"(amd64|arm64)\) cosign_sha256=([0-9a-f]{64}) ;;", rendered(""))
         self.assertEqual({arch for arch, _ in hashes}, {"amd64", "arm64"})
+
+
+def start_with(web_files: dict[str, str], publishing: bool = False) -> tuple[int, str, list[str]]:
+    """Runs start.sh in a directory holding WEB_FILES, with a fake cosign,
+    docker, curl and jq, as if web shares already ran when PUBLISHING; its
+    status, what it says, and the docker commands it ran."""
+    block = re.search(r"path: /opt/sheprd-relay/start\.sh\n.*?content: \|\n(.*?)\nruncmd:", rendered("relay.example.org"), re.S)
+    assert block, "start.sh is missing"
+    with tempfile.TemporaryDirectory() as directory:
+        script = "\n".join(line[6:] for line in block.group(1).splitlines())
+        script = script.replace("/opt/sheprd-relay", directory).replace("/root/", directory + "/")
+        script = script.replace("/usr/local/bin/", directory + "/")
+        fakes = {
+            "chown": "exit 0",
+            "sha256sum": "exit 0",
+            "dpkg": "echo amd64",
+            "docker": f'echo "$@" >> {directory}/docker.log\n'
+            f'case "$*" in *" port relay 8444") exit {0 if publishing else 1} ;; esac',
+        }
+        for name, body in fakes.items():
+            path = os.path.join(directory, name)
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(path, 0o755)
+        for name, body in web_files.items():
+            with open(os.path.join(directory, name), "w", encoding="utf-8") as file:
+                file.write(body)
+        environment = {
+            "PATH": directory + os.pathsep + os.environ["PATH"],
+            "HOME": directory,
+            "RELAY_IMAGE": f"registry.example.org/relay@{DIGEST}",
+        }
+        result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=environment)
+        log = os.path.join(directory, "docker.log")
+        commands = []
+        if os.path.exists(log):
+            with open(log, encoding="utf-8") as file:
+                commands = file.read().splitlines()
+        return result.returncode, result.stderr, commands
+
+
+WEB_ENV = "RELAY_WEB_ZONE=fra1.sheprd-relay.dev\nRELAY_WEB_ZONE_ISOLATED=1\nRELAY_WEB_ADDRESS=203.0.113.5\n"
+WEB_FILES = {"web.env": WEB_ENV, "compose.web.yml": "", "Caddyfile.web": ""}
+WEB_COMPOSE = "compose --env-file compose.env --env-file web.env -f compose.yml -f compose.web.yml"
+
+
+class WebShareTest(unittest.TestCase):
+    def test_a_relay_without_web_env_starts_as_before(self) -> None:
+        self.assertEqual(start_with({}), (0, "", ["compose --env-file compose.env up -d"]))
+
+    def test_caddy_gives_up_443_before_the_relay_takes_it(self) -> None:
+        status, message, commands = start_with(WEB_FILES)
+        self.assertEqual((status, message), (0, ""))
+        self.assertEqual(
+            commands,
+            [f"{WEB_COMPOSE} {step}" for step in ("config --quiet", "port relay 8444", "stop caddy", "up -d")],
+        )
+
+    def test_an_update_leaves_caddy_running(self) -> None:
+        _, _, commands = start_with(WEB_FILES, publishing=True)
+        self.assertNotIn(f"{WEB_COMPOSE} stop caddy", commands)
+
+    def test_an_unconfirmed_or_half_made_setup_touches_nothing(self) -> None:
+        unconfirmed = {**WEB_FILES, "web.env": WEB_ENV.replace("ISOLATED=1", "ISOLATED=0")}
+        missing = {name: text for name, text in WEB_FILES.items() if name != "Caddyfile.web"}
+        for files in (unconfirmed, missing):
+            with self.subTest(files=sorted(files)):
+                status, message, commands = start_with(files)
+                self.assertNotEqual(status, 0)
+                self.assertIn("the running relay is unchanged", message)
+                self.assertEqual(commands, [])
 
 
 class ListenTokenTest(unittest.TestCase):
@@ -225,6 +315,46 @@ class ListenTokenTest(unittest.TestCase):
     def test_the_token_reaches_the_relay_container(self) -> None:
         with open(os.path.join(ROOT, "deploy", "relay", "compose.yml"), encoding="utf-8") as file:
             self.assertIn("env_file: .env", file.read())
+
+    def test_the_metrics_switch_is_the_operators_to_change(self) -> None:
+        # An `environment` entry would override the operator's .env.
+        with open(os.path.join(ROOT, "deploy", "relay", "compose.yml"), encoding="utf-8") as file:
+            self.assertNotRegex(file.read(), r"(?m)^\s*RELAY_METRICS_(UNAUTHENTICATED|TOKEN\w*):")
+
+    def test_a_new_relay_serves_metrics_only_to_its_token(self) -> None:
+        tokens = set()
+        for listen_token in ("open", LISTEN_TOKEN):
+            env, login, metrics = first_files(rendered("", listen_token))
+            self.assertIn("\nRELAY_METRICS_TOKEN_FILE=/metrics/token\n", env)
+            self.assertNotIn("UNAUTHENTICATED", env)
+            self.assertRegex(metrics, r"\A[A-Za-z0-9]{32,43}\n\Z")
+            self.assertNotIn(metrics.strip(), env + login)
+            tokens.add(metrics)
+        self.assertEqual(len(tokens), 2)
+
+    def test_running_setup_again_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            write_secrets(rendered("", LISTEN_TOKEN), directory)
+            before = files_in(directory)
+            self.assertEqual(set(before), {".env", "login.txt", os.path.join("metrics", "token")})
+            write_secrets(rendered("", LISTEN_TOKEN), directory)
+            self.assertEqual(files_in(directory), before)
+
+    def test_an_older_relay_keeps_its_env(self) -> None:
+        legacy = {".env": "RELAY_DASHBOARD_TOKEN=old\nRELAY_METRICS_UNAUTHENTICATED=1\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, ".env").write_text(legacy[".env"], encoding="utf-8")
+            write_secrets(rendered("", LISTEN_TOKEN), directory)
+            self.assertEqual(files_in(directory), legacy)
+
+    def test_a_token_already_there_is_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            token = pathlib.Path(directory, "metrics", "token")
+            token.parent.mkdir()
+            token.write_text("the operator's own token\n", encoding="utf-8")
+            write_secrets(rendered(""), directory)
+            self.assertEqual(token.read_text(encoding="utf-8"), "the operator's own token\n")
+            self.assertIn("\nRELAY_METRICS_TOKEN_FILE=/metrics/token\n", files_in(directory)[".env"])
 
     def test_create_droplet_makes_a_token_unless_open(self) -> None:
         with open(CREATE_DROPLET, encoding="utf-8") as file:
@@ -286,21 +416,22 @@ class DomainTest(unittest.TestCase):
 PAGE_SCRIPT = os.path.join(ROOT, "website", "site", "relay", "deploy.js")
 
 
-def page_rendered(domain: str, listen_token: str) -> str:
+def page_rendered(domain: str, listen_token: str, prefix: str = 'sheprd-relay', generic: bool = False) -> str:
     """The user data sheprd.org/relay sends, from deploy.js's render."""
     sources = [os.path.join(ROOT, "deploy", "relay", name) for name in ("cloud-init.yml", "compose.yml", "Caddyfile")]
     script = (
         "const fs = require('fs');"
         f"const page = require({json.dumps(PAGE_SCRIPT)});"
-        "const [a, b, c, d, e] = process.argv.slice(1);"
-        "process.stdout.write(page.render(...[a, b, c].map(p => fs.readFileSync(p, 'utf8')), d, e));"
+        "const [a, b, c, d, e, prefix, mode] = process.argv.slice(1);"
+        "process.stdout.write(page.render(...[a, b, c].map(p => fs.readFileSync(p, 'utf8')), d, e, prefix, mode === 'text'));"
     )
     return subprocess.run(
-        ["node", "-e", script, *sources, domain, listen_token], check=True, capture_output=True, text=True
+        ["node", "-e", script, *sources, domain, listen_token, prefix, 'text' if generic else 'sheprd'],
+        check=True, capture_output=True, text=True
     ).stdout
 
 
-def script_rendered(domain: str, listen_token: str) -> str:
+def script_rendered(domain: str, listen_token: str, prefix: str = 'sheprd-relay', generic: bool = False) -> str:
     """The user data create-droplet.sh sends, from its own commands."""
     here = os.path.join(ROOT, "deploy", "relay")
     with open(CREATE_DROPLET, encoding="utf-8") as file:
@@ -308,18 +439,25 @@ def script_rendered(domain: str, listen_token: str) -> str:
     start = source.index("  rendered=$(sed ")
     end = source.index('> "$data"\n', start)
     shell = (
-        'here=$1 domain=$2 token=$3\n'
+        'here=$1 domain=$2 token=$3 login=$4 output=$5\n'
         'compose=$(base64 < "$here/compose.yml" | tr -d \'\\n\')\n'
         'caddyfile=$(base64 < "$here/Caddyfile" | tr -d \'\\n\')\n'
         + source[start:end]
     )
     return subprocess.run(
-        ["bash", "-c", shell, "render", here, domain, listen_token], check=True, capture_output=True, text=True
+        ["bash", "-c", shell, "render", here, domain, listen_token, prefix, 'text' if generic else 'sheprd'],
+        check=True, capture_output=True, text=True
     ).stdout
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class DeployPageTest(unittest.TestCase):
+    def test_generic_deploy_matches_the_cli_without_app_links(self) -> None:
+        rendered = page_rendered('', LISTEN_TOKEN, 'acme', True)
+        self.assertEqual(rendered, script_rendered('', LISTEN_TOKEN, 'acme', True))
+        self.assertNotIn('sheprd://', rendered)
+        self.assertIn('/root/acme-login.txt', rendered)
+
     def test_the_page_sends_what_create_droplet_sends(self) -> None:
         for domain in ("", "nyc3.relay.example.org"):
             for listen_token in ("open", LISTEN_TOKEN):
@@ -375,7 +513,7 @@ class DeployPageSourceTest(unittest.TestCase):
                 self.assertTrue(os.path.isfile(os.path.join(ROOT, "deploy", "relay", name)))
         with open(os.path.join(ROOT, "deploy", "relay", "create-droplet.sh"), encoding="utf-8") as file:
             script = file.read()
-        for setting in ("--image ubuntu-24-04-x64", "--tag-name sheprd-relay", "s-1vcpu-1gb"):
+        for setting in ("--image ubuntu-24-04-x64", 'tag=${RELAY_TAG:-sheprd-relay}', '--tag-name "$tag"', "s-1vcpu-1gb"):
             with self.subTest(setting=setting):
                 self.assertIn(setting, script)
         self.assertIn("const IMAGE = 'ubuntu-24-04-x64';", page)

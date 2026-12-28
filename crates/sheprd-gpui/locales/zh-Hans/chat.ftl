@@ -26,7 +26,7 @@ chat-status-failed = 失败
 chat-status-exited = 已退出
 chat-status-elapsed = { $status } · { $elapsed }
 chat-needs-input = 等待输入
-chat-watching = { $count } 个窗口正在查看
+chat-header-actions = 聊天控件
 chat-reconnecting = 正在重新连接…
 chat-show-chat = 聊天
 chat-jump-to-end = 滚动到最新消息
@@ -87,6 +87,9 @@ chat-files-copying = 正在拷贝文件，请等待附件就绪后再发送
 chat-prompt-too-long = 提示词超出了智能体接受的长度
 chat-select-less = 请减少要拷贝的文字
 chat-start-failed = 启动聊天失败：{ $error }
+chat-start-silent = { $agent } 未启动
+chat-start-silent-detail = 标签页中没有出现聊天。重试会打开新标签页。
+chat-start-retry = 重试
 chat-convert-failed = 未能将智能体移入聊天：{ $error }
 
 chat-input-awaiting-fit = 点击以适配智能体输入区
@@ -190,6 +193,7 @@ chat-picture-web = 网络图片
 chat-picture-web-warning = 加载图片会将本机地址告知{ $host }
 chat-picture-load = 从{ $host }加载
 chat-visual-loading = 正在加载图片…
+chat-visual-loading-size = 正在加载图片… { $size }
 chat-visual-image-failed = [图片] { $error }
 chat-code = 代码
 chat-diff = 差异
@@ -250,3 +254,8 @@ chat-message-lines = { $count } 行
 chat-message-show-more = 显示更多
 chat-message-show-less = 收起
 chat-message-more-lines = 文件中还有 { $count } 行
+
+# Under a queued message opened above the composer: when the agent gets it.
+chat-queue-steering-note = 智能体将在下一步读取
+chat-queue-waiting-note = 本轮结束后发送
+chat-queue-held-note = 保留到你发送为止

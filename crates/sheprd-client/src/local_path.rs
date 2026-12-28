@@ -101,8 +101,17 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 fn state_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    state_root_with(var).map(|root| sheprd_chat_protocol::state_layout::APP.resolve(&root))
+}
+
+/// Where this user's programs keep their state, Sheprd's and others'.
+pub(crate) fn state_root() -> Option<PathBuf> {
+    state_root_with(|name| std::env::var_os(name))
+}
+
+fn state_root_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name| var(name).filter(|value| !value.is_empty());
-    let root = var("XDG_STATE_HOME").map(PathBuf::from).or_else(|| {
+    var("XDG_STATE_HOME").map(PathBuf::from).or_else(|| {
         // Existing Windows installations with HOME already store preferences
         // here. Keep selecting the same directory after an upgrade.
         if let Some(home) = var("HOME") {
@@ -118,8 +127,51 @@ fn state_dir_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
             }
         }
         None
-    });
-    root.map(|root| root.join("herdr").join("gpui"))
+    })
+}
+
+/// The variable that names the automation daemon's state directory, as its
+/// user service is given it, with [`AUTOMATE_CONFIG_DIR`].
+pub const AUTOMATE_STATE_DIR: &str = "HERDR_AUTOMATE_STATE_DIR";
+/// The variable that names the automation daemon's config directory.
+pub const AUTOMATE_CONFIG_DIR: &str = "HERDR_AUTOMATE_CONFIG_DIR";
+/// The variable that moves all of the automation daemon's files, for tests.
+pub const AUTOMATE_HOME: &str = "HERDR_AUTOMATE_HOME";
+/// The socket in the automation daemon's state directory where
+/// `sheprd-remote-control` hands it webhook deliveries.
+pub const AUTOMATE_HOOKS_SOCKET: &str = "hooks.sock";
+
+/// The automation daemon's (`sheprd-automate`) state directory, reading
+/// set, non-empty variables through `var`: [`AUTOMATE_STATE_DIR`] when
+/// [`AUTOMATE_CONFIG_DIR`] is set too, else `state` under
+/// [`AUTOMATE_HOME`], else `herdr-automate` under the platform's state
+/// directory. Defined here, below both, so the daemon and remote control
+/// agree on where it is.
+pub fn automate_state_dir_with(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    if let (Some(state), Some(_)) = (var(AUTOMATE_STATE_DIR), var(AUTOMATE_CONFIG_DIR)) {
+        return Some(state);
+    }
+    if let Some(root) = var(AUTOMATE_HOME) {
+        return Some(root.join("state"));
+    }
+    let home = var("HOME").or_else(|| var("USERPROFILE"))?;
+    let state = if cfg!(windows) {
+        var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"))
+    } else {
+        var("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local").join("state"))
+    };
+    Some(state.join("herdr-automate"))
+}
+
+/// Where the automation daemon takes webhook deliveries, from this
+/// process's environment.
+pub fn automate_hooks_socket() -> Option<PathBuf> {
+    automate_state_dir_with(|name| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    })
+    .map(|state| state.join(AUTOMATE_HOOKS_SOCKET))
 }
 
 /// GUI launches omit directories commonly used by user-installed tools.

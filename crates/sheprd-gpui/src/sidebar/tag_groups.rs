@@ -67,6 +67,7 @@ impl SheprdWindow {
             let tags = this.device_tags.clone();
             this.device_tag_folds
                 .retain(|fold| fold.as_deref().is_none_or(|tag| in_use(&tags, tag)));
+            this.refresh_sidebar_trace_search(cx);
             cx.notify();
         })
     }
@@ -82,8 +83,13 @@ impl SheprdWindow {
         crate::agent_favorites::AgentFavorites::reach(cx, &reachable);
         // And what was read of them.
         crate::agent_read::AgentRead::reach(cx, &reachable);
-        // And hear which relays this computer listens on.
+        // And how phones list them, for the layout that lists them the same.
         let window = cx.entity_id();
+        if self.config.features.moonframe_layouts {
+            let rows = self.reached_agent_rows(&reachable);
+            crate::agent_rows::AgentRowSets::reach(cx, window, &rows);
+        }
+        // And hear which relays this computer listens on.
         crate::relay_sharing::RelaySharing::reach(cx, window, &reachable);
         // And carry the fleet's log to those in it.
         // By the names Devices shows: a computer paired nearby is reached
@@ -147,6 +153,7 @@ impl SheprdWindow {
             revealed.set(None);
         }
         self.sidebar_pin_reveal.set(None);
+        self.refresh_sidebar_trace_search(cx);
         cx.notify();
     }
 

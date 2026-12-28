@@ -1,4 +1,5 @@
-//! `notes`, `progress`, `worktree`, `space list`, `space close`, `space closed`, `checkpoint restore`,
+//! `notes`, `progress`, `worktree`, `space list`, `space close`, `space closed`,
+//! `space rename`, `checkpoint restore`,
 //! `scripts`, `teleport`, and `fan-out`.
 //!
 //! Every command acts on the caller's checkout: the workspace of the caller's
@@ -7,18 +8,23 @@
 //! branch, never by workspace ID, which does not survive a daemon restart.
 //! Flows that change things for real only open the app's own dialog, already
 //! pointed at that checkout; the user confirms them there.
+mod auto_teleport;
 mod close;
 mod closed;
 mod flows;
+mod groups;
 mod mute;
 mod notes;
 mod progress;
+mod protect;
 mod remote;
+mod rename;
 pub(super) mod spaces;
 #[cfg(test)]
 mod tests;
 mod worktrees;
 
+pub(crate) use auto_teleport::Asking as RemoteAsking;
 pub(super) use flows::bring_forward;
 pub(crate) use remote::Served as RemoteServed;
 pub(crate) use worktrees::Creating as RemoteCreation;
@@ -44,6 +50,9 @@ pub(super) fn serve(
         ));
         return;
     }
+    if let WorkOp::TeleportAuto(request) = op {
+        return auto_teleport::serve(caller, request, incoming, watches, cx);
+    }
     let wait = op.wait_seconds();
     if let WorkOp::KeptCreate {
         agent,
@@ -52,6 +61,7 @@ pub(super) fn serve(
         backend,
         base,
         cwd,
+        host,
         yes: true,
     } = op
     {
@@ -62,6 +72,7 @@ pub(super) fn serve(
             backend,
             base,
             cwd,
+            host,
         });
         worktrees::create_now(caller, dialog, incoming, watches, wait, cx);
         return;
@@ -75,6 +86,7 @@ pub(super) fn serve(
         label,
         backend,
         focus,
+        host,
     } = op
     {
         spaces::create(
@@ -84,6 +96,7 @@ pub(super) fn serve(
                 label,
                 backend,
                 focus,
+                host,
             },
             incoming,
             watches,
@@ -117,6 +130,7 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
         | WorkOp::ClosedForget(_)
         | WorkOp::SpaceCreate { .. }
         | WorkOp::SpaceClose { .. }
+        | WorkOp::TeleportAuto(_)
         | WorkOp::KeptCreate { yes: true, .. } => unreachable!(),
         WorkOp::ProjectGroups {} => in_window(&caller, cx, |view, _, cx| {
             let found = match find(view, &caller) {
@@ -152,10 +166,21 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
                 "Project groups belong to the local Moonframe desktop",
             )
         }),
+        WorkOp::ProjectGroupSet { group } => {
+            in_window(&caller, cx, |view, _, cx| match find(view, &caller) {
+                Ok(found) => {
+                    groups::place(&view.endpoints[found.index], &found.workspace, group, cx)
+                }
+                Err(error) => error,
+            })
+        }
         WorkOp::KeptList {} => in_window(&caller, cx, |view, _, _| worktrees::list(view, &caller)),
         WorkOp::SpaceList {} => {
             in_window(&caller, cx, |view, _, cx| close::list(view, &caller, cx))
         }
+        WorkOp::SpaceRename { naming } => in_window(&caller, cx, |view, _, cx| {
+            rename::rename(view, &caller, &naming, cx)
+        }),
         WorkOp::KeptCreate {
             agent,
             prompt,
@@ -163,6 +188,7 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
             backend,
             base,
             cwd,
+            host,
             yes: false,
         } => in_free_window(&caller, cx, |view, window, cx| {
             worktrees::dialog(
@@ -175,6 +201,7 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
                     backend,
                     base,
                     cwd,
+                    host,
                 }),
                 window,
                 cx,
@@ -189,6 +216,8 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
         WorkOp::Notes => notes::list(cx),
         WorkOp::Note => notes::get(&caller, cx),
         WorkOp::SetNote { text } => notes::set(&caller, &text, cx),
+        WorkOp::ProtectStatus => protect::status(&caller, cx),
+        WorkOp::Protect { protected } => protect::set(&caller, protected, cx),
         WorkOp::MuteStatus => in_window(&caller, cx, |view, _, cx| mute::status(view, &caller, cx)),
         WorkOp::Mute { muted } => in_window(&caller, cx, |view, _, cx| {
             mute::set(view, &caller, muted, cx)
@@ -208,11 +237,31 @@ fn serve_now(caller: Caller, op: WorkOp, incoming: socket::Incoming, cx: &mut Ap
         WorkOp::Teleport { host } => in_free_window(&caller, cx, |view, window, cx| {
             flows::teleport(view, &caller, &host, window, cx)
         }),
+        WorkOp::TeleportStatus {} => in_window(&caller, cx, |view, _, cx| {
+            auto_teleport::status(view, &caller, cx)
+        }),
+        WorkOp::TeleportCancel {} => in_window(&caller, cx, |view, _, cx| {
+            auto_teleport::cancel(view, &caller, cx)
+        }),
         WorkOp::FanOut(request) => in_free_window(&caller, cx, |view, window, cx| {
             flows::fan_out(view, &caller, request, window, cx)
         }),
     };
     incoming.respond(response);
+}
+
+/// The window's host that `host` names: an exact ID, else one label,
+/// ignoring case.
+pub(super) fn host_index(view: &SheprdWindow, host: &str) -> Result<usize, Response> {
+    let hosts = view
+        .endpoints
+        .iter()
+        .map(|endpoint| (endpoint.id.as_str(), endpoint.label.as_str()));
+    let (id, _) = flows::pick_host(hosts, host)?;
+    view.endpoints
+        .iter()
+        .position(|endpoint| endpoint.id == id)
+        .ok_or_else(|| not_found(format!("No host is named {host}")))
 }
 
 /// The caller's workspace as one window shows it.
@@ -238,6 +287,8 @@ pub(super) enum Source<'a> {
     Remote {
         index: usize,
         scope: &'a crate::browser::Scope,
+        pane: &'a str,
+        terminal: &'a str,
         workspace: &'a str,
     },
 }
@@ -262,6 +313,7 @@ pub(super) fn find<'a, 'b>(
             index,
             scope,
             workspace,
+            ..
         } => {
             if view
                 .endpoints

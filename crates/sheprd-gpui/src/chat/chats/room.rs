@@ -12,6 +12,7 @@
 use super::ChatPane;
 use crate::chat::{Error, Target};
 use gpui::{Image, RenderImage};
+use sheprd_chat_protocol::{EndpointId, thread::ThreadId};
 use std::sync::Arc;
 use std::{
     collections::VecDeque,
@@ -71,6 +72,31 @@ impl Resting {
         self.panes.retain(|(pane, _)| known.contains(&pane.target));
     }
 
+    pub(super) fn panes(&self) -> impl Iterator<Item = &ChatPane> {
+        self.panes.iter().map(|(pane, _)| pane)
+    }
+
+    /// Renames the targets `moves` picks, as when their host's route changed.
+    pub(super) fn reroute(
+        &mut self,
+        moves: impl Fn(&Target) -> bool,
+        rerouted: impl Fn(&Target) -> Target,
+    ) {
+        for (pane, _) in &mut self.panes {
+            if moves(&pane.target) {
+                pane.target = rerouted(&pane.target);
+            }
+        }
+    }
+
+    /// The resting chat `target` names, on whichever route it rests.
+    pub(super) fn get_mut(&mut self, target: &Target) -> Option<&mut ChatPane> {
+        self.panes
+            .iter_mut()
+            .map(|(pane, _)| pane)
+            .find(|pane| pane.target.same_chat(target))
+    }
+
     pub(super) fn len(&self) -> usize {
         self.panes.len()
     }
@@ -97,7 +123,66 @@ struct Aside {
     discarded_remote: Option<bool>,
 }
 
+pub(super) fn thread(pane: &ChatPane) -> Option<ThreadId> {
+    pane.session
+        .transcript()
+        .thread
+        .as_ref()
+        .map(|thread| thread.id)
+}
+
 impl super::Chats {
+    /// A local conversation can still have a writer while the window is
+    /// showing another host and has set the local chat aside.
+    pub(in crate::chat) fn local_chats(&self) -> impl Iterator<Item = &ChatPane> {
+        self.all_panes()
+            .chain(self.resting.panes())
+            .filter(|pane| pane.target.is_local())
+    }
+
+    /// A chat can still be running while the window has set its connection
+    /// aside. Keep it eligible for origin lookups until discovery drops it.
+    pub(crate) fn origin_candidates(&self) -> impl Iterator<Item = &ChatPane> {
+        self.panes().chain(
+            self.resting
+                .panes
+                .iter()
+                .map(|(pane, _)| pane)
+                .filter(|pane| self.is_foreground_target(&pane.target)),
+        )
+    }
+
+    pub(crate) fn launching_chat(&self, key: &str) -> Option<&ChatPane> {
+        self.origin_candidates()
+            .find(|pane| pane.target.pane_id == key)
+    }
+
+    /// The thread the chat at `endpoint` holds, once it told this window.
+    pub(in crate::chat) fn thread_of(&self, endpoint: &EndpointId) -> Option<ThreadId> {
+        self.origin_candidates()
+            .find(|pane| pane.target.endpoint == *endpoint)
+            .and_then(thread)
+    }
+
+    /// The chat that started `child`: the one running where it ran then, else
+    /// the one that holds its thread since it was resumed.
+    pub(crate) fn creator_of(&self, child: &ChatPane) -> Option<&ChatPane> {
+        let transcript = child.session.transcript();
+        let creator = transcript.creator.as_deref()?;
+        let candidates = || {
+            self.origin_candidates().filter(|pane| {
+                pane.target.route == child.target.route
+                    && pane.target.endpoint != child.target.endpoint
+            })
+        };
+        candidates()
+            .find(|pane| pane.chat_target == creator)
+            .or_else(|| {
+                let id = transcript.creator_thread.as_ref()?.id;
+                candidates().find(|pane| thread(pane) == Some(id))
+            })
+    }
+
     /// Releases textures/pages of panes outside `targets`, resting those still
     /// in `known` and dropping the rest. Returns whether the pane count fell.
     pub(super) fn detach_unmatched(
@@ -243,6 +328,7 @@ impl ChatPane {
     /// re-downloading the entire transcript on every tab or host switch.
     fn rest(&mut self) {
         self.link = None;
+        self.live_since = None;
         self.retry_at = None;
         self.failures = 0;
         self.dialed = None;

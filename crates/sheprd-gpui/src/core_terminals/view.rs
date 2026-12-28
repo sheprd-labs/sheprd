@@ -4,6 +4,7 @@
 
 mod accessibility;
 mod cells;
+mod composition;
 mod copy_mode;
 mod find;
 mod history;
@@ -27,7 +28,7 @@ use crate::{
     config::{FontConfig, OptionAsAlt, Padding, Theme},
     herdr_settings::RightClickPassthrough,
     i18n::fl,
-    terminal::{HeldKeys, key_input, viewport},
+    terminal::{HeldKeys, viewport},
     terminal_painter::{Ground, TerminalPainter},
 };
 use gpui::{prelude::*, *};
@@ -101,6 +102,8 @@ pub(crate) struct PaneLook {
 }
 
 pub(crate) struct CoreTerminalView {
+    /// Ends a composition when the keyboard goes elsewhere.
+    blur: Option<Subscription>,
     /// Foreground push-wake task driven by the worker's mailbox notifier.
     _wake: Task<()>,
     /// Where the cells were last painted, for the IME's candidate window.
@@ -152,6 +155,9 @@ pub(crate) struct CoreTerminalView {
     quote_ready: Option<Result<String, super::Error>>,
     /// Text an IME is composing; committed text goes to the terminal.
     marked: String,
+    /// The IME's caret or the clause it is converting, in UTF-16 units of
+    /// `marked`.
+    marked_selection: Option<Range<usize>>,
     /// The last history request's ID.
     next_request: u64,
     /// A mirror's view: it watches and never types.
@@ -232,6 +238,7 @@ impl CoreTerminalView {
         let owner = cx.weak_entity();
         let cells = cx.new(|_| cells::CellsView::new(owner, painter));
         Self {
+            blur: None,
             _wake: wake,
             bounds: None,
             cells,
@@ -258,6 +265,7 @@ impl CoreTerminalView {
             quoting: None,
             quote_ready: None,
             marked: String::new(),
+            marked_selection: None,
             next_request: 0,
             observe,
             pane: None,
@@ -475,7 +483,9 @@ impl CoreTerminalView {
                     notification,
                 });
             }
-            if self.screen.failure.is_some() && self.terminal().is_tmux() {
+            if self.screen.failure.is_some()
+                && (self.terminal().is_tmux() || self.terminal().is_sheprd())
+            {
                 self.stale = true;
                 self.tmux_retry =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
@@ -569,108 +579,6 @@ impl CoreTerminalView {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Typing in the find bar or copy mode's prompt is the field's, not
-        // the terminal's.
-        if self.find_focused(window, cx) || self.copy_search_focused(window, cx) {
-            return;
-        }
-        if self.copy_mode_active() {
-            self.copy_mode_key(event, window, cx);
-            return;
-        }
-        let modifiers = event.keystroke.modifiers;
-        if event.keystroke.key == "escape" && self.cancel_paste() {
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // Cmd-C copies a selection, as the window's copy does a Herdr pane's.
-        // Ctrl-C does too only while `copy_on_select` is off, as in Herdr,
-        // where the highlight waits for that copy; a selection the release
-        // already copied must not stop Ctrl-C from interrupting the program.
-        let copies = if modifiers.platform {
-            !modifiers.control && !modifiers.shift
-        } else {
-            modifiers.control && (modifiers.shift || !self.look.copy_on_select)
-        };
-        if copies
-            && !modifiers.alt
-            && event.keystroke.key.eq_ignore_ascii_case("c")
-            && self.copy_selection()
-        {
-            self.announce_copy();
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        if self.remote
-            && modifiers.control
-            && !modifiers.platform
-            && !modifiers.shift
-            && !modifiers.alt
-            && !modifiers.function
-            && event.keystroke.key.eq_ignore_ascii_case("v")
-        {
-            self.paste_control_v(key_input(event, false), window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // Pasting reads the clipboard here, as the window does for a Herdr
-        // pane; the Herdr pane behind this one must not take it.
-        let has_text = || {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .is_some_and(|text| !text.is_empty())
-        };
-        if paste::pastes(
-            &event.keystroke,
-            cfg!(any(windows, target_os = "linux")),
-            has_text,
-        ) {
-            self.paste_clipboard(window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        // The window's own shortcuts keep working over the terminal.
-        self.held_keys.forget(&event.keystroke.key);
-        if modifiers.platform {
-            return;
-        }
-        // Typing ends a selection.
-        if self.selection.take().is_some() {
-            cx.notify();
-        }
-        let alt_keys = modifiers.alt
-            && self
-                .look
-                .option_as_alt
-                .sends_alt(cx.keyboard_layout().id(), crate::input::held_option_keys());
-        if !self.marked.is_empty() {
-            return;
-        }
-        // Printable text must bubble on: macOS calls the input handler only
-        // for a key nothing handled. The window ignores keys while this view
-        // holds focus, so none reach a Herdr 1 pane behind it. A program that
-        // asked for every key gets printable keys as key events instead.
-        let keys = self.screen.keys;
-        let input = key_input(event, alt_keys).or_else(|| {
-            keys.every_key
-                .then(|| keys::printable_key(&event.keystroke, event.is_held))
-                .flatten()
-        });
-        if let Some(input) = input {
-            let input = self
-                .held_keys
-                .press(&event.keystroke.key, input, keys.releases);
-            self.send(input);
-            window.prevent_default();
-            cx.stop_propagation();
-        }
-    }
-
     fn report_focus(&mut self, window: &Window) {
         let focused = self.focus.is_focused(window);
         if self.sent_focus != Some(focused) && !self.stale {
@@ -703,6 +611,7 @@ impl Focusable for CoreTerminalView {
 impl Render for CoreTerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.report_focus(window);
+        self.watch_blur(window, cx);
         let entity = cx.entity();
         let fitting = entity.clone();
         let mut highlights = self.find_highlights();
@@ -711,6 +620,10 @@ impl Render for CoreTerminalView {
         let find_bar = self.render_find(cx);
         let copy_badge = self.render_copy_mode(cx);
         let uploads = self.render_uploads(cx);
+        // One moment for both, so the composition stays on the cursor's row
+        // while the cells slide.
+        let now = crate::motion::now();
+        let composition = self.render_composition(now, cx);
         let link_rows = self.link_rows();
         let on_link = !link_rows.is_empty();
         let pane = self.pane;
@@ -718,7 +631,7 @@ impl Render for CoreTerminalView {
         let focus = self.focus.clone();
         let status = self.status();
         let selecting = self.press == Some(pointer::Press::Selecting);
-        let sliding = self.sliding(crate::motion::now());
+        let sliding = self.sliding(now);
         if sliding.is_some() {
             window.request_animation_frame();
         }
@@ -780,6 +693,7 @@ impl Render for CoreTerminalView {
                 )
                 .size_full(),
             )
+            .children(composition)
             .when(self.stale, |body| {
                 body.child(div().absolute().inset_0().bg(background.opacity(STALE_DIM)))
             })
@@ -854,6 +768,16 @@ impl Render for CoreTerminalView {
                     this.paste_clipboard(window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectAll, window, cx| {
+                    if !this.find_focused(window, cx)
+                        && !this.copy_search_focused(window, cx)
+                        && !this.copy_mode_active()
+                    {
+                        this.select_all(cx);
+                    }
+                }),
+            )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_files(paths, window, cx);
             }))
@@ -889,10 +813,9 @@ impl EntityInputHandler for CoreTerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let text: Vec<u16> = self.marked.encode_utf16().collect();
-        let range = range.start.min(text.len())..range.end.min(text.len());
-        *adjusted = Some(range.clone());
-        Some(String::from_utf16_lossy(&text[range]))
+        let (text, range) = crate::text_editing::utf16_slice(&self.marked, range);
+        *adjusted = Some(range);
+        Some(text.to_owned())
     }
 
     fn selected_text_range(
@@ -901,9 +824,11 @@ impl EntityInputHandler for CoreTerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.marked.encode_utf16().count();
         Some(UTF16Selection {
-            range: end..end,
+            range: crate::text_editing::composition_selection(
+                &self.marked,
+                self.marked_selection.as_ref(),
+            ),
             reversed: false,
         })
     }
@@ -913,8 +838,7 @@ impl EntityInputHandler for CoreTerminalView {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.marked.is_empty() {
-            self.marked.clear();
+        if self.clear_composition() {
             cx.notify();
         }
     }
@@ -926,8 +850,7 @@ impl EntityInputHandler for CoreTerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_marked = !self.marked.is_empty();
-        self.marked.clear();
+        let had_marked = self.clear_composition();
         if self.copy_mode_active() {
             self.copy_mode_text(text, window, cx);
             cx.notify();
@@ -945,33 +868,32 @@ impl EntityInputHandler for CoreTerminalView {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: Option<Range<usize>>,
+        selected: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Copy mode has no composition: a key it does not know types nothing.
+        if self.copy_mode_active() {
+            return;
+        }
+        // The composition shows at the cursor, so it brings back the live
+        // screen, as the typing it commits to does.
+        if !text.is_empty() && self.screen.history.offset != 0 {
+            self.scroll_history(0);
+        }
         self.marked = text.into();
+        self.marked_selection = selected;
         cx.notify();
     }
 
-    /// The cursor's cell, so the IME's candidate window opens beside it.
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let bounds = self.bounds?;
-        let cursor = self.screen.frame.as_ref()?.cursor.as_ref()?;
-        let origin = bounds.origin
-            + point(
-                px(f32::from(cursor.x) * self.look.cell_width),
-                px(f32::from(cursor.y) * self.look.cell_height),
-            );
-        Some(Bounds::new(
-            origin,
-            size(px(self.look.cell_width), px(self.look.cell_height)),
-        ))
+        self.composition_range(range, window, cx)
     }
 
     fn character_index_for_point(

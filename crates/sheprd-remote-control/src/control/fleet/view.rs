@@ -44,6 +44,67 @@ pub struct View {
     /// connected to it (`fleet::spread`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub online: Vec<String>,
+    /// The member id (hex) of the current Fleet v2 anchor as this computer's
+    /// daemon chose it (`fleet::spread`); absent on older daemons or before
+    /// the sync loop has placed the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    /// The member id (hex) this computer currently follows in the Fleet v2
+    /// sync tree (`fleet::spread`), when it is not the root anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_parent: Option<String>,
+    /// The member ids (hex) that currently keep an open inbound `follow`
+    /// stream directly to this computer (`fleet::spread`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followers: Vec<String>,
+    /// The relay endpoint URL last used by an active or recent tunnel with
+    /// each fleet host, keyed by host id (hex). Absent on older daemons.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub active_relays: std::collections::BTreeMap<String, String>,
+    /// This computer's log refuses changes because it is full, as its
+    /// daemon saw since it started. Absent when it is not, and on older
+    /// daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<FullView>,
+    /// Other members' logs start from checkpoints this one keeps refusing,
+    /// as its daemon saw since it started: the fleet split, and neither
+    /// side takes the other's changes. Absent when it has not, and on
+    /// older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitView>,
+    /// Since when, in Unix milliseconds, operations have waited here for
+    /// parents that never came. Absent until they waited long, and on
+    /// older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck_since_ms: Option<u64>,
+}
+
+/// The checkpoints a log keeps refusing.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SplitView {
+    /// The first refusal, in Unix milliseconds.
+    pub since_ms: u64,
+    /// The latest refusal, in Unix milliseconds.
+    pub last_ms: u64,
+    /// The checkpoint this log starts from, hex; none for a whole log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// The latest checkpoints refused, hex, at most eight.
+    pub others: Vec<String>,
+    /// Why the latest was refused.
+    pub reason: String,
+}
+
+/// Since when a log has refused changes for being full, and how often.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FullView {
+    /// The first refusal since the log last took a change, in Unix
+    /// milliseconds.
+    pub since_ms: u64,
+    /// The latest refusal, in Unix milliseconds.
+    pub last_ms: u64,
+    /// Changes refused since `since_ms`.
+    pub refusals: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -69,6 +130,12 @@ pub struct HostView {
     /// when the fleet lets it in there; through `relay-connect`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// The same machine on this device's local network,
+    /// `USER@d-ID.sheprd.invalid`, when the fleet lets it in there and its
+    /// signed record lists local addresses; also through `relay-connect`,
+    /// straight to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_target: Option<String>,
     /// The host's trusted SSH host keys (`TYPE BASE64`), from its signed
     /// record: used to match a fleet host against saved SSH profiles so one
     /// machine is not duplicated in the sidebar.
@@ -119,6 +186,14 @@ impl View {
                         .allowed(id, me)
                         .then(|| target(&host.intro.user, &host.record.route))
                         .flatten(),
+                    direct_target: state
+                        .allowed(id, me)
+                        .then(|| target(&host.intro.user, &host.record.route))
+                        .flatten()
+                        .filter(|_| !host.record.direct.is_empty())
+                        .and_then(|target| {
+                            sheprd_client::relay_host::direct_target_for_relay(&target)
+                        }),
                     ssh_host_keys: host.record.ssh_host_keys.clone(),
                     rev: host.record.rev,
                     held: host.held,
@@ -138,6 +213,13 @@ impl View {
             hosted: None,
             tunneled: Vec::new(),
             online: Vec::new(),
+            anchor: None,
+            follow_parent: None,
+            followers: Vec::new(),
+            active_relays: std::collections::BTreeMap::new(),
+            full: None,
+            split: None,
+            stuck_since_ms: None,
         }
     }
 }
@@ -155,3 +237,6 @@ fn target(user: &str, route: &str) -> Option<String> {
         sheprd_client::relay_host::host_name(&id)
     ))
 }
+
+#[cfg(test)]
+mod tests;

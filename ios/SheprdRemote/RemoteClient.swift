@@ -320,13 +320,13 @@ final class RemoteClient: Sendable {
     /// (`FETCH_WAIT` in the daemon's `sources.rs`), so that waits longer.
     func createWorkspace(_ request: NewWorkspaceRequest, bearer: String) async throws -> Created {
         let fetches = if case .pull = request.source { true } else { false }
-        return try await send("POST", "/api/v2/workspaces", body: request, bearer: bearer, timeout: fetches ? 100 : 30)
+        return try await send("POST", "/api/v2/workspaces", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: fetches ? 100 : 30)
     }
 
     /// Starts creating in the background: answers as soon as the request
     /// is checked. A computer too old for it answers 404.
     func startCreation(_ request: NewWorkspaceRequest, bearer: String) async throws -> CreationAccepted {
-        try await send("POST", "/api/v2/creations", body: request, bearer: bearer, timeout: 15)
+        try await send("POST", "/api/v2/creations", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: 15)
     }
 
     func creation(_ id: String, bearer: String) async throws -> CreationStatus {
@@ -334,7 +334,7 @@ final class RemoteClient: Sendable {
     }
 
     func startChat(_ request: NewChatRequest, workspace: String, bearer: String) async throws -> Created {
-        try await send("POST", "/api/v2/workspaces/\(Self.segment(workspace))/chats", body: request, bearer: bearer, timeout: 30)
+        try await send("POST", "/api/v2/workspaces/\(Self.segment(workspace))/chats", body: request.withOrigin(.phoneApp()), bearer: bearer, timeout: 30)
     }
 
     // MARK: Updates
@@ -557,6 +557,15 @@ final class RemoteClient: Sendable {
     }
 
     // MARK: Vault
+
+    private static func vaultRequestLimit(_ path: String) -> Int? {
+        switch path {
+        case "/api/v2/vault/sync": VaultSyncWire.maxPushBytes
+        case "/api/v2/vault/sync/pull", "/api/v2/vault/sync/ack": VaultSyncWire.maxQueryBytes
+        case "/api/v2/vault/lease": VaultSyncWire.maxLeaseBytes
+        default: nil
+        }
+    }
 
     /// Pending secret requests there, as the daemon parsed them. A computer
     /// too old for the vault answers 404.
@@ -921,6 +930,9 @@ final class RemoteClient: Sendable {
         if let timeout { request.timeoutInterval = timeout }
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
+            if let limit = Self.vaultRequestLimit(path), (request.httpBody?.count ?? 0) > limit {
+                throw VaultSyncWire.Failure.invalid
+            }
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let bearer {
@@ -944,9 +956,13 @@ final class RemoteClient: Sendable {
     private func decode<Answer: Decodable>(_ data: Data, _ response: URLResponse) throws -> Answer {
         guard let http = response as? HTTPURLResponse else { throw RemoteError.notHTTP }
         guard (200..<300).contains(http.statusCode) else {
-            let text = Refusal.text(status: http.statusCode, body: data)
+            let text = http.url?.path.contains("/vault/") == true
+                ? "Vault request refused" : Refusal.text(status: http.statusCode, body: data)
             log.error("\(PathFailure.route(http.url), privacy: .public) refused with \(http.statusCode): \(text, privacy: .public)")
             throw RemoteError.status(http.statusCode, text)
+        }
+        if Answer.self == LeaseGrant.self, data.count > VaultSyncWire.maxLeaseBytes {
+            throw VaultSyncWire.Failure.invalid
         }
         return try JSONDecoder().decode(Answer.self, from: data)
     }

@@ -4,7 +4,11 @@
 
 use super::{super::ActivityPanel, panel_id};
 use crate::{controls::Command, navigation::NavigationTarget, window::SheprdWindow};
-use gpui::{Context, Window};
+use crate::{
+    i18n::fl,
+    menu::{Page, WorkspaceAction},
+};
+use gpui::{App, Context, Point, Window};
 
 /// What a host's layout asks of the window. A device is named by its
 /// endpoint id; none means the selected one.
@@ -67,8 +71,24 @@ pub enum Action {
     Menu(Menu),
     /// An edit to the open new worktree dialog a layout draws itself.
     NewWorktree(NewWorktreeEdit),
+    /// Opens the new worktree dialog from this workspace, its first prompt
+    /// written and its host chosen, as the Agent View's composer asks.
+    NewWorktreeFor {
+        endpoint: Option<String>,
+        workspace: String,
+        host: Option<String>,
+        prompt: String,
+    },
+    /// Starts a chat in the focused workspace with the agent its tab strip's
+    /// Agent button would pick.
+    NewChat,
     /// Opens the pull request the build's worktree is for.
     OpenBuildPullRequest,
+    /// Opens a workspace's pull request, as its row's badge names it.
+    OpenPullRequest {
+        endpoint: Option<String>,
+        workspace: String,
+    },
     /// Opens the Details pane's default-branch CI on GitHub: its runs, or
     /// the listed check at this index.
     OpenMainCi(Option<usize>),
@@ -96,10 +116,20 @@ pub enum Action {
     /// Resizes the sidebar as its edge is dragged: `dx` pixels from where the
     /// press was. A double press puts back the default width.
     SidebarWidth { phase: Drag, dx: f32 },
+    /// Keeps this many pixels free at the header's end, where the host floats
+    /// its layout switcher.
+    HeaderTrailing(f32),
+    /// Stars or unstars the agent the list shows as `pane` on its host.
+    ToggleFavorite {
+        endpoint: Option<String>,
+        pane: String,
+    },
     /// Switches the agents list between grouped and by priority.
     ToggleAgentSort,
     /// Toggles `[sidebar] merge_hosts` across Classic and Moonframe layouts.
     ToggleMergeHosts,
+    /// Sets `[sidebar] merge_hosts` directly to a chosen grouping mode.
+    SetMergeHosts(crate::config::MergeHosts),
     /// Opens the usage panel of the provider with this id, as a click on
     /// its status bar segment does.
     Usage(String),
@@ -189,6 +219,20 @@ impl SheprdWindow {
         })
     }
 
+    /// The pull request a workspace's row shows, by its address: a closed
+    /// project's is the one saved with it.
+    fn hosted_pull_request_url(&self, endpoint: &str, workspace: &str, cx: &App) -> Option<String> {
+        let index = self.endpoints.iter().position(|e| e.id == endpoint)?;
+        let sessions = self.sidebar_sessions(index, cx);
+        let session = sessions.merged();
+        let workspace = session.workspaces.iter().find(|w| w.id == workspace)?;
+        self.endpoint_pr_view(index)
+            .and_then(|view| self.cached_workspace_pr(&view, workspace))
+            .map(|pr| pr.url)
+            .filter(|url| !url.is_empty())
+            .or_else(|| self.cached_pr_url(index, endpoint, workspace, cx))
+    }
+
     /// Does what a host's layout asked. An id no longer shown is ignored: it
     /// came from a state a moment old.
     pub(crate) fn hosted_action(
@@ -219,6 +263,12 @@ impl SheprdWindow {
             Action::DevicePickerKey(key) => self.hosted_picker_key(&key, window, cx),
             Action::DevicesOverview => self.open_devices_overview(window, cx),
             Action::NewWorktree(edit) => self.hosted_new_worktree_edit(edit, window, cx),
+            Action::NewWorktreeFor {
+                endpoint,
+                workspace,
+                host,
+                prompt,
+            } => self.new_worktree_for(endpoint, &workspace, host, prompt, window, cx),
             #[cfg(feature = "moonframe")]
             Action::CreateProjectGroup(name) => self.create_project_group(&name, cx),
             #[cfg(feature = "moonframe")]
@@ -266,6 +316,25 @@ impl SheprdWindow {
                     && !self.is_closed_project_row(crate::endpoint::LOCAL, &target, cx)
                 {
                     self.move_workspace_to(&workspace, &target, after, cx);
+                }
+            }
+            Action::NewChat => {
+                let agents = self.chat_agents();
+                let now = std::time::SystemTime::now();
+                match self.suggested_chat_agent(&agents, now) {
+                    Some(pick) => self.start_suggested_chat_or_flash(pick.chosen, cx),
+                    None => self.command(Command::Tab, window, cx),
+                }
+            }
+            Action::OpenPullRequest {
+                endpoint,
+                workspace,
+            } => {
+                if let Some(url) = self
+                    .hosted_endpoint(endpoint)
+                    .and_then(|endpoint| self.hosted_pull_request_url(&endpoint, &workspace, cx))
+                {
+                    cx.open_url(&url);
                 }
             }
             Action::OpenBuildPullRequest => {
@@ -325,6 +394,17 @@ impl SheprdWindow {
                 window.focus(&self.focus, cx);
             }
             Action::SidebarWidth { phase, dx } => self.drag_sidebar_edge(phase, dx, window, cx),
+            Action::HeaderTrailing(width) => {
+                if self.switcher_room != width {
+                    self.switcher_room = width;
+                    cx.notify();
+                }
+            }
+            Action::ToggleFavorite { endpoint, pane } => {
+                if let Some(endpoint) = self.hosted_endpoint(endpoint) {
+                    self.toggle_listed_favorite(&endpoint, &pane, cx);
+                }
+            }
             Action::ToggleAgentSort => {
                 self.agent_sort = self.agent_sort.toggled();
                 self.agent_sort_modified = true;
@@ -336,6 +416,11 @@ impl SheprdWindow {
                     self.toggle_merge_hosts(cx);
                 }
             }
+            Action::SetMergeHosts(mode) => {
+                if self.config.features.moonframe_layouts {
+                    self.set_merge_hosts(mode, cx);
+                }
+            }
             Action::ToggleDevice(id) => self.toggle_device(&id, cx),
             Action::Usage(id) => self.open_hosted_usage(&id, pointer.x, window, cx),
             Action::UsageRefresh => self.refresh_hosted_usage(cx),
@@ -344,6 +429,66 @@ impl SheprdWindow {
                     self.toggle_repository(&endpoint, &key, cx);
                 }
             }
+        }
+    }
+
+    /// Opens `workspace`'s new worktree dialog, as its menu's "New worktree"
+    /// row does, then writes `prompt` and picks `host` there. The form is
+    /// opened for that workspace itself, not for whichever one has focus,
+    /// and a draft already open is raised and kept rather than replaced.
+    fn new_worktree_for(
+        &mut self,
+        endpoint: Option<String>,
+        workspace: &str,
+        host: Option<String>,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.luau_new_worktree_open() {
+            // Raises the draft, as the New worktree shortcut does.
+            self.open_new_worktree(window, cx);
+            self.show_flash(
+                crate::window::Flash::warning(fl!("worktree-prompt-draft-open")),
+                cx,
+            );
+            return;
+        }
+        let Some(endpoint) = self.hosted_endpoint(endpoint) else {
+            return;
+        };
+        // A closed project has no daemon space to make a worktree from until
+        // it opens, which takes a round trip: open it and say so.
+        if self.is_closed_project_row(&endpoint, workspace, cx) {
+            self.activate_sidebar_workspace(&endpoint, workspace, window, cx);
+            self.show_flash(
+                crate::window::Flash::warning(fl!("worktree-prompt-project-opening")),
+                cx,
+            );
+            return;
+        }
+        // Selecting a host swaps in its live state at once, so the dialog
+        // checks and targets `workspace` from that host's own snapshot.
+        if !self.select_endpoint(&endpoint, cx) {
+            return;
+        }
+        self.open_workspace_dialog_for(
+            workspace,
+            WorkspaceAction::NewWorktree,
+            Point::default(),
+            window,
+            cx,
+        );
+        // The standalone window moves the form into its own draft, which is
+        // what the edits below fill in.
+        if !self.luau_new_worktree_open() {
+            return;
+        }
+        if !prompt.trim().is_empty() {
+            self.hosted_new_worktree_edit(NewWorktreeEdit::Prompt(prompt), window, cx);
+        }
+        if let Some(host) = host.filter(|host| *host != endpoint) {
+            self.hosted_new_worktree_edit(NewWorktreeEdit::Host(host), window, cx);
         }
     }
 
@@ -360,6 +505,17 @@ impl SheprdWindow {
                         .is_some_and(|listed| listed.id == endpoint)
             })
             .map(|(_, agent)| agent.target())
+    }
+
+    fn toggle_listed_favorite(&mut self, endpoint: &str, id: &str, cx: &mut Context<Self>) {
+        let found = self.panel_agents().into_iter().find_map(|(index, agent)| {
+            let listed = self.endpoints.get(index)?;
+            (agent.id() == id && listed.id == endpoint)
+                .then(|| Some((agent.favorite_key()?, self.favorite_agent(index, &agent))))?
+        });
+        if let Some((key, favorite)) = found {
+            crate::agent_favorites::AgentFavorites::set(cx, endpoint, key, !favorite);
+        }
     }
 
     /// Shows the agent the agents list lists as `id` on `endpoint`, as a click
@@ -386,7 +542,7 @@ impl SheprdWindow {
     fn hosted_menu(
         &mut self,
         menu: Menu,
-        anchor: gpui::Point<gpui::Pixels>,
+        anchor: Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -396,8 +552,7 @@ impl SheprdWindow {
                     match self.listed_agent_target(&endpoint, &pane) {
                         Some(target @ crate::sidebar::AgentTarget::Core { .. }) => {
                             self.open_core_agent_menu(&endpoint, &target, anchor, window, cx);
-                            self.menu.opening_right_click =
-                                self.menu.page == Some(crate::menu::Page::CoreMenu);
+                            self.menu.opening_right_click = self.menu.page == Some(Page::CoreMenu);
                         }
                         _ => self.open_agent_menu(&endpoint, &pane, anchor, window, cx),
                     }
@@ -426,8 +581,7 @@ impl SheprdWindow {
                     return;
                 }
                 self.open_workspace_menu(&workspace, anchor, window, cx);
-                self.menu.opening_right_click =
-                    self.menu.page == Some(crate::menu::Page::Workspace);
+                self.menu.opening_right_click = self.menu.page == Some(Page::Workspace);
             }
         }
     }

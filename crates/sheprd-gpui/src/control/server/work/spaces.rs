@@ -6,6 +6,7 @@ use super::{
     super::{Watches, not_found, socket, window_for},
     find,
 };
+use crate::control::sanitize_daemon_message;
 use crate::{
     NavigationTarget, SheprdWindow,
     browser::Scope,
@@ -46,6 +47,8 @@ pub(super) struct CreateArgs {
     pub(super) label: Option<String>,
     pub(super) backend: Option<TerminalBackend>,
     pub(super) focus: bool,
+    /// The host to create on, by ID or label; absent, the caller's.
+    pub(super) host: Option<String>,
 }
 
 struct Plan {
@@ -397,10 +400,29 @@ struct CapturedTarget {
     default_cwd: Option<String>,
 }
 
+/// The host and default folder of a new space: the caller's own host and
+/// workspace folder, else the window's selected host and front workspace.
+/// A named `host` other than the caller's takes the space there instead,
+/// starting in `--cwd` or the host's default folder.
 fn capture_target(
     view: &SheprdWindow,
     caller: &Caller,
+    host: Option<&str>,
 ) -> Result<(usize, CapturedTarget), Response> {
+    if let Some(host) = host {
+        let index = super::host_index(view, host)?;
+        let own = find(view, caller).is_ok_and(|found| found.index == index);
+        if !own {
+            return Ok((
+                index,
+                CapturedTarget {
+                    endpoint_id: view.endpoints[index].id.clone(),
+                    caller_ws: None,
+                    default_cwd: None,
+                },
+            ));
+        }
+    }
     let caller_addressed = caller.workspace_id.is_some()
         || caller.terminal_id.is_some()
         || caller.pane_id.is_some()
@@ -446,7 +468,7 @@ fn prepare_or_probe(
     args: &CreateArgs,
     cx: &App,
 ) -> Result<PrepareResult, Response> {
-    let (index, target) = capture_target(view, caller)?;
+    let (index, target) = capture_target(view, caller, args.host.as_deref())?;
     let caller_ref = target
         .caller_ws
         .as_ref()
@@ -517,7 +539,7 @@ fn prepare(
     args: CreateArgs,
     cx: &App,
 ) -> Result<(Plan, Option<String>), Response> {
-    let (_, target) = capture_target(view, caller)?;
+    let (_, target) = capture_target(view, caller, args.host.as_deref())?;
     prepare_for_target(view, target, args, cx)
 }
 
@@ -538,6 +560,10 @@ fn unavailable_error(
             ErrorCode::Unsupported,
             "Herdr 2 (herdr-core) is not available on this host",
         ),
+        Some(TerminalBackend::Sheprd) => Response::error(
+            ErrorCode::Unsupported,
+            "Sheprd daemon is not available on this host",
+        ),
         Some(TerminalBackend::Herdr) => {
             if view.live_at(index).herdr_1_unavailable() {
                 Response::error(
@@ -550,7 +576,7 @@ fn unavailable_error(
         }
         None => Response::error(
             ErrorCode::Failed,
-            "No terminal backend (Herdr 1, Herdr 2, or tmux) is available on this host",
+            "No terminal backend (Herdr 1, Herdr 2, tmux, or Sheprd) is available on this host",
         ),
     }
 }
@@ -876,32 +902,6 @@ struct ParsedHerdr {
 fn clean_daemon_field(text: &str, max_bytes: usize) -> Option<String> {
     (!text.is_empty() && text.len() <= max_bytes && !text.chars().any(char::is_control))
         .then(|| text.to_owned())
-}
-
-/// Removes all control characters (including ANSI/OSC/CSI escapes) and bounds
-/// length so untrusted daemon diagnostics cannot inject escape sequences into
-/// a caller's terminal.
-fn sanitize_daemon_message(text: &str, max_bytes: usize) -> String {
-    let mut cleaned = String::with_capacity(text.len().min(max_bytes));
-    for ch in text.chars() {
-        let ch = if matches!(ch, '\n' | '\r' | '\t') {
-            ' '
-        } else if ch.is_control() {
-            continue;
-        } else {
-            ch
-        };
-        if cleaned.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        cleaned.push(ch);
-    }
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        "Daemon refused the request".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }
 
 fn parse_herdr_created(response: &Value) -> Option<ParsedHerdr> {

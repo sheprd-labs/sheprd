@@ -129,6 +129,7 @@ class RootNavigation private constructor(saved: Saved) {
 
     var showPair by mutableStateOf(saved.showPair)
     var showDeployServer by mutableStateOf(saved.showDeployServer)
+    var showSshInstall by mutableStateOf(saved.showSshInstall)
     var showVoice by mutableStateOf(saved.showVoice)
     var showAccount by mutableStateOf(saved.showAccount)
         private set
@@ -155,6 +156,15 @@ class RootNavigation private constructor(saved: Saved) {
     /** Replaces the whole stack with [route], as the split layout's detail pane does. */
     fun replace(route: DetailRoute) {
         entries = listOf(DetailEntry(nextId++, route))
+    }
+
+    /**
+     * Shows [route] in place of the front screen [id], which stays the same entry:
+     * Back goes where it went before. Does nothing once another screen is in front.
+     */
+    fun swap(id: Long, route: DetailRoute) {
+        val front = entries.lastOrNull()?.takeIf { it.id == id } ?: return
+        entries = entries.dropLast(1) + DetailEntry(front.id, route)
     }
 
     fun pop(): Boolean {
@@ -238,6 +248,7 @@ class RootNavigation private constructor(saved: Saved) {
         nextId = nextId,
         showPair = showPair,
         showDeployServer = showDeployServer,
+        showSshInstall = showSshInstall,
         showVoice = showVoice,
         showAccount = showAccount,
         accountExpanded = accountExpanded,
@@ -259,6 +270,7 @@ class RootNavigation private constructor(saved: Saved) {
         val nextId: Long = 0,
         val showPair: Boolean = false,
         val showDeployServer: Boolean = false,
+        val showSshInstall: Boolean = false,
         val showVoice: Boolean = false,
         val showAccount: Boolean = false,
         val accountExpanded: Boolean = false,

@@ -70,6 +70,16 @@ impl Here {
         self.held.as_deref().unwrap_or_default()
     }
 
+    /// Replaces or clears the held message set aside while the sign-in asks.
+    pub(in crate::chat) fn set_held(&mut self, text: String) {
+        self.held = (!text.trim().is_empty()).then_some(text);
+    }
+
+    /// Clears the held message set aside while the sign-in asks.
+    pub(in crate::chat) fn clear_held(&mut self) {
+        self.held = None;
+    }
+
     #[cfg(test)]
     pub(in crate::chat) fn started(&self) -> Option<&Started> {
         self.started.as_ref()
@@ -206,13 +216,13 @@ impl SheprdWindow {
                 let typed = composer.read(cx).text().to_owned();
                 if asking {
                     pane.sign_in.held = Some(typed).filter(|typed| !typed.is_empty());
-                    texts.push((composer, String::new()));
+                    texts.push((composer, String::new(), asking));
                 } else {
                     if !typed.is_empty() {
                         pane.error = Some(fl!("chat-sign-in-cleared"));
                     }
                     let held = pane.sign_in.held.take().unwrap_or_default();
-                    texts.push((composer, held));
+                    texts.push((composer, held, asking));
                 }
             }
             let ChatPane {
@@ -227,8 +237,12 @@ impl SheprdWindow {
             }
             steps.push(step);
         }
-        for (composer, text) in texts {
-            composer.update(cx, |input, cx| input.set_text_at(&text, text.len(), cx));
+        for (composer, text, asking) in texts {
+            composer.update(cx, |input, cx| {
+                input.reset_history(false);
+                input.set_text_at(&text, text.len(), cx);
+                input.reset_history(!asking);
+            });
         }
         for step in steps {
             if let Some(code) = step.copy {

@@ -19,8 +19,8 @@ use std::{net::SocketAddr, sync::Arc};
 
 mod reach;
 pub use reach::{
-    fetch_info, first_reachable, reach, reach_listen, reach_listen_info, reach_pinned, reach_share,
-    reach_with_info,
+    Reached, fetch_info, first_reachable, reach, reach_listen, reach_listen_info,
+    reach_listen_or_socket, reach_pinned, reach_share, reach_with_info,
 };
 
 /// Why reaching a relay, or a step on it, failed.
@@ -393,12 +393,12 @@ impl Listener {
         let mut recv = self.recv.lock().await;
         tokio::select! {
             error = self.connection.closed() => error.into(),
-            reset = recv.received_reset() => match reset {
-                Ok(Some(code)) if code == quinn::VarInt::from_u32(wire::code::REPLACED) => {
+            result = recv.read_chunk(1, true) => match result {
+                Err(quinn::ReadError::Reset(code)) if code == quinn::VarInt::from_u32(wire::code::REPLACED) => {
                     Error::Replaced
                 }
-                Ok(Some(code)) if is_banned_code(code) => Error::Banned(UNEXPLAINED),
-                Err(quinn::ResetError::ConnectionLost(error)) => error.into(),
+                Err(quinn::ReadError::Reset(code)) if is_banned_code(code) => Error::Banned(UNEXPLAINED),
+                Err(quinn::ReadError::ConnectionLost(error)) => error.into(),
                 Ok(_) | Err(_) => Error::ListenEnded,
             },
         }

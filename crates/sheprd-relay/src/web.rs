@@ -15,6 +15,8 @@
 //!   with a link-preview card, naming the card to previewers, and the card.
 //! - `GET /install/{route}/{secret}…`: install links, when turned on
 //!   ([`crate::install`]).
+//! - `POST /hooks/{route}/{secret}/h/{token}`: webhooks, when turned on
+//!   ([`crate::hooks`]).
 //! - `GET /healthz`: for uptime checks.
 //!
 //! The dashboard is merged in from [`crate::dashboard`].
@@ -25,7 +27,7 @@ use crate::{
     bucket::Outcome,
     endpoint::{Info, PROTOCOL},
     hub::{Accepted, Hub},
-    metrics::{Dial, Kind, Listen, Offense, Refused},
+    metrics::{Dial, HandshakeFailure, Kind, Listen, Offense, RateLimited, Refused, Stage},
     socket::{self, FromListener, Hello, NONCE_LEN, ToPeer},
     splice::{Peer, code, splice},
     wire::{INVITATION_ID_LEN, Status},
@@ -47,7 +49,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// Control messages are small: a full set of dial keys is under 4 KiB.
 const MAX_CONTROL: usize = 8 * 1024;
@@ -85,6 +87,8 @@ pub struct Shared {
     pub share_viewer: bool,
     /// Serves install links ([`crate::install`]); only with a public name.
     pub install_links: bool,
+    /// Takes webhooks ([`crate::hooks`]); only with a public name.
+    pub webhooks: bool,
     /// What `/v1/info` says about QUIC, when it runs.
     pub quic: Option<crate::endpoint::QuicInfo>,
     pub source: Source,
@@ -105,16 +109,30 @@ impl Shared {
                 .next_back()
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.rsplit(',').next()),
-            Source::Header(name) => headers.get(name).and_then(|value| value.to_str().ok()),
+            Source::Header(name) => headers
+                .get_all(name)
+                .iter()
+                .next_back()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|v| v.rsplit(',').next()),
         };
         given
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or_else(|| peer.ip())
+            .unwrap_or_else(|| {
+                if matches!(self.source, Source::Header(_)) {
+                    static WARN: std::sync::Once = std::sync::Once::new();
+                    WARN.call_once(|| {
+                        tracing::warn!("missing or invalid client IP header; using peer")
+                    });
+                }
+                peer.ip()
+            })
     }
 }
 
 /// The relay's own routes, without the dashboard.
-pub fn router(shared: Shared) -> Router {
+pub fn router(mut shared: Shared) -> Router {
+    shared.install_links &= shared.hub.access.requires_token();
     // The sockets refuse a browser on another site before anything is
     // counted: otherwise any web page could open them from its visitors'
     // browsers, earn their addresses bans, and hold listener slots.
@@ -129,6 +147,9 @@ pub fn router(shared: Shared) -> Router {
         .merge(sockets);
     if shared.install_links && shared.public_host.is_some() {
         router = router.merge(crate::install::routes());
+    }
+    if shared.webhooks && shared.public_host.is_some() {
+        router = router.merge(crate::hooks::serve::routes());
     }
     if shared.share_viewer {
         router = router
@@ -158,9 +179,67 @@ fn id(text: &str) -> Option<[u8; INVITATION_ID_LEN]> {
         .then_some(decoded)
 }
 
+// Keep the permit until Hyper drops its last buffer, not just until the
+// handler returns. Cloning a response must not copy the stored object.
+struct Fetch {
+    data: Arc<[u8]>,
+    _permit: crate::hub::Permit,
+}
+impl AsRef<[u8]> for Fetch {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+fn fetch(
+    shared: &Shared,
+    address: IpAddr,
+    data: Arc<[u8]>,
+) -> Result<axum::body::Bytes, StatusCode> {
+    let permit = shared
+        .hub
+        .admit(address, Kind::Dial)
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    Ok(axum::body::Bytes::from_owner(Fetch {
+        data,
+        _permit: permit,
+    }))
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn stored_body_is_shared_and_counted_until_last_write() {
+    let limits = crate::Limits {
+        max_connections: 1,
+        ..crate::Limits::default()
+    };
+    let shared = Shared {
+        hub: Arc::new(Hub::new(limits, crate::hub::Access::Open)),
+        source: Source::Peer,
+        public_host: None,
+        quic: None,
+        install_links: false,
+        webhooks: false,
+        share_viewer: true,
+    };
+    let ip = IpAddr::from([203, 0, 113, 7]);
+    let data: Arc<[u8]> = vec![1; 1024].into();
+    let Ok(stored) = fetch(&shared, ip, data.clone()) else {
+        panic!("first fetch refused")
+    };
+    assert_eq!(stored.as_ptr(), data.as_ptr());
+    assert!(fetch(&shared, ip, data.clone()).is_err());
+    drop(stored);
+    assert!(fetch(&shared, ip, data).is_ok());
+}
+
 /// Whether `address` may make another fetch now, counted as a dial.
 fn allowed(shared: &Shared, address: IpAddr) -> bool {
-    match shared.hub.allow_dial(address) {
+    let outcome = shared.hub.allow_dial(address);
+    if outcome != Outcome::Allowed {
+        shared.hub.metrics.signals.rate_limited(RateLimited::Dial);
+    }
+    match outcome {
         Outcome::Allowed => true,
         Outcome::Limited => {
             shared.hub.offend(address, Offense::Limited);
@@ -218,7 +297,10 @@ async fn card(
             ("x-content-type-options", "nosniff"),
             ("content-security-policy", "default-src 'none'"),
         ],
-        png.to_vec(),
+        match fetch(&shared, address, png) {
+            Ok(bytes) => bytes,
+            Err(code) => return code.into_response(),
+        },
     )
         .into_response()
 }
@@ -250,7 +332,10 @@ async fn invitation(
             ("x-content-type-options", "nosniff"),
             ("x-robots-tag", "noindex, nofollow"),
         ],
-        sealed.to_vec(),
+        match fetch(&shared, address, sealed) {
+            Ok(bytes) => bytes,
+            Err(code) => return code.into_response(),
+        },
     )
         .into_response()
 }
@@ -281,7 +366,10 @@ async fn snapshot(
             ("x-robots-tag", "noindex, nofollow"),
             ("content-security-policy", "default-src 'none'"),
         ],
-        sealed.to_vec(),
+        match fetch(&shared, address, sealed) {
+            Ok(bytes) => bytes,
+            Err(code) => return code.into_response(),
+        },
     )
         .into_response()
 }
@@ -294,29 +382,40 @@ async fn refuse_cross_site(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-async fn info(State(shared): State<Shared>) -> Json<Info> {
+#[derive(serde::Serialize)]
+struct ServerInfo {
+    #[serde(flatten)]
+    info: Info,
+    max_frame: usize,
+}
+
+async fn info(State(shared): State<Shared>) -> Json<ServerInfo> {
     let max_static = shared.hub.static_share_max_secs();
-    Json(Info {
-        cards: shared.share_viewer && shared.public_host.is_some(),
-        install_links: shared.install_links && shared.public_host.is_some(),
-        invitations: shared.share_viewer,
-        share_viewer: shared.share_viewer,
-        static_share_max_secs: (shared.share_viewer && max_static > 0).then_some(max_static),
-        listen_token: shared.hub.access.requires_token(),
-        protocol: PROTOCOL,
-        quic: shared.quic.clone(),
-        // The major and minor version only: enough for a client to tell
-        // what it talks to, not an exact build to look up flaws for.
-        version: concat!(
-            env!("CARGO_PKG_VERSION_MAJOR"),
-            ".",
-            env!("CARGO_PKG_VERSION_MINOR")
-        )
-        .to_owned(),
-        websocket: shared.public_host.is_some(),
-        web: shared.hub.web_zone().map(|zone| crate::endpoint::WebInfo {
-            zone: zone.to_string(),
-        }),
+    Json(ServerInfo {
+        max_frame: shared.hub.limits.max_frame,
+        info: Info {
+            cards: shared.share_viewer && shared.public_host.is_some(),
+            install_links: shared.install_links && shared.public_host.is_some(),
+            webhooks: shared.webhooks && shared.public_host.is_some(),
+            invitations: shared.share_viewer,
+            share_viewer: shared.share_viewer,
+            static_share_max_secs: (shared.share_viewer && max_static > 0).then_some(max_static),
+            listen_token: shared.hub.access.requires_token(),
+            protocol: PROTOCOL,
+            quic: shared.quic.clone(),
+            // The major and minor version only: enough for a client to tell
+            // what it talks to, not an exact build to look up flaws for.
+            version: concat!(
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                ".",
+                env!("CARGO_PKG_VERSION_MINOR")
+            )
+            .to_owned(),
+            websocket: shared.public_host.is_some(),
+            web: shared.hub.web_zone().map(|zone| crate::endpoint::WebInfo {
+                zone: zone.to_string(),
+            }),
+        },
     })
 }
 
@@ -334,7 +433,10 @@ pub async fn refuse_banned(State(shared): State<Shared>, request: Request, next:
         .ok()
         .map(|info| info.0);
     let request = Request::from_parts(parts, body);
-    let accepting = request.uri().path().starts_with("/v1/accept/");
+    // A webhook sender's address is shared by everyone it sends for, so one
+    // banned for limits alone still delivers.
+    let path = request.uri().path();
+    let accepting = path.starts_with("/v1/accept/") || path.starts_with("/hooks/");
     let banned = peer
         .map(|peer| shared.address(peer, request.headers()))
         .filter(|address| {
@@ -347,10 +449,22 @@ pub async fn refuse_banned(State(shared): State<Shared>, request: Request, next:
     if let Some(address) = banned
         && request.uri().path() != "/healthz"
     {
-        shared.hub.metrics.refuse(Refused::Banned);
+        let kind = socket_kind(request.uri().path());
+        shared.hub.metrics.refuse(kind, Refused::Banned);
         return refused(&shared.hub, address, Refused::Banned);
     }
     next.run(request).await
+}
+
+/// What the socket at `path` is for, or `None` for a plain request.
+fn socket_kind(path: &str) -> Option<Kind> {
+    let route = path.strip_prefix("/v1/")?;
+    match route.split('/').next()? {
+        "accept" => Some(Kind::Accept),
+        "dial" => Some(Kind::Dial),
+        "listen" => Some(Kind::Listen),
+        _ => None,
+    }
 }
 
 /// The answer for `address` refused for `reason`. A ban also says why and
@@ -401,34 +515,38 @@ async fn challenge(
             version: PROTOCOL,
         };
         if !send(socket, &challenge).await {
-            return None;
+            return Err(HandshakeFailure::Closed);
         }
         loop {
             match socket.recv().await {
                 Some(Ok(Message::Text(text))) => {
-                    let hello = serde_json::from_str(&text).ok();
-                    if hello.is_none() {
+                    return serde_json::from_str::<Hello>(&text).map_err(|_| {
                         hub.offend(address, Offense::Malformed);
-                    }
-                    return hello;
+                        HandshakeFailure::Malformed
+                    });
                 }
                 Some(Ok(Message::Binary(_))) => {
                     hub.offend(address, Offense::Malformed);
-                    return None;
+                    return Err(HandshakeFailure::Malformed);
                 }
                 // Axum automatically responds to pings; control frames do
                 // not replace the hello or extend its absolute deadline.
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                    return Err(HandshakeFailure::Closed);
+                }
             }
         }
     };
     // Bound the send as well as the receive, including a stream of pings.
-    timeout(HELLO_TIMEOUT, exchange)
+    let started = Instant::now();
+    let answered = timeout(HELLO_TIMEOUT, exchange)
         .await
-        .ok()
-        .flatten()
-        .map(|hello| (nonce, hello))
+        .unwrap_or(Err(HandshakeFailure::Timeout));
+    hub.metrics
+        .signals
+        .handshake(started.elapsed(), answered.as_ref().err().copied());
+    answered.ok().map(|hello| (nonce, hello))
 }
 
 async fn listen(
@@ -484,13 +602,17 @@ async fn serve_listener(mut socket: WebSocket, hub: Arc<Hub>, address: IpAddr, h
     // a silent connection.
     let mut ping = tokio::time::interval(PING_INTERVAL.min(silence / 3));
     ping.reset();
-    let mut heard = tokio::time::Instant::now();
+    let mut heard = Instant::now();
     loop {
         tokio::select! {
             incoming = registration.incoming.recv() => {
                 let Some(incoming) = incoming else {
-                    hub.metrics.listen(Listen::Replaced);
-                    return close_within(socket, code::REPLACED, silence).await;
+                    let code = match (&mut registration.removed).await {
+                        Ok(crate::hub::Removal::Banned) => code::BANNED,
+                        Ok(crate::hub::Removal::Revoked) => code::REFUSED,
+                        Err(_) => { hub.metrics.listen(Listen::Replaced); code::REPLACED }
+                    };
+                    return close_within(socket, code, silence).await;
                 };
                 let message = match incoming.visitor {
                     Some(visitor) => ToPeer::IncomingWeb {
@@ -507,9 +629,9 @@ async fn serve_listener(mut socket: WebSocket, hub: Arc<Hub>, address: IpAddr, h
                 }
             }
             frame = socket.recv() => match frame {
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = tokio::time::Instant::now(),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = Instant::now(),
                 Some(Ok(Message::Text(text))) => {
-                    heard = tokio::time::Instant::now();
+                    heard = Instant::now();
                     let message = serde_json::from_str::<FromListener>(&text)
                         .ok()
                         .and_then(|message| Some((message.decode()?, message.id().cloned())));
@@ -530,6 +652,7 @@ async fn serve_listener(mut socket: WebSocket, hub: Arc<Hub>, address: IpAddr, h
             },
             _ = ping.tick() => {
                 if heard.elapsed() >= silence {
+                    hub.metrics.signals.timed_out(Stage::ListenerSilence);
                     return close_within(socket, code::IDLE, silence).await;
                 }
                 let ping = socket.send(Message::Ping(Default::default()));
@@ -605,8 +728,15 @@ async fn serve_dialer(
     {
         return;
     }
-    let _held = (accepted.permit, accepted.window);
-    splice(Peer::Socket(Box::new(socket)), accepted.peer, session).await;
+    let _held = accepted.permit;
+    let windows = [None, accepted.window];
+    splice(
+        Peer::Socket(Box::new(socket)),
+        accepted.peer,
+        session,
+        windows,
+    )
+    .await;
 }
 
 /// Answers a dial that will not go through, then closes.
@@ -684,5 +814,18 @@ async fn close(mut socket: WebSocket, code: u16) {
         code,
         reason: "".into(),
     };
-    let _ = socket.send(Message::Close(Some(frame))).await;
+    // Read the close reply before dropping TCP, even when a control
+    // message was in flight. Never let a silent peer retain a permit.
+    let handshake = async {
+        // A malformed handshake may not even speak WebSocket; there is
+        // no session data to drain, so release that slot immediately.
+        if socket.send(Message::Close(Some(frame))).await.is_ok() && code != code::PROTOCOL {
+            while let Some(Ok(message)) = socket.recv().await {
+                if matches!(message, Message::Close(_)) {
+                    break;
+                }
+            }
+        }
+    };
+    let _ = timeout(Duration::from_secs(1), handshake).await;
 }

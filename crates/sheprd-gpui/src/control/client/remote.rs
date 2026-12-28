@@ -247,34 +247,45 @@ fn status_text(enabled: bool, status: Option<&Status>, error: Option<&str>) -> S
             .map(|(relay, status)| relay_line(relay, status)),
     );
     if let Some(web) = status.web.as_deref() {
-        lines.push(web_line(web));
+        lines.push(web_line("Web share", web));
+    }
+    if let Some(hooks) = status.hooks.as_deref() {
+        lines.push(web_line("Webhooks", hooks));
     }
     lines.join("\n")
 }
 
-/// The web share (`[remote] web_share`): where browsers reach the web app,
-/// or why they cannot yet.
-fn web_line(web: &sheprd_remote_control::control::WebShareState) -> String {
+/// The web share (`[remote] web_share`) or webhooks (`[remote] webhooks`),
+/// as `what`: where they are reached, or why they cannot be yet.
+fn web_line(what: &str, web: &sheprd_remote_control::control::WebShareState) -> String {
     use sheprd_remote_control::control::WebShareState;
     match web {
-        WebShareState::Waiting => "Web share: waiting for the first relay".to_owned(),
+        WebShareState::Waiting => format!("{what}: waiting for the first relay"),
         WebShareState::NoZone { relay } => {
-            format!("Web share: {relay} offers no web shares")
+            let missing = if what == "Webhooks" {
+                "does not take webhooks"
+            } else {
+                "offers no web shares"
+            };
+            format!("{what}: {relay} {missing}")
         }
-        WebShareState::Issuing { url } => format!("Web share: {url} — getting its certificate"),
+        WebShareState::Issuing { url } => format!("{what}: {url} — getting its certificate"),
         WebShareState::Ready {
             url,
             warning: Some(warning),
             ..
-        } => format!("Web share: {url} — warning: {warning}"),
-        WebShareState::Ready { url, .. } => format!("Web share: {url}"),
+        } => format!("{what}: {url} — warning: {warning}"),
+        WebShareState::Ready { url, .. } => format!("{what}: {url}"),
+        WebShareState::Relayed { url } => {
+            format!("{what}: {url} — the relay can read them as it passes them on")
+        }
         WebShareState::Failed {
             url: Some(url),
             error,
         } => {
-            format!("Web share: {url} — failed: {error}")
+            format!("{what}: {url} — failed: {error}")
         }
-        WebShareState::Failed { url: None, error } => format!("Web share: failed: {error}"),
+        WebShareState::Failed { url: None, error } => format!("{what}: failed: {error}"),
     }
 }
 
@@ -291,6 +302,17 @@ fn relay_line(relay: &str, status: &sheprd_remote_control::control::RelayStatus)
             rtt_ms: Some(rtt_ms),
         } => format!("listening, {rtt_ms} ms"),
         RelayState::Failed { error } => format!("failed: {error}"),
+    };
+    let state = if status.websocket {
+        // Only QUIC checks a relay's pin; plain `http` checks nothing.
+        let checked = if relay.starts_with("https://") {
+            ", checking its web certificate but no pin"
+        } else {
+            ""
+        };
+        format!("{state}, over WebSockets as QUIC does not get through{checked}")
+    } else {
+        state
     };
     let state = if status.token {
         format!("{state}, with a listen token")

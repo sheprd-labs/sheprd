@@ -10,13 +10,13 @@
 # to `open`, any computer may listen.
 #
 # start.sh runs only an image whose cosign signature comes from
-# relay-image.yml on the main branch of sheprd-labs/sheprd or of
-# sheprd-labs/relay, where the relay is moving, by the digest that
+# relay-image.yml on main in sheprd-labs/sheprd, by the digest that
 # signature covers. Run it again to update; when the check fails, it
 # leaves the running relay alone and exits non-zero.
 #
 # The dashboard login and the listen token are written to
-# /root/sheprd-relay-login.txt (0600).
+# /root/sheprd-relay-login.txt (0600), and the token Prometheus needs to
+# /opt/sheprd-relay/metrics/token.
 
 package_update: true
 packages: [docker.io, docker-compose-v2, ufw, curl, jq]
@@ -42,6 +42,21 @@ write_files:
       #!/bin/sh
       set -eu
       cd /opt/sheprd-relay
+      # Web shares are on when web.env is here (README.md, Web shares). They
+      # must not start before the zone is on the Public Suffix List, and a
+      # half-made setup must not take the running relay down.
+      if [ -f web.env ]; then
+        if ! grep -qx 'RELAY_WEB_ZONE_ISOLATED=1' web.env; then
+          echo "sheprd-relay: web.env does not confirm the zone is on the Public Suffix List; the running relay is unchanged" >&2
+          exit 1
+        fi
+        for file in compose.web.yml Caddyfile.web; do
+          if [ ! -f "$file" ]; then
+            echo "sheprd-relay: web.env needs $file beside it; the running relay is unchanged" >&2
+            exit 1
+          fi
+        done
+      fi
       # cosign keeps its Sigstore trust root under HOME, which cloud-init's
       # runcmd may leave unset.
       export HOME="${HOME:-/root}"
@@ -58,6 +73,14 @@ write_files:
         # block an address for 15 minutes anyway.
         token=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
         printf 'RELAY_DASHBOARD_TOKEN=%s\n' "$token" > .env
+        # /metrics answers only to this token, here and over HTTPS. It is
+        # for a Prometheus alone, so it gets no line in the login file.
+        mkdir -p metrics
+        if [ ! -s metrics/token ]; then
+          metrics_token=$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')
+          printf '%s\n' "$metrics_token" > metrics/token
+        fi
+        printf 'RELAY_METRICS_TOKEN_FILE=/metrics/token\n' >> .env
         printf 'https://%s/dashboard\naccess token: %s\n' "$domain" "$token" > /root/sheprd-relay-login.txt
         # Split like the domain's sentinel above. printf is a builtin, so
         # the token reaches no process's arguments.
@@ -80,13 +103,20 @@ write_files:
       # readable by the relay's non-root user: the umask above keeps .env
       # private, and must not reach these.
       (umask 022; mkdir -p bans; [ -f bans/list ] || printf '# One address or range per line, e.g. 203.0.113.0/24\n' > bans/list)
+      # Hosts whose web shares are turned off by hand, re-read the same way.
+      (umask 022; [ -f bans/web-hosts ] || printf '# One host label, share name or URL per line\n' > bans/web-hosts)
       chmod 755 bans
-      chmod 644 bans/list
+      chmod 644 bans/list bans/web-hosts
       # QUIC's certificate lives here across restarts, for the relay's
       # user only (65532, distroless's nonroot).
       mkdir -p quic
       chown 65532:65532 quic
       chmod 700 quic
+      # The metrics token (README.md, Monitoring) is private to the same
+      # user.
+      mkdir -p metrics
+      chown -R 65532:65532 metrics
+      chmod -R u=rwX,go= metrics
       # cosign, pinned to the release relay-image.yml signs with, and checked
       # against the SHA-256 in that release's signed cosign_checksums.txt.
       cosign_version=v2.6.5
@@ -111,7 +141,7 @@ write_files:
       # The image to run, as REPOSITORY@sha256:DIGEST. A tag (the default,
       # :latest) is resolved by verifying it: cosign accepts only a keyless
       # signature from relay-image.yml on the main branch of
-      # sheprd-labs/sheprd or sheprd-labs/relay (anchored: no other
+      # sheprd-labs/sheprd (anchored: no other
       # repository, workflow, or branch), and the digest that signature covers is what runs, so a later push
       # to the tag cannot slip in. A digest an operator pins in RELAY_IMAGE
       # is theirs to have verified, and is used as given.
@@ -125,9 +155,9 @@ write_files:
           *) repository=$image ;;
         esac
         if ! payload=$("$cosign" verify "$image" \
-          --certificate-identity-regexp '^https://github\.com/sheprd-labs/(sheprd|relay)/\.github/workflows/relay-image\.yml@refs/heads/main$' \
+          --certificate-identity-regexp '^https://github\.com/sheprd-labs/sheprd/\.github/workflows/relay-image\.yml@refs/heads/main$' \
           --certificate-oidc-issuer https://token.actions.githubusercontent.com); then
-          echo "sheprd-relay: $image has no valid signature from relay-image.yml on main in sheprd-labs/sheprd or sheprd-labs/relay; the running relay is unchanged" >&2
+          echo "sheprd-relay: $image has no valid signature from relay-image.yml on main in sheprd-labs/sheprd; the running relay is unchanged" >&2
           return 1
         fi
         digest=$(printf '%s' "$payload" | jq -r '[.[].critical.image."docker-manifest-digest"] | unique | if length == 1 then .[0] else empty end') || digest=""
@@ -141,7 +171,21 @@ write_files:
       printf 'RELAY_DOMAIN=%s\nRELAY_IMAGE=%s\n' "$domain" "$image" > compose.env
       # Set here too: a RELAY_IMAGE in the environment would otherwise win
       # over compose.env's verified digest.
-      RELAY_IMAGE="$image" docker compose --env-file compose.env up -d
+      if [ ! -f web.env ]; then
+        RELAY_IMAGE="$image" docker compose --env-file compose.env up -d
+        exit 0
+      fi
+      # Web shares: the relay takes TCP 443 from Caddy, which must let go of
+      # it first when they are being turned on.
+      web_compose() {
+        RELAY_IMAGE="$image" docker compose --env-file compose.env --env-file web.env \
+          -f compose.yml -f compose.web.yml "$@"
+      }
+      web_compose config --quiet
+      if ! web_compose port relay 8444 >/dev/null 2>&1; then
+        web_compose stop caddy
+      fi
+      web_compose up -d
 
 runcmd:
   - sysctl --system

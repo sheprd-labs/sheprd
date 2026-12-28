@@ -122,6 +122,9 @@ pub(super) fn home() -> Home {
         status: AgentStatus::Unknown,
     });
     let summary = Summary {
+        creator: None,
+        creator_thread: None,
+        coordinator: None,
         failed_tests: None,
         epoch: None,
         thread_id: None,
@@ -133,6 +136,8 @@ pub(super) fn home() -> Home {
         questions: 1,
         last_text: Some("Added Equalize Splits.".into()),
         first_prompt: None,
+        last_prompt: None,
+        update: None,
         row_summary: None,
         turn_started_ms: Some(1_761_670_000_000),
         last_turn_ended_ms: None,
@@ -168,6 +173,7 @@ pub(super) fn home() -> Home {
         }],
         rail: Default::default(),
         recap_seen: None,
+        live: None,
         absent: Vec::new(),
     };
     let mut home = Home::project(Sources {
@@ -223,7 +229,7 @@ fn snapshot() -> ChatSnapshot {
     }
 }
 
-const SCREEN: &str = "\x1b[36m~/code\x1b[0m \x1b[1;32m❯\x1b[0m just ci\n\
+pub(crate) const SCREEN: &str = "\x1b[36m~/code\x1b[0m \x1b[1;32m❯\x1b[0m just ci\n\
     \x1b[1;31mFAIL\x1b[0m \x1b[2m[0.144s]\x1b[0m keymap\n\
     \x1b[38;2;255;128;0mrgb\x1b[0m \x1b[7minverse\x1b[0m \x1b[3;4mit\x1b[0m \x1b[94mbright\x1b[0m";
 
@@ -285,6 +291,21 @@ fn server_messages_match_the_swift_fixtures() {
             columns,
             rows,
         },
+    );
+    check(
+        "term_bytes",
+        &ServerMessage::TermBytes {
+            pane: "core:t1".into(),
+            seq: 9,
+            reset: true,
+            data: b"\x1b[2Jhello".to_vec(),
+            columns: Some(46),
+            rows: Some(30),
+        },
+    );
+    check(
+        "term_unsupported",
+        &ServerMessage::TermUnsupported { pane: "p2".into() },
     );
     check(
         "reload",
@@ -462,6 +483,7 @@ fn chat_credit_matches_the_mobile_fixture() {
             resets_in: "3d 12h".into(),
             exhausted: false,
         }),
+        day: None,
     };
     check("chat_credit", &credit);
     let read: ChatCredit =

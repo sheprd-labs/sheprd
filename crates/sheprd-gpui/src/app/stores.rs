@@ -3,7 +3,6 @@
 
 use gpui::App;
 
-#[cfg(feature = "moonframe")]
 use crate::sidebar::hosted::project_groups::Groups;
 
 /// Each store the main view reads. Fixtures and native tests start on the
@@ -11,6 +10,8 @@ use crate::sidebar::hosted::project_groups::Groups;
 pub(crate) struct Stores {
     agent_skill: crate::agent_skill::AgentSkill,
     app_rename: crate::app_rename::AppRename,
+    automatic_moves: crate::teleport::auto::History,
+    automatic_moves_untold: crate::teleport::auto::Ledger,
     browser_tabs: crate::browser::Store,
     cached_checkouts: crate::core_terminals::CachedCheckouts,
     capacity: crate::capacity::Capacity,
@@ -26,7 +27,6 @@ pub(crate) struct Stores {
     notification_mutes: crate::notification_mutes::Mutes,
     overview_marks: crate::overview::Marks,
     palette_frecency: crate::palette::Frecency,
-    #[cfg(feature = "moonframe")]
     project_groups: Groups,
     review_viewed: crate::review::Viewed,
     suggestions: crate::suggestions::Store,
@@ -66,6 +66,8 @@ impl Stores {
         Ok(Self {
             agent_skill: read(personal, crate::agent_skill::AgentSkill::load),
             app_rename: read(personal, crate::app_rename::AppRename::load),
+            automatic_moves: read(personal, crate::teleport::auto::History::load),
+            automatic_moves_untold: read(personal, crate::teleport::auto::Ledger::load),
             browser_tabs,
             cached_checkouts: read(personal, crate::core_terminals::CachedCheckouts::load),
             capacity: read(personal, crate::capacity::Capacity::load),
@@ -81,7 +83,6 @@ impl Stores {
             notification_mutes,
             overview_marks: read(personal, crate::overview::Marks::load),
             palette_frecency: read(personal, crate::palette::Frecency::load),
-            #[cfg(feature = "moonframe")]
             project_groups: read(personal, Groups::load),
             review_viewed: read(personal, crate::review::Viewed::load),
             suggestions: read(personal, crate::suggestions::Store::load),
@@ -104,6 +105,7 @@ impl Stores {
         if let Some(state) = self.window_state {
             state.install(cx);
         }
+        self.automatic_moves_untold.install(cx);
         self.browser_tabs.install(cx);
         self.cached_checkouts.install(cx);
         self.capacity.install(cx);
@@ -113,9 +115,9 @@ impl Stores {
         self.overview_marks.install(cx);
         self.notification_mutes.install(cx);
         self.palette_frecency.install(cx);
-        #[cfg(feature = "moonframe")]
         self.project_groups.install(cx);
         self.dispatch_history.install(cx);
+        self.automatic_moves.install(cx);
         self.worktree_landing.install(cx);
         self.chat_modes.install(cx);
         self.chat_drafts.install(cx);

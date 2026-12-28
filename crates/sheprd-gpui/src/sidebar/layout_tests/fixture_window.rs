@@ -19,7 +19,13 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
             )
         })
     };
-    let hosts = vec![cx.entity_id(), sidebar_view.entity_id()];
+    let owner = cx.weak_entity();
+    let surface_signal = cx.new(|_| crate::window::SurfaceSignal { window: owner });
+    let hosts = vec![
+        cx.entity_id(),
+        sidebar_view.entity_id(),
+        surface_signal.entity_id(),
+    ];
     let mark_layer = cx.new(|cx| crate::mark_layer::MarkLayer::new(window, hosts, cx));
     let update_window = crate::update_panel::Panel::new(window, cx);
     let focus = cx.focus_handle();
@@ -132,6 +138,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         next_orchestrator: 0,
         orchestrator_events: Vec::new(),
         orchestrator_sampling: false,
+        inbox_shortcut: None,
         overview: crate::overview::Page::new(cx),
         viewport_width: 0.,
         pr_actions: Default::default(),
@@ -185,6 +192,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         toasts_hidden: false,
         tour: crate::tour::Tour::new(cx.focus_handle()),
         traces: Default::default(),
+        pod_board: Default::default(),
         pending_releases: Vec::new(),
         selected_generation: 0,
         live: {
@@ -197,6 +205,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         last_queued_options: None,
         last_typed: None,
         pending_resize: None,
+        last_body_render: None,
         last_input: None,
         last_pointer: None,
         active: false,
@@ -206,6 +215,7 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         bounds: Bounds::default(),
         title: crate::WINDOW_TITLE.to_owned(),
         titlebar_width: 0.,
+        switcher_room: 0.,
         cell_width: 9.,
         hovered_terminal_link: false,
         pressed_terminal_link: None,
@@ -243,6 +253,8 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         rail_merge: Default::default(),
         rail_pulls: Default::default(),
         sidebar_pulls: crate::sidebar::pull_request_reads(),
+        nudges: Default::default(),
+        rail_reviewers: Default::default(),
         recent_panes: Default::default(),
         regions: Vec::new(),
         status_overflow: Default::default(),
@@ -302,22 +314,26 @@ pub(crate) fn fixture_window(window: &mut Window, cx: &mut Context<SheprdWindow>
         sidebar_slide: Default::default(),
         _poll: Task::ready(()),
         _activation: cx.observe_window_activation(window, |_, _, _| {}),
+        _visibility: SheprdWindow::observe_visibility(window, cx),
+        window_visible: window.is_visible(),
         _window_closed: SheprdWindow::give_back_torn_tabs(cx),
         _appearance: cx.observe_window_appearance(window, |this, _, cx| {
             this.apply_shared_theme(cx);
             cx.notify();
         }),
         sidebar_view,
-        surface_signal: cx.new(|_| crate::window::SurfaceSignal),
+        surface_signal,
         _sidebar_invalidation: SheprdWindow::invalidate_sidebar(cx),
         _host_theme: SheprdWindow::observe_host_theme(cx),
         _notification_mutes: SheprdWindow::observe_notification_mutes(cx),
         _space_progress: SheprdWindow::observe_space_progress(cx),
+        _project_groups: SheprdWindow::observe_project_groups(cx),
         browser: crate::browser::Browser::new(cx),
         _browser_tabs: cx.observe_global::<crate::browser::Store>(|_, cx| cx.notify()),
         _agent_favorites: cx
             .observe_global::<crate::agent_favorites::AgentFavorites>(|_, cx| cx.notify()),
         _agent_read: cx.observe_global::<crate::agent_read::AgentRead>(|_, cx| cx.notify()),
+        _agent_rows: cx.observe_global::<crate::agent_rows::AgentRowSets>(|_, cx| cx.notify()),
         _chat_drafts: SheprdWindow::observe_chat_drafts(cx),
         _device_tags: cx.observe_global::<crate::device_tags::DeviceTags>(|_, cx| cx.notify()),
         _worktree_notes: SheprdWindow::observe_worktree_notes(window, cx),

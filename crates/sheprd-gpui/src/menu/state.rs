@@ -53,6 +53,8 @@ impl Cover {
 
 pub(crate) struct MenuState {
     pub page: Option<Page>,
+    /// Whether the app has automatic moves to show in the notice cards.
+    pub(crate) auto_teleport: bool,
     pub(crate) application: Option<crate::menus::in_window::OpenMenu>,
     pub(crate) application_bar: crate::menus::in_window::Geometry,
     /// How the open popup, or the dimming a closed dialog left, moves.
@@ -70,6 +72,10 @@ pub(crate) struct MenuState {
     /// Whether Add provider asked for Settings > Cloud devices itself.
     #[cfg(all(test, feature = "cloud"))]
     pub(super) cloud_settings_opened: bool,
+    /// The Settings > Providers tab the title bar's account last asked for.
+    /// Unit tests record it rather than open a Settings window.
+    #[cfg(test)]
+    pub(crate) provider_settings_opened: Option<crate::settings_window::ProviderTab>,
     /// The saved distribution the removal confirmation names.
     pub(super) wsl_remove: Option<String>,
     pub(super) session_edit: Option<super::sessions::Edit>,
@@ -144,6 +150,8 @@ pub(crate) struct MenuState {
     pub(crate) opened_without_user_gesture: bool,
     pub(super) selected: Option<usize>,
     pub(super) workspace_selected: Option<WorkspaceMenuAction>,
+    /// A rename started from the tile stays at the popover's anchor.
+    pub(super) inline_rename: bool,
     pub(super) git_selected: Option<git::Row>,
     pub(super) git_create_target: Option<git::CreateTarget>,
     /// The merge dialog's method, and the pull request (with its head) it
@@ -186,7 +194,13 @@ pub(crate) struct MenuState {
     pub(crate) tab: Option<crate::tab_menu::TabMenu>,
     pub(crate) group: Option<crate::group_menu::GroupMenu>,
     pub(crate) history: Option<crate::window::history::HistoryMenu>,
+    pub(crate) new_space: Option<super::new_space::NewSpaceState>,
     pub(crate) host: Option<super::devices::HostMenu>,
+    /// Move to group, or a sidebar group heading's menu.
+    pub(crate) space_group: Option<super::space_group::SpaceGroupMenu>,
+    /// Whether the open workspace menu's workspace can join a sidebar group,
+    /// settled as it opens since its rows are built without the app.
+    pub(crate) space_groupable: bool,
     pub(crate) pane: Option<crate::pane_menu::PaneMenu>,
     /// The standalone window owns this draft. Resetting a popup leaves it alone.
     pub(super) draft: Option<Box<crate::menu::worktree_draft::Draft>>,
@@ -240,6 +254,7 @@ pub(crate) struct MenuState {
 }
 
 pub(super) struct Deletion {
+    pub(super) local_folders: Option<crate::shared_checkout::LocalFolders>,
     pub(super) pending: Option<String>,
     pub(super) path: Option<String>,
     /// The repository's main checkout, for the archive script's environment.
@@ -255,6 +270,7 @@ impl Deletion {
     pub(super) fn new(pending: Option<String>, force: bool) -> Self {
         Self {
             pending,
+            local_folders: None,
             path: None,
             root: None,
             force,
@@ -442,6 +458,8 @@ impl MenuState {
             settings_opened: None,
             #[cfg(all(test, feature = "cloud"))]
             cloud_settings_opened: false,
+            #[cfg(test)]
+            provider_settings_opened: None,
             wsl_remove: None,
             session_edit: None,
             hosted_picker: false,
@@ -465,6 +483,7 @@ impl MenuState {
             remote_host_ask: None,
             remote_share: None,
             continue_share: None,
+            auto_teleport: false,
             machine_borrow: None,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             machine_settings_request: None,
@@ -479,6 +498,7 @@ impl MenuState {
             opened_without_user_gesture: false,
             selected: None,
             workspace_selected: None,
+            inline_rename: false,
             git_selected: None,
             git_create_target: None,
             merge_method: None,
@@ -535,7 +555,10 @@ impl MenuState {
             core: None,
             group: None,
             history: None,
+            new_space: None,
             host: None,
+            space_group: None,
+            space_groupable: false,
             pane: None,
             draft: None,
             worktree: None,
@@ -585,7 +608,10 @@ impl MenuState {
         self.core = None;
         self.group = None;
         self.history = None;
+        self.new_space = None;
         self.host = None;
+        self.space_group = None;
+        self.space_groupable = false;
         self.pane = None;
         self.github_selected = None;
         self.github_scroll.set_offset(Point::default());
@@ -617,6 +643,7 @@ impl MenuState {
         self.shortcut_editor = None;
         self.selected = None;
         self.workspace_selected = None;
+        self.inline_rename = false;
         self.git_selected = None;
         self.git_create_target = None;
         self.opened_without_user_gesture = false;

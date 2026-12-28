@@ -6,6 +6,7 @@
 mod parent;
 
 pub(super) use parent::Parent;
+pub(crate) use parent::ask;
 
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -243,6 +244,7 @@ impl<R: FnMut(Update)> Session<R> {
             if let Some(parent) = self.briefs.parent.as_mut() {
                 parent.forward(&pull);
             }
+            self.arm_watch(&pull);
             if (new || turn) && room {
                 self.emit(Change::PullRequest { pull_request: pull });
             }

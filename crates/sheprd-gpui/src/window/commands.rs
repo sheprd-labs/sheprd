@@ -531,14 +531,17 @@ impl SheprdWindow {
                 return;
             }
             // A new workspace starts where the one in front is.
-            Command::Workspace if self.new_workspaces_use_core() => {
-                let cwd = self.front_workspace_cwd();
-                self.record_kept_space_backend(cx);
+            Command::Workspace => {
+                let backend = if self.new_workspaces_use_core() {
+                    self.kept_space_provider()
+                } else {
+                    crate::config::TerminalBackend::Herdr
+                };
                 self.dismiss_menu(window, cx);
-                self.new_kept_workspace(None, cwd, cx);
+                self.new_space_on(backend, window, cx);
                 return;
             }
-            Command::Tab | Command::Workspace if self.open_name_prompt(command, window, cx) => {
+            Command::Tab if self.open_name_prompt(command, window, cx) => {
                 return;
             }
             Command::Keybinds => {
@@ -650,6 +653,10 @@ impl SheprdWindow {
             }
             Command::DevicesOverview => {
                 self.open_devices_overview(window, cx);
+                return;
+            }
+            Command::FloatingInbox => {
+                crate::inbox::toggle(cx);
                 return;
             }
             Command::NotificationHistory => {
@@ -824,9 +831,6 @@ impl SheprdWindow {
         if let Some(snapshot) = &self.live.snapshot
             && let Some((method, params)) = controls::request(command, snapshot)
         {
-            if method == sheprd_client::Method::WorkspaceCreate {
-                self.record_space_backend(crate::config::TerminalBackend::Herdr, cx);
-            }
             self.request_focus_change(method.as_str(), None, |handle, boot| {
                 handle.request(boot, method, params)
             });
@@ -865,23 +869,9 @@ impl SheprdWindow {
         if agents {
             return self.step_agents(command, window, cx);
         }
-        let workspaces = self.sidebar_workspaces(cx);
-        let rows: Vec<(usize, &str)> = workspaces
-            .iter()
-            .map(|(host, id)| (*host, id.as_str()))
-            .collect();
-        let selected = self.selected_endpoint;
-        // The workspace in front may be one the app keeps for Herdr 2.
-        let front = self.browser_key().map(|(_, workspace)| workspace);
-        let current = rows
-            .iter()
-            .position(|&(host, id)| host == selected && Some(id) == front.as_deref());
-        let Some(&(host, id)) = crate::sidebar::sidebar_step(&rows, current, selected, command)
-            .and_then(|index| rows.get(index))
-        else {
+        let Some((host, id)) = self.workspace_step(command, cx) else {
             return false;
         };
-        let id = id.to_owned();
         let endpoint = self.endpoints[host].id.clone();
         self.activate_sidebar_workspace(&endpoint, &id, window, cx);
         false

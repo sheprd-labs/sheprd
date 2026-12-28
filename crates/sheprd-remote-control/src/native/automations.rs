@@ -5,6 +5,7 @@ mod draft;
 mod receipt;
 #[cfg(test)]
 mod tests;
+mod webhooks;
 
 use crate::{
     hub::{self, Layout},
@@ -292,6 +293,10 @@ fn list(state: Shared, query: Selection) -> Result<Value> {
             let runs: Vec<RunSummary> = cli(&["runs", &script.path])?;
             row["runs"] = Value::Array(runs.iter().map(summary).collect());
             row["plan"] = json!(script.plan);
+            let hooks = webhooks::rows(&status, script);
+            if !hooks.is_empty() {
+                row["webhooks"] = Value::Array(hooks);
+            }
             row["verified"] = json!(verify_source(script).is_ok());
             if let Some(source) = draft::editable(script) {
                 // Earlier clients would ignore a binding inside "template"
@@ -346,6 +351,9 @@ fn run_detail(state: Shared, id: i64) -> Result<Value> {
                         .core_pane_for_address(p.strip_prefix("core:").unwrap_or(p))?,
                     report::Terminals::Tmux => {
                         format!("tmux:{}", p.strip_prefix("tmux:").unwrap_or(p))
+                    }
+                    report::Terminals::Sheprd => {
+                        format!("sheprd:{}", p.strip_prefix("sheprd:").unwrap_or(p))
                     }
                     report::Terminals::Herdr => p.to_owned(),
                 };

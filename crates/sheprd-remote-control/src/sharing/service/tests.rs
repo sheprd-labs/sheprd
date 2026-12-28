@@ -277,7 +277,10 @@ async fn expired_share_closes_remote_chat_and_feed_without_list() {
             "ssh:m4max/w1:p1",
             feed,
             feed_task,
-            Some(Arc::clone(&remote_chat)),
+            Some(Source {
+                chat: Arc::clone(&remote_chat),
+                remote: true,
+            }),
             &relay,
             host_conn,
             Support {
@@ -293,14 +296,16 @@ async fn expired_share_closes_remote_chat_and_feed_without_list() {
                 card: ShareCard::None,
             },
             None,
-            Duration::from_secs(1),
+            // Long enough that creating the share on a busy runner, which stores
+            // it and opens its route, ends before it expires.
+            Duration::from_secs(5),
         )
         .await
         .unwrap();
 
     assert!(!remote_chat.is_closed());
     // Wait for expiry without ever calling service.list().
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !remote_chat.is_closed() || !feed_handle.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -309,10 +314,12 @@ async fn expired_share_closes_remote_chat_and_feed_without_list() {
     .expect("expired fallback share should close remote_chat and abort feed_task automatically");
 }
 
+mod announce;
 mod browser;
 
 #[tokio::test]
 async fn a_short_link_opens_the_sealed_invitation_its_relay_holds_until_the_share_ends() {
+    let relay = Endpoint::parse("https://relay.example.test").unwrap();
     let (endpoint, info) =
         sheprd_relay::bind_quic("127.0.0.1:0".parse().unwrap(), None, None).unwrap();
     let quic = endpoint.local_addr().unwrap();
@@ -321,7 +328,12 @@ async fn a_short_link_opens_the_sealed_invitation_its_relay_holds_until_the_shar
         .unwrap()
         .try_into()
         .unwrap();
-    let (_, hub) = sheprd_relay::app(&sheprd_relay::Options::default(), Some(info)).unwrap();
+    let options = sheprd_relay::Options {
+        share_viewer: true,
+        public_host: Some(relay.proof_name()),
+        ..Default::default()
+    };
+    let (_, hub) = sheprd_relay::app(&options, Some(info)).unwrap();
     tokio::spawn(sheprd_relay::quic::run(endpoint, Arc::clone(&hub)));
     let dir = tempfile::tempdir().unwrap();
     let sharing_dir = dir.path().join("sharing");
@@ -334,7 +346,6 @@ async fn a_short_link_opens_the_sealed_invitation_its_relay_holds_until_the_shar
         cursor: Cursor::new_epoch(),
         transcript: Arc::new(sample_transcript()),
     }));
-    let relay = Endpoint::parse("https://relay.example.test").unwrap();
     let created = service
         .create_on(
             "w1:p1",
@@ -765,4 +776,45 @@ fn static_delete_target_works_after_relay_removal_and_enforces_https() {
     let mut non_canonical = saved;
     non_canonical.relay = "https://REMOVED.relay.test/".into();
     assert!(delete_target(Some(&empty_relays), &non_canonical).is_none());
+}
+
+#[test]
+fn a_share_names_suggested_shortcuts_as_they_read_now() {
+    use crate::control::shortcuts::{TextShortcut, TextShortcuts};
+    let list = |title: &str| {
+        let shortcut = TextShortcut {
+            id: "review".into(),
+            title: title.into(),
+            text: "Ask for a review".into(),
+            uses: 0,
+            pinned: false,
+        };
+        TextShortcuts::new([shortcut], 1)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (edited, shortcuts) = watch::channel(list("Greptile"));
+    let service = Service::open(&dir.path().join("sharing"))
+        .unwrap()
+        .with_shortcuts(shortcuts);
+    let mut transcript = sample_transcript();
+    transcript.entries[3].kind = EntryKind::Agent {
+        text: "Done.\n::next shortcut:review".into(),
+    };
+    let shown = |title: &str| {
+        let policy = Policy {
+            mode: ShareMode::Live,
+            history: ShareHistory::All,
+            include_tools: false,
+            card: ShareCard::None,
+        };
+        let (preview, _) =
+            project_preview(&service.named(transcript.clone()), policy, None).unwrap();
+        assert_eq!(
+            preview.entries.last().unwrap().text,
+            format!("Done. ::next {title}")
+        );
+    };
+    shown("Greptile");
+    edited.send_replace(list("Review"));
+    shown("Review");
 }

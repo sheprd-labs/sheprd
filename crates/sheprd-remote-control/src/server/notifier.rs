@@ -15,8 +15,7 @@
 use crate::{
     apns::{self, Recipient, Registration, Sent, alert::Sealed},
     control::DeviceId,
-    hub::Event,
-    hub::Layout,
+    hub::{Event, Layout, PushGate},
     push::{
         Chat, Delivery, Hold, Kind, Notification, Outcome, Privacy, SeenAgent, Subscription,
         TerminalAgents, Throttle, TurnPull, decide, decide_terminal,
@@ -70,6 +69,9 @@ pub(super) async fn run(state: Arc<State>) {
             },
             event = events.recv() => match event {
                 Ok((pane, Event::Reset { transcript, cursor })) => {
+                    if transcript.inbox.is_some_and(|s| s.push_enabled == Some(false)) {
+                        discard(&pane, &mut throttles, &mut holds);
+                    }
                     live.snapshot(&state, &pane, &transcript);
                     // A fresh copy of the same chat: its turn may go on.
                     let pull = transcripts
@@ -83,6 +85,13 @@ pub(super) async fn run(state: Arc<State>) {
                     });
                 }
                 Ok((pane, Event::Change { change, cursor })) => {
+                    // A newer base may already include both a mute and an
+                    // unmute. Still discard anything held before the mute.
+                    if let sheprd_chat_protocol::Change::Inbox { state } = &*change
+                        && state.push_enabled == Some(false)
+                    {
+                        discard(&pane, &mut throttles, &mut holds);
+                    }
                     if !transcripts.contains_key(&pane) {
                         let Some(link) = state.hub.chat(&pane) else {
                             continue;
@@ -118,7 +127,7 @@ pub(super) async fn run(state: Arc<State>) {
                 Err(RecvError::Closed) => return,
             },
             Some(finished) = finishes.recv() => {
-                // Opened on a phone while Git was read: seen already.
+                // Opened on a phone while the screen was read: seen already.
                 if state.attention().contains(&finished.pane) {
                     offer(&state, &mut throttles, &mut holds, &mut outbox, finished);
                 }
@@ -126,10 +135,11 @@ pub(super) async fn run(state: Arc<State>) {
             _ = ticker.tick() => {
                 live.tick(&state);
                 let now = now_ms();
-                for (notification, workspace) in terminal_changes(&state, &mut terminals, &mut live, now) {
-                    match workspace {
-                        Some(workspace) => recap::tell(&state, notification, workspace, told.clone()),
-                        None => offer(&state, &mut throttles, &mut holds, &mut outbox, notification),
+                for notification in terminal_changes(&state, &mut terminals, &mut live, now) {
+                    if notification.kind == Kind::TerminalDone && state.privacy == Privacy::Excerpt {
+                        recap::tell(&state, notification, told.clone());
+                    } else {
+                        offer(&state, &mut throttles, &mut holds, &mut outbox, notification);
                     }
                 }
                 let due: Vec<(DeviceId, Notification)> = throttles
@@ -199,14 +209,13 @@ fn notification(
 }
 
 /// Steps every terminal agent's status, starting, updating, or ending its
-/// Live Activity, and returns the alerts the settled changes call for,
-/// with the workspace when the finished screen should supply the headline.
+/// Live Activity, and returns the alerts the settled changes call for.
 fn terminal_changes(
     state: &Arc<State>,
     agents: &mut TerminalAgents,
     live: &mut super::live::LiveActivities,
     now: u64,
-) -> Vec<(Notification, Option<String>)> {
+) -> Vec<Notification> {
     let layout = state.hub.layout();
     let names = agent_names(&layout);
     let seen = terminal_agents(&layout, &names);
@@ -227,8 +236,7 @@ fn terminal_changes(
         if let Some(agent) = agent
             && let Some(alert) = decide_terminal(agent, &moved, state.privacy)
         {
-            let recap = alert.kind == Kind::TerminalDone && state.privacy == Privacy::Excerpt;
-            alerts.push((alert, recap.then(|| agent.chat.workspace.to_owned())));
+            alerts.push(alert);
         }
     }
     alerts
@@ -291,6 +299,29 @@ fn task(title: &str) -> &str {
     title.trim_start_matches(|c: char| !c.is_alphanumeric())
 }
 
+fn discard(
+    pane: &str,
+    throttles: &mut HashMap<DeviceId, Throttle>,
+    holds: &mut HashMap<DeviceId, Hold>,
+) {
+    for throttle in throttles.values_mut() {
+        throttle.discard(pane);
+    }
+    for hold in holds.values_mut() {
+        hold.discard(pane);
+    }
+}
+
+fn push_gate(state: &State, notification: &Notification) -> Option<PushGate> {
+    if notification.clear || matches!(notification.kind, Kind::Test | Kind::Signature) {
+        return None;
+    }
+    state
+        .hub
+        .chat(&notification.pane)
+        .map(|chat| chat.push_gate())
+}
+
 /// Offers `notification` to every subscribed device's throttle and sends
 /// what passes now.
 fn offer(
@@ -300,6 +331,9 @@ fn offer(
     outbox: &mut Outbox,
     notification: Notification,
 ) {
+    if push_gate(state, &notification).is_some_and(|gate| gate.muted()) {
+        return;
+    }
     let alerted = alert_devices(state);
     let subscribed: Vec<DeviceId> = state
         .auth()
@@ -402,15 +436,33 @@ fn badge_changes(was: &BTreeSet<String>, now: &BTreeSet<String>) -> Vec<Notifica
 /// Notifications queued per device before new ones are dropped.
 const OUTBOX: usize = 32;
 
+struct Queued {
+    notification: Notification,
+    gate: Option<PushGate>,
+}
+
+impl Queued {
+    fn muted(&self, state: &State) -> bool {
+        // Remember intervening mutes and also check the current chat if
+        // the connection for this pane was replaced while waiting.
+        self.gate.as_ref().is_some_and(PushGate::muted)
+            || push_gate(state, &self.notification).is_some_and(|gate| gate.muted())
+    }
+}
+
 /// One queue per device, sent in order by its own task: a question and the
 /// clear that follows it share a topic, so the clear must not overtake it.
 #[derive(Default)]
 struct Outbox {
-    queues: HashMap<DeviceId, mpsc::Sender<Notification>>,
+    queues: HashMap<DeviceId, mpsc::Sender<Queued>>,
 }
 
 impl Outbox {
     fn send(&mut self, state: &Arc<State>, device: DeviceId, notification: Notification) {
+        let notification = Queued {
+            gate: push_gate(state, &notification),
+            notification,
+        };
         let queue = self
             .queues
             .entry(device.clone())
@@ -441,18 +493,24 @@ fn alert_devices(state: &State) -> HashMap<DeviceId, Registration> {
 }
 
 /// Starts the task that sends `device`'s notifications one at a time.
-fn deliver(state: Arc<State>, device: DeviceId) -> mpsc::Sender<Notification> {
-    let (queue, mut pending) = mpsc::channel(OUTBOX);
+fn deliver(state: Arc<State>, device: DeviceId) -> mpsc::Sender<Queued> {
+    let (queue, mut pending) = mpsc::channel::<Queued>(OUTBOX);
     tokio::spawn(async move {
-        while let Some(notification) = pending.recv().await {
-            if send_alert(&state, &device, &notification).await
-                || notification.kind == Kind::PrReady
+        while let Some(queued) = pending.recv().await {
+            if queued.muted(&state)
+                || send_alert(&state, &device, &queued.notification).await
+                || queued.notification.kind == Kind::PrReady
             {
                 continue;
             }
             let state = state.clone();
             let device = device.clone();
-            let _ = tokio::task::spawn_blocking(move || send(&state, &device, &notification)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                if !queued.muted(&state) {
+                    send(&state, &device, &queued.notification);
+                }
+            })
+            .await;
         }
     });
     queue

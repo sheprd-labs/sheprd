@@ -153,6 +153,8 @@ fn brief(copy: Option<&str>) -> crate::chat::brief::Brief {
             path: path.into(),
         }),
         find: false,
+        text: Default::default(),
+        no_push: false,
     }
 }
 

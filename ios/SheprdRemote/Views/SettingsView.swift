@@ -20,6 +20,7 @@ struct SettingsView: View {
     @State private var showingProviders = false
     @State private var showingNotifications = false
     @State private var showingSigning = false
+    @State private var showingRendererDemo = false
     #endif
 
     var body: some View {
@@ -60,7 +61,17 @@ struct SettingsView: View {
                 SettingsLink("Notifications", symbol: "bell.badge.fill", color: .red, page: .notifications)
                 SettingsLink("Chats", symbol: "bubble.left.and.bubble.right.fill", color: .green, page: .chats)
                 SettingsLink("Voice", symbol: "waveform", color: .pink, page: .voice)
-                SettingsLink("Terminal Keys", symbol: "terminal.fill", color: .gray,
+                NavigationLink {
+                    TerminalSettingsView().makesRoomForConnectionToast().raisesSheet()
+                } label: {
+                    LabeledContent {
+                        Text(verbatim: model.termLook.theme.name)
+                    } label: {
+                        Label { Text("Terminal") } icon: { SettingsIcon(symbol: "apple.terminal.fill", color: .gray) }
+                    }
+                }
+                .accessibilityIdentifier("terminal")
+                SettingsLink("Terminal Keys", symbol: "keyboard.fill", color: .gray,
                              value: "\(model.termKeys.layout.top.count + model.termKeys.layout.bottom.count)", page: .terminalKeys)
                 SettingsLink("Sounds & Haptics", symbol: "speaker.wave.2.fill", color: .orange, page: .sounds)
             }
@@ -102,9 +113,10 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("signing")
             } footer: {
-                Text("Terminals stay dark in either appearance.")
+                Text("Terminals keep their own theme in either appearance.")
             }
             DeveloperSettingsSection()
+            LabsSettingsSection()
             FeedbackSection()
             Section {
                 NavigationLink {
@@ -132,6 +144,8 @@ struct SettingsView: View {
         .task { if UserDefaults.standard.bool(forKey: "openNotifications") { showingNotifications = true } }
         .navigationDestination(isPresented: $showingSigning) { SigningSettingsView().makesRoomForConnectionToast() }
         .task { if UserDefaults.standard.bool(forKey: "openSigning") { showingSigning = true } }
+        .navigationDestination(isPresented: $showingRendererDemo) { TermRendererDemo().makesRoomForConnectionToast() }
+        .task { if UserDefaults.standard.string(forKey: "openRendererDemo") != nil { showingRendererDemo = true } }
         #endif
     }
 

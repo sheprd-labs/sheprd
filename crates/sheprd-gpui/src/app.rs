@@ -160,7 +160,11 @@ fn build_window(
 pub(crate) fn install_services(personal: bool, cx: &mut App) {
     // Only the user's own app answers agents; native test modes stay private.
     if personal {
+        crate::redraw::Counters::install(cx);
         crate::control::install(cx);
+        // Nor do they read the user's voice accounts, which can unlock a
+        // keyring: their composers offer no microphone.
+        crate::voice::setup::refresh(cx);
         crate::window::system_notifications::install(cx);
         // Nor do they start VS Code.
         crate::code_server::Launcher::install(cx);
@@ -185,22 +189,30 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
         crate::remote::host_pull_requests::HostPullRequests::install(cx);
         crate::agent_favorites::AgentFavorites::install(cx);
         crate::agent_read::AgentRead::install(cx);
+        crate::agent_rows::AgentRowSets::install(cx);
         if !demo {
             crate::changelog::Changelog::install(cx);
         }
         if !demo && primary {
             crate::relay_sharing::RelaySharing::install(cx);
             crate::fleet::Fleet::install(cx);
+            crate::inbox::shortcut::install(cx);
+            crate::cli_updater::CliUpdater::install(cx);
             crate::pods::install(cx);
+            #[cfg(feature = "prometheus")]
+            crate::prometheus::install(cx);
         }
         // Nor do they read the user's agent sessions.
-        crate::traces::service::Service::install(cx);
+        crate::traces::service::Service::follow_settings(cx);
         // Nor do they, or the demo, count the person's clicks and keys.
         if !demo {
             crate::habits::install(cx);
         }
         crate::library::service::Service::install(cx);
         crate::text_shortcuts::Store::install(cx);
+        if !demo && primary {
+            crate::text_shortcuts::ensure_prompt_files(cx);
+        }
         #[cfg(feature = "cloud")]
         if !demo && primary {
             crate::cloud::install_idle_checks(cx);
@@ -212,6 +224,11 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
         {
             let machine = cx.global::<InitialAppearance>().config.machine.clone();
             crate::machine::install_config(&machine, cx);
+        }
+        #[cfg(target_os = "macos")]
+        if !demo && primary {
+            let vm_menubar = cx.global::<InitialAppearance>().config.machine.vm_menubar;
+            crate::machine::broker::ensure_menubar_at_startup(vm_menubar, cx);
         }
     }
     let language = cx.global::<InitialAppearance>().config.language.clone();
@@ -243,6 +260,7 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
     // A Dock quit can arrive before any virtual machine has started.
     #[cfg(target_os = "macos")]
     crate::machine::install_quit(cx);
+    install_signal_quit(cx);
     cx.on_action(|_: &Quit, cx| crate::machine::request_quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -272,6 +290,50 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
     });
     bind_keys(cx);
     menus::install(cx);
+}
+
+/// Catches `SIGINT`, `SIGTERM`, and non-`nohup` `SIGHUP` on a background OS
+/// thread and dispatches a graceful GPUI quit so `on_app_quit` hooks flush
+/// state, release the control socket, and drain Linux KVM guests cleanly.
+/// Dropping the watcher once the first signal arrives restores default signal
+/// dispositions so a second Ctrl-C terminates immediately if shutdown stalls.
+fn install_signal_quit(cx: &mut App) {
+    #[cfg(test)]
+    {
+        let _ = cx;
+    }
+    #[cfg(not(test))]
+    {
+        let watcher = match sheprd_client::signals::ShutdownWatcher::install() {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                tracing::debug!(%error, "Process shutdown signal watcher not installed");
+                return;
+            }
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("sheprd-signals".to_owned())
+            .spawn(move || {
+                if let Some(signal) = watcher.wait() {
+                    // Drop the watcher before notifying the UI so default
+                    // dispositions are restored if a second signal arrives.
+                    drop(watcher);
+                    let _ = tx.send_blocking(signal);
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Could not start shutdown signal watcher thread");
+            return;
+        }
+        cx.spawn(async move |cx| {
+            if let Ok(signal) = rx.recv().await {
+                tracing::info!(%signal, "Received shutdown signal; quitting");
+                cx.update(crate::machine::request_signal_quit);
+            }
+        })
+        .detach();
+    }
 }
 
 /// The app's one sound worker. Each window holds its own connection and the
@@ -407,6 +469,8 @@ pub(crate) fn run() -> std::process::ExitCode {
     if let Some(exit) = crate::demo::enter(&mut args) {
         return exit;
     }
+    // Before anything opens a file in the state directory.
+    let migration = sheprd_client::state_migration::migrate_state();
     // A build with the `moonframe` feature opens the Luau window on a plain
     // launch, when the user chose Moonframe; everything else stays
     // the app's own.
@@ -553,6 +617,7 @@ pub(crate) fn run() -> std::process::ExitCode {
     }
     // After the log, which a panic's record goes to.
     crate::crash::install(APP_VERSION);
+    sheprd_client::state_migration::log(&migration);
     // SSH children use the login shell's `ssh` and agent, as the daemon does:
     // launchd's would miss keys such as a security key held by another agent.
     sheprd_client::set_command_environment(crate::login_env::apply);

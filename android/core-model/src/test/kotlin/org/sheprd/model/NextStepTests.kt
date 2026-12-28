@@ -1,14 +1,30 @@
 package org.sheprd.model
 
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NextStepTests {
+    @Test
+    fun suggestionsCombineInPickOrderWithShortcutTextAndNoRepeats() {
+        val offer = NextStep(7, listOf("Test", "Review", "shortcut:ship"))
+        val rows = listOf(NextSuggestion.plain("Test"), NextSuggestion.plain("Review"), NextSuggestion("Ship", "Commit\nPush", "ship"))
+        val first = NextStep.Draft(7).add(listOf(rows.last()))
+        assertEquals(rows.take(2), first.remaining(offer, rows))
+        assertTrue(first.remaining(offer.copy(entry = 8), rows).isEmpty())
+        val pair = first.add(listOf(rows.first()))
+        assertEquals("Commit\nPush\nTest", pair.text)
+        assertEquals(listOf(rows[1]), pair.remaining(offer, rows))
+        assertEquals("Commit\nPush\nTest\nReview", pair.add(rows).text)
+        assertEquals("Test\nReview\nCommit\nPush", NextStep.Draft(7).add(rows).text)
+    }
+
     private fun visibleText(message: AgentMessage): String = message.parts.joinToString("\n") { part ->
         when (part) {
             is AgentMessage.Part.Markdown -> part.blocks.joinToString("\n") { it.toString() }
@@ -96,6 +112,18 @@ class NextStepTests {
     }
 
     @Test
+    fun aBracketedSuggestionReadsTheSame() {
+        val message = AgentMessage.parse("Ready.\n\n::next[Merge the plan]\n::next[ Fix [a] and [b] ]")
+        assertEquals(listOf("Merge the plan", "Fix [a] and [b]"), message.nextSteps)
+        assertFalse(visibleText(message).contains("::next"))
+        for (line in listOf("::next[", "::next[]", "::next[Merge the", "::next[Merge] it")) {
+            assertEquals(line, "", NextStep.fromLine(line))
+        }
+        assertEquals("[WIP] Push", NextStep.fromLine("::next [WIP] Push"))
+        assertEquals("Ready.", AgentMessage.rowLine("Ready. ::next[Merge the plan] ::next[Wait]"))
+    }
+
+    @Test
     fun ignoresLinesInCodeFences() {
         val message = AgentMessage.parse("```\n::next In code\n```\n~~~~\n::next Tilde\n~~~~")
         assertNull(message.next)
@@ -124,6 +152,32 @@ class NextStepTests {
         assertEquals("Tests pass.", AgentMessage.rowLine("Tests pass. ::next Commit and open a PR"))
         assertEquals("", AgentMessage.rowLine("::next Commit"))
         assertEquals("Use `::next` lines", AgentMessage.rowLine("Use `::next` lines"))
+    }
+
+    @Test
+    fun submittingWithAPhotoDismissesTheOriginalHints() {
+        val chat = idle(agent(2, "Done."))
+        val live = Recommendations(listOf(Recommendations.Hint("job", "Fix CI")), false)
+        val offer = requireNotNull(NextStep.shown(chat, true, live = live))
+        val draft = NextStep.Draft(offer.entry).add(NextSuggestion.resolve(offer.suggestions, TextShortcuts()), live)
+        assertNull(NextStep.shown(chat, false, live = live))
+        assertNull(NextStep.shown(chat, true, dismissedEntry = draft.entry, live = live, hidden = draft.hintKeys))
+        val fresh = Recommendations(listOf(Recommendations.Hint("new", "Review")), true)
+        assertEquals("Review", NextStep.shown(chat, true, dismissedEntry = draft.entry, live = fresh, hidden = draft.hintKeys)?.text)
+    }
+
+    @Test
+    fun aSuggestionWithACommandRunsIt() {
+        val row = NextSuggestion.plain("Run the tests `$ just test`")
+        assertEquals("Run the tests" to "just test", row.label to row.run)
+        for (words in listOf("Run `cargo test`", "Set it to $ 5", "`$ ls`", "Two `$ ls` `$ rm x`", "Hidden `$ ls \u202Ex`", "Empty `$ `")) {
+            assertNull(words, NextSuggestion.plain(words).run)
+        }
+        val live = Recommendations(listOf(Recommendations.Hint("m", "Merge PR #8", run = "gh pr merge 8 --merge")), true)
+        assertEquals(
+            listOf("Merge PR #8 `$ gh pr merge 8 --merge`", "Merge #9"),
+            live.merge(listOf("Merge #8", "Merge #9"), false, emptySet(), TextShortcuts()),
+        )
     }
 
     @Test
@@ -220,6 +274,45 @@ class NextStepTests {
     }
 
     @Test
+    fun creationRequestsEncodePromptOriginWithSuggestionsAndShortcuts() {
+        val hints = listOf(ShortcutHint("commit-1", "Commit"))
+        val ws = SheprdJson.parseToJsonElement(
+            SheprdJson.encodeToString(
+                NewWorkspaceRequest.serializer(),
+                NewWorkspaceRequest(
+                    cwd = "/repo",
+                    agent = "antigravity",
+                    prompt = "Fix it",
+                    origin = PromptOrigin.phoneApp(hints),
+                ),
+            ),
+        ).jsonObject
+        val wsOrigin = ws["origin"]!!.jsonObject
+        assertEquals("phone_app", wsOrigin["device"]!!.jsonPrimitive.content)
+        assertEquals("other", wsOrigin["via"]!!.jsonPrimitive.content)
+        assertEquals(true, wsOrigin["suggests"]!!.jsonPrimitive.boolean)
+        assertNull(wsOrigin["spoken"])
+        assertEquals(1, wsOrigin["shortcuts"]!!.jsonArray.size)
+        assertEquals("commit-1", wsOrigin["shortcuts"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
+
+        val chat = SheprdJson.parseToJsonElement(
+            SheprdJson.encodeToString(
+                NewChatRequest.serializer(),
+                NewChatRequest(
+                    agent = "antigravity",
+                    prompt = "Fix it",
+                    origin = PromptOrigin.phoneApp(),
+                ),
+            ),
+        ).jsonObject
+        val chatOrigin = chat["origin"]!!.jsonObject
+        assertEquals("phone_app", chatOrigin["device"]!!.jsonPrimitive.content)
+        assertEquals("other", chatOrigin["via"]!!.jsonPrimitive.content)
+        assertEquals(true, chatOrigin["suggests"]!!.jsonPrimitive.boolean)
+        assertNull(chatOrigin["shortcuts"])
+    }
+
+    @Test
     fun sealedAlertOffersNextOnlyOnFinishedTurns() {
         fun alert(kind: String, next: String) = SheprdJson.decodeFromString(
             SealedAlert.serializer(),
@@ -290,5 +383,61 @@ class NextStepTests {
         val fits = "x".repeat(NextStep.ACTION_TITLE_CHARS)
         assertEquals("↑ $fits", NextStep.actionTitle(fits))
         assertEquals("↑ Send next step", NextStep.actionTitle(fits + "y"))
+    }
+
+    @Test
+    fun aLineAsksWhenItsLastMarkIsAQuestionMark() {
+        assertEquals(true, NextStep.question("Want me to start on step 1 + 2?"))
+        assertEquals(true, NextStep.question("**Ship it?**  "))
+        assertEquals(true, NextStep.question("(or should I wait?)"))
+        assertEquals(true, NextStep.question("He asked \u201Cwhy?\u201D"))
+        assertEquals(true, NextStep.question("続けますか？"))
+        assertEquals(false, NextStep.question("Tests pass."))
+        assertEquals(false, NextStep.question("Is it? No, it is fine."))
+        assertNull(NextStep.question("   "))
+        assertNull(NextStep.question("::next Commit"))
+        assertNull(NextStep.question(":::slam"))
+        assertEquals(true, NextStep.question("    ::next Is it?"))
+    }
+
+    @Test
+    fun aReplyEndingWithAQuestionOffersOnlyItsOwnAnswers() {
+        assertTrue(NextStep.asks("Plan ready.\n\nWant me to start on step 1 + 2?"))
+        assertTrue(NextStep.asks("**Ship it?**\n\n::wizz"))
+        assertFalse(NextStep.asks("Is that right? It is.\n"))
+        assertFalse(NextStep.asks("Does this compile?\n```rust\nfn main() {}\n```"))
+        assertFalse(NextStep.asks("```\nwhy?\n```"))
+        assertTrue(NextStep.asks(":::loud Ship it? :::"))
+        assertTrue(NextStep.asks(":::slam\nShip it? :::"))
+        assertFalse(NextStep.asks("Example:\n\n    Continue?"))
+        assertFalse(NextStep.asks("Example:\n\n\tContinue?"))
+        assertTrue(NextStep.asks("Want me to\n    start?"))
+        assertFalse(NextStep.asks("Pick one.\n:::modal Deploy?\nWhich host?\n:::"))
+        assertTrue(NextStep.asks(":::modal Deploy\nWhich host\n:::\nGo ahead?"))
+        assertFalse(NextStep.asks(":::slam ```text\nwhy?\n```\n:::"))
+
+        // No answer is made up for a question that comes with none.
+        assertNull(NextStep.shown(idle(user(1, "Plan it"), agent(4, "Plan ready.\nWant me to start?")), true))
+        // The agent's answers come before the computer's live suggestions.
+        val live = Recommendations(listOf("Commit", "B", "C").map { Recommendations.Hint(it, it) }, false)
+        fun steps(reply: String) = NextStep.shown(idle(agent(5, reply)), true, live = live)?.suggestions
+        assertEquals(
+            listOf("Yes, push it", "No, wait", "Commit"),
+            steps("Push it too?\n::next Yes, push it\n::next No, wait"),
+        )
+        assertEquals(listOf("Test it", "commit", "B"), steps("What now?\n::next Test it\n::next commit"))
+        assertEquals(listOf("Commit", "B", "C"), steps("Push it too?"))
+        assertEquals(listOf("Commit", "B", "C"), steps("Done.\n::next Test it"))
+        // A live shortcut that sends an answer's words leaves its place to another.
+        val ship = TextShortcuts(listOf(TextShortcut("ship", "Commit", "Commit and open a PR")))
+        val named = Recommendations(
+            listOf(Recommendations.Hint("a", "Commit", "Commit"), Recommendations.Hint("b", "B")),
+            false,
+        )
+        val reply = idle(agent(6, "Ship it?\n::next Commit and open a PR\n::next No, wait"))
+        assertEquals(
+            listOf("Commit and open a PR", "No, wait", "B"),
+            NextStep.shown(reply, true, live = named, shortcuts = ship)?.suggestions,
+        )
     }
 }

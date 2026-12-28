@@ -1,8 +1,10 @@
 //! `chat`: list the window's chat panes, or show a chat view or its terminal.
+mod comments;
+
 use super::{Context, Output, unexpected};
 use crate::{
     chat::pull_requests,
-    cli::control::{ChatCommand, ChatPrCommand, ChatRailRun},
+    cli::control::{ChatCommand, ChatPrCommand, ChatRailRun, ChatWatchCommand},
     control::protocol::{
         Request, Response,
         chat::{ChatInfo, ChatOp, Reply, ResumableInfo, ShortcutInfo},
@@ -39,6 +41,9 @@ pub(super) fn describe(chat: &ChatInfo) -> String {
     if chat.queued > 0 {
         let _ = write!(line, "  {} queued", chat.queued);
     }
+    if let Some(parent) = &chat.creator_pane_id {
+        let _ = write!(line, "  created by {parent}");
+    }
     line
 }
 
@@ -54,18 +59,28 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
             action,
             until_ms,
         },
-        ChatCommand::New { agent, pane, brief } => ChatOp::New {
+        ChatCommand::New {
+            agent,
+            pane,
+            brief,
+            no_push,
+        } => ChatOp::New {
             agent: agent.map(|agent| agent.name().to_owned()),
             pane,
+            no_push,
             prompt: brief.map(crate::control::brief::read).transpose()?,
         },
         ChatCommand::NewSpace {
             agent,
             label,
             brief,
+            no_push,
+            host,
         } => ChatOp::NewSpace {
             agent: agent.map(|agent| agent.name().to_owned()),
             label,
+            no_push,
+            host,
             prompt: brief.map(crate::control::brief::read).transpose()?,
         },
         ChatCommand::Convert { pane } => ChatOp::Convert { pane },
@@ -100,11 +115,21 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
         ChatCommand::Shortcuts => ChatOp::Shortcuts,
         ChatCommand::Suggestions { pane } => ChatOp::Suggestions { pane },
         ChatCommand::Favorite { switch, pane } => ChatOp::Favorite { switch, pane },
+        ChatCommand::Auto { switch, pane } => ChatOp::Auto { switch, pane },
         ChatCommand::Unread { switch, pane } => ChatOp::Unread { switch, pane },
         ChatCommand::Voice { switch, pane } => ChatOp::Voice { switch, pane },
         // Answered by the caller's own chat, not the app.
         ChatCommand::PullRequests(command) => return chat_pull_requests(command),
+        ChatCommand::Watch(command) => return chat_watch(command),
+        ChatCommand::Message { pane, text } => return chat_message(&pane, text),
         ChatCommand::Rail(command) => return super::rail::rail(command, context.json),
+    };
+    let failover = match &op {
+        ChatOp::Inbox {
+            action: Some(sheprd_chat_protocol::inbox::Action::RequestFailover(agent)),
+            ..
+        } => Some(*agent),
+        _ => None,
     };
     match context.call(Request::Chat, op)? {
         Response::Chat {
@@ -126,7 +151,17 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
             } else if state.limited {
                 text.push_str("  usage limited");
             }
-            Output::data(text, &serde_json::json!({"pane_id":pane_id,"inbox":state}))
+            text.push_str(match state.push_enabled {
+                Some(true) => "  push on",
+                Some(false) => "  push off",
+                None => "  push setting unavailable",
+            });
+            let mut data = serde_json::json!({"pane_id":pane_id,"inbox":state});
+            if let Some(agent) = failover {
+                let _ = write!(text, "  Confirm context sharing with {agent} in the chat.");
+                data["failover_requested"] = serde_json::json!(agent);
+            }
+            Output::data(text, &data)
         }
 
         Response::Chat {
@@ -204,6 +239,21 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
                 format!("{pane_id} shows its terminal")
             },
             &serde_json::json!({ "pane_id": pane_id, "shown": shown }),
+        ),
+        Response::Chat {
+            reply:
+                Reply::Auto {
+                    pane_id,
+                    on,
+                    status,
+                },
+        } => Output::data(
+            match (&status, on) {
+                (Some(status), _) => format!("{pane_id}: {status}"),
+                (None, true) => format!("Auto is on in {pane_id}"),
+                (None, false) => format!("Auto is off in {pane_id}"),
+            },
+            &serde_json::json!({ "pane_id": pane_id, "on": on, "status": status }),
         ),
         Response::Chat {
             reply: Reply::Favorite { pane_id, favorite },
@@ -455,10 +505,9 @@ fn format_switch_reply(reply: Reply) -> crate::Result<Output> {
 /// `chat pr`, against the chat the caller is the agent of.
 fn chat_pull_requests(command: ChatPrCommand) -> crate::Result<Output> {
     let env = std::env::var_os(sheprd_chat_protocol::AGENT_CHAT_ENV);
-    let chat = pull_requests::address(env.as_deref())?;
     match command {
         ChatPrCommand::List => {
-            let pulls = pull_requests::list(&chat)?;
+            let pulls = pull_requests::list(&pull_requests::address(env.as_deref())?)?;
             let json = serde_json::json!({ "pull_requests": pulls });
             if pulls.is_empty() {
                 return Ok(Output::data("No pull requests in this chat", &json)?.nothing());
@@ -466,10 +515,121 @@ fn chat_pull_requests(command: ChatPrCommand) -> crate::Result<Output> {
             Output::data(describe_pull_requests(&pulls), &json)
         }
         ChatPrCommand::Add { url } => {
-            let pull = pull_requests::add(&chat, &url)?;
+            let pull = pull_requests::add(&pull_requests::address(env.as_deref())?, &url)?;
             Output::data(
                 format!("{} shows in this chat's rail", pull.url),
                 &serde_json::json!({ "added": true, "pull_request": pull }),
+            )
+        }
+        // GitHub answers this one, so it needs no chat.
+        ChatPrCommand::Comments { url, outside } => {
+            let (pull, found) = comments::read(&url, outside)?;
+            let mut json = serde_json::to_value(&found)?;
+            json["url"] = pull.url.clone().into();
+            let output = Output::data(found.describe(&pull), &json)?;
+            Ok(if found.comments.is_empty() {
+                output.nothing()
+            } else {
+                output
+            })
+        }
+    }
+}
+
+/// `chat message`, from the chat the caller is the agent of.
+fn chat_message(pane: &str, text: crate::cli::control::BriefSource) -> crate::Result<Output> {
+    let text = crate::control::brief::read(text)?;
+    let own = std::env::var_os(sheprd_chat_protocol::AGENT_CHAT_ENV);
+    crate::chat::message::send(own.as_deref(), pane, text)?;
+    Output::data(
+        format!(
+            "{pane} has your message. Do not wait or poll: this chat is woken when it \
+             finishes, fails, is stopped, or waits for the person"
+        ),
+        &serde_json::json!({ "sent": true, "pane": pane }),
+    )
+}
+
+/// `chat watch`, against the chat the caller is the agent of.
+fn chat_watch(command: ChatWatchCommand) -> crate::Result<Output> {
+    let env = std::env::var_os(sheprd_chat_protocol::AGENT_CHAT_ENV);
+    let chat = pull_requests::address(env.as_deref())?;
+    match command {
+        ChatWatchCommand::List => {
+            let (watches, cpu) = pull_requests::watches(&chat)?;
+            let rows: Vec<_> = watches
+                .iter()
+                .map(|watch| {
+                    serde_json::json!({
+                        "url": watch.url,
+                        "status": watch.status,
+                        "outside": watch.outside,
+                    })
+                })
+                .collect();
+            let mut json = serde_json::json!({ "watching": rows });
+            if let Some(cpu) = &cpu {
+                json["cpu"] = serde_json::json!({ "below": cpu.below, "status": cpu.status });
+            }
+            if watches.is_empty() && cpu.is_none() {
+                return Ok(Output::data("This chat watches nothing", &json)?.nothing());
+            }
+            let lines: Vec<String> = watches
+                .iter()
+                .map(|watch| match watch.outside {
+                    0 => format!("{}  {}", watch.url, watch.status),
+                    outside => format!(
+                        "{}  {}, {outside} from outside the project not sent",
+                        watch.url, watch.status
+                    ),
+                })
+                .chain(cpu.map(|cpu| format!("CPU below {}%  {}", cpu.below, cpu.status)))
+                .collect();
+            Output::data(lines.join("\n"), &json)
+        }
+        ChatWatchCommand::PullRequest { url, each } => {
+            let pull = pull_requests::watch(&chat, &url, each)?;
+            let what = if each {
+                "each check, a failure, the end of its checks"
+            } else {
+                "a failing check, the end of its checks"
+            };
+            Output::data(
+                format!(
+                    "Watching {}: this chat's agent is woken for {what}, reviews, comments, \
+                     conflicts, and its merge or close",
+                    pull.url
+                ),
+                &serde_json::json!({ "watching": true, "url": pull.url, "each": each }),
+            )
+        }
+        ChatWatchCommand::Cpu { below, seconds } => {
+            pull_requests::watch_cpu(&chat, below, seconds)?;
+            Output::data(
+                format!(
+                    "Watching the CPU. End your turn now, without sleeping or polling: Sheprd \
+                     messages this chat with the load once it averages below {below}% over \
+                     {seconds} seconds"
+                ),
+                &serde_json::json!({ "watching": true, "cpu_below": below, "seconds": seconds }),
+            )
+        }
+        ChatWatchCommand::StopCpu => {
+            pull_requests::unwatch_cpu(&chat)?;
+            Output::data(
+                "Stopped waiting for the CPU",
+                &serde_json::json!({ "watching": false, "cpu": true }),
+            )
+        }
+        ChatWatchCommand::Stop { url } => {
+            let pull = pull_requests::unwatch(&chat, url.as_deref())?;
+            let text = match &pull {
+                Some(pull) => format!("Stopped watching {}", pull.url),
+                None => "Stopped watching everything".to_owned(),
+            };
+            Output::data(
+                text,
+                &serde_json::json!({ "watching": false, "url": pull.map(|pull| pull.url) }),
             )
         }
     }

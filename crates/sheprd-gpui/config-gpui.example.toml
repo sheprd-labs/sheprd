@@ -169,13 +169,19 @@ show_network_quality = false
 # always get whole rows. Also under Settings > General.
 smooth_scroll = true
 # Resting width of vertical scrollbar thumbs in logical pixels (2–12).
-# Hovering or dragging doubles the width up to 12. Config only.
+# On hover or drag, 6 expands to 11. Other widths double up to 12. Config only.
 scrollbar_width = 6
 # Hover and grab area for vertical scrollbars in logical pixels (8–48).
 # Always fits the hover thumb plus its 2 px inset. Excludes terminal panes.
 scrollbar_grab_width = 16
+# Built-in layouts the Moonframe window's layout switcher offers, beside your own
+# from ~/.config/sheprd/layouts. The others are unfinished: "three-pane",
+# "project-dock", "host-dock", "host-matrix", "pipeline", "war-room",
+# "fleet-table", "chrono-river", "spaces-peek", "issue-ledger", "agent-arena",
+# and "swarm-radar". A window whose layout is not listed shows Classic. Config only.
+window_layouts = ["classic", "agent-view"]
 # Linux only: draw minimize, maximize, and close buttons at the right end of the
-# menu bar. Defaults to false on Omarchy, which adds its own controls to
+# header or menu bar. Defaults to false on Omarchy, which adds its own controls to
 # floating windows, and true elsewhere on Linux.
 # On Wayland without server-side decorations (GNOME), buttons are always shown
 # regardless of this setting.
@@ -186,11 +192,10 @@ scrollbar_grab_width = 16
 # see all Sheprd windows and record keystrokes, including terminal passwords.
 use_xwayland = false
 
-# Linux and Windows: the row of menus at the top of the window, also under
-# Settings > General. false opens windows without it; Terminal > Toggle Menu
-# Bar, or a `toggle_menu_bar` binding, hides or shows it for the session. While
-# hidden, F10 opens the menus over the window and any window controls move to
-# the title bar.
+# Linux and Windows: show the Menu button beside top tabs in one-row mode,
+# or a menu bar otherwise. Also under Settings > General. Terminal > Toggle
+# Menu Bar, or a `toggle_menu_bar` binding, toggles it for the session. F10
+# opens the menus over the window even when the button or bar is hidden.
 # show_menu_bar = true
 
 # Focus split terminal panes on hover in the active window, without clicking.
@@ -242,6 +247,9 @@ layout = "normal"
 # between tabs), or "compact" (icons only, the chosen tab named). View > Tab
 # Layout lists them all.
 tab_layout = "classic"
+# Header layout for top tabs: "one-row" shares the title bar with tabs;
+# "two-rows" gives tabs their own row below the window controls.
+header_layout = "one-row"
 # Settings > Tabs > Terminal backend accepts "herdr", "herdr-core", or "tmux" in tmux-enabled builds.
 # It applies to new terminals. Each saved pane reattaches to its original server.
 # terminal_backend = "tmux"
@@ -262,6 +270,7 @@ color = "auto"
 width = 5
 trail = 16
 
+# Settings > Indicators: Stop animations.
 [power]
 # When working spinners, pulses and the edge light stand still, as under the
 # system's Reduce Motion, to save power: "auto" on battery or in macOS Low
@@ -297,6 +306,17 @@ project_roots = []
 # custom notifications (herdr notification show) still appear.
 # finished = true
 
+# The floating inbox: a small panel of the agents waiting for you, over any app.
+# The shortcut is taken from every app, so it needs Ctrl, Alt, or Cmd, or a
+# function key; "" takes none. Defaults: "ctrl-cmd-i" on macOS,
+# "ctrl-alt-shift-i" on Windows, none on Linux, where only X11 lets apps take
+# one (on Wayland, have the desktop run `sheprd run floating_inbox`).
+# [inbox]
+# shortcut = "ctrl-cmd-i"
+# How long an answer given from the Overview or the inbox can be taken back
+# before it goes out, in milliseconds, up to 10000. 0 sends it at once.
+# undo_ms = 1500
+
 # The "copied to clipboard" flash shown after a terminal selection is copied.
 # Left commented out, this follows the daemon config's [ui.toast.clipboard], so
 # setting it there covers both clients. Uncomment a key to override that one
@@ -326,13 +346,14 @@ project_roots = []
 # Play the system alert sound.
 # sound = false
 
-# How and which releases the in-app updater installs. With auto_update = true,
-# Sheprd downloads, installs, and restarts on its own once a new release is
-# published (terminals and agents keep running). "beta" also installs
-# prereleases, which are promoted to stable once they prove out; Homebrew only
-# sees stable.
+# Sheprd checks for updates in the background. Click "Update available" in
+# the status bar to update when you're ready. Set auto_update = true to
+# download, install, and restart Sheprd automatically.
+# auto_update_clis independently keeps installed coding agent CLIs up to date.
+# The "beta" channel also offers prereleases. Homebrew only sees stable.
 # [updates]
-# auto_update = true
+# auto_update = false
+# auto_update_clis = true
 # channel = "stable"
 
 # Where the managed agent skill may go on its own, over the answer saved when
@@ -453,6 +474,14 @@ project_roots = []
 
 # Preferences offers a searchable picker for all four families together or each row.
 # Platform default removes the local family override; fallback cascades remain active.
+[project_size]
+# The Details project-size pill, in megabytes: gray below green, then green,
+# yellow, orange, and red from red up. Bands must stay increasing.
+# green = 100
+# yellow = 500
+# orange = 1000
+# red = 2000
+
 [sidebar]
 # Additional open folders whose direct child projects form a foldable group.
 # workspace_groups = ["~/Projects"]
@@ -658,6 +687,11 @@ message_effects = true
 # ::wizz, in percent of the widest shake (0-100). 0 keeps the chat still.
 # Settings > Chat edits this.
 # wizz_shake = 30
+# When a chat uses Android tools such as adb, show a device button ("button"),
+# open the live screen automatically ("auto"), or skip detection ("off").
+# An explicit sheprd display open works in every mode.
+device_view = "button"
+
 # Opt in to auto-accept permission requests when writable chats attach (default off).
 # Applied once per session in this window; later manual toggles win. Read-only chats are skipped.
 # auto_accept = false
@@ -690,12 +724,19 @@ message_effects = true
 # auto_convert = false
 #
 # Where tab strips offer a one-click chat with each installed agent; "+" keeps
-# opening a terminal tab in every placement. "plus" (the agents slide out
+# opening a terminal tab in every placement. "agent" (the default, a single
+# Agent button after "+"), "plus" (the agents slide out
 # beside "+" under the pointer), "beside" (right after "+"), "leading" (before
 # the tabs), "trailing" (at the strip's right end), "button" (one button for
 # the agent last started, the others sliding out beside it), or "off".
-# Settings > General edits this while ACP chats are on.
-# launcher = "plus"
+# Settings > Chat edits this while ACP chats are on.
+# launcher = "agent"
+#
+# When an agent nears its plan limit, suggest a switch in the composer and
+# let the Agent button start new chats with another agent. Turn this off to
+# keep the last agent without hiding usage in the status bar. Settings > Chat.
+# Command line: sheprd config set chat.usage_suggestions false
+usage_suggestions = true
 #
 # The installed agents local chats offer, by name: "antigravity", "claude",
 # "codex", "copilot", "gemini", "kimi", "muse", "opencode", or "pi". Left out
@@ -965,6 +1006,11 @@ message_effects = true
 # lets the display sleep and lock. A cup already on keeps its scope until it is
 # turned off and on again.
 # keep_awake_scope = "display"
+# macOS: after this many minutes without keyboard, mouse or trackpad input, a
+# cup keeping the display on dims every display, external ones too, until the
+# next input. Not while another app keeps the display on, such as a video.
+# 0 never dims.
+# keep_awake_dim_minutes = 10
 # Start an indefinite keep-awake hold automatically when Sheprd launches.
 # keep_awake_on_launch = false
 # Buttons: "label" for icon and name, "icon" for the icon alone, or "hidden".
@@ -1002,6 +1048,10 @@ message_effects = true
 # lend = true
 # Hosts, by ID or label, to borrow from without asking each time.
 # borrow_from = []
+# Launch the macOS VM menu bar helper (`SheprdVMMenuBar.app`) when Sheprd starts.
+# vm_menubar = false
+# Run the local `sheprd-machine-broker` user service for external MCP clients.
+# mcp_broker = false
 
 # Zen mode (View > Toggle Zen Mode, or `toggle_zen_mode`) hides the
 # header, sidebar, tab strips, status bar, and notices, and every group but
@@ -1036,13 +1086,30 @@ message_effects = true
 # holding Option as Sheprd starts opens the other window once.
 # moonframe_window = false
 #
+# Show the window layout switcher in the Moonframe window. Follows
+# moonframe_window unless set; false keeps the classic layout.
+# `window_layouts` chooses the layouts it lists.
+# moonframe_layouts = true
+#
 # Show the guided welcome tour on first run and add Take the Tour to the Help
 # menu and command palette. Off by default in beta; also under Settings > Labs.
 # onboarding_tour = false
 #
+# Serve http://127.0.0.1:9464/metrics for Prometheus: how many devices,
+# workspaces, tabs and agents, what the agents are doing, and plan usage.
+# Only this computer can reach it, with no password, and it names no device,
+# workspace or repository. The port is under [prometheus].
+# prometheus = false
+#
 # Open a space's menu when the pointer rests on its sidebar row, without a
 # right click. Moving the pointer anywhere but into that menu closes it again.
 # sidebar_hover_menu = false
+
+# Index agent sessions for search, usage and resume. Turn off replication
+# alone to keep indexing locally without exchanging history with peers.
+[traces]
+enabled = true
+replicate = true
 
 # Plan usage of AI services in the status bar, for the selected host. A
 # service shows when its sign-in is found: an agent's own login on that host
@@ -1945,6 +2012,23 @@ message_effects = true
 #   api.xkiro.com; reading usage spends no tokens.
 # api_key = ""  # or XKIRO_API_KEY
 # --- end usage providers ---
+
+# Where `prometheus = true` under [features] serves its metrics, always on
+# 127.0.0.1.
+# [prometheus]
+# port = 9464
+
+# Let agents move their own worktree to a less busy computer with Teleport,
+# without asking. Off by default. Set both keys in Settings > General >
+# Automatic moves, or here: `sheprd config set` and `unset` refuse them, so an
+# agent cannot grant itself permission with a command. An agent with a shell
+# can still edit this file, as it can any file of yours.
+[teleport]
+auto_moves = false
+# The saved devices worktrees may move to by themselves, by the ids `sheprd host
+# list` prints, such as ["ssh:0123456789abcdef0123456789abcdef"]. "local" is
+# this computer: work moves back here only when it is listed. Empty means none.
+auto_move_hosts = []
 
 [locks]
 # Automatically claim path-scoped file locks from managed agent PreToolUse hooks

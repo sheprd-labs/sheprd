@@ -105,18 +105,35 @@ impl SheprdWindow {
                         pane.menu = None;
                     }
                 }
+                pane.next.submitted(input.read(cx).text());
                 pane.error = None;
-                pane.attachments.clear();
-                if pane.menu == Some(chats::Menu::Shortcuts) {
+                pane.autopilot.person_sent();
+                crate::chat::autopilot::forget(&pane.chat_target);
+                let files = std::mem::take(&mut pane.attachments);
+                if matches!(
+                    pane.menu,
+                    Some(chats::Menu::Shortcuts | chats::Menu::Drafts)
+                ) {
+                    let now = crate::motion::now();
                     pane.menu = None;
                     pane.menu_search = None;
-                    pane.shortcuts.set(false, crate::motion::now(), false);
+                    pane.shortcuts.set(false, now, false);
+                    pane.drafts_menu.set(false, now, 0);
                 }
                 let used = std::mem::take(&mut pane.pending_shortcut_uses);
-                // A sent message folds the long-form editor back.
+                let empty_field = input
+                    .read(cx)
+                    .single_line_height()
+                    .max(self.chat_text_size() * 1.6);
+                let Some(pane) = self.chats.pane_mut(pane_id) else {
+                    return;
+                };
+                // A sent message folds the long-form editor back to the empty
+                // one-line composer height.
+                pane.long_form.adjust_collapsed_height(empty_field);
                 pane.long_form.close();
                 input.update(cx, |input, cx| {
-                    input.clear(cx);
+                    input.clear_with_files(files, cx);
                     input.set_fill(false, cx);
                 });
                 if !used.is_empty() {

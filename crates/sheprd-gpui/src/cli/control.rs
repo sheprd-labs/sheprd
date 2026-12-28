@@ -23,6 +23,7 @@ mod phone;
 mod rail;
 mod remote;
 mod reviews;
+mod secret;
 mod settings;
 mod share;
 mod spaces;
@@ -40,7 +41,7 @@ pub use crate::control::{
 pub use app::{AppCommand, UiCommand, WindowCommand};
 pub use batch::BatchCommand;
 pub use browser::{BrowserCommand, Placement};
-pub use chat::{BriefSource, ChatCommand, ChatPrCommand};
+pub use chat::{BriefSource, ChatCommand, ChatPrCommand, ChatWatchCommand};
 pub use demo::DemoCommand;
 #[cfg(test)]
 pub use demo::DemoResetOverrides;
@@ -52,6 +53,8 @@ pub use hosts::{
 };
 pub use library::LibraryCommand;
 pub use locks::{LockCommand, LockHookCommand, LockHooksCommand};
+#[cfg(feature = "mcp")]
+pub(crate) use machine_agent::combination as key_combination;
 #[cfg(feature = "mcp")]
 pub use mcp::{McpClient, McpCommand};
 pub use memory::{MemoryAdd, MemoryCommand};
@@ -72,7 +75,8 @@ pub use suggest::SuggestCommand;
 pub use tabs::{CodeCommand, FileAt, Items, MachineCommand, OrchestratorCommand, TabCommand};
 pub use traces::TracesCommand;
 pub use work::{
-    CheckpointCommand, FanOut, NotesCommand, ProgressCommand, WaitFor, WorktreeCommand,
+    CheckpointCommand, FanOut, NotesCommand, ProgressCommand, TeleportCommand, WaitFor,
+    WorktreeCommand,
 };
 
 /// What to do, and how the answer is printed.
@@ -139,10 +143,7 @@ pub enum ControlCommand {
     Scripts {
         kind: Option<Script>,
     },
-    Teleport {
-        worktree: Option<String>,
-        host: String,
-    },
+    Teleport(TeleportCommand),
     FanOut(FanOut),
     Pr(PrCommand),
     Host(HostCommand),
@@ -166,6 +167,7 @@ pub enum ControlCommand {
     Remote(RemoteCommand),
     /// The fleet: what the daemon keeps, and Settings > Fleet's questions.
     Fleet(FleetCommand),
+    Secret(crate::control::protocol::secret::SecretOp),
     /// The mods the window runs; `check` runs here.
     Mod(ModCommand),
     /// Review services; `check` runs here.
@@ -356,6 +358,10 @@ pub const FAMILIES: &[(&str, &str)] = &[
         "Remote control from a phone: status, pairing, and paired devices",
     ),
     (
+        "secret",
+        "List held secrets, inspect vault metadata and audit history, or open Settings",
+    ),
+    (
         "fleet",
         "Your computers and phones as one fleet: members, hosts, removing",
     ),
@@ -541,12 +547,7 @@ fn command(family: &'static str, args: &mut Args) -> Result<ControlCommand, CliE
         "scripts" => ControlCommand::Scripts {
             kind: work::script_kind(args)?,
         },
-        "teleport" => ControlCommand::Teleport {
-            host: args
-                .text_option("--to")?
-                .ok_or(CliError::MissingValue("--to"))?,
-            worktree: args.optional_text()?,
-        },
+        "teleport" => ControlCommand::Teleport(work::teleport(args)?),
         "fan-out" => ControlCommand::FanOut(work::fan_out(args)?),
         "pr" => ControlCommand::Pr(hosts::pr(args)?),
         "host" => ControlCommand::Host(hosts::host(args)?),
@@ -580,6 +581,7 @@ fn command(family: &'static str, args: &mut Args) -> Result<ControlCommand, CliE
         "automation" => ControlCommand::Automation(hosts::automation(args)?),
         "remote" => ControlCommand::Remote(remote::remote(args)?),
         "fleet" => ControlCommand::Fleet(fleet::fleet(args)?),
+        "secret" => ControlCommand::Secret(secret::parse(args)?),
         "phone" => ControlCommand::Phone(phone::phone(args)?),
         "share" => ControlCommand::Share(share::share(args)?),
         "mod" => ControlCommand::Mod(mods::command(args)?),

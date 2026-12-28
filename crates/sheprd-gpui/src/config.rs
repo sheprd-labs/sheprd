@@ -50,6 +50,8 @@ mod option_as_alt;
 mod padding;
 mod power;
 pub(crate) mod preferences;
+mod project_size;
+mod prometheus;
 #[cfg(feature = "reviews")]
 mod reviews;
 pub(crate) use sheprd_remote_control::app::config as remote;
@@ -75,10 +77,12 @@ pub(crate) mod tab_layout;
 ))]
 mod table;
 pub(crate) use sidebar_style::parse_hex;
+mod teleport;
 mod theme;
 mod undo_close;
 mod updates;
 pub(crate) mod watch;
+mod window_layout;
 mod worktrees;
 mod zen;
 
@@ -93,6 +97,8 @@ pub use chat::{
     ChatAgents, ChatLauncher, ChatLayoutMode, ChatRailMode, ComponentLook, HtmlRender, PiProgram,
 };
 pub use cloud::CloudConfig;
+pub(crate) use code::CodeEdit;
+pub use code::{CodeConfig, CodeMode};
 #[cfg(test)]
 use daemon::MAX_DAEMON_CONFIG_BYTES;
 pub(crate) use daemon::daemon_config_path;
@@ -128,6 +134,8 @@ pub use option_as_alt::{OptionAsAlt, OptionKeys};
 pub use padding::Padding;
 pub(crate) use padding::{Axis, MAX_PADDING, Side, Sides};
 pub use power::{Power, StillMotion};
+pub(crate) use project_size::{Band, MAX_MB, ProjectSizeScale};
+pub use prometheus::PrometheusConfig;
 pub use remote::RemoteConfig;
 pub(crate) use scrollbar::{ScrollbarGrabWidth, ScrollbarWidth};
 use serde::Deserialize;
@@ -176,12 +184,14 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use tab_labels::TabLabels;
-pub use tab_layout::TabLayoutMode;
+pub use tab_layout::{HeaderLayout, TabLayoutMode};
+pub use teleport::TeleportConfig;
 pub use theme::Theme;
 pub(crate) use theme::ThemeName;
 pub(crate) use theme::mix;
 pub use undo_close::UndoCloseTab;
 pub use updates::{UpdateChannel, UpdatesConfig};
+pub use window_layout::WindowLayout;
 pub use zen::{Zen, ZenWidth};
 
 const DEFAULT_CONFIG: &str = include_str!("../config-gpui.example.toml");
@@ -251,6 +261,7 @@ pub struct Config {
     pub github: GitHubConfig,
     /// Where GitLab tokens pasted in the account menu are saved.
     pub gitlab: GitLabConfig,
+    pub header_layout: HeaderLayout,
     /// Lines of output each Herdr 2 terminal keeps to scroll back through.
     pub herdr_2_scrollback: usize,
     /// New tabs run in herdr-core (Herdr 2) rather than Herdr 1, for their
@@ -261,6 +272,8 @@ pub struct Config {
     /// none installed, so Private Use Area glyphs draw as missing-glyph boxes.
     /// Never set when the config names the terminal's `fallback` itself.
     pub(crate) icon_font_missing: bool,
+    /// The floating inbox of waiting agents.
+    pub inbox: crate::inbox::InboxConfig,
     /// Whether a terminal selection stays highlighted, and readable by
     /// selection tools, after it is copied.
     pub keep_selection_after_copy: bool,
@@ -296,6 +309,9 @@ pub struct Config {
     /// reason.
     pub(crate) pane_keys: PaneKeys,
     pub power: Power,
+    pub project_size: ProjectSizeScale,
+    /// Where `features.prometheus` serves its metrics.
+    pub prometheus: PrometheusConfig,
     pub(crate) px0: crate::px0::Config,
     /// Record each connected host's CPU and memory for the 90 days of history
     /// the Usage section's Machines page shows, keeping hosts sampled even
@@ -378,11 +394,14 @@ pub struct Config {
     /// How tab strips draw their tabs, from View > Tab Layout.
     pub tab_layout: TabLayoutMode,
     pub tabs: FontConfig,
+    /// Whether, and where, worktrees may move by themselves.
+    pub teleport: TeleportConfig,
     pub terminal: FontConfig,
     pub terminal_backend: TerminalBackend,
     /// Blank space around every terminal's cells.
     pub terminal_padding: Padding,
     pub theme: String,
+    pub traces: sheprd_traces::Settings,
     pub ui: FontConfig,
     pub undo_close_tab: UndoCloseTab,
     /// Keys the file names that this build does not know, sorted. They are
@@ -394,6 +413,8 @@ pub struct Config {
     pub usage: crate::usage::UsageConfig,
     /// Prefer XWayland for embedded browser tabs at Linux startup.
     pub use_xwayland: bool,
+    /// The built-in layouts the Moonframe window's switcher offers.
+    pub window_layouts: Vec<WindowLayout>,
     /// How linked worktrees are marked apart from their main checkout.
     pub worktrees: crate::worktree_identity::Worktrees,
     /// What Toggle Zen Mode does beyond hiding the chrome.
@@ -412,52 +433,6 @@ pub enum LinkTarget {
     BrowserTab,
 }
 
-/// VS Code as a tab of a space's editor groups, served by
-/// `code serve-web`. Each space that shows it gets
-/// its own page, which starts at the server's address and then goes
-/// wherever it navigates.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct CodeConfig {
-    /// Where the server comes from. Unset, it is `address` when `url` is
-    /// set, as before there was a choice, else `start` once VS Code is found.
-    pub(crate) mode: Option<CodeMode>,
-    /// The server to use in `address` mode. `None` leaves the panel empty,
-    /// with a hint to set it.
-    pub(crate) url: Option<crate::browser::WebUrl>,
-    /// The port of the server the app starts, picked once and kept: VS Code
-    /// keeps its settings in the storage of the page's origin.
-    pub(crate) port: Option<std::num::NonZeroU16>,
-    /// The user accepted VS Code's server license in the app. Until then
-    /// the app starts nothing, since it would accept it for them.
-    pub(crate) license_accepted: bool,
-    /// A file holding `url`'s connection token, such as the
-    /// `~/.vscode/cli/serve-web-token` that `code serve-web` keeps, so the
-    /// token stays out of this file. Read at load.
-    pub(crate) token_file: Option<PathBuf>,
-    #[serde(skip)]
-    pub(crate) file_token: code::FileToken,
-}
-
-/// Where VS Code tabs' server comes from.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum CodeMode {
-    /// The app starts `code serve-web` itself.
-    Start,
-    /// A server the user runs, at `url`.
-    Address,
-}
-
-/// One change to the `[code]` table.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum CodeEdit {
-    /// Sets the address, or removes it with `None`.
-    Url(Option<crate::browser::WebUrl>),
-    Mode(CodeMode),
-    Port(std::num::NonZeroU16),
-    AcceptLicense,
-}
 /// Where a clicked file path opens. Alt-click (Option on macOS) opens it in
 /// the other one.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -520,9 +495,11 @@ impl Default for Config {
             focus_follows_mouse: true,
             github: GitHubConfig::default(),
             gitlab: GitLabConfig::default(),
+            header_layout: HeaderLayout::default(),
             herdr_2_scrollback: HERDR_2_SCROLLBACK,
             herdr_2_terminals: false,
             icon_font_missing: false,
+            inbox: crate::inbox::InboxConfig::default(),
             keep_selection_after_copy: true,
             keybinding_overrides: BTreeMap::new(),
             keybindings: Keymap::default(),
@@ -544,6 +521,8 @@ impl Default for Config {
             palette: crate::palette::PaletteConfig::default(),
             pane_keys: PaneKeys::new(),
             power: Power::default(),
+            project_size: ProjectSizeScale::default(),
+            prometheus: PrometheusConfig::default(),
             px0: crate::px0::Config::default(),
             record_capacity: true,
             remote: RemoteConfig::default(),
@@ -583,16 +562,19 @@ impl Default for Config {
             // Tabs are terminal chrome, so they read in the monospace face the
             // sidebar and terminal use, as they do in the reference UI.
             tabs: font(monospace, 12.0),
+            teleport: TeleportConfig::default(),
             terminal: font(monospace, 14.0),
             terminal_backend: TerminalBackend::Herdr,
             terminal_padding: Padding::default(),
             theme: "Default".into(), // i18n: data
+            traces: sheprd_traces::Settings::default(),
             ui: font(ui, 12.0),
             undo_close_tab: UndoCloseTab::default(),
             unknown_keys: Vec::new(),
             updates: UpdatesConfig::default(),
             usage: crate::usage::UsageConfig::default(),
             use_xwayland: false,
+            window_layouts: WindowLayout::DEFAULT.to_vec(),
             worktrees: crate::worktree_identity::Worktrees::default(),
             zen: Zen::default(),
             // keep-sorted end
@@ -752,6 +734,7 @@ impl Config {
     fn parse_layers<'a>(texts: impl IntoIterator<Item = &'a str>, base: &Daemon) -> Result<Self> {
         let mut value = Self::merged(texts)?;
         features::rename_legacy_keys(&mut value);
+        features::offer_layouts_with_moonframe(&mut value);
         let mut unknown_keys = Vec::new();
         let mut settings: Settings = serde_ignored::deserialize(value, |path| {
             unknown_keys.push(path.to_string());
@@ -815,6 +798,7 @@ impl Config {
         config.github = settings.github;
         config.azure_devops = settings.azure_devops;
         config.gitlab = settings.gitlab;
+        config.header_layout = settings.header_layout;
         #[cfg(feature = "reviews")]
         {
             let reviews = settings.reviews.take().unwrap_or_else(|| {
@@ -909,6 +893,7 @@ impl Config {
         config.confirm_close_tab = settings.confirm_close_tab.unwrap_or(true);
         config.confirm_close_workspace = settings.confirm_close_workspace.unwrap_or(true);
         config.focus_follows_mouse = settings.focus_follows_mouse.unwrap_or(true);
+        config.project_size = settings.project_size.normalized();
         config.record_capacity = settings
             .record_capacity
             .or(settings.show_system_load)
@@ -940,6 +925,8 @@ impl Config {
         config.mods = settings.mods;
         config.status_bar = settings.status_bar;
         config.suggestions = settings.suggestions;
+        settings.inbox.check()?;
+        config.inbox = settings.inbox;
         config.tab_labels = settings.tab_labels;
         config.tab_layout = settings.tab_layout;
         settings.ssh.check()?;
@@ -951,6 +938,9 @@ impl Config {
         config.edge_rail = settings.edge_rail.unwrap_or(legacy_rail);
         config.zen = settings.zen.try_into()?;
         config.undo_close_tab = settings.undo_close_tab.try_into()?;
+        if let Some(layouts) = settings.window_layouts {
+            config.window_layouts = layouts;
+        }
         config.worktrees = settings.worktrees.resolve()?;
         settings.backdrop.validate()?;
         config.backdrop = settings.backdrop;
@@ -958,6 +948,7 @@ impl Config {
         config.contrast = settings.contrast;
         config.agents_placement = settings.agents_placement;
         config.agent_skill = settings.agent_skill;
+        config.traces = settings.traces;
         config.usage = settings.usage;
         config.use_xwayland = settings.use_xwayland;
         config.option_as_alt = settings.option_as_alt;
@@ -966,6 +957,8 @@ impl Config {
         crate::link_handlers::validate_plugins(&settings.link_plugins)?;
         config.link_plugins = settings.link_plugins;
         config.locks = settings.locks.resolved();
+        config.teleport = settings.teleport.resolved();
+        config.prometheus = settings.prometheus;
         config.machine = settings.machine;
         config.code = settings.code;
         settings.px0.check()?;

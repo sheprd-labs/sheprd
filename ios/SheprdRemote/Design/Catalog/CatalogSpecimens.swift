@@ -39,7 +39,7 @@ struct SpecimenHome: View {
                     Section {
                         if !folded.contains(status) {
                             ForEach(rows) { item in
-                                WorkspaceRowLabel(unread: item.unread) { ChatRowLabel(item: item) }
+                                WorkspaceRowLabel { ChatRowLabel(item: item) }
                             }
                         }
                     } header: {
@@ -57,13 +57,6 @@ struct SpecimenHome: View {
                 Button("Talk to Sheprd", systemImage: "waveform") {}
                 Button("New Workspace", systemImage: "plus") {}
             }
-        }
-        // Below the list, not over it: a toast never covers a row, so the
-        // list ends above it and scrolls its last row clear.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            ToastCapsule(lead: .symbol("wifi.slash", .orange), title: "MacBook Air is offline") { Text("Showing chats as of 9:41") }
-                .padding(.horizontal, Tokens.Space.xl).padding(.vertical, Tokens.Space.m)
-                .background(Color(.systemGroupedBackground))
         }
     }
 }

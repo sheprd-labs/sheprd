@@ -10,51 +10,6 @@ import UIKit
 /// rendering, and exact cached row heights for all common blocks.
 @MainActor
 final class ChatTableController: UIViewController, UITableViewDelegate {
-    struct Actions {
-        var fork: (ResponsePoint) -> Void = { _ in }
-        var review: (EntryId) -> Void = { _ in }
-        var openURL: (URL) -> Void = { _ in }
-        var togglePeek: (EntryId) -> Void = { _ in }
-        var showFullHere: (EntryId, [ArraySlice<Entry>]) -> Void = { _, _ in }
-        var loadEarlier: () -> Void = {}
-        var sendNow: (Queued) -> Void = { _ in }
-        var editQueued: (Queued) -> Void = { _ in }
-        var unqueue: (Queued) -> Void = { _ in }
-        var sendChatReply: (@MainActor (String) async -> String?)?
-    }
-
-    struct Config: Equatable {
-        var shownTurns: Int
-        var filter: TurnFilterState
-        var problem: String?
-        var refreshing = false
-    }
-
-    /// One flattened row rendered in the chat table.
-    enum ItemKind {
-        case loadMore(nextCount: Int, hidden: Int)
-        case truncated
-        case divider
-        case prompt(turnId: EntryId, text: String, isLatest: Bool, collapsedMeta: String?, spoken: Bool, brief: Brief?, peeked: Bool)
-        case steps(turnId: EntryId, tools: [Tool], expanded: Bool)
-        case tool(Tool)
-        case markdownBlock(MarkdownBlock)
-        case changes(turnId: EntryId, files: [FileEdits], expanded: Bool)
-        case entry(Entry)
-        case agentMessage(id: EntryId, text: String, message: AgentMessage)
-        case showFullHere(turnId: EntryId)
-        case secret(Home.Secret, asked: Bool)
-        case queued(Queued)
-        case outgoing(Outgoing, computer: String, agent: String)
-        case problem(String)
-    }
-
-    struct RowModel {
-        let id: String
-        let kind: ItemKind
-        let signature: Int
-    }
-
     let key: PaneKey
     let store: ChatStore
     let model: AppModel
@@ -64,9 +19,9 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
     var actions = Actions()
 
     let table = UITableView(frame: .zero, style: .plain)
-    private let follower = ModelFollower()
+    let follower = ModelFollower()
     private var dataSource: UITableViewDiffableDataSource<Int, String>?
-    private var config = Config(shownTurns: 5, filter: TurnFilterState(), problem: nil)
+    private(set) var config = Config(shownTurns: 5, filter: TurnFilterState(), problem: nil)
     private var currentStyle: ChatRowStyle?
 
     private var orderedIDs: [String] = []
@@ -82,9 +37,15 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
 
     private var expandedSteps: Set<EntryId> = []
     private var expandedChanges: Set<EntryId> = []
+    var openings: [String: MessageOpening] = [:]
+    /// Runs of updates shown in full, by the prompt of one of their turns.
+    var openedRuns: Set<EntryId> = []
+    /// Entries folded into an update's line, to that line's prompt.
+    private var foldedEntries: [EntryId: EntryId] = [:]
+    private var standingEnds: [EntryId: EntryId] = [:]
 
-    private var cachedHeights: [String: CGFloat] = [:]
-    private var hostedHeights: [String: CGFloat] = [:]
+    var cachedHeights: [String: CGFloat] = [:]
+    var hostedHeights: [String: CGFloat] = [:]
     private var heightCacheWidth: CGFloat = 0
 
     /// Whether the app is in use, as leaving it does not make the chat disappear.
@@ -144,10 +105,11 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         follower.follow(table)
         follower.read = { [weak self] in self?.readModel() }
 
-        registerForTraitChanges([
-            UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
-        ]) { (controller: ChatTableController, _) in
-            controller.restyle()
+        table.registerForTraitChanges([
+            UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self,
+            UITraitAccessibilityContrast.self, UITraitDisplayScale.self,
+        ]) { [weak self] (_: UITableView, _) in
+            self?.restyle()
         }
     }
 
@@ -250,7 +212,16 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
 
     func scrollToResponse(_ id: EntryId) -> Bool {
         guard table.window != nil, didInitialScroll, let dataSource else { return false }
-        let targets: [ChatTurnRow.ID] = [.entry(id), .prompt(id), .markdownBlock(id, 0)]
+        if let run = foldedEntries[id] {
+            // The next try finds it.
+            openedRuns.insert(run)
+            follower.refresh()
+            return false
+        }
+        // An update's turn whose line says it all has no row for its end.
+        let targets = [id, standingEnds[id]].compactMap(\.self).flatMap { id -> [ChatTurnRow.ID] in
+            [.entry(id), .prompt(id), .markdownBlock(id, 0)]
+        }
         guard let index = targets.lazy.compactMap({ dataSource.indexPath(for: Self.idString($0)) }).first
         else { return false }
         table.scrollToRow(at: index, at: .middle, animated: !UIAccessibility.isReduceMotionEnabled)
@@ -286,8 +257,11 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         let outgoing = store.outgoing
         let computerName = model.shownComputers.first { $0.device == key.device }?.name ?? "your computer"
 
-        let snapshot = store.rowCache.snapshot(entries: transcript.entries, shownTurns: config.shownTurns, filter: config.filter)
+        let snapshot = store.rowCache.snapshot(entries: transcript.entries, shownTurns: config.shownTurns, filter: config.filter,
+                                               opened: openedRuns, digest: Self.updateDigest)
         allTurns = snapshot.turns
+        foldedEntries = snapshot.folded
+        standingEnds = snapshot.ends
         interactionStates = snapshot.interactionStates(queued: transcript.queued)
         chatPictures = transcript.pictures.map(GalleryPicture.init)
 
@@ -297,12 +271,13 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             return promptTextCache.resolve(text, brief: brief)
         }
 
-        let latest: (pinned: String, full: String)? = if case let .user(text, _) = snapshot.turns.last?.first?.kind {
-            cachedPrompt(text, brief: snapshot.latestTurnId.flatMap(transcript.brief) != nil)
+        // The person's own latest prompt stays pinned while updates come in.
+        let latest: (pinned: String, full: String)? = if let prompt = snapshot.latestPrompt, case let .user(text, _) = prompt.kind {
+            cachedPrompt(text, brief: transcript.brief(prompt.id) != nil)
         } else {
             nil
         }
-        chrome?.updateLatest(prompt: latest?.pinned, full: latest?.full, turnId: snapshot.latestTurnId)
+        chrome?.updateLatest(prompt: latest?.pinned, full: latest?.full, turnId: snapshot.latestPrompt?.id)
 
         var nextIDs: [String] = []
         var nextRows: [String: RowModel] = [:]
@@ -313,17 +288,37 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             nextRows[id] = RowModel(id: id, kind: kind, signature: signature)
         }
 
+        let historyState = config.filter.promptsOnly ? store.history.promptState : store.history.state
         if snapshot.hidden > 0 {
             var h = Hasher()
             h.combine(snapshot.hidden)
             append("banner/loadMore", .loadMore(nextCount: min(snapshot.hidden, 10), hidden: snapshot.hidden), signature: h.finalize())
-        } else if transcript.truncated, !transcript.entries.isEmpty, store.history.state != .complete {
+        } else if transcript.truncated, !transcript.entries.isEmpty, historyState != .complete {
             var h = Hasher()
-            h.combine(store.history.state)
+            h.combine(historyState)
+            h.combine(store.history.olderPrompts.count)
             h.combine(store.history.entries.count)
             h.combine(config.filter.promptsOnly)
             h.combine(store.cursor != nil)
             append("banner/truncated", .truncated, signature: h.finalize())
+        }
+
+        // These earlier prompts have no local reply to expand. Keep them
+        // outside the turn cache so they cannot inherit a partial reply.
+        if config.filter.promptsOnly {
+            for entry in store.history.olderPrompts {
+                guard case let .user(text, _) = entry.kind else { continue }
+                if let digest = Self.updateDigest(entry) {
+                    let id = "archive/\(entry.id)"
+                    append(id, .update(turnId: entry.id, text: text, line: UpdateLine(digest: digest)), signature: openings[id].hashValue)
+                    continue
+                }
+                append("archive/\(entry.id)", .prompt(
+                    turnId: entry.id, text: text, isLatest: false, collapsedMeta: nil,
+                    spoken: entry.spoken, brief: nil, peeked: false
+                ), signature: text.hashValue)
+                append("archive-divider/\(entry.id)", .divider, signature: 1)
+            }
         }
 
         var hasReview = false
@@ -344,7 +339,13 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
                 var h = Hasher()
                 h.combine(text); h.combine(isLatest); h.combine(collapsedMeta); h.combine(spoken)
                 h.combine(config.filter.promptsOnly); h.combine(peeked); h.combine(brief != nil)
+                h.combine(openings[id])
                 append(id, .prompt(turnId: turnId, text: text, isLatest: isLatest, collapsedMeta: collapsedMeta, spoken: spoken, brief: brief, peeked: peeked), signature: h.finalize())
+            case let .update(turnId, text, line):
+                let id = "prompt/\(turnId)"
+                var h = Hasher()
+                h.combine(line); h.combine(text); h.combine(openings[id])
+                append(id, .update(turnId: turnId, text: text, line: line), signature: h.finalize())
             case let .steps(tools):
                 let turnId = Self.entryID(from: row.id)
                 let expanded = expandedSteps.contains(turnId)
@@ -424,6 +425,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         for queued in transcript.queued {
             var h = Hasher()
             h.combine(queued)
+            h.combine(openings["queued/\(queued.id)"])
             append("queued/\(queued.id)", .queued(queued), signature: h.finalize())
         }
         for out in outgoing {
@@ -554,11 +556,19 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
                 spoken: spoken,
                 promptsOnly: config.filter.promptsOnly,
                 peeked: peeked,
+                canPeek: !id.hasPrefix("archive/"),
                 collapsedMeta: collapsedMeta,
                 bottomPadding: gap,
                 style: style
             )
             return cell
+
+        case let .update(turnId, text, line):
+            let opening = updateOpening(turnId, id)
+            let run = line.earlier > 0 ? openedRun(turnId, line) : nil
+            return hostedCell(table, indexPath, id: id) {
+                AutomaticUpdateLine(line: line, update: AutomaticUpdate.of(text), text: text, opening: opening, run: run)
+            }
 
         case let .steps(_, tools, expanded):
             let cell = table.dequeueReusableCell(withIdentifier: ChatStepsCell.reuseID, for: indexPath)
@@ -709,8 +719,9 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             let sendNow = actions.sendNow
             let edit = actions.editQueued
             let unqueue = actions.unqueue
+            let opening = opening(id)
             return hostedCell(table, indexPath, id: id) {
-                QueuedRow(queued: queued, sendNow: { sendNow(queued) }, remove: { unqueue(queued) }, edit: { edit(queued) })
+                QueuedRow(queued: queued, sendNow: { sendNow(queued) }, remove: { unqueue(queued) }, edit: { edit(queued) }, opening: opening)
             }
 
         case let .outgoing(out, computer, agent):
@@ -857,7 +868,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard let id = dataSource?.itemIdentifier(for: indexPath), let row = rowsByID[id] else { return }
         switch row.kind {
-        case let .prompt(turnId, _, _, _, _, brief, _) where config.filter.promptsOnly && brief == nil:
+        case let .prompt(turnId, _, _, _, _, brief, _) where config.filter.promptsOnly && brief == nil && !id.hasPrefix("archive/"):
             actions.togglePeek(turnId)
         case let .steps(turnId, _, _):
             toggleSteps(turnId)

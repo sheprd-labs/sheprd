@@ -1,4 +1,4 @@
--- Settled Stream (2-Pane standalone) & Scoped Agents List (3-Pane middle column).
+-- Agent View (2-Pane standalone) & Scoped Agents List (3-Pane middle column).
 --
 -- In 3-Pane mode:
 --   • Minimal editorial cards: left-aligned color status dot + 3-line title preview + muted host
@@ -6,64 +6,22 @@
 --   • Hovering or selecting an agent highlights & scrolls to its worktree in the left Spaces pane
 --   • Automatic settling + right-click context menu (Settle / Move to Active / Show in Spaces / Agent Actions)
 --   • Default sort: Most Recent first, with iOS-style Recent / Priority / Workspace sort options
+--
+-- Standalone (the Agent View) is the phone apps' Home list (sheprd-stream-row):
+--   • Each agent's `row` is what its daemon tells phones, so both say the same
+--   • Priority lists what needs you, starred or not, then Favorites, then the rest, as Android's `AgentSort` does;
+--     Recent and Workspace list Favorites first
+--   • Sections fold, and rows ease to their new places as agents change the order
+--   • A composer under the list opens the New worktree window filled in (sheprd-stream-composer)
 
 local SHEPRD = "provider:sheprd"
-local meta_row = use "sheprd-meta-row"
 local agent_card = use "sheprd-agent-card"
-local host_filter = use "sheprd-host-filter"
-
-local ACTIVE_MENU_ITEMS = {
-	{ id = "settle", label = "Settle", icon = "check" },
-	{ id = "reveal", label = "Show in Spaces", icon = "folder" },
-	{ id = "open", label = "Open Agent", icon = "external-link" },
-	"separator",
-	{ id = "pane_menu", label = "Agent Actions…", icon = "ellipsis" },
-}
-
-local SETTLED_MENU_ITEMS = {
-	{ id = "wake", label = "Move to Active", icon = "arrow-up" },
-	{ id = "reveal", label = "Show in Spaces", icon = "folder" },
-	{ id = "open", label = "Open Agent", icon = "external-link" },
-	"separator",
-	{ id = "pane_menu", label = "Agent Actions…", icon = "ellipsis" },
-}
-
-local function card_context_menu(open: boolean, theme, ctx, items, child)
-	-- Fast path: skip building the popover and menu items until right-clicked
-	-- so scrolling never allocates hundreds of closed menu nodes.
-	if not open then
-		return ui.column { grow = true, gap = "none", context = ctx, child }
-	end
-	local rows = {}
-	for _, entry in ipairs(items) do
-		if entry == "separator" then
-			table.insert(rows, ui.row { height = 1, shrink = false, style = { background = theme.active, margin = { y = 3 } } })
-		else
-			table.insert(rows, ui.row {
-				align = "center", gap = "small", shrink = false,
-				msg = { menu_pick = entry.id },
-				style = { padding = { x = 8, y = 5 }, radius = 6 },
-				if entry.icon then ui.icon { entry.icon, size = "small", tone = "muted" } else false,
-				ui.text { entry.label, size = "small", truncate = true },
-			})
-		end
-	end
-	return ui.popover {
-		open = true,
-		dismiss = { close_menu = true },
-		side = "bottom",
-		align = "end",
-		gap = 4,
-		width = 186,
-		keys = { escape = { close_menu = true } },
-		content = ui.column {
-			gap = "none",
-			style = { padding = { x = 4, y = 4 }, radius = 9, background = theme.surface, border = "all", border_color = theme.active },
-			table.unpack(rows),
-		},
-		ui.column { grow = true, gap = "none", context = ctx, child },
-	}
-end
+local agent_filter = use "sheprd-agent-filter"
+local agent_menu = use "sheprd-agent-menu"
+local scope_bar = use "sheprd-scope-bar"
+local settled_row = use "sheprd-settled-row"
+local stream_row = use "sheprd-stream-row"
+local stream_composer = use "sheprd-stream-composer"
 
 local function is_random_slug(s: string?): boolean
 	if type(s) ~= "string" or s == "" then return false end
@@ -145,16 +103,6 @@ local function harness_name(agent)
 		return string.upper(string.sub(base, 1, 1)) .. string.sub(base, 2)
 	end
 	return raw
-end
-
-local function status_label(agent)
-	local st = agent.status or "unknown"
-	if st == "blocked" then return "● Needs you"
-	elseif st == "done" then return "✓ Done"
-	elseif st == "working" then return if agent.state and agent.state ~= "" then `◌ {agent.state}` else "◌ Working"
-	elseif st == "idle" then return if agent.unread then "✓ Done" else "Ready"
-	end
-	return ""
 end
 
 local function shown_status(agent): string
@@ -273,21 +221,182 @@ local function build_ios_sections(items, sort_mode: string)
 	return sections
 end
 
+-- The Agent View's orders, each followed by the next a click picks.
+local STREAM_SORTS = { priority = "recent", recent = "workspace", workspace = "priority" }
+local STREAM_SORT_LABELS = { priority = "Priority", recent = "Recent", workspace = "Workspace" }
+
+local function clamp_stream_sort(val: any): string
+	return if type(val) == "string" and STREAM_SORTS[val] then val else "priority"
+end
+
+-- An agent's row where the window sent none, from what the list knows.
+local function row_of(agent, title: string, preview: string?, place: string?, host: string)
+	if type(agent.row) == "table" then return agent.row end
+	local status = agent.status or "idle"
+	return {
+		title = title,
+		preview = preview,
+		place = place,
+		computer = host,
+		status = status,
+		state = if status == "blocked" then "needs_you" elseif status == "working" then "working" else "idle",
+		finished = status == "done" or agent.unread == true,
+		time = agent.time_label,
+		date = agent.recency,
+	}
+end
+
+-- The newest first, then the undated by title.
+local function sort_by_date(list)
+	table.sort(list, function(a, b)
+		local da, db = a.row.date, b.row.date
+		if da ~= db then
+			if da and db then return da > db end
+			return da ~= nil
+		end
+		local ta, tb = string.lower(a.row.title), string.lower(b.row.title)
+		if ta ~= tb then return ta < tb end
+		return a.key < b.key
+	end)
+end
+
+-- The phones' sections: starred agents, then the rest in `sort_mode`. By
+-- priority, what needs the person comes before them, starred or not.
+local function phone_sections(items, sort_mode: string)
+	local favorites, rest, sections = {}, {}, {}
+	for _, item in ipairs(items) do
+		local first = sort_mode == "priority" and item.row.status == "blocked"
+		table.insert(if item.agent.favorite == true and not first then favorites else rest, item)
+	end
+	if #favorites > 0 then
+		table.insert(sections, { id = "favorites", title = "Favorites", items = favorites })
+	end
+	if sort_mode == "recent" then
+		if #rest > 0 then table.insert(sections, { id = "recent", title = "Recent", items = rest }) end
+	elseif sort_mode == "priority" then
+		for _, spec in ipairs(PRIORITY_SECTIONS) do
+			local matching = {}
+			for _, item in ipairs(rest) do
+				local status = item.row.status
+				if status == spec.status or (spec.status == "idle" and not PRIORITY[status]) then table.insert(matching, item) end
+			end
+			if #matching > 0 then
+				local section = { id = spec.status, title = spec.title, status = spec.status, items = matching }
+				table.insert(sections, if spec.status == "blocked" then 1 else #sections + 1, section)
+			end
+		end
+	else
+		local groups, order = {}, {}
+		for _, item in ipairs(rest) do
+			local group = groups[item.ws_key]
+			if not group then
+				group = { id = item.ws_key, title = `{item.ws_label} · {item.row.computer or item.host}`, order = item.ws_order, items = {}, grouped = true }
+				groups[item.ws_key] = group
+				table.insert(order, group)
+			end
+			table.insert(group.items, item)
+		end
+		table.sort(order, function(a, b)
+			if a.order ~= b.order then return a.order < b.order end
+			return a.id < b.id
+		end)
+		for _, group in ipairs(order) do table.insert(sections, group) end
+	end
+	for _, section in ipairs(sections) do sort_by_date(section.items) end
+	return sections
+end
+
+-- A section's count, with the hosts Recent spans, as the phones write it.
+local function count_text(section): string
+	local count = tostring(#section.items)
+	if section.id ~= "recent" then return count end
+	local seen, hosts = {}, 0
+	for _, item in ipairs(section.items) do
+		if not seen[item.ep] then
+			seen[item.ep] = true
+			hosts += 1
+		end
+	end
+	return if hosts > 1 then `{count} on {hosts} hosts` else count
+end
+
+-- How wide a character draws, in ems, a little over the UI fonts' own: a
+-- line guessed too short would cut the text off.
+local function char_width(code: number): number
+	if code >= 0x1100 then return 1 end
+	if code == 32 then return 0.29 end
+	if string.find("iljtfrI.,:;'|!()[]", utf8.char(code), 1, true) then return 0.34 end
+	if string.find("mwMW@%", utf8.char(code), 1, true) then return 0.88 end
+	if code >= 65 and code <= 90 then return 0.68 end
+	return 0.57
+end
+
+-- How many lines `text` wraps to, `most` at most, in `width` pixels: the
+-- list needs each row's height before it draws the row.
+local function line_count(text: string?, size: number, width: number, most: number): number
+	if type(text) ~= "string" or text == "" then return 0 end
+	local room = width / size
+	local lines, line, word = 1, 0, 0
+	for _, code in utf8.codes(text) do
+		local wide = char_width(code)
+		word += wide
+		if code == 32 then
+			line += word
+			word = 0
+		elseif line + word > room then
+			lines += 1
+			if lines >= most then return most end
+			if word > room then word = wide end
+			line = 0
+		end
+	end
+	return lines
+end
+
+-- What a row has beside its text: the card's margins, the rail, the gap
+-- before the chevron, and the chevron.
+local ROW_CHROME = 58
+
+-- A row's entry with its height, from the sizes and gaps `sheprd-stream-row` pins.
+local function row_entry(item, pos: string, grouped: boolean, width: number)
+	local row = item.row
+	local text = math.max(width - ROW_CHROME, 80)
+	local beside = if row.time and not row.terminal then 8 + 7 * #row.time else 0
+	if item.agent.drafted then beside += 20 end
+	local title_lines = math.max(line_count(row.title, 14, text - beside, 2), 1)
+	local symbol = if row.terminal or row.summary == "summary" or row.summary == "no_summary" then 17 else 0
+	local preview_lines = line_count(row.preview, 13, text - symbol, 3)
+	local height = 19 + title_lines * 18.2 + 3 + 15.6
+	if preview_lines > 0 then height += 3 + preview_lines * 16.9 end
+	if (row.place and not grouped) or row.pr or row.unopened then height += 3 + 15.6 end
+	if #(row.labels or {}) > 0 then height += 3 + 15.6 end
+	if pos == "single" or pos == "last" then height += 6 end
+	return { kind = "row", item = item, pos = pos, grouped = grouped, title_lines = title_lines, preview_lines = preview_lines, height = math.ceil(height) }
+end
+
 return mod {
 	init = function(previous)
 		return {
 			active = if previous and previous.active ~= nil then previous.active else true,
 			project = previous and previous.project or "all",
 			host = previous and previous.host or "all",
-			host_menu = false,
+			filter_menu = false,
 			query = "",
 			settled = previous and previous.settled or {},
 			settled_folded = previous and previous.settled_folded or false,
+			folded = previous and previous.folded or {},
+			-- The list's width, once it is drawn: how its rows wrap.
+			width = previous and previous.width or 340,
 			unread_only = previous and previous.unread_only or false,
 			three_pane = previous and previous.three_pane or false,
 			scope = previous and previous.scope or nil,
 			cleared_pick_seq = previous and previous.cleared_pick_seq or 0,
 			sort = clamp_sort(previous and previous.sort),
+			stream_sort = clamp_stream_sort(previous and previous.stream_sort),
+			prompt = previous and previous.prompt or "",
+			new_project = previous and previous.new_project or nil,
+			new_host = previous and previous.new_host or nil,
+			composer_menu = nil,
 			menu_key = nil,
 			menu_target = nil,
 		}
@@ -319,21 +428,49 @@ return mod {
 			end
 		elseif msg.set_sort then
 			state.sort = clamp_sort(msg.set_sort)
+		elseif msg.cycle_sort then
+			state.stream_sort = STREAM_SORTS[clamp_stream_sort(state.stream_sort)]
+		elseif msg.prompt_edit then
+			state.prompt = msg.value or ""
+		elseif msg.composer_menu then
+			state.composer_menu = if state.composer_menu == msg.composer_menu then nil else msg.composer_menu
+		elseif msg.close_composer_menu then
+			state.composer_menu = nil
+		elseif msg.pick_project then
+			state.new_project, state.new_host, state.composer_menu = msg.pick_project, nil, nil
+		elseif msg.pick_host then
+			state.new_host, state.composer_menu = msg.pick_host, nil
+		elseif msg.start_new then
+			local target = msg.start_new
+			local prompt = state.prompt or ""
+			-- An open draft keeps the text here: the app refuses to replace it.
+			state.prompt, state.composer_menu = if target.keep then prompt else "", nil
+			return state, {
+				{ to = SHEPRD, msg = { new_worktree_for = target.workspace, endpoint = target.endpoint, host = target.host, prompt = prompt } },
+			}
 		elseif msg.project then
 			state.project = msg.project
-		elseif msg.toggle_host_menu then
-			state.host_menu = not state.host_menu
-		elseif msg.close_host_menu then
-			state.host_menu = false
+			state.filter_menu = false
+		elseif msg.toggle_filter_menu then
+			state.filter_menu = not state.filter_menu
+		elseif msg.close_filter_menu then
+			state.filter_menu = false
 		elseif msg.set_host then
 			state.host = msg.set_host
-			state.host_menu = false
+			state.filter_menu = false
+		elseif msg.clear_filters then
+			state.host, state.project, state.unread_only, state.filter_menu = "all", "all", false, false
 		elseif msg.query ~= nil then
 			state.query = msg.value or ""
 		elseif msg.clear_query then
 			state.query = ""
 		elseif msg.toggle_unread then
 			state.unread_only = not state.unread_only
+			state.filter_menu = false
+		elseif msg.measured == "width" then
+			if type(msg.width) == "number" and msg.width > 0 then state.width = msg.width end
+		elseif msg.fold then
+			state.folded[msg.fold] = if state.folded[msg.fold] then nil else true
 		elseif msg.toggle_settled_fold then
 			state.settled_folded = not state.settled_folded
 		elseif msg.settle then
@@ -355,6 +492,10 @@ return mod {
 				state.settled[target.key] = true
 			elseif pick == "wake" then
 				state.settled[target.key] = nil
+			elseif pick == "favorite" then
+				return state, {
+					{ to = SHEPRD, msg = { toggle_favorite = target.pane, endpoint = target.endpoint } },
+				}
 			elseif pick == "reveal" then
 				return state, {
 					{ to = SHEPRD, msg = { reveal_workspace = target.workspace, endpoint = target.endpoint } },
@@ -392,7 +533,7 @@ return mod {
 		if not state.active then return ui.column {} end
 		local sheprd = app.sheprd or { agents = {}, workspaces = {}, devices = {} }
 		local theme = app.sheprd_theme or {}
-		local ws_index, projects, ws_order = build_workspace_index(sheprd)
+		local ws_index, _, ws_order = build_workspace_index(sheprd)
 		local q = string.lower(state.query or "")
 		local is_3p = state.three_pane == true
 		local sidebar_pick = sheprd.sidebar_pick
@@ -400,7 +541,8 @@ return mod {
 		local pick_scope = if is_3p and pick_seq > (state.cleared_pick_seq or 0) then sidebar_pick else nil
 		local scope = if is_3p then (pick_scope or state.scope) else nil
 		local sort_mode = clamp_sort(state.sort)
-		-- The Settled Stream's host filter, offered once agents span hosts;
+		local stream_sort = clamp_stream_sort(state.stream_sort)
+		-- The Agent View's host filter, offered once agents span hosts;
 		-- a host that went away shows every host again.
 		local hosts, host_index = {}, {}
 		for _, dev in sheprd.devices or {} do
@@ -411,44 +553,8 @@ return mod {
 		end
 		local host_pick = if not is_3p and host_index[state.host] then state.host else "all"
 
-		-- Horizontal Project Filter Chips (standalone Settled Stream only)
-		local chips = {}
-		if not is_3p then
-			table.insert(chips, ui.row {
-				class = "mf-chip",
-				shrink = false,
-				msg = { project = "all" },
-				style = {
-					padding = { x = 8, y = 3 },
-					radius = 7,
-					border = "all",
-					border_color = if state.project == "all" then theme.accent else theme.active,
-					background = if state.project == "all" then theme.accent else theme.surface,
-				},
-				ui.text { "All", size = "small", weight = "semibold", style = { color = if state.project == "all" then theme.on_accent else theme.foreground } },
-			})
-			for i, proj in ipairs(projects) do
-				if i <= 6 then
-					local active = state.project == proj.id
-					table.insert(chips, ui.row {
-						class = "mf-chip",
-						align = "center",
-						gap = "small",
-						shrink = false,
-						msg = { project = proj.id },
-						style = {
-							padding = { x = 7, y = 3 },
-							radius = 7,
-							border = "all",
-							border_color = if active then theme.accent else theme.active,
-							background = if active then theme.accent else theme.surface,
-						},
-						if proj.color then ui.row { width = 6, height = 6, shrink = false, style = { radius = 3, background = proj.color } } else false,
-						ui.text { proj.name, size = "small", weight = "semibold", truncate = true, style = { color = if active then theme.on_accent else theme.foreground } },
-					})
-				end
-			end
-		end
+		-- The filter menu's projects, one per name across hosts, busiest first.
+		local projects_by_name, project_choices, unread_count = {}, {}, 0
 
 		-- Partition agents into Active vs Settled
 		local active_items = {}
@@ -464,6 +570,7 @@ return mod {
 			local proj = (ws and ws.project_name) or agent.project_name or (ws and ws.repo) or (if agent.workspace_label and not is_random_slug(agent.workspace_label) then agent.workspace_label else "Workspace")
 			local title, used_note = smart_agent_title(agent, ws, harness, is_3p)
 			local branch = (ws and ws.branch) or agent.workspace_label or ""
+			local space = if ws and ws.linked == true then (ws.label or branch) elseif branch ~= "" then branch else nil
 			local host = (ws and ws.host) or agent.host or (ws_entry and ws_entry.dev and ws_entry.dev.label) or "Local"
 			local ws_title = if ws and ws.linked == true then (ws.label or branch or proj)
 				elseif ws then `{proj} · {if ws.branch == "master" then "master" else "main"}`
@@ -478,6 +585,13 @@ return mod {
 				preview_text = if type(agent.state) == "string" and agent.state ~= "" then agent.state else "Working…"
 			end
 			local time_label = if type(agent.time_label) == "string" and agent.time_label ~= "" then agent.time_label else nil
+			local row = row_of(agent, title, preview_text, space, host)
+			-- As its row is drawn: the daemon may know of a question before
+			-- the pane reports one. Three-Pane draws the pane's own status.
+			local blocked, working = agent.status == "blocked", agent.status == "working"
+			if not is_3p then
+				blocked, working = row.status == "blocked", row.state == "working"
+			end
 
 			local matches_scope = true
 			if scope then
@@ -494,27 +608,37 @@ return mod {
 					matches_scope = ep == scope.endpoint and (agent.workspace or "") == scope.workspace
 				end
 			elseif not is_3p then
-				matches_scope = (state.project == "all" or proj_id == state.project or proj == state.project)
+				matches_scope = (state.project == "all" or proj == state.project)
 					and (host_pick == "all" or ep == host_pick)
 				if host_index[ep] then host_index[ep].count += 1 end
+				local choice = projects_by_name[proj]
+				if not choice then
+					choice = { id = proj, label = proj, count = 0 }
+					projects_by_name[proj] = choice
+					table.insert(project_choices, choice)
+				end
+				choice.count += 1
+				if agent.unread == true or blocked then unread_count += 1 end
 			end
-			local hay = string.lower(`{proj} {title} {preview_text or ""} {branch} {host} {agent.name or ""} {(ws and ws.pr) or ""} {(ws and ws.note) or ""}`)
+			local hay = string.lower(`{row.title} {row.preview or ""} {row.computer or ""} {proj} {title} {preview_text or ""} {branch} {host} {agent.name or ""} {(ws and ws.pr) or ""} {(ws and ws.note) or ""}`)
 			local matches_q = q == "" or string.find(hay, q, 1, true) ~= nil
-			local matches_unread = (not state.unread_only) or agent.unread == true or agent.status == "blocked"
+			local matches_unread = (not state.unread_only) or agent.unread == true or blocked
 
 			if matches_scope and matches_q and matches_unread then
 				local is_settled = state.settled[key] == true
-				if agent.status == "blocked" or agent.status == "working" then
+				if blocked or working then
 					is_settled = false
 				end
 				local item = {
 					agent = agent,
+					row = row,
 					key = key,
 					ep = ep,
 					ws = ws,
 					ws_key = wkey,
 					ws_order = ws_order[wkey] or 999999,
 					ws_title = ws_title,
+					ws_label = (ws and ws.label) or agent.workspace_label or proj,
 					proj_id = proj_id,
 					proj = proj,
 					title = title,
@@ -532,6 +656,11 @@ return mod {
 				end
 			end
 		end
+
+		table.sort(project_choices, function(a, b)
+			if a.count ~= b.count then return a.count > b.count end
+			return a.label < b.label
+		end)
 
 		local entries = {}
 
@@ -562,15 +691,14 @@ return mod {
 				end
 			end
 		else
-			table.sort(active_items, function(a, b)
-				local pa = PRIORITY[a.agent.status or "unknown"] or 4
-				local pb = PRIORITY[b.agent.status or "unknown"] or 4
-				if pa ~= pb then return pa < pb end
-				if a.agent.unread ~= b.agent.unread then return a.agent.unread == true end
-				return a.title < b.title
-			end)
-			for _, item in ipairs(active_items) do
-				table.insert(entries, { kind = "card_2p", item = item, height = 82 })
+			for _, sec in ipairs(phone_sections(active_items, stream_sort)) do
+				local folded = state.folded[sec.id] == true
+				table.insert(entries, { kind = "section", sec = sec, folded = folded, height = 32 })
+				local count = if folded then 0 else #sec.items
+				for i = 1, count do
+					local pos = if count == 1 then "single" elseif i == 1 then "first" elseif i == count then "last" else "middle"
+					table.insert(entries, row_entry(sec.items[i], pos, sec.grouped == true, state.width))
+				end
 			end
 		end
 
@@ -581,8 +709,8 @@ return mod {
 			})
 		end
 
-		-- Settled section (always shown in standalone; shown in 3-Pane when any settled items exist)
-		if (not is_3p) or #settled_items > 0 then
+		-- What the person settled, once anything is.
+		if #settled_items > 0 then
 			sort_newest_first(settled_items)
 			table.insert(entries, { kind = "settled_header", height = 36 })
 			if not state.settled_folded then
@@ -599,11 +727,28 @@ return mod {
 		local function render_entry(entry)
 			if entry.kind == "section" then
 				local sec = entry.sec
+				if not is_3p then
+					return ui.row {
+						key = plain_key("sec", sec.id), class = "mf-stream-item",
+						align = "center",
+						gap = "small",
+						cursor = "pointer",
+						msg = { fold = sec.id },
+						tooltip = if entry.folded then "Show its agents" else "Hide its agents",
+						style = { padding = { x = 12, top = 8, bottom = 6 }, background = theme.sidebar },
+						ui.icon { if entry.folded then "chevron-right" else "chevron-down", size = 12, tone = "muted" },
+						if sec.id == "favorites" then ui.icon { "app-star-full", size = 13, style = { color = theme.warning } }
+							elseif sec.status then ui.row { width = 8, height = 8, shrink = false, style = { radius = 4, background = (theme.status or {})[sec.status] or theme.muted } }
+							else false,
+						ui.text { sec.title, size = 13, weight = "semibold", truncate = true },
+						ui.text { count_text(sec), size = 12, tone = "muted" },
+						ui.spacer(),
+					}
+				end
 				return ui.row {
 					key = plain_key("sec", sec.id),
 					align = "center",
 					gap = "small",
-					shrink = false,
 					style = { padding = { x = 12, top = 6, bottom = 2 } },
 					if sec.status then ui.row { width = 6, height = 6, shrink = false, style = { radius = 3, background = status_color(sec.status, theme, false) } } else false,
 					ui.text { sec.title, size = "small", weight = "semibold", tone = "muted", truncate = true },
@@ -668,67 +813,48 @@ return mod {
 					key = plain_key("ag", item.key),
 					grow = true,
 					gap = "none",
-					card_context_menu(
-						state.menu_key == item.key,
-						theme,
-						{ open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = false } },
-						ACTIVE_MENU_ITEMS,
-						card
-					),
+					agent_menu {
+						open = state.menu_key == item.key,
+						settled = false,
+						favorite = a.favorite == true,
+						context = { open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = false, favorite = a.favorite == true } },
+						theme = theme,
+						card,
+					},
 				}
-			elseif entry.kind == "card_2p" then
+			elseif entry.kind == "row" then
 				local item = entry.item
 				local a = item.agent
-				local ws = item.ws
-				local st = a.status or "unknown"
-				local st_col = status_color(st, theme, a.unread)
+				local row_el = ui.row {
+					grow = true,
+					align = "stretch",
+					cursor = "pointer",
+					msg = { select_agent = { pane = a.pane, endpoint = item.ep, key = item.key } },
+					stream_row {
+						row = item.row,
+						unread = a.unread == true,
+						drafted = a.drafted == true,
+						selected = a.focused == true,
+						grouped = entry.grouped,
+						hide_host = sheprd.hide_host == true,
+						title_lines = entry.title_lines,
+						preview_lines = entry.preview_lines,
+						pos = entry.pos,
+						theme = theme,
+					},
+				}
 				return ui.column {
-					key = plain_key("ag2", item.key),
+					key = plain_key("ag2", item.key), class = "mf-stream-item",
+					style = { background = theme.sidebar }, -- opaque, as rows pass over each other
 					grow = true,
 					gap = "none",
-					agent_card {
-						look = look,
-						selected = a.focused == true,
-						unread = a.unread == true,
-						rail = if st == "idle" and not a.unread then nil else st_col,
+					agent_menu {
+						open = state.menu_key == item.key,
+						settled = false,
+						favorite = a.favorite == true,
+						context = { open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = false, favorite = a.favorite == true } },
 						theme = theme,
-						msg = { focus_pane = a.pane, endpoint = a.endpoint },
-						to = SHEPRD,
-						context = { menu = "agent", pane = a.pane, endpoint = a.endpoint },
-						ui.column {
-							grow = true,
-							gap = "none",
-							ui.row {
-								align = "center",
-								gap = "small",
-								if ws and ws.repo_tile then ui.row { width = 7, height = 7, shrink = false, style = { radius = 2, background = ws.repo_tile.background } } else false,
-								ui.text { item.proj, size = "small", tone = "muted", weight = "semibold", truncate = true },
-								if ws and ws.pr then ui.text { ws.pr, size = "small", weight = "semibold", style = { color = ws.pr_color or theme.success } } elseif ws and ws.origin and ws.origin.identifier then ui.text { ws.origin.identifier, size = "small", weight = "semibold", style = { color = theme.accent } } else false,
-								ui.spacer(),
-								if st == "done" or st == "idle" then ui.row {
-									class = "mf-settle-btn",
-									msg = { settle = item.key },
-									tooltip = "Collapse into Settled",
-									style = { padding = { x = 5, y = 1 }, radius = 5, border = "all", border_color = theme.active, background = theme.sidebar },
-									ui.text { "Settle ✓", size = "small", tone = "muted" },
-								} else false,
-								ui.text { status_label(a), size = "small", weight = "semibold", style = { color = st_col } },
-							},
-							ui.row {
-								align = "center",
-								gap = "small",
-								style = { padding = { top = 2, bottom = 3 } },
-								ui.text { item.title, weight = "bold", truncate = true },
-							},
-							meta_row {
-								ws = ws,
-								agent = a,
-								multi = sheprd.multi == true,
-								theme = theme,
-								show_pr = false,
-								skip_note = item.used_note,
-							},
-						},
+						row_el,
 					},
 				}
 			elseif entry.kind == "empty_ws" then
@@ -759,7 +885,7 @@ return mod {
 				}
 			elseif entry.kind == "settled_header" then
 				return ui.column {
-					key = "settled_header",
+					key = "settled_header", class = if is_3p then nil else "mf-stream-item",
 					gap = "none",
 					style = { padding = { x = 8, top = 6, bottom = 2 } },
 					ui.row {
@@ -776,82 +902,47 @@ return mod {
 						ui.text { `{#settled_items} {if state.settled_folded then "▸" else "▾"}`, size = "small", tone = "muted" },
 					},
 				}
-			elseif entry.kind == "settled_3p" then
-				local item = entry.item
-				local a = item.agent
-				local row_el = ui.row {
-					class = "mf-settled-row",
-					align = "center",
-					gap = "small",
-					shrink = false,
-					msg = { focus_and_wake = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id } },
-					style = {
-						padding = { x = 8, y = 5 },
-						radius = 7,
-						background = if a.focused then theme.active else nil,
-					},
-					ui.row { width = 6, height = 6, shrink = false, style = { radius = 3, background = theme.muted, opacity = 0.45 } },
-					ui.row { grow = true, ui.text { item.title, size = "small", tone = if a.focused then nil else "muted", weight = if a.focused then "semibold" else nil, truncate = true } },
-					ui.text { item.host, size = "small", tone = "muted", style = { opacity = 0.65 } },
-				}
-				return ui.column {
-					key = plain_key("set", item.key),
-					gap = "none",
-					style = { padding = { x = 8, y = 1 } },
-					card_context_menu(
-						state.menu_key == item.key,
-						theme,
-						{ open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = true } },
-						SETTLED_MENU_ITEMS,
-						row_el
-					),
-				}
 			else
 				local item = entry.item
 				local a = item.agent
 				local ws = item.ws
+				local is_3p_row = entry.kind == "settled_3p"
+				local row_el = settled_row {
+					title = item.title,
+					focused = a.focused == true,
+					-- 3-Pane names the host; the Agent View the agent and its repository's tile.
+					trailing = if is_3p_row then item.host else harness_name(a),
+					tile = if not is_3p_row and ws and ws.repo_tile then ws.repo_tile.background else nil,
+					msg = { focus_and_wake = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id } },
+					context = if is_3p_row then nil else { menu = "agent", pane = a.pane, endpoint = a.endpoint },
+					theme = theme,
+				}
 				return ui.column {
-					key = plain_key("set2", item.key),
+					key = plain_key(if is_3p_row then "set" else "set2", item.key),
 					gap = "none",
 					style = { padding = { x = 8, y = 1 } },
-					ui.row {
-						class = "mf-settled-row",
-						align = "center",
-						gap = "small",
-						shrink = false,
-						msg = { focus_and_wake = { key = item.key, pane = a.pane, endpoint = a.endpoint } },
-						context = { menu = "agent", pane = a.pane, endpoint = a.endpoint },
-						style = {
-							padding = { x = 8, y = 5 },
-							radius = 7,
-							background = if a.focused then theme.active else nil,
-						},
-						if ws and ws.repo_tile then ui.row { width = 6, height = 6, shrink = false, style = { radius = 2, background = ws.repo_tile.background } } else false,
-						ui.row { grow = true, ui.text { item.title, size = "small", tone = if a.focused then nil else "muted", weight = if a.focused then "semibold" else nil, truncate = true } },
-						ui.text { harness_name(a), size = "small", tone = "muted" },
-					},
+					if is_3p_row then agent_menu {
+						open = state.menu_key == item.key,
+						settled = true,
+						favorite = a.favorite == true,
+						context = { open_menu = { key = item.key, pane = a.pane, endpoint = item.ep, workspace = a.workspace, project_id = item.proj_id, settled = true, favorite = a.favorite == true } },
+						theme = theme,
+						row_el,
+					} else row_el,
 				}
 			end
 		end
 
-		local function sort_pill(id: string, lbl: string)
-			local on = sort_mode == id
+		-- The composer starts in the shown agent's project.
+		local focused_project = nil
+		for _, entry in ipairs(entries) do
+			if entry.kind == "row" and entry.item.agent.focused then focused_project = entry.item.proj_id end
+		end
+		local function cycler(text: string, msg, to: string?, tip: string)
 			return ui.row {
-				shrink = false,
-				msg = { set_sort = id },
-				style = {
-					padding = { x = 8, y = 3 },
-					radius = 6,
-					background = if on then theme.active else nil,
-					border = if on then "all" else nil,
-					border_color = if on then theme.active else nil,
-				},
-				ui.text {
-					lbl,
-					size = "small",
-					weight = if on then "semibold" else "normal",
-					tone = if on then nil else "muted",
-				},
+				class = "mf-chip", shrink = false, cursor = "pointer", msg = msg, to = to, tooltip = tip,
+				style = { padding = { x = 5, y = 4 }, radius = 6 },
+				ui.text { text, size = "small", weight = "medium", tone = "muted" },
 			}
 		end
 
@@ -865,13 +956,7 @@ return mod {
 				align = "center",
 				gap = "small",
 				padding = "small",
-				if not is_3p and #hosts > 1 then host_filter {
-					hosts = hosts,
-					selected = host_pick,
-					open = state.host_menu,
-					total = #(sheprd.agents or {}),
-					theme = theme,
-				} else false,
+				style = if is_3p then nil else { border = "bottom", border_color = theme.active },
 				ui.row {
 					grow = true,
 					ui.input {
@@ -882,7 +967,7 @@ return mod {
 						keys = { escape = { clear_query = true } },
 					},
 				},
-				ui.row {
+				if is_3p then ui.row {
 					class = "mf-chip",
 					shrink = false,
 					msg = { toggle_unread = true },
@@ -895,8 +980,17 @@ return mod {
 						background = if state.unread_only then theme.accent else theme.surface,
 					},
 					ui.text { "●", size = "small", style = { color = if state.unread_only then theme.on_accent else (theme.unread or theme.accent) } },
+				} else agent_filter {
+					hosts = hosts,
+					host = host_pick,
+					projects = project_choices,
+					project = state.project,
+					unread_only = state.unread_only,
+					unread = unread_count,
+					open = state.filter_menu,
+					theme = theme,
 				},
-				ui.row {
+				if is_3p then ui.row {
 					class = "mf-chip",
 					shrink = false,
 					msg = { command = "new_worktree" },
@@ -904,66 +998,13 @@ return mod {
 					tooltip = "New worktree + agent",
 					style = { padding = { x = 7, y = 5 }, radius = 7, border = "all", border_color = theme.active, background = theme.surface },
 					ui.text { "+", size = "small", weight = "bold" },
-				},
+				} else cycler(STREAM_SORT_LABELS[stream_sort], { cycle_sort = true }, nil, "Sort: click for the next order"),
 			},
 			-- 3-Pane: iOS-style sort bar (Recent / Priority / Workspace) + optional scope pill
-			-- Standalone Settled Stream: horizontal project filter chips
-			if is_3p then ui.column {
-				gap = "none",
-				shrink = false,
-				style = { border = "bottom", border_color = theme.active },
-				ui.row {
-					align = "center",
-					gap = "none",
-					shrink = false,
-					style = { gap = 2, padding = { x = 8, bottom = 6 } },
-					sort_pill("recent", "Recent"),
-					sort_pill("priority", "Priority"),
-					sort_pill("workspace", "Workspace"),
-				},
-				if scope then ui.row {
-					align = "center",
-					gap = "small",
-					shrink = false,
-					style = { padding = { x = 10, bottom = 7 } },
-					ui.row {
-						shrink = false,
-						style = { padding = { x = 6, y = 2 }, radius = 5, background = theme.accent },
-						ui.text {
-							if scope.kind == "host" then "HOST"
-								elseif scope.kind == "project" then "PROJECT"
-								elseif scope.is_main then "MAIN"
-								else "WORKTREE",
-							size = "small",
-							weight = "bold",
-							style = { color = theme.on_accent },
-						},
-					},
-					ui.row {
-						grow = true,
-						ui.text { scope.label or "Filtered", size = "small", weight = "semibold", truncate = true },
-					},
-					ui.row {
-						shrink = false,
-						msg = { clear_scope = true, clear_seq = pick_seq },
-						tooltip = "Show all agents",
-						style = {
-							padding = { x = 6, y = 2 },
-							radius = 5,
-							border = "all",
-							border_color = theme.active,
-							background = theme.surface,
-						},
-						ui.text { "× All", size = "small", tone = "muted" },
-					},
-				} else false,
-			} else ui.row {
-				gap = "small",
-				scroll = "x",
-				shrink = false,
-				style = { padding = { x = 8, bottom = 8 }, border = "bottom", border_color = theme.active },
-				table.unpack(chips),
-			},
+			-- Agent View: filtered from the menu beside the search field
+			if is_3p then scope_bar { sort = sort_mode, scope = scope, clear_seq = pick_seq, theme = theme } else false,
+			-- Told how wide the list is, which rows wrap by.
+			if is_3p then false else ui.row { height = 1, shrink = false, scroll = "x", scrollbar = false, measure = { measured = "width" } },
 			-- Virtualized scrollable cards + Settled history
 			ui.list {
 				id = if is_3p then "settled-3p" else "settled-2p",
@@ -973,8 +1014,18 @@ return mod {
 				row = function(i) return render_entry(entries[i]) end,
 				style = { padding = { y = 4 } },
 			},
-			-- Compact footer summary
-			ui.row {
+			if is_3p then false else stream_composer {
+				prompt = state.prompt,
+				sheprd = sheprd,
+				project = state.new_project,
+				focused_project = focused_project,
+				host = state.new_host,
+				menu = state.composer_menu,
+				draft_open = app.sheprd_new_worktree ~= nil,
+				theme = theme,
+			},
+			-- Compact footer summary; the Agent View's headings count its agents
+			if is_3p then ui.row {
 				align = "center",
 				justify = "between",
 				shrink = false,
@@ -985,7 +1036,7 @@ return mod {
 					tone = "muted",
 				},
 				ui.text { `{#(sheprd.devices or {})} hosts`, size = "small", tone = "muted" },
-			},
+			} else false,
 		}
 	end,
 }

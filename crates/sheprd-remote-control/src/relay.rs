@@ -1,8 +1,9 @@
 //! Listening on relays, so a paired phone reaches this computer from any
 //! network (`docs/relay-plan.md`, Clients). For each relay in `[remote]
 //! relays`, and each one Sheprd on another computer shared with this one
-//! (`control::relays`), the daemon keeps one QUIC connection and listens
-//! on its route,
+//! (`control::relays`), the daemon keeps one QUIC connection, or a
+//! WebSocket where UDP is blocked (`listen::socket`), and listens on its
+//! route,
 //! naming the dial keys of its paired devices. Each dial runs the
 //! end-to-end tunnel (`sheprd-tunnel`), admitting only a paired device's
 //! tunnel key, then serves the same API over it, over the same TLS as on
@@ -30,6 +31,7 @@
 //! that shared the relay sent with it. A listener whose token changes
 //! reconnects with the new one.
 
+pub(crate) mod direct;
 mod error;
 pub(crate) mod install;
 pub(crate) mod keys;
@@ -51,7 +53,7 @@ use crate::server::Relay;
 use sheprd_relay::Endpoint;
 use sheprd_relay::wire::Key;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -127,9 +129,14 @@ pub(crate) struct Relays {
     shared_file: PathBuf,
     /// Each relay's state, for `sheprd remote status`.
     status: Mutex<BTreeMap<String, Status>>,
+    /// The relays listened on over WebSockets, as QUIC does not get through.
+    sockets: Mutex<BTreeSet<String>>,
     /// Each relay's advertised static snapshot maximum lifetime (seconds) from
     /// `/v1/info`; `Some(None)` means probed and unsupported.
     static_max: Mutex<BTreeMap<String, Option<u32>>>,
+    /// The HTTPS port that also takes direct tunnels on every interface
+    /// (`direct`), `0` when it does not.
+    direct_port: std::sync::atomic::AtomicU16,
     /// Tests about something else than standing by listen at once.
     #[cfg(test)]
     eager: std::sync::atomic::AtomicBool,
@@ -190,7 +197,9 @@ impl Relays {
             shared: Mutex::new(shared::load(&shared_file)),
             shared_file,
             status: Mutex::default(),
+            sockets: Mutex::default(),
             static_max: Mutex::default(),
+            direct_port: std::sync::atomic::AtomicU16::new(0),
             #[cfg(test)]
             eager: std::sync::atomic::AtomicBool::new(false),
             tokens: Mutex::new(relay_tokens::load(&tokens_file)),
@@ -204,6 +213,18 @@ impl Relays {
     pub(crate) fn with_web_share(mut self, web: Option<Arc<crate::web_share::WebShare>>) -> Self {
         self.web = web;
         self
+    }
+
+    /// Notes that `port` takes direct tunnels on every interface, so the
+    /// fleet record lists this computer's local addresses with it.
+    pub(crate) fn accept_direct(&self, port: u16) {
+        self.direct_port
+            .store(port, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The port direct tunnels reach this computer on, if any.
+    pub(crate) fn direct_port(&self) -> Option<u16> {
+        Some(self.direct_port.load(std::sync::atomic::Ordering::Acquire)).filter(|port| *port != 0)
     }
 
     /// The route this computer listens on, on every relay.
@@ -463,6 +484,7 @@ impl Relays {
             .static_max
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
         self.status
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -480,6 +502,7 @@ impl Relays {
                     state,
                     token,
                     static_share_max_secs: static_max.get(endpoint).copied().flatten(),
+                    websocket: sockets.contains(endpoint),
                 };
                 (endpoint.clone(), status)
             })
@@ -526,6 +549,16 @@ impl Relays {
             Some(rtt) => times.insert(endpoint.to_string(), rtt),
             None => times.remove(&endpoint.to_string()),
         };
+    }
+
+    /// Notes whether `endpoint` is listened on over WebSockets.
+    fn set_socket(&self, endpoint: &Endpoint, socket: bool) {
+        let mut sockets = self.sockets.lock().unwrap_or_else(PoisonError::into_inner);
+        if socket {
+            sockets.insert(endpoint.to_string());
+        } else {
+            sockets.remove(&endpoint.to_string());
+        }
     }
 
     /// Records a listener's state, unless it was stopped meanwhile: a

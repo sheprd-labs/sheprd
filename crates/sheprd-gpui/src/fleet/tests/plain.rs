@@ -80,6 +80,7 @@ fn an_agent_of_a_host_removed_everywhere_is_told_to_forget_the_fleet() {
     use crate::fleet::plain::{Next, next};
     use sheprd_remote_control::control::fleet::{HostKind, HostView, View};
     let host = |id: &str| HostView {
+        direct_target: None,
         id: id.into(),
         name: "build-01".into(),
         kind: HostKind::Agent,
@@ -96,6 +97,13 @@ fn an_agent_of_a_host_removed_everywhere_is_told_to_forget_the_fleet() {
     let view = View {
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
         fleet: "f".repeat(64),
         me: "a".into(),
         members: Vec::new(),

@@ -54,6 +54,8 @@ pub enum Error {
     #[error(transparent)]
     HerdrCore(#[from] crate::herdr_core::Error),
     #[error(transparent)]
+    Sheprd(#[from] crate::sheprd::Error),
+    #[error(transparent)]
     Tmux(#[from] crate::tmux::Error),
     #[error("worktree scripts need a Unix shell")]
     NeedsUnixShell,
@@ -95,6 +97,8 @@ pub enum Error {
     },
     #[error("{provider} has no sign-in on this host that can be read without asking")]
     UsageNotSignedIn { provider: String },
+    #[error("could not read {provider} usage a moment ago; it is tried again within a minute")]
+    UsageRecentlyFailed { provider: String },
     #[error("could not start the usage read: {0}")]
     UsageThread(#[source] std::io::Error),
     #[error("the usage read was stopped on request")]
@@ -532,9 +536,9 @@ fn worktree(
             let created = herdr.create_worktree(repo, name, base)?;
             (created.path, Some(created.pane))
         }
-        // herdr-core and tmux have no workspace to open a shell in; the
+        // herdr-core, tmux, and sheprd have no workspace to open a shell in; the
         // checkout is what later steps use.
-        Drive::HerdrCore(_) | Drive::Tmux(_) => {
+        Drive::HerdrCore(_) | Drive::Tmux(_) | Drive::Sheprd(_) => {
             let checkout = HerdrCore::create_worktree(repo, name, base, until)?;
             (checkout.to_string_lossy().into_owned(), None)
         }
@@ -554,7 +558,7 @@ fn notify(context: &StepContext<'_>, text: &str, until: Until<'_>) -> Outcome {
             herdr.ensure_server()?;
             herdr.notify(context.script_name, text)?;
         }
-        Drive::HerdrCore(_) | Drive::Tmux(_) => {
+        Drive::HerdrCore(_) | Drive::Tmux(_) | Drive::Sheprd(_) => {
             crate::notify::show(context.script_name, text, || until.check().is_err())?
         }
     }

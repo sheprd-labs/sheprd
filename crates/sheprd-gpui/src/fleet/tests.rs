@@ -11,6 +11,7 @@ mod pairing_error;
 mod restart;
 mod scrub;
 mod settle;
+mod stuck;
 
 mod plain;
 
@@ -27,6 +28,8 @@ fn link(standing: Standing, ago: Duration, synced: &[&str]) -> (Link, Instant) {
         standing,
         offer: None,
         failures: 0,
+        full: false,
+        behind_since: None,
     };
     (link, now)
 }
@@ -152,6 +155,13 @@ fn fleet_view(heads: &[&str]) -> View {
     View {
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
         fleet: "f".repeat(64),
         me: "a".into(),
         members: Vec::new(),
@@ -372,6 +382,7 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
             grants: Vec::new(),
             relays: Vec::new(),
             target: None,
+            direct_target: None,
             ssh_host_keys: Vec::new(),
             rev: 1,
             held: false,
@@ -389,6 +400,28 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
     fleet.answered(3, Ok(Some(other)));
     assert_eq!(fleet.links["m2"].standing, Standing::Unknown);
     assert!(Link::default().due("m", &[], Instant::now()).is_some());
+}
+
+#[test]
+fn fleet_refresh_only_redraws_for_visible_changes() {
+    let mut fleet = Fleet::default();
+    let status = || Ok((None, Some("local".into())));
+    assert_eq!(fleet.status_update(0, status()), (true, true));
+    assert_eq!(fleet.status_update(0, status()), (false, false));
+    assert_eq!(
+        fleet.status_update(0, Err(Some("offline".into()))),
+        (false, true)
+    );
+    assert_eq!(
+        fleet.status_update(0, Err(Some("offline".into()))),
+        (false, false)
+    );
+    assert_eq!(fleet.status_update(0, status()), (false, true));
+    assert_eq!(
+        fleet.status_update(0, Ok((None, Some("other".into())))),
+        (false, true)
+    );
+    assert_eq!(fleet.status_update(1, status()), (false, false));
 }
 
 #[test]

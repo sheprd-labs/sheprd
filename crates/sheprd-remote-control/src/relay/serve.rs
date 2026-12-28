@@ -9,27 +9,30 @@ use crate::web::{Peer, Relayed, Shared};
 use axum::{Extension, extract::ConnectInfo};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use sha2::{Digest, Sha256};
-use sheprd_relay::{RouteId, client::Incoming};
+use sheprd_relay::{RouteId, wire::Key};
 use sheprd_tunnel::{Responder, stream};
 use std::{
     net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
-use tokio::io::join;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// How long a dialer has to finish the handshake.
-const HANDSHAKE: Duration = Duration::from_secs(10);
+pub(super) const HANDSHAKE: Duration = Duration::from_secs(10);
 
-/// Serves one dial until either side closes. Failures end the session
-/// alone; the log names no address or key.
+/// Serves one dial by `key` over `io`, whichever transport carries it,
+/// until either side closes. Failures end the session alone; the log names
+/// no address or key.
 pub(super) async fn session(
     relays: Arc<Relays>,
-    incoming: Incoming,
+    relay_endpoint: String,
+    key: Key,
+    io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     route: RouteId,
     served: Served,
 ) {
-    if let Err(error) = serve(&relays, incoming, route, served).await {
+    if let Err(error) = serve(&relays, &relay_endpoint, key, io, route, served).await {
         ended(&error);
     }
 }
@@ -42,14 +45,28 @@ pub(super) fn ended(error: &super::Error) {
     tracing::info!(error = %error, cause = ?cause, "a relay session ended");
 }
 
-async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Served) -> Result<()> {
+async fn serve(
+    relays: &Relays,
+    relay_endpoint: &str,
+    key: Key,
+    io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    route: RouteId,
+    served: Served,
+) -> Result<()> {
     // An install link's fetch: the relay itself dialed, for iOS, which
     // fetches in the clear; it gets the shared app and nothing else.
-    if let Some(file) = relays.install_file(&incoming.key) {
+    if let Some(file) = relays.install_file(&key) {
         let state_dir = served.state.auth().state_dir().to_owned();
-        return super::install::send(&state_dir, &file, incoming.send)
+        return super::install::send(&state_dir, &file, io)
             .await
             .map_err(super::Error::Install);
+    }
+    // A webhook: the relay itself dialed, with the key of this computer's
+    // webhooks address, and reaches the automation daemon and nothing else.
+    if let Some(web) = relays.web_share().filter(|web| web.takes_hooks_from(&key)) {
+        return crate::web_share::hooks::relayed(web, io)
+            .await
+            .map_err(super::Error::Webhook);
     }
     let Served { router, state, tls } = served;
     let state = &state;
@@ -57,12 +74,11 @@ async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Serv
     // The open pairing dial runs the pairing handshake, whose PSK is the
     // token sealed to the nearby phone: any phone that holds it may claim,
     // as over the network. Every other dial must be a paired device's.
-    let pairing = relays.pairing_secret(&incoming.key);
+    let pairing = relays.pairing_secret(&key);
     let responder = match &pairing {
         Some(secret) => Responder::pairing(tunnel_keys, route.as_bytes(), secret)?,
         None => Responder::session(tunnel_keys, route.as_bytes())?,
     };
-    let io = join(incoming.recv, incoming.send);
     let paired = |remote: &[u8; 32]| {
         pairing.is_some()
             || paired(state, remote)
@@ -71,12 +87,9 @@ async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Serv
                 .as_ref()
                 .is_some_and(|fleet| crate::fleet::grants::peer(fleet, remote).is_some())
     };
-    let accepted = tokio::time::timeout(
-        HANDSHAKE,
-        stream::accept(io, tunnel_keys, responder, paired),
-    )
-    .await
-    .map_err(|_| sheprd_tunnel::Error::Closed)??;
+    let accepted = tokio::time::timeout(HANDSHAKE, stream::accept(io, responder, paired))
+        .await
+        .map_err(|_| sheprd_tunnel::Error::Closed)??;
     // A paired phone's key reaches the API whatever a fleet bundle names:
     // keys are public, and a member must not be able to divert a phone's
     // sessions by naming its key.
@@ -88,6 +101,7 @@ async fn serve(relays: &Relays, incoming: Incoming, route: RouteId, served: Serv
         return fleet_session(
             state,
             fleet,
+            Some(relay_endpoint),
             peer,
             (&accepted.remote, &accepted.hash),
             accepted.io,
@@ -139,7 +153,7 @@ fn paired(state: &Shared, remote: &[u8; 32]) -> bool {
 
 /// Whether `remote` is the tunnel key of a paired device that is not a
 /// desktop let in over SSH: a phone.
-fn paired_phone(state: &Shared, remote: &[u8; 32]) -> bool {
+pub(super) fn paired_phone(state: &Shared, remote: &[u8; 32]) -> bool {
     state.auth().devices().records().iter().any(|record| {
         record.ssh.is_none()
             && record
@@ -179,7 +193,7 @@ async fn ssh(
     device: DeviceId,
     server: SocketAddr,
     first: Option<u8>,
-    mut tunnel: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut tunnel: impl AsyncRead + AsyncWrite + Unpin,
 ) -> Result<()> {
     let mut revoked = state.auth().watch_revocations();
     let touched = state.clone();
@@ -227,12 +241,15 @@ async fn ssh(
 /// desktop paired here that is no member at all. A desktop paired here
 /// over Bluetooth sends no purpose byte: its session is spliced as before,
 /// as the member only once it proved that key in an earlier session.
-async fn fleet_session(
+/// `relay_endpoint` is the relay that carried it, `None` for a direct
+/// tunnel on the local network.
+pub(super) async fn fleet_session(
     state: &Shared,
     fleet: &Arc<crate::fleet::Fleet>,
+    relay_endpoint: Option<&str>,
     peer: crate::fleet::grants::Peer,
     (remote, hash): (&[u8; 32], &[u8; 32]),
-    mut tunnel: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut tunnel: impl AsyncRead + AsyncWrite + Unpin,
 ) -> Result<()> {
     use crate::control::fleet::removal::{
         PROOF_LEN, PURPOSE_FOLLOW, PURPOSE_REMOVAL, PURPOSE_SSH, PURPOSE_SYNC, proves,
@@ -255,6 +272,9 @@ async fn fleet_session(
             .get(&peer.member)
             .is_some_and(|keys| keys.contains(remote));
         if proven && peer.ssh {
+            if let Some(relay) = relay_endpoint {
+                fleet.peers.record_relay(peer.member, relay.to_owned());
+            }
             supersede(state, remote).await;
             return fleet_ssh(state, fleet, peer.member, Some(first[0]), tunnel).await;
         }
@@ -275,6 +295,9 @@ async fn fleet_session(
     if !proven {
         tracing::info!("a fleet session did not prove its member's key; it ends");
         return Ok(());
+    }
+    if let Some(relay) = relay_endpoint {
+        fleet.peers.record_relay(peer.member, relay.to_owned());
     }
     // This device holds the member's tunnel key and its fleet key.
     let (proving, remote_key, member) = (fleet.clone(), *remote, peer.member);
@@ -336,7 +359,7 @@ async fn fleet_ssh(
     fleet: &crate::fleet::Fleet,
     member: crate::control::fleet::MemberId,
     first: Option<u8>,
-    mut tunnel: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut tunnel: impl AsyncRead + AsyncWrite + Unpin,
 ) -> Result<()> {
     let server = state
         .auth()

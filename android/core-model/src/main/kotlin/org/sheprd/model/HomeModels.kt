@@ -42,6 +42,22 @@ data class Home(
 ) {
     val needsUpdate: Boolean get() = (api ?: 0) < REQUIRED_API
 
+    /** Resolve on this computer only, even across workspaces. */
+    fun originOf(child: ChatRow): ChatRow? {
+        val target = child.creator ?: child.coordinator ?: return null
+        if (target.isEmpty() || target == child.labelTarget) return null
+        return workspaces.asSequence().flatMap { it.chats.asSequence() }
+            .firstOrNull { it.labelTarget == target && it.pane != child.pane }
+    }
+
+    /** What names [child]'s creator when no chat listed here is it, as when it was closed; null otherwise. */
+    fun unlistedCreatorOf(child: ChatRow): String? =
+        if (child.creator.isNullOrEmpty() || originOf(child) != null) {
+            null
+        } else {
+            child.creatorTitle?.ifBlank { null } ?: "another chat"
+        }
+
     fun machineFor(pane: String, workspaceId: String?): Machine? =
         machines.firstOrNull { pane in it.panes }
             ?: workspaceId?.let { ws -> machines.firstOrNull { ws in it.workspaces } }
@@ -267,6 +283,10 @@ data class Home(
         val summary: Summary? = null,
         val recommendations: Recommendations? = null,
         @SerialName("label_target") val labelTarget: String? = null,
+        val creator: String? = null,
+        /** What the creator worked on, for when no listed chat is [creator]. */
+        @SerialName("creator_title") val creatorTitle: String? = null,
+        val coordinator: String? = null,
     ) {
         /** The backend as the desktop names it, such as `Herdr 2`; one this app does not know shows as sent. */
         val backendName: String?
@@ -289,6 +309,8 @@ data class Home(
         val questions: Int = 0,
         @SerialName("last_text") val lastText: String? = null,
         @SerialName("first_prompt") val firstPrompt: String? = null,
+        /** The update Sheprd sent that woke the latest turn; absent when the person's own prompt did. */
+        val update: UpdateDigest? = null,
         @SerialName("row_summary") val rowSummary: RowSummary? = null,
         @SerialName("turn_started_ms") val turnStartedMs: Long? = null,
         @SerialName("last_turn_ended_ms") val lastTurnEndedMs: Long? = null,
@@ -575,6 +597,30 @@ data class NewProjectRequest(
     val clone: String? = null,
 )
 
+/**
+ * What a phone claims about a first prompt (`sheprd-chat-protocol`'s `Origin`): the daemon
+ * replaces `device` and `via`, keeping `spoken`, `suggests`, and `shortcuts`.
+ */
+@Serializable
+data class PromptOrigin(
+    val device: String,
+    val via: String,
+    val spoken: Boolean = false,
+    val suggests: Boolean,
+    val shortcuts: List<ShortcutHint> = emptyList(),
+) {
+    companion object {
+        fun phoneApp(shortcuts: List<ShortcutHint> = emptyList(), spoken: Boolean = false) =
+            PromptOrigin(
+                device = "phone_app",
+                via = "other",
+                spoken = spoken,
+                suggests = true,
+                shortcuts = shortcuts.take(ShortcutHint.MAX_HINTS),
+            )
+    }
+}
+
 /** `POST /api/v2/workspaces`: open a workspace in [cwd], on a worktree when [branch] is non-empty or [source] is set. */
 @Serializable
 data class NewWorkspaceRequest(
@@ -596,6 +642,7 @@ data class NewWorkspaceRequest(
     val base: String? = null,
     val terminal: String? = null,
     val task: IssueTask? = null,
+    val origin: PromptOrigin? = null,
 ) {
     /** Keep the checkout budget, then allow 90s for agent readiness and 30s for delivery and polling. */
     val shareCreationTimeoutMs: Long
@@ -648,6 +695,7 @@ data class NewChatRequest(
     val prompt: String = "",
     val attachments: List<String> = emptyList(),
     val start: ChatStart? = null,
+    val origin: PromptOrigin? = null,
 )
 
 @Serializable

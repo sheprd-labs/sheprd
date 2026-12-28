@@ -90,7 +90,9 @@ final class AppModel {
         return layout
     }
 
+    #if APP_INSTALL
     let installVerification = InstallVerification()
+    #endif
     private(set) var computers: [Computer] = [] {
         didSet {
             tokens.computers = computers
@@ -116,6 +118,9 @@ final class AppModel {
     /// when its pane became a chat: Back must not return to a terminal
     /// that is gone. The root view clears it with `pendingRoute`.
     var pendingRouteReplaces: PaneKey?
+    /// How often a route opened each terminal: a screen a swipe took
+    /// elsewhere then shows its own again.
+    var termOpens: [PaneKey: Int] = [:]
     /// The workspace a tab on Home asked to go to; the root view shows it
     /// and clears it.
     var pendingWorkspace: WorkspaceKey?
@@ -330,6 +335,7 @@ final class AppModel {
     /// DigitalOcean server deployment, shared across sheets and Workspaces so
     /// a VM being created stays visible immediately even when the sheet hides.
     let serverDeploy = ServerDeployModel()
+    let sshInstall = SshInstallModel()
     /// The vault on this phone, shared by Settings > Vault and the chats'
     /// `:::secret` cards, and by every window, so its changes run one at a time.
     let vault = VaultStore.shared
@@ -352,6 +358,7 @@ final class AppModel {
     /// Agents on paired computers driving the app, where each is allowed.
     let agents: AgentControl
     let termKeys = TermKeyStore()
+    let termLook = TermLookStore()
     let bluetooth = NearbyBluetooth()
     /// Bluetooth presence with the computers that have it on.
     let presence = PresenceCentral()
@@ -365,6 +372,7 @@ final class AppModel {
     /// again (`LinkNotice`).
     var dismissedNotices: Set<LinkNotice.Key> = []
     private let paths = NWPathMonitor()
+    @ObservationIgnored private var network = NetworkMove()
     private(set) var networkUnavailable = false
 
     init() {
@@ -465,9 +473,13 @@ final class AppModel {
         WatchLink.shared.start()
         paths.pathUpdateHandler = { [weak self] path in
             let unavailable = path.status == .unsatisfied
+            // Under a VPN, the interface that carries it.
+            let interface = path.status == .satisfied
+                ? (path.availableInterfaces.first { $0.type != .other } ?? path.availableInterfaces.first)?.name : nil
             Task { @MainActor in
-                self?.networkUnavailable = unavailable
-                self?.fleet.networkChanged()
+                guard let self else { return }
+                self.networkUnavailable = unavailable
+                if self.network.moved(to: interface) { self.fleet.networkMoved() } else { self.fleet.networkChanged() }
             }
         }
         paths.start(queue: .main)

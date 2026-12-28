@@ -4,12 +4,20 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("invalid task graph: {0}")]
+    Graph(&'static str),
+    #[error("task graph {0} already exists; inspect it with graph show")]
+    DuplicateGraph(String),
+    #[error("no task graph {0}")]
+    NoGraph(String),
     #[error("the daemon is already running (pid {pid})")]
     AlreadyRunning { pid: u32 },
     #[error(transparent)]
     Approve(#[from] crate::approve::Error),
     #[error(transparent)]
     Automation(#[from] sheprd_automation::Error),
+    #[error(transparent)]
+    Github(#[from] crate::github::Error),
     #[error(transparent)]
     Herdr(#[from] crate::herdr::Error),
     #[error("{}: {source}", path.display())]
@@ -54,6 +62,12 @@ pub enum Error {
         crate::store::SCHEMA_VERSION
     )]
     Schema { found: i64 },
+    #[error("no webhook for {0}; it gets one once its script is approved and the daemon reads it")]
+    NoHook(String),
+    #[error("{0}")]
+    Webhooks(String),
+    #[error("could not make a webhook's token or secret: {0}")]
+    Random(String),
     #[error(transparent)]
     Service(#[from] crate::service::Error),
     #[error(transparent)]

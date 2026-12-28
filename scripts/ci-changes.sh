@@ -59,8 +59,8 @@ code=$(changed \
   ':(exclude)assets/social-preview-*' \
   ':(exclude)assets/icons/sheprd-icon-badge.*')
 # What a release builds, packages and publishes with. A merge that changes it
-# publishes a beta, which needs CI on main, so main and the merge queue run
-# the native jobs for it; a pull request runs only the script checks, which
+# publishes a beta, which needs CI on main, so main runs the native
+# jobs for it; a pull request runs only the script checks, which
 # test these without a build. The scripts run by hand or only by tests are not
 # release inputs.
 release=$(changed \
@@ -129,7 +129,7 @@ relay_agent=$(changed \
   ':(exclude,glob)crates/**/*_tests.rs' ':(exclude,glob)crates/**/*_tests/**')
 # Every script, workflow and skill helper the source-checks job tests or
 # lints; zizmor audits the workflows on every run regardless.
-scripts=$(changed scripts .github .claude/skills assets/icons/test_artwork.py ':(exclude)**/*.md')
+scripts=$(changed scripts .github .claude/skills assets/icons/test_artwork.py design/components ':(exclude)**/*.md')
 [[ "$code" == true ]] && scripts=true
 # The docs link into READMEs, docs/ and the example config, so any Markdown or
 # build input can break a page; the check takes seconds.

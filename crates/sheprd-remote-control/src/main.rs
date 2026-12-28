@@ -6,8 +6,8 @@
 
 use sheprd_remote_control::{
     app::{
-        enroll, favorites, presence, pull_requests, push_status, read, relay_enroll, relay_info,
-        share, shortcuts, tags,
+        agent_rows, enroll, favorites, presence, pull_requests, push_status, read, relay_enroll,
+        relay_info, share, shortcuts, tags,
     },
     control::{self, DeviceId},
     desktop, fleet,
@@ -24,8 +24,11 @@ const MAX_INPUT: u64 = 64 * 1024;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
+    // Before anything opens a file in the state directory.
+    let migration = sheprd_client::state_migration::migrate_state();
     let options = match server::parse(std::env::args_os()) {
         Ok(Invocation::Serve(options)) => *options,
+        Ok(Invocation::Secret(command)) => return command.run(),
         Ok(Invocation::Enroll { state_dir }) => return host(state_dir, run_enroll),
         Ok(Invocation::Call { name }) => return call(&name),
         Ok(Invocation::RelayEnroll { state_dir }) => {
@@ -126,6 +129,12 @@ fn main() -> ExitCode {
                 }
             });
         }
+        Ok(Invocation::Rows { state_dir }) => {
+            return host(state_dir, |state_dir| match agent_rows::read(state_dir)? {
+                Some(rows) => print_json(&rows),
+                None => Ok(()),
+            });
+        }
         Ok(Invocation::Shortcuts { state_dir, offer }) => {
             return host(state_dir, |state_dir| {
                 let limit = control::shortcuts::MAX_WIRE_BYTES as u64;
@@ -224,6 +233,7 @@ fn main() -> ExitCode {
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
+    sheprd_client::state_migration::log(&migration);
     server::raise_nofile();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

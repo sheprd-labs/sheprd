@@ -2,7 +2,9 @@
 //! name and a chip saying it streams above its screen, which a colored ring
 //! marks while live, and a dock of its controls below.
 
-use super::{STREAM_LEASE_TTL, stream_spec, target_icon, viewer_id, watch, watch_mut};
+use super::{
+    STREAM_LEASE_TTL, device_action, stream_spec, target_icon, viewer_id, watch, watch_mut,
+};
 use crate::{
     SheprdWindow,
     chat::{
@@ -12,7 +14,7 @@ use crate::{
             live_screen::{ACTION_PILL_DURATION, CAPTION_HEIGHT, LiveScreen},
         },
     },
-    display::{actions, discovery, live, stream},
+    display::{discovery, live, stream},
     i18n::fl,
     machine::{live::StreamMode, picture, stream::StreamStatus},
     notifications::safe_text,
@@ -82,7 +84,7 @@ impl SheprdWindow {
         chat: &ChatPane,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let detected = actions::latest_from_transcript(chat.session.transcript());
+        let detected = device_action(self.config.chat.device_view, chat.session.transcript());
         let (route, available, active) =
             self.resolve_chat_displays(chat, detected.as_ref(), true, cx)?;
         let pane_id = chat.target.pane_id.clone();
@@ -130,10 +132,11 @@ impl SheprdWindow {
             .detach();
         }
 
+        crate::redraw::count(cx, "render.display_viewer");
         let recorder = watch(&pane_id, cx)?.recorder.clone();
         let mut source = None;
         let mut idle = false;
-        if mode != StreamMode::Paused && active.online {
+        if self.window_visible && mode != StreamMode::Paused && active.online {
             self.ensure_display_lease_timer(&pane_id, cx);
             let (snap, detected_backend) = stream::subscribe(
                 &viewer_id(&pane_id),
@@ -141,6 +144,7 @@ impl SheprdWindow {
                 &active.id,
                 recorder.spec(stream_spec(mode, tall)),
                 STREAM_LEASE_TTL,
+                Some(self.surface_signal.downgrade()),
                 cx,
             );
             if detected_backend.is_some() {
@@ -159,6 +163,7 @@ impl SheprdWindow {
                         idle = streamed.received_at.elapsed() > Duration::from_secs(2);
                         // Kept so pausing freezes the last image.
                         let released = watch_mut(&pane_id, cx).and_then(|w| {
+                            w.idle = idle;
                             w.frame_size = frame_size;
                             w.frame_bytes = frame_bytes;
                             w.backend = backend.clone();
@@ -251,13 +256,7 @@ impl SheprdWindow {
                     .child(safe_text(&item.label, 16))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
-                        this.open_chat_display_panel(
-                            &sw_pane,
-                            sw_route.clone(),
-                            sw_id.clone(),
-                            true,
-                            cx,
-                        );
+                        this.open_chat_display_panel(&sw_pane, sw_route.clone(), sw_id.clone(), cx);
                     }))
                     .into_any_element()
                 })

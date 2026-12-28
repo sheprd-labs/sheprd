@@ -64,6 +64,7 @@ impl SidebarView {
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::redraw::count(cx, "render.sidebar");
         #[cfg(test)]
         {
             self.renders += 1;

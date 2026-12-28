@@ -20,6 +20,8 @@ mod navigation;
 mod open;
 mod pages;
 mod providers;
+#[cfg(feature = "mcp")]
+pub(crate) use gateway::callback::show_server as show_mcp_server;
 pub(crate) use layouts::{apply_loaded_layout, layout_load_revision};
 pub(crate) use open::open;
 #[cfg(test)]
@@ -33,6 +35,13 @@ pub(crate) use pages::machines::{
 pub(crate) use pages::remote_control::{offer_linked_relay, open as open_remote};
 pub(crate) use pages::server_deploy::open as open_server_deploy;
 pub(crate) use pages::text_shortcuts::open as open_text_shortcuts;
+pub(crate) use providers::ProviderTab;
+// The title bar records the request instead in unit tests.
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use providers::open as open_providers;
+// `sheprd secret open [NAME]` calls it through the control handler.
+#[allow(unused_imports)]
+pub(crate) use pages::vault::open as open_vault;
 pub(crate) use pages::voice::open as open_voice;
 #[cfg(all(feature = "integration-test", target_os = "macos"))]
 mod native;
@@ -118,6 +127,7 @@ struct SettingsWindow {
     machines: pages::machines::MachinesPage,
     remote: pages::remote_control::RemoteSettings,
     fleet: pages::fleet::FleetPage,
+    vault: pages::vault::VaultPage,
     voice: pages::voice::VoicePage,
     text_shortcuts: pages::text_shortcuts::TextShortcutsPage,
     #[cfg(feature = "mcp")]
@@ -261,6 +271,12 @@ impl SettingsWindow {
                 }
             }
         });
+        // A main window takes the shortcut only once it has read the save.
+        crate::inbox::shortcut::observe(cx, |this, cx| {
+            if this.section == Section::Notifications {
+                cx.notify();
+            }
+        });
         let nav_search = cx.new(crate::search_input::SearchInput::new);
         nav_search.update(cx, |input, cx| {
             input.set_placeholder_with(|| fl!("settings-search-placeholder"), cx)
@@ -298,6 +314,7 @@ impl SettingsWindow {
             machines: Default::default(),
             remote: Default::default(),
             fleet: Default::default(),
+            vault: Default::default(),
             voice: pages::voice::VoicePage::new(cx),
             text_shortcuts: Default::default(),
             #[cfg(feature = "mcp")]
@@ -421,6 +438,11 @@ impl SettingsWindow {
             self.section,
             Section::Integrations | Section::Plugins | Section::Fleet
         ) {
+            cx.notify();
+        }
+        if self.section == Section::Providers {
+            // Sign-in state and the accounts listed come from the window.
+            self.refresh_github_limits(cx);
             cx.notify();
         }
         if matches!(self.section, Section::General | Section::Tabs) {

@@ -19,11 +19,13 @@ pub(crate) mod files;
 pub(crate) mod frames;
 pub(crate) mod github;
 mod home_changes;
+pub(crate) mod host_sharing;
 mod live;
 pub(crate) mod machines;
 mod model;
 pub(crate) mod previews;
 pub(crate) mod project;
+mod rows;
 mod search;
 mod secrets;
 mod summarize;
@@ -133,8 +135,20 @@ fn home(state: &Shared, device: &DeviceId) -> Home {
     home.recent_workspace = Some(state.recent_workspace.current()).filter(|made| made.is_usable());
     home.github = Some(state.github.enabled());
     home.github_hosts = github::lent_hosts(state, device);
+    home.host_request = state.host_sharing.pending(device);
     home.signatures = crate::signing::waiting(state, device);
     home
+}
+
+/// This computer's agents as its home lists them, for the desktop.
+pub(crate) fn agent_rows(state: &Shared) -> crate::control::agent_rows::AgentRows {
+    let mut home = home(state, &DeviceId(String::new()));
+    if state.connected().is_empty() {
+        // No screen is read now, so what was last read may be long gone; the
+        // desktop reads its own.
+        home.preview_terminals(&HashMap::new());
+    }
+    home.agent_rows()
 }
 
 /// Apply one conditional edit on the owning chat and wait for its acknowledgement.
@@ -396,4 +410,4 @@ async fn bounded<E>(limit: Duration, write: impl Future<Output = Result<(), E>>)
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(crate) mod tests;

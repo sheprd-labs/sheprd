@@ -93,6 +93,8 @@ pub(crate) enum Page {
     MoveTab,
     /// Back or Forward history dropdown opened from the title bar navigation buttons.
     NavigationHistory,
+    /// Centered launchpad modal for starting a chat, worktree, or terminal space.
+    NewSpace,
     /// Asks before opening a workspace for a checkout a link named.
     OpenCheckout,
     /// Asks before opening a terminal hyperlink with an unlisted scheme.
@@ -134,11 +136,17 @@ pub(crate) enum Page {
     RenameTab,
     /// Confirming a paired remote control device should be revoked.
     RevokeDevice,
+    /// The popover under a shared chat's Live pill.
+    ShareLive,
     /// Read-only session sharing dialog for a local chat pane.
     ShareSession,
     /// The automations that run once per space, for the spaces picked in
     /// the sidebar.
     SpaceAutomations,
+    /// A sidebar group heading's menu: rename, mark, color, reorder, ungroup.
+    SpaceGroupMenu,
+    /// Moving a workspace into one of the sidebar's groups.
+    SpaceGroups,
     Tab,
     /// Moving a linked worktree to another host.
     Teleport,
@@ -198,6 +206,9 @@ pub(crate) enum WorkspaceMenuAction {
     /// Forget a retained project: its row leaves Spaces until its folder is
     /// opened again.
     RemoveProject,
+    CopyBranch,
+    NewChat,
+    RevealFolder,
     Checkpoints,
     /// Send one prompt to several agents, or reopen their comparison.
     FanOut,
@@ -208,11 +219,18 @@ pub(crate) enum WorkspaceMenuAction {
     /// Build the repository's sandbox images ahead of a dispatch.
     #[cfg(feature = "cloud")]
     SandboxImages,
+    /// Put the workspace in one of the sidebar's groups, or take it out.
+    MoveToGroup,
     /// Silence the workspace's notifications, or let them through again.
     /// Drawn as the toggle in the popover's header rather than as a row, and
     /// applied at once: the mute belongs to this client, never the daemon.
     Mute,
     Unmute,
+    /// Protect the checkout from merged cleanup (`true`), or allow cleanup
+    /// again. Applied at once; the mark belongs to this client.
+    Protect(bool),
+    /// Star the space's one agent on its host (`true`), or unstar it.
+    Favorite(bool),
 }
 
 impl Page {
@@ -247,7 +265,10 @@ impl Page {
                 | Self::CoreMenu
                 | Self::CoreMove
                 | Self::RenameCore
+                | Self::ShareLive
                 | Self::SpaceAutomations
+                | Self::SpaceGroupMenu
+                | Self::SpaceGroups
         )
     }
 
@@ -274,11 +295,13 @@ impl Page {
                 | Self::CoreMove
                 | Self::RenameCore
                 | Self::SpaceAutomations
+                | Self::SpaceGroupMenu
+                | Self::SpaceGroups
         )
     }
 
-    /// The Git popover, its dialogs, and the Overview's reply, which share a
-    /// width that follows the window.
+    /// The Git popover, its dialogs, the Live share popover, and the
+    /// Overview's reply, which share a width that follows the window.
     pub(crate) fn popover_sized(self) -> bool {
         matches!(
             self,
@@ -290,6 +313,7 @@ impl Page {
                 | Self::PrMerge
                 | Self::PrQueue
                 | Self::OverviewReply
+                | Self::ShareLive
         )
     }
 
@@ -333,8 +357,12 @@ impl WorkspaceMenuAction {
             Self::TeleportBack => "icons/teleport-back.svg",
             Self::ClearTeleported => "icons/close.svg",
             Self::RemoveProject => "icons/close.svg",
+            Self::CopyBranch => "icons/copy.svg",
+            Self::NewChat => "icons/chat.svg",
+            Self::RevealFolder => "icons/external.svg",
             Self::Checkpoints => "icons/refresh.svg",
             Self::FanOut => "icons/fan-out.svg",
+            Self::MoveToGroup => "icons/pods.svg",
             Self::Orchestrator => "icons/github.svg",
             #[cfg(feature = "cloud")]
             Self::SandboxImages => "icons/cloud/container.svg",
@@ -342,6 +370,9 @@ impl WorkspaceMenuAction {
             Self::Script(_) => "icons/play.svg",
             Self::Mute => crate::icons::MUTED,
             Self::Unmute => "icons/bell.svg",
+            Self::Protect(_) => "icons/shield.svg",
+            Self::Favorite(true) => crate::icons::UNSTARRED,
+            Self::Favorite(false) => crate::icons::STARRED,
             Self::PullRequest => return None,
         })
     }
@@ -357,5 +388,14 @@ mod tests {
             WorkspaceMenuAction::RemoveProject.icon(),
             Some("icons/close.svg")
         );
+    }
+
+    /// Both can show in one space's menu, where a star means a favorite.
+    #[test]
+    fn move_to_group_does_not_look_like_a_favorite() {
+        let group = WorkspaceMenuAction::MoveToGroup.icon();
+        for favorite in [true, false] {
+            assert_ne!(group, WorkspaceMenuAction::Favorite(favorite).icon());
+        }
     }
 }

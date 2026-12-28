@@ -132,6 +132,11 @@ features! {
     #[cfg(feature = "mcp")]
     mcp: Mcp = false, "features-mcp",
         "features-mcp-description";
+    // The `machine_*` tools of `sheprd mcp`, which let an MCP client see and,
+    // later, drive a virtual machine. Needs `mcp` on too.
+    #[cfg(feature = "mcp")]
+    mcp_machines: McpMachines = false, "features-mcp-machines",
+        "features-mcp-machines-description";
     moonframe_layouts: MoonframeLayouts = false, "features-moonframe-layouts",
         "features-moonframe-layouts-description";
     moonframe_tools: MoonframeTools = false, "features-moonframe-tools",
@@ -140,6 +145,11 @@ features! {
         "features-moonframe-window-description";
     onboarding_tour: OnboardingTour = false, "features-onboarding-tour",
         "features-onboarding-tour-description";
+    // `http://127.0.0.1:PORT/metrics` (`crate::prometheus`), on the port under
+    // `[prometheus]`. Off, no port is open and nothing is counted.
+    #[cfg(feature = "prometheus")]
+    prometheus: Prometheus = false, "features-prometheus",
+        "features-prometheus-description";
     qa_menu: QaMenu = false, "features-qa-menu",
         "features-qa-menu-description";
     // Review services (Greptile, a self-hosted reviewer, or any compatible
@@ -156,6 +166,23 @@ features! {
     virtual_pods: VirtualPods = false, "features-virtual-pods",
         "features-virtual-pods-description";
     // keep-sorted end
+}
+
+/// Turns the layout switcher on with the Moonframe window it shows in, unless
+/// the file sets `moonframe_layouts` itself. The classic window has no
+/// switcher, so there the flag stays off with the work it asks for.
+pub(super) fn offer_layouts_with_moonframe(value: &mut toml::Value) {
+    let Some(features) = value
+        .get_mut("features")
+        .and_then(toml::Value::as_table_mut)
+    else {
+        return;
+    };
+    if let Some(window @ toml::Value::Boolean(_)) = features.get("moonframe_window").cloned() {
+        features
+            .entry(Feature::MoonframeLayouts.key())
+            .or_insert(window);
+    }
 }
 
 /// `[features]` keys renamed since they shipped: `(old, new)`.

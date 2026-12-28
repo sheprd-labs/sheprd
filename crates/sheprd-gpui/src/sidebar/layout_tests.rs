@@ -79,6 +79,8 @@ mod hub_worktree_depth;
 #[cfg(test)]
 mod layouts;
 #[cfg(test)]
+mod linked_spaces;
+#[cfg(test)]
 mod listening_ports;
 #[cfg(test)]
 mod local_counts_chip;
@@ -155,6 +157,8 @@ mod status_bar;
 #[cfg(test)]
 mod status_icons;
 #[cfg(test)]
+mod step_skips_closed;
+#[cfg(test)]
 mod sticky_hosts;
 #[cfg(test)]
 mod superset_badges;
@@ -207,6 +211,11 @@ impl Global for TextColors {}
 #[derive(Default)]
 pub(crate) struct AccountClose(pub Option<Bounds<Pixels>>);
 impl Global for AccountClose {}
+
+/// The native driver has no VisualTestContext to look up the menu icon button.
+#[derive(Default)]
+pub(crate) struct SidebarMenuButton(pub Option<Bounds<Pixels>>);
+impl Global for SidebarMenuButton {}
 
 #[derive(Default)]
 pub(crate) struct PaintedProbes(
@@ -591,6 +600,9 @@ pub(crate) const REPO_KEY: &str = if cfg!(windows) {
     "/fixture/agent-launcher/.git"
 };
 
+pub(crate) const CHILD_CWD: &str = "/trees/sidebar-child";
+pub(crate) const LONG_BRANCH_CWD: &str = "/trees/long";
+
 pub(crate) fn snapshot(workspace_count: usize) -> ClientShellSnapshot {
     snapshot_with_repo_key(workspace_count, REPO_KEY)
 }
@@ -632,7 +644,7 @@ fn snapshot_with_repo_key(workspace_count: usize, repo_key: &str) -> ClientShell
         "workspaces": (0..workspace_count).map(|i| serde_json::json!({
             "workspace_id": format!("w{i}"), "active_tab_id": "t0",
             // The main checkout's shell stands in its repository, as Herdr opens it.
-            "new_workspace_cwd": if i == 3 { repo_key.trim_end_matches("/.git") } else { "/tmp" },
+            "new_workspace_cwd": match i { 3 => repo_key.trim_end_matches("/.git"), 4 => CHILD_CWD, 5 => LONG_BRANCH_CWD, _ => "/tmp" },
             "number": i + 1,
             "label": match i { 0 => "herdr", 1 => "herdr-gpui-sidebar-rendering-regression-investigation", 3..=5 => "agent-launcher", _ => "another workspace" },
             "custom_label": false,
@@ -734,6 +746,34 @@ pub(crate) fn run_frames(
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
+}
+
+/// How often the view around the mark `draw` gives renders again over 50
+/// display frames, 4 ms apart, when only the mark can ask for it.
+#[cfg(test)]
+pub(crate) fn mark_renders(draw: fn() -> gpui::AnyElement, cx: &mut gpui::TestAppContext) -> usize {
+    use gpui::{AnyView, Context, Entity, IntoElement, Render, StyleRefinement, Styled, Window};
+
+    struct Marked(fn() -> gpui::AnyElement, usize);
+    impl Render for Marked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.1 += 1;
+            (self.0)()
+        }
+    }
+    struct Shell(Entity<Marked>);
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            AnyView::from(self.0.clone()).cached(StyleRefinement::default().size_full())
+        }
+    }
+    let (shell, cx) =
+        cx.add_window_view(|_, cx| Shell(gpui::AppContext::new(cx, |_| Marked(draw, 0))));
+    let marked = shell.read_with(cx, |shell, _| shell.0.clone());
+    let before = marked.read_with(cx, |marked, _| marked.1);
+    assert!(before > 0);
+    run_frames(cx, 50, std::time::Duration::from_millis(4));
+    marked.read_with(cx, |marked, _| marked.1) - before
 }
 
 #[cfg(test)]

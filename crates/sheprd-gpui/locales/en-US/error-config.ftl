@@ -21,10 +21,12 @@ error-config-invalid-font-size = { $table }.size must be finite and between 8 an
 error-config-invalid-font-weight = { $table }.weight must be a weight name such as "medium" or a number from 100 to 900
 # $host is a host's name and $value the colour the config gave it, both quoted.
 error-config-invalid-host-color = sidebar.hosts.{ $host } must be a #rgb or #rrggbb colour, not { $value }
+error-config-invalid-inbox-undo = inbox.undo_ms must be between 0 and 10000
 error-config-invalid-line-height = { $table }.line_height must be a finite number between 1 and 2 times the font size
 error-config-invalid-long-text = chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999
 error-config-invalid-scrollbar-grab-width = scrollbar_grab_width must be between 8 and 48 logical pixels
 error-config-invalid-scrollbar-width = scrollbar_width must be between 2 and 12 logical pixels
+error-config-invalid-project-size-table = project_size must be a TOML table
 error-config-invalid-sidebar-gap = layout.sidebar_gap must be finite and between 0 and 64 logical pixels
 # $key is a sidebar config key; $max is its largest value.
 error-config-invalid-sidebar-metric = sidebar.{ $key } must be finite and between 0 and { $max } logical pixels
@@ -42,6 +44,8 @@ error-config-invalid-zen-width = zen.width must be 20 to 1000 columns, or a perc
 error-config-key-not-table = { $key }: a part of this key holds a value, not a table; unset that part first
 # $original is the old config file; $local is the local file it moves into.
 error-config-migration-conflict = Cannot migrate { $original }: { $local } already contains different settings. Merge your old settings into the local file, then remove the old config; it will be regenerated.
+# $key is the config key an edit named.
+error-config-person-only = { $key } can only be changed by the person, in Settings > General > Automatic moves
 error-config-preferences-not-object = preferences must be an object
 # A line of a terminal theme file. $line is its number, $key the color it sets.
 error-config-theme-line = line { $line }: { $key }: { $error }

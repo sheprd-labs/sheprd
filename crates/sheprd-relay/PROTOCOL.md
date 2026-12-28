@@ -16,8 +16,8 @@ A relay offers two transports, and one session may mix them:
 Everything in this document is wire format, stable across relay versions.
 Names in the format, such as `sheprd-relay/listen/v1`, are the protocol's
 permanent identifiers, whatever the software or repository is called. The
-test vectors in [`vectors/`](vectors) give exact bytes for every proof and
-message; check an implementation against them.
+test vectors in [`vectors/`](vectors) give exact bytes for proofs and
+sample messages; check an implementation against them.
 
 Examples use a relay at `relay.example.org` and an app called acme.
 
@@ -50,6 +50,8 @@ from it but a stable pseudonym, so making one per relay is better still.
 | Field | Meaning |
 | --- | --- |
 | `protocol` | The protocol version, `1` |
+| `max_frame` | Optional WebSocket binary message and frame ceiling in bytes (default 65536). Use the smaller of this and the receiving client's limit. |
+| `invitations`, `cards` | Optional booleans, false when absent: support for live invitations and public preview cards, respectively |
 | `version` | The relay's major and minor version, for display only |
 | `listen_token` | Listeners must present the operator's token (dialers never do) |
 | `quic` | `null` or absent when QUIC is off; else the UDP `port` on the same host, and `pin`, the base64url SHA-256 of the relay's QUIC certificate (DER) |
@@ -58,23 +60,29 @@ from it but a stable pseudonym, so making one per relay is better still.
 | `web` | Optional, absent when off: `{"zone":"fra1.sheprd-relay.dev"}`, the zone the relay's web shares are reached under (Web shares) |
 | `static_share_max_secs` | Optional, absent when disabled: longest lifetime in seconds the relay keeps an encrypted [static snapshot](#static-snapshots) in memory (defaults to 3600 on public relays, 86400 on private relays, ceiling 604800) |
 | `install_links` | Optional, `false` when absent: the relay serves [install links](#install-links) |
+| `webhooks` | Optional, `false` when absent: the relay takes [webhooks](#webhooks) for its listeners |
 
 `GET /healthz` answers `ok`, for uptime checks.
 
-**Bans.** A relay may ban an address that misbehaves (forged proofs,
-malformed messages, probing). Every route but `/healthz` then answers HTTP
+**Bans.** A relay may ban an address for malformed messages, bad snapshot
+deletion proofs, probing or excessive transfer. Wrong listen tokens, name mismatches
+and elapsed request deadlines alone do not cost ban points. Every route but `/healthz` then answers HTTP
 403 with the header `relay-banned: 1`. Relays before that name send only
 `sheprd-relay-banned: 1`, which current relays still send beside it: treat
 either as a ban. A 403 without either comes from something else, such as a
 proxy. Capacity and rate limits answer 429 or 503 and never ban.
 
 A ban's 403 may also say why, `sheprd-relay-ban-reason` (`bad_proof`,
-`bandwidth`, `connection_cap`, `limited`, `malformed`, `manual`, or
+`bandwidth`, `malformed`, `manual`, or
 `probe`), and, for a ban that lifts on its own, `sheprd-relay-ban-seconds`
 until it does. A QUIC close with code 8 carries the same as its reason
 text, `REASON [SECONDS]`. Both are optional: ignore words you do not know.
 
 ## The proof name
+
+The operator's scheme-less `--public-host` assumes HTTPS. For plain HTTP
+on port 80 omit the port there; avoid plain HTTP on 443, which signs a
+port the HTTPS name omits.
 
 WebSocket proofs sign the relay's **name** as the client addressed it, so a
 malicious relay cannot pass another relay's challenge through. From the
@@ -191,6 +199,11 @@ seconds they have left.
   count only data; against those, keep a keepalive of your own inside the
   stream if the session may be quiet longer than the idle timeout.
 - There is no half-close: when either side closes, the session ends.
+  Deliver queued bytes before EOF. Code 4000 in a session means EOF, **not**
+  proof of completeness; a peer can disappear without finishing. Require an
+  authenticated end marker where completeness matters. Other relay close
+  codes and transport failures are errors. Finish the WebSocket close
+  handshake before dropping TCP.
 
 ### Statuses
 
@@ -200,14 +213,15 @@ The same values on both transports. On QUIC, the status is one byte.
 | --- | --- | --- |
 | 0 | `ok` | Done; for a dial, the session starts |
 | 1 | `offline` | No listener on the route, or not for this key |
-| 2 | `busy` | The route or relay holds as many sessions as it may |
+| 2 | `busy` | Capacity unavailable, including session slots, QUIC buffers or a card read budget |
 | 3 | `timeout` | The listener did not accept in time |
 | 4 | `limited` | Too many requests from this address; retry later |
 | 5 | `refused` | The proof did not verify |
 | 6 | `forbidden` | The listen token is missing or wrong |
-| 7 | `full` | The relay, or this address, holds as many listeners as it may |
+| 7 | `full` | Relay listener capacity exhausted |
 | 8 | `malformed` | The request could not be read |
-| 9 | `too_many` | More unused pairing keys than allowed |
+| 9 | `too_many` | Listener address cap, pairing key cap, or publication quota or ID conflict |
+| 10 | `unsupported` | Feature disabled, e.g. web zone or share viewer |
 
 New values may be added; treat an unknown one as a refusal.
 
@@ -217,7 +231,7 @@ New values may be added; treat an unknown one as a refusal.
 | --- | --- |
 | 4000 | The other side of the session closed or went away; a dial that failed with a status other than `offline` |
 | 4400 | Protocol violation: a text frame in a session, an oversized frame, a malformed control message, or no proof in time |
-| 4401 | The listen was refused: a bad proof, a wrong or missing token, or too many listens from this address |
+| 4401 | Listen refused or token revoked. Check token and proof name; back off before retrying |
 | 4403 | The listener stopped allowing the dial key this session used |
 | 4404 | Offline: no listener on the route for this key |
 | 4408 | Nothing crossed the session (or the listener's socket) for too long |
@@ -267,8 +281,19 @@ the relay answers each with a status byte:
 | --- | --- |
 | Dial keys | `0x20`, count (1, at most 64), keys (33 each) |
 | Pairing key | `0x21`, key (33), lifetime in seconds (2, big-endian, 1–600) |
+| Invitation | `0x22`, id (16), lifetime (2), length (2), sealed bytes (1–4096) |
+| Card | `0x23`, id (16), lifetime (2), length (4), PNG bytes (1–393216) |
 
-These mean what `dial_keys` and `pairing_key` mean over WebSocket. For each
+Lifetimes are 1–43200 seconds for invitations and cards; lengths and
+lifetimes are big-endian. Both require the viewer. While the listener is
+online and the item unexpired, `GET /v1/invitation/{id}` returns sealed bytes
+(same-origin); `GET /v1/card/{id}` returns the public PNG and `/share/{id}`
+is the landing page for previewers. IDs are unpadded base64url. A missing
+object returns 404 on its byte endpoint. Card reads can return `busy`
+without ending the listener. Invalid control messages end the listen stream
+without a status.
+
+The first two messages mean what `dial_keys` and `pairing_key` mean over WebSocket. For each
 dial, the relay opens a stream on the listener's connection that starts
 with `0x10` and the dialer's key (33 bytes); the rest of it is the session.
 A newer listener for the same key resets the old listen stream with code 5.
@@ -287,7 +312,7 @@ ways. One connection can carry many dials.
 | 4 | Protocol violation |
 | 5 | Another listener took the route |
 | 6 | The relay is shutting down |
-| 7 | The listener stopped allowing this session's dial key |
+| 7 | The listener stopped allowing this session's dial key, or the listen token was revoked on a control stream |
 | 8 | This address is banned |
 
 QUIC has no ping that a stream carries (its PING frames keep the
@@ -296,10 +321,13 @@ idle timeout unless a peer sends bytes in it.
 
 ## Static snapshots
 
-When `--share-viewer on` and `--max-static-share-duration` is not `off`, the
-relay holds end-to-end encrypted static session snapshots in memory so shared
-links remain readable after the owner's computer disconnects. Nothing is written
-to disk and restarting the relay drops all snapshots.
+With the viewer active (`--share-viewer on`, a public host and QUIC), the
+relay can hold explicitly published, end-to-end encrypted session snapshots in
+memory. Unlike live invitations, snapshots remain readable after the owner
+disconnects. No snapshot is written to disk and a restart removes them all.
+`--max-static-share-duration off` or `--max-static-share-bytes 0` disables
+snapshots without disabling the viewer. Check `static_share_max_secs` before
+publishing.
 
 - **Publishing (`0x03` over QUIC):** The client sends the 16-byte snapshot id,
   `SHA-256("sheprd-relay/static-delete/v1\0" ‖ delete_token)` (32 bytes), a
@@ -355,7 +383,11 @@ learns or checks `SHARE`.
 
 Each is answered with a status, as other listener messages are: `ok`;
 `unsupported` (10) from a relay without a zone; `offline` for a challenge
-while web shares are off. The value must be 43 base64url characters, a
+while web shares are off; `busy` when the relay has as many hosts, or as
+many new certificates this week, as it takes, or when its operator turned
+this host off. On `busy`, keep listening for devices and try again after a
+minute or more. An operator turning a host off ends its browser sessions and
+clears its value without a message; lifting that needs none either. The value must be 43 base64url characters, a
 SHA-256 digest as RFC 8555 makes it. Turning web shares off ends the
 listener's browser sessions and clears its value; so does the listener
 leaving. A listener that replaces another starts with them off.
@@ -385,7 +417,7 @@ starting with the whole ClientHello as it was sent, and the listener
 answers with its own TLS. A share whose listener takes no browsers gets a
 fatal `unrecognized_name` alert. Names outside the zone may go to the
 relay's own HTTPS, with a PROXY protocol v2 header. Browsers' sessions are
-counted apart from devices' (64 per listener by default), and a change of
+counted apart from devices' (16 per listener by default), and a change of
 dial keys never ends them.
 
 A listener never gets these messages unless it turned web shares on, so
@@ -394,7 +426,7 @@ clients that do not use them need no change. See `vectors/web_share.json`.
 ## Install links
 
 A relay whose operator turns them on (`--install-links on`, which needs
-`--public-host`) installs an iOS or Android app a listener shares over the
+`--public-host` and a listen token) installs an iOS or Android app a listener shares over the
 air. iOS fetches the manifest and `.ipa` itself, over plain HTTPS, signed
 in nowhere, and Android browsers fetch the `.apk` directly, so these
 routes are the one place the relay carries content in the clear.
@@ -428,6 +460,54 @@ answers 404. The listener answers that session in the clear, not end to
 end: the app's length as 8 bytes, big-endian (0 when it has nothing), then
 that many bytes, which the relay sends on as the response. Fetches count
 against the caller's dial rate.
+
+## Webhooks
+
+A relay whose operator turns them on (`--webhooks on`, which needs
+`--public-host`) takes webhooks for its listeners at its own name. A service
+such as GitHub posts over plain HTTPS, so the relay can read what it passes
+on; it keeps and logs none of it. A listener that can use a web share
+instead, on a relay with a zone, should.
+
+The address is a route and a 32-byte secret, base64url, then a token of 43
+base64url characters that is the listener's own business:
+
+```text
+POST /hooks/{route}/{secret}/h/{token}
+```
+
+The dial key comes from the secret as for install links, under the context
+`"sheprd-relay/hooks-dial/v1\0"`. The listener names its public half among
+its dial keys for as long as it takes webhooks. Use a secret per relay.
+
+The relay opens a session with that key, which counts against the listener's
+address, not the sender's. The listener must recognise the key and treat the
+session as one delivery and nothing else. It is in the clear, two frames
+from the relay and one back, each a length (4 bytes, big-endian) and that
+many bytes:
+
+```text
+relay    → {"token":"…","headers":[["x-github-event","ping"]],"query":"a=b","sender":"203.0.113.7:0","received_at":1798329600}
+relay    → the body, exactly as sent
+listener → {"status":202}
+```
+
+`query` and `sender` may be absent. Cookies and headers that belong to one
+connection or a proxy are left out. The status is one of 200, 202, 401, 404,
+413, 429 and 503; the relay returns it with no body.
+
+| Answer from the relay itself | Why |
+| --- | --- |
+| 404 | The address is malformed, or webhooks are off |
+| 503 | No listener names the key now (off, or never was), or it has too much under way |
+| 411, 413, 414, 415, 431 | No `Content-Length`; a body over 1 MiB; a query too long; a media type other than JSON or a form; over 64 headers or 16 KiB of them |
+| 429 | Over 600 a minute for one listener |
+| 408, 504 | The body took over 5 seconds; all of it over 9 |
+| 502 | The listener answered nothing the relay understands |
+
+None of these counts toward a ban, as many listeners share one sender's
+address. At most 4 deliveries reach a listener at once; others wait.
+
 ## Message framing (optional)
 
 A session carries bytes. Peers that want messages can use this framing,
@@ -448,8 +528,8 @@ Defaults; an operator may change them. A test relay may use shorter ones.
 
 | Limit | Default | What happens past it |
 | --- | --- | --- |
-| Dial keys per listener | 64 | `malformed` |
-| Pairing key lifetime | 1–600 s | `malformed` |
+| Dial keys per listener | 64 | WebSocket 4400; QUIC control stream ends |
+| Pairing key lifetime | 1–600 s | WebSocket 4400; QUIC control stream ends |
 | Unused pairing keys per listener | 4 | `too_many` |
 | Pairing session duration | 10 min | closed (4410 / code 3) |
 | Listener messages | 60 a minute, 16 at once | `limited` |
@@ -462,14 +542,28 @@ Defaults; an operator may change them. A test relay may use shorter ones.
 | Listener silence | 60 s | listener dropped (4408) |
 | Relay pings a listener | every 25 s, or a third of the silence limit if shorter | — |
 | Accept timeout | 10 s | the dial hears `timeout` |
-| Sessions per dial key | 4 | `busy` |
+| Sessions per dial key across routes | 4 (16 for named keys on a private relay) | `busy` |
 | Sessions per route | 32 | `busy` |
-| Browsers' sessions per listener | 64 | the browser is closed |
+| Browsers' web share sessions per listener | 16 | the browser is closed |
 | Browsers' connections per address | 240 a minute, 60 at once | the browser is closed |
 | DNS-01 value lifetime | 10 min | no longer served |
 | Bandwidth per session | 4 MiB/s each way | throttled, not closed |
 | QUIC idle timeout | 60 s | connection closed |
 | QUIC streams per connection | 64 open | the next stream waits until one closes |
+
+The default 512 MiB QUIC budget charges the retry-validated address for
+128 KiB per connection plus 512 KiB per session endpoint, including across
+migration. A public address gets 1/16 and its wide block 1/8. This can bind
+before session limits. A stream may have up to 1 MiB in flight toward the
+relay, and its connection 64 KiB plus 256 KiB per session; the relay raises
+the connection's window by 768 KiB for a session that fills its own over a
+long round trip, while half the budget is free, or whose far side has stopped
+reading. If there is no room for the latter and under 64 KiB a second crosses
+for about 10 seconds, the session ends as idle, so it cannot block the
+others. A browser's session to a web share only ever takes spare budget. Pending dials count against session limits. On a relay requiring a listen
+token, the per-key limit for a key named in `dial_keys` is the larger of
+`max-sessions-per-key` and half `max-sessions-per-route` rounded down.
+Pairing keys use `max-sessions-per-key` on all relays.
 
 Per-address limits on connections, dials, and listens also apply; a client
 that hits one gets `limited`, 429, or 503, and should back off and retry.
@@ -485,7 +579,9 @@ that hits one gets `limited`, 429, or 503, and should back off and retry.
   - the `relay-banned` header (older relays send only
     `sheprd-relay-banned`);
   - web shares (older relays answer the messages `malformed` and close,
-    so read `web` in `/v1/info` before sending them).
+    so read `web` in `/v1/info` before sending them);
+  - webhooks (older relays answer the route 404, so read `webhooks` in
+    `/v1/info` before giving out an address).
 - A renamed context label would be a new protocol version, accepted beside
   the old one, never a replacement.
 
@@ -499,13 +595,20 @@ timing of every chunk it carries.
 It does not see: session content, if the peers encrypt end to end (which
 they must: the relay, and anyone who takes it over, can read and change
 whatever is not); the peers' end-to-end identities; or anything a peer does
-not send it. It stores nothing on disk and keeps nothing across a restart.
+not send it. Registrations, live sessions and snapshots never survive a
+restart. Operators can keep the relay's QUIC certificate and private key on
+disk to preserve its pin. Optional link-preview PNGs are public, unlike the
+sealed invitation or snapshot they accompany.
 
 Route and session ids travel in URL paths (`/v1/dial/{route}`,
 `/v1/accept/{session}`), so a proxy in front of a relay may log them.
 
 With install links on, it also sees, and could keep, the apps fetched
 through them, and the links' secrets, which are in their URLs.
+
+With webhooks on, it also sees, and could keep, every webhook sent through
+it and its URL. It could then post to that URL itself, so a listener must
+check the sender's signature.
 
 ## Test vectors
 
@@ -520,6 +623,7 @@ difference otherwise fails):
 | `quic.json` | The exporter stand-in, proof bytes, signatures, and the encoded requests and listener messages |
 | `pairing.json` | A pairing secret, the derived scalar, its public key and route |
 | `framing.json` | Messages and their framed bytes |
+| `sharing.json` | Static publish and delete headers, deletion hash, invitation, card and install public key |
 | `messages.json` | The exact JSON of each control message, with and without `id`; every status and close code |
 | `web_share.json` | A host label and the names built on it, the web share messages in both transports, and a browser's stream header |
 

@@ -2,16 +2,17 @@
 //! metrics port.
 
 pub(crate) mod capped;
+pub(crate) mod scrape;
 
-use crate::ops::{bearer, metrics::CONTENT_TYPE};
 use crate::{
     Error, Options, Result,
-    dashboard::{self, auth::Account, lockout::Lockout},
+    dashboard::{self, auth::Account},
     endpoint::QuicInfo,
     guard::{Cidr, parse_list},
-    hub::{Access, Hub},
+    hub::{Access, BlockList, Hub},
+    metrics::Fault,
+    ops::Scrapes,
     quic::{self, tls::Identity},
-    secret::Secret,
     web::{self, Shared, Source},
     web_share::{
         Zone,
@@ -19,21 +20,11 @@ use crate::{
         edge::{self, Edge},
     },
 };
-use axum::{
-    Router,
-    extract::{ConnectInfo, State},
-    http::header,
-    response::{IntoResponse, Response},
-    routing::get,
-    serve::ListenerExt,
-};
+use axum::{Router, serve::ListenerExt};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use capped::Capped;
 use secrecy::ExposeSecret;
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpListener;
 
 /// HTTP connections beyond the hub's sockets: plain requests such as
@@ -44,19 +35,39 @@ const HTTP_HEADROOM_PER_CALLER: usize = 16;
 /// The shortest listen or metrics token the relay accepts.
 const MIN_TOKEN: usize = 16;
 
-/// The relay's HTTP routes and, with a token, the dashboard. `quic` is
-/// what `/v1/info` says about QUIC.
+/// The relay's HTTP routes and, with their tokens, the dashboard and
+/// `/metrics`. `quic` is what `/v1/info` says about QUIC.
 pub fn app(options: &Options, quic: Option<QuicInfo>) -> Result<(Router, Arc<Hub>)> {
+    let token = scrape::token(options)?.map(Scrapes::guarded).map(Arc::new);
+    routes(options, quic, token)
+}
+
+/// [`app`], serving `/metrics` to whoever `scrapes` lets in.
+fn routes(
+    options: &Options,
+    quic: Option<QuicInfo>,
+    scrapes: Option<Arc<Scrapes>>,
+) -> Result<(Router, Arc<Hub>)> {
     let share_viewer = options.share_viewer && options.public_host.is_some() && quic.is_some();
     let access = access(options)?;
+    if options.install_links && !access.requires_token() {
+        return Err(Error::InstallNeedsToken);
+    }
+    tracing::info!(
+        listen_token = access.requires_token(),
+        "relay access policy"
+    );
     let mut limits = options.limits;
     limits.max_static_share_duration =
         options.resolved_static_share_duration(share_viewer, access.requires_token());
-    let hub = Arc::new(Hub::new(limits, access).with_web_zone(options.web_zone.clone()));
+    let mut hub = Hub::new(limits, access).with_web_zone(options.web_zone.clone());
+    hub.share_viewer = share_viewer;
+    let hub = Arc::new(hub);
     let shared = Shared {
         share_viewer,
         hub: Arc::clone(&hub),
         install_links: options.install_links && options.public_host.is_some(),
+        webhooks: options.webhooks && options.public_host.is_some(),
         public_host: options.public_host.as_deref().map(Arc::from),
         quic,
         source: source(options),
@@ -70,11 +81,16 @@ pub fn app(options: &Options, quic: Option<QuicInfo>) -> Result<(Router, Arc<Hub
         router = router.merge(dashboard::router(shared.clone(), account));
     }
     hub.guard.set_manual(options.bans.clone());
-    // Bans apply to every route, the dashboard included.
-    let router = router.layer(axum::middleware::from_fn_with_state(
-        shared,
+    // Bans apply to every route, the dashboard included, but `/metrics`:
+    // it has its own limit, and a collector sharing a banned address with
+    // others must still see the relay.
+    let mut router = router.layer(axum::middleware::from_fn_with_state(
+        shared.clone(),
         web::refuse_banned,
     ));
+    if let Some(scrapes) = scrapes {
+        router = router.merge(scrape::public(shared, scrapes));
+    }
     Ok((router, hub))
 }
 
@@ -99,61 +115,60 @@ fn access(options: &Options) -> Result<Access> {
     Access::tokens(tokens.expose_secret())
 }
 
-/// What the metrics port's routes share.
-#[derive(Clone, Debug)]
-struct MetricsState {
+/// Re-reads the web block file every [`BAN_FILE_EVERY`], so a host can be
+/// taken down without a restart. `last` is what [`reload_web_blocks`] read
+/// before the relay took its first browser.
+async fn watch_web_blocks(
     hub: Arc<Hub>,
-    /// Wrong tokens per caller, as the dashboard counts them: three block
-    /// the caller for 15 minutes, unchecked, so the token cannot be
-    /// guessed at the port's speed.
-    lockout: Arc<Lockout>,
-    token: Option<Arc<Secret>>,
-}
-
-/// The metrics port's routes.
-pub fn metrics_app(hub: Arc<Hub>, token: Option<Secret>) -> Router {
-    Router::new()
-        .route("/metrics", get(metrics))
-        .with_state(MetricsState {
-            hub,
-            lockout: Arc::default(),
-            token: token.map(Arc::new),
+    zone: Zone,
+    file: std::path::PathBuf,
+    mut last: Option<String>,
+) {
+    let mut ticks = tokio::time::interval(BAN_FILE_EVERY);
+    ticks.tick().await;
+    loop {
+        ticks.tick().await;
+        let (hub, zone, file) = (Arc::clone(&hub), zone.clone(), file.clone());
+        let reloaded = tokio::task::spawn_blocking(move || {
+            reload_web_blocks(&hub, &zone, &file, &mut last);
+            last
         })
-}
-
-async fn metrics(State(state): State<MetricsState>, request: axum::extract::Request) -> Response {
-    let MetricsState {
-        hub,
-        lockout,
-        token,
-    } = state;
-    if let Some(token) = token {
-        // Served with the caller's address; a router used without one
-        // counts every caller as one.
-        let caller = request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map_or(IpAddr::from([0, 0, 0, 0]), |info| info.0.ip());
-        if let Err(status) = bearer(&lockout, caller, request.headers(), |given| {
-            token.matches(given)
-        }) {
-            return status.into_response();
-        }
+        .await;
+        let Ok(reloaded) = reloaded else {
+            return;
+        };
+        last = reloaded;
     }
-    (
-        [(header::CONTENT_TYPE, CONTENT_TYPE)],
-        crate::metrics::with_neutral_names(&(hub.metrics.render() + &banned_now(&hub))),
-    )
-        .into_response()
 }
 
-/// The gauge of addresses banned now, which only the guard knows.
-fn banned_now(hub: &Hub) -> String {
-    let active = hub.guard.active(std::time::Instant::now());
-    format!(
-        "# HELP sheprd_relay_banned Addresses banned automatically now.\n\
-         # TYPE sheprd_relay_banned gauge\nsheprd_relay_banned {active}\n"
-    )
+/// One look at the web block file: when it changed since `last`, its hosts
+/// replace those blocked. A missing or unreadable file keeps the last good
+/// list, so losing it never brings a host back. Bad lines are logged by
+/// number, not text.
+pub(crate) fn reload_web_blocks(
+    hub: &Hub,
+    zone: &Zone,
+    file: &std::path::Path,
+    last: &mut Option<String>,
+) {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the web block file; keeping its last hosts");
+            hub.metrics.signals.fault(Fault::ConfigReload);
+            return;
+        }
+    };
+    if last.as_ref() == Some(&text) {
+        return;
+    }
+    let list = BlockList::parse(&text, zone);
+    if !list.bad_lines.is_empty() {
+        tracing::warn!(lines = ?list.bad_lines, "some web block file lines name no host in the zone");
+    }
+    tracing::info!(hosts = list.hosts.len(), "loaded the web block file");
+    hub.set_web_blocks(list.hosts);
+    *last = Some(text);
 }
 
 /// Keeps the guard's manual ranges in step with `file` (and `--ban`),
@@ -171,6 +186,7 @@ pub(crate) async fn watch_ban_file(hub: Arc<Hub>, file: std::path::PathBuf, fixe
         let text = match read {
             Ok(Ok(text)) => text,
             Ok(Err(error)) => {
+                hub.metrics.signals.fault(Fault::ConfigReload);
                 if !failing {
                     tracing::warn!(%error, "could not read the ban file; keeping its last bans");
                     failing = true;
@@ -218,18 +234,23 @@ async fn watch_token_file(hub: Arc<Hub>, file: std::path::PathBuf) {
 
 /// One look at the listen token file: when it changed since `last`, its
 /// tokens replace the hub's and a revoked token's listeners close. An
-/// empty or deleted file revokes them all; one that does not parse, or
-/// cannot be read for another reason, keeps the tokens already loaded.
+/// empty file must persist across two polls. Read errors keep the last tokens.
 pub(crate) fn reload_token_file(hub: &Hub, file: &std::path::Path, last: &mut Option<String>) {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => {
+            *last = None;
             tracing::warn!(%error, "could not read the listen token file; keeping its last tokens");
+            hub.metrics.signals.fault(Fault::ConfigReload);
             return;
         }
     };
-    if last.as_ref() == Some(&text) {
+    if text.trim().is_empty() {
+        if last.as_ref() != Some(&text) {
+            *last = Some(text);
+            return;
+        }
+    } else if last.as_ref() == Some(&text) {
         return;
     }
     match hub.access.replace(&text) {
@@ -239,6 +260,7 @@ pub(crate) fn reload_token_file(hub: &Hub, file: &std::path::Path, last: &mut Op
         }
         Err(error) => {
             tracing::warn!(%error, "the listen token file is not usable; keeping its last tokens");
+            hub.metrics.signals.fault(Fault::ConfigReload);
         }
     }
     *last = Some(text);
@@ -272,7 +294,12 @@ pub async fn serve(options: Options) -> Result<()> {
         .quic
         .map(|address| bind_quic(address, options.quic_port, options.quic_identity.as_deref()))
         .transpose()?;
-    let (router, hub) = app(&options, quic.as_ref().map(|(_, info)| info.clone()))?;
+    let guarded = scrape::token(&options)?.map(Scrapes::guarded).map(Arc::new);
+    let (router, hub) = routes(
+        &options,
+        quic.as_ref().map(|(_, info)| info.clone()),
+        guarded.clone(),
+    )?;
     if let Some(file) = options.ban_file.clone() {
         tokio::spawn(watch_ban_file(Arc::clone(&hub), file, options.bans.clone()));
     }
@@ -304,19 +331,13 @@ pub async fn serve(options: Options) -> Result<()> {
     } else {
         tracing::info!("QUIC is off: clients use the WebSocket fallback");
     }
-    let metrics_token = options
-        .metrics_token
-        .as_ref()
-        .map(ExposeSecret::expose_secret)
-        .map(|token| {
-            strong(token, "the metrics token")?;
-            Ok::<_, Error>(Secret::new(token.as_bytes())?)
-        })
-        .transpose()?;
     let listener = bind(options.listen).await?;
     if let Some(address) = options.metrics {
         let metrics = bind(address).await?;
-        let app = metrics_app(Arc::clone(&hub), metrics_token);
+        let scrapes = guarded
+            .clone()
+            .unwrap_or_else(|| Arc::new(scrape::without_token(&options, address)));
+        let app = scrape::port(Arc::clone(&hub), scrapes);
         tokio::spawn(async move {
             let app = app.into_make_service_with_connect_info::<SocketAddr>();
             if let Err(error) = axum::serve(metrics, app)
@@ -327,6 +348,12 @@ pub async fn serve(options: Options) -> Result<()> {
             }
         });
         tracing::info!(%address, "serving /metrics");
+    }
+    if let Some(scrapes) = guarded {
+        tracing::info!("serving /metrics beside the relay's routes, with its token");
+        if let Some(file) = options.metrics_token_file.clone() {
+            tokio::spawn(scrape::watch_token(Arc::clone(&hub), scrapes, file));
+        }
     }
     if let Some(zone) = &options.web_zone {
         serve_web(&options, zone, &hub).await?;
@@ -356,24 +383,37 @@ pub async fn serve(options: Options) -> Result<()> {
     });
     let idle = options.limits.idle_timeout;
     let listener = Capped::new(listener, total, per_caller, idle).tap_io(|_| ());
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(stopped())
-    .await
-    .map_err(Error::Serve)?;
+    let (stop, stopping) = tokio::sync::oneshot::channel();
+    let http = IntoFuture::into_future(
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = stopping.await;
+        }),
+    );
+    tokio::pin!(http);
+    tokio::select! {
+        result = &mut http => result.map_err(Error::Serve)?,
+        () = stopped() => {
+            let _ = stop.send(());
+            if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(3), http).await {
+                result.map_err(Error::Serve)?;
+            }
+        }
+    }
     if let Some((endpoint, _)) = quic {
         endpoint.close(quinn::VarInt::from_u32(crate::wire::code::SHUTDOWN), b"");
-        endpoint.wait_idle().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), endpoint.wait_idle()).await;
     }
     Ok(())
 }
 
 /// Checks browser site-isolation acknowledgement before serving web shares
 /// under `zone`. Every relay with a web zone — open or token-protected —
-/// must confirm `*.ZONE` is on the Public Suffix List (`--web-zone-isolated`)
-/// so one listener cannot toss cookies onto another's share or the parent
+/// must confirm the Public Suffix List makes the zone a public suffix, and so
+/// each `HOST.ZONE` its own site (`--web-zone-isolated`), so one listener cannot toss cookies onto another's share or the parent
 /// registered domain.
 pub(crate) fn check_web_zone(options: &Options, zone: &Zone) -> Result<()> {
     if options.web_zone_isolated {
@@ -387,6 +427,14 @@ pub(crate) fn check_web_zone(options: &Options, zone: &Zone) -> Result<()> {
 /// Starts web shares under `zone`: the TCP port browsers reach, routed by
 /// TLS server name, and the zone's DNS.
 async fn serve_web(options: &Options, zone: &Zone, hub: &Arc<Hub>) -> Result<()> {
+    // Read before the first browser, so a restart never brings back a host
+    // that was taken down.
+    if let Some(file) = options.web_block_file.clone() {
+        let (shared, zone) = (Arc::clone(hub), zone.clone());
+        let mut last = None;
+        reload_web_blocks(&shared, &zone, &file, &mut last);
+        tokio::spawn(watch_web_blocks(shared, zone, file, last));
+    }
     let edge = Edge {
         hub: Arc::clone(hub),
         zone: zone.clone(),

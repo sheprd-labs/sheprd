@@ -89,6 +89,8 @@ internal class TabRootActions(
     val onOpenPair: () -> Unit,
     val onOpenDeployServer: () -> Unit,
     val onDismissFailedDeploy: () -> Unit,
+    val onOpenSshInstall: () -> Unit,
+    val onDismissFailedSshInstall: () -> Unit,
     val onOpenVoice: () -> Unit,
     val onNewWorkspace: (String?, String?) -> Unit,
     /** Home's search changed: its words, empty while it is closed. */
@@ -112,6 +114,7 @@ internal fun TabRootContent(
     fleet: FleetController,
     activity: FragmentActivity?,
     deploying: DeployingServerRow?,
+    sshInstalling: DeployingServerRow? = null,
     actions: TabRootActions,
 ) {
     when (tab) {
@@ -127,6 +130,7 @@ internal fun TabRootContent(
             onOpenLibrary = actions.onOpenLibrary,
             onOpenPair = actions.onOpenPair,
             onOpenDeployServer = actions.onOpenDeployServer,
+            onOpenSshInstall = actions.onOpenSshInstall,
             onOpenVoice = actions.onOpenVoice,
             onNewWorkspace = { actions.onNewWorkspace(null, null) },
             onOpenPullRequest = actions.onOpenPullRequest,
@@ -140,6 +144,9 @@ internal fun TabRootContent(
             deploying = deploying,
             onOpenDeployServer = actions.onOpenDeployServer,
             onDismissFailedDeploy = actions.onDismissFailedDeploy,
+            sshInstalling = sshInstalling,
+            onOpenSshInstall = actions.onOpenSshInstall,
+            onDismissFailedSshInstall = actions.onDismissFailedSshInstall,
             onOpenWorkspace = actions.onOpenWorkspace,
             onOpenComputer = actions.onOpenComputer,
             onOpenAutomations = actions.onOpenAutomations,
@@ -168,6 +175,7 @@ internal fun TabRootContent(
             scrollToTopTrigger = scrollToTopTrigger,
             onOpenPair = actions.onOpenPair,
             onOpenDeployServer = actions.onOpenDeployServer,
+            onOpenSshInstall = actions.onOpenSshInstall,
             onOpenComputer = actions.onOpenComputer,
         )
     }
@@ -185,6 +193,7 @@ internal fun DetailContent(
     place: () -> String,
     onBack: () -> Unit,
     onPush: (DetailRoute) -> Unit,
+    onSwap: (DetailRoute) -> Unit,
 ) {
     when (val route = entry.route) {
         is DetailRoute.Chat -> ChatScreen(
@@ -211,6 +220,7 @@ internal fun DetailContent(
             showBack = showBack,
             onBack = onBack,
             onSwitchPane = { k, t -> onPush(DetailRoute.Term(k, t)) },
+            onSwipePane = { k, t -> onSwap(DetailRoute.Term(k, t)) },
             onOpenConvertedChat = { k, t -> onPush(DetailRoute.Chat(k, t)) },
         )
 

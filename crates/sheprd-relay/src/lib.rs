@@ -14,7 +14,8 @@
 //!   stream, and the two are spliced.
 //! - Every resource is bounded: connections in total and per address,
 //!   listeners, sessions, frame sizes, and bandwidth per session and in
-//!   total ([`Limits`]). Nothing is stored and nothing survives a restart.
+//!   total ([`Limits`]). Sessions and optional encrypted snapshots live only
+//!   in memory. A relay may persist its QUIC identity across restarts.
 //! - Logs carry no addresses, routes, or payloads. The dashboard shows only
 //!   the start of a route.
 //!
@@ -45,6 +46,9 @@
 //! - [`install`]: install links, which serve an iOS app a computer shares
 //!   over the air; with `websocket-server`, their routes, when the operator
 //!   turns them on.
+//! - [`hooks`]: webhooks an outside service sends through the relay to a
+//!   computer; with `websocket-server`, their route, when the operator
+//!   turns them on.
 //! - `ops` ([`ops`]): rate limits, secrets, Prometheus text, and a
 //!   dashboard kit, for this relay and other services; [`secret`].
 //! - `dashboard` ([`dashboard`]): the operator's read-only page.
@@ -68,6 +72,7 @@ mod error;
 pub mod framing;
 #[cfg(feature = "websocket-server")]
 pub mod guard;
+pub mod hooks;
 #[cfg(feature = "websocket-server")]
 pub mod hub;
 pub mod install;

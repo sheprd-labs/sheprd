@@ -43,6 +43,7 @@ menu-page-file-locks = File locks
 menu-page-move-pane = Move pane
 menu-page-move-tab = Move tab
 menu-page-navigation-history = Navigation history
+menu-page-new-space = New space
 menu-page-open-checkout = Open checkout
 menu-page-open-link = Open link
 menu-page-command-palette = Command palette
@@ -77,3 +78,5 @@ menu-page-trust-worktree-script = Trust worktree script
 # $provider is an AI service, such as Claude or Codex.
 menu-page-usage = { $provider } usage
 menu-page-borrow-machine = Borrow a virtual machine
+menu-page-space-group = Group
+menu-page-space-groups = Move to group

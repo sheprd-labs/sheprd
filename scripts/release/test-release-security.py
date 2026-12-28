@@ -67,11 +67,9 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn("needs.commits.outputs.scripts == 'true'", jobs["source-checks"])
         for name in ("checks", "windows", "build"):
             self.assertIn("needs.commits.outputs.code == 'true'", jobs[name])
-        # Pull requests may run Linux alone (scripts/ci-scope.py); main and the
-        # merge queue must run every platform, which the gate checks itself
-        # rather than trusting the selection.
-        self.assertIn("    types: [opened, synchronize, reopened, labeled, ready_for_review]\n  # ", workflow)
-        self.assertIn("\n  merge_group:\n", workflow)
+        # Pull requests may run Linux alone (scripts/ci-scope.py); main must
+        # run every platform, which the gate checks itself rather than trusting the selection.
+        self.assertIn("    types: [opened, synchronize, reopened, labeled, ready_for_review]\n  workflow_dispatch:\n", workflow)
         self.assertIn("python3 scripts/ci-scope.py >> \"$GITHUB_OUTPUT\"", jobs["commits"])
         self.assertIn("python3 scripts/test_ci_scope.py", jobs["commits"])
         self.assertIn("FULL: ${{ needs.commits.outputs.full }}", jobs["checks-passed"])
@@ -88,7 +86,7 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn("needs.commits.outputs.windows == 'true'", jobs[name])
         self.assertIn("needs.commits.outputs.full == 'true'", jobs["build-macos"])
         for name in ("source-checks", "checks", "windows", "windows-native", "checks-passed"):
-            self.assertIn("github.event_name == 'merge_group'", jobs[name])
+            self.assertIn("github.event_name == 'pull_request'", jobs[name])
         self.assertIn("needs.commits.outputs.macos_release == 'true'", jobs["build-macos"])
         self.assertIn("needs.commits.outputs.windows_native == 'true'", jobs["windows-native"])
         for name in ("source-checks", "checks", "windows", "windows-native", "build", "build-macos"):
@@ -107,10 +105,10 @@ class ReleaseTargets(unittest.TestCase):
         self.assertNotIn("github.event_name == 'pull_request'", jobs["build"])
         self.assertNotIn("apple-darwin", jobs["build"])
         # The macOS release builds hold no runner on main, where the release
-        # workflow's macOS builds wait for the account-wide macOS limit; the
-        # merge queue keeps their release-mode CLI suite, and the gate requires it.
+        # workflow's macOS builds wait for the account-wide macOS limit; pull
+        # requests keep their release-mode CLI suite, and the gate requires it.
         macos = jobs["build-macos"]
-        self.assertIn("(github.event_name == 'pull_request' || github.event_name == 'merge_group')", macos)
+        self.assertIn("github.event_name == 'pull_request'\n", macos)
         self.assertNotIn("refs/heads/main", macos)
         self.assertIn("target: [aarch64-apple-darwin, x86_64-apple-darwin]\n", macos)
         for command in ('cargo build --locked --release -p sheprd-gpui --target "$TARGET"',
@@ -126,14 +124,21 @@ class ReleaseTargets(unittest.TestCase):
         # longer runs the update manifest contract itself.
         self.assertIn("python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v", jobs["source-checks"])
         windows = jobs["windows"]
-        self.assertIn("        runner: [windows-2025, windows-11-arm]\n", windows)
+        # The release workflow builds Windows ARM64; CI runs no tests there.
+        self.assertIn("        runner: [windows-2025]\n", windows)
+        self.assertNotIn("windows-11-arm", workflow)
         self.assertIn("    runs-on: ${{ matrix.runner }}\n", windows)
         # Each platform splits into a default-features and an all-features
         # leg that run side by side; every check runs in exactly one of them.
         legs = {"cargo clippy --locked {} --all-targets --all-features -- -D warnings": "all",
-                "cargo clippy --locked {} --all-targets --no-default-features -- -D warnings": "default",
-                "cargo test --locked {}": "default",
-                "cargo test --locked {} --all-features": "all"}
+                "cargo clippy --locked {} --all-targets --no-default-features -- -D warnings": "default"}
+        runner = (ROOT / ".cargo/ci-tests.sh").read_text()
+        for command in ('args=(--locked "${scope[@]}")',
+                        'if [[ ${FEATURES:?} == all ]]; then\n    args+=(--all-features)\nfi',
+                        'cargo nextest run --profile ci "${args[@]}"',
+                        'cargo nextest run --profile ci --no-tests=pass "${args[@]}"',
+                        'cargo test --doc "${args[@]}"'):
+            self.assertIn(command, runner)
         # The checks job lints and tests the crates ci-scope.py selected
         # (the workspace on main); Windows runs only with every platform.
         scoped = ("        if: matrix.features == '{leg}' && env.SCOPE != ''\n"
@@ -143,8 +148,14 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn("        features: [default, all]\n", jobs[name])
             self.assertIn("${{ matrix.features }})\n", re.search(r"^    name: .+\n", jobs[name], re.M)[0])
             self.assertIn("${{ matrix.features }}\n          save-if:", jobs[name])
+            test_step = ("        if: env.SCOPE != ''\n" if name == "checks" else "")
+            test_step += ("        shell: bash\n        env:\n"
+                          "          FEATURES: ${{ matrix.features }}\n")
+            if name == "windows":
+                test_step += "          SCOPE: --workspace\n"
+            self.assertEqual(jobs[name].count(test_step + "        run: bash .cargo/ci-tests.sh\n"), 1)
             for command, leg in legs.items():
-                if name == "windows" or "{}" not in command:
+                if name == "windows":
                     line = f"        if: matrix.features == '{leg}'\n        run: {command.format('--workspace')}\n"
                 else:
                     line = scoped.format(leg=leg, command=command.format('"${scope[@]}"'))
@@ -156,7 +167,7 @@ class ReleaseTargets(unittest.TestCase):
                         "python3 .claude/skills/gpui-mockup/scripts/test_wait.py"):
             self.assertEqual(workflow.count(command), 1, command)
             self.assertIn(command, jobs["source-checks"])
-        # Scripts macOS also runs repeat there, on main and in the merge queue.
+        # Scripts macOS also runs repeat there, on main.
         macos_only = ("        if: github.event_name != 'pull_request' && matrix.runner == 'macos-15'"
                       " && matrix.features == 'default'\n")
         for command in ("python3 -m unittest discover -s scripts/release/tests -v",
@@ -185,12 +196,12 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn(command, package)
         self.assertIn("windows_package: ${{ steps.changes.outputs.windows_package }}", jobs["commits"])
         # Native Windows GUI tests run with every platform for what the app is
-        # built from (on main and in the merge queue, for any code change),
+        # built from (on main, for any code change),
         # against the pinned daemon only, and the gate requires them then,
         # and their absence otherwise.
         native = jobs["windows-native"]
         self.assertIn("needs.commits.outputs.windows_native == 'true'", native)
-        self.assertIn("        runner: [windows-2025, windows-11-arm]\n", native)
+        self.assertIn("        runner: [windows-2025]\n", native)
         self.assertNotIn("secrets.", native)
         for command in ('python scripts/install-herdr-windows.py "$RUNNER_TEMP/herdr"',
                         "cargo test --locked -p sheprd-gpui --features integration-test --test live_gui -- --ignored",
@@ -202,7 +213,7 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn("PACKAGE: ${{ needs.windows-package.result }}", jobs["checks-passed"])
         self.assertIn('test "$PACKAGE" = success', jobs["checks-passed"])
         self.assertIn('{ [ "$PACKAGE_INPUTS" = false ] || [ "$WINDOWS_SCOPE" = false ]; } && test "$PACKAGE" = skipped', jobs["checks-passed"])
-        # The optimized performance build waits for the merge queue and main.
+        # The optimized performance build waits for main.
         self.assertIn("      - name: Release-mode performance budget\n        if: github.event_name != 'pull_request'\n", native)
 
     def test_workflow_and_metadata_contract(self):
@@ -266,11 +277,20 @@ class ReleaseTargets(unittest.TestCase):
         self.assertIn('"target/$TARGET/release/sheprd-notify" --version', macos)
         self.assertIn("target/${{ matrix.target }}/release/sheprd-notify\n", macos)
         self.assertIn("-p sheprd-notify ", macos)
+        self.assertIn("-p sheprd-vm ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-vm" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-vm\n", macos)
+        self.assertIn("-p sheprd-machine-broker ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-machine-broker" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-machine-broker\n", macos)
+        self.assertIn("-p sheprd-vm-menubar ", macos)
+        self.assertIn('"target/$TARGET/release/sheprd-vm-menubar" --version', macos)
+        self.assertIn("target/${{ matrix.target }}/release/sheprd-vm-menubar\n", macos)
         self.assertIn('python3 scripts/release/fetch-herdr-core.py "$TARGET" "target/$TARGET/release"', macos)
         self.assertIn('"target/$TARGET/release/herdr-core" --version', macos)
         self.assertIn("target/${{ matrix.target }}/release/herdr-core\n", macos)
         self.assertIn("binaries/arm64/sheprd-automate binaries/x86_64/sheprd-automate binaries/arm64/herdr-core binaries/x86_64/herdr-core ", jobs["sign"])
-        self.assertIn("binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby binaries/arm64/sheprd-notify binaries/x86_64/sheprd-notify\n", jobs["sign"])
+        self.assertIn("binaries/arm64/sheprd-nearby binaries/x86_64/sheprd-nearby binaries/arm64/sheprd-notify binaries/x86_64/sheprd-notify binaries/arm64/sheprd-vm binaries/x86_64/sheprd-vm binaries/arm64/sheprd-machine-broker binaries/x86_64/sheprd-machine-broker binaries/arm64/sheprd-vm-menubar binaries/x86_64/sheprd-vm-menubar\n", jobs["sign"])
         self.assertIn('"target/$TARGET/release/sheprd-automate.exe" --version', jobs["windows"])
         self.assertIn('"target/$TARGET/release/sheprd-notify.exe" --version', jobs["windows"])
         self.assertIn('"target/$TARGET/release/sheprd-nearby.exe" --version', jobs["windows"])
@@ -339,12 +359,17 @@ class ReleaseTargets(unittest.TestCase):
             self.assertNotIn("secrets.", jobs[name])
             self.assertNotIn("environment:", jobs[name])
         for name, job in jobs.items():
+            if name == "website":
+                # Only dispatches site.yml on main; no checkout or secrets.
+                self.assertNotIn("actions/checkout", job)
+                self.assertNotIn("secrets.", job)
+                continue
             ref = "github.sha" if name in ("audit", "validate") else "needs.validate.outputs.sha"
             self.assertIn("ref: ${{ " + ref + " }}", job)
             # A called workflow checks out in its own file, checked above.
             if "    uses: ./" not in job:
                 self.assertIn("persist-credentials: false", job)
-        for name in ("audit", "validate", "ci-gate", "nix", "sign", "windows-sign", "attest", "publish", "homebrew", "winget"):
+        for name in ("audit", "validate", "ci-gate", "nix", "sign", "windows-sign", "attest", "publish", "homebrew", "winget", "msstore", "website"):
             for condition in ("github.repository == 'sheprd-labs/sheprd'",
                               "startsWith(github.ref, 'refs/heads/release/')",
                               "github.actor == 'penso'", "github.triggering_actor == 'penso'"):
@@ -352,7 +377,7 @@ class ReleaseTargets(unittest.TestCase):
             # Main publishes only a merge's beta: a dispatch there is refused,
             # and the stable-only jobs never run on it.
             condition = re.search(r"^    if: >-\n((?:      .*\n)+)", jobs[name], re.M)[1]
-            if name in ("homebrew", "winget"):
+            if name in ("homebrew", "winget", "msstore", "website"):
                 self.assertNotIn("refs/heads/main", condition, name)
             else:
                 self.assertIn("((github.event_name == 'push' && github.ref == 'refs/heads/main') ||\n"
@@ -365,8 +390,9 @@ class ReleaseTargets(unittest.TestCase):
             self.assertIn("    environment: release\n", jobs[name])
         self.assertIn("    environment: homebrew\n", jobs["homebrew"])
         self.assertIn("    environment: winget\n", jobs["winget"])
+        self.assertIn("    environment: msstore\n", jobs["msstore"])
         self.assertEqual([name for name, job in jobs.items() if "environment:" in job],
-                         ["windows-sign", "sign", "attest", "publish", "homebrew", "winget"])
+                         ["windows-sign", "sign", "attest", "publish", "homebrew", "winget", "msstore"])
         self.assertEqual(re.findall(r"^  (\w+):", workflow.split("permissions:", 1)[0], re.M),
                          ["push", "workflow_dispatch"])
 
@@ -408,7 +434,7 @@ class ReleaseTargets(unittest.TestCase):
         self.assertNotIn("< <(", jobs["changelog"])
 
         promote, promotion = jobs_of("promote.yml")
-        self.assertEqual(list(promotion), ["audit", "validate", "promote", "homebrew", "winget"])
+        self.assertEqual(list(promotion), ["audit", "validate", "promote", "homebrew", "winget", "msstore", "website"])
         self.assertEqual(re.findall(r"^  (\w+):", promote.split("permissions:", 1)[0], re.M),
                          ["workflow_dispatch"])
         self.assertIn("group: manual-release\n", promote)
@@ -416,7 +442,7 @@ class ReleaseTargets(unittest.TestCase):
             for condition in ("github.repository == 'sheprd-labs/sheprd'", "github.ref == 'refs/heads/main'",
                               "github.actor == 'penso'", "github.triggering_actor == 'penso'"):
                 self.assertIn(condition, job, name)
-            if name not in ("homebrew", "winget"):
+            if name not in ("homebrew", "winget", "msstore"):
                 self.assertNotIn("secrets.", job)
         validate = promotion["validate"]
         self.assertIn('[[ "$VERSION" =~ ^[1-9][0-9]{7}\\.[1-9][0-9]*$ ]]', validate)
@@ -427,20 +453,15 @@ class ReleaseTargets(unittest.TestCase):
         # Nothing is rebuilt, re-signed or re-uploaded on promotion.
         for word in ("cargo ", "upload", "gh release create", "SIGNING_KEY", "id-token"):
             self.assertNotIn(word, promote)
-        # One winget policy too, and betas never reach it.
-        self.assertIn("needs.validate.outputs.channel == 'stable'", jobs["winget"])
-        self.assertEqual(promotion["winget"].replace("    needs: [validate, promote]\n", ""),
-                         jobs["winget"].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
-                         .replace("    needs: [validate, publish]\n", "")
-                         # Promotion runs on main; a release on its release/<sha> branch.
-                         .replace("startsWith(github.ref, 'refs/heads/release/')",
-                                  "github.ref == 'refs/heads/main'"))
-        # One tap update policy: the promoted job is the release job minus its channel gate.
-        self.assertEqual(promotion["homebrew"].replace("    needs: [validate, promote]\n", ""),
-                         jobs["homebrew"].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
-                         .replace("    needs: [validate, publish]\n", "")
-                         .replace("startsWith(github.ref, 'refs/heads/release/')",
-                                  "github.ref == 'refs/heads/main'"))
+        # One winget, Microsoft Store, Homebrew and website refresh policy too, and betas never reach them.
+        for channel_job in ("winget", "msstore", "homebrew", "website"):
+            self.assertIn("needs.validate.outputs.channel == 'stable'", jobs[channel_job], channel_job)
+            self.assertEqual(promotion[channel_job].replace("    needs: [validate, promote]\n", ""),
+                             jobs[channel_job].replace(" &&\n      needs.validate.outputs.channel == 'stable'", "")
+                             .replace("    needs: [validate, publish]\n", "")
+                             # Promotion runs on main; a release on its release/<sha> branch.
+                             .replace("startsWith(github.ref, 'refs/heads/release/')",
+                                      "github.ref == 'refs/heads/main'"), channel_job)
 
     def test_updater_signing_boundary(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -565,6 +586,17 @@ class WindowsTrust(unittest.TestCase):
         self.assertIn('winget.py submit "$VERSION" final/SHA256SUMS', winget)
         for name, job in self.jobs.items():
             self.assertEqual(job.count("secrets.WINGET_TOKEN"), int(name == "winget"), name)
+
+    def test_msstore_gets_only_published_stable_installers(self):
+        msstore = self.jobs["msstore"]
+        self.assertIn("    needs: [validate, publish]\n", msstore)
+        self.assertIn("needs.validate.outputs.windows_signed == 'true'", msstore)
+        self.assertIn(".isDraft == false and .isPrerelease == false", msstore)
+        self.assertIn('gh release download "v$VERSION" --dir final --pattern SHA256SUMS', msstore)
+        self.assertIn('if [[ ! -f scripts/release/msstore.py ]]; then', msstore)
+        self.assertIn('msstore.py submit "$VERSION" final/SHA256SUMS', msstore)
+        for name, job in self.jobs.items():
+            self.assertEqual(job.count("secrets.MSSTORE_CLIENT_SECRET"), int(name == "msstore"), name)
 
 
 class SbomMerge(unittest.TestCase):

@@ -205,7 +205,10 @@ fn edit_menu_carries_standard_items_and_shortcut_labels(cx: &mut gpui::TestAppCo
         .unwrap()
         .items;
     let [cut, copy, paste, select_all] = crate::actions::EDIT_KEYS;
+    let [undo, redo] = crate::actions::HISTORY_KEYS;
     let expected = [
+        ("Undo", OsAction::Undo, undo),
+        ("Redo", OsAction::Redo, redo),
         ("Cut", OsAction::Cut, cut),
         ("Copy", OsAction::Copy, copy),
         ("Paste", OsAction::Paste, paste),
@@ -354,6 +357,7 @@ fn view_menu_carries_the_font_size_full_screen_and_zen_commands() {
         ("Decrease Font Size", Command::DecreaseFontSize),
         ("Reset Font Size", Command::ResetFontSize),
         ("Devices Overview", Command::DevicesOverview),
+        ("Floating Inbox", Command::FloatingInbox),
         ("Toggle Full Screen", Command::ToggleFullScreen),
         ("Toggle Zen Mode", Command::ToggleZenMode),
         ("Themes", Command::Themes),

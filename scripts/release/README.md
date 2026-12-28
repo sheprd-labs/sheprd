@@ -7,6 +7,25 @@ eight-digit UTC date (the commit's) and a counter, without `v`,
 prerelease/build suffixes, or leading zeros. The counter is the release
 workflow's run number, which a rerun keeps, so no two runs pick the same version.
 
+## Crash Report Symbols
+
+Releases ship without symbols, so a crash report's backtrace holds addresses
+alone. The release workflow links `sheprd`, the only program that writes crash
+reports, with its symbols, and `split-symbols.sh` moves them out before the
+executable is tested or packaged. They are never published: each release run
+keeps them for 90 days as its `symbols-TARGET` artifacts. Download those of the
+report's version and platform, then name the functions:
+
+```sh
+gh run download RUN_ID -n symbols-aarch64-apple-darwin -D symbols
+python3 scripts/release/symbolicate.py crash-….txt symbols/sheprd-aarch64-apple-darwin.dSYM
+```
+
+Symbols of another build are refused in nearly every case, but check the
+version and platform yourself. Linux symbols are `sheprd-TARGET.debug`. On Windows, open the crash's `.dmp`
+against `sheprd-TARGET.pdb`, renamed `sheprd.pdb`, in WinDbg or Visual Studio
+instead. A promoted beta keeps the symbols of the run that built it.
+
 ## Build Identity
 
 Packaging and `just bundle` require Python 3 and read a versioned identity record
@@ -132,11 +151,18 @@ as arguments, so the runner must not have untrusted local users. No GUI executab
 is run, including for version probing. Signing works on a copy of the input app.
 
 The bundle holds `Contents/MacOS/sheprd`, the `sheprd-acp` chat runner,
-`sheprd-remote-control`, `sheprd-automate`, `sheprd-notify`, `sheprd-nearby`, and
-the pinned upstream `herdr-core`. Packaging takes the helpers from beside each
-architecture's `sheprd`. Saved service paths use relative `herdr-*` symlinks
-to their `sheprd-*` helpers so the DMG and update archive each store the
-universal binaries only once. `sheprd-notify` postdates the rename.
+`sheprd-remote-control`, `sheprd-automate`, `sheprd-notify`, `sheprd-nearby`,
+`sheprd-machine-broker`, and the pinned upstream `herdr-core`. Packaging takes
+the helpers from beside each architecture's `sheprd`. Saved service paths use
+relative `herdr-*` symlinks to their `sheprd-*` helpers so the DMG and update
+archive each store the universal binaries only once. `sheprd-notify` and
+`sheprd-machine-broker` postdate the rename.
+`Contents/Helpers/SheprdVM.app` holds `sheprd-vm`, the launch agent that owns
+virtual machines; it is signed first, with the virtualization entitlement only.
+`Contents/Helpers/SheprdVMMenuBar.app` holds Sheprd VM, the optional VM app
+(`LSUIElement = true`, zero host Accessibility or Screen Recording keys)
+and reuses `Sheprd.app`'s `SheprdVM.app` and `sheprd-machine-broker` without
+duplicating either binary; it is signed with hardened runtime and no entitlements.
 The signing script checks the links and signs each helper once without the
 app's entitlements, then `sheprd`, then the bundle, all with hardened runtime and secure
 timestamps. The zipped app must receive JSON status `Accepted`, then the app is
@@ -163,7 +189,8 @@ same-named root containing `bin/sheprd`, `bin/sheprd-acp`,
 `bin/sheprd-remote-control`, `bin/sheprd-automate`, `bin/sheprd-notify`, the
 daemon that posts notifications while the app is closed, and `bin/sheprd-nearby`, the
 Bluetooth helper for nearby pairing and presence (all taken from beside the binary), a scalable SVG icon, desktop entry, license and
-notice under `share/`, plus `herdr-gpui -> sheprd` and real legacy helper copies.
+notice under `share/`, plus the legacy names as links: `herdr-gpui -> sheprd` and
+`herdr-HELPER -> sheprd-HELPER`.
 The relative main-command symlink follows standalone updates to `sheprd`.
 Install that tree into a chosen prefix with its `bin` on
 PATH. Archives are not promised to be bit-for-bit reproducible.
@@ -172,7 +199,10 @@ PATH. Archives are not promised to be bit-for-bit reproducible.
 --nfpm NFPM` then repackages that manual archive as `Sheprd-VERSION-TARGET.deb`,
 `.rpm` and `.pkg.tar.zst`. It extracts only the expected regular files, installs
 them under `/usr`, and builds all three formats before publishing any, so every
-Linux format ships the tarball's exact bytes. nfpm is the only packaging tool;
+Linux format ships the tarball's exact bytes. The helpers' legacy names stay
+links; only `herdr-gpui` becomes a second copy of `sheprd`, since the updater's
+privileged helper runs only as a real `/usr/bin/herdr-gpui`. `.deb` and `.rpm`
+are compressed with xz. nfpm is the only packaging tool;
 `scripts/release/install-nfpm.sh` downloads its pinned release and checks a
 SHA-256 copied from that release's Sigstore-verified `checksums.txt`. Package
 dependencies are declared explicitly, not inferred: the binary requires
@@ -205,8 +235,8 @@ validated `HERDR_RELEASE_VERSION` before packaging.
 
 The Windows targets are `x86_64-pc-windows-msvc` and
 `aarch64-pc-windows-msvc`, built natively on `windows-2025` and
-`windows-11-arm` after clippy, the protocol/client suites and the CLI tests pass
-there. `scripts/release/package-windows.py VERSION TARGET BINARY LAUNCHER
+`windows-11-arm`. CI runs clippy and the tests on `windows-2025` only; the ARM64
+build is smoke-tested and its installer installed here. `scripts/release/package-windows.py VERSION TARGET BINARY LAUNCHER
 OUTPUT_DIR THIRD_PARTY_NOTICES` (standard-library Python, since the runner has no
 zip tool) writes one `Sheprd-VERSION-TARGET.zip` per target with a same-named root
 containing `sheprd.exe`, the windowed `sheprd-launcher.exe` that the
@@ -368,6 +398,41 @@ Without `WINGET_TOKEN` the job also prints a warning and submits nothing, so a
 release does not fail while winget is not set up. Once winget is live, that
 warning is the only sign a lost token leaves.
 
+## Microsoft Store
+
+After a stable signed release publishes, the `msstore` job (and the same job in
+`promote.yml` when a beta is promoted) updates the Microsoft Store Win32
+(MSI/EXE) app listing through the official Store submission REST API
+(`https://api.store.microsoft.com/submission/v1`) via `scripts/release/msstore.py`.
+It reads `SHA256SUMS` from the published GitHub release, replaces the draft's
+Win32 EXE packages with the signed `x86_64` (and `aarch64`, when present)
+`-setup.exe` release URLs using Inno Setup's silent switches
+(`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`), commits the packages, waits for
+Store ingestion to report ready, and submits for certification. Betas and
+unsigned releases never reach the Store.
+
+The maintainer has to perform this one-time setup:
+
+1. Enroll in Microsoft Partner Center, reserve **Sheprd** as a Win32 (MSI/EXE)
+   app, and complete the initial submission manually (Store metadata, icons,
+   screenshots, age rating, and first signed `-setup.exe` URLs).
+2. Associate a Microsoft Entra ID tenant in Partner Center (**Account settings
+   → User management**), register an Entra ID app with the **Manager** role in
+   Partner Center, and create a client secret.
+3. Create the protected **`msstore`** environment in GitHub Actions, with
+   deployments limited to `main` and `release/*`, like `winget`, and configure:
+
+   | Kind | Name | Value |
+   | --- | --- | --- |
+   | Variable | `MSSTORE_TENANT_ID` | Microsoft Entra ID tenant UUID |
+   | Variable | `MSSTORE_CLIENT_ID` | Entra ID application (client) UUID |
+   | Variable | `MSSTORE_SELLER_ID` | Partner Center Seller ID (numeric) |
+   | Variable | `MSSTORE_PRODUCT_ID` | Partner Center Store Product ID (e.g. `9N...`) |
+   | Secret | `MSSTORE_CLIENT_SECRET` | Entra ID application client secret |
+
+While any of these values are unset, `msstore.py` prints a `::warning::` and
+exits cleanly so releases continue uninterrupted until the Store listing is live.
+
 ## Updater Signing
 
 These scripts publish the exact Sheprd names accepted by the deployed
@@ -396,10 +461,11 @@ The compatibility exceptions are intentional:
   and a real root-owned `/usr/bin/herdr-gpui`. The desktop ID is
   `org.sheprd.Sheprd`, matching the app's Wayland app ID and X11 `WM_CLASS`.
   They also install `/usr/bin/sheprd` and both names of each owned helper.
-  These are regular copies, not shell shims or symlinks.
-  Distro packaging accepts only the standalone tree's exact `bin/herdr-gpui ->
-  sheprd` symlink and materializes it as a regular file; other archive links
-  are rejected. Signed single-executable update archives still reject symlinks.
+  Each helper's legacy name is a symlink to its `sheprd-*` program.
+  Distro packaging accepts only the standalone tree's exact links: `bin/herdr-gpui
+  -> sheprd`, which it materializes as a regular file, and the four
+  `bin/herdr-HELPER -> sheprd-HELPER`, which stay links. Any other archive link
+  is rejected. Signed single-executable update archives still reject symlinks.
   Nix provides legacy main/helper command symlinks in `$out/bin`, with the main
   alias targeting the final wrapped `sheprd`; Nix owns updates to those paths.
 - Windows retains AppId `{7FA70894-4FC0-4923-BDCB-B05F7475610A}`,
@@ -549,7 +615,7 @@ conservative superset of any one release binary, not its exact linked inventory.
 The accepted-license list covers the current graph's reviewed choices; Apache is
 preferred for dual licenses. `CDLA-Permissive-2.0` covers `webpki-roots` trust data
 and requires its agreement text with redistribution. MPL is accepted only for
-`cbindgen 0.28.0` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
+`cbindgen 0.28.0` / `0.29.4` (build tool), `option-ext 0.2.0`, `nucleo-matcher 0.3.1`,
 `cssparser 0.38.0` and `dtoa-short 0.3.5` (via `ammonia`), the
 `symphonia` MP3 crates, and
 `dwrote 0.11.5` (Windows only). The wrapper rejects version
@@ -672,7 +738,7 @@ and the **Source and script checks** job whenever code, a script, a workflow or
 a skill helper changed. A script no native job runs or crate test reads, or a
 workflow other than `ci.yml`, starts no native job on a pull request; release
 inputs (`scripts/release`, `release.yml`, `nix.yml`, `.github/actions`) run them
-on main and in the merge queue, since a merge changing them publishes a beta
+on main, since a merge changing them publishes a beta
 (`scripts/ci-changes.sh` decides all of these).
 
 Fork PR execution uses GitHub-hosted runners and read-only permissions. GitHub

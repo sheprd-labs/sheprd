@@ -9,18 +9,23 @@
 
 pub use sheprd_chat_protocol::{SlashCommand, inbox};
 use sheprd_chat_protocol::{read_frame, write_frame};
+pub mod agent_rows;
 pub mod app_update;
+pub mod autopilot;
 pub mod browser_live;
 pub mod browser_tabs;
 pub mod changes;
 pub mod desktop;
 pub mod device_live;
+mod devices;
+pub use devices::{Device, DeviceId};
 pub mod displays;
 pub mod edited;
 pub mod favorites;
 pub mod fleet;
 pub mod github;
 pub mod host_relay;
+pub mod host_sharing;
 pub mod hosts;
 pub mod labels;
 pub mod layout;
@@ -165,16 +170,14 @@ pub struct InstallLink {
 #[serde(transparent)]
 pub struct PairingId(pub String);
 
-/// A paired device, named by the daemon.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DeviceId(pub String);
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "request")]
 pub enum Request {
+    HostSharing(Box<host_sharing::Poll>),
     /// Whether the daemon runs, where it listens, and who is connected.
     Status,
+    /// Where webhooks stand. Not [`Self::Status`], which says Sheprd is open.
+    HooksAddress,
     /// Recheck one phone-selected workspace immediately before a queued run.
     VerifyAutomationSpace {
         space: Box<sheprd_automation::report::ConfirmedSpace>,
@@ -378,6 +381,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<read::Change>,
     },
+    /// This computer's agents as phones list them (`agent_rows`).
+    AgentRows,
     /// This computer's text shortcuts: offers Sheprd's copy, if any, and
     /// answers with the ones that stand (`shortcuts`).
     Shortcuts {
@@ -568,7 +573,14 @@ pub enum Request {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "response")]
 pub enum Response {
+    HostSharing {
+        ask: Option<host_sharing::Ask>,
+    },
     Status(Status),
+    /// `None` while webhooks are off.
+    HooksAddress {
+        state: Option<WebShareState>,
+    },
     /// An install link opened for a shared app.
     InstallLink(InstallLink),
     Offer(Offer),
@@ -620,6 +632,7 @@ pub enum Response {
     },
     Favorites(favorites::Favorites),
     Read(read::Unread),
+    AgentRows(agent_rows::AgentRows),
     Shortcuts(shortcuts::TextShortcuts),
     /// The relays the daemon listens on, its own and those shared with it.
     Relays {
@@ -798,6 +811,10 @@ pub struct Status {
     /// leaves it out. Boxed, as it is rare and the status is kept by value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<Box<WebShareState>>,
+    /// Webhooks (`[remote] webhooks`), when they are on: the certificate's
+    /// state with the URL deliveries go under. An older daemon leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Box<WebShareState>>,
 }
 
 /// Where the web share stands (`docs/web-share-plan.md`): this computer's
@@ -821,6 +838,9 @@ pub enum WebShareState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
+    /// Webhooks only (`Status::hooks`): they reach this computer at `url`, on
+    /// the relay's own name, and the relay can read them on the way.
+    Relayed { url: String },
     /// The last attempt failed; another follows.
     Failed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -845,6 +865,10 @@ pub struct RelayStatus {
     /// known from `/v1/info`; absent on older daemons or relays without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_share_max_secs: Option<u32>,
+    /// Whether the daemon listens there over WebSockets because QUIC, which
+    /// needs UDP, does not get through. An older daemon leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub websocket: bool,
 }
 
 impl From<RelayState> for RelayStatus {
@@ -854,6 +878,7 @@ impl From<RelayState> for RelayStatus {
             state,
             token: false,
             static_share_max_secs: None,
+            websocket: false,
         }
     }
 }
@@ -965,29 +990,6 @@ pub enum PairingState {
     },
     Denied,
     Expired,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Device {
-    pub id: DeviceId,
-    pub name: String,
-    /// Milliseconds since the Unix epoch.
-    pub created_ms: u64,
-    pub last_seen_ms: Option<u64>,
-    /// Whether it receives push notifications.
-    pub push: bool,
-    /// Whether it has a stream open now.
-    pub connected: bool,
-    /// Whether it may borrow this computer's GitHub sign-in (`github`).
-    #[serde(default = "yes")]
-    pub share_github: bool,
-    /// The computer that vouched for it, when another computer's user
-    /// allowed it (`hosts`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// The other hosts it was paired with from here, or may be.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<hosts::HostLink>,
 }
 
 mod defaults;

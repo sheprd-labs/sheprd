@@ -8,7 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod graph;
 mod help;
+mod hooks;
 pub(crate) mod personal;
 mod run;
 mod sample;
@@ -44,7 +46,15 @@ pub enum Command {
         file: PathBuf,
         json: bool,
     },
+    Graph {
+        action: graph::Action,
+        json: bool,
+    },
     Help,
+    Hooks {
+        action: hooks::Action,
+        json: bool,
+    },
     InstallSample {
         id: String,
         /// The repository to copy it into; `None` installs it as a personal
@@ -220,6 +230,8 @@ struct Arguments {
     since: Option<String>,
     by: Option<String>,
     repos: Vec<OsString>,
+    yes: bool,
+    secret: bool,
 }
 
 impl Arguments {
@@ -251,6 +263,8 @@ impl Arguments {
             };
             match flag {
                 "--json" => parsed.json = true,
+                "--yes" => parsed.yes = true,
+                "--secret" => parsed.secret = true,
                 "--all" => parsed.all = true,
                 "--follow" => parsed.follow = true,
                 "--daemon" => parsed.daemon = true,
@@ -321,6 +335,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Error>
     let name = command.to_string_lossy().into_owned();
     let flags: &[&'static str] = match name.as_str() {
         "approve" => &["--json", "--hash"],
+        "hooks" => &["--json", "--trigger", "--repo", "--secret", "--yes"],
         "install-sample" => &["--json", "--repo"],
         "pause" | "resume" => &["--json", "--all"],
         "personal" => &["--json", "--sha256"],
@@ -479,6 +494,25 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Error>
             };
             Command::Repo { action, json }
         }
+        "graph" => {
+            let action = match parsed.positional.first().and_then(|s| s.to_str()) {
+                Some("check") => graph::Action::Check(parsed.second("file")?.into()),
+                Some("submit") => graph::Action::Submit(parsed.second("file")?.into()),
+                Some("show") => {
+                    graph::Action::Show(parsed.second("id")?.to_string_lossy().into_owned())
+                }
+                Some("cancel") => {
+                    graph::Action::Cancel(parsed.second("id")?.to_string_lossy().into_owned())
+                }
+                Some(other) => return Err(Error::Unexpected(other.into())),
+                None => return Err(Error::Missing("check, submit, show or cancel")),
+            };
+            Command::Graph { action, json }
+        }
+        "hooks" => Command::Hooks {
+            action: hooks::parse(&mut parsed)?,
+            json,
+        },
         "run-now" => Command::RunNow {
             file: parsed.one("script")?.into(),
             trigger: parsed.trigger,

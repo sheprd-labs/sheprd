@@ -4,7 +4,7 @@
 
 use crate::{
     control::{self, DeviceId, ErrorCode, Request, Response, Status},
-    web::{State, now_ms},
+    web::{Shared, State, now_ms},
 };
 use sheprd_chat_protocol::{read_frame, write_frame};
 use sheprd_client::private_endpoint::Listener;
@@ -116,9 +116,10 @@ pub(super) fn serve(
     Ok(alive)
 }
 
-pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request) -> Response {
+pub(crate) fn answer(state: &Shared, stop: &watch::Sender<bool>, request: Request) -> Response {
     let now = now_ms();
     let result = match request {
+        Request::HostSharing(poll) => return crate::native::host_sharing::poll(state, *poll),
         Request::VerifyAutomationSpace { space } => {
             return if !state.demo
                 && crate::native::automations::still_current(&state.hub.layout(), &space)
@@ -137,6 +138,10 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
             state.changes.seen();
             return Response::Status(status(state));
         }
+        Request::HooksAddress => {
+            let state = crate::web_share::hooks_status(state);
+            return Response::HooksAddress { state };
+        }
         Request::DelegatedLaunch {
             owner,
             child,
@@ -149,7 +154,7 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
         }
         Request::PushStatus => return Response::PushStatus(state.pushes.status(&state.apns)),
         Request::ShownPullRequests => {
-            return Response::ShownPullRequests(state.pull_requests.borrow().as_ref().clone());
+            return Response::ShownPullRequests(state.github.report(&state.pull_requests.borrow()));
         }
         Request::RelayInfo => {
             let Some(info) = state
@@ -474,6 +479,9 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
                 },
             };
         }
+        Request::AgentRows => {
+            return Response::AgentRows(crate::native::agent_rows(state));
+        }
         Request::Labels {
             target,
             worktree,
@@ -670,6 +678,7 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
                     message: "The daemon layout changed".into(),
                 };
             }
+            state.github.published();
             if state.github.enabled() {
                 state.pull_requests.send_if_modified(|current| {
                     // The daemon's own lookups decide which workspaces have
@@ -955,7 +964,9 @@ fn status(state: &State) -> Status {
             .relay
             .as_ref()
             .and_then(|relay| relay.web_share())
-            .map(|web| Box::new(web.status())),
+            .and_then(|web| web.ui_status())
+            .map(Box::new),
+        hooks: crate::web_share::hooks_status(state).map(Box::new),
         relays: state
             .relay
             .as_ref()

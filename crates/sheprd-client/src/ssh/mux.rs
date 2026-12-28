@@ -15,7 +15,10 @@
 //!
 //! Windows OpenSSH cannot share connections, so there every command connects
 //! directly.
-use super::HostKeys;
+use super::{
+    HostKeys,
+    calls::{self, Origin, Outcome},
+};
 use std::time::{Duration, Instant};
 
 /// Priority class of a channel on a host's shared SSH master. All lanes for
@@ -66,8 +69,11 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 /// cannot fall back to direct logins.
 #[cfg(unix)]
 const RELAY_BACKOFF: Duration = Duration::from_secs(10);
+/// The longest a relay host that keeps failing waits. Each start dials every
+/// relay the host listens on, and those dials share one limit per network
+/// address, so hosts that are off must not use it up for hosts that are on.
 #[cfg(unix)]
-const MAX_RELAY_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_RELAY_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// A master with no channels or forwards open for this long is stopped.
 #[cfg(unix)]
 const IDLE: Duration = Duration::from_secs(600);
@@ -105,8 +111,10 @@ impl From<Instant> for Wait {
 /// `remote_command` on `target` over the host's shared master (using `target`'s
 /// saved [`HostKeys`] choice), with the channel that must stay alive until the
 /// child is reaped; or a direct connection only when riding the user's own
-/// live master, on Windows, or when local OpenSSH lacks master support.
+/// live master, on Windows, or when local OpenSSH lacks master support. Either
+/// way the command counts as one of `origin`'s; see [`calls`].
 pub(crate) fn command(
+    origin: Origin,
     target: &str,
     remote_command: &str,
     lane: Lane,
@@ -114,6 +122,7 @@ pub(crate) fn command(
     cancelled: impl Fn() -> bool,
 ) -> crate::Result<(std::process::Command, Option<Channel>)> {
     command_with_keys(
+        origin,
         target,
         HostKeys::of(target),
         remote_command,
@@ -125,6 +134,7 @@ pub(crate) fn command(
 
 /// [`command`] under an explicit [`HostKeys`] verification policy.
 pub(crate) fn command_with_keys(
+    origin: Origin,
     target: &str,
     host_keys: HostKeys,
     remote_command: &str,
@@ -133,7 +143,19 @@ pub(crate) fn command_with_keys(
     cancelled: impl Fn() -> bool,
 ) -> crate::Result<(std::process::Command, Option<Channel>)> {
     #[cfg(unix)]
-    match shared::registry().open_with_keys(target, host_keys, lane, deadline, cancelled) {
+    let opened =
+        shared::registry().open_with_keys(origin, target, host_keys, lane, deadline, cancelled);
+    #[cfg(unix)]
+    let outcome = match &opened {
+        Open::Shared(_) => Outcome::Connected,
+        Open::UserMaster | Open::Direct => Outcome::Unknown,
+        Open::Refused(_) | Open::Cancelled | Open::Timeout => Outcome::Failed,
+    };
+    #[cfg(not(unix))]
+    let outcome = Outcome::Unknown;
+    calls::record(target, origin, outcome);
+    #[cfg(unix)]
+    match opened {
         Open::Shared(channel) => {
             let command =
                 shared::channel_command(target, host_keys, remote_command, &channel.socket);
@@ -170,8 +192,9 @@ pub(crate) fn rides_user_master(target: &str, lane: Lane) -> bool {
 /// changed (the user's config can pick a LAN or a VPN address), so the host's
 /// current masters are retired: commands already on them finish, and the
 /// next one starts a new master. A first connect keeps them, so the master a
-/// probe or startup read just opened is reused. Any earlier failure backoff is
-/// cleared so the explicit connect tries at once.
+/// probe or startup read just opened is reused. A direct host's failure backoff
+/// is cleared so the connect tries at once; a relay host's holds, since bridges
+/// reconnect on their own every few seconds. See [`forget_failures`].
 pub(crate) fn bridge_connecting(target: &str, session: &str) {
     // Without masters, every connect may have taken a new path.
     #[cfg(not(unix))]
@@ -220,6 +243,16 @@ fn generations() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
 pub(crate) fn bridge_connected(target: &str) {
     #[cfg(unix)]
     shared::registry().bridge_connected(target);
+    #[cfg(not(unix))]
+    let _ = target;
+}
+
+/// Clears `target`'s start backoff before a connect with a new reason to work:
+/// the user asked for it, or the network came back. Only takes a lock, so the
+/// UI thread may call it.
+pub fn forget_failures(target: &str) {
+    #[cfg(unix)]
+    shared::registry().forget_failures(target);
     #[cfg(not(unix))]
     let _ = target;
 }

@@ -10,7 +10,11 @@ This page covers how Sheprd shows your workspaces and Git worktrees, how to crea
 
 ## The sidebar
 
-Each Herdr workspace is a row in the sidebar's Spaces list. Linked Git worktrees nest under their repository's main checkout, whichever backend runs each (Herdr, Herdr 2, tmux, or T3 Code), and a repository groups its worktrees only while one of them is open. Dragging reorders rows among those of the same backend; a worktree nested under another backend's checkout moves with that checkout. Each row shows:
+Each Herdr workspace is a row in the sidebar's Spaces list. Linked Git worktrees nest under their repository's main checkout, whichever backend runs each (Herdr, Herdr 2, tmux, or T3 Code), and a repository groups its worktrees only while one of them is open. Dragging reorders rows among those of the same backend; a worktree nested under another backend's checkout moves with that checkout.
+
+When two spaces on the same device use the same linked worktree folder, the sidebar puts them together and marks both with a link. Hover over the link to see the other space’s name. If agents are working in both spaces, the link turns amber. **Close** ends a space and keeps the files. **Delete worktree checkout** warns when other spaces use that folder because deleting it removes their files too. Automatic cleanup and bulk removal of merged worktrees skip shared folders.
+
+Each row shows:
 
 - the branch, and a dot for each agent's status (idle, working, waiting on you, done), taken from the daemon, so the terminal client and Sheprd always show the same dot
 - the pull request number for the branch, colored by its checks, reviews and merge state (needs a GitHub sign-in; see [Review and Git](review.md))
@@ -72,7 +76,7 @@ Tab and Shift-Tab move between the fields; Ctrl-Tab and Ctrl-Shift-Tab step thro
 
 If the dialog cannot open, for example because the workspace is not a Git repository, its main checkout is not open, or it has a detached `HEAD`, a short message says why.
 
-Herdr 2 (herdr-core) and tmux keep no worktrees, so in a workspace Sheprd keeps for Herdr 2 or tmux terminals, Sheprd runs Git itself, on the workspace's own host: this computer, an SSH or cloud host, or a WSL distribution. **New worktree** adds the checkout in the folder Herdr 1 would use (`~/.herdr/worktrees/<repository>/<branch>`) and opens it as a new workspace, and **Delete worktree checkout** removes the checkout and closes its workspace, keeping the branch. The dialog's **Existing** tab lists the repository's checkouts no workspace has open. From a terminal in such a workspace, `sheprd worktree create --yes` makes a worktree without the dialog, on this computer or, through the managed shim, from a Herdr 2 terminal on an SSH host (see [CLI](cli.md)).
+Herdr 2 (herdr-core) and tmux keep no worktrees, so in a workspace Sheprd keeps for Herdr 2 or tmux terminals, Sheprd runs Git itself, on the workspace's own host: this computer, an SSH or cloud host, or a WSL distribution. **New worktree** adds the checkout in the folder Herdr 1 would use (`~/.herdr/worktrees/<repository>/<branch>`) and opens it as a new workspace, and **Delete worktree checkout** removes the checkout and closes its workspace, keeping the branch. The dialog's **Existing** tab lists the repository's checkouts no workspace has open. From a terminal in such a workspace, `sheprd worktree create --yes` makes a worktree without the dialog, in the background on the terminal's own host whatever the window shows, on this computer or, through the managed shim, from a Herdr 2 terminal on an SSH host (see [CLI](cli.md)).
 
 **Open worktree...** lists the repository's existing checkouts. Type to filter by branch, label or path, then press Enter or click a row to open it.
 
@@ -168,3 +172,5 @@ To clean up automatically, set `remove_merged_worktrees = true` (**Settings > Ge
 - no agent in it is working or waiting on a prompt
 
 The focused workspace opens the delete dialog instead, a repository with an archive script is left for that dialog, and the branch is never deleted.
+
+To keep a worktree after its pull request is merged, choose **Protect from cleanup** in its menu (**Allow cleanup** undoes it). Automatic cleanup, the sidebar's broom, and the chat's clean-up suggestion then leave it alone. An agent can do the same from a terminal in the worktree with `sheprd worktree protect` (`unprotect` lifts it, `protection` reports it). The mark stays on this computer, for that host, repository, and branch.

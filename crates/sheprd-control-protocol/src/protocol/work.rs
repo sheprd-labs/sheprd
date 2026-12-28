@@ -5,11 +5,15 @@
 use serde::{Deserialize, Serialize};
 
 pub mod closed;
+pub mod naming;
 pub mod progress;
 pub mod remote;
+pub mod teleport;
 
 pub use closed::{ClosedFilter, ClosedForget, ClosedSpaceInfo, ClosedSpacePr};
+pub use naming::{MAX_SPACE_LABEL, SpaceNaming, SpaceRenameInfo};
 pub use progress::{Progress, ProgressInfo, ProgressState};
+pub use teleport::{AutoTeleport, TeleportDecision, TeleportMove, TeleportState};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -17,6 +21,13 @@ pub enum WorkOp {
     /// List the app-kept worktrees on the caller's host.
     KeptList {},
     ProjectGroups {},
+    /// Move the caller's workspace into the group named `group`, made if no
+    /// group has that name, whatever its case; `None` takes it out of its own
+    /// group. Groups hold the local desktop's checkouts only.
+    ProjectGroupSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+    },
     /// Open the new-worktree dialog, where the user confirms creation; with
     /// `yes`, create the worktree at once instead, without the dialog.
     KeptCreate {
@@ -35,6 +46,11 @@ pub enum WorkOp {
         /// host; absent, the caller's own workspace's repository.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// The host to make the worktree on, by ID or label, branching the
+        /// same repository there (matched by remote URL, else by name, and
+        /// cloned when missing); absent, the caller's own host. Needs `yes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
         /// Create without the dialog, answering once the worktree's
         /// workspace is kept. Absent from older clients, which open it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -63,13 +79,16 @@ pub enum WorkOp {
         /// folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
-        /// Explicit backend (`herdr`, `herdr-core`, or `tmux`); absent, pick
+        /// Explicit backend (`herdr`, `herdr-core`, `tmux`, or `sheprd`); absent, pick
         /// the backend the user used last or most.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backend: Option<sheprd_backend::TerminalBackend>,
         /// Switch the window to the new space; default false (background).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         focus: bool,
+        /// The host to create on, by ID or label; absent, the caller's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     /// Every space (workspace) the app keeps on the caller's host, Git or
     /// not: the IDs `SpaceClose` takes.
@@ -85,6 +104,10 @@ pub enum WorkOp {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Rename the caller's own space, or mark its name.
+    SpaceRename {
+        naming: SpaceNaming,
+    },
     /// Every worktree note, most recently edited first.
     Notes,
     /// The note on the caller's checkout.
@@ -92,6 +115,14 @@ pub enum WorkOp {
     /// Replace the caller's checkout's note; empty text clears it.
     SetNote {
         text: String,
+    },
+    /// Whether the caller's checkout is protected from merged cleanup.
+    ProtectStatus,
+    /// Protect the caller's checkout from merged cleanup, or lift that:
+    /// while protected, it is never removed nor offered for removal, even
+    /// once its pull request is merged.
+    Protect {
+        protected: bool,
     },
     /// Whether the caller's workspace is muted.
     MuteStatus,
@@ -120,6 +151,12 @@ pub enum WorkOp {
     Teleport {
         host: String,
     },
+    /// Move the caller's worktree by itself, within the person's settings.
+    TeleportAuto(AutoTeleport),
+    /// The caller's worktree's automatic move: queued, under way, or ended.
+    TeleportStatus {},
+    /// Drop it while it is queued, or stop it before it has committed.
+    TeleportCancel {},
     /// Open the fan-out dialog with this prompt and these agents.
     FanOut(FanOutRequest),
     /// Read-only listing of tabs strictly in the caller's workspace and host.
@@ -160,6 +197,15 @@ pub struct NoteInfo {
     pub repository: String,
     pub branch: String,
     pub text: String,
+}
+
+/// Whether a checkout is protected from merged cleanup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProtectInfo {
+    pub host: String,
+    pub repository: String,
+    pub branch: String,
+    pub protected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,8 +249,20 @@ pub enum Reply {
     Mute {
         mute: MuteInfo,
     },
+    Protect {
+        protect: ProtectInfo,
+    },
     Progress {
         progress: ProgressInfo,
+    },
+    /// What `teleport --dry-run` decided.
+    TeleportDecision {
+        decision: TeleportDecision,
+    },
+    /// `teleport status`; absent when none was asked for.
+    TeleportMove {
+        #[serde(rename = "move")]
+        moving: Option<TeleportMove>,
     },
     /// Closed spaces listed, or those forgotten (or that would be, on a
     /// dry run).
@@ -235,6 +293,10 @@ pub enum Reply {
         spaces: Vec<SpaceCloseInfo>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+    },
+    /// The caller's space after `sheprd space rename`.
+    SpaceRenamed {
+        space: SpaceRenameInfo,
     },
 }
 
@@ -317,7 +379,7 @@ pub struct WorktreeInfo {
     pub path: String,
     pub branch: Option<String>,
     pub linked: bool,
-    /// On a main checkout another workspace already works in: `checkout`,
+    /// On a checkout another workspace also uses: `checkout`,
     /// or `contended` while agents work in both at once. Absent otherwise,
     /// and from older apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,9 +405,16 @@ impl WorkOp {
                 agent: Some(_),
                 ..
             } => CHAT_CREATE_WAIT_SECONDS,
+            // Another host may clone the repository first.
+            Self::KeptCreate {
+                yes: true,
+                host: Some(_),
+                ..
+            } => CHAT_CREATE_WAIT_SECONDS,
             Self::KeptCreate { yes: true, .. } => CREATE_WAIT_SECONDS,
             Self::ClosedList { .. } | Self::ClosedForget(_) => closed::CHECK_WAIT_SECONDS,
             Self::SpaceCreate { .. } => SPACE_CREATE_WAIT_SECONDS,
+            Self::TeleportAuto(auto) if auto.waits() => teleport::DECIDE_WAIT_SECONDS,
             _ => 0,
         }
     }

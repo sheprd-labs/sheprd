@@ -9,31 +9,39 @@
 //! what crosses is end-to-end encrypted.
 
 pub mod access;
+mod allow;
+mod buffers;
 mod busy;
+mod census;
 mod guards;
 pub mod invitations;
 mod rates;
 pub mod snapshots;
 pub(crate) mod tally;
 mod web;
+mod web_blocks;
 
 pub use access::Access;
+pub use census::Census;
+pub(crate) use guards::Removal;
 pub use guards::{Buffer, Permit, Registration, Session, Slot, Unclaimed, Waiting};
 #[cfg(test)]
 pub(crate) use web::ACME_HOST_WINDOW;
 pub(crate) use web::AcmeHosts;
+pub use web_blocks::{BlockList, WebCounts};
 
 use crate::{
     Limits, RouteId, SessionId,
-    bucket::{Limiter, Outcome, Rate, Throttle, source_key},
+    bucket::{Limiter, Rate, Throttle, source_key},
     guard::Guard,
-    metrics::{Direction, Gauge, Kind, Metrics, Offense, Refused},
+    metrics::{Arrival, Direction, Gauge, Kind, Metrics, Offense, Refused},
     splice::Peer,
     web_share::{AcmeValue, HostLabel, Zone},
     wire::{Key, MAX_DIAL_KEYS},
 };
+use buffers::Buffered;
 use busy::{BusyDials, BusyReason, log_milestone};
-use rates::PerAddress;
+pub(crate) use rates::PerAddress;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -54,8 +62,6 @@ const MAX_ROWS: usize = 50;
 /// Refused dials one address may make past the dial rate a minute before
 /// the relay stops checking its proofs there; a quarter of it at once.
 const REFUSED_PER_MINUTE: u32 = 20;
-/// The least time between two warnings about owners' dial bursts.
-const OWNER_WARNING: Duration = Duration::from_secs(60);
 /// Pairing keys one listener may hold at once: a pairing dialog or two.
 pub const MAX_PAIRING_KEYS: usize = 4;
 /// The longest a session opened with a pairing key may last.
@@ -71,6 +77,8 @@ pub struct Hub {
     /// New QUIC connections, per address and wide block.
     connects: PerAddress,
     dials: PerAddress,
+    /// What webhooks each route has under way.
+    pub(crate) deliveries: crate::hooks::serve::Lanes,
     /// Refused dials past `dials` on a private relay ([`Hub::may_prove_past_rate`]).
     forged: PerAddress,
     /// Owners' dials past `dials` since the last warning about them, and
@@ -88,6 +96,9 @@ pub struct Hub {
     /// QUIC listeners send them.
     #[cfg(feature = "quic-server")]
     reading: Arc<invitations::Reading>,
+    #[cfg(feature = "quic-server")]
+    pub(crate) uploads: Arc<invitations::Reading>,
+    pub(crate) share_viewer: bool,
     state: Mutex<State>,
     /// One throttle each way, as `total_bandwidth` promises.
     total: [Option<Throttle>; 2],
@@ -133,23 +144,13 @@ struct State {
     slots: usize,
     /// Distinct hosts that published a DNS-01 ACME challenge in the last week.
     acme_hosts: AcmeHosts,
+    /// Host labels the operator turned off ([`BlockList`]).
+    web_blocked: HashSet<HostLabel>,
     /// The route of each host label whose listener turned web shares on.
     web_hosts: HashMap<HostLabel, RouteId>,
     /// Browsers' dials and sessions held against each route.
     web_on_route: Counts<RouteId>,
 }
-
-/// Bytes of window granted, in all and per caller.
-#[derive(Debug, Default)]
-struct Buffered {
-    blocks: Counts<IpAddr>,
-    sources: Counts<IpAddr>,
-    total: u64,
-}
-
-/// One public address may hold this share of `max_buffer`, and its wide
-/// block twice that, so one caller cannot spend everyone's.
-const BUFFER_SHARE: u64 = 4;
 
 impl State {
     /// Removes `route`'s listener, giving back its address's count.
@@ -189,6 +190,7 @@ struct Listener {
     /// The listen token that admitted it, closed with it when revoked.
     token: access::Admitted,
     incoming: mpsc::Sender<Incoming>,
+    removed: oneshot::Sender<Removal>,
     pairing: Vec<(Key, Instant)>,
     /// Whether browsers may reach its web shares.
     web: bool,
@@ -322,6 +324,10 @@ impl Hub {
             bans: tokio::sync::broadcast::channel(16).0,
             connects: PerAddress::new(limits.connections_per_minute, origin),
             dials: PerAddress::new(limits.dials_per_minute, origin),
+            deliveries: crate::hooks::serve::Lanes::new(
+                limits.max_sessions_per_key,
+                Guard::new(limits.auto_ban, limits.max_transfer_per_hour),
+            ),
             owner_bursts: Mutex::default(),
             forged: PerAddress::new(REFUSED_PER_MINUTE, origin),
             guard: Guard::new(limits.auto_ban, limits.max_transfer_per_hour),
@@ -333,6 +339,9 @@ impl Hub {
             next: AtomicU64::new(1),
             #[cfg(feature = "quic-server")]
             reading: Arc::default(),
+            #[cfg(feature = "quic-server")]
+            uploads: Arc::default(),
+            share_viewer: false,
             state: Mutex::default(),
             total: [
                 Throttle::new(limits.total_bandwidth),
@@ -362,6 +371,7 @@ impl Hub {
     /// Logs busy refusals at doubling milestones, with a cause but no peer
     /// identity. The counters are process-local like the relay's metrics.
     fn busy(&self, reason: BusyReason) -> DialRefusal {
+        self.metrics.signals.refused(reason.refusal());
         let dials = self.busy_dials.record(reason);
         if log_milestone(dials) {
             tracing::warn!(
@@ -383,128 +393,19 @@ impl Hub {
         self.total[index].as_ref()
     }
 
-    /// Whether `address` may start another dial now.
-    pub fn allow_dial(&self, address: IpAddr) -> Outcome {
-        self.dials.check(address)
-    }
-
-    /// Whether a dial past the dial rate from `address` may still have its
-    /// proof checked: not once it has had too many refused. This bounds
-    /// the signature work past the rate without a ban, which would tell the
-    /// caller the key it forged for is named. Every refusal spends from it,
-    /// named key or not, so what it has left tells nothing either; only an
-    /// owner's dial that goes through spends nothing. Only an address that
-    /// spent its own budget is held back: a table full of others' leaves
-    /// a new one as it was, so a flood from many addresses cannot close
-    /// this room to every owner.
-    #[must_use]
-    pub fn may_prove_past_rate(&self, address: IpAddr) -> bool {
-        self.forged.peek(address) != Outcome::Limited
-    }
-
-    /// A dial past the dial rate from `address` was refused.
-    pub fn refused_past_rate(&self, address: IpAddr) {
-        let _ = self.forged.check(address);
-    }
-
-    /// An owner's dial went past the dial rate on a private relay, which
-    /// lets it through ([`crate::broker::dial`]). Warns at most once a
-    /// minute, with how many did since, so a device stuck reconnecting
-    /// shows in the log without flooding it. Like every line, it names no
-    /// address.
-    pub fn owner_burst(&self) {
-        let mut bursts = match self.owner_bursts.lock() {
-            Ok(bursts) => bursts,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        bursts.0 = bursts.0.saturating_add(1);
-        let now = Instant::now();
-        if bursts
-            .1
-            .is_some_and(|warned| now.saturating_duration_since(warned) < OWNER_WARNING)
-        {
-            return;
-        }
-        let dials = std::mem::take(&mut bursts.0);
-        bursts.1 = Some(now);
-        drop(bursts);
-        tracing::warn!(
-            dials,
-            per_minute = self.limits.dials_per_minute,
-            "an owner's devices dialed past the dial rate; let through"
-        );
-    }
-
-    /// Whether `address` may start another listen now.
-    pub fn allow_listen(&self, address: IpAddr) -> Outcome {
-        self.listens.check(address)
-    }
-
-    /// Whether `address` may publish or delete a static snapshot now.
-    pub fn allow_static_publish(&self, address: IpAddr) -> Outcome {
-        self.static_publishes.check(address)
-    }
-
-    /// Whether `address` may start another QUIC connection now.
-    pub fn allow_connect(&self, address: IpAddr) -> Outcome {
-        self.connects.check(address)
-    }
-
-    /// Takes `bytes` from the budget for what QUIC peers may have the relay
-    /// hold for `address`, or `None` when that would pass `max_buffer`, or
-    /// that address's or block's share of it. A private address, which
-    /// only a relay on a private network sees, has only the total.
-    pub fn reserve_buffer(self: &Arc<Self>, address: IpAddr, bytes: u64) -> Option<Buffer> {
-        let max = self.limits.max_buffer;
-        let counted = (!crate::guard::exempt(address)).then_some(address);
-        let amount = usize::try_from(bytes).ok()?;
-        let mut state = self.state();
-        let buffer = &mut state.buffer;
-        if buffer.total.saturating_add(bytes) > max {
-            return None;
-        }
-        if let Some(address) = counted {
-            let (source, block) = (source_key(address), crate::guard::wide_key(address));
-            let share = usize::try_from(max / BUFFER_SHARE).unwrap_or(usize::MAX);
-            if buffer.sources.get(&source).saturating_add(amount) > share
-                || buffer.blocks.get(&block).saturating_add(amount) > share.saturating_mul(2)
-            {
-                return None;
-            }
-            buffer.sources.add_by(source, amount);
-            buffer.blocks.add_by(block, amount);
-        }
-        buffer.total += bytes;
-        drop(state);
-        Some(Buffer::new(Arc::clone(self), counted, bytes))
-    }
-
-    /// Gives back what [`Hub::reserve_buffer`] took.
-    fn release_buffer(&self, counted: Option<IpAddr>, bytes: u64) {
-        let mut state = self.state();
-        let buffer = &mut state.buffer;
-        buffer.total = buffer.total.saturating_sub(bytes);
-        if let (Some(address), Ok(amount)) = (counted, usize::try_from(bytes)) {
-            buffer.sources.remove_by(&source_key(address), amount);
-            buffer
-                .blocks
-                .remove_by(&crate::guard::wide_key(address), amount);
-        }
-    }
-
     /// Takes a connection slot for `address`, or says which limit is full.
     pub fn admit(self: &Arc<Self>, address: IpAddr, kind: Kind) -> Result<Permit, Refused> {
         let key = source_key(address);
         let mut state = self.state();
         if state.connections >= self.limits.max_connections {
             drop(state);
-            self.metrics.refuse(Refused::Total);
+            self.metrics.refuse(Some(kind), Refused::Total);
             return Err(Refused::Total);
         }
         let held = state.addresses.get(&key).copied().unwrap_or(0);
         if held >= self.limits.max_connections_per_ip {
             drop(state);
-            self.metrics.refuse(Refused::PerAddress);
+            self.metrics.refuse(Some(kind), Refused::PerAddress);
             self.offend(address, Offense::ConnectionCap);
             return Err(Refused::PerAddress);
         }
@@ -512,6 +413,7 @@ impl Hub {
         state.addresses.insert(key, held + 1);
         drop(state);
         self.metrics.raise(Gauge::Connections(kind));
+        self.metrics.signals.arrived(kind, Arrival::Accepted);
         Ok(Permit::new(Arc::clone(self), key, kind))
     }
 
@@ -534,6 +436,7 @@ impl Hub {
         token: access::Admitted,
     ) -> Result<Registration, ListenRefusal> {
         let (sender, incoming) = mpsc::channel(INCOMING_QUEUE);
+        let (removed, reason) = oneshot::channel();
         let generation = self.next.fetch_add(1, Relaxed);
         let mut state = self.state();
         // Checked under the lock `sweep` takes: a ban either comes
@@ -584,6 +487,7 @@ impl Hub {
                 generation,
                 token,
                 incoming: sender,
+                removed,
                 pairing: Vec::new(),
                 web: false,
                 web_visits: (
@@ -601,7 +505,7 @@ impl Hub {
         Ok(Registration::new(
             Arc::clone(self),
             (generation, address),
-            incoming,
+            (incoming, reason),
             route,
         ))
     }
@@ -633,9 +537,6 @@ impl Hub {
             return;
         }
         let keys: HashSet<Key> = keys.iter().copied().take(MAX_DIAL_KEYS).collect();
-        if listener.dial_keys == keys {
-            return;
-        }
         listener.dial_keys = keys;
         let allowed = listener.dial_keys.clone();
         let Some(ids) = state.on_route.get(&route) else {
@@ -679,10 +580,16 @@ impl Hub {
     /// lookup only, cheap enough to run before any proof is checked.
     #[must_use]
     pub fn names_dial_key(&self, route: RouteId, key: &Key) -> bool {
+        self.naming(route, key).is_some()
+    }
+
+    /// Where the listener on `route` listens from, if it names `key`.
+    pub(crate) fn naming(&self, route: RouteId, key: &Key) -> Option<IpAddr> {
         self.state()
             .listeners
             .get(&route)
-            .is_some_and(|listener| listener.dial_keys.contains(key))
+            .filter(|listener| listener.dial_keys.contains(key))
+            .map(|listener| listener.address)
     }
 
     pub fn dial(
@@ -809,7 +716,7 @@ impl Hub {
         let allowed = slot.pairing
             || state.listeners.get(&slot.route).is_some_and(|listener| {
                 if slot.web {
-                    listener.web
+                    listener.web && !state.web_blocked.contains(&HostLabel::of(&slot.route))
                 } else {
                     listener.dial_keys.contains(&slot.key)
                 }
@@ -835,6 +742,7 @@ impl Hub {
         );
         drop(state);
         self.metrics.raise(Gauge::Sessions);
+        self.metrics.signals.session_started(slot.web);
         Some(Session::new(
             Arc::clone(self),
             id,
@@ -928,15 +836,8 @@ impl Hub {
             .filter(|(_, listener)| banned(listener.address))
             .map(|(route, _)| *route)
             .collect();
-        // A removed listener's channel closes, which ends its socket.
-        let removed = evicted
-            .iter()
-            .filter(|route| state.remove_listener(route).is_some())
-            .count();
+        self.remove_listeners(&mut state, evicted, Removal::Banned);
         drop(state);
-        for _ in 0..removed {
-            self.metrics.lower(Gauge::Listeners);
-        }
         // QUIC connections check their own address when told.
         let _ = self.bans.send(());
     }
@@ -960,14 +861,7 @@ impl Hub {
                 live.revoke.notify_one();
             }
         }
-        let removed = revoked
-            .iter()
-            .filter(|route| state.remove_listener(route).is_some())
-            .count();
-        drop(state);
-        for _ in 0..removed {
-            self.metrics.lower(Gauge::Listeners);
-        }
+        self.remove_listeners(&mut state, revoked, Removal::Revoked);
     }
 
     /// The busiest sessions, for the dashboard.

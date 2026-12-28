@@ -68,6 +68,14 @@ github_hosts = []
 
 Device keys and the certificate authority stay in the daemon's own state directory, never in the config file. **Restart the daemon** starts it again from the binary beside Sheprd, as after an update; phones reconnect on their own.
 
+On Linux computers running firewalld, Sheprd opens the remote control port in it when remote control turns on, moves the rule when the port changes, and closes it when remote control turns off. Before the change runs, Sheprd shows a dialog saying what it will do and asks first, wherever the change came from — the Settings switch, the command line, or the config file. Approving it brings up the system's own dialog asking for administrator approval (polkit); **Not now** leaves the port closed and Settings keeps saying so until **Retry** asks again. To open the port yourself:
+
+```sh
+sudo firewall-cmd --add-port=7443/tcp --permanent && sudo firewall-cmd --reload
+```
+
+If the change does not go through, Settings > Remote control warns beside the switch, and **Retry** tries again.
+
 ## Pairing a phone
 
 Choose **Pair a phone…** in Settings > Remote control, the **Pair phone** button in the title bar, or **Remote Control: Pair Device** in the command palette. The dialog shows a QR code that is valid for 60 seconds, can be used once, and is replaced while the dialog stays open.
@@ -98,7 +106,7 @@ A terminal's menu splits, zooms, renames and closes its tab in Herdr 1, Herdr 2 
 
 ## Notifications
 
-The installed app gets Web Push notifications when an agent asks a question or a permission, when a turn ends, and when an agent stops on an error. An agent in a plain terminal tab, Herdr 1 or Herdr 2, notifies too when it starts waiting for you and when it finishes what it was doing, once that status has held for two seconds; tapping it opens the terminal. A finished notice is titled with the workspace (or the tab, when the workspace's name was generated), shows what you asked beneath it, and says what the agent reports it did, read from the last paragraph on its screen; it shows only your request when the screen says nothing or cannot be read within two seconds. With generic notifications it says only where and "Done". On iOS 16.4 and later, push reaches only an installed app (added to the Home Screen); on Android it works installed or not.
+The installed app gets Web Push notifications when an agent asks a question or a permission, when a turn ends, and when an agent stops on an error. An agent in a plain terminal tab, Herdr 1 or Herdr 2, notifies too when it starts waiting for you and when it finishes what it was doing, once that status has held for two seconds; tapping it opens the terminal. A finished notice is titled with the workspace (or the tab, when the workspace's name was generated), shows what you asked beneath it, and says what the agent reports it did, read from the last paragraph on its screen; it shows only your request when the screen says nothing or cannot be read within two seconds. With generic notifications it says only where and "Done", naming the agent when the workspace's name was generated. On iOS 16.4 and later, push reaches only an installed app (added to the Home Screen); on Android it works installed or not.
 
 By default a notification includes a short excerpt of the message, which can show on your phone's lock screen. To say only which chat needs you, without its text, choose **Generic** under **Notifications** in Settings, or set `notifications = "generic"` under `[remote]`. Notifications are encrypted end to end, so the push services relay them without reading them.
 
@@ -118,7 +126,7 @@ The native app requires iOS or iPadOS 26 or later.
 
 The app shows which agent needs you, lets you answer it, read its chat, and open its terminal. It pairs with Sheprd on your computer; nothing runs on the phone itself. While the app is open on a chat or terminal, that agent's notifications only update the badge, without a banner or sound.
 
-1. Install [Sheprd Assistant through the TestFlight beta](https://sheprd.org/testflight/). The [App Store](https://sheprd.org/ios/) version gets updates later.
+1. Install [Sheprd through the TestFlight beta](https://sheprd.org/testflight/). The [App Store](https://sheprd.org/ios/) version gets updates later.
 2. In Sheprd on your computer, turn on remote control and open pairing. Scan the QR code with the app, or keep the phone nearby to pair over Bluetooth.
 
 On macOS, pairing over Bluetooth needs Sheprd allowed in System Settings > Privacy & Security > Bluetooth. **Hold phone alerts while I'm here** in Settings > Remote control, on unless you turn it off, keeps a paired iPhone's alerts while it is near this computer over Bluetooth and you are using it, until you step away. The SSH and cloud machines this computer paired the phone with hold theirs too. Nearby pairing and Live Activities are experimental.

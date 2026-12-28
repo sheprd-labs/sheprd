@@ -1,27 +1,41 @@
 //! The rail's Pull requests section: the pull request of the branch the
-//! chat's checkout has out, colored as its badge is, with its branch, merge
-//! state, and CI (see `checks`) when known. Every other one the agent worked
-//! on or read follows under Mentioned, newest first, muted and without them.
+//! chat's checkout has out, its icon colored as its badge is, with where it
+//! stands (see `status`) when known. Every other one the agent worked on or
+//! read follows under Mentioned, newest first, without it: its title muted,
+//! its icon and number colored by where it stands, as its sidebar badge
+//! is, and in the text color, never gray, until that is known.
 
 use super::{Heading, LINE, ROWS, chat_rail_badge, chat_section_rows};
 use crate::{
     SheprdWindow,
+    automations::{WebhookLink, ago, unix_now},
     chat::{Surface, chats::ChatPane, rail_folds::RailSection},
     config::corners,
-    fonts::StyledFont,
     i18n::fl,
     notifications::safe_text,
     pull_request::{Tone, tone_color},
 };
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::PullRequest;
-use sheprd_github::pull_request::MergeState;
 
 /// What a row shows of a pull request beyond its number.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Known {
     pub(crate) title: Option<String>,
     pub(crate) tone: Option<Tone>,
+}
+
+/// The colors of a row's icon and number, and of its title: the branch's
+/// own one's title takes the default text color, a mentioned one's is muted.
+/// A number whose standing is not known yet takes the text color: gray
+/// would read as a status.
+pub(super) fn row_colors(
+    own: bool,
+    tone: Option<Tone>,
+    theme: &crate::config::Theme,
+) -> (u32, u32) {
+    let state = tone.map_or(theme.foreground, |tone| tone_color(tone, theme));
+    (state, if own { state } else { theme.muted })
 }
 
 /// The tone a listed item's own state word gives, when it settles one:
@@ -42,6 +56,23 @@ impl SheprdWindow {
             .flatten();
         let (index, id) = self.chat_workspace_via(chat, route.as_ref())?;
         Some((index, id.to_owned()))
+    }
+
+    /// Whether the chat's checkout has uncommitted changes, as its sidebar
+    /// row's pencil says: a commit is still waiting.
+    pub(crate) fn chat_uncommitted(&self, chat: &ChatPane, cx: &App) -> bool {
+        let Some((index, id)) = self.chat_workspace_id(chat) else {
+            return false;
+        };
+        let Some(source) = self.uncommitted_source(index, cx) else {
+            return false;
+        };
+        let sessions = self.sessions(index);
+        sessions
+            .each()
+            .find_map(|session| session.workspace(&id))
+            .and_then(|workspace| source.of(workspace))
+            .unwrap_or(false)
     }
 
     /// How the selected host's chats are reached, as a Herdr pane's chat
@@ -129,6 +160,30 @@ impl SheprdWindow {
         }
     }
 
+    /// Makes the checkout of the Herdr 1 workspace holding `pane` the
+    /// focused, tracked one, with uncommitted changes, so the top bar shows
+    /// its pull request and pencil as the sidebar and rail do.
+    #[cfg(feature = "mockup")]
+    pub(crate) fn seed_chat_uncommitted(&mut self, pane: &str) {
+        let sessions = self.sessions(self.selected_endpoint);
+        let input = self.live.snapshot.as_deref().and_then(|snapshot| {
+            let pane = snapshot.panes.iter().find(|shown| shown.pane_id == pane)?;
+            let workspace = sessions.herdr_1.as_ref()?.workspace(&pane.workspace_id)?;
+            crate::pull_request::session_workspace_input(
+                workspace,
+                &crate::pull_request::Origin::Local,
+            )
+        });
+        if let Some(input) = input {
+            let status = crate::git::Status {
+                additions: 3,
+                deletions: 0,
+                untracked: 0,
+            };
+            self.git = crate::git::Git::fixture(input, status);
+        }
+    }
+
     /// What the app's pull request lookups, or else the Pull requests
     /// section, know of `pull`.
     pub(crate) fn chat_pull_request_known(&self, pull: &PullRequest, cx: &App) -> Known {
@@ -150,23 +205,55 @@ impl SheprdWindow {
             .unwrap_or_default()
     }
 
+    /// That the pull request follows GitHub within seconds, when its
+    /// repository tells this computer; nothing when it is read on a timer.
+    fn render_rail_pull_freshness(&self, repo: &str) -> Option<Div> {
+        let said = match self.repository_link(repo)? {
+            WebhookLink::Live(at) => fl!("chat-rail-pull-live", ago = ago(at, unix_now())),
+            WebhookLink::Waiting => fl!("chat-rail-pull-live-waiting"),
+            WebhookLink::Stopped | WebhookLink::Polled => return None,
+        };
+        Some(
+            div()
+                .debug_selector(|| "chat-rail-pull-live".into())
+                .text_size(self.chat_small_text() * 0.92)
+                .text_color(rgb(self.theme.muted))
+                .child(said),
+        )
+    }
+
     pub(super) fn render_chat_rail_pull_requests(
         &self,
         chat: &ChatPane,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let own = self.chat_own_pull_request(chat);
+        let uncommitted = own.is_some() && self.chat_uncommitted(chat, cx);
         let mentioned: Vec<&PullRequest> = chat
             .session
             .transcript()
             .mentioned_pull_requests(own.as_ref())
             .collect();
         let count = mentioned.len() + usize::from(own.is_some());
+        let lead = own
+            .as_ref()
+            .and_then(|pull| self.rail_pull_request(&pull.url));
+        // Folded, the section still says where the branch's own one stands.
+        let step = lead
+            .as_deref()
+            .filter(|_| {
+                !self
+                    .chat_rail_fold(chat, RailSection::PullRequests)
+                    .is_open()
+            })
+            .map(|pr| {
+                let reviewers = self.rail_reviewers.get(&pr.url);
+                super::verdict::Verdict::of(pr, reviewers).headline()
+            });
         if count == 0 {
             return None;
         }
         let theme = &self.theme;
-        let hues = super::super::Hues::of(theme);
         let small = self.chat_small_text();
         let mut rows = own
             .iter()
@@ -177,18 +264,15 @@ impl SheprdWindow {
             .map(|(index, (pull, own))| {
                 let cached = own.then(|| self.rail_pull_request(&pull.url)).flatten();
                 let known = self.chat_pull_request_known(pull, cx);
-                let color = match known.tone {
-                    _ if !own => theme.muted,
-                    Some(tone) => tone_color(tone, theme),
-                    None => theme.subtext(),
-                };
+                let (color, title_color) = row_colors(own, known.tone, theme);
+                let standing = known.tone.is_some();
                 let url = pull.url.clone();
                 let label = known.title.unwrap_or_else(|| pull.repo.clone());
                 let title_row = div()
                     .id(("chat-rail-pull-request", index))
                     .debug_selector(move || format!("chat-rail-pull-request-{index}"))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(6.))
                     .mx(px(-4.))
                     .px(px(4.))
@@ -200,6 +284,7 @@ impl SheprdWindow {
                     .child(
                         svg()
                             .flex_none()
+                            .mt(px(3.))
                             .path("icons/pull-request.svg")
                             .size(px(11.))
                             .text_color(rgb(color)),
@@ -208,63 +293,53 @@ impl SheprdWindow {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .when(!own, |label| label.text_color(rgb(color)))
+                            // The branch's own one leads the section: it
+                            // gets a second line before it cuts off.
+                            .map(|label| match own {
+                                true => label
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                                false => label.truncate().text_color(rgb(title_color)),
+                            })
                             .child(safe_text(&label, 200)),
                     )
-                    .child(chat_rail_badge(
-                        format!("#{}", pull.number),
-                        rgb(color),
-                        small,
-                    ))
+                    // Only a known standing gets the tinted chip: a tint of
+                    // the text color would read as a gray status.
+                    // The branch's own one says when work still waits for a
+                    // commit, with the sidebar row's pencil.
+                    .when(own && uncommitted, |row| {
+                        row.child(
+                            div().mt(px(1.)).child(
+                                crate::icons::uncommitted(theme, f32::from(small) * 1.1)
+                                    .debug_selector(|| "chat-rail-pull-request-dirty".into()),
+                            ),
+                        )
+                    })
+                    .child(
+                        chat_rail_badge(format!("#{}", pull.number), rgb(color), small)
+                            .when(!standing, |badge| badge.bg(transparent_black())),
+                    )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         cx.open_url(&url);
                     });
 
-                let details = cached.as_deref().map(|pr| {
-                    let merge_chip = match pr.merge_state_status {
-                        MergeState::Clean => Some((fl!("chat-rail-merge-clean"), hues.green)),
-                        MergeState::Dirty => Some((fl!("chat-rail-merge-conflicts"), hues.red)),
-                        MergeState::Blocked => Some((fl!("chat-rail-merge-blocked"), hues.yellow)),
-                        MergeState::Behind => Some((fl!("chat-rail-merge-behind"), theme.muted)),
-                        _ => None,
-                    };
-                    let mut col = div().flex().flex_col().gap(px(5.)).pl(px(17.));
-                    if !pr.head_ref_name.is_empty() && !pr.base_ref_name.is_empty() {
-                        col = col.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(small * 0.9)
-                                .text_color(rgb(theme.muted))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_font(&self.config.terminal)
-                                        .child(safe_text(&pr.head_ref_name, 64)),
-                                )
-                                .child(format!("→ {}", safe_text(&pr.base_ref_name, 32)))
-                                .children(merge_chip.map(|(text, hue)| {
-                                    div().ml_auto().flex_none().text_color(rgb(hue)).child(text)
-                                })),
-                        );
-                    }
-                    // Only the branch's own pull request has details, its CI,
-                    // and, once it is ready, a button to merge it.
-                    col.children(self.render_chat_rail_checks(chat, pr, index, cx))
-                        .children(self.render_chat_rail_merge_now(chat, pr, cx))
-                });
+                let details = cached
+                    .as_deref()
+                    .map(|pr| self.render_chat_rail_status(chat, pr, index, cx));
 
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .child(title_row)
                     .children(details)
+                    .children(
+                        own.then(|| self.render_rail_pull_freshness(&pull.repo))
+                            .flatten(),
+                    )
                     .into_any_element()
             })
             .collect::<Vec<_>>();
@@ -276,6 +351,8 @@ impl SheprdWindow {
                 .child(fl!("chat-rail-mentioned"));
             rows.insert(usize::from(own.is_some()), heading.into_any_element());
         }
+        // Enough for the status with every check and reviewer it can list.
+        let status_rows = if lead.is_some() { 24. } else { 0. };
         let body = div()
             .debug_selector(|| "chat-pull-requests".into())
             .flex()
@@ -290,8 +367,8 @@ impl SheprdWindow {
                 badge_color: rgb(theme.muted),
                 action: None,
                 below_header: None,
-                full: chat_section_rows(count) * LINE * 2.5,
-                step: None,
+                full: chat_section_rows(count) * LINE * 2.5 + status_rows * LINE,
+                step,
                 summary: count.to_string(),
                 title: fl!("chat-rail-pull-requests"),
             },

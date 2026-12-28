@@ -11,9 +11,9 @@ use crate::{
     CheckForUpdates, PlaySound, Quit, RunCommand, SetUpAllHosts, ShowHerdrNotDetected, ShowLogs,
     ShowUpdatePreview, UpdateAllSheprd,
     actions::{
-        Copy, Cut, Paste, RingBellPreview, SelectAll, SetChatLayout, SetLayout, SetTabLayout,
+        Copy, Cut, Paste, Redo, RingBellPreview, SelectAll, SetChatLayout, SetLayout, SetTabLayout,
         ShowToastPreview, ShowUpdateDownloadPreview, ShowUpdateHomebrewPreview, TogglePseudoLocale,
-        ToggleSlowAnimations,
+        ToggleSlowAnimations, Undo,
     },
     config::{ChatLayoutMode, Config, LayoutMode, TabLayoutMode},
     controls::Command,
@@ -246,6 +246,9 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
             name: fl!("menus-edit").into(),
             disabled: false,
             items: vec![
+                MenuItem::os_action(fl!("menus-undo"), Undo, OsAction::Undo),
+                MenuItem::os_action(fl!("menus-redo"), Redo, OsAction::Redo),
+                MenuItem::separator(),
                 MenuItem::os_action(fl!("menus-cut"), Cut, OsAction::Cut),
                 MenuItem::os_action(fl!("menus-copy"), Copy, OsAction::Copy),
                 MenuItem::os_action(fl!("menus-paste"), Paste, OsAction::Paste),
@@ -284,6 +287,12 @@ pub(crate) fn menus(config: &Config) -> Vec<Menu> {
                     fl!("menus-devices-overview"),
                     RunCommand {
                         command: Command::DevicesOverview,
+                    },
+                ),
+                MenuItem::action(
+                    fl!("menus-floating-inbox"),
+                    RunCommand {
+                        command: Command::FloatingInbox,
                     },
                 ),
                 MenuItem::separator(),

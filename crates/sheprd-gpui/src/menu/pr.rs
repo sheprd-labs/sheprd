@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use sheprd_client::protocol::*;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 impl SheprdWindow {
     /// Where the selected device's checkouts live, if pull requests can be
@@ -26,6 +26,12 @@ impl SheprdWindow {
         if let Some(view) = self.reported_pr_view(index) {
             return Some(view);
         }
+        self.own_pr_view(index)
+    }
+
+    /// The view of this computer's own lookups for a device, whether or not
+    /// the device reports its own.
+    pub(crate) fn own_pr_view(&self, index: usize) -> Option<View> {
         let origin = self.endpoint_pr_origin(index)?;
         let tokens = self.tokens_over(self.endpoint_pr_profile(index));
         (!tokens.is_empty()).then(|| View {
@@ -79,13 +85,7 @@ impl SheprdWindow {
                 .as_ref()
                 .ok_or(crate::Error::StaleWorkspace)?;
             let origin = self.pr_origin();
-            // Only this machine can stand a workspace's directory in for
-            // missing daemon metadata; see `workspace_input`.
-            let has_repository = target.worktree.is_some()
-                || matches!(target.source, super::workspace::Source::Repository { .. });
-            if target.branch.as_deref().is_none_or(str::is_empty)
-                || (!has_repository && origin != Some(Origin::Local))
-            {
+            if target.branch.as_deref().is_none_or(str::is_empty) {
                 return Err(sheprd_github::pull_request::Error::Metadata.into());
             }
             let origin = origin.ok_or(sheprd_github::pull_request::Error::UntrustedEndpoint)?;
@@ -128,11 +128,9 @@ impl SheprdWindow {
             self.menu.pr_cache.suspend();
             self.menu.pr_cache_connection = Some(Arc::downgrade(&endpoint.connection.inbox));
         }
-        // The device reports what its own accounts read: nothing is asked
-        // here, and the menus read its report.
-        if let Some(view) = self.reported_pr_view(self.selected_endpoint) {
-            return self.menu.pr_cache.show_reported(view) || !same_connection;
-        }
+        // The device reports what its own accounts read, and the menus read
+        // its report; only checkouts it leaves out are asked about here.
+        let reported = self.reported_pr_view(self.selected_endpoint);
         if let (Some(boot), Some(tokens), Some(origin)) =
             (self.pr_boot(), self.pr_tokens(), self.prefetch_pr_origin())
         {
@@ -144,7 +142,10 @@ impl SheprdWindow {
             // Answers belong to the whole account set: adding or signing in
             // an account may change which one reads a repository.
             let key = tokens.key();
-            self.menu.pr_cache.scope(scope, tokens, &key, origin)
+            let scoped = self.menu.pr_cache.scope(scope, tokens, &key, origin);
+            self.menu.pr_cache.fill_in(reported) || scoped
+        } else if let Some(view) = reported {
+            self.menu.pr_cache.show_reported(view) || !same_connection
         } else {
             self.menu.pr_cache.suspend();
             !same_connection
@@ -310,7 +311,7 @@ impl SheprdWindow {
     pub(crate) fn update_workspace_pr_with_closed(&mut self, closed: &[Input]) -> bool {
         let mut changed = false;
         // A device that reports its own pull requests needs no account
-        // here: its answers stay, and nothing is asked of GitHub for it.
+        // here: its answers stay.
         let reported = self.reported_pr_view(self.selected_endpoint).is_some();
         if !self.pr_signed_in() && !reported {
             self.menu.pr_cache.clear();
@@ -354,14 +355,20 @@ impl SheprdWindow {
                     .is_none_or(|old| !Arc::ptr_eq(&old, snapshot))
                 {
                     self.menu.pr_snapshot = Some(Arc::downgrade(snapshot));
+                    // Retention visits queued, in-flight and cached inputs. Resolve
+                    // each workspace once, without changing lookup admission order.
+                    let current: HashSet<_> = snapshot
+                        .workspaces
+                        .iter()
+                        .filter_map(|workspace| {
+                            snapshot_workspace_input(snapshot, workspace, &origin).ok()
+                        })
+                        .collect();
                     self.menu.pr_cache.retain(|input| {
-                        core.as_ref() == Some(input)
+                        current.contains(input)
+                            || core.as_ref() == Some(input)
                             || kept.iter().any(|(_, kept)| kept == input)
-                            || closed.iter().any(|retained| retained == input)
-                            || snapshot.workspaces.iter().any(|workspace| {
-                                snapshot_workspace_input(snapshot, workspace, &origin)
-                                    .is_ok_and(|candidate| &candidate == input)
-                            })
+                            || closed.contains(input)
                     });
                 }
                 if self.menu.pr_cache.scan_due(now) {
@@ -458,21 +465,26 @@ impl SheprdWindow {
         view: &View,
         workspace: &sheprd_session::Workspace,
     ) -> Option<crate::pull_request::PullRequest> {
+        self.workspace_pr_ref(view, workspace).map(|pr| pr.clone())
+    }
+
+    fn workspace_pr_ref(
+        &self,
+        view: &View,
+        workspace: &sheprd_session::Workspace,
+    ) -> Option<std::cell::Ref<'_, crate::pull_request::PullRequest>> {
         let primary = crate::pull_request::session_workspace_input(workspace, &view.origin);
         if let Some(input) = primary.as_ref()
             && let Some(pr) = self.menu.pr_cache.peek_input(view, input)
         {
-            return Some(pr.clone());
+            return Some(pr);
         }
         let fallback = crate::pull_request::session_workspace_fallback_input(
             workspace,
             &view.origin,
             primary.as_ref(),
         )?;
-        self.menu
-            .pr_cache
-            .peek_input(view, &fallback)
-            .map(|pr| pr.clone())
+        self.menu.pr_cache.peek_input(view, &fallback)
     }
 
     /// Lookup keys for local retained closed folders whose pull request is not
@@ -519,17 +531,12 @@ impl SheprdWindow {
         let Some(view) = self.endpoint_pr_view(0) else {
             return false;
         };
-        let projects: Vec<_> = cx
-            .try_global::<crate::browser::Store>()
-            .map(|store| store.closed_projects(&scope).cloned().collect())
-            .unwrap_or_default();
-        if projects.is_empty() {
+        let Some(store) = cx.try_global::<crate::browser::Store>() else {
             return false;
-        }
+        };
         let mut updates = Vec::new();
-        for project in &projects {
-            let workspace = project.workspace();
-            if let Some(pr) = self.cached_workspace_pr(&view, &workspace) {
+        for project in store.closed_projects(&scope) {
+            if let Some(pr) = self.workspace_pr_ref(&view, &project.workspace()) {
                 let saved = crate::pull_request::SavedPullRequest::from_pr(&pr);
                 if project.pr.as_ref() != Some(&saved) {
                     updates.push((project.id.clone(), saved));

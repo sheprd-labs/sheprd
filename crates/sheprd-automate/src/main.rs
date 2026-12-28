@@ -5,6 +5,7 @@
 
 mod agents;
 mod approve;
+mod bots;
 mod chat;
 mod cli;
 mod commits;
@@ -15,6 +16,7 @@ mod fingerprint;
 mod github;
 mod herdr;
 mod herdr_core;
+mod hooks;
 mod logbook;
 mod notify;
 mod paths;
@@ -29,6 +31,7 @@ mod sampler;
 mod scan;
 mod service;
 mod settings;
+mod sheprd;
 mod spaces;
 mod steps;
 mod store;
@@ -44,7 +47,16 @@ pub use error::{Error, Result};
 use std::{io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
-    let command = match cli::parse(std::env::args_os().skip(1)) {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.first().and_then(|arg| arg.to_str()) == Some("bot") {
+        let mut out = std::io::stdout().lock();
+        return match bots::cli::run_args(args.into_iter().skip(1), &mut out) {
+            Ok(code) => code,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    let command = match cli::parse(args) {
         Ok(command) => command,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "sheprd-automate: {error}");

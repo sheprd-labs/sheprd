@@ -125,6 +125,44 @@ final class UIKitListTests: XCTestCase {
         XCTAssertTrue(pill1 === pill2, "issue label pills should be cached")
     }
 
+    func testPromptMenuCopiesOnlyTheCurrentPromptsWords() throws {
+        let cell = ChatPromptCell(style: .default, reuseIdentifier: ChatPromptCell.reuseID)
+        let style = ChatRowStyle(traits: cell.traitCollection)
+        let menu = try XCTUnwrap(cell.contentView.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        func show(_ text: String, promptsOnly: Bool) {
+            cell.show(text: text, spoken: true, promptsOnly: promptsOnly, peeked: false,
+                      collapsedMeta: "3 steps", bottomPadding: 12, style: style)
+        }
+
+        let picture = "/state/remote/uploads/oLvM3S2h3bnDdk7l3dToDw.jpg"
+        let words = "Review :big[this]\n  and `that`"
+        show("<pasted_content>\(picture) \(words)</pasted_content>", promptsOnly: true)
+        XCTAssertEqual(cell.promptToCopy, words)
+        XCTAssertNotNil(cell.contextMenuInteraction(menu, configurationForMenuAtLocation: .zero))
+
+        show("Another turn", promptsOnly: false)
+        XCTAssertEqual(cell.promptToCopy, "Another turn")
+        XCTAssertNotNil(cell.contextMenuInteraction(menu, configurationForMenuAtLocation: .zero))
+
+        show(picture, promptsOnly: true)
+        XCTAssertNil(cell.promptToCopy)
+        XCTAssertNil(cell.contextMenuInteraction(menu, configurationForMenuAtLocation: .zero))
+    }
+
+    func testCachedChatTextFollowsTheDisplayingAppearance() throws {
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let style = ChatRowStyle(traits: dark)
+        let prompt = style.attributedPlainSized("Review this")
+        let reply = style.attributedMarkdown("**Done**")
+        for text in [prompt, reply] {
+            let ink = try XCTUnwrap(text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            for traits in [dark, light] {
+                XCTAssertEqual(ink.resolvedColor(with: traits), UIColor.label.resolvedColor(with: traits))
+            }
+        }
+    }
+
     func testChatRowStyleCachesMarkdownAndMeasuresPositiveHeights() {
         let traits = UITraitCollection(preferredContentSizeCategory: .large)
         let style = ChatRowStyle(traits: traits)
@@ -212,12 +250,15 @@ final class UIKitListTests: XCTestCase {
 
         // PromptTextCache reuses cached values and prunes dropped prompts.
         var cache = PromptTextCache()
-        let first = cache.resolve("Fix **bugs**", brief: false)
-        XCTAssertEqual(first.pinned, "Fix bugs")
-        XCTAssertEqual(cache.resolve("Fix **bugs**", brief: false).pinned, first.pinned)
+        // User prompts preserve literal Markdown and consume only size spans.
+        let text = "Fix **bugs** :big[today]"
+        let first = cache.resolve(text, brief: false)
+        XCTAssertEqual(first.pinned, "Fix **bugs** today")
+        XCTAssertEqual(first.full, first.pinned)
+        XCTAssertEqual(cache.resolve(text, brief: false).pinned, first.pinned)
         _ = cache.resolve("Old prompt", brief: false)
         XCTAssertEqual(cache.count, 2)
-        cache.retain([PromptTextCache.Key(text: "Fix **bugs**", isBrief: false)])
+        cache.retain([PromptTextCache.Key(text: text, isBrief: false)])
         XCTAssertEqual(cache.count, 1)
     }
 
@@ -346,6 +387,23 @@ final class UIKitListTests: XCTestCase {
         XCTAssertEqual(observer.activeQuestion?.id, pushed.id)
         XCTAssertFalse(observer.hasTranscript)
         observer.detach()
+    }
+
+    func testMoonRowRepaintsUnchangedTextWhenAppearanceSwitches() throws {
+        let row = Node(.fields(["type": .string("text"), "text": .string("Review requested")]))
+        let canvas = MoonNodeCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 64))
+        let renderer = UIGraphicsImageRenderer(size: canvas.bounds.size)
+        func render(_ appearance: UIUserInterfaceStyle) throws -> Data {
+            let traits = UITraitCollection(userInterfaceStyle: appearance)
+            let style = MoonNodeStyle(traits: traits, stylesheet: Stylesheet())
+            canvas.show(style.layout(for: row, width: canvas.bounds.width))
+            let image = renderer.image { _ in canvas.draw(canvas.bounds) }
+            return try XCTUnwrap(image.pngData())
+        }
+
+        let dark = try render(.dark)
+        XCTAssertNotEqual(try render(.light), dark)
+        XCTAssertEqual(try render(.dark), dark)
     }
 
     func testMoonNodeLayoutWrapsTwoLineTitleAndCachesByDigest() {

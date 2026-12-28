@@ -10,6 +10,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+mod dispatcher;
 mod error;
 #[cfg(feature = "gateway")]
 pub mod gateway;
@@ -19,6 +20,7 @@ mod server;
 mod session;
 mod tool;
 
+pub use dispatcher::Dispatcher;
 pub use error::{Error, Result};
 pub use server::serve;
 pub use tool::{
@@ -28,6 +30,12 @@ pub use tool::{
 /// The longest message either way, in bytes, newline excluded. It matches
 /// the control socket's bound, which every Sheprd tool's answer crosses.
 pub const MAX_MESSAGE: usize = 256 * 1024;
+
+/// The longest message the MCP gateway forwards for a tool call, in bytes.
+/// Browser automation servers (Playwright MCP, Browser MCP) return base64
+/// screenshots that routinely exceed [`MAX_MESSAGE`].
+#[cfg(feature = "gateway")]
+pub const MAX_GATEWAY_MESSAGE: usize = 8 * 1024 * 1024;
 
 /// Protocol revisions this server speaks, newest first. A client asking for
 /// one of them gets it; any other gets the newest, and may disconnect.

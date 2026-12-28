@@ -397,11 +397,14 @@ pub(crate) fn tail_snapshot(
         activities: transcript.activities.clone(),
         agent: transcript.agent.clone(),
         prompt_delivery_v1: transcript.prompt_delivery_v1,
+        runs_commands: transcript.runs_commands,
         auth: transcript.auth.clone(),
         auto_accept: transcript.auto_accept,
         briefs: transcript.briefs.clone(),
         clients: transcript.clients,
         commands: transcript.commands.clone(),
+        creator: transcript.creator.clone(),
+        creator_thread: transcript.creator_thread.clone(),
         delegation: transcript.delegation.clone(),
         draft: transcript.draft.clone(),
         entries: transcript.entries[start..].to_vec(),
@@ -423,6 +426,7 @@ pub(crate) fn tail_snapshot(
         turn: transcript.turn,
         usage: transcript.usage.clone(),
         worktree_rail_panels: transcript.worktree_rail_panels.clone(),
+        rail_tabs: transcript.rail_tabs.clone(),
     };
     let floor = slim.entries.first().map(|entry| entry.id);
     slim.truncated = true;

@@ -1,5 +1,9 @@
 //! The remote-label boundary never impersonates a local socket caller.
-use super::{Source, find, flows, mute, notes, progress, worktrees};
+use super::{
+    Source,
+    auto_teleport::{self, Asked, Asking},
+    find, flows, mute, notes, progress, protect, rename, worktrees,
+};
 use crate::{
     SheprdWindow,
     browser::{Location, Store},
@@ -25,6 +29,8 @@ use std::collections::HashMap;
 pub(crate) enum Served {
     Now(Response),
     Creating(worktrees::Creating),
+    /// An automatic move the app has yet to decide.
+    Asking(Asking),
 }
 
 impl From<Response> for Served {
@@ -59,6 +65,7 @@ impl SheprdWindow {
         match self.serve_remote_work_deferred(target, request, fresh, window, cx) {
             Served::Now(response) => response,
             Served::Creating(_) => Response::done("Creating the worktree"),
+            Served::Asking(_) => Response::done("Deciding"),
         }
     }
 
@@ -151,7 +158,10 @@ impl SheprdWindow {
             }
             _ => {}
         }
+        let pane = self.core_chat_key(tab, terminal);
         let source = Source::Remote {
+            pane: &pane,
+            terminal: terminal.as_str(),
             index,
             scope,
             workspace: &workspace,
@@ -192,6 +202,17 @@ impl SheprdWindow {
                 || Response::error(ErrorCode::InvalidRequest, "Missing checkout"),
                 |checkout| notes::set_at(checkout, &text, cx),
             ),
+            WorkOp::ProtectStatus | WorkOp::Protect { .. } if checkout.is_none() => {
+                Response::error(ErrorCode::InvalidRequest, protect::PROTECT_NEEDS)
+            }
+            WorkOp::ProtectStatus => checkout.map_or_else(
+                || Response::error(ErrorCode::InvalidRequest, "Missing checkout"),
+                |checkout| protect::status_at(&checkout, cx),
+            ),
+            WorkOp::Protect { protected } => checkout.map_or_else(
+                || Response::error(ErrorCode::InvalidRequest, "Missing checkout"),
+                |checkout| protect::set_at(checkout, protected, cx),
+            ),
             WorkOp::MuteStatus => mute::status(self, source, cx),
             WorkOp::Mute { muted } => mute::set(self, source, muted, cx),
             WorkOp::ProgressStatus => progress::status(self, source, cx),
@@ -199,8 +220,16 @@ impl SheprdWindow {
             WorkOp::Restore { id } => flows::restore(self, source, id, window, cx),
             WorkOp::Script { kind } => flows::script(self, source, kind, cx),
             WorkOp::Teleport { host } => flows::teleport(self, source, &host, window, cx),
+            WorkOp::TeleportAuto(request) => {
+                return match auto_teleport::ask(self, source, request, cx) {
+                    Asked::Now(response) => response.into(),
+                    Asked::Later(asking) => Served::Asking(asking),
+                };
+            }
+            WorkOp::TeleportStatus {} => auto_teleport::status(self, source, cx),
+            WorkOp::TeleportCancel {} => auto_teleport::cancel(self, source, cx),
             WorkOp::FanOut(request) => flows::fan_out(self, source, request, window, cx),
-            WorkOp::ProjectGroups {} => Response::error(
+            WorkOp::ProjectGroups {} | WorkOp::ProjectGroupSet { .. } => Response::error(
                 ErrorCode::Unsupported,
                 "Project groups belong to the local desktop",
             ),
@@ -213,8 +242,19 @@ impl SheprdWindow {
                 backend,
                 base,
                 cwd,
+                host,
                 yes: true,
             } => {
+                // A program on one host must not start work on another
+                // through this window's connections; only a terminal on this
+                // computer, which the person controls, names another host.
+                if host.is_some() {
+                    return Response::error(
+                        ErrorCode::Unsupported,
+                        "--host works only from a terminal on this computer; a terminal on an SSH host creates on its own host",
+                    )
+                    .into();
+                }
                 return match worktrees::start_now(
                     self,
                     source,
@@ -225,6 +265,7 @@ impl SheprdWindow {
                         backend,
                         base,
                         cwd,
+                        host,
                     }),
                     cx,
                 ) {
@@ -239,6 +280,7 @@ impl SheprdWindow {
                 backend,
                 base,
                 cwd,
+                host,
                 yes: false,
             } => worktrees::dialog(
                 self,
@@ -250,6 +292,7 @@ impl SheprdWindow {
                     backend,
                     base,
                     cwd,
+                    host,
                 }),
                 window,
                 cx,
@@ -268,6 +311,7 @@ impl SheprdWindow {
                 ErrorCode::Unsupported,
                 "Creating a space works from this computer; run `sheprd space create` there",
             ),
+            WorkOp::SpaceRename { naming } => rename::rename(self, source, &naming, cx),
             WorkOp::SpaceList {} | WorkOp::SpaceClose { .. } => Response::error(
                 ErrorCode::Unsupported,
                 "Listing and closing spaces works from this computer; run `sheprd space list` or `sheprd space close` there",
@@ -275,5 +319,36 @@ impl SheprdWindow {
             WorkOp::Tabs {} | WorkOp::CloseFinishedTabs { .. } => unreachable!(),
         };
         response.into()
+    }
+
+    /// The answer to an automatic move asked for from a remote terminal,
+    /// once the app has decided. Its caller is looked up again, as it may
+    /// have moved or closed since.
+    pub(crate) fn poll_remote_asking(
+        &mut self,
+        target: Target<'_>,
+        asking: &mut Asking,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Response> {
+        let Some(index) = self
+            .endpoints
+            .iter()
+            .position(|endpoint| crate::browser::scope(endpoint) == *target.scope)
+        else {
+            return Some(Response::error(
+                ErrorCode::WorkspaceNotFound,
+                "The caller's host is gone",
+            ));
+        };
+        let pane = self.core_chat_key(target.tab, target.terminal);
+        let source = Source::Remote {
+            index,
+            pane: &pane,
+            scope: target.scope,
+            terminal: target.terminal.as_str(),
+            workspace: target.workspace,
+        };
+        asking.poll(self, source, window, cx)
     }
 }

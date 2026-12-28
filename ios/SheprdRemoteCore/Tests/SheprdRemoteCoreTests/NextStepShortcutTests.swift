@@ -9,6 +9,41 @@ import Testing
     private let deploy = TextShortcut(id: "deploy-1", title: "Deploy", text: "Deploy to staging and report back.")
     private let untitled = TextShortcut(id: "ship.it", title: "", text: "Ship it\nthen tag the release.")
 
+    @Test func combineSuggestionsInPickOrderUsingFullShortcutText() {
+        let offer = NextStep.Offer(entry: 7, texts: ["Test", "Review", "shortcut:ship.it"])
+        let rows = offer.suggestions(shortcuts: [untitled])
+        var draft = NextStep.Draft(entry: offer.entry)
+        draft.add([rows[2], rows[0]])
+        #expect(draft.text == "Ship it\nthen tag the release.\nTest")
+        #expect(draft.remaining(in: offer, shortcuts: [untitled]) == [rows[1]])
+        #expect(draft.remaining(in: .init(entry: 8, texts: ["New"]), shortcuts: []).isEmpty)
+        draft.add(rows)
+        #expect(draft.text == "Ship it\nthen tag the release.\nTest\nReview")
+        var all = NextStep.Draft(entry: offer.entry)
+        all.add(rows)
+        #expect(all.text == "Test\nReview\nShip it\nthen tag the release.")
+    }
+
+    @Test func aSuggestionWithACommandRunsIt() throws {
+        let row = try #require(NextStep.Suggestion(text: "Run the tests `$ just test`", shortcuts: []))
+        #expect(row.label == "Run the tests")
+        #expect(row.run == "just test")
+        #expect(row.text == "Run the tests `$ just test`")
+        for words in ["Run `cargo test`", "Set it to $ 5", "`$ ls`", "Two `$ ls` `$ rm x`", "Hidden `$ ls \u{202e}x`", "Empty `$ `"] {
+            #expect(NextStep.Suggestion(text: words, shortcuts: [])?.run == nil, "\(words)")
+        }
+        let json = try JSONEncoder().encode(ChatCommand.runCommand(line: "just test"))
+        #expect(try JSONDecoder().decode([String: String].self, from: json) == ["command": "run_command", "line": "just test"])
+    }
+
+    @Test func aLiveMergeRunsAndHidesTheAgentsOwn() {
+        let live = NextStep.Recommendations(
+            hints: [.init(key: "m", label: "Merge PR #8", shortcut: nil, run: "gh pr merge 8 --merge")], passed: true
+        )
+        let steps = live.merge(["Merge #8", "Merge #9"], answers: false, hidden: [], shortcuts: [])
+        #expect(steps == ["Merge PR #8 `$ gh pr merge 8 --merge`", "Merge #9"])
+    }
+
     @Test func aShortcutStepNamesItsID() {
         #expect(ShortcutHint.shortcutID(in: "shortcut:deploy-1") == "deploy-1")
         #expect(ShortcutHint.shortcutID(in: "  shortcut:ship.it \n") == "ship.it")

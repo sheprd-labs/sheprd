@@ -1,10 +1,12 @@
 //! `notes`, `progress`, `checkpoint`, `scripts`, `fan-out`, and `wait`.
 use super::{Args, CliError, Script, unknown};
-use crate::control::protocol::work::{Progress, ProgressState};
+use crate::control::protocol::work::{AutoTeleport, Progress, ProgressState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorktreeCommand {
     Groups,
+    /// Move the caller's workspace into a group; `None` takes it out.
+    Group(Option<String>),
     List,
     Create {
         agent: Option<String>,
@@ -17,6 +19,8 @@ pub enum WorktreeCommand {
         /// An absolute folder of the repository to branch, instead of the
         /// caller's workspace's.
         cwd: Option<String>,
+        /// The host to make it on, by ID or label; absent, the caller's.
+        host: Option<String>,
         /// Create at once, without the dialog.
         yes: bool,
     },
@@ -26,6 +30,10 @@ pub enum WorktreeCommand {
     Status,
     Mute,
     Unmute,
+    /// Whether the caller's checkout is protected from merged cleanup.
+    Protection,
+    Protect,
+    Unprotect,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +70,22 @@ pub enum CheckpointCommand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TeleportCommand {
+    /// Open the dialog on `host`; the user confirms. A `worktree` is named
+    /// only to be refused: a caller moves its own.
+    Dialog {
+        host: String,
+        worktree: Option<String>,
+    },
+    /// The app picks the host, moves without the dialog, or only says what
+    /// it would do.
+    Auto(AutoTeleport),
+    /// The caller's worktree's automatic move.
+    Status,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FanOut {
     pub prompt: String,
     /// `--agent claude:2`: kind names, each with how many.
@@ -94,6 +118,21 @@ pub(super) fn worktree(args: &mut Args) -> Result<WorktreeCommand, CliError> {
     Ok(match verb.to_str() {
         Some("list") => WorktreeCommand::List,
         Some("groups") => WorktreeCommand::Groups,
+        Some("group") => {
+            let clear = args.flag("--clear");
+            let name = args.words()?;
+            match (name, clear) {
+                (Some(name), false) => WorktreeCommand::Group(Some(bounded(name)?)),
+                (None, true) => WorktreeCommand::Group(None),
+                (Some(_), true) => return Err(CliError::InvalidValue("NAME or --clear, not both")),
+                (None, false) => {
+                    return Err(CliError::MissingArgument {
+                        command: "worktree group",
+                        what: "NAME or --clear",
+                    });
+                }
+            }
+        }
         Some("create") => {
             let agent = args.text_option("--agent")?;
             if agent
@@ -109,14 +148,23 @@ pub(super) fn worktree(args: &mut Args) -> Result<WorktreeCommand, CliError> {
             {
                 return Err(CliError::InvalidValue("--prompt needs text and --agent"));
             }
+            let host = args.text_option("--host")?.map(bounded).transpose()?;
+            let yes = args.flag("--yes");
+            if host.is_some() && !yes {
+                return Err(CliError::MissingArgument {
+                    command: "worktree create --host",
+                    what: "--yes",
+                });
+            }
             WorktreeCommand::Create {
                 agent,
                 prompt,
+                host,
                 backend: args
                     .text_option("--backend")?
                     .map(|name| {
                         sheprd_backend::WorktreeBackend::parse(&name).ok_or(CliError::InvalidValue(
-                            "--backend (herdr, herdr-core, tmux, t3code)",
+                            "--backend (herdr, herdr-core, tmux, sheprd, t3code)",
                         ))
                     })
                     .transpose()?,
@@ -125,7 +173,7 @@ pub(super) fn worktree(args: &mut Args) -> Result<WorktreeCommand, CliError> {
                     .option("--cwd")?
                     .map(|path| super::spaces::absolute(path, "--cwd"))
                     .transpose()?,
-                yes: args.flag("--yes"),
+                yes,
                 branch: args.optional_text()?.map(bounded).transpose()?,
             }
         }
@@ -134,6 +182,9 @@ pub(super) fn worktree(args: &mut Args) -> Result<WorktreeCommand, CliError> {
         Some("status") => WorktreeCommand::Status,
         Some("mute") => WorktreeCommand::Mute,
         Some("unmute") => WorktreeCommand::Unmute,
+        Some("protection") => WorktreeCommand::Protection,
+        Some("protect") => WorktreeCommand::Protect,
+        Some("unprotect") => WorktreeCommand::Unprotect,
         _ => return Err(unknown("worktree", verb)),
     })
 }
@@ -236,6 +287,51 @@ pub(super) fn script_kind(args: &mut Args) -> Result<Option<Script>, CliError> {
         Some("archive") => Some(Script::Archive),
         _ => return Err(unknown("scripts", verb)),
     })
+}
+
+/// `teleport --to HOST|auto [--when-idle] [--yes] [--dry-run]`, `teleport
+/// status`, and `teleport cancel`.
+pub(super) fn teleport(args: &mut Args) -> Result<TeleportCommand, CliError> {
+    let host = args.text_option("--to")?;
+    let when_idle = args.flag("--when-idle");
+    let yes = args.flag("--yes");
+    let dry_run = args.flag("--dry-run");
+    let words = args.optional_text()?;
+    let Some(host) = host else {
+        if when_idle || yes || dry_run {
+            return Err(CliError::MissingValue("--to"));
+        }
+        return match words.as_deref() {
+            Some("status") => Ok(TeleportCommand::Status),
+            Some("cancel") => Ok(TeleportCommand::Cancel),
+            _ => Err(CliError::MissingValue("--to")),
+        };
+    };
+    let picks = host == "auto";
+    if !picks && !when_idle && !yes && !dry_run {
+        return Ok(TeleportCommand::Dialog {
+            host,
+            worktree: words,
+        });
+    }
+    if let Some(word) = words {
+        return Err(CliError::Unexpected {
+            command: "teleport",
+            argument: word.into(),
+        });
+    }
+    if when_idle && !yes {
+        return Err(CliError::MissingArgument {
+            command: "teleport --when-idle",
+            what: "--yes",
+        });
+    }
+    Ok(TeleportCommand::Auto(AutoTeleport {
+        host: (!picks).then_some(host),
+        when_idle,
+        yes,
+        dry_run,
+    }))
 }
 
 pub(super) fn fan_out(args: &mut Args) -> Result<FanOut, CliError> {

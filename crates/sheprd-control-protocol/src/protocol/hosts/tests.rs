@@ -3,10 +3,12 @@ use super::*;
 use crate::protocol::{Call, Caller, MAX_WAIT_SECONDS, Request, Response};
 
 mod automation;
+mod calls;
 mod create;
 mod local_ports;
 mod pause_tag;
 mod quota;
+mod rank;
 mod security;
 mod stack;
 

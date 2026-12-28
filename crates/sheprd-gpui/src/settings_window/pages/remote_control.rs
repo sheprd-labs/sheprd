@@ -13,7 +13,10 @@ use crate::{
         remote::{ActivityDetail, Bind, Certificate, Edit, Privacy},
     },
     i18n::{Localize, fl},
-    remote::{Health, Supervisor, supervisor::Lease},
+    remote::{
+        Health, Supervisor,
+        supervisor::{Lease, Notice},
+    },
     search_input::SearchInput,
     settings_window::{
         Section,
@@ -28,6 +31,7 @@ mod push_relay;
 mod relays;
 mod test_push;
 mod web_share;
+mod webhooks;
 
 #[cfg(test)]
 pub(in crate::settings_window) use push_relay::{
@@ -43,6 +47,8 @@ pub(in crate::settings_window) use test_push::TestPushState;
 pub(in crate::settings_window) use test_push::{answered, test_push_lines};
 #[cfg(test)]
 pub(in crate::settings_window) use web_share::web_share_line;
+#[cfg(test)]
+pub(in crate::settings_window) use webhooks::webhooks_line;
 
 /// The page's state while it shows.
 #[derive(Default)]
@@ -314,6 +320,8 @@ impl SettingsWindow {
         let health = Supervisor::health(cx);
         let busy = Supervisor::busy(cx);
         let failure = Supervisor::failure(cx);
+        let firewall_notice = Supervisor::firewall_notice(cx);
+        let firewall_applying = Supervisor::firewall_applying(cx);
         let status = match &health {
             Health::Running(status) => Some(status),
             _ => None,
@@ -368,6 +376,49 @@ impl SettingsWindow {
                 card.child(
                     ui::row(theme, "remote-firewall", fl!("settings-remote-firewall"))
                         .description(fl!("settings-remote-firewall-note")),
+                )
+            })
+            .when(firewall_applying, |card| {
+                // The approved change carries out; Settings says so while
+                // the rule runs.
+                card.child(ui::row(
+                    theme,
+                    "remote-firewalld-applying",
+                    fl!("settings-remote-firewalld-applying"),
+                ))
+            })
+            .when(firewall_notice.is_some(), |card| {
+                // A failed change says what firewalld answered; a declined
+                // one says what is missing and how to ask again.
+                let row = match firewall_notice.as_ref() {
+                    Some(Notice::Failed(error)) => {
+                        let error = crate::notifications::safe_text(&error.to_string(), 300);
+                        ui::row(theme, "remote-firewalld", fl!("settings-remote-firewalld"))
+                            .description(fl!(
+                                "settings-remote-firewalld-note",
+                                error = error,
+                                port = remote.port.to_string(),
+                            ))
+                    }
+                    Some(Notice::Declined) | None => {
+                        ui::row(theme, "remote-firewalld", fl!("settings-remote-firewalld"))
+                            .description(fl!("settings-remote-firewalld-declined"))
+                    }
+                };
+                card.child(
+                    row.control(
+                        ui::button(
+                            theme,
+                            "remote-firewalld-retry",
+                            fl!("settings-remote-retry"),
+                            !busy,
+                        )
+                        .when(!busy, |button| {
+                            button.on_click(cx.listener(|_, _, _, cx| {
+                                Supervisor::retry(cx);
+                            }))
+                        }),
+                    ),
                 )
             })
             .child(
@@ -582,6 +633,7 @@ impl SettingsWindow {
             .when(files, |page| page.child(self.remote_files(cx)))
             .child(self.remote_relays(&health, cx))
             .child(self.remote_web_share(&health, cx))
+            .child(self.remote_webhooks(&health, cx))
             .child(ui::section(
                 theme,
                 &fl!("settings-remote-section-notifications"),

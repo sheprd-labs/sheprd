@@ -18,13 +18,14 @@ mod mods;
 mod phone;
 mod relay;
 mod remote;
+mod secret;
 mod settings;
 mod share;
 mod suggest;
 mod tabs;
 mod work;
 
-pub(crate) use work::{RemoteCreation, RemoteServed};
+pub(crate) use work::{RemoteAsking, RemoteCreation, RemoteServed};
 
 use super::{
     Target, main_windows, plain,
@@ -146,6 +147,9 @@ pub(super) fn window_for(caller: &Caller, cx: &mut App) -> Result<MainWindow, Re
         ));
     }
     let windows = main_windows(cx);
+    if let Some(terminal) = &caller.terminal_id {
+        adopt_core_terminal(&windows, caller.window, terminal, cx);
+    }
     if let Some(id) = caller.window {
         return windows
             .into_iter()
@@ -231,6 +235,33 @@ pub(super) fn window_for(caller: &Caller, cx: &mut App) -> Result<MainWindow, Re
         .ok_or_else(|| Response::error(ErrorCode::NoWindow, "Sheprd has no window open"))
 }
 
+/// Makes sure a window knows the tab holding the caller's herdr-core
+/// `terminal`, whatever workspace or host it shows: windows read a tab only
+/// once they show its workspace. When none knows it, the window `--window`
+/// names takes it up, else the frontmost that keeps its host. Nothing on
+/// screen changes.
+fn adopt_core_terminal(windows: &[MainWindow], named: Option<u64>, terminal: &str, cx: &mut App) {
+    let holds = |handle: &MainWindow, cx: &mut App| {
+        handle
+            .read_with(cx, |view, _| view.holds_core_terminal(terminal))
+            .unwrap_or(false)
+    };
+    if windows.iter().any(|handle| holds(handle, cx)) {
+        return;
+    }
+    for handle in windows {
+        if named.is_some_and(|id| handle.window_id().as_u64() != id) {
+            continue;
+        }
+        let adopted = handle
+            .update(cx, |view, _, cx| view.adopt_core_terminal(terminal, cx))
+            .unwrap_or(false);
+        if adopted {
+            return;
+        }
+    }
+}
+
 pub(super) fn target(caller: &Caller) -> Target<'_> {
     Target {
         daemon: caller.daemon_socket.as_deref().map(Path::new),
@@ -304,6 +335,7 @@ fn named_window(request: &Request) -> Option<u64> {
         Request::Mod(call) => call.caller.window,
         Request::Modal(call) => call.caller.window,
         Request::Fleet(call) => call.caller.window,
+        Request::Secret(call) => call.caller.window,
         Request::Phone(call) => call.caller.window,
         Request::Demo(call) => call.caller.window,
         Request::Share(call) => call.caller.window,
@@ -324,6 +356,7 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
             | Request::Cloud(_)
             | Request::Remote(_)
             | Request::Fleet(_)
+            | Request::Secret(_)
             | Request::Phone(_)
             | Request::Share(_)
             | Request::Display(_)
@@ -331,7 +364,8 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
                 op: super::protocol::chat::ChatOp::New {
                     prompt: Some(_),
                     ..
-                } | super::protocol::chat::ChatOp::NewSpace { .. }
+                } | super::protocol::chat::ChatOp::Convert { .. }
+                    | super::protocol::chat::ChatOp::NewSpace { .. }
                     | super::protocol::chat::ChatOp::Switch { agent: Some(_), .. }
                     | super::protocol::chat::ChatOp::Inbox {
                         action: Some(_),
@@ -349,11 +383,9 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
         incoming.respond(not_found(format!("Sheprd has no window {id}")));
         return;
     }
-    if let Some(refusal) = incoming
-        .request
-        .via()
-        .and_then(|via| relay::refusal(via, cx))
+    if let Some(refusal) = relay::refusal(&incoming.request, cx)
         .or_else(|| relay::lent(&incoming.request, cx))
+        .or_else(|| relay::mcp_machines(&incoming.request, cx))
     {
         incoming.respond(refusal);
         return;
@@ -386,6 +418,7 @@ fn serve(incoming: socket::Incoming, state: &mut State, cx: &mut App) {
         Request::Cloud(call) => cloud::serve(call, incoming, &mut state.watches, cx),
         Request::Remote(call) => remote::serve(call, incoming, &mut state.watches, cx),
         Request::Fleet(call) => fleet::serve(call, incoming, &mut state.watches, cx),
+        Request::Secret(call) => secret::serve(call, incoming, &mut state.watches, cx),
         Request::Phone(call) => phone::serve(call, incoming, &mut state.watches, cx),
         Request::Share(call) => share::serve(call, incoming, &mut state.watches, cx),
         Request::Mod(call) => incoming.respond(mods::serve(call, cx)),

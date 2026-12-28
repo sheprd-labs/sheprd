@@ -23,14 +23,11 @@ worktree-popover-expand-group = 展开分组
 worktree-popover-collapse-group = 折叠分组
 worktree-popover-delete-worktree = 删除本地工作树
 
-worktree-popover-tile-new-worktree = 新建工作树
-worktree-popover-tile-fan-out = 并行分发
-worktree-popover-tile-comparison = 比较
+worktree-popover-tile-new-worktree = 新建
+worktree-popover-tile-delete-worktree = 删除
+worktree-popover-copy-branch = 复制分支名
+worktree-popover-copied = 已复制分支名
 worktree-popover-tile-rename = 重命名
-worktree-popover-tile-go-to-teleported = 跳转到副本
-worktree-popover-tile-clear-teleported = 清除标记
-worktree-popover-tile-teleport = 迁移
-worktree-popover-tile-teleport-back = 迁回
 worktree-popover-tile-close = 关闭
 worktree-popover-tile-close-group = 关闭分组
 
@@ -53,3 +50,8 @@ worktree-popover-images-building = 正在为{ $providers }构建{ $repository }�
 worktree-popover-and = { $first }和{ $second }
 worktree-popover-backend = 后端 · { $backend }
 worktree-popover-mixed = 混合
+worktree-popover-protect = 防止清理
+worktree-popover-allow-cleanup = 允许清理
+worktree-popover-protected = { $branch } 已受保护：合并后的清理会跳过它
+worktree-popover-unprotected = { $branch } 的拉取请求合并后即可被清理
+worktree-popover-protect-too-long = 无法保护此工作树：仓库或分支名称过长，或已有 512 个工作树受保护

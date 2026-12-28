@@ -90,6 +90,10 @@ impl Localize for sheprd_client::herdr::convert::Error {
             Self::Line => fl!("error-chat-convert-line"),
             Self::Moved => fl!("error-chat-convert-moved"),
             Self::NoAgent => fl!("error-chat-convert-no-agent"),
+            Self::NoArguments(agent) => fl!(
+                "error-chat-convert-no-arguments",
+                agent = agent.display_name()
+            ),
             Self::NoCoreSession(agent) => fl!(
                 "error-chat-convert-no-core-session",
                 agent = agent.display_name()
@@ -241,8 +245,12 @@ impl Localize for sheprd_chat_protocol::Rejection {
             Self::Unsupported => fl!("error-chat-rejection-unsupported"),
             Self::Denied => fl!("error-chat-rejection-denied"),
             Self::GuestOnly => fl!("error-chat-rejection-guest-only"),
+            Self::NotCreator => fl!("error-chat-rejection-not-creator"),
+            Self::StoppedByPerson => fl!("error-chat-rejection-stopped-by-person"),
             Self::InvalidGuest => fl!("error-chat-rejection-invalid-guest"),
             Self::HiddenText => fl!("error-chat-rejection-hidden-text"),
+            Self::InvalidCommand => fl!("error-chat-rejection-invalid-command"),
+            Self::TooManyCommands => fl!("error-chat-rejection-too-many-commands"),
             Self::Other => fl!("error-chat-rejection-other"),
         }
     }

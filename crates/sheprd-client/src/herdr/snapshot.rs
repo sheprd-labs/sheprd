@@ -4,6 +4,7 @@
 //! unknown fields are ignored so newer daemons stay readable.
 
 use serde::Deserialize;
+use std::collections::HashMap;
 
 /// `{"id": .., "result": T}`, as every `herdr` API subcommand prints it.
 #[derive(Debug, Deserialize)]
@@ -86,6 +87,10 @@ pub struct Pane {
     /// What the daemon reports the pane's agent doing.
     #[serde(default, rename = "agent_status", deserialize_with = "pane_status")]
     pub status: PaneStatus,
+    /// What programs in the pane reported of themselves, such as a chat's
+    /// endpoint.
+    #[serde(default)]
+    pub tokens: HashMap<String, String>,
 }
 
 impl Pane {
@@ -194,6 +199,9 @@ pub struct ProcessInfo {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Process {
     pub pid: u32,
+    /// Herdr can omit argv on WSL when this name already identifies an agent.
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub argv: Vec<String>,
     pub cwd: Option<String>,

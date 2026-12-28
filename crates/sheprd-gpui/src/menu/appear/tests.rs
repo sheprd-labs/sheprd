@@ -251,3 +251,63 @@ fn the_dimming_lifts_behind_the_picker_a_dialog_returns_to(cx: &mut gpui::TestAp
         assert_eq!(view.menu.appear.panel(open), 1.);
     });
 }
+
+/// Draws the overlay region before the window's own render, as a Moonframe
+/// layout may, and notes when the popover began to appear as of that first
+/// draw: `Some(None)` if it was drawn settled.
+struct OverlayFirst {
+    view: gpui::Entity<SheprdWindow>,
+    began: std::rc::Rc<std::cell::Cell<Option<Option<Instant>>>>,
+}
+
+impl Render for OverlayFirst {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let began = self.began.clone();
+        let overlay = self.view.update(cx, |view, cx| {
+            let overlay =
+                view.render_region(crate::window::host_regions::Region::Overlay, window, cx);
+            if view.menu.page.is_some() && began.get().is_none() {
+                began.set(Some(view.menu.appear.since));
+            }
+            overlay
+        });
+        div()
+            .size_full()
+            .relative()
+            .child(self.view.clone())
+            .child(div().absolute().inset_0().child(overlay))
+    }
+}
+
+#[gpui::test]
+fn a_layout_overlay_drawn_first_starts_the_popover_unseen(cx: &mut gpui::TestAppContext) {
+    use crate::sidebar::layout_tests::fixture_window;
+    let began = std::rc::Rc::new(std::cell::Cell::new(None));
+    let noted = began.clone();
+    let (shell, cx) = cx.add_window_view(move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = fixture_window(window, cx);
+            view.hosted = true;
+            view.menu.appear.live = true;
+            view
+        });
+        OverlayFirst { view, began: noted }
+    });
+    let view = shell.read_with(cx, |shell, _| shell.view.clone());
+    view.update(cx, |view, cx| {
+        view.menu.anchor = point(px(200.), px(40.));
+        view.menu.page = Some(Page::Git);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    // Its first frame is already fading in, rather than drawn settled and
+    // then restarted from nothing, which flickered on every right click.
+    // Compared by when it began, as a slow frame may show any share of it.
+    let first = began.get().expect("the overlay drew the popover");
+    assert!(first.is_some(), "the first frame drew it settled");
+    let after = view.read_with(cx, |view, _| view.menu.appear.since);
+    assert_eq!(first, after, "the window's own draw restarted it");
+}

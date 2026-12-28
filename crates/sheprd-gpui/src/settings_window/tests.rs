@@ -8,7 +8,9 @@ use std::sync::{
 
 mod activity_bar_windows;
 mod appearance_messages;
+mod auto_moves;
 mod auto_pull;
+mod browser_settings;
 mod chat_agents;
 #[cfg(feature = "cloud")]
 mod cloud_switches;
@@ -22,6 +24,7 @@ mod fleet_needs_remote;
 mod fleet_notice;
 mod fleet_plain;
 mod fleet_removal;
+mod fleet_stuck;
 mod fleet_unsaved;
 mod fleet_updates;
 mod gpu_settings;
@@ -35,6 +38,12 @@ mod launch_at_login;
 mod layout_drafts;
 mod load_save;
 mod macos_navigation;
+#[cfg(feature = "mcp")]
+mod mcp_address;
+#[cfg(feature = "mcp")]
+mod mcp_auth;
+#[cfg(feature = "mcp")]
+mod mcp_settings;
 mod navigation_groups;
 mod navigation_resize;
 mod navigation_scroll;
@@ -68,6 +77,7 @@ mod theme_mode;
 #[cfg(unix)]
 mod theme_recovery;
 mod theme_sources;
+mod vault;
 mod window_commands;
 mod window_lifecycle;
 

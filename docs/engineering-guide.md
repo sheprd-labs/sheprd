@@ -64,10 +64,11 @@ agents in Herdr panes can use what only this client shows or keeps
   terminal tabs, panes, agents, scrollback), that the app cannot really do,
   or that skips a confirmation. Destructive or outward actions open the
   app's own dialog, pointed at the caller's checkout or the machines named,
-  and the user confirms there; a batch of them is confirmed once. The one
-  exception is `cloud exec`, a command on a cloud machine the user saved,
+  and the user confirms there; a batch of them is confirmed once. The two
+  exceptions are `cloud exec`, a command on a cloud machine the user saved,
   which is the agent's own work and asks nothing, as the agent's shell does
-  not.
+  not, and `teleport --yes`, which the user allows beforehand in Settings,
+  per host, and which refuses whatever else a person would decide.
 - Keep the shared contract: `--json` and `--window` on every command, the
   exit-code table in `docs/cli.md`, bounded requests and responses, and
   targeting that refuses rather than acting in another session's window.
@@ -115,6 +116,22 @@ agents in Herdr panes can use what only this client shows or keeps
 - Activity indicators come from the daemon's snapshot, not guessed terminal output or a client-local seen ledger. Every client shows the same dot; do not reintroduce per-client acknowledgement without asking. Unread agents are the one read state, and it is not per client: each host's `sheprd-remote-control` keeps it (`control::read`), so every desktop and phone shows the same unread dots.
 - Animate UI that appears, disappears, moves, or changes in response to a click or hover when motion helps the user follow it: tabs, panels, popovers, revealed controls. Animate both ways, so what slides in slides back out, and reverse from where it is when interrupted. Skip it where motion would only delay the result, such as typing, scrolling content, or terminal output.
 - Time animations through `crate::motion`: read `motion::now()` instead of `Instant::now()` for start stamps and progress, pass GPUI `Animation` lengths through `motion::duration`, and prefer `motion::ENTER`/`LEAVE`, `progress`, and `Toggle` over new curves and constants. That keeps motion consistent and lets QA > Slow Animations slow every animation tenfold.
+
+### Measuring redraws
+
+Launch the desktop process with SHEPRD_REDRAW_STATS=1 to log app-wide counts.
+Filter the app log for “Sheprd redraw stats”. Each record covers about ten seconds
+and reports the elapsed milliseconds. Missing counters are zero. No extra timer
+runs and the records contain only fixed component names and counts.
+
+- `poll.window` counts mailbox checks across main windows.
+- `request.*` counts invalidations at each stage. A chat timer can request a chat
+  update and a surface redraw in the same tick. These numbers overlap.
+- `update.terminal_preview` counts preview changes offered to the layout.
+- `skip.*` counts updates that needed no redraw.
+- `render.*` counts calls to GPUI render methods and viewer builders. Compare
+  `render.root` with `render.body` and `render.worktrees` to check cache reuse.
+  One terminal pane can render several layers. GPU presentations are separate.
 
 ## UI Feedback
 
@@ -198,16 +215,15 @@ what was deferred to CI.
 - The `source-checks` CI job runs what no platform changes once, on Linux:
   formatting, file sizes, sorted regions, translations, design tokens, and the
   release script and update manifest tests. Those last script tests repeat on
-  macOS on `main` and in the merge queue.
+  macOS on `main`.
 - The `windows` CI job lints every target and feature, and
   runs workspace tests with default and all features, including headless UI and
   CLI tests, split like `checks` into parallel `default` and `all` legs. The
   `windows-native` job runs `live_gui` (the `test-gui` and `test-sidebar`
-  equivalents) against a pinned `herdr.exe` on both Windows runners, with
-  every platform, when what the app is built from changes
-  (`scripts/ci-changes.sh`), except the live-daemon test on ARM64, where the
-  emulated daemon ignores Enter; its release-mode performance budget runs
-  on main and in the merge queue only. The optimized Windows build and its
+  equivalents) against a pinned `herdr.exe`, with every platform, when what
+  the app is built from changes (`scripts/ci-changes.sh`); its release-mode
+  performance budget runs on main only. Both jobs run
+  on x64. The optimized Windows build and its
   installer run in `windows-package` when their inputs change, with every
   platform, and in
   the release workflow, which only smoke-tests the CLI of the bytes it ships
@@ -216,18 +232,22 @@ what was deferred to CI.
   behavior that appears to work.
 - Pull requests run the Linux checks and the macOS default-features leg,
   and lint and test only the crates their changes reach
-  (`scripts/ci-scope.py`): on ARM64 for members' pull requests, whose runs
-  take our own machines, and on x86_64 otherwise. `main`, the merge queue,
+  (`scripts/ci-scope.py`): on our own machines for members' pull requests,
+  ARM64 or, with `CI_LINUX_PR_RUNNER`, either architecture, and on hosted
+  x86_64 otherwise. `main`
   and a pull request that changes a platform `cfg` line or file, a
   dependency (any `Cargo.toml`, `Cargo.lock`) or the toolchain, or the CI
   selection itself, or carries the `windows`, `macos`, or `full-ci` label,
   run every platform over the whole workspace, except that such a pull
   request runs Windows only for what a Windows build reads: not for macOS
   files, `cfg` gates naming only macOS or Apple, or the `macos` label. Even
-  then it leaves the Windows ARM64 and macOS all-features legs to the merge
-  queue and `main`, unless it carries the `full-ci` label (a fork's never
-  runs the macOS one). A merge does not cancel the CI run in progress on
-  `main`; the newest commit runs after it. The
+  then it leaves the macOS all-features leg to `main`,
+  unless it carries the `full-ci` label (a fork's never runs it). CI runs no
+  tests on Windows ARM64: the release workflow builds, installs, and
+  smoke-tests it on every merge to `main` that publishes a beta. A merge does not cancel a run in progress on
+  `main`, in CI or any other workflow; only the newest commit runs after it,
+  skipping those between. It does cancel its own pull request's unfinished
+  runs (`cancel-merged-pr.yml`). The
   Android release APK and Play bundle build on `main`, not on pull requests.
   The full dependency advisory check runs there and weekly; a pull request
   fails only for advisories its base does not have
@@ -236,10 +256,13 @@ what was deferred to CI.
   runs no CI on `main`; every other merge also publishes a desktop beta. The
   Nix flake builds on pull requests only when the flake or the toolchain pin
   changes, and on `main` and every release otherwise.
-- macOS jobs, and the ARM64 Linux legs, run on our own machines when the
-  repository variables `CI_MACOS_RUNNER` and `CI_LINUX_ARM_RUNNER` name their
+- When CI, iOS or Android fails on `main`, an automation can fix it
+  ([how](fix-main-ci.md)).
+- macOS jobs, and the ARM64 and x86_64 Linux legs, run on our own machines
+  when the repository variables `CI_MACOS_RUNNER`, `CI_LINUX_ARM_RUNNER` and
+  `CI_LINUX_RUNNER` name their
   labels (`docs/self-hosted-runners.md`), for
-  members' code only: `main`, the merge queue, and pull requests from
+  members' code only: `main`, and pull requests from
   branches of this repository opened by its owner, members, or
   collaborators. A fork's or a bot's pull request always uses hosted runners.
   A runner that outlives its job keeps `target/` between runs

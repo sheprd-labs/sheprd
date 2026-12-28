@@ -10,6 +10,9 @@ ciphertext. Read `AGENTS.md` first; its rules apply throughout.
 Direct paths stay first. The relay is the fallback that makes a connection
 work from any network, not a detour for traffic that has a better route.
 
+For the current review status, release decisions and tunnel v2 work, see the
+[relay and tunnel security roadmap](relay-security-roadmap.md).
+
 ## Decisions
 
 | Question | Decision |
@@ -209,10 +212,21 @@ One caller must not be able to fill a pool every caller shares:
 - QUIC windows are promises of memory: a peer may send up to its window
   that the relay has not read, which it stops doing while the far side of
   a session does not read. A connection starts with 64 KiB each way and
-  gains 2 MiB each way per session it carries (2 MiB passes a session's
-  4 MiB/s over a 500 ms round trip), all drawn from `max-buffer`. One
-  public address may hold a quarter of it and its wide block half. When
-  that is spent, new connections and sessions are refused, never buffered.
+  gains 256 KiB each way per session it carries, all drawn from
+  `max-buffer`. One public address may hold a sixteenth of it and its wide
+  block an eighth. When that is spent, new connections and sessions are
+  refused, never buffered.
+- 256 KiB is slow over a long round trip (about 4 MB/s at 60 ms), so a
+  session that fills it takes 768 KiB more that way, from budget that is at
+  least half free, and returns it after about 10 quiet seconds. QUIC fixes a
+  stream's own window when its connection opens, so every stream may have
+  1 MiB in flight and only the connection's window holds it to less. A
+  session whose far side stops reading could then take its neighbours'
+  window; it gets the same 768 KiB to make up for it, or is ended after about
+  10 seconds when there is none. A browser's session takes only spare budget
+  for this too. QUIC cannot
+  take back credit it granted, so the window a session leaves behind goes to
+  the next one, and stays charged as far as any open stream could use it.
 - The HTTP listener holds at most `max-connections` plus 1,024 connections,
   and, when callers connect directly, `max-connections-per-ip` plus 16 per
   public address and 16 times that per wide block. Behind a proxy every
@@ -303,10 +317,15 @@ limit both ways for an hour sends 14 GiB a side and is never slowed.
 ### Telemetry
 
 `/metrics` listens on its own port (default `127.0.0.1:9090`; `off` turns it
-off), optionally behind `RELAY_METRICS_TOKEN`. Every series below is also
+off), optionally behind `RELAY_METRICS_TOKEN` or `RELAY_METRICS_TOKEN_FILE`,
+which is re-read every 30 seconds. With a token it is also served beside the
+relay's own routes, so Prometheus can scrape it over HTTPS. Off loopback with
+no token, that port refuses every scrape unless
+`RELAY_METRICS_UNAUTHENTICATED=1` says only a collector reaches it.
+[metrics.md](metrics.md) lists every series; the main ones, each also
 served as `relay_*` (`relay_sessions` beside `sheprd_relay_sessions`); the
 `sheprd_relay_*` names are deprecated aliases, kept so existing dashboards
-and alerts work. Series:
+and alerts work:
 
 - `sheprd_relay_connections{kind}`, `sheprd_relay_listeners`,
   `sheprd_relay_sessions`, `sheprd_relay_pending_dials` (gauges)
@@ -317,7 +336,7 @@ and alerts work. Series:
   `sheprd_relay_session_duration_seconds` (histogram)
 - `sheprd_relay_throttled_seconds_total{limit}`
 - `sheprd_relay_dashboard_logins_total{outcome}`
-- `sheprd_relay_build_info{version}`, `sheprd_relay_start_time_seconds`
+- `sheprd_relay_build_info{version,commit}`, `sheprd_relay_start_time_seconds`
 
 `sheprd_relay_dials_total{outcome="unauthorized"}` counts dials with a key
 the computer did not name; peers were told `offline`.
@@ -349,8 +368,10 @@ Server-Sent Events. It changes nothing.
   /64), enough to tell bans apart and ban a range by hand, so a leaked
   dashboard names no household. Wide blocks and manual ranges show as
   they are.
-- `/metrics`, when it has a token, blocks a caller for 15 minutes after
-  three wrong ones, as the dashboard does.
+- `/metrics`, when it has a token, answers a wrong one 401, and 429 from an
+  address (an IPv4 address or IPv6 /64) that sends more than 10 at once or
+  10 a minute. The right token always passes, so nobody sharing the
+  collector's address can stop its scrapes.
 - The page has a strict CSP (no inline script or style), `frame-ancestors
   'none'`, and `no-store`. All values go in through `textContent`.
 
@@ -700,7 +721,7 @@ fragment so no server logs it:
 | Route | 32 bytes | Where the computer listens |
 | Relays | 1–3 endpoints | Where to dial |
 | Computer static key | 32 bytes (X25519) | Who the phone is talking to |
-| Bundle fingerprint | 32 bytes | SHA-256 of the computer's full identity: X25519 key, ML-KEM-768 key, CA |
+| Bundle fingerprint | 32 bytes | Domain-separated SHA-256 of the computer's X25519 and ML-KEM-768 keys; CA pinned separately |
 
 The ML-KEM key (1,184 bytes) would make the QR too dense to scan off a
 screen, so the QR carries its fingerprint and the key arrives inside the
@@ -725,11 +746,12 @@ pasted rather than scanned.
    symmetric, a recording of it stays closed even to a future quantum
    computer.
 4. **The phone sends its claim**: its device key (Secure Enclave P-256, as
-   today), its own X25519 and ML-KEM-768 keys, a dial key for each relay,
+   today), its X25519 tunnel key, a dial key for each relay,
    and its name. The computer sends its full identity bundle, and the phone
    checks it against the fingerprint in the QR.
 5. **A person approves on both screens**, as today: both show the same
-   6-digit code, derived from the handshake transcript, and Sheprd asks
+   6-digit claim code from the daemon (not the tunnel's optional transcript
+   code), and Sheprd asks
    "*iPhone* wants remote control of your chats. Code 428 913. Allow / Deny".
    Nothing is granted before Allow. Deny or two minutes without an answer
    closes the session.
@@ -786,22 +808,33 @@ delay traffic but cannot read it, change it, or pose as either side.
 
 - `Noise_IKpsk2_25519_ChaChaPoly_SHA256`. IK fits: the dialer already knows
   the computer's static key from pairing, so the first message is encrypted
-  and the computer learns who is calling in one round trip.
+  and the computer can check the offered key before answering. This first
+  message is replayable. The listener waits for authenticated application
+  bytes within the handshake deadline before marking a device seen,
+  connecting to SSH, or processing a pairing claim. Clients speak first.
 - The dialer encapsulates to the computer's static **ML-KEM-768** key, also
   learned at pairing, and sends the ciphertext in the first message's
   payload. The shared secret is the Noise PSK, mixed in at the end of the
-  second message. The session is secure if either X25519 or ML-KEM-768
-  holds, the pattern Rosenpass uses to protect WireGuard and the reason
-  "harvest now, decrypt later" recordings stay closed.
-- The prologue binds the protocol version, the relay route, and both
-  parties' fingerprints, so a stream cannot be replayed onto another route.
+  second message. **Session traffic confidentiality and listener
+  authentication are hybrid**: either X25519 or ML-KEM-768 suffices.
+  **Dialer authentication is X25519 only**. Anyone can encapsulate to a
+  public key; the dialer's own ML-KEM key plays no role. The dialer's
+  identity in message one also has only classical protection.
+- The prologue binds the protocol version, mode, relay route and listener's
+  tunnel fingerprint. The transcript binds the dialer's X25519 key. There
+  is no version negotiation: a version mismatch can fail authentication
+  just like a wrong key before the redundant payload byte is read.
 - Static keys are pinned at pairing, beside the existing CA fingerprint. A
   computer accepts only paired devices' keys, and the phone accepts only the
   key it paired with. An unknown key is closed after the first message,
   before any application byte.
-- After the handshake: ChaCha20-Poly1305 with 64-bit counters, a rekey every
-  2^20 messages or ten minutes, and records padded to buckets of 256 bytes so
-  keystrokes are harder to tell apart from sizes.
+- After the handshake: ChaCha20-Poly1305 with 64-bit counters and 256-byte
+  padding buckets. Each sender signals a rekey on the 2^20th data record
+  or when sending after ten minutes. Rust uses monotonic time (sleep may
+  not count); peers follow the flag, not their own clocks. A close record
+  finishes one direction. Rust reports unauthenticated EOF as a cut; an
+  older peer that drops the stream without replying cannot confirm both
+  directions closed cleanly.
 - Implementations: `snow` for Noise, RustCrypto `ml-kem` for the KEM, both
   maintained and audited. On iOS 26, CryptoKit has X25519, ChaChaPoly, and
   `MLKEM768` (see the open question on one implementation).
@@ -871,9 +904,17 @@ last uses its own domain.
 
 - Unless `[remote] relays = "off"`, the daemon keeps one QUIC connection
   and listen stream open on each endpoint in its list (Choosing a relay),
-  using its relay key (`STATE_DIR/relay/key.pem`, 0600). When QUIC cannot
-  connect within 3 s it listens over the WebSocket fallback instead, and
-  tries QUIC again every few minutes. Reconnects back off from 1 s to 60 s
+  using its relay key (`STATE_DIR/relay/key.pem`, 0600). When none of the
+  relay's addresses answers QUIC within 5 s each, or the relay offers none,
+  it listens over the WebSocket fallback instead
+  (`relay::listen::socket`), and tries QUIC again every five minutes. A
+  relay whose pin does not match never falls back, nor does a pinned relay
+  with a listen token, which the pin protects. Over plain `http` neither a
+  token nor a pinned relay does. A pinned relay without a token does fall
+  back over `https`, trusting web CAs: Sheprd's own relays are pinned, and
+  what an impostor gains is what any TLS terminator sees (above). `remote
+  status` says no pin is checked. Web shares and install links
+  stay on QUIC. Reconnects back off from 1 s to 60 s
   with jitter, so a relay restart does not cause a stampede.
 - Each accepted stream runs the Noise responder, then serves the existing
   axum router over the decrypted stream with `hyper`'s
@@ -892,7 +933,7 @@ last uses its own domain.
   Desktop claims retry an `offline` pairing dial for 5 seconds, which
   covers the listener connecting once the dial opens.
 - **Built (first cut):** `[remote] relays` lists private relays; the daemon
-  listens on each over QUIC (no WebSocket fallback yet), reading the pin
+  listens on each over QUIC or the WebSocket fallback, reading the pin
   from `/v1/info`. Paired phones learn the route, relays, and tunnel
   identity from `GET /api/relay` and send one dial key and their tunnel key
   with `POST /api/relay`, over the network or Tailscale. A phone that
@@ -911,7 +952,8 @@ last uses its own domain.
   carried answer once it reached that computer directly, so keys that
   arrive late never replace newer ones. Still to come: a dial
   key per relay, Sheprd's signed list (`"default"`), the WebSocket
-  fallback, and pairing over a relay from the QR.
+  fallback for a computer dialing another (`relay-connect`), and pairing
+  over a relay from the QR.
 
 #### Carrying a phone's keys through another computer
 
@@ -1363,7 +1405,7 @@ every member, instead of for one pair.
 | Paired devices (`auth::devices`, `devices.json`) and their `via` | Fleet members appear as devices with `via = "fleet"` and their introducer. Revoking one on a host is a local refusal that the host reports. |
 | Nearby Sheprd (`desktop-pair`, the claim, `ssh_access` lines) | The claim also carries the joiner's member bundle, and the dialog on both computers says it joins the fleet. Lines are tagged `sheprd-fleet:` per member. |
 | Host links (`auth::links`, `control::hosts`, `remote/links`) | A phone that joins is offered every Sheprd host in the fleet, not only one computer's. |
-| Relay records, `known_hosts.d`, `relay-connect` (`desktop/record`, `relay_host`) | Written from signed host records rather than only from a local pairing. `relay-connect` races direct tunnels and relays. |
+| Relay records, `known_hosts.d`, `relay-connect` (`desktop/record`, `relay_host`) | Written from signed host records rather than only from a local pairing. `relay-connect` carries a direct tunnel for `d-ID` names and a relayed one for `r-ID` names. |
 | Carrying keys through another computer (`control::host_relay`) | The same carrying, generalized: phones post fleet operations to any member daemon they reach, and its Sheprd delivers them. The CA-signed answer becomes a host's self-record. |
 | Sharing relays over SSH (`relay_sharing`, `relays --offer`) | The same worker, every 10 minutes and at once on a change, runs `fleet apply` on every member and Sheprd host it reaches. |
 | The tunnel's desktop session (`relay-connect`, the SSH splice) | One more purpose after the handshake, `removal`, so daemons pass removals to each other and to agents without Sheprd running. |
@@ -1661,7 +1703,7 @@ sequenceDiagram
     A->>E: Over SSH to B (a member, so a host of A): fleet apply
     E-->>B: Control socket: new host H
     B->>B: Write desktop/hosts/ID.json and known_hosts.d,<br/>list USER@r-ID.sheprd.invalid as a Fleet host
-    B->>H: ssh through relay-connect: direct tunnel if allowed, else H's relays
+    B->>H: ssh through relay-connect: direct tunnel on the same network, else H's relays
 ```
 
 1. **On A.** Every way of adding a host ends in the same step when A is
@@ -1746,28 +1788,45 @@ sequenceDiagram
    which the fleet never sends. It stays on A, listed as "Only on A: no
    SSH server".
 
-**The path, per connection.** `relay-connect` races, as the phone does:
+**The path, per connection.** A member reaches H by two routes, and the
+app picks between them in its fixed order (local, direct SSH, relay,
+Tailscale), never by ping (`endpoint/routes`):
 
-1. **Direct**, to a Sheprd host, or to a plain host whose direct path was
-   turned on. It opens a TCP connection to each of H's `direct`
-   addresses, carrying the **same tunnel**:
-   - A Sheprd host's daemon takes it on its existing listener: a tunnel
-     starts with a fixed magic, where TLS starts with `0x16`.
-   - An agent takes it only when started with `--direct ADDR`, which the
-     host menu's "Allow direct connections" sets, after a dialog that
-     names the port it opens.
+1. **Direct**, `USER@d-ID.sheprd.invalid`, listed as Local. Built for
+   Sheprd hosts:
+   - H's daemon publishes its private IPv4 and unique local IPv6
+     addresses, with its HTTPS port, in its signed record's `direct`
+     (`desktop::direct::published`), when it listens on every interface.
+     Loopback, link-local, Tailscale, and container or VM bridges are left
+     out. A new set signs a new `HostSeen`, as moved relays do.
+   - The fleet writes them into H's relay record, and the view gives a
+     member the direct target beside the relay one. The app admits it as
+     a route only after `confirm_host_key` proves it over that path, as
+     for any fleet route.
+   - `relay-connect` for a `d-` name dials only the addresses on one of
+     this computer's own networks, 250 ms apart, and gives up after 4 s.
+     It never falls back to a relay: the relay route does that. A
+     computer away from home sends nothing.
+   - The daemon takes the connection on its HTTPS listener: a tunnel
+     starts with a fixed 16-byte marker, where TLS starts with `0x16`. It
+     admits fleet members only (no relay checked a dial key first), then
+     reads the same purpose byte and proof as over a relay.
+   - `ssh` checks the host keys kept for H's relay name (`HostKeyAlias`),
+     strictly, so both routes prove the same keys. The tunnel's Noise
+     identity is what admits the member, so the `authorized_keys` line
+     stays loopback-only on both paths.
+   - An agent would take it only when started with `--direct ADDR`, which
+     the host menu's "Allow direct connections" sets, after a dialog that
+     names the port it opens. Not built.
+2. **Relay**, `USER@r-ID.sheprd.invalid`: H's relays, the last that
+   worked first. `relay-connect` writes the relay it took to
+   `desktop/paths/ID` (0600).
 
-   The tunnel's Noise identity is what admits the member, so the
-   `authorized_keys` line stays loopback-only on both paths.
-2. **Relay**, 750 ms later: every one of H's relays at once, nearest
-   first.
-
-The first tunnel through its handshake wins, and the others are dropped.
-`relay-connect` writes the path it took to `desktop/paths/ID` (0600), and
-the host indicator and Settings > Fleet show "Direct" or "Relay (fra1)".
-The introducer's own SSH entry for H, with the user's key and
-`~/.ssh/config`, stays as it was. Devices shows the two as one host,
-since their SSH host keys match.
+A host on the relay moves to the direct route once that has answered
+three probes in a row, and back to the relay when the direct route fails.
+The host indicator shows "Local" or "Relay (fra1)". The introducer's own
+SSH entry for H, with the user's key and `~/.ssh/config`, stays as it
+was. Devices shows them as one host, since their SSH host keys match.
 
 **SSH host keys spread only when signed.** `HostAdd` carries H's host
 keys and how its introducer verified them, and later changes arrive only
@@ -2136,7 +2195,7 @@ all of them. It needs no fleet key, because it only removes access.
 | **A compromised computer member** | Everything that member had: SSH on hosts that allow it. Add hosts, admit and remove members, until it is removed. After removal, counter-remove the members that removed it. Until an agent hears of its removal, suspend other members there, which the next access file lifts. | Survive its removal. Have any other operation accepted once removed, backdated or not. Reach members admitted after it left. Come back with the same key. Read another member's private keys. |
 | **A lost laptop** (locked, disk encrypted) | Nothing, while locked. | Anything after another member removes it. Its grants go from every host as the removal arrives. |
 | **A stolen phone** | With the passcode or Face ID: the API on hosts it is linked to; admitting a member (still needs the code on the other device); removing members. | Get SSH. Add hosts. Sign without user presence. It is removed from any computer like any member. |
-| **A malicious relay** | Drop, delay, or count traffic. Withhold a removal from hosts reached only through it. | Read, change, forge, replay, or reorder an operation or tunnel with any effect. A withheld removal shows as owed, and other relays, direct paths, other daemons, and SSH carry it. |
+| **A malicious relay** | Drop, delay, or count traffic. Repeat an initial handshake message, costing listener work. Withhold a removal from hosts reached only through it. | Read, change, forge, replay, or reorder authenticated application data or operations. A withheld removal shows as owed, and other relays, direct paths, other daemons, and SSH carry it. |
 | **A carrying member or phone** | Delay or withhold what it carries. | Change, forge, or attach anything: operations are signed by their authors, and self-records by the host or by the member that verified it. |
 | **A malicious host lying about its keys** | Lie about itself, which only misdirects connections to itself. | Speak for another host, since self-records must check against the key or session that pinned that host. Change members, other hosts, or access. Spread a host key change that its pinned key did not sign. |
 | **A replayed or reordered operation** | Nothing. | Take effect twice or undo a later change: operations are identified by hash, registers resolve by graph and `rev`, and tombstones are permanent, on agents too. |

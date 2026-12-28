@@ -49,6 +49,8 @@ pub(crate) struct Repo {
     pub(super) issue_matches: Vec<ItemRow>,
     /// The signed-in GitHub login on its host, for "Mine".
     pub(super) login: Option<String>,
+    /// Whether the worker was last told that no GitHub account is signed in.
+    pub(super) github_signed_out: bool,
     /// What it reads from Azure DevOps when no checkout is behind it: an
     /// organization's own pull requests, or a repository browsed to.
     pub(super) remote: Option<RemoteScope>,
@@ -83,6 +85,7 @@ impl Repo {
             task_rows: Vec::new(),
             issue_matches: Vec::new(),
             login: None,
+            github_signed_out: false,
             remote: None,
             pending_dispatches: 0,
             attempted_branches: VecDeque::new(),
@@ -127,6 +130,7 @@ impl Repo {
             task_rows: Vec::new(),
             issue_matches: Vec::new(),
             login: None,
+            github_signed_out: false,
             remote: Some(scope),
             pending_dispatches: 0,
             attempted_branches: VecDeque::new(),
@@ -217,6 +221,16 @@ impl Repo {
         self.snapshot.repo.as_ref().is_some_and(|info| info.beads)
     }
 
+    /// Whether its remote is on a forge (GitHub, GitLab, or Azure DevOps),
+    /// whatever the sign-in: one that holds pull requests and issues.
+    pub(crate) fn has_forge(&self) -> bool {
+        self.snapshot
+            .repo
+            .as_ref()
+            .and_then(|info| info.remote.as_ref())
+            .is_some_and(|remote| remote.source.provider != crate::orchestrator::Provider::Beads)
+    }
+
     /// Whether its folder turned out not to be in a Git repository: a
     /// workspace opened on any folder is no project, so it is left out
     /// rather than reported.
@@ -230,7 +244,7 @@ impl Repo {
             .items
             .iter()
             .chain(&self.stand_ins)
-            .find(|item| item.key.canonical() == key)
+            .find(|item| item.key.is_canonical(key))
     }
 
     /// Remembers `branch` as attempted for this repository, bounded to

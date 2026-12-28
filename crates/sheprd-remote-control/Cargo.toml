@@ -14,7 +14,7 @@ workspace = true
 # The daemon itself. Sheprd depends on this crate without it, for the
 # control protocol and `app` alone, so Tokio never reaches the GUI.
 default = ["server", "tmux"]
-disk = ["dep:sysinfo"]
+disk = ["dep:objc2", "dep:objc2-foundation", "dep:sysinfo"]
 tmux = ["dep:sheprd-tmux"]
 server = [
     "dep:sheprd-mcp",
@@ -28,13 +28,13 @@ server = [
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
-    "dep:if-addrs",
     "dep:instant-acme",
     "dep:listeners",
     "dep:maud",
     "dep:mdns-sd",
     "sheprd-automation/client",
     "dep:sheprd-backend",
+    "dep:sheprd-daemon",
     "dep:sheprd-session",
     "dep:percent-encoding",
     "dep:pulldown-cmark",
@@ -59,6 +59,7 @@ server = [
     "dep:tokio",
     "dep:tokio-rustls",
     "dep:tracing-subscriber",
+    "dep:unicode-width",
     "dep:x509-parser",
 ]
 
@@ -78,6 +79,7 @@ sheprd-mcp = { optional = true, features = ["gateway"], workspace = true }
 # A borrowed GitHub token on the control socket, redacted in `Debug`.
 secrecy.workspace              = true
 sheprd-apns                    = { optional = true, workspace = true }
+sheprd-bots.workspace          = true
 sheprd-chat-protocol.workspace = true
 sheprd-credentials.workspace = true
 sheprd-client.workspace        = true
@@ -124,7 +126,10 @@ hkdf           = { optional = true, workspace = true }
 http-body-util = { optional = true, workspace = true }
 hyper          = { features = ["client", "http1", "server"], optional = true, workspace = true }
 hyper-util     = { features = ["service", "tokio"], optional = true, workspace = true }
-if-addrs       = { optional = true, workspace = true }
+# Tracing a bound address to the interface that holds it, so the firewalld
+# rule goes into the zone that interface is in. The app needs it whether or
+# not the server is built, so it is not optional.
+if-addrs       = { workspace = true }
 # Web shares' wildcard certificates, by DNS-01 through the relay.
 instant-acme   = { optional = true, workspace = true }
 maud           = { optional = true, workspace = true }
@@ -141,6 +146,7 @@ rustls         = { optional = true, workspace = true }
 sheprd-automation.workspace = true
 sheprd-backend = { optional = true, workspace = true }
 sheprd-core-client.workspace = true
+sheprd-daemon = { optional = true, workspace = true }
 sheprd-session = { optional = true, workspace = true }
 # `share-open`: the shared-session guest protocol the browser viewer runs.
 sheprd-share-viewer = { optional = true, workspace = true }
@@ -162,11 +168,18 @@ tokio          = { features = ["fs", "io-std", "io-util"], optional = true, work
 tokio-rustls   = { optional = true, workspace = true }
 # The daemon log: requests, refused handshakes, and errors phones report.
 tracing-subscriber = { features = ["fmt"], optional = true, workspace = true }
+# Cell widths of a Herdr 1 screen the VT painter draws (`vt_paint`).
+unicode-width  = { optional = true, workspace = true }
 ureq.workspace = true
 x509-parser    = { optional = true, workspace = true }
 
 # The host name for the CA's name and `HOSTNAME.local`.
 [target.'cfg(unix)'.dependencies]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Read the home volume without reusing cached capacity values.
+objc2 = { optional = true, workspace = true }
+objc2-foundation = { features = ["NSDictionary", "NSValue"], optional = true, workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # Assigns bot ACP child processes to a Windows Job Object so every descendant

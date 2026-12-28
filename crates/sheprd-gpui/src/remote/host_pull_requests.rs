@@ -8,7 +8,8 @@
 //! `sheprd-remote-control pull-requests`, which asks the daemon running
 //! there. Nothing is installed to ask: a host without the program, with one
 //! too old to know the verb, or without a daemon prints nothing, and its
-//! rows keep this computer's own lookups. Windows copy each fresh report
+//! rows keep this computer's own lookups. So do those of a host whose report
+//! nothing keeps current (`PullRequests::stands`). Windows copy each fresh report
 //! into the pull request store (`apply`).
 
 pub(crate) mod apply;
@@ -206,32 +207,65 @@ impl HostPullRequests {
         if let Err(error) = &answer {
             tracing::debug!(id, %error, "Could not read a device's pull requests");
         }
-        cx.update_global::<Self, _>(|this, _| {
-            let link = this.links.entry(id.to_owned()).or_default();
-            link.running = false;
-            link.quiet = matches!(answer, Ok(None));
-            match answer {
-                Ok(Some(shown)) => {
-                    let shown = match this.reports.get(id) {
-                        Some(old) if *old.shown == shown => old.shown.clone(),
-                        _ => Arc::new(shown),
-                    };
-                    this.reports.insert(
+        let now = Instant::now();
+        let windows = cx.update_global::<Self, _>(|this, _| this.accept(id, answer, now));
+        if windows.is_empty() {
+            crate::redraw::count(cx, "skip.remote_pr");
+        }
+        for window in windows {
+            crate::redraw::count(cx, "request.remote_pr");
+            cx.notify(window);
+        }
+    }
+
+    /// Renew freshness even when the badges and uncommitted file counts
+    /// match. Only a changed report needs to wake windows using this host.
+    fn accept(
+        &mut self,
+        id: &str,
+        answer: Result<Option<PullRequests>, Error>,
+        now: Instant,
+    ) -> Vec<EntityId> {
+        let link = self.links.entry(id.to_owned()).or_default();
+        link.running = false;
+        link.quiet = matches!(answer, Ok(None));
+        // A report nothing there keeps current would hide the pull requests
+        // this computer can read itself.
+        let answer = answer.map(|shown| shown.filter(PullRequests::stands));
+        let changed = match answer {
+            Ok(Some(shown)) => {
+                if let Some(old) = self.reports.get_mut(id)
+                    && *old.shown == shown
+                {
+                    let stale = now.saturating_duration_since(old.at) >= FRESH;
+                    old.at = now;
+                    stale
+                } else {
+                    self.reports.insert(
                         id.to_owned(),
                         Report {
-                            at: Instant::now(),
-                            shown,
+                            at: now,
+                            shown: Arc::new(shown),
                         },
                     );
+                    true
                 }
-                Ok(None) => {
-                    this.reports.remove(id);
-                }
-                // A failed ask keeps the last report until it goes stale.
-                Err(_) => {}
             }
-        });
-        cx.refresh_windows();
+            Ok(None) => self.reports.remove(id).is_some(),
+            // The per-window poll handles expiry even if every ask fails.
+            Err(_) => false,
+        };
+        if !changed {
+            return Vec::new();
+        }
+        self.windows
+            .iter()
+            .filter(|(_, reach)| {
+                reach.targets.contains_key(id)
+                    && now.saturating_duration_since(reach.at) < WINDOW_SILENCE
+            })
+            .map(|(window, _)| *window)
+            .collect()
     }
 
     #[cfg(test)]

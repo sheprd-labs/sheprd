@@ -101,9 +101,38 @@ fn machine_type_and_screenshot_and_agent_take_their_words() {
         machine(&["machine", "type", "vm", "hello there"]),
         MachineCommand::Type {
             name: "vm".to_owned(),
-            text: "hello there".to_owned(),
+            text: Some("hello there".to_owned()),
         }
     );
+    for args in [
+        ["machine", "type", "vm", "--stdin"],
+        ["machine", "type", "--stdin", "vm"],
+    ] {
+        assert_eq!(
+            machine(&args),
+            MachineCommand::Type {
+                name: "vm".to_owned(),
+                text: None,
+            }
+        );
+    }
+    // Text on the command line or piped in, never both nor neither. It
+    // may be a secret, so the error for both does not repeat it.
+    for text in ["secret", "-secret"] {
+        assert_eq!(
+            LaunchOptions::parse(["machine", "type", "vm", text, "--stdin"]).unwrap_err(),
+            CliError::Conflicting("TEXT", "--stdin")
+        );
+    }
+    for bad in [
+        &["machine", "type", "vm"][..],
+        &["machine", "type", "--stdin"],
+    ] {
+        assert!(
+            LaunchOptions::parse(bad.iter().copied()).is_err(),
+            "{bad:?}"
+        );
+    }
     assert_eq!(
         machine(&["machine", "screenshot", "vm", "shot.png"]),
         MachineCommand::Screenshot {
@@ -115,6 +144,81 @@ fn machine_type_and_screenshot_and_agent_take_their_words() {
         machine(&["machine", "agent", "vm"]),
         MachineCommand::Agent {
             name: "vm".to_owned()
+        }
+    );
+}
+
+#[test]
+fn machine_scroll_drag_move_and_wait_parse_including_negative_deltas_and_host() {
+    assert_eq!(
+        machine(&["machine", "scroll", "vm", "100", "200", "0", "-5"]),
+        MachineCommand::Scroll {
+            name: "vm".to_owned(),
+            x: 100,
+            y: 200,
+            delta_x: 0,
+            delta_y: -5,
+        }
+    );
+    assert_eq!(
+        machine(&[
+            "machine", "--host", "studio", "scroll", "vm", "50", "60", "-3", "4"
+        ]),
+        MachineCommand::On {
+            host: "studio".to_owned(),
+            command: Box::new(MachineCommand::Scroll {
+                name: "vm".to_owned(),
+                x: 50,
+                y: 60,
+                delta_x: -3,
+                delta_y: 4,
+            }),
+        }
+    );
+    assert!(LaunchOptions::parse(["machine", "scroll", "vm", "10", "20", "0", "0"]).is_err());
+    assert!(LaunchOptions::parse(["machine", "scroll", "vm", "10", "20", "0", "101"]).is_err());
+    assert_eq!(
+        machine(&["machine", "drag", "--right", "vm", "10", "20", "300", "400"]),
+        MachineCommand::Drag {
+            name: "vm".to_owned(),
+            from_x: 10,
+            from_y: 20,
+            to_x: 300,
+            to_y: 400,
+            button: MachineButton::Right,
+        }
+    );
+    assert_eq!(
+        machine(&["machine", "move", "vm", "320", "240"]),
+        MachineCommand::Move {
+            name: "vm".to_owned(),
+            x: 320,
+            y: 240,
+        }
+    );
+    assert_eq!(
+        machine(&["machine", "wait", "vm"]),
+        MachineCommand::Wait {
+            name: "vm".to_owned(),
+            timeout: 10,
+        }
+    );
+    assert_eq!(
+        machine(&[
+            "machine",
+            "--host",
+            "studio",
+            "wait",
+            "vm",
+            "--timeout",
+            "25"
+        ]),
+        MachineCommand::On {
+            host: "studio".to_owned(),
+            command: Box::new(MachineCommand::Wait {
+                name: "vm".to_owned(),
+                timeout: 25,
+            }),
         }
     );
 }

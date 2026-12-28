@@ -9,6 +9,7 @@
 
 pub mod arrival;
 pub mod carry;
+mod chat;
 mod core;
 pub(crate) use core::is_shell;
 mod credentials;
@@ -16,6 +17,7 @@ pub mod error;
 mod fresh;
 mod git;
 mod host;
+pub mod ignored;
 pub mod job;
 pub mod launch;
 mod layout;
@@ -25,6 +27,7 @@ pub mod remote;
 mod sessions;
 mod terminals;
 mod tmux;
+pub mod unattended;
 pub use sheprd_client::herdr::snapshot;
 mod warning;
 
@@ -37,7 +40,9 @@ pub use {
     },
     git::resolve_commit,
     host::{Host, installed_programs_script},
-    job::{HostRepositories, Keeping, Landed, Place, Retired, Source, open_repositories},
+    job::{
+        ChatArrival, HostRepositories, Keeping, Landed, Place, Retired, Source, open_repositories,
+    },
     launch::AgentKind,
     marks::{Mark, Marks},
     snapshot::{
@@ -57,6 +62,7 @@ pub use {
 /// The host Teleport, fan-out, and dispatch script for an endpoint, if they
 /// can: each drives the endpoint's session through `herdr_cli`, which cannot
 /// reach a development session.
+#[track_caller]
 pub fn host_for(target: &sheprd_client::ConnectTarget) -> error::Result<Host> {
     let host = Host::new(target)?;
     if !host.scripts_herdr() {

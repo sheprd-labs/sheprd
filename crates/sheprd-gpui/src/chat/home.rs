@@ -28,8 +28,7 @@ pub(super) struct Place {
 impl ChatPane {
     pub(super) fn shows_home(&self) -> bool {
         let transcript = self.session.transcript();
-        self.target.is_local()
-            && self.session.synced()
+        self.session.synced()
             && self.input() == ChatInput::Composer
             && matches!(transcript.status, Status::Starting | Status::Idle)
             && transcript.auth.is_none()
@@ -73,6 +72,9 @@ fn handoff(path: &Path, branch: Option<&str>) -> Option<(i64, String)> {
 #[derive(Default)]
 pub(super) struct Cache {
     jobs: Vec<launch::Job>,
+    /// The task of the chat being started, which gets it as its first
+    /// prompt. Scoped to the synchronous spawn, like `Chats::creator`.
+    pub(super) task: Option<String>,
     checkouts: HashMap<PathBuf, Read<Option<Project>>>,
     recent: HashMap<PathBuf, Read<Vec<Resumable>>>,
 }
@@ -121,6 +123,9 @@ fn begin<T: Default>(cache: &mut HashMap<PathBuf, Read<T>>, key: &Path) -> bool 
 
 impl SheprdWindow {
     pub(in crate::chat) fn home_project(&self, chat: &ChatPane) -> Option<&Project> {
+        if !chat.target.is_local() {
+            return None;
+        }
         let dir = self.pane_folder(&chat.target.pane_id)?;
         self.chats.home.checkouts.get(&dir)?.value.as_ref()
     }
@@ -134,7 +139,11 @@ impl SheprdWindow {
     }
 
     pub(crate) fn poll_chat_home(&mut self, pane_id: &str, cx: &mut Context<Self>) {
-        if !self.chats.pane(pane_id).is_some_and(ChatPane::shows_home) {
+        if !self
+            .chats
+            .pane(pane_id)
+            .is_some_and(|pane| pane.target.is_local() && pane.shows_home())
+        {
             return;
         }
         let Some(dir) = self.pane_folder(pane_id) else {

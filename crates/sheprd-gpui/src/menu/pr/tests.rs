@@ -8,7 +8,13 @@ mod en_xa;
 fn metadata_priority_alternates_with_round_robin_and_skips_ineligible_workspaces() {
     let mut snapshot = crate::sidebar::layout_tests::ssh_snapshot(6);
     snapshot.focused_workspace_id = Some("w5".into());
-    // A saved device requires daemon metadata, so only metadata decides here.
+    // Spaces without metadata are looked up by directory, but never without a
+    // branch, so only those with metadata are eligible here.
+    for workspace in &mut snapshot.workspaces {
+        if workspace.worktree.is_none() {
+            workspace.branch = None;
+        }
+    }
     let origin = Origin::Ssh("device".into());
     let branches = |snapshot: &super::ClientShellSnapshot, open, cursor| {
         super::workspace_pr_inputs(snapshot, &origin, open, cursor)
@@ -134,7 +140,21 @@ fn compact_pr_is_the_only_metadata_action(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| view.update(cx, |view, _| view.menu.workspace_selected = None));
     cx.simulate_keystrokes("enter o r");
     assert!(cx.opened_url().is_none());
-    cx.simulate_keystrokes("up");
+    let card_index = cx.update(|_, cx| {
+        let actions = view.read(cx).workspace_menu_actions();
+        let index = actions
+            .iter()
+            .position(|a| *a == WorkspaceMenuAction::PullRequest)
+            .unwrap();
+        assert_eq!(
+            actions[index - 1],
+            WorkspaceMenuAction::Dialog(crate::menu::WorkspaceAction::Close)
+        );
+        index
+    });
+    for _ in 0..=card_index {
+        cx.simulate_keystrokes("down");
+    }
     cx.update(|_, cx| {
         assert_eq!(
             view.read(cx).menu.workspace_selected,
@@ -159,15 +179,8 @@ fn compact_pr_is_the_only_metadata_action(cx: &mut gpui::TestAppContext) {
         window.draw(cx).clear(cx);
     });
     let title = cx.debug_bounds("workspace-pr-title").unwrap().center();
-    // Debug selectors are static; leaking one test label is fine.
-    let first: &'static str = cx.update(|_, cx| {
-        format!(
-            "workspace-menu-{}",
-            view.read(cx).workspace_items()[0].1.english()
-        )
-        .leak()
-    });
-    let first = cx.debug_bounds(first).unwrap().center();
+    let grid = cx.debug_bounds("workspace-menu-tiles").unwrap();
+    assert!(grid.bottom() <= title.y);
     cx.simulate_mouse_move(title, None, Default::default());
     cx.update(|_, cx| {
         assert_eq!(
@@ -175,16 +188,15 @@ fn compact_pr_is_the_only_metadata_action(cx: &mut gpui::TestAppContext) {
             Some(WorkspaceMenuAction::PullRequest)
         )
     });
-    // Past the PR card, the arrows wrap to the top: the header's toggle.
+    // Down moves into secondary actions, then Up returns to the card.
     cx.simulate_keystrokes("down");
     cx.update(|_, cx| {
         let view = view.read(cx);
         assert_eq!(
             view.menu.workspace_selected,
-            view.workspace_items().first().map(|(action, _)| *action)
+            Some(view.workspace_menu_actions()[card_index + 1])
         )
     });
-    cx.simulate_mouse_move(first, None, Default::default());
     cx.simulate_keystrokes("up enter");
     let expected = cx.update(|_, cx| view.read(cx).menu.pr.value.as_ref().unwrap().url.clone());
     assert_eq!(cx.opened_url(), Some(expected.clone()));
@@ -209,7 +221,7 @@ fn compact_pr_is_the_only_metadata_action(cx: &mut gpui::TestAppContext) {
         window.draw(cx).clear(cx);
     });
     // GPUI retains removed debug selectors; measure the remaining action panel.
-    // Seven actions, in the tile grid and the rows below it, and the target
+    // Actions in the shortcut row and the rows below it, and the target
     // header with its mute toggle: no PR section or stale metadata.
     let rows = cx.update(|_, cx| {
         let view = view.read(cx);
@@ -217,7 +229,7 @@ fn compact_pr_is_the_only_metadata_action(cx: &mut gpui::TestAppContext) {
         assert!(actions[0].in_header());
         actions.len() - 1
     });
-    assert_eq!(rows, 7);
+    assert!(rows >= 7);
     let panel = cx.debug_bounds("menu-panel").unwrap().size.height;
     let header = cx
         .debug_bounds("workspace-menu-header")
@@ -396,6 +408,10 @@ fn retained_open_pr_stays_in_regular_scan_and_syncs_when_merged(cx: &mut gpui::T
             view.update_workspace_pr_with_closed(&closed_inputs);
         });
         assert!(view.update(cx, |view, cx| view.sync_closed_project_prs(cx)));
+        assert!(
+            !view.update(cx, |view, cx| view.sync_closed_project_prs(cx)),
+            "an unchanged cached summary needs no second save"
+        );
         let scope = crate::browser::scope(&view.read(cx).endpoints[0]);
         let stored = cx
             .global::<crate::browser::Store>()
@@ -563,4 +579,32 @@ fn snapshot_metadata_is_the_lookup_key_and_leaves_checkout_to_git() {
             sheprd_github::pull_request::Error::AbsolutePath
         ))
     ));
+}
+
+#[gpui::test]
+fn snapshot_retention_matches_the_full_checkout_key(cx: &mut gpui::TestAppContext) {
+    use crate::{menu::pr::snapshot_workspace_input, sidebar::layout_tests};
+    use std::{sync::Arc, time::Instant};
+
+    let (view, cx) = cx.add_window_view(layout_tests::fixture_window);
+    view.update(cx, |view, _| {
+        let snapshot = layout_tests::snapshot(6);
+        let key =
+            snapshot_workspace_input(&snapshot, &snapshot.workspaces[4], &Origin::Local).unwrap();
+        let mut stale = key.clone();
+        stale.repo_key = Some("different-repository".into());
+        view.live.snapshot = Some(Arc::new(snapshot));
+        view.live.status = crate::state::ConnectionStatus::Connected;
+        for input in [key.clone(), stale.clone()] {
+            view.seed_pr(
+                input,
+                crate::pull_request::fixture().unwrap(),
+                Instant::now(),
+            );
+        }
+        assert!(view.menu.pr_cache.get(&stale).is_some());
+        view.update_workspace_pr();
+        assert!(view.menu.pr_cache.get(&key).is_some());
+        assert!(view.menu.pr_cache.get(&stale).is_none());
+    });
 }

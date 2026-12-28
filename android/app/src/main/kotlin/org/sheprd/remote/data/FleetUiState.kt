@@ -6,6 +6,7 @@ import org.sheprd.fleetlog.HostLink
 import org.sheprd.github.ComputerWorkspaces
 import org.sheprd.github.ConfirmedMerges
 import org.sheprd.github.IssueLists
+import org.sheprd.github.GitHubPullSummary
 import org.sheprd.github.PullRequestLists
 import org.sheprd.model.ChatItem
 import org.sheprd.model.ChatSnapshot
@@ -36,6 +37,8 @@ data class MachineState(
     val activeOrigin: String? = null,
     val home: Home? = null,
     val diagnostic: String? = null,
+    /** Whether the computer has sent this home since it last connected. */
+    val homeLive: Boolean = false,
 ) {
     val presentedStatus: MachineLinkState
         get() = if (home?.needsUpdate == true) MachineLinkState.OUTDATED else status
@@ -82,8 +85,13 @@ data class ChatViewState(
 data class TermViewState(
     val key: PaneKey,
     val screen: TermScreen? = null,
+    /** The size this phone asked the terminal to take, kept for resubscribing. */
     val size: TermSize? = null,
     val problem: String? = null,
+    /** Whether the computer has sent this screen since it last connected. */
+    val live: Boolean = false,
+    /** When this phone last asked for the screen (`SystemClock.elapsedRealtime`), which times the wait for it. */
+    val askedAtMs: Long = 0,
 )
 
 sealed class PairingState {
@@ -105,6 +113,8 @@ data class FleetUiState(
     val postingHosts: Set<String> = emptySet(),
     val merges: ConfirmedMerges = ConfirmedMerges(),
     val pullRequests: PullRequestLists? = null,
+    /** Pull requests read by address, by id: those a chat mentions, which the lists may not hold. */
+    val mentionedPulls: Map<String, GitHubPullSummary> = emptyMap(),
     val pullRequestsLoading: Boolean = false,
     val pullRequestsError: String? = null,
     val issues: IssueLists? = null,
@@ -112,6 +122,11 @@ data class FleetUiState(
     val issuesError: String? = null,
     val pendingFavorites: PendingFavorites<PaneKey> = PendingFavorites(),
 ) {
+    /** Every pull request known by address, the freshest read first. */
+    val knownPulls: List<GitHubPullSummary> by lazy(LazyThreadSafetyMode.NONE) {
+        mentionedPulls.values + pullRequests?.mine.orEmpty() + pullRequests?.reviewRequested.orEmpty()
+    }
+
     val hasComputers: Boolean get() = machines.isNotEmpty()
     val waitingCount: Int by lazy(LazyThreadSafetyMode.NONE) {
         machines.sumOf { it.home?.waiting ?: 0 }

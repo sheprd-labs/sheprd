@@ -78,6 +78,28 @@ impl Drop for Permit {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Removal {
+    Banned,
+    Revoked,
+}
+
+impl Hub {
+    pub(super) fn remove_listeners(
+        &self,
+        state: &mut super::State,
+        routes: Vec<RouteId>,
+        reason: Removal,
+    ) {
+        for route in routes {
+            if let Some(listener) = state.remove_listener(&route) {
+                let _ = listener.removed.send(reason);
+                self.metrics.lower(Gauge::Listeners);
+            }
+        }
+    }
+}
+
 /// A route's listener, until dropped or replaced.
 #[derive(Debug)]
 pub struct Registration {
@@ -87,6 +109,7 @@ pub struct Registration {
     hub: Arc<Hub>,
     /// Dials for this listener; ends when another replaces it.
     pub incoming: mpsc::Receiver<Incoming>,
+    pub(crate) removed: oneshot::Receiver<Removal>,
     /// Its messages about who may dial, limited.
     messages: Mutex<(Limiter<()>, Instant)>,
     pub route: RouteId,
@@ -96,7 +119,7 @@ impl Registration {
     pub(super) fn new(
         hub: Arc<Hub>,
         (generation, address): (u64, IpAddr),
-        incoming: mpsc::Receiver<Incoming>,
+        (incoming, removed): (mpsc::Receiver<Incoming>, oneshot::Receiver<Removal>),
         route: RouteId,
     ) -> Self {
         Self {
@@ -104,6 +127,7 @@ impl Registration {
             generation,
             hub,
             incoming,
+            removed,
             messages: Mutex::new((Limiter::bounded(MESSAGES, 1), Instant::now())),
             route,
         }
@@ -201,6 +225,9 @@ pub struct Slot {
     pub(super) route: RouteId,
     /// A web visitor's: counted against the route's web room, with no key.
     pub(super) web: bool,
+    /// A webhook's, whose dialer stands for the computer it is for: it counts
+    /// toward that address's sessions, but what it carries was sent by neither.
+    pub(crate) hook: bool,
 }
 
 impl Slot {
@@ -219,6 +246,7 @@ impl Slot {
             pairing,
             route,
             web: false,
+            hook: false,
         }
     }
 
@@ -347,6 +375,18 @@ impl Session {
         self.ban.notified().await;
     }
 
+    /// Whether the dialer is a browser reaching a web share.
+    #[must_use]
+    pub fn is_web(&self) -> bool {
+        self.slot.web
+    }
+
+    /// Whether the relay dialed it for a webhook, so its dialer sent nothing.
+    #[must_use]
+    pub fn is_hook(&self) -> bool {
+        self.slot.hook
+    }
+
     /// The dialer's address, in full.
     #[must_use]
     pub fn dialer(&self) -> IpAddr {
@@ -378,5 +418,6 @@ impl Drop for Session {
         }
         drop(state);
         self.hub.metrics.lower(Gauge::Sessions);
+        self.hub.metrics.signals.session_closed(self.slot.web);
     }
 }

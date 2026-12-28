@@ -2,11 +2,15 @@
 //! forwarded ports, plan usage, load, Dependabot alerts, and automations.
 use serde::{Deserialize, Serialize};
 
+mod calls;
 mod capacity;
+mod rank;
+pub use calls::{CallTally, FeatureCalls, HostCalls};
 pub use capacity::{
     CAPACITY_MOST_STEPS, CAPACITY_SLOT_SECONDS, CAPACITY_SLOTS_PER_DAY, Capacity, CapacityHost,
     CapacityMetric, CapacityRange, CapacityReason, CapacityVerdict,
 };
+pub use rank::{HostRank, RankedHost, RepositoryState, TeleportBlock};
 
 /// How long a pull request's comments may take to load.
 pub const COMMENTS_WAIT_SECONDS: u64 = 20;
@@ -15,6 +19,8 @@ pub const FORWARD_WAIT_SECONDS: u64 = 20;
 /// How long `ports all` and `ports stop|pause|resume` may wait for a fresh
 /// scan of this computer.
 pub const LOCAL_PORTS_WAIT_SECONDS: u64 = 20;
+/// How long `host rank` may wait for every host's load.
+pub const RANK_WAIT_SECONDS: u64 = 10;
 /// How long `host pause|resume --tag` may wait for every device's pause write.
 pub const PAUSE_TAG_WAIT_SECONDS: u64 = 30;
 
@@ -23,6 +29,10 @@ pub const PAUSE_TAG_WAIT_SECONDS: u64 = 30;
 pub enum HostOp {
     /// The window's hosts and their connection status.
     List,
+    /// How many SSH commands each feature of the app ran on each host.
+    Calls,
+    /// The hosts the caller's worktree could move to, by the room each has.
+    Rank,
     /// Show `id` in the window, as choosing it in the sidebar does.
     Select {
         id: String,
@@ -184,6 +194,7 @@ impl HostOp {
             Self::OpenPort { .. } => FORWARD_WAIT_SECONDS,
             // A command waits for a fresh scan before it lists or asks.
             Self::LocalPorts | Self::SignalPort { .. } => LOCAL_PORTS_WAIT_SECONDS,
+            Self::Rank => RANK_WAIT_SECONDS,
             Self::PauseTag { .. } | Self::PauseAll { .. } => PAUSE_TAG_WAIT_SECONDS,
             _ => 0,
         }
@@ -472,6 +483,10 @@ pub enum Reply {
     Hosts {
         hosts: Vec<super::app::HostInfo>,
     },
+    Calls {
+        hosts: Vec<HostCalls>,
+    },
+    Rank(Box<HostRank>),
     Pr {
         pr: Option<Box<PrInfo>>,
         /// Why there is none to show, when it is not simply that the branch

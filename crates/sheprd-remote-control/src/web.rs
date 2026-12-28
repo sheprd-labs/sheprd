@@ -14,6 +14,7 @@ mod api;
 mod assets;
 pub(crate) mod attention;
 mod bots;
+mod byte_range;
 mod chat;
 mod chat_credit;
 pub(crate) mod delivery;
@@ -54,6 +55,7 @@ mod usage_activity;
 mod usage_card;
 mod usage_you;
 mod vault;
+mod vault_sync;
 pub(crate) mod workspace;
 
 pub(crate) use api::{NEW_CHAT_WAIT, check_new_workspace, parse_agent, valid_branch};
@@ -62,10 +64,9 @@ pub(crate) use fragments::folders;
 pub(crate) use indicators::{Indicators, Look};
 pub(crate) use log::report_limit;
 pub(crate) use origins::Origins;
-pub(crate) use pace::Typed;
+pub(crate) use pace::{OwnTyping, Pace, Typed};
 pub(crate) use recent_workspace::RecentWorkspaces;
 pub(crate) use render::{Folders, now_ms};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) use shared_files::attachment;
 pub(crate) use shortcuts::Shortcuts;
 pub(crate) use stream::Connected;
@@ -181,6 +182,7 @@ pub(crate) struct State {
         tokio::sync::watch::Sender<Arc<crate::control::browser_tabs::BrowserTabs>>,
     /// Active virtual machine sessions, as Sheprd last sent them.
     pub(crate) machines: tokio::sync::watch::Sender<Arc<crate::control::machines::MachineSessions>>,
+    pub(crate) host_sharing: crate::native::host_sharing::Mailbox,
     /// Phones' on-demand live VM frame asks, waiting for Sheprd.
     pub(crate) machine_frames: crate::native::machines::Mailbox,
     /// Active remote host displays & Android devices, as Sheprd last sent them.
@@ -218,6 +220,8 @@ pub(crate) struct State {
     pub(crate) usage: usage::Store,
     /// Agents' secret requests, and what phones answered them with.
     pub(crate) vault: crate::vault::Vault,
+    /// Sealed vault updates waiting for their recipients.
+    pub(crate) vault_sync: crate::vault_sync::Outbox,
 }
 
 impl State {
@@ -286,6 +290,7 @@ pub(crate) type Shared = Arc<State>;
 pub(crate) fn router(state: Shared) -> Router {
     Router::new()
         .merge(bots::routes())
+        .merge(crate::native::host_sharing::routes())
         .merge(workspace_files())
         .route("/", get(assets::shell))
         .route("/board", get(assets::shell))
@@ -543,6 +548,7 @@ pub(crate) fn router(state: Shared) -> Router {
             post(vault::remove).layer(DefaultBodyLimit::max(crate::control::vault::MAX_BODY)),
         )
         .route("/api/v2/vault/requests", get(vault::requests))
+        .merge(vault_sync::routes())
         .route(
             "/api/v2/continuations",
             post(crate::native::continuation::handle).layer(DefaultBodyLimit::max(8192)),
@@ -868,6 +874,8 @@ pub(crate) enum ApiError {
     UsageYou(#[from] usage_you::Error),
     #[error(transparent)]
     Vault(#[from] crate::vault::Error),
+    #[error(transparent)]
+    VaultSync(#[from] crate::vault_sync::Error),
     // keep-sorted end
 }
 
@@ -929,6 +937,8 @@ impl IntoResponse for ApiError {
                 ),
             ) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Fleet(error) => fleet_status(error),
+            Self::VaultSync(error) if error.is_request() => StatusCode::BAD_REQUEST,
+            Self::VaultSync(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Update(update::Error::AppClosed) => StatusCode::CONFLICT,
             Self::App(crate::app::Error::Favorites(_)) => StatusCode::BAD_REQUEST,
             // An offer this computer cannot keep, such as a bad address or

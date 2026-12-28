@@ -213,43 +213,56 @@ impl SheprdWindow {
                             self.dispatch_keeper(&endpoint.id),
                         ))
             })
-            .map(|(index, endpoint)| {
-                let snapshot = self.dispatch_snapshot(index);
-                let host = Host::of(&crate::browser::scope(endpoint));
-                let kept = (self.dispatch_keeps(&endpoint.id)
-                    && (Some(index) == self.core_host()
-                        || self.core_terminals.is_connected(&host)))
-                .then(|| self.kept_repositories(index));
-                // Of cloud machines, only Azure's load is probed to rank by.
-                let load = crate::usage::Host::load_of(&endpoint.connection.target)
-                    .and_then(|host| self.system_load.get(&host))
-                    .and_then(|reading| reading.latest())
-                    .map(|sample| Load {
-                        cpu: sample.cpu,
-                        cores: sample.cores,
-                        load5: sample.load.map(|load| load[1]),
-                        memory: sample.memory.map(|memory| memory.percent()),
-                    });
-                Candidate {
-                    endpoint_id: endpoint.id.clone(),
-                    label: endpoint.label.clone(),
-                    online: if self.dispatch_keeps(&endpoint.id) {
-                        kept.is_some()
-                    } else {
-                        snapshot.is_some()
-                    },
-                    current: index == self.selected_endpoint,
-                    load,
-                    // Agents in Herdr's panes and in the host's herdr-core.
-                    working: snapshot.map_or(0, working).saturating_add(
-                        self.core_terminals
-                            .working(&Host::of(&crate::browser::scope(endpoint))),
-                    ),
-                    repository: repository(snapshot, kept.as_deref(), repo),
-                    picks: history.map_or(0, |history| history.picks(repo, &endpoint.id)),
-                }
-            })
+            .map(|(index, _)| self.candidate_at(index, self.selected_endpoint, repo, history))
             .collect()
+    }
+
+    /// The host at `index` as a place for a checkout of `repo` whose work is
+    /// on the host at `source`.
+    pub(super) fn candidate_at(
+        &self,
+        index: usize,
+        source: usize,
+        repo: &str,
+        history: Option<&History>,
+    ) -> Candidate {
+        let endpoint = &self.endpoints[index];
+        let snapshot = self.dispatch_snapshot(index);
+        let host = Host::of(&crate::browser::scope(endpoint));
+        let kept = (self.dispatch_keeps(&endpoint.id)
+            && (Some(index) == self.core_host() || self.core_terminals.is_connected(&host)))
+        .then(|| self.kept_repositories(index));
+        Candidate {
+            endpoint_id: endpoint.id.clone(),
+            label: endpoint.label.clone(),
+            online: if self.dispatch_keeps(&endpoint.id) {
+                kept.is_some()
+            } else {
+                snapshot.is_some()
+            },
+            current: index == source,
+            load: self.host_load(index),
+            // Agents in Herdr's panes and in the host's herdr-core.
+            working: snapshot.map_or(0, working).saturating_add(
+                self.core_terminals
+                    .working(&Host::of(&crate::browser::scope(endpoint))),
+            ),
+            repository: repository(snapshot, kept.as_deref(), repo),
+            picks: history.map_or(0, |history| history.picks(repo, &endpoint.id)),
+        }
+    }
+
+    /// The latest load sample of the host at `index`.
+    pub(super) fn host_load(&self, index: usize) -> Option<Load> {
+        // Of cloud machines, only Azure's load is probed to rank by.
+        let host = crate::usage::Host::load_of(&self.endpoints[index].connection.target)?;
+        let sample = self.system_load.get(&host)?.latest()?;
+        Some(Load {
+            cpu: sample.cpu,
+            cores: sample.cores,
+            load5: sample.load.map(|load| load[1]),
+            memory: sample.memory.map(|memory| memory.percent()),
+        })
     }
 
     /// Providers that can make a new machine for a dispatch from the shown
@@ -285,12 +298,31 @@ impl SheprdWindow {
         repo_key: &str,
         repo_label: &str,
     ) -> Option<FreshOrigin> {
-        let selected = &self.endpoints[self.selected_endpoint];
         let keeper = if self.is_kept_workspace(workspace_id) {
             sheprd_session::Keeper::App
         } else {
             sheprd_session::Keeper::Herdr1
         };
+        self.dispatch_origin_at(
+            self.selected_endpoint,
+            keeper,
+            workspace_id,
+            repo_key,
+            repo_label,
+        )
+    }
+
+    /// [`Self::dispatch_origin`] on the host at `index`, shown or not, from
+    /// a workspace `keeper` keeps.
+    pub(crate) fn dispatch_origin_at(
+        &self,
+        index: usize,
+        keeper: sheprd_session::Keeper,
+        workspace_id: &str,
+        repo_key: &str,
+        repo_label: &str,
+    ) -> Option<FreshOrigin> {
+        let selected = self.endpoints.get(index)?;
         Some(FreshOrigin {
             place: Place {
                 endpoint_id: selected.id.clone(),
@@ -361,9 +393,15 @@ impl SheprdWindow {
         })
     }
 
-    /// Whether a host picker is open, so every host's load must be sampled
-    /// even with the CPU display off.
+    /// Whether a host picker is open or a command ranks hosts, so every
+    /// host's load must be sampled even with the CPU display off.
     pub(crate) fn dispatch_sampling(&self) -> bool {
+        self.picking_host() || self.system_load.demanded(Instant::now())
+    }
+
+    /// Whether the person has a host picker open, which also joins every
+    /// host's core. A command only reads: joining can start a core.
+    pub(crate) fn picking_host(&self) -> bool {
         self.menu.dispatch.is_some()
             || self.menu.worktree_hosts().is_some()
             || self.home_hosts_open()

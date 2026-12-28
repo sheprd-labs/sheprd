@@ -25,6 +25,7 @@ fn git(dir: &Path, args: &[&str]) -> bool {
     sheprd_client::new_command("git")
         .current_dir(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -97,6 +98,61 @@ async fn a_new_workspace_in_a_kept_folder_joins_that_workspace() {
     let spaces = shared(&fake);
     assert_eq!(spaces.workspaces().len(), 1);
     assert_eq!(spaces.tabs_of("space-a").count(), 2);
+    drop((hub, source));
+    fake.server.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_phones_new_chat_and_terminal_get_tabs_in_the_kept_workspace_they_join() {
+    for chat in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, fake) = fake_sharing(dir.path(), Some(document()), vec![record("t1")]);
+        let mut hub = Hub::offline_in(source.poll().unwrap(), None, None);
+        hub.core = Some(source.clone());
+        hub.program = Some(PathBuf::from("/bin/sheprd-acp"));
+        let title = if chat {
+            hub.start_chat("space-a", Agent::Claude, None)
+                .await
+                .unwrap();
+            Agent::Claude.display_name()
+        } else {
+            hub.new_terminal("space-a").await.unwrap();
+            "Terminal"
+        };
+        // Still labelled for desktops that do not read the document.
+        let run = started(&fake);
+        assert_eq!(
+            run["params"]["labels"][sheprd_session::WORKSPACE_LABEL],
+            "space-a"
+        );
+        let spaces = shared(&fake);
+        let tabs: Vec<_> = spaces.tabs_of("space-a").collect();
+        assert_eq!(tabs.len(), 2, "beside the tab it had");
+        assert_eq!(tabs[1].title, title);
+        assert_eq!(tabs[1].panes.terminals()[0].as_str(), "t9");
+        drop((hub, source));
+        fake.server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_new_chat_in_a_workspace_the_document_does_not_keep_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, fake) = fake_sharing(dir.path(), Some(document()), vec![record("t1")]);
+    let mut layout = source.poll().unwrap();
+    let mut other = layout.workspace("space-a").unwrap().clone();
+    other.id = "w9".into();
+    layout.workspaces.push(other);
+    let mut hub = Hub::offline_in(layout, None, None);
+    hub.core = Some(source.clone());
+    hub.program = Some(PathBuf::from("/bin/sheprd-acp"));
+    hub.start_chat("w9", Agent::Claude, None).await.unwrap();
+    let run = started(&fake);
+    assert_eq!(
+        run["params"]["labels"][sheprd_session::WORKSPACE_LABEL],
+        "w9"
+    );
+    assert_eq!(lock(&fake.docs)[DOC], (document(), 1));
     drop((hub, source));
     fake.server.join().unwrap();
 }

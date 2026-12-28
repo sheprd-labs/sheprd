@@ -9,10 +9,64 @@ use crate::i18n::fl;
 use sheprd_chat_protocol::{
     Author, EntryId, EntryKind, Status, Transcript, TurnEnd,
     directive::{self, Directive},
-    next_step::{collect, next_line},
+    next_step::{MAX_NEXT_STEPS, Question, collect, next_line},
+    run_step,
 };
-use sheprd_remote_control::control::recommendations::Recommendations;
+use sheprd_remote_control::control::recommendations::{Hint, Recommendations};
 use sheprd_remote_control::control::shortcuts::TextShortcuts;
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub(crate) dismissed: Option<EntryId>,
+    pub(crate) hidden_hints: Vec<String>,
+    pub(super) draft: Option<Draft>,
+}
+
+/// Only an unchanged draft assembled from this reply keeps the other chips open.
+pub(super) struct Draft {
+    pub(super) entry: EntryId,
+    pub(super) text: String,
+    picked: Vec<String>,
+    hints: Vec<String>,
+}
+
+impl State {
+    /// Hide the answered offer before the submitted prompt reaches the transcript.
+    pub(super) fn submitted(&mut self, text: &str) {
+        if let Some(draft) = self.draft.take().filter(|draft| draft.text == text) {
+            self.dismissed = Some(draft.entry);
+            self.hidden_hints = draft.hints;
+        }
+    }
+}
+
+impl Draft {
+    pub(super) fn remaining(&self, chip: &Chip) -> bool {
+        !self.picked.contains(&chip.text)
+    }
+
+    pub(super) fn add(
+        previous: Option<&Self>,
+        entry: EntryId,
+        chips: &[Chip],
+        hints: Vec<String>,
+    ) -> Self {
+        let mut picked = previous
+            .map(|draft| draft.picked.clone())
+            .unwrap_or_default();
+        for chip in chips {
+            if !picked.contains(&chip.text) {
+                picked.push(chip.text.clone());
+            }
+        }
+        Self {
+            entry,
+            text: picked.join("\n"),
+            picked,
+            hints,
+        }
+    }
+}
 
 /// The suggestions a chat offers, main first, and the agent message they
 /// came with, which dismissing them is remembered by.
@@ -21,6 +75,9 @@ pub(crate) struct Offer {
     /// The offer is the one chip to continue with, drawn over the send
     /// button rather than as the agent's suggestions.
     pub(crate) continues: bool,
+    /// The reply ends with a question, so its suggestions are the answers
+    /// to it and come ahead of the live ones.
+    pub(crate) answers: bool,
     pub(crate) entry: EntryId,
     pub(crate) steps: Vec<String>,
 }
@@ -34,6 +91,9 @@ pub(crate) struct Chip {
     pub(crate) text: String,
     /// The text shortcut it names, whose use a click counts.
     pub(crate) shortcut: Option<String>,
+    /// The command a click runs in place of sending `text`
+    /// ([`run_step`]).
+    pub(crate) run: Option<String>,
 }
 
 /// `steps` as chips: one in words as it is, one naming a text shortcut
@@ -45,8 +105,10 @@ pub(crate) fn chips(steps: Vec<String>, shortcuts: &TextShortcuts) -> Vec<Chip> 
         .into_iter()
         .filter_map(|step| {
             if sheprd_chat_protocol::shortcut_hint::shortcut_id(&step).is_none() {
+                let run = run_step::parse(&step);
                 return Some(Chip {
-                    label: step.clone(),
+                    label: run.map_or_else(|| step.clone(), |run| run.label.to_owned()),
+                    run: run.map(|run| run.line.to_owned()),
                     text: step,
                     shortcut: None,
                 });
@@ -56,6 +118,7 @@ pub(crate) fn chips(steps: Vec<String>, shortcuts: &TextShortcuts) -> Vec<Chip> 
                 label: shortcut.label(),
                 text: shortcut.text.clone(),
                 shortcut: Some(shortcut.id.clone()),
+                run: None,
             })
         })
         .collect()
@@ -93,13 +156,44 @@ pub(crate) fn steps(text: &str) -> Vec<String> {
     }))
 }
 
+/// Whether `text`, an agent's reply, ends with a question ([`Question`]),
+/// skipping code fences, including one opened beside a bubble's name.
+pub(crate) fn asks(text: &str) -> bool {
+    if !text.contains(['?', '\u{ff1f}']) {
+        return false;
+    }
+    let mut fence: Option<Fence<'_>> = None;
+    let mut question = Question::default();
+    for line in text.lines() {
+        if let Some(open) = &fence {
+            if open.closes(line) {
+                fence = None;
+            }
+            question.code();
+            continue;
+        }
+        fence = Fence::open(line);
+        if fence.is_none()
+            && let Some(Directive::Bubble(opening)) = directive::line(line)
+            && !opening.closed
+        {
+            fence = Fence::open(opening.text);
+        }
+        if fence.is_some() {
+            question.code();
+        } else {
+            question.line(line);
+        }
+    }
+    question.asks()
+}
+
 /// The suggestions `transcript` offers: the last agent message's, when
 /// nothing was said after it, the turn is over with nothing waiting on the
 /// person, and it is not the one `dismissed`. An agent that took over
 /// and has not had a prompt since offers one to continue with, as it is
 /// handed the conversation only with a prompt, and so does a turn the
-/// person stopped, in case they did not mean to. The composer offers them
-/// only while empty.
+/// person stopped, in case they did not mean to.
 #[cfg(test)]
 pub(crate) fn offer(transcript: &Transcript, dismissed: Option<EntryId>) -> Option<Offer> {
     eligible(transcript, dismissed, false)
@@ -129,6 +223,7 @@ fn eligible(transcript: &Transcript, dismissed: Option<EntryId>, live: bool) -> 
                 };
                 return (live || !steps.is_empty()).then_some(Offer {
                     continues: false,
+                    answers: !steps.is_empty() && asks(text),
                     entry: entry.id,
                     steps,
                 });
@@ -157,6 +252,7 @@ fn eligible(transcript: &Transcript, dismissed: Option<EntryId>, live: bool) -> 
 fn continuing(entry: EntryId, dismissed: Option<EntryId>) -> Option<Offer> {
     (Some(entry) != dismissed).then(|| Offer {
         continues: true,
+        answers: false,
         entry,
         steps: vec![fl!("chat-next-continue")],
     })
@@ -228,23 +324,41 @@ pub(crate) fn current(
     if offer.continues {
         return Some((offer, agent));
     }
-    let mut result = live_chips(live, hidden, shortcuts);
-    for chip in agent {
-        if result.len() == sheprd_chat_protocol::next_step::MAX_NEXT_STEPS {
-            break;
-        }
+    let same = |hint: &Hint, chip: &Chip| {
+        let merges = run_step::merges(&hint.label);
+        hint.label.eq_ignore_ascii_case(&chip.label)
+            || (merges.is_some() && merges == run_step::merges(&chip.label))
+            || hint
+                .shortcut
+                .as_ref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&chip.label))
+    };
+    let agent = agent
+        .into_iter()
         // i18n: data
-        if live.passed && chip.label.eq_ignore_ascii_case("Fix CI") {
-            continue;
-        }
-        if live.hints.iter().any(|hint| {
-            hint.label.eq_ignore_ascii_case(&chip.label)
-                || hint
-                    .shortcut
-                    .as_ref()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(&chip.label))
-        }) {
-            continue;
+        .filter(|chip| !(live.passed && chip.label.eq_ignore_ascii_case("Fix CI")));
+    let hints = live.hints.iter().filter(|hint| !hidden.contains(&hint.key));
+    // The answers to the reply's question come first: the agent waits on
+    // one. Otherwise the live suggestions do. The later repeat goes.
+    let ranked: Vec<Chip> = if offer.answers {
+        let agent: Vec<Chip> = agent.collect();
+        let hints: Vec<Chip> = hints
+            .filter(|hint| !agent.iter().any(|chip| same(hint, chip)))
+            .map(|hint| hint_chip(hint, shortcuts, transcript.runs_commands))
+            .collect();
+        agent.into_iter().chain(hints).collect()
+    } else {
+        hints
+            .map(|hint| hint_chip(hint, shortcuts, transcript.runs_commands))
+            .chain(agent.filter(|chip| !live.hints.iter().any(|hint| same(hint, chip))))
+            .collect()
+    };
+    let mut result: Vec<Chip> = Vec::new();
+    for mut chip in ranked {
+        // Its words go to the agent instead.
+        chip.run = chip.run.filter(|_| transcript.runs_commands);
+        if result.len() == MAX_NEXT_STEPS {
+            break;
         }
         if !result.iter().any(|item| item.text == chip.text) {
             result.push(chip);
@@ -253,23 +367,25 @@ pub(crate) fn current(
     (!result.is_empty()).then_some((offer, result))
 }
 
-fn live_chips(live: &Recommendations, hidden: &[String], shortcuts: &TextShortcuts) -> Vec<Chip> {
-    live.hints
-        .iter()
-        .filter(|hint| !hidden.contains(&hint.key))
-        .map(|hint| {
-            let shortcut = hint.shortcut.as_ref().and_then(|name| {
-                shortcuts
-                    .visible()
-                    .find(|item| item.title.eq_ignore_ascii_case(name))
-            });
-            Chip {
-                label: shortcut.map_or_else(|| hint.label.clone(), |item| item.label()),
-                text: shortcut.map_or_else(|| hint.label.clone(), |item| item.text.clone()),
-                shortcut: shortcut.map(|item| item.id.clone()),
-            }
-        })
-        .collect()
+/// `hint` as its chip: a text shortcut it names shows its title and sends
+/// its text, and a command it `runs` stays in the text, for editing.
+pub(crate) fn hint_chip(hint: &Hint, shortcuts: &TextShortcuts, runs: bool) -> Chip {
+    let shortcut = hint.shortcut.as_ref().and_then(|name| {
+        shortcuts
+            .visible()
+            .find(|item| item.title.eq_ignore_ascii_case(name))
+    });
+    let run = hint.run.clone().filter(|_| runs && shortcut.is_none());
+    Chip {
+        label: shortcut.map_or_else(|| hint.label.clone(), |item| item.label()),
+        text: match (shortcut, &run) {
+            (Some(item), _) => item.text.clone(),
+            (None, Some(line)) => run_step::text(&hint.label, line),
+            (None, None) => hint.label.clone(),
+        },
+        run,
+        shortcut: shortcut.map(|item| item.id.clone()),
+    }
 }
 
 pub(crate) fn with_history(
@@ -278,11 +394,17 @@ pub(crate) fn with_history(
     live: &Recommendations,
 ) -> Vec<Suggestion> {
     let mut rows = history(transcript, shortcuts);
-    for chip in live_chips(live, &[], shortcuts).into_iter().rev() {
+    for hint in live.hints.iter().rev() {
+        let chip = hint_chip(hint, shortcuts, transcript.runs_commands);
         rows.retain(|row| row.chip != chip);
         rows.insert(0, Suggestion { chip, sent: false });
     }
     rows.truncate(100);
+    if !transcript.runs_commands {
+        for row in &mut rows {
+            row.chip.run = None;
+        }
+    }
     rows
 }
 

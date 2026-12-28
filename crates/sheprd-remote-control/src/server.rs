@@ -2,7 +2,7 @@
 //! devices, VAPID key), connects to the local Herdr daemon, and serves the
 //! web app over HTTPS until Sheprd asks it to stop.
 
-mod addresses;
+pub(crate) mod addresses;
 mod bonjour;
 mod control;
 pub(crate) use control::version;
@@ -12,6 +12,7 @@ mod notifier;
 pub(crate) use notifier::forget;
 mod options;
 pub(crate) mod port;
+mod signals;
 pub(crate) mod watchdog;
 
 pub use crate::push::Privacy;
@@ -53,7 +54,7 @@ const DUPLICATE_ATTEMPTS: u32 = 12;
 /// The control endpoint's answer, for other modules' tests.
 #[cfg(test)]
 pub(crate) fn answer_for_tests(
-    state: &State,
+    state: &web::Shared,
     stop: &watch::Sender<bool>,
     request: crate::control::Request,
 ) -> crate::control::Response {
@@ -136,9 +137,16 @@ pub async fn run(options: Options) -> Result<()> {
     // Relays may be shared with this computer while it runs, so loopback,
     // where relay sessions are served, is always certified.
     let relayed = true;
+    // On macOS a second mDNS responder beside mDNSResponder is invisible
+    // to browsers on the same Mac; there Sheprd's `herdr-nearby` helper
+    // registers the service through the system while the pairing dialog is
+    // open.
+    let advertise = options.bonjour && !cfg!(target_os = "macos");
+    let computer = options.name.clone().unwrap_or_else(options::computer_name);
+    let advertised_host = advertise.then(|| bonjour::host_name(&computer));
     let (authority, resolver, names) = match &options.certificate {
         Certificate::Own => {
-            let names = Names::current().bound_to(bind);
+            let names = current_names(bind, advertised_host.as_deref());
             let authority = Authority::load_or_create(&options.state_dir)?;
             let resolver =
                 Resolver::issue(&authority, certified(&names, relayed), SystemTime::now())?;
@@ -208,8 +216,7 @@ pub async fn run(options: Options) -> Result<()> {
     let load = crate::load::start(load_history.clone());
     // Kept even with no relay set, for ones another computer shares later.
     // Only a computer told to listen on relays fails without its keys.
-    let web_share = options
-        .web_share
+    let web_share = (options.web_share || options.webhooks)
         .then(|| {
             let directory = match &options.acme_directory {
                 Some(url) => crate::web_share::Directory {
@@ -218,7 +225,21 @@ pub async fn run(options: Options) -> Result<()> {
                 },
                 None => crate::web_share::Directory::lets_encrypt(),
             };
-            crate::web_share::WebShare::load(&options.state_dir, directory)
+            let serves = crate::web_share::Serves {
+                ui: options.web_share,
+                hooks: if options.webhooks {
+                    Some(
+                        options
+                            .hooks_socket
+                            .clone()
+                            .or_else(sheprd_client::local_path::automate_hooks_socket)
+                            .ok_or(crate::web_share::Error::NoHooksSocket)?,
+                    )
+                } else {
+                    None
+                },
+            };
+            crate::web_share::WebShare::serving(&options.state_dir, directory, serves)
         })
         .transpose()?
         .map(Arc::new);
@@ -233,8 +254,9 @@ pub async fn run(options: Options) -> Result<()> {
     // A second daemon on this state directory stops here, before it
     // changes anything the running one keeps.
     let keys = auth.ssh_access().ok().map(|access| &access.keys);
+    let shortcuts = web::Shortcuts::load(crate::app::shortcuts::file(&options.state_dir));
     let sharing = match crate::sharing::service::Service::open(&options.state_dir.join("sharing")) {
-        Ok(service) => Some(Arc::new(service)),
+        Ok(service) => Some(Arc::new(service.with_shortcuts(shortcuts.subscribe()))),
         Err(error) => {
             tracing::warn!(%error, "Could not open the session sharing store");
             None
@@ -251,7 +273,7 @@ pub async fn run(options: Options) -> Result<()> {
         chat_moves: Default::default(),
         continuations: Default::default(),
         creations: Default::default(),
-        computer: options.name.clone().unwrap_or_else(options::computer_name),
+        computer,
         connected: Mutex::new(HashMap::new()),
         demo: options.demo,
         drivers: Default::default(),
@@ -260,7 +282,8 @@ pub async fn run(options: Options) -> Result<()> {
         favorites: web::Favorites::load(crate::app::favorites::file(&options.state_dir)),
         fingerprint,
         fleet,
-        github: crate::native::changes::github::Reader::new(options.github_cli && !options.demo),
+        github: crate::native::changes::github::Reader::new(options.github_cli && !options.demo)
+            .standing_in(!options.demo),
         github_publish: options.github_publish && !options.demo,
         hub,
         lending: crate::native::github::Lending::new(
@@ -285,6 +308,7 @@ pub async fn run(options: Options) -> Result<()> {
         pull_requests,
         browser_tabs,
         machines,
+        host_sharing: Default::default(),
         machine_frames: Default::default(),
         displays,
         display_frames: Default::default(),
@@ -299,7 +323,7 @@ pub async fn run(options: Options) -> Result<()> {
         recent_workspace: web::RecentWorkspaces::load(crate::app::recent_workspace::file(
             &options.state_dir,
         )),
-        shortcuts: web::Shortcuts::load(crate::app::shortcuts::file(&options.state_dir)),
+        shortcuts,
         signing: crate::signing::Signing::new(&options.state_dir),
         tags: web::Tags::load(crate::app::tags::file(&options.state_dir)),
         typed: web::Typed::default(),
@@ -311,8 +335,12 @@ pub async fn run(options: Options) -> Result<()> {
             &options.state_dir,
             sheprd_credentials::Store::for_policy(false),
         ),
+        vault_sync: crate::vault_sync::Outbox::new(&options.state_dir),
         agents: Default::default(),
     });
+    if let Err(error) = sheprd_client::prompts::ensure_builtins_default() {
+        tracing::debug!(%error, "Could not seed default prompt files");
+    }
     remember_origins(&state);
     // The port first: a second daemon on this state fails here before it
     // touches the first one's control socket. Anything else holding it
@@ -348,6 +376,7 @@ pub async fn run(options: Options) -> Result<()> {
         "Remote control started"
     );
     let (stop, stopped) = watch::channel(false);
+    let signals = signals::watch(stop.clone());
     let control_alive = control::serve(&options.state_dir, state.clone(), stop.clone())?;
     #[cfg(unix)]
     if options.exit_with_parent {
@@ -367,6 +396,7 @@ pub async fn run(options: Options) -> Result<()> {
     tokio::spawn(crate::fleet::grants::follow(state.clone()));
     if let Some(fleet) = state.fleet.clone() {
         tokio::spawn(crate::fleet::removals::flood(fleet.clone()));
+        tokio::spawn(crate::fleet::hook_labels::run(state.clone(), fleet.clone()));
         tokio::spawn(crate::fleet::spread::run(fleet));
     }
     tokio::spawn(web::follow_favorite_boot(state.clone()));
@@ -377,9 +407,7 @@ pub async fn run(options: Options) -> Result<()> {
     tokio::spawn(crate::native::previews::follow(state.clone()));
     if !options.demo {
         tokio::spawn(crate::native::github::follow_gh_hosts(state.clone()));
-        if state.github.enabled() {
-            tokio::spawn(crate::native::changes::github::badges(state.clone()));
-        }
+        tokio::spawn(crate::native::changes::github::badges(state.clone()));
     }
     // A user's certificate lists fixed names; only the daemon's own follows
     // the computer's addresses.
@@ -389,14 +417,11 @@ pub async fn run(options: Options) -> Result<()> {
             resolver.clone(),
             bind,
             relayed,
+            advertised_host,
         ));
     }
     tokio::spawn(expire(state.clone(), options.device_idle));
-    // On macOS a second mDNS responder beside mDNSResponder is invisible
-    // to browsers on the same Mac and contends for its host name; there
-    // Sheprd's `herdr-nearby` helper registers the service through the
-    // system while the pairing dialog is open.
-    if options.bonjour && !cfg!(target_os = "macos") {
+    if advertise {
         tokio::spawn(bonjour::advertise(state.clone(), stopped.clone()));
     }
     let router = web::router(state.clone());
@@ -425,7 +450,8 @@ pub async fn run(options: Options) -> Result<()> {
             state.port_held.clone(),
         )),
     };
-    let https_listener = listener::TlsListener::new(ready, local, config, resolver);
+    let https_listener =
+        listener::TlsListener::new(ready, local, config, resolver, direct(&state, bind));
     let https_alive = https_listener.alive();
     let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watchdog = watchdog::start(
@@ -443,6 +469,7 @@ pub async fn run(options: Options) -> Result<()> {
         })
         .into_future();
     let served = until_stopped(serve, stopped, SHUTDOWN_GRACE).await;
+    drop(signals);
     if let Some(sharing) = &state.sharing {
         sharing.shutdown_routes();
     }
@@ -456,6 +483,22 @@ pub async fn run(options: Options) -> Result<()> {
         return Err(failure.into());
     }
     Ok(())
+}
+
+/// The handler for direct tunnels on the HTTPS port, when fleet members on
+/// the local network may reach this computer there: it is in a fleet,
+/// listens on relays, whose keys the tunnel uses, and on every interface.
+fn direct(state: &Arc<State>, bind: IpAddr) -> Option<listener::Direct> {
+    let relay = state.relay.clone()?;
+    if state.fleet.is_none() || !bind.is_unspecified() {
+        return None;
+    }
+    relay.accept_direct(state.port);
+    let state = state.clone();
+    Some(Arc::new(move |tcp| {
+        let (relay, state) = (Arc::clone(&relay), state.clone());
+        Box::pin(async move { crate::relay::direct::session(&relay, state, tcp).await })
+    }))
 }
 
 /// Checks whether another daemon stays up on `state_dir`. If a previous
@@ -527,12 +570,33 @@ fn certified(advertised: &Names, relayed: bool) -> Names {
     }
 }
 
+/// This computer's names on `bind`. While the daemon advertises over Bonjour
+/// they include `advertised_host`, the name it answers for, so a phone still
+/// has a name to reconnect by where no system responder answers for
+/// `HOSTNAME.local`, which stays listed for phones already paired with it.
+/// Blocking but quick.
+fn current_names(bind: IpAddr, advertised_host: Option<&str>) -> Names {
+    let mut names = Names::current();
+    if let Some(host) = advertised_host {
+        names.add_dns(host);
+    }
+    names.bound_to(bind)
+}
+
 /// Adds certificates for new addresses and renews existing ones independently.
-async fn watch_addresses(state: Arc<State>, resolver: Arc<Resolver>, bind: IpAddr, relayed: bool) {
+async fn watch_addresses(
+    state: Arc<State>,
+    resolver: Arc<Resolver>,
+    bind: IpAddr,
+    relayed: bool,
+    advertised_host: Option<String>,
+) {
     let mut ticker = tokio::time::interval(ADDRESS_CHECK);
     loop {
         ticker.tick().await;
-        let Ok(names) = tokio::task::spawn_blocking(move || Names::current().bound_to(bind)).await
+        let host = advertised_host.clone();
+        let Ok(names) =
+            tokio::task::spawn_blocking(move || current_names(bind, host.as_deref())).await
         else {
             continue;
         };

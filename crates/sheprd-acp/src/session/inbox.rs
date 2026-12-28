@@ -2,13 +2,21 @@
 //! No session state, commands or authority are restored into a new chat.
 use super::{Session, Update, now_ms};
 use sheprd_chat_protocol::{
-    Change, CommandId, EntryKind, NoticeLevel, Rejection, Standing, Status,
+    Change, Command, CommandId, EntryKind, NoticeLevel, Rejection, Standing, Status,
     inbox::{self, Action, Edit, State, Ticket},
 };
 use std::time::{Duration, Instant};
 
+mod recovery;
+
 #[derive(Default)]
 pub(super) struct Local {
+    pub(super) stopping: bool,
+    /// The person prompted the chat since it was last stopped or its prompts
+    /// held: those still held no longer mean it is stopped.
+    resumed: bool,
+    failure: Option<recovery::QuotaFailure>,
+    confirmation: Option<recovery::Confirmation>,
     pub(super) next: Option<Instant>,
     ticket: Option<Ticket>,
     // An acknowledged release still consumes capacity while its prompt runs.
@@ -16,6 +24,16 @@ pub(super) struct Local {
     undo: Option<(State, bool)>,
     reset_snooze: bool,
     continuing: bool,
+}
+
+/// The prompt the person sends with `command`, whose id is `id`. What
+/// automations, guests, and other agents send never lifts the person's stop.
+pub(super) const fn prompt_of(id: CommandId, command: &Command) -> Option<CommandId> {
+    match command {
+        Command::Prompt { .. } | Command::DeliverPrompt { .. } => Some(id),
+        Command::SendNow { id } => Some(*id),
+        _ => None,
+    }
 }
 
 fn wakes(change: &Change) -> bool {
@@ -45,7 +63,38 @@ fn eligible(at: u64, now: u64) -> bool {
 }
 
 impl<R: FnMut(Update)> Session<R> {
+    /// Lifts the person's stop when `prompt` of theirs started a turn after
+    /// `before`, or waits for one or for the plan to be read. One Sheprd
+    /// answers itself, such as `/budget`, does none of these.
+    pub(super) fn person_prompted(&mut self, prompt: Option<CommandId>, before: Option<i64>) {
+        let Some(prompt) = prompt else {
+            return;
+        };
+        let started = self.turn.is_some() && self.turn != before;
+        let mut queued = self.transcript.queued.iter();
+        if started
+            || queued.any(|row| row.id == prompt && !row.held)
+            || self.budget.plan.sends(prompt)
+        {
+            self.inbox.resumed = true;
+        }
+    }
+
+    /// Prompts are held, or the person stopped the chat again.
+    pub(super) fn stop_stands(&mut self) {
+        self.inbox.resumed = false;
+    }
+
+    /// Whether prompts still held mean the chat is stopped.
+    pub(super) fn holds_prompts(&self) -> bool {
+        !self.inbox.resumed && self.transcript.queued.iter().any(|row| row.held)
+    }
+
     fn publish_inbox(&mut self, mut state: State) {
+        self.dismiss_failover();
+        if !state.limited {
+            self.inbox.failure = None;
+        }
         if !state.scheduled {
             self.inbox.ticket = None;
         }
@@ -68,6 +117,23 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     pub(super) fn observe_inbox(&mut self, change: &Change) {
+        if let Some(pending) = &self.inbox.confirmation {
+            // Our own question must leave the reset alternative intact.
+            if matches!(change, Change::PermissionAsked { permission } if permission.id == pending.id)
+            {
+                return;
+            }
+            if matches!(
+                change,
+                Change::Draft { .. }
+                    | Change::AutoAccept { .. }
+                    | Change::CurrentMode { .. }
+                    | Change::Options { .. }
+                    | Change::PermissionResolved { .. }
+            ) {
+                self.dismiss_failover();
+            }
+        }
         if matches!(
             change,
             Change::Turn { turn: None }
@@ -95,7 +161,7 @@ impl<R: FnMut(Update)> Session<R> {
                 self.inbox.continuing = false;
             }
             // A selection made before new input must not hide the new input.
-            state = State::empty(state.session, state.revision);
+            state = state.reset(state.session, state.revision);
             self.publish_inbox(state);
         }
     }
@@ -164,6 +230,16 @@ impl<R: FnMut(Update)> Session<R> {
             && !s.scheduled
             && !s.deferred();
         match edit.action {
+            Action::RequestFailover(target) if edit.until_ms.is_none() => {
+                return self.request_failover(s, target);
+            }
+            Action::MutePush | Action::UnmutePush => {
+                let enabled = Some(edit.action == Action::UnmutePush);
+                if s.push_enabled == enabled {
+                    return Ok(());
+                }
+                s.push_enabled = enabled;
+            }
             Action::Settle if can_defer && self.inbox_quiet() && !s.limited => s.settled = true,
             Action::Snooze if can_defer => {
                 s.until_ms = Some(
@@ -227,6 +303,8 @@ impl<R: FnMut(Update)> Session<R> {
             }
             _ => return Err(Rejection::NotReady),
         }
+        // A generic Undo from the control socket must never change delivery.
+        // Mobile bulk undo sends the explicit inverse with the new revision.
         self.inbox.undo = matches!(
             edit.action,
             Action::Settle | Action::Wake | Action::Snooze | Action::UntilReset

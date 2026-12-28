@@ -79,6 +79,14 @@ impl ChatPane {
         let entries = &self.session.transcript().entries;
         self.expanded
             .retain(|id| entries.binary_search_by_key(id, |entry| entry.id).is_ok());
+        let entries = &self.session.transcript().entries;
+        let redrawn = self
+            .updates
+            .sync(entries, &self.list_keys, &mut self.expanded);
+        // A list started over has measured no row yet.
+        if !history {
+            redrawn.into_iter().for_each(|id| self.remeasure(id));
+        }
         let text_started = Instant::now();
         self.refresh_text();
         let text_ms = crate::chat::millis_since(text_started);
@@ -123,6 +131,13 @@ impl ChatPane {
         }
     }
 
+    /// Only pair directives with the revisions their bodies were prepared for.
+    /// A hidden pane can be several snapshots ahead of its view.
+    pub(crate) fn interaction_keys(&self) -> Option<&[(EntryId, u64)]> {
+        (!self.view_stale && self.list_snapshots == self.session.snapshots())
+            .then_some(&self.list_keys)
+    }
+
     /// How many rows the list has, and the last one's version: what changes
     /// as entries come and grow.
     pub(crate) fn revision(&self) -> (usize, Option<(EntryId, u64)>) {
@@ -131,7 +146,10 @@ impl ChatPane {
 
     /// Redraws one entry, such as a thought folding open.
     pub(crate) fn remeasure(&self, id: EntryId) {
-        if let Some(index) = self.list_keys.iter().position(|(entry, _)| *entry == id) {
+        if let Ok(index) = self
+            .list_keys
+            .binary_search_by_key(&id, |(entry, _)| *entry)
+        {
             glide::splice_in_place(&self.list, index..index + 1, 1);
         }
     }
@@ -170,7 +188,8 @@ impl ChatPane {
     /// folding a card changes what can be selected without changing it. Only
     /// entries whose visible content changed are reprojected.
     pub(crate) fn refresh_text(&mut self) {
-        self.prepared.set_inspected_tool(self.tool_pane.inspected);
+        self.prepared
+            .set_folds(self.tool_pane.inspected, self.updates.hidden());
         self.prepared.set_expanded(&self.expanded);
         self.prepared
             .set_diagram_sources(self.code.diagram_sources());

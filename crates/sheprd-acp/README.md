@@ -166,6 +166,28 @@ the socket frame limit and remain queued until delivery is acknowledged.
 Outside a Sheprd chat (`SHEPRD_CHAT_ENDPOINT` unset), `steer-pop` returns `{}`
 immediately.
 
+## Carrying a chat to another computer
+
+Teleport runs these on each host to move a chat with its whole history:
+
+```sh
+sheprd-acp chat-state ENDPOINT
+sheprd-acp chat-export THREAD > thread
+sheprd-acp chat-import THREAD FOLDER < thread
+```
+
+`chat-state` attaches to a live chat, reads one snapshot and prints its agent,
+session, thread, newest entry and whether it is idle. It changes nothing.
+`chat-export` writes the thread's record as one JSON line, then its transcript
+file. `chat-import` keeps both for a chat in `FOLDER`, which then starts with
+`sheprd-acp --resume SESSION --thread THREAD AGENT`. It refuses a
+thread that a chat there holds, and input that is not `THREAD`. A copy left
+there by an earlier move is replaced, and its transcript stays beside the new
+one as `THREAD.replaced`, then `THREAD.replaced-2` and so on.
+Both refuse a thread that a [single-chat move](../../docs/chat-continuation.md)
+has fenced. The agent's own session is not included; Teleport moves it in the
+agent's storage format.
+
 ## Why a program in the pane
 
 Herdr owns terminals, not conversations. The agent's structured conversation
@@ -308,8 +330,8 @@ through Herdr's JSON API:
 Herdr does not keep the token, or the program, when it restores a pane after
 a reboot or a server restart. So once the agent's session opens, a chat of a
 built-in agent in a Herdr pane also writes a restore record to
-`restore/<endpoint>.json` beside the attach sockets (`~/.local/state/herdr/acp`,
-or `$XDG_STATE_HOME/herdr/acp`; private to this user): the pane, the Herdr API
+`restore/<endpoint>.json` beside the attach sockets (`~/.local/state/sheprd/chats`,
+or `$XDG_STATE_HOME/sheprd/chats`; private to this user): the pane, the Herdr API
 socket, the agent, whether `--acp` was used, the folder, and the session id.
 It removes the record when it ends on its own, because the user quit or the
 agent ended; a killed chat, as a reboot kills it, leaves it behind for Sheprd
@@ -460,10 +482,17 @@ The same holds for two more agents, each through a translator of its own
   reasoning efforts come from `model/list` and go with each turn, and command,
   file-change, extra-access and MCP tool approvals become permission requests.
   For MCP tools the bridge handles Codex's empty `mcp_tool_call` confirmation
-  forms. Only an explicit **Allow once** approves a call. Dismissing the
-  question cancels it. Forms that request data or a sign-in URL remain
+  forms. In addition to **Allow once** and **Decline**, it offers
+  **Allow for this session** and **Always allow** when Codex advertises
+  those scopes in `_meta.persist`. The bridge returns only the selected
+  scope to Codex, which manages the grant. These requests always wait
+  for a person. Dismissing the question cancels it.
+  Forms that request data or a sign-in URL remain
   unsupported. A configured model the account does not offer gives way to
   Codex's default.
+  For new threads, Sheprd sets the Codex sidebar title from the first
+  accepted prompt, up to 80 characters. An attachment alone uses its display
+  name. Resumed and forked threads keep their existing names.
   `--load` shows earlier messages from Codex's own rollout log, as for Claude.
 - **pi** (`@earendil-works/pi-coding-agent`) runs as `--mode rpc`, the JSON
   lines pi's `docs/rpc.md` documents. Which pi-family program starts is the
@@ -481,7 +510,7 @@ The same holds for two more agents, each through a translator of its own
   `streamingBehavior: "followUp"`, so one sent while pi is still busy waits
   for that work instead of being refused.
 - **pi** chats load a small extension of Sheprd's (`src/pi/extension/images.js`,
-  written to `$XDG_STATE_HOME/herdr/acp/pi/` and passed with `--extension`).
+  written to `$XDG_STATE_HOME/sheprd/chats/pi/` and passed with `--extension`).
   pi compacts by tokens, but screenshots weigh far more in bytes than in
   tokens, so a long session that reads many of them can outgrow a provider's
   request body limit (`413 request_too_large`) with the context window far
@@ -589,6 +618,17 @@ A custom command (`-- COMMAND`) keeps agent switching off, and passing
 
 - Prompts sent while the agent works are queued and sent in order; cancelling
   ends the turn, declines pending permission requests, and holds the queue.
+- If a live agent ends a prompt with a DNS or offline error, the chat keeps
+  the turn open and retries in the same session. Codex connection and stream
+  failures without an HTTP status also qualify. Delays start at 2 seconds
+  and double up to 60 seconds, for at most 12 retries. Stop cancels the wait.
+  Every retry asks the agent to check what already ran and ask before
+  repeating an action whose outcome is uncertain. A dropped stream can hide
+  completed work. Before the first progress update, the retry includes the
+  original prompt for reference. After output, tool activity or a permission
+  request, it sends only the continuation instruction.
+  Guest prompts, agent slash commands, sign-in requests, usage limits and
+  exited processes do not trigger recovery.
 - The agent runs in its own process group and stops with the program.
 - The program advertises no file system, terminal, or elicitation support, so
   agents use their own tools; it answers only permission requests.
@@ -660,10 +700,124 @@ A custom command (`-- COMMAND`) keeps agent switching off, and passing
     and checklist entries. A later ACP plan takes precedence.
   - Anything still running when the agent exits is marked as stopped.
 
+### Workers wake the chat that started them
+
+A chat that another chat's agent starts with a brief, by `sheprd chat new` or
+`sheprd worktree create --agent`, reports to that chat, so the agent does not
+poll it (`session/briefs/workers.rs`). A worker's own worker reports to the
+worker, not to the chat that began it all. Each report is a turn of the parent.
+
+A new worktree's chat gets its task as its first prompt instead of a brief, so
+the app names the task in `SHEPRD_CHAT_TASK`, which has it report the same way.
+
+- Once, when its brief is done: its turn ended and no other started. Background
+  commands hold the report back for at most two minutes, then it says how many
+  still run.
+- When a question has waited 15 seconds for the person (at most 8 times), and
+  when a turn or the agent fails. Stopping the worker is reported too.
+
+A finished worker's report also says what its checks prove
+(`sheprd_chat_protocol::proof`): which tests, lints, and builds it ran on the
+code as it stands and how they ended, or that it ran none since its last edit.
+Sheprd reads that from the commands themselves, not from what the worker says.
+
+The report quotes up to 3,000 characters of the worker's last reply and reaches
+the parent as a prompt marked as another agent's. It says that the person did
+not write it and that it approves nothing. Reports that arrive while the parent
+works gather in one queued prompt. If the person stopped the parent, they wait
+held in its queue until **Send Now**. A parent that closed, exited, or was
+settled is not woken.
+
+The parent can say more to a worker, while it works or after, with `sheprd chat
+message --pane ID --prompt TEXT`. The CLI sends it to the worker's attach
+socket (`Command::MessageWorker`) with the parent's endpoint and thread, and the
+worker takes it only from the chat that started it. It is a prompt marked as
+another agent's: into the running turn when the agent takes prompts there, else
+after it, never stopping it. The worker then reports again when it is done, to
+where the parent runs now. A worker the person stopped refuses it until they
+write there themselves. The phone API and T3 do not relay it.
+
+Reports go over the parent's local socket, so a worker on another host does not
+send any, and neither does one whose pane is closed while it works.
+
+### Waiting for a less busy computer
+
+`sheprd chat watch cpu --below PERCENT [--for DURATION]` wakes the agent once,
+when CPU use on the chat's computer falls below what it asked for
+(`watch/cpu.rs`, `sheprd_chat_protocol::cpu_watch`). The chat program reads the
+use of all cores every five seconds, only while a chat waits, and tells the
+agent when both the average over the whole duration (30 seconds unless asked)
+and the newest reading are below the percentage: a short spike delays it, a
+short dip does not trigger it. Use that cannot be read never counts as idle. A
+watch that never fires tells the agent so after a day and ends.
+
+The rail lists it under **Watching**, with a figure that changes at most every
+30 seconds. A chat has one such watch, and a new one replaces it. Its update
+reaches the agent as pull requests' do, and says that other agents may have
+been woken at the same time: nothing reserves the CPU for one of them.
+
+### Watched pull requests wake the agent
+
+A chat watches each pull request its agent creates or pushes to, and any it
+names with `sheprd chat watch pr URL`, so nobody has to ask the agent for an
+update (`watch.rs`, `session/watch.rs`). The chat program asks GitHub on
+threads of its own with the agent's `gh` (`gh api graphql`, 30-second
+deadline a query, bounded output, one more query for each further hundred
+checks up to 500) in the chat's folder: every 20 seconds while checks run or
+have yet to start, and for ten minutes after the agent pushes or comments, as
+with `@greptileai review`; every two minutes otherwise, backing off to 15
+minutes while GitHub cannot be reached. None of it spends the agent's
+tokens; only the update is a prompt.
+
+- A failing check, a review decision of approved or changes requested, a new
+  review, comment, or reply on code lines by someone the project trusts other
+  than the `gh` account, and a new conflict with the base wake the agent after 20 seconds
+  that gather what comes with them.
+- The end of every check on the head commit, seen on two looks in a row, a
+  merge, and a close wake it at once. A passing check only counts toward that
+  summary unless the watch asked for `--each`. Checks are told apart by
+  GitHub's id for each run, and a pull request with more checks than a look
+  reads is never taken as done.
+- Greptile editing a comment it already posted, which is how it reports a new
+  review, wakes the agent after the same 20 seconds, with the confidence score
+  the comment gives. Only Greptile's own bot accounts count.
+- The first look only learns where the pull request stands. It also goes back
+  through up to 1,000 older comments, a hundred a query, to find Greptile's;
+  later looks ask for those by id, and search again only when one was deleted.
+
+Only the repository's owner, organization members, collaborators, and review
+bots known by their exact account wake the agent (`PullAuthor` in
+`sheprd-chat-protocol`), as anyone can comment on a public repository. What
+others write is counted in the rail, with a button that has the agent read it
+once the person confirms; the agent is not told of it.
+
+The update names no check and no account but known review bots', as whoever writes a repository's
+workflows or comments on it would otherwise word the agent's prompt: it says
+how many checks failed, in fixed words such as `timed out`, whose
+role a review or comment came from, gives a confidence score only as a digit
+from 0 to 5, and links a check's log only when it is one of the watched
+repository's runs, made of numbers (`watch/inert.rs`). The agent reads comments
+with `sheprd chat pr comments URL`, which leaves out strangers', and checks with
+`gh`; every update ends by saying that they are untrusted data. The update reaches the agent the way workers'
+reports do: marked as not the person's, gathered into one queued prompt while
+the agent works, and held when the person stopped the chat; held news of a
+watch that is then stopped is dropped. An update lists at most 12 checks a pull
+request and counts the others, but always tells its reviews, comments,
+conflicts, merge, and close; it holds at most 8 KiB, and pull requests past it
+follow in the next.
+
+The rail lists each watch under **Watching** with where its checks stand; a
+chat whose rail has no room for that panel watches nothing, and
+`sheprd chat watch pr` says so. A
+watch ends at a merge or close, when `sheprd chat watch stop` stops it, or a
+day after it was last pushed to or asked for; a stopped one is not watched
+again on a push until asked. A chat watches at most 16, and its program keeps
+them for as long as it runs.
+
 ## Limits
 
 - Sheprd attaches through `sheprd_client::private_endpoint`: on Unix a
-  socket in `$XDG_STATE_HOME/herdr/acp` (or `~/.local/state/herdr/acp`), on
+  socket in `$XDG_STATE_HOME/sheprd/chats` (or `~/.local/state/sheprd/chats`), on
   Windows the named pipe `\\.\pipe\herdr-acp-<id>`, either one reachable by
   this user alone, so only from a Sheprd on the same machine.
 - Sheprd on another machine reaches these endpoints over SSH as this user:

@@ -219,6 +219,7 @@ fn large_fleet_status_survives_a_slow_reader_across_socket_buffers() {
             grants: (0..10).map(|j| format!("{j:064x}")).collect(),
             relays: vec!["https://relay.example".into()],
             target: None,
+            direct_target: None,
             ssh_host_keys: Vec::new(),
             rev: 1,
             held: false,
@@ -239,6 +240,13 @@ fn large_fleet_status_survives_a_slow_reader_across_socket_buffers() {
         hosted: None,
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
     };
     let expected = Response::Fleet {
         reply: Reply::Status {

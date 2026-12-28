@@ -6,12 +6,14 @@ use super::*;
 use crate::{
     chat::{
         Route, Surface, Target,
+        rail_pulls::Reader,
         tests::{AttachedGuard, apply_for_test, reconcile_for_test},
     },
     config::{Density, LayoutMode, Style},
     orchestrator::{
         DetailTab, Item, ItemKey, PrStatus, Provider, PullRequest as ListedPull, SourceKey,
     },
+    pull_request::State,
     sidebar::ActivityPanel,
 };
 use gpui::{TestAppContext, VisualTestContext};
@@ -89,6 +91,16 @@ fn listed_item(number: u64, title: &str, state: &str) -> Item {
         }),
         activity: None,
     }
+}
+
+/// What a read of `number` from GitHub finds.
+fn read_pull(number: u64, title: &str, state: State) -> crate::pull_request::PullRequest {
+    let mut read = crate::pull_request::fixture().unwrap();
+    read.number = number;
+    read.url = url(number);
+    read.title = title.into();
+    read.state = state;
+    read
 }
 
 /// A window whose workspace `w0` is in front, with a chat in `w0` listing
@@ -583,13 +595,16 @@ fn a_read_gives_a_row_its_title_and_takes_out_a_merged_one(cx: &mut TestAppConte
     assert_eq!(rows(cx), 2);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            let now = std::time::Instant::now();
-            let mut merged = crate::pull_request::fixture().unwrap();
-            merged.state = crate::pull_request::State::Merged;
-            view.sidebar_pulls.finish(&url(101), Some(merged), now);
-            let mut open = crate::pull_request::fixture().unwrap();
-            open.title = "Paging".into();
-            view.sidebar_pulls.finish(&url(102), Some(open), now);
+            view.finish_read(
+                Reader::Sidebar,
+                &url(101),
+                Some(read_pull(101, "Old", State::Merged)),
+            );
+            view.finish_read(
+                Reader::Sidebar,
+                &url(102),
+                Some(read_pull(102, "Paging", State::Open)),
+            );
             view.follow_pull_requests(cx);
         });
         window.draw(cx).clear(cx);

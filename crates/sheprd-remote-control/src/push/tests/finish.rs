@@ -5,9 +5,18 @@ use sheprd_chat_protocol::naming::generated_workspace as generated;
 use sheprd_client::protocol::AgentStatus;
 
 fn finish(workspace: &'static str, tab: &'static str, privacy: Privacy) -> Notification {
+    finish_as("Antigravity", workspace, tab, privacy)
+}
+
+fn finish_as(
+    name: &'static str,
+    workspace: &'static str,
+    tab: &'static str,
+    privacy: Privacy,
+) -> Notification {
     let agent = SeenAgent {
         chat: Chat {
-            agent: "Antigravity",
+            agent: name,
             pane: "w1-p3",
             title: tab,
             workspace,
@@ -30,17 +39,13 @@ const RECAP: &str =
 
 #[test]
 fn recap_replaces_the_task_and_keeps_the_workspace() {
-    let told = recapped(
-        finish("herdr-gpui", "server", Privacy::Excerpt),
-        "herdr-gpui",
-        RECAP,
-    );
+    let told = recapped(finish("herdr-gpui", "server", Privacy::Excerpt), RECAP);
     assert_eq!(
-        told.title,
+        told.body,
         "Fixed it by waiting for the socket to accept before reading; all 214 tests pass."
     );
     assert!(told.subtitle.is_empty());
-    assert_eq!(told.body, "herdr-gpui · Done");
+    assert_eq!(told.title, "herdr-gpui");
     assert_eq!(told.kind, Kind::TerminalDone);
 }
 
@@ -48,12 +53,12 @@ fn recap_replaces_the_task_and_keeps_the_workspace() {
 fn an_empty_recap_keeps_the_task_and_skips_generated_names() {
     let workspace = "worktree-green-forest-0c5b";
     let finished = finish(workspace, "fix-tabs", Privacy::Excerpt);
-    assert_eq!(finished.title, "Fix the flaky socket test");
-    assert_eq!(finished.body, "Done");
-    assert_eq!(recapped(finished.clone(), workspace, " "), finished);
-    let told = recapped(finished, workspace, "Fixed flaky tests. Details follow.");
-    assert_eq!(told.title, "Fixed flaky tests.");
-    assert_eq!(told.body, "Done");
+    assert_eq!(finished.title, "Antigravity finished");
+    assert_eq!(finished.body, "Task: Fix the flaky socket test");
+    assert_eq!(recapped(finished.clone(), " "), finished);
+    let told = recapped(finished, "Fixed flaky tests. Details follow.");
+    assert_eq!(told.body, "Fixed flaky tests.");
+    assert_eq!(told.title, "Antigravity finished");
 }
 
 #[test]
@@ -70,10 +75,31 @@ fn generic_privacy_says_only_where_and_done() {
 }
 
 #[test]
+fn generic_privacy_names_the_agent_when_the_workspace_is_generated() {
+    for workspace in ["worktree-green-forest-0c5b", ""] {
+        let finished = finish(workspace, "fix-tabs", Privacy::Generic);
+        assert_eq!(finished.title, "Antigravity");
+        assert_eq!(finished.body, "Done");
+    }
+}
+
+#[test]
+fn generic_privacy_never_shows_a_name_a_program_made_up() {
+    let workspace = "worktree-green-forest-0c5b";
+    let made_up = finish_as("Your-code-is-1234", workspace, "", Privacy::Generic);
+    assert_eq!(made_up.title, "The agent");
+    assert_eq!(made_up.body, "Done");
+    for name in ["Claude", "Opencode", "OpenCode", "Kimi Code"] {
+        let known = finish_as(name, workspace, "", Privacy::Generic);
+        assert_eq!(known.title, name);
+    }
+}
+
+#[test]
 fn a_recap_never_rewrites_a_question() {
     let mut asking = finish("herdr-gpui", "server", Privacy::Excerpt);
     asking.kind = Kind::TerminalAsking;
-    assert_eq!(recapped(asking.clone(), "herdr-gpui", RECAP), asking);
+    assert_eq!(recapped(asking.clone(), RECAP), asking);
 }
 
 #[test]

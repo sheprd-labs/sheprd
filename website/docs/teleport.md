@@ -36,25 +36,40 @@ Right-click a linked worktree and choose **Teleport...** to move it to another c
 - staged, unstaged, and untracked changes, binary files included,
 - tabs and splits, with their custom labels,
 - the programs running in them, started again with their arguments,
-- agent sessions, resumed with their full history.
+- agent sessions, resumed with their full history,
+- Sheprd chats, which go on in the same thread with their history.
 
 Herdr 2 and tmux tabs in the worktree's workspace move too, after its Herdr tabs and with their splits. Each keeps its own backend where the destination runs it: a Herdr 2 tab runs in the destination's Herdr 2 when it has `herdr-core`, and a tmux tab in its tmux when it has `tmux`. Otherwise a tab runs in the backend chosen in **Settings > Tabs** for new terminals, when that is Herdr 2 or tmux and the destination has it, and in the destination's Herdr after that. With Herdr 2 or tmux chosen, the Herdr tabs move into it as well, without their labels, and the workspace there keeps one Herdr shell tab. The review marks each tab that will run in Herdr 2 or tmux. A tab of more than 16 panes stays in Herdr.
 
 Herdr 2 reports an agent's session through Sheprd's session reporter for that agent, installed on that host with `sheprd-acp session-install AGENT`; Claude Code needs none, since Sheprd reads its own record of the running process (`~/.claude/sessions/<pid>.json`, checked against the process's start time). tmux reports no agent state, so in a tmux tab only Claude Code's record can say which session runs and that it is idle. Other agents in a tmux tab write a handoff note and start again with it, and a session coming from elsewhere resumes in a destination tmux tab only for Claude Code: the others start with a handoff note there, since nothing could confirm their resume.
 
+A chat moves with its thread and its agent's own session when its agent is Claude, Codex, Copilot, OpenCode, or Pi. It must be idle: a running turn, a waiting question, a queued message, or background work stops the move, and so does a message sent while the history is copied. The chat here closes only once the one on the destination has opened the same session. A chat with another agent, or with no messages yet, starts anew there; the review says so before you confirm. Both computers need a Sheprd that can carry chats, so update an older one first. Pictures and files attached to earlier messages stay on the computer they were added on, as do unsent drafts and MCP servers given to that chat alone.
+
+A move that stops after copying keeps everything running here and ends what it started there. What was already copied, such as the worktree, session histories and chats, stays on the destination until the next move replaces it or you delete it.
+
 A workspace Sheprd keeps for Herdr 2 or tmux, with no Herdr workspace behind it, teleports the same way, on this computer or on an SSH host or cloud device. Work lands in such a workspace on a host where new workspaces use Herdr 2 or tmux (that setting is on, or Herdr is not installed there): Sheprd adds the worktree with Git under `~/.herdr/worktrees/<repository>/<branch>`, where Herdr would, and opens every tab in Herdr 2 or tmux. A tab of more than 16 panes cannot open there, and the review says so.
 
-Ignored files such as `.env` and build output stay behind, and so do submodule contents, environment variables, shell history, background jobs, and unsaved editor buffers.
+Ignored files stay behind unless you select them during review. Submodule contents, environment variables, shell history, background jobs, and unsaved editor buffers stay behind.
 
 Teleport works on the local session, saved SSH hosts, and Coder, Daytona, and Railway cloud devices, in either direction. It does not create a cloud machine or install Herdr.
 
 ### Steps
 
-1. **Choose a host.** Every other enabled host is listed, connected or not. Sheprd then finds where the worktree goes there: a checkout it once left, else the repository if it is open there, matched by Git remote. Otherwise it opens a checkout at the same place under the home directory (`~/code/app`), clones from `origin`, or, when that host cannot reach `origin`, copies the repository from this machine.
+1. **Choose a host.** Every other enabled host is listed, connected or not. Sheprd then finds where the worktree goes there: a checkout it once left, else the repository if it is open there, matched by Git remote. If several open projects match, choose one by its Git directory. If none match, it opens a checkout at the same place under the home directory (`~/code/app`), clones from `origin`, or, when that host cannot reach `origin`, copies the repository from this machine.
 2. **Review.** The dialog lists the branch, unpushed commits, changed and untracked files, and what each pane becomes. The destination's branch must be absent or behind this one, and not checked out there.
 3. **Teleport.** Closing the dialog does not stop a move in progress; its result arrives as a flash, and success switches to the new workspace on the destination.
 
-From the command line, `sheprd teleport --to HOST` opens the dialog for your linked worktree, reviewing that host. You confirm in the app.
+From the command line, `sheprd teleport --to HOST` opens the dialog for your linked worktree, reviewing that host. Click the confirmation button in the app or press F6 followed by Enter. An agent can also [move its own worktree](#automatic-moves), when you allow it.
+
+### Bring local configuration
+
+In **Review**, click **Choose ignored files to copy…** and tick individual files such as `.env` or `config/master.key`. The list starts unchecked. Check the destination before sharing secrets. **Change host** clears the selection. When the project needs cloning or copying, **Add project and teleport** does both in one move.
+
+With the keyboard, use ↑ or ↓ to highlight **Choose ignored files to copy…** and press Space to scan. Use the arrows to move between files and Space to check or uncheck each one. Press F6 to focus the confirmation button, then Enter to start the move. Backspace returns to the host list and clears your choices.
+
+The optional picker needs Python 3 on both hosts. It lists up to 64 regular files, up to 1 MiB each and 8 MiB selected in total. Whole ignored directories such as `node_modules/`, symlinks, hard links, and the root `.envrc` are excluded.
+
+Selected files are copied privately into the destination worktree before programs restart. They must still be ignored on both hosts. Existing files are never replaced, including when teleporting back. Leave those files unchecked. If a copy fails, the source keeps running, but the destination worktree may already exist.
 
 ### Agent sessions
 
@@ -84,6 +99,53 @@ When `origin` is on GitHub and the destination cannot reach it by itself, the re
 ### After the move, and back
 
 Once the destination is ready, the source workspace's programs stop: its tabs are replaced by one idle `teleported` shell tab, its Herdr 2 and tmux terminals end and their tabs close, and the checkout stays. The row gets a teleport icon, and its menu offers **Go to teleported copy** and **Clear teleported mark**. The copy on the destination offers **Teleport back**. Before work returns, the original checkout's current state is saved to `refs/herdr-teleport/backup/...`.
+
+## Automatic moves
+
+You can allow agents to move their own worktree to a less busy device without asking. The agent finishes its turn, the worktree moves by the same steps as Teleport, and its chat goes on by itself on the other device.
+
+It is off until you change both settings in **Settings > General > Automatic moves**:
+
+- **Allow automatic moves** turns it on.
+- **Devices worktrees may move to** lists the devices work may go to. None is allowed until you turn it on, and work can move to this computer only when this computer is on too.
+
+In `config-gpui.local.toml` these are `auto_moves` and `auto_move_hosts` under `[teleport]`. Devices are named by the IDs `sheprd host list` prints, with `local` for this computer:
+
+```toml
+[teleport]
+auto_moves = true
+auto_move_hosts = ["ssh:0123456789abcdef0123456789abcdef", "local"]
+```
+
+Only you can grant this. `sheprd config set` and `sheprd config unset` refuse these keys whoever runs them, because a command cannot tell an agent from you. That stops an agent from allowing itself with a command; it is not a sandbox. An agent with a shell runs as you and can still edit the file directly, as it can any other file of yours.
+
+Work may arrive from any device Sheprd is connected to, not only the ones you list, and its agent goes on by itself where it lands. List a device only if you trust the others with it.
+
+An allowed worktree still stays where it is when:
+
+- its device is not busy, with at least a quarter of the cores idle,
+- no allowed device has at least two more cores of room than its own,
+- the load of its device, or of every allowed one, is not known,
+- an automatic move of it began in the last hour, or three did in the last 24 hours,
+- an automatic move of it to or from the device with room began in the last 24 hours, so work does not go back and forth,
+- two automatic moves to that device began in the last 10 minutes, before their work shows in its load,
+- the record of earlier automatic moves cannot be read or saved.
+
+A move counts from the moment it begins, so one that was refused or failed counts too. A device listed twice, such as once for each of its Herdr sessions, counts as one.
+
+Nobody reads the review of an automatic move, so Sheprd also refuses one when you would have something to decide: an agent in a terminal, whose options Sheprd cannot be sure of, a chat started with extra arguments, an agent that would lose its conversation, a program missing there, a command that would start again, a GitHub token to copy, several matching projects or one that matches by name only, or a checkout this work left there earlier. Use the Teleport dialog for those, including to bring work back.
+
+### What happens
+
+An agent in a Sheprd chat runs `sheprd teleport --to auto --when-idle --yes` at the end of its turn, or names one of your allowed devices instead of `auto`. The move waits until every agent in the worktree is idle, for 30 minutes at most. Then Sheprd reads the load again and decides with your settings as they are at that moment.
+
+A card in the corner shows each move while it waits and while it runs, with **Cancel**. Your focus and the device on screen stay as they are. Afterwards the card says where the work went, with **Show**, or why it stayed. Build caches and ignored files, such as `.env`, stay on the old device.
+
+Sheprd then sends the chat one message, marked as coming from Sheprd and not from you: where it runs now and to continue, or why it stayed. A move that is refused or fails leaves everything running where it was and is not tried again by itself.
+
+Quitting Sheprd drops moves that wait or have not finished; their chats hear that the next time Sheprd runs, and go on where they are. A move that had already arrived is not undone: its chat is told to go on there. If Sheprd ended before it knew that the programs on the first device had stopped, you choose which copy goes on. `sheprd teleport status` shows a worktree's move, `sheprd teleport cancel` drops it, and `sheprd teleport --to auto --dry-run` says what would be decided now without moving anything.
+
+Room is counted as in Smart Dispatch below, without the preference for the device on screen or for the ones you used before. Moves you make yourself count towards none of these limits. A worktree is recognised on every device by its repository and branch, so renaming its branch starts its limits again.
 
 ## Smart Dispatch
 

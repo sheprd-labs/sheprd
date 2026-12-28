@@ -17,7 +17,9 @@ fn every_listed_feature_reads_its_own_key() -> anyhow::Result<()> {
         let value = !defaults.enabled(feature);
         let config = Config::parse(&format!("[features]\n{} = {value}", feature.key()))?;
         for &other in Feature::ALL {
-            let expected = if other == feature {
+            // The Moonframe window brings its layout switcher along.
+            let follows = feature == Feature::MoonframeWindow && other == Feature::MoonframeLayouts;
+            let expected = if other == feature || follows {
                 value
             } else {
                 defaults.enabled(other)
@@ -48,7 +50,10 @@ fn the_moonframe_window_requires_opt_in() -> anyhow::Result<()> {
     assert!(!Config::parse("[features]")?.features.moonframe_window);
     let config = Config::parse("[features]\nmoonframe_window = true")?;
     assert!(config.features.moonframe_window);
-    assert!(!config.features.moonframe_layouts);
+    assert!(config.features.moonframe_layouts);
+    let without = Config::parse("[features]\nmoonframe_window = true\nmoonframe_layouts = false")?;
+    assert!(!without.features.moonframe_layouts);
+    assert!(!Config::parse("")?.features.moonframe_layouts);
     assert!(!config.features.moonframe_tools);
     let layouts = Config::parse("[features]\nmoonframe_layouts = true")?;
     assert!(layouts.features.moonframe_layouts);
@@ -74,6 +79,7 @@ const SWITCHED: &[(&str, &str, bool)] = &[
         "cloud_opensandbox",
         cfg!(feature = "opensandbox"),
     ),
+    ("prometheus", "prometheus", cfg!(feature = "prometheus")),
     ("railway", "cloud_railway", cfg!(feature = "railway")),
     ("reviews", "review_services", cfg!(feature = "reviews")),
     ("rex", "rex", cfg!(feature = "rex")),
@@ -89,6 +95,10 @@ const BUILD_ONLY: &[(&str, &str)] = &[
         "the Mac App Store build: store review checks what is compiled in",
     ),
     ("mockup", "a development window, never in a release build"),
+    (
+        "moondata",
+        "development dashboard over Studio’s local runtime",
+    ),
     (
         "moonframe-capture",
         "frame captures for checks, never in a release build",

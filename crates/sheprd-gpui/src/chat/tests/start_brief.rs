@@ -19,6 +19,8 @@ fn brief() -> Brief {
         endpoint: "00112233445566778899aabbccddeeff".parse().unwrap(),
         parent: None,
         find: false,
+        text: Default::default(),
+        no_push: false,
         copy: None,
         file: PathBuf::from("/tmp/sheprd-brief-1.md"),
         from: Some(Agent::Claude),
@@ -41,9 +43,11 @@ fn a_brief_rides_in_the_tab_and_its_line(cx: &mut gpui::TestAppContext) {
                 view,
                 r#"{"id":"sheprd","result":{"type":"ok"}}"#,
             );
+            view.chats.creator = Some("1234567890abcdef1234567890abcdef".parse().unwrap());
             view.chats.brief = Some(Brief {
                 parent: Some(parent.clone()),
                 find: false,
+                text: Default::default(),
                 ..brief()
             });
             view.start_chat_with_focus(Agent::Codex, None, None, false)
@@ -58,6 +62,7 @@ fn a_brief_rides_in_the_tab_and_its_line(cx: &mut gpui::TestAppContext) {
         tab["params"]["env"],
         json!({"HERDR_ACP": "/opt/herdr-acp", "SHEPRD_PI_PROGRAM": "pi",
                 FILE_ENV: "/tmp/sheprd-brief-1.md",
+                (EndpointId::CREATOR_ENV): "1234567890abcdef1234567890abcdef",
                 (Delegation::ENV): serde_json::to_string(&parent).unwrap(),
                 (sheprd_chat_protocol::ENDPOINT_ENV): brief().endpoint.as_str()})
     );
@@ -277,6 +282,24 @@ fn an_older_local_program_refuses_local_briefs_but_not_remote_chats(cx: &mut gpu
             view.chats.brief = Some(copied);
             view.start_chat(Agent::Claude, None, None).unwrap();
             view.chats.brief = None;
+        })
+    });
+}
+
+/// A new worktree's chat gets its task as its first prompt, not as a brief:
+/// it is told the task's name, to report to the chat that set it.
+#[gpui::test]
+fn a_chat_given_its_task_as_a_prompt_is_told_its_name(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = cx.add_window_view(fixture_window);
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.chats.home.task = Some("Fix the relay".into());
+            assert!(!view.chat_env(None).contains_key(EndpointId::TASK_ENV));
+            view.chats.creator = Some("1234567890abcdef1234567890abcdef".parse().unwrap());
+            assert_eq!(
+                view.chat_env(None).get(EndpointId::TASK_ENV).unwrap(),
+                "Fix the relay"
+            );
         })
     });
 }

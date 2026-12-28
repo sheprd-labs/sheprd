@@ -31,6 +31,7 @@ pub(crate) mod plain;
 mod remote;
 pub(crate) mod restart;
 pub(crate) mod saved;
+pub(crate) mod stuck;
 
 pub use error::Error;
 
@@ -94,6 +95,10 @@ pub(crate) struct Link {
     pub(crate) offer: Option<join::Offer>,
     /// Syncs in a row that could not ask it, which space its retries.
     failures: u32,
+    /// It refused this computer's changes for a full log ([`stuck`]).
+    full: bool,
+    /// Since when each sync has left it behind this computer ([`stuck`]).
+    behind_since: Option<Instant>,
 }
 
 /// What a machine said about the fleet.
@@ -360,6 +365,30 @@ impl Fleet {
             .and_then(|link| link.host.clone())
     }
 
+    /// Verified `endpoint_id -> fleet_host_id` mappings from cryptographically
+    /// proven sync links and SSH host-key-matched saved devices (`covered`).
+    pub(crate) fn proven_host_ids(cx: &App) -> BTreeMap<String, String> {
+        let Some(fleet) = cx.try_global::<Self>() else {
+            return BTreeMap::new();
+        };
+        let mut map = BTreeMap::new();
+        if let Some(view) = &fleet.view {
+            for host in &view.hosts {
+                if let Some(saved_id) = saved::device_id(&host.id)
+                    && let Some(endpoint_id) = fleet.covered.get(&saved_id)
+                {
+                    map.insert(endpoint_id.clone(), host.id.clone());
+                }
+            }
+        }
+        for (machine, link) in &fleet.links {
+            if let Some(host_id) = &link.host {
+                map.insert(machine.clone(), host_id.clone());
+            }
+        }
+        map
+    }
+
     /// Whether an invitation or share runs for `machine`.
     pub(crate) fn acting(cx: &App, machine: &str) -> bool {
         cx.try_global::<Self>()
@@ -516,7 +545,7 @@ impl Fleet {
                     Err(error) => Err(Some(error.to_string())),
                 };
                 let member = matches!(&status, Ok((Some(view), _)) if view.members.iter().any(|member| member.id == view.me));
-                let changed = cx.update_global::<Self, _>(|this, _| this.answered_status(read, status));
+                let (changed, redraw) = cx.update_global::<Self, _>(|this, _| this.status_update(read, status));
                 if member {
                     Self::read_joins(cx);
                 }
@@ -528,10 +557,29 @@ impl Fleet {
                     saved::keep(cx);
                     Self::tick(cx);
                 }
-                cx.refresh_windows();
+                if redraw {
+                    crate::redraw::count(cx, "request.fleet");
+                    cx.refresh_windows();
+                } else {
+                    crate::redraw::count(cx, "skip.fleet");
+                }
             });
         })
         .detach();
+    }
+
+    /// Relay sync follows view changes. Settings also displays the first
+    /// read, member identity, and transitions into and out of errors.
+    fn status_update(
+        &mut self,
+        read: u64,
+        status: Result<(Option<View>, Option<String>), Option<String>>,
+    ) -> (bool, bool) {
+        let previous = (self.read, self.me.clone(), self.error.clone());
+        let changed = self.answered_status(read, status);
+        let redraw =
+            changed || previous.0 != self.read || previous.1 != self.me || previous.2 != self.error;
+        (changed, redraw)
     }
 
     /// Takes the answer to the `read`th status read, keeping `me` even when

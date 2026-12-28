@@ -50,6 +50,10 @@ object RowText {
         }
     }
 
+    /** Rail presence means unread, even if the agent has no active status. */
+    fun unreadRail(status: Home.AgentStatus, unread: Boolean): Home.AgentStatus? =
+        if (unread) railStatus(status) ?: Home.AgentStatus.DONE else null
+
     /**
      * Whether a linked chat has not received its first prompt yet: no title,
      * no first prompt, no reply, no turn timestamps, and not waiting or working.
@@ -81,6 +85,9 @@ object RowText {
         }
         return agent.ifEmpty { "Chat" }
     }
+
+    /** The update that woke the agent last, over what it made of it; a waiting question matters more. */
+    fun update(item: ChatItem): UpdateDigest? = item.chat.summary?.update?.takeIf { item.question == null && it.text.isNotBlank() }
 
     /** Full-width preview line under a chat row's title. */
     fun chatDetail(item: ChatItem): ChatDetail {

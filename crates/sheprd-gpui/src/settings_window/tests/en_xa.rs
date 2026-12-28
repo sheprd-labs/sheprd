@@ -29,12 +29,22 @@ fn none(_: &SettingsWindow, _: &App) -> Vec<String> {
     Vec::new()
 }
 
-/// General: only messages.
-fn general_data(_: &SettingsWindow, _: &App) -> Vec<String> {
-    Vec::new()
+/// General: each host's name beside its automatic moves switch.
+fn general_data(view: &SettingsWindow, cx: &App) -> Vec<String> {
+    let source = view.source.upgrade();
+    source
+        .iter()
+        .flat_map(|source| &source.read(cx).endpoints)
+        .map(|endpoint| endpoint.label.clone())
+        .collect()
 }
 
 /// Tabs & panes: each SSH host's name above its scrollback switch.
+/// The inbox shortcut, as the platform writes it.
+fn notifications_data(view: &SettingsWindow, _: &App) -> Vec<String> {
+    vec![crate::inbox::shortcut::label(&view.config.inbox.shortcut)]
+}
+
 fn tabs_data(view: &SettingsWindow, _: &App) -> Vec<String> {
     view.remote_history
         .hosts()
@@ -195,8 +205,9 @@ pages! {
     tabs: Tabs, tabs_data;
     chat: Chat, chat_data;
     code: Code, none;
-    notifications: Notifications, none;
+    notifications: Notifications, notifications_data;
     sound: Sound, none;
+    voice: Voice, none;
     integrations: Integrations, none;
     plugins: Plugins, plugin_preview;
     #[cfg(feature = "cloud")]

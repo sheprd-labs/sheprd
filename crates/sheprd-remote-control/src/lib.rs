@@ -20,6 +20,7 @@ pub mod disk;
 mod error;
 #[cfg(feature = "server")]
 pub mod fleet;
+pub mod hooks;
 #[cfg(feature = "server")]
 mod hub;
 #[cfg(feature = "server")]
@@ -34,6 +35,7 @@ pub mod recording;
 #[cfg(feature = "server")]
 mod relay;
 pub mod relay_label;
+mod reply;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
@@ -46,6 +48,10 @@ mod ssh_access;
 mod tls;
 #[cfg(feature = "server")]
 mod vault;
+#[cfg(feature = "server")]
+mod vault_sync;
+#[cfg(feature = "server")]
+mod vt_paint;
 #[cfg(feature = "server")]
 mod web;
 #[cfg(feature = "server")]

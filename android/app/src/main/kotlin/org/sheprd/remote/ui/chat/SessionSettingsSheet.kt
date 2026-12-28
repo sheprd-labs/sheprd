@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,7 +63,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.sheprd.model.AgentMark
+import org.sheprd.model.ChatInbox
+import org.sheprd.model.InboxAction
 import org.sheprd.model.ChatCommand
 import org.sheprd.model.ChatCredit
 import org.sheprd.model.ConfigOption
@@ -72,6 +77,7 @@ import org.sheprd.model.OptionKind
 import org.sheprd.model.Transcript
 import org.sheprd.remote.ui.design.AgentIcon
 import org.sheprd.remote.ui.design.AgentIconSize
+import org.sheprd.remote.ui.design.Tokens
 import org.sheprd.remote.ui.theme.SheprdColors
 
 /** Segmented rows hold this many choices at most; longer lists become radio lists. */
@@ -79,8 +85,8 @@ private const val MAX_SEGMENTS = 4
 
 /**
  * The chat's settings as a Material list: the context in use, then the
- * model and other settings, the agent, the mode, the thinking level, and
- * auto-accept, each in its own labelled section.
+ * model, the thinking level, other settings, and the agent as rows that open
+ * their choices, then the mode, notifications, and auto-accept.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,10 +104,13 @@ internal fun SessionSettingsSheet(
     onPickAgent: (String) -> Unit = { onCommand(ChatCommand.SetAgent(it)) },
     credit: ChatCredit? = null,
     onHistory: (() -> Unit)? = null,
+    inbox: ChatInbox? = null,
+    updatePush: (suspend (ChatInbox.Edit) -> ChatInbox)? = null,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         SessionSettingsContent(
             transcript, hostName, backend, canFavorite, isFavorite, onToggleFavorite, onCommand,
+            inbox = inbox, updatePush = updatePush,
             onMove = onMove, nextAgent = nextAgent, onPickAgent = onPickAgent, credit = credit, onHistory = onHistory,
         )
     }
@@ -123,6 +132,8 @@ internal fun SessionSettingsContent(
     // Each other choice's plan credit against the current one, beside the model and thinking choices.
     credit: ChatCredit? = null,
     onHistory: (() -> Unit)? = null,
+    inbox: ChatInbox? = null,
+    updatePush: (suspend (ChatInbox.Edit) -> ChatInbox)? = null,
 ) {
     val layout = SessionSettingsLayout.of(transcript)
     // The one setting row whose choices are open; tapping another closes it.
@@ -193,14 +204,40 @@ internal fun SessionSettingsContent(
             }
         }
 
-        layout.thinking?.let { thinking ->
-            SectionLabel(thinking.option.name)
-            ChoicePicker(
-                names = thinking.choices.map { it.id to it.name },
-                current = thinking.current,
-                onPick = { if (it != thinking.current) onCommand(ChatCommand.SetOptionChoice(thinking.option.id, it)) },
-                factors = credit?.factors?.get(thinking.option.id),
-            )
+        if (!transcript.readOnly && inbox != null && updatePush != null && inbox.pushEnabled != null) {
+            val scope = rememberCoroutineScope()
+            var pending by remember(inbox.session) { mutableStateOf<Boolean?>(null) }
+            var confirmed by remember(inbox.session) { mutableStateOf<ChatInbox?>(null) }
+            var failure by remember(inbox.session) { mutableStateOf<String?>(null) }
+            val current = confirmed?.takeIf { it.revision > inbox.revision } ?: inbox
+            val enabled = pending ?: current.pushEnabled ?: true
+            SectionLabel("Notifications")
+            SettingsCard {
+                Row(Modifier.fillMaxWidth().toggleable(value = enabled, enabled = pending == null, role = Role.Switch) { on ->
+                    pending = on
+                    failure = null
+                    scope.launch {
+                        try {
+                            val action = if (on) InboxAction.UNMUTE_PUSH else InboxAction.MUTE_PUSH
+                            confirmed = updatePush(current.edit(action.wire))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failure = e.message ?: "Could not update push notifications"
+                        } finally {
+                            pending = null
+                        }
+                    }
+                }.padding(Tokens.Space.m), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Push notifications", style = MaterialTheme.typography.bodyLarge)
+                        Text(failure ?: if (pending != null) "Updating push notifications…"
+                            else "Includes questions and errors on all paired devices.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = enabled, enabled = pending == null, onCheckedChange = null)
+                }
+            }
         }
 
         SectionLabel("Permissions")
@@ -464,14 +501,13 @@ private fun AgentRow(
     }
 }
 
-/** A segmented row for a few choices, or a radio list in a card for more, each other choice with its credit [factors]. */
+/** A segmented row for a few choices, or a radio list in a card for more, as the mode uses. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChoicePicker(
     names: List<Pair<String, String>>,
     current: String,
     onPick: (String) -> Unit,
-    factors: Map<String, String>? = null,
 ) {
     if (names.size <= MAX_SEGMENTS) {
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -482,19 +518,12 @@ private fun ChoicePicker(
                     shape = SegmentedButtonDefaults.itemShape(index, names.size),
                     icon = {},
                     label = {
-                        val factor = factors?.get(id)?.takeIf { id != current }
-                        // One line: the factor as tinted text after the name;
-                        // a pill would make the segment taller and crowd it.
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                name,
-                                modifier = Modifier.weight(1f, fill = false),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            if (factor != null) CreditFactorText(factor, Modifier.padding(start = 5.dp))
-                        }
+                        Text(
+                            name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     },
                 )
             }
@@ -502,7 +531,7 @@ private fun ChoicePicker(
     } else {
         SettingsCard {
             Column(Modifier.selectableGroup().padding(horizontal = 6.dp, vertical = 4.dp)) {
-                names.forEach { (id, name) -> RadioChoice(name, null, id == current, factors?.get(id)) { onPick(id) } }
+                names.forEach { (id, name) -> RadioChoice(name, null, id == current) { onPick(id) } }
             }
         }
     }
