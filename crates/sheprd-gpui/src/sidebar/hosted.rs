@@ -6,12 +6,12 @@
 mod actions;
 mod agent_summary;
 mod devices;
-#[cfg(feature = "moonframe")]
-mod group_actions;
-#[cfg(feature = "moonframe")]
+pub(super) mod group_actions;
+mod mobile_row;
+pub(crate) use group_actions::for_endpoint as groups_for;
 pub(crate) mod project_groups;
 
-pub use actions::{Action, Drag, Menu};
+pub use actions::{Action, Drag, Menu, NewWorktreeEdit};
 
 use super::{
     ActivityPanel, SidebarMetrics,
@@ -49,6 +49,12 @@ pub struct HostedState {
     pub palette: Palette,
     /// The colors, which move only with the theme.
     pub theme: Value,
+    /// The open new worktree dialog, for a layout that draws it; `null`
+    /// otherwise. Apart from `main`, so typing in it runs only its view.
+    pub new_worktree: Value,
+    /// The built-in layouts the switcher offers, by `ids`. Apart from
+    /// `main`, so the shell can hear a change without taking every row.
+    pub offered_layouts: Value,
 }
 
 /// Sheprd's theme and UI font, for a host's own widgets, so what it draws
@@ -91,10 +97,13 @@ pub(crate) struct SidebarLink {
 }
 
 impl SidebarLink {
-    pub(crate) fn is_project_picked(&self, project_id: &str) -> bool {
+    /// Whether the project `project_id` was picked: on `endpoint` when
+    /// given, or across every host from the merged project list.
+    pub(crate) fn is_project_picked(&self, endpoint: Option<&str>, project_id: &str) -> bool {
         matches!(
             &self.pick,
-            Some(SidebarPick::Project { project_id: id, .. }) if id == project_id
+            Some(SidebarPick::Project { endpoint: picked, project_id: id, .. })
+                if id == project_id && picked.as_deref() == endpoint
         )
     }
 }
@@ -102,7 +111,10 @@ impl SidebarLink {
 /// What the user explicitly clicked in the native left Spaces sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SidebarPick {
+    /// A project header: under one host, or across every host in the
+    /// merged project list (`endpoint` unset).
     Project {
+        endpoint: Option<String>,
         project_id: String,
         label: String,
     },
@@ -127,8 +139,12 @@ pub struct Stamp {
     agent_activity: u64,
     /// The unread agents, which each answer from a daemon replaces whole.
     agent_read: Arc<crate::agent_read::Sets>,
+    /// Which rows the daemons tell phones of are drawn, and at which minute.
+    agent_rows: (u64, u64),
     agent_sort: AgentSort,
     agents_list: bool,
+    /// The favorite agents, which each answer from a daemon replaces whole.
+    agent_favorites: Arc<crate::agent_favorites::Sets>,
     /// What the attached chats show of their agents; see
     /// `chat_marks_stamp`.
     chat_marks: u64,
@@ -147,8 +163,10 @@ pub struct Stamp {
     device_picker: Value,
     /// Every device's snapshot and folds; see `hosted_devices_stamp`.
     devices: u64,
-    /// Whether `[sidebar] merge_hosts` unifies projects across hosts.
-    merge_hosts: bool,
+    /// Active UI locale and pseudo-localization mode so translated labels republish on switch.
+    locale: (Option<sheprd_i18n::Locale>, Option<sheprd_i18n::Pseudo>),
+    /// Active `[sidebar] merge_hosts` mode (`ByHost`, `Merged`, or `HideHost`).
+    merge_hosts: crate::config::MergeHosts,
     /// How many merged worktrees the sidebar's broom would remove.
     merged: usize,
     metrics: SidebarMetrics,
@@ -156,9 +174,12 @@ pub struct Stamp {
     navigation: bool,
     moonframe_layouts: bool,
     moonframe_tools: bool,
+    window_layouts: Vec<crate::config::WindowLayout>,
     panel: ActivityPanel,
     /// Bumps when a background checkout activity scan completes with a change.
     project_activity: u64,
+    /// Whether all pausable remote devices are currently paused, or `None` when none can pause.
+    remote_paused: Option<bool>,
     section: bool,
     sidebar_pick_seq: u64,
     sidebar_visible: bool,
@@ -169,6 +190,8 @@ pub struct Stamp {
     status_bar: crate::config::status_bar::StatusBar,
     status_bar_visible: bool,
     theme: u32,
+    /// The open new worktree dialog a layout draws; `null` while closed.
+    new_worktree: Value,
 }
 
 impl PartialEq for Stamp {
@@ -181,6 +204,8 @@ impl PartialEq for Stamp {
         same_snapshot
             && self.agent_activity == other.agent_activity
             && Arc::ptr_eq(&self.agent_read, &other.agent_read)
+            && Arc::ptr_eq(&self.agent_favorites, &other.agent_favorites)
+            && self.agent_rows == other.agent_rows
             && self.agent_sort == other.agent_sort
             && self.agents_list == other.agents_list
             && self.chat_marks == other.chat_marks
@@ -192,14 +217,17 @@ impl PartialEq for Stamp {
             && self.details_position == other.details_position
             && self.device_picker == other.device_picker
             && self.devices == other.devices
+            && self.locale == other.locale
             && self.merge_hosts == other.merge_hosts
             && self.merged == other.merged
             && self.metrics == other.metrics
             && self.moonframe_layouts == other.moonframe_layouts
             && self.moonframe_tools == other.moonframe_tools
+            && self.window_layouts == other.window_layouts
             && self.navigation == other.navigation
             && self.panel == other.panel
             && self.project_activity == other.project_activity
+            && self.remote_paused == other.remote_paused
             && self.section == other.section
             && self.sidebar_pick_seq == other.sidebar_pick_seq
             && self.sidebar_visible == other.sidebar_visible
@@ -207,6 +235,7 @@ impl PartialEq for Stamp {
             && self.status_bar == other.status_bar
             && self.status_bar_visible == other.status_bar_visible
             && self.theme == other.theme
+            && self.new_worktree == other.new_worktree
     }
 }
 
@@ -223,6 +252,7 @@ fn status_name(status: AgentStatus) -> &'static str {
 fn panel_id(panel: ActivityPanel) -> &'static str {
     match panel {
         ActivityPanel::Automations => "automations",
+        ActivityPanel::Bots => "bots",
         ActivityPanel::Issues => "issues",
         ActivityPanel::Library => "library",
         ActivityPanel::Memory => "memory",
@@ -233,6 +263,8 @@ fn panel_id(panel: ActivityPanel) -> &'static str {
         ActivityPanel::Tasks => "tasks",
         ActivityPanel::Usage => "usage",
         ActivityPanel::Traces => "traces",
+        ActivityPanel::Webhooks => "webhooks",
+        ActivityPanel::Pods => "pods",
         ActivityPanel::Workspaces => "workspaces",
     }
 }
@@ -270,6 +302,7 @@ fn format_time_label(
 struct AgentRowMeta<'a> {
     status: AgentStatus,
     summary: agent_summary::AgentSummary,
+    pane: Option<String>,
     show_state: bool,
     unread: bool,
     drafted: bool,
@@ -278,7 +311,10 @@ struct AgentRowMeta<'a> {
     preview: Option<&'a crate::chat::RowPreview>,
     endpoint: &'a str,
     host: Option<&'a str>,
+    hide_host: bool,
     project: Option<&'a MergedProjectMeta>,
+    /// Its row in the Agent View; see `mobile_row`.
+    row: Option<Value>,
 }
 
 /// An agent as the window's agents list and Details panel label it: the place
@@ -312,11 +348,19 @@ fn agent_state(agent: &Listed<'_>, meta: AgentRowMeta<'_>) -> Value {
         "kind": agent.identity(),
         "name": agent.name(),
         "pane": agent.id(),
-        "pane_name": agent.pane(),
+        "pane_name": meta.pane,
         "project_id": meta.project.map(|p| p.project_id.as_str()),
         "project_name": meta.project.map(|p| p.project_name.as_str()),
-        "show_backend": meta.project.and_then(|p| p.show_backend.then_some(true)),
-        "show_host": meta.project.and_then(|p| p.show_host.then_some(true)),
+        "show_backend": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_backend)
+        },
+        "show_host": if meta.hide_host {
+            Some(false)
+        } else {
+            meta.project.map(|p| p.show_host)
+        },
         "state": meta.show_state.then(|| agent.state_label(&status_label)),
         "status": status_name(meta.status),
         "tab": place.and_then(|(_, tab)| tab),
@@ -334,6 +378,9 @@ fn agent_state(agent: &Listed<'_>, meta: AgentRowMeta<'_>) -> Value {
         }
         if let Some(text) = meta.preview.and_then(|p| p.text.as_deref()) {
             map.insert("preview".into(), json!(text));
+        }
+        if let Some(mobile) = meta.row {
+            map.insert("row".into(), mobile);
         }
         if let Some(label) = time_label {
             map.insert("time_label".into(), json!(label));
@@ -425,10 +472,12 @@ fn build_state() -> Value {
 
 impl SheprdWindow {
     /// Whether a host's state may have changed; see [`Stamp`].
-    pub(crate) fn hosted_stamp(&self) -> Stamp {
+    pub(crate) fn hosted_stamp(&self, cx: &App) -> Stamp {
         Stamp {
-            agent_activity: self.hosted_agent_activity_stamp(),
+            agent_activity: self.hosted_agent_activity_stamp(cx),
             agent_read: self.agent_read.clone(),
+            agent_favorites: self.agent_favorites.clone(),
+            agent_rows: self.agent_rows_stamp(cx),
             agent_sort: self.agent_sort,
             agents_list: self.hosted_agents_list(),
             chat_drafts: self.chat_drafts.clone(),
@@ -448,14 +497,21 @@ impl SheprdWindow {
             details_position: self.details_position,
             device_picker: self.hosted_device_picker(),
             devices: self.hosted_devices_stamp(),
-            merge_hosts: self.merge_hosts_active(),
-            merged: self.merged_worktrees().len(),
+            locale: (crate::i18n::shown_locale(), crate::i18n::shown_pseudo()),
+            merge_hosts: if self.config.features.moonframe_layouts {
+                self.config.sidebar_style.merge_hosts
+            } else {
+                crate::config::MergeHosts::ByHost
+            },
+            merged: self.merged_worktrees(cx).len(),
             panel: self.activity_panel(),
             project_activity: self.project_activity.revision(),
+            remote_paused: self.remote_devices_paused(),
             section: self.activity_section().is_some() || self.mod_app().is_some(),
             metrics: self.hosted_metrics(),
             moonframe_layouts: self.config.features.moonframe_layouts,
             moonframe_tools: self.config.features.moonframe_tools,
+            window_layouts: self.config.window_layouts.clone(),
             navigation: self.navigation_fits_sidebar(self.viewport_width),
             sidebar_pick_seq: self.sidebar_link.pick_seq,
             sidebar_visible: self.sidebar_visible,
@@ -464,6 +520,7 @@ impl SheprdWindow {
             status_bar: self.config.status_bar,
             status_bar_visible: self.status_bar_visible,
             theme: self.theme.background,
+            new_worktree: self.hosted_new_worktree(),
         }
     }
 
@@ -477,41 +534,34 @@ impl SheprdWindow {
 
     /// Cheap fingerprint of live chat summaries and herdr-core terminal titles.
     /// Allocates nothing so it is safe to run on every window notification.
-    fn hosted_agent_activity_stamp(&self) -> u64 {
+    fn hosted_agent_activity_stamp(&self, cx: &App) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut stamp = self.core_terminals.titles_stamp();
+        // A rename in another window can change a row without changing
+        // this window's cached tabs, or even restoring the tab here.
+        if let Some(store) = cx.try_global::<crate::browser::Store>() {
+            let mut saved = DefaultHasher::new();
+            for tab in store.tabs() {
+                if let Some(crate::browser::Location::CoreTerminal { names, .. }) = &tab.location
+                    && !names.is_empty()
+                {
+                    (tab.id.number(), names).hash(&mut saved);
+                }
+            }
+            stamp = stamp.wrapping_add(saved.finish());
+        }
         for pane in self.chats.panes() {
             let mut hasher = DefaultHasher::new();
             (
                 pane.target.pane_id.as_str(),
                 pane.session.synced(),
+                pane.session.live(),
                 pane.session.summary_revision(),
             )
                 .hash(&mut hasher);
             stamp = stamp.wrapping_add(hasher.finish());
         }
         stamp
-    }
-
-    /// The user-assigned name of a `herdr-core` split pane, if any: first from
-    /// the live tab's `shown.names`, falling back to its saved `Store` entry
-    /// when the tab has not yet been opened in this window.
-    fn hosted_core_pane_label(&self, agent: &Listed<'_>, cx: &App) -> Option<String> {
-        let Listed::Core(core) = agent else {
-            return None;
-        };
-        let tab = crate::browser::TabId::from(core.agent.tab.parse::<u64>().ok()?);
-        let terminal = sheprd_backend::TerminalId::new(core.agent.pane.as_str()).ok()?;
-        if let Some(name) = self.core_terminals.pane_name(tab, &terminal) {
-            return Some(name.to_owned());
-        }
-        let store = cx.try_global::<crate::browser::Store>()?;
-        let Some(crate::browser::Location::CoreTerminal { names, .. }) =
-            store.get(tab)?.location.as_ref()
-        else {
-            return None;
-        };
-        names.get(&terminal).cloned()
     }
 
     /// Every listed device's agents in the order the agents list paints them,
@@ -522,6 +572,7 @@ impl SheprdWindow {
         project_meta: &HashMap<(String, String), MergedProjectMeta>,
     ) -> Vec<Value> {
         let multi = self.endpoints.len() > 1;
+        let rows = self.agent_rows(cx);
         self.panel_agents()
             .into_iter()
             .filter_map(|(index, agent)| {
@@ -560,18 +611,36 @@ impl SheprdWindow {
                 let project =
                     project_meta.get(&(endpoint.id.clone(), agent.workspace().to_owned()));
                 let status = self.listed_status(index, &agent);
-                let core_label = self.hosted_core_pane_label(&agent, cx);
+                let core_label = self.core_agent_pane_name(&agent, cx);
                 let transcript = self
                     .listed_chat_pane(index, &agent)
                     .filter(|pane| pane.session.synced())
                     .map(|pane| pane.session.transcript());
                 let summary =
                     agent_summary::summarize(&agent, core_label.as_deref(), transcript, status);
+                // One kept from an earlier connection may be older than what
+                // the daemon says.
+                let attached = self
+                    .listed_chat_pane(index, &agent)
+                    .filter(|pane| pane.session.live())
+                    .map(|pane| pane.session.transcript());
+                let row = rows.as_ref().map(|rows| {
+                    rows.row(mobile_row::Known {
+                        agent: &agent,
+                        attached,
+                        endpoint,
+                        preview: preview.as_ref(),
+                        status,
+                        title: summary.title.as_deref(),
+                        unread,
+                    })
+                });
                 Some(agent_state(
                     &agent,
                     AgentRowMeta {
                         status,
                         summary,
+                        pane: agent.pane(core_label),
                         show_state: shows,
                         unread,
                         drafted,
@@ -580,18 +649,19 @@ impl SheprdWindow {
                         preview: preview.as_ref(),
                         endpoint: &endpoint.id,
                         host,
+                        hide_host: self.merge_hosts_hides_host(),
                         project,
+                        row,
                     },
                 ))
             })
             .collect()
     }
 
-    /// Whether the sidebar shows the agents list: agents shown, and listed
-    /// apart rather than under their workspaces.
+    /// Whether the sidebar shows the agents list, as the native sidebar
+    /// decides it (`agents_panel_shown`).
     fn hosted_agents_list(&self) -> bool {
-        self.config.show_agents
-            && self.config.agents_placement == crate::config::AgentsPlacement::Panel
+        self.agents_panel_shown()
     }
 
     /// Serializes the latest explicit native left-sidebar click for 3-Pane
@@ -600,9 +670,14 @@ impl SheprdWindow {
         let pick = self.sidebar_link.pick.as_ref()?;
         let seq = self.sidebar_link.pick_seq;
         Some(match pick {
-            SidebarPick::Project { project_id, label } => json!({
+            SidebarPick::Project {
+                endpoint,
+                project_id,
+                label,
+            } => json!({
                 "seq": seq,
                 "kind": "project",
+                "endpoint": endpoint,
                 "project_id": project_id,
                 "label": label,
             }),
@@ -642,19 +717,30 @@ impl SheprdWindow {
         });
     }
 
-    /// Records an explicit merged project header click in the native Spaces sidebar.
-    pub(crate) fn record_sidebar_project_pick(&mut self, project_id: String, label: String) {
+    /// Records an explicit project header click in the native Spaces
+    /// sidebar: under the host `endpoint`, or across every host when `None`.
+    pub(crate) fn record_sidebar_project_pick(
+        &mut self,
+        endpoint: Option<String>,
+        project_id: String,
+        label: String,
+    ) {
         self.sidebar_link.pick_seq = self.sidebar_link.pick_seq.saturating_add(1);
-        self.sidebar_link.pick = Some(SidebarPick::Project { project_id, label });
+        self.sidebar_link.pick = Some(SidebarPick::Project {
+            endpoint,
+            project_id,
+            label,
+        });
     }
 
     /// The window's state for a host's layout.
     pub(crate) fn hosted_state(&self, cx: &App) -> HostedState {
         let counts = self.activity_counts(cx);
+        let reveal = self.activity_reveal(cx);
         let panels: Vec<Value> = ActivityPanel::ALL
             .iter()
             .copied()
-            .filter(|panel| self.activity_panel_listed(*panel))
+            .filter(|panel| self.activity_panel_in_bar(*panel, &reveal, cx))
             .map(|panel| {
                 json!({
                     "count": counts.of(panel).filter(|count| *count > 0),
@@ -685,12 +771,41 @@ impl SheprdWindow {
         let theme = &self.theme;
         let mut main = json!({
                 "agents": agents,
+                "hide_host": self.merge_hosts_hides_host(),
                 "merge_hosts": self.merge_hosts_active(),
                 "moonframe_layouts": self.config.features.moonframe_layouts,
                 "sidebar_title_height": self.activity_title_height(),
+                "sidebar_header": {
+                    "workspaces": crate::i18n::fl!("sidebar-activity-workspaces").to_string(),
+                    "workspaces_desc": crate::i18n::fl!("sidebar-view-workspaces-desc").to_string(),
+                    "project_groups": crate::i18n::fl!("sidebar-view-project-groups").to_string(),
+                    "project_groups_desc": crate::i18n::fl!("sidebar-view-project-groups-desc").to_string(),
+                    "sidebar_view": crate::i18n::fl!("sidebar-view-section").to_string(),
+                    "host_grouping": crate::i18n::fl!("sidebar-host-grouping-section").to_string(),
+                    "by_host": crate::i18n::fl!("sidebar-merge-hosts-by-host").to_string(),
+                    "by_host_desc": crate::i18n::fl!("sidebar-host-grouping-by-host-desc").to_string(),
+                    "merged": crate::i18n::fl!("sidebar-host-grouping-merged").to_string(),
+                    "merged_desc": crate::i18n::fl!("sidebar-host-grouping-merged-desc").to_string(),
+                    "hide_host": crate::i18n::fl!("sidebar-host-grouping-hide-host").to_string(),
+                    "hide_host_desc": crate::i18n::fl!("sidebar-host-grouping-hide-host-desc").to_string(),
+                    "switch_tooltip": crate::i18n::fl!("sidebar-view-switch-tooltip").to_string(),
+                    "remove_merged": crate::i18n::fl!("merged-sweep-button").to_string(),
+                    "collapse_all_hosts": crate::i18n::fl!("sidebar-collapse-all-hosts").to_string(),
+                    "expand_all_hosts": crate::i18n::fl!("sidebar-expand-all-hosts").to_string(),
+                    "pause_remote_hosts": crate::i18n::fl!("sidebar-pause-all-but-local").to_string(),
+                    "resume_remote_hosts": crate::i18n::fl!("sidebar-resume-all-remote").to_string(),
+                    "new_group": crate::i18n::fl!("sidebar-project-group-new").to_string(),
+                    "group_name_placeholder": crate::i18n::fl!("sidebar-project-group-placeholder").to_string(),
+                    "remove_group": crate::i18n::fl!("sidebar-project-group-remove").to_string(),
+                    "cancel": crate::i18n::fl!("sidebar-project-group-cancel").to_string(),
+                    "ungrouped": crate::i18n::fl!("sidebar-project-group-ungrouped").to_string(),
+                    "empty_groups": crate::i18n::fl!("sidebar-project-group-empty").to_string(),
+                    "toggle_sidebar": crate::i18n::fl!("titlebar-sidebar").to_string(),
+                },
                 "sidebar_line_height": super::line_height(&self.config.sidebar),
                 "primary_label": crate::i18n::fl!("sidebar-primary").to_string(),
                 "hosts_folded": self.hosts_folded(cx),
+                "remote_paused": self.remote_devices_paused(),
                 // Whether the sidebar lists agents in a list of their own,
                 // as the window's own sidebar does.
                 "agents_list": self.hosted_agents_list(),
@@ -700,10 +815,16 @@ impl SheprdWindow {
                 },
                 "chat_turns": self.hosted_chat_turns(),
                 // Merged worktrees the spaces heading's broom removes.
-                "merged": self.merged_worktrees().len(),
+                "merged": self.merged_worktrees(cx).len(),
                 "layout": layout_state(self.config.layout.mode.name(), &self.hosted_metrics()),
                 "connected": self.live.status.is_connected(),
                 "moonframe_tools": self.config.features.moonframe_tools,
+                "project_size": {
+                    "green": self.config.project_size.green,
+                    "yellow": self.config.project_size.yellow,
+                    "orange": self.config.project_size.orange,
+                    "red": self.config.project_size.red,
+                },
                 "details_visible": self.details_position.visible(),
                 "details_left": self.details_position == crate::preferences::DetailsPosition::Left,
                 "panel": panel_id(self.activity_panel()),
@@ -734,6 +855,11 @@ impl SheprdWindow {
         HostedState {
             load: self.hosted_load(),
             device_load: self.hosted_device_loads(),
+            new_worktree: self.hosted_new_worktree(),
+            offered_layouts: json!({
+                "ids": self.config.window_layouts.iter()
+                    .map(|layout| layout.id()).collect::<Vec<_>>(),
+            }),
             palette: Palette {
                 accent: theme.primary(),
                 active: theme.active,

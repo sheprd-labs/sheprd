@@ -14,24 +14,29 @@ extension EnvironmentValues {
 struct SecretRequestSection: View {
     let key: String
     let dest: String
+    /// Whether the computer still lists the command's request; checked
+    /// again once it does not, so one answered elsewhere closes here.
+    let asked: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.chatPane) private var pane
     @State private var model: SecretRequestModel
     @State private var entering = false
     @State private var choosing = false
 
-    init(key: String, dest: String) {
+    init(key: String, dest: String, requestID: String? = nil, asked: Bool = true) {
         self.key = key
         self.dest = dest
-        _model = State(initialValue: SecretRequestModel(key: key, dest: dest))
+        self.asked = asked
+        _model = State(initialValue: SecretRequestModel(key: key, dest: dest, requestID: requestID))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let pane {
                 content(pane)
-                    // Fetched again each time the computer comes online.
-                    .task(id: online(pane)) { await model.refresh(pane: pane, app: app) }
+                    // Fetched again each time the computer comes online, or
+                    // the command's request closes.
+                    .task(id: [online(pane), asked]) { await model.refresh(pane: pane, app: app) }
                     .sheet(isPresented: $entering) {
                         if case let .found(request) = model.lookup {
                             NavigationStack {
@@ -44,7 +49,7 @@ struct SecretRequestSection: View {
                     .sheet(isPresented: $choosing) {
                         if case let .found(request) = model.lookup {
                             NavigationStack {
-                                VaultChooseSheet(request: request, device: pane.device, entries: app.vault.entries) { entry in
+                                VaultChooseSheet(request: request, device: pane.device, entries: openable) { entry in
                                     model.fill(from: entry, pane: pane, app: app)
                                 }
                             }
@@ -136,7 +141,7 @@ struct SecretRequestSection: View {
     /// The vault's entries when its values can be opened; none otherwise,
     /// so only "Enter once" shows.
     private var openable: [VaultEntry] {
-        app.vault.phase == .ready && app.vault.biometry == .available ? app.vault.entries : []
+        app.vault.phase == .ready && app.vault.biometry == .available ? app.vault.entries.filter { $0.canSend } : []
     }
 
     private func canSave(_ request: VaultRequest) -> Bool {

@@ -16,15 +16,16 @@ use crate::direction::Logical;
 use crate::{SheprdWindow, endpoint::Endpoint};
 use gpui::{prelude::*, *};
 
-/// Where the device runs and how it is reached, named again by its tooltip.
+/// Where the device runs and how it is reached now, spelled out by `text`.
 fn origin_mark(
     origin: crate::endpoint::origin::Origin,
+    text: String,
     id: String,
     size: f32,
     color: u32,
     theme: &crate::config::Theme,
 ) -> Stateful<Div> {
-    let text = SharedString::from(origin.describe());
+    let text = SharedString::from(text);
     let (foreground, surface) = (theme.foreground, theme.surface);
     div()
         .id(SharedString::from(id.clone()))
@@ -72,6 +73,10 @@ impl SheprdWindow {
         let collapse_id = endpoint_id.clone();
         let select_id = endpoint_id.clone();
         let menu_id = endpoint_id.clone();
+        let new_id = endpoint_id.clone();
+        let show_new = endpoint.enabled && self.config.layout.mode.lists_workspaces();
+        let new_btn_size = scaled(font, 18.).min(line_height(font) + 2.);
+        let new_targeted = self.new_space_target_host() == Some(endpoint.id.as_str());
         let removing = self.device_removing(endpoint);
         let endpoint_collapsed = endpoint.collapsed;
         let endpoint_label = endpoint.label.clone();
@@ -93,21 +98,6 @@ impl SheprdWindow {
         let disk_gauge = self.config.show_sidebar_disk_space
             && reading.is_some_and(|reading| {
                 reading.latest().is_some_and(|sample| sample.disk.is_some())
-            });
-        let gauges = reading
-            .filter(|_| !layout.workspace_details())
-            .filter(|_| self.config.show_system_load || gpu_gauge || disk_gauge)
-            .map(|reading| {
-                let (width, gauges) = crate::system_load::gauges(
-                    reading,
-                    theme,
-                    super::metrics::glyph_width(font),
-                    (font.size * 0.8).round(),
-                    self.config.show_system_load,
-                    self.config.show_sidebar_gpu_load,
-                    self.config.show_sidebar_disk_space,
-                );
-                (width, gauges, reading)
             });
         // The Devices layout counts the agents listed under the header; a
         // paused device says so instead, as it has none to count.
@@ -131,10 +121,52 @@ impl SheprdWindow {
         let label_width = (host_label_width
             - if removing { dot + host_gap } else { 0. }
             - if muted { muted_size + host_gap } else { 0. }
+            - if show_new {
+                new_btn_size + host_gap
+            } else {
+                0.
+            }
             - update.as_ref().map_or(0., |(width, _)| width + host_gap)
-            - working_width
-            - gauges.as_ref().map_or(0., |(width, ..)| width + host_gap))
-        .max(0.);
+            - working_width)
+            .max(0.);
+        // The layout decides whether headers have a mark; the setting turns it off.
+        let origin = (self.config.show_device_icons && self.config.layout.mode.device_icons())
+            .then(|| crate::endpoint::origin::Origin::of_endpoint(endpoint));
+        let icon_size = (font.size * 0.9).round();
+        let icon_room = origin.map_or(0., |_| icon_size + host_gap);
+        let drop_key = super::DropRowKey::Host(endpoint_id.clone());
+        let drop_bg = (!pinned).then(|| self.inline_drop_bg(&drop_key)).flatten();
+        let drop_controls = (!pinned)
+            .then(|| self.inline_drop_controls(&drop_key, cx))
+            .flatten();
+        let drop_room = drop_controls
+            .as_ref()
+            .map_or(0., |(width, _)| width + host_gap);
+        let label_width = (label_width - icon_room - drop_room).max(0.);
+        let glyph = super::metrics::glyph_width(font);
+        let gauges = reading
+            .filter(|_| !layout.workspace_details())
+            .filter(|_| self.config.show_system_load || gpu_gauge || disk_gauge)
+            .map(|reading| {
+                let (width, gauges) = crate::system_load::gauges(
+                    reading,
+                    theme,
+                    glyph,
+                    (font.size * 0.8).round(),
+                    // Leave at least four glyphs for the host name.
+                    label_width - host_gap - 4. * glyph,
+                    &self.config,
+                );
+                (width, gauges, reading)
+            });
+        let label_width =
+            (label_width - gauges.as_ref().map_or(0., |(width, ..)| width + host_gap)).max(0.);
+        let load_indent = arrow_width + host_gap + icon_room;
+        let columns = crate::system_load::SidebarColumns::new(
+            load_line,
+            glyph,
+            look.content_width(width) - look.group_indent - load_indent,
+        );
         // A host with a GPU adds its own line under CPU and memory, in the
         // densities that have detail lines.
         let gpu_line = host
@@ -145,7 +177,7 @@ impl SheprdWindow {
                 let line = crate::system_load::gpu_line(
                     reading,
                     theme,
-                    Some(super::metrics::glyph_width(font)),
+                    Some(columns),
                     crate::config::status_bar::Detail::Detailed,
                 )?;
                 Some((line, reading, host.clone()))
@@ -158,7 +190,7 @@ impl SheprdWindow {
                 let line = crate::system_load::disk_line(
                     reading,
                     theme,
-                    Some(super::metrics::glyph_width(font)),
+                    Some(glyph),
                     crate::config::status_bar::Detail::Detailed,
                 )?;
                 Some((line, reading, host.clone()))
@@ -167,20 +199,6 @@ impl SheprdWindow {
             + if load_line.is_some() { 1. } else { 0. }
             + if gpu_line.is_some() { 1. } else { 0. }
             + if disk_line.is_some() { 1. } else { 0. };
-        // The layout decides whether headers have a mark; the setting turns it off.
-        let origin = (self.config.show_device_icons && self.config.layout.mode.device_icons())
-            .then(|| crate::endpoint::origin::Origin::of(&endpoint.connection.target));
-        let icon_size = (font.size * 0.9).round();
-        let icon_room = origin.map_or(0., |_| icon_size + host_gap);
-        let drop_key = super::DropRowKey::Host(endpoint_id.clone());
-        let drop_bg = (!pinned).then(|| self.inline_drop_bg(&drop_key)).flatten();
-        let drop_controls = (!pinned)
-            .then(|| self.inline_drop_controls(&drop_key, cx))
-            .flatten();
-        let drop_room = drop_controls
-            .as_ref()
-            .map_or(0., |(width, _)| width + host_gap);
-        let label_width = (label_width - icon_room - drop_room).max(0.);
         div()
             .id(SharedString::from(format!("{prefix}host-{endpoint_id}")))
             .debug_selector(|| format!("{prefix}host-{endpoint_id}"))
@@ -307,6 +325,7 @@ impl SheprdWindow {
                     .when_some(origin, |row, origin| {
                         row.child(origin_mark(
                             origin,
+                            origin.tooltip(endpoint),
                             format!("{prefix}host-origin-{endpoint_id}"),
                             icon_size,
                             if endpoint.enabled {
@@ -376,7 +395,61 @@ impl SheprdWindow {
                             } else {
                                 theme.muted
                             })),
-                    ),
+                    )
+                    .when(show_new, |row| {
+                        let accent = theme.primary();
+                        let hint: SharedString =
+                            crate::i18n::fl!("new-space-on-host", host = endpoint_label.as_str())
+                                .into();
+                        let (foreground, surface) = (theme.foreground, theme.surface);
+                        let plus_size = (font.size * 0.85).round().max(10.);
+                        let targeted_bg =
+                            crate::config::mix(theme.sidebar_background(), accent, 18);
+                        row.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "{prefix}host-new-{endpoint_id}"
+                                )))
+                                .debug_selector(|| format!("{prefix}host-new-{endpoint_id}"))
+                                .role(Role::Button)
+                                .aria_label(hint.clone())
+                                .size(px(new_btn_size))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(crate::config::corners::SMALL))
+                                .when(new_targeted, |btn| btn.bg(rgb(targeted_bg)))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme.active)))
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| crate::usage::Hint {
+                                        text: hint.clone(),
+                                        foreground,
+                                        surface,
+                                    })
+                                    .into()
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_new_space_modal(Some(&new_id), window, cx);
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/plus.svg")
+                                        .size(px(plus_size))
+                                        .flex_none()
+                                        .text_color(rgb(if new_targeted {
+                                            accent
+                                        } else {
+                                            theme.muted
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .when_some(load_line.zip(host), |row, (reading, host)| {
                 row.child(
@@ -387,12 +460,12 @@ impl SheprdWindow {
                         .h(px(line_height(font)))
                         .row()
                         .items_center()
-                        .ps(px(arrow_width + host_gap + icon_room))
+                        .ps(px(load_indent))
                         .overflow_hidden()
                         .child(crate::system_load::line(
                             reading,
                             theme,
-                            Some(super::metrics::glyph_width(font)),
+                            Some(columns),
                             crate::config::status_bar::Detail::Detailed,
                         ))
                         .tooltip(crate::system_load::tooltip(reading, &host, theme)),
@@ -408,7 +481,7 @@ impl SheprdWindow {
                         .h(px(line_height(font)))
                         .row()
                         .items_center()
-                        .ps(px(arrow_width + host_gap + icon_room))
+                        .ps(px(load_indent))
                         .overflow_hidden()
                         .child(line)
                         .tooltip(crate::system_load::tooltip(reading, &host, theme)),
@@ -424,7 +497,7 @@ impl SheprdWindow {
                         .h(px(line_height(font)))
                         .row()
                         .items_center()
-                        .ps(px(arrow_width + host_gap + icon_room))
+                        .ps(px(load_indent))
                         .overflow_hidden()
                         .child(line)
                         .tooltip(crate::system_load::tooltip(reading, &host, theme)),

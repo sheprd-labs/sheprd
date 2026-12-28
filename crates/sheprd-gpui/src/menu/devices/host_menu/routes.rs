@@ -1,5 +1,5 @@
-//! Choosing how Sheprd connects to a saved SSH host: Auto (fastest ping across
-//! Local, Tailscale, SSH, and Relay) or pinned to a specific route.
+//! Choosing how Sheprd connects to a saved SSH host: Auto (the first
+//! that answers of Local, SSH, Relay, and Tailscale) or pinned to a route.
 
 use super::HostMenu;
 use crate::{
@@ -37,7 +37,7 @@ impl SheprdWindow {
             .find(|endpoint| endpoint.id == id)
             .and_then(|endpoint| endpoint.routes.as_ref())
             .map_or(0, |routes| routes.candidates.len());
-        // Row 0 is "Auto (fastest)", followed by each candidate route.
+        // Row 0 is Auto, followed by each candidate route.
         1 + candidates
     }
 
@@ -201,6 +201,31 @@ impl SheprdWindow {
         let Some(routes) = routes else {
             return body;
         };
+
+        if routes.local_network_refused {
+            body =
+                body.child(
+                    div()
+                        .debug_selector(|| "device-route-local-network".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(font.size * 0.85))
+                                .text_color(rgb(theme.muted))
+                                .child(fl!("host-menu-route-local-network-refused")),
+                        )
+                        .children(self.local_network_settings_button(
+                            "device-route-local-network-settings",
+                            cx,
+                        )),
+                );
+        }
 
         let is_auto = matches!(routes.selection, RouteSelection::Auto);
         let active_summary = routes.active_badge();

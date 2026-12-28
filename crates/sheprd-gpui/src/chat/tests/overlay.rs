@@ -24,6 +24,8 @@ pub(super) fn open(
     target: ConnectTarget,
 ) -> (Entity<SheprdWindow>, MockPeer, &mut VisualTestContext) {
     let peer = MockPeer::advertising(&[]);
+    // Chats here may dictate and talk; the composer hides both otherwise.
+    cx.update(|cx| crate::voice::setup::set(true, cx));
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut view = fixture_window(window, cx);
         view.config.features.acp_chats = true;
@@ -103,6 +105,76 @@ pub(super) fn attach_with(
     stream
 }
 
+/// Exercise the disclosure rather than reaching into the pane's UI state.
+pub(super) fn expand_header(
+    view: &Entity<SheprdWindow>,
+    program: &Program,
+    cx: &mut VisualTestContext,
+) {
+    let toggle = cx.debug_bounds("chat-header-actions").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    poll(view, program, cx);
+    assert!(cx.debug_bounds("chat-header").is_some());
+}
+
+/// Connections are not people: remote control holds one to every chat.
+#[gpui::test]
+fn the_header_does_not_count_connections(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut stream = attach(&view, &program, cx);
+    let alone = cx.debug_bounds("titlebar-chat").unwrap();
+    send(
+        &mut stream,
+        &ServerMessage::Change {
+            change: Change::Clients { count: 2 },
+            cursor: cursor(1, 1),
+        },
+    );
+    wait_until(|| {
+        poll(&view, &program, cx);
+        view.read_with(cx, |view, _| {
+            view.chats
+                .panes()
+                .any(|chat| chat.session.transcript().clients == 2)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("titlebar-chat").unwrap(), alone);
+}
+
+#[gpui::test]
+fn a_shared_chats_live_pill_opens_its_popover(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let config = crate::config::RemoteConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    cx.update(|_, cx| {
+        crate::remote::Supervisor::fixture(cx, config.clone(), |_, _| {
+            Ok(sheprd_remote_control::control::Response::Done)
+        });
+    });
+    view.update(cx, |view, _| view.config.remote = config);
+    let program = Program::new();
+    let _stream = attach(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-share-live").is_none());
+    cx.update(|_, cx| {
+        let later = crate::remote::now_ms() + 60_000;
+        crate::remote::Supervisor::share_started(cx, "w1:p1", uuid::Uuid::nil(), later, true);
+    });
+    view.update(cx, |_, cx| cx.notify());
+    poll(&view, &program, cx);
+    let pill = cx.debug_bounds("chat-share-live").unwrap();
+    cx.simulate_click(pill.center(), Modifiers::default());
+    poll(&view, &program, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.menu.page, Some(crate::menu::Page::ShareLive));
+    });
+    let panel = cx.debug_bounds("menu-panel").unwrap();
+    assert!(panel.top() >= pill.bottom(), "{panel:?} {pill:?}");
+}
+
 #[gpui::test]
 fn a_local_chat_pane_is_drawn_over_its_cells(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
@@ -127,7 +199,23 @@ fn a_local_chat_pane_is_drawn_over_its_cells(cx: &mut TestAppContext) {
     assert_eq!(chat.top(), outer.top());
     assert_eq!(chat.size.width, pane.size.width);
     assert_eq!(chat.bottom(), terminal.top() + pane.bottom());
+    assert!(cx.debug_bounds("chat-header").is_none());
+    assert!(cx.debug_bounds("chat-header-actions").is_some());
+    assert!(cx.debug_bounds("chat-share").is_some());
+    expand_header(&view, &program, cx);
     assert!(cx.debug_bounds("chat-agent").is_some());
+    let toggle = cx.debug_bounds("chat-header-actions").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-header").is_none());
+    view.update(cx, |view, cx| {
+        view.config.header_layout = crate::config::HeaderLayout::TwoRows;
+        cx.notify();
+    });
+    poll(&view, &program, cx);
+    let bar = cx.debug_bounds("titlebar").unwrap();
+    assert!(bar.contains(&cx.debug_bounds("chat-header-actions").unwrap().center()));
+    assert!(cx.debug_bounds("chat-header").is_none());
 }
 
 #[gpui::test]
@@ -206,6 +294,7 @@ fn the_terminal_can_be_shown_instead_and_back(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let _stream = attach(&view, &program, cx);
+    expand_header(&view, &program, cx);
     let button = cx.debug_bounds("chat-terminal").unwrap();
     cx.simulate_click(button.center(), Modifiers::default());
     poll(&view, &program, cx);

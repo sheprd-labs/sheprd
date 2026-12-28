@@ -67,10 +67,11 @@ internal fun AgentSectionHeader(
     folded: Boolean,
     isFirst: Boolean,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val isWorkspaceGroup = section.id !in BUILTIN_SECTION_IDS && " · " in section.title
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(top = if (isFirst) 4.dp else 14.dp, bottom = 6.dp)
             .clip(MaterialTheme.shapes.small)
@@ -126,7 +127,7 @@ internal fun AgentSectionHeader(
             )
         }
         Text(
-            text = section.items.size.toString(),
+            text = section.countLabel,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -137,14 +138,18 @@ internal fun AgentSectionHeader(
 internal fun ChatListCard(
     item: ChatItem,
     showsComputer: Boolean,
+    offline: Boolean,
     showsWorkspace: Boolean,
     position: GroupRowPosition,
     titleLines: Int,
     detailLines: Int,
     onClick: () -> Unit,
+    onManageLabels: (() -> Unit)? = null,
+    onFilterLabel: ((String) -> Unit)? = null,
     onToggleFavorite: () -> Unit,
     onToggleRead: () -> Unit,
     onSummarize: () -> Unit,
+    onSelect: (() -> Unit)? = null,
     onOpenWorkspace: () -> Unit,
     onRestart: suspend () -> String?,
     onAskClose: (CloseRequest) -> Unit,
@@ -162,11 +167,15 @@ internal fun ChatListCard(
             titleLines = titleLines,
             detailLines = detailLines,
             showsComputer = showsComputer,
+            offline = offline,
             showsWorkspace = showsWorkspace,
             showsPullRequest = true,
             onClick = onClick,
             onToggleFavorite = onToggleFavorite,
+            onManageLabels = onManageLabels,
+            onFilterLabel = onFilterLabel,
             onSummarize = onSummarize,
+            onSelect = onSelect,
             onToggleRead = onToggleRead,
             onOpenWorkspace = onOpenWorkspace,
             onRestart = onRestart,
@@ -181,11 +190,14 @@ internal fun ChatListCard(
 internal fun AgentTerminalCard(
     item: TerminalItem,
     showsComputer: Boolean,
+    offline: Boolean,
     showsWorkspace: Boolean,
     position: GroupRowPosition,
     titleLines: Int,
     detailLines: Int,
     onClick: () -> Unit,
+    onManageLabels: (() -> Unit)? = null,
+    onFilterLabel: ((String) -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
     onOpenWorkspace: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
@@ -204,10 +216,13 @@ internal fun AgentTerminalCard(
             titleLines = titleLines,
             detailLines = detailLines,
             showsComputer = showsComputer,
+            offline = offline,
             showsWorkspace = showsWorkspace,
             showsPullRequest = true,
             onClick = onClick,
             onToggleFavorite = onToggleFavorite,
+            onManageLabels = onManageLabels,
+            onFilterLabel = onFilterLabel,
             onOpenWorkspace = onOpenWorkspace,
             shape = shape,
             containerColor = MaterialTheme.colorScheme.surfaceContainer,

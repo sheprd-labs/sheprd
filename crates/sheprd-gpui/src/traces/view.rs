@@ -31,6 +31,9 @@ impl SheprdWindow {
     /// The section, across the window's body.
     pub(crate) fn render_traces_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let look = self.traces_look();
+        if !self.config.traces.enabled {
+            return note(&look, fl!("traces-disabled")).p_5().into_any_element();
+        }
         let Some(page) = &self.traces.page else {
             return note(&look, fl!("traces-starting")).p_5().into_any_element();
         };
@@ -80,7 +83,11 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let now = chrono::Utc::now();
-        let agents = model::agents(&snapshot.sessions, &snapshot.activity);
+        let activity = page.activity.as_ref().map(|result| result.as_deref());
+        let agents = model::agents(
+            &snapshot.sessions,
+            activity.and_then(Result::ok).unwrap_or_default(),
+        );
         let shown = model::shown(
             &snapshot.sessions,
             &page.filter,
@@ -88,14 +95,6 @@ impl SheprdWindow {
             &snapshot.hosts,
         );
         let totals = model::totals(&shown);
-        let activity = if matches!(
-            page.filter.scope,
-            sheprd_control_protocol::protocol::app::TraceFilter::All
-        ) {
-            Some(Ok(snapshot.activity.as_slice()))
-        } else {
-            page.activity.as_ref().map(|result| result.as_deref())
-        };
         let chart = match activity {
             Some(Ok(activity)) => chart::messages(
                 look,
@@ -120,10 +119,17 @@ impl SheprdWindow {
         } else {
             shown
         };
-        let selected = page
-            .selected
-            .as_deref()
-            .and_then(|selected| shown.iter().copied().find(|session| session.id == selected));
+        let selected = page.selected.as_deref().and_then(|selected| {
+            shown
+                .iter()
+                .copied()
+                .find(|session| session.id == selected)
+                .or_else(|| {
+                    page.selected_session
+                        .as_ref()
+                        .filter(|session| session.id == selected)
+                })
+        });
         div()
             .flex()
             .flex_col()
@@ -499,7 +505,7 @@ pub(super) fn agent_color(look: &Look, agent: AgentKind) -> u32 {
     look.hue(index)
 }
 
-pub(super) fn agent_label(agent: AgentKind) -> String {
+pub(crate) fn agent_label(agent: AgentKind) -> String {
     match agent {
         AgentKind::Claude => fl!("traces-agent-claude"),
         AgentKind::Codex => fl!("traces-agent-codex"),

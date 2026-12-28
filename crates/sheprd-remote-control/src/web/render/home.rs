@@ -40,11 +40,10 @@ impl Lists<'_> {
         self.pull_requests
             .filter(|snapshot| snapshot.boot_id == self.layout.boot)
             .and_then(|snapshot| {
-                snapshot.entries.iter().find(|entry| {
-                    entry.workspace_id == workspace.id
-                        && entry.cwd == workspace.cwd
-                        && Some(entry.branch.as_str()) == workspace.branch.as_deref()
-                })
+                snapshot
+                    .entries
+                    .iter()
+                    .find(|entry| workspace.matches_pull(entry))
             })
     }
 
@@ -76,7 +75,7 @@ fn pr_label(pr: &crate::control::pull_requests::WorkspacePullRequest) -> Markup 
         Tone::Attention => ("pr-attention", "needs attention"),
         Tone::Held => ("pr-held", "blocked or behind"),
         Tone::Merged => ("pr-merged", "merged"),
-        Tone::Muted => ("pr-muted", "draft or unknown"),
+        Tone::Muted => ("pr-muted", "unknown"),
         Tone::Queued => ("pr-queued", "queued to merge"),
         Tone::Ready => ("pr-ready", "ready to merge"),
         Tone::Waiting => ("pr-waiting", "checks or review pending"),

@@ -10,7 +10,7 @@ use crate::{
     RouteId, SessionId,
     bucket::Outcome,
     hub::DialRefusal,
-    metrics::Gauge,
+    metrics::{Gauge, RateLimited},
     web_share::{AcmeValue, HostLabel, Zone},
     wire::Status,
 };
@@ -39,23 +39,45 @@ pub const LOOKUPS_PER_MINUTE: u32 = 6_000;
 /// shared CA issuance limit.
 #[derive(Debug, Default)]
 pub(crate) struct AcmeHosts {
-    first_seen: HashMap<HostLabel, Instant>,
+    first_seen: HashMap<HostLabel, (Instant, std::net::IpAddr)>,
 }
 
 impl AcmeHosts {
     /// Returns whether `host` may publish a DNS-01 challenge at `now` under
     /// `limit`, recording it on first admission within [`ACME_HOST_WINDOW`].
-    pub(crate) fn allow(&mut self, host: HostLabel, now: Instant, limit: usize) -> bool {
+    pub(crate) fn allow(
+        &mut self,
+        host: HostLabel,
+        now: Instant,
+        limit: usize,
+        address: std::net::IpAddr,
+    ) -> bool {
+        let source = crate::bucket::source_key(address);
         self.first_seen
-            .retain(|_, first| now.saturating_duration_since(*first) < ACME_HOST_WINDOW);
+            .retain(|_, (first, _)| now.saturating_duration_since(*first) < ACME_HOST_WINDOW);
         if self.first_seen.contains_key(&host) {
             return true;
         }
-        if self.first_seen.len() >= limit {
+        if self.first_seen.len() >= limit
+            || self
+                .first_seen
+                .values()
+                .filter(|(_, owner)| *owner == source)
+                .count()
+                >= (limit / 4).max(2)
+        {
             return false;
         }
-        self.first_seen.insert(host, now);
+        self.first_seen.insert(host, (now, source));
         true
+    }
+
+    /// How many hosts were first admitted less than `window` before `now`.
+    pub(crate) fn held(&self, now: Instant, window: Duration) -> usize {
+        self.first_seen
+            .values()
+            .filter(|(first, _)| now.saturating_duration_since(*first) < window)
+            .count()
     }
 }
 
@@ -76,6 +98,10 @@ impl Hub {
         let host = HostLabel::of(&route);
         let mut guard = self.state();
         let state = &mut *guard;
+        // Turned off by the operator. `busy` is what clients retry later.
+        if on && state.web_blocked.contains(&host) {
+            return Status::Busy;
+        }
         // Two routes with one 80-bit label: never in practice, and refused
         // rather than letting one reach the other's browsers.
         if on
@@ -92,9 +118,22 @@ impl Hub {
         if listener.generation != generation {
             return Status::Offline;
         }
-        if on && !listener.web && state.web_hosts.len() >= self.limits.max_web_hosts {
-            return Status::Busy;
+        if on && !listener.web {
+            let source = crate::bucket::source_key(listener.address);
+            let used = state
+                .web_hosts
+                .values()
+                .filter_map(|route| state.listeners.get(route))
+                .filter(|l| crate::bucket::source_key(l.address) == source)
+                .count();
+            let limit = self.limits.max_web_hosts;
+            if state.web_hosts.len() >= limit || used >= (limit / 4).max(2) {
+                return Status::Busy;
+            }
         }
+        let Some(listener) = state.listeners.get_mut(&route) else {
+            return Status::Offline;
+        };
         listener.web = on;
         if on {
             state.web_hosts.insert(host, route);
@@ -134,10 +173,15 @@ impl Hub {
         };
         let now = Instant::now();
         let host = HostLabel::of(&route);
-        if !state
-            .acme_hosts
-            .allow(host, now, self.limits.max_acme_hosts_per_week)
-        {
+        if state.web_blocked.contains(&host) {
+            return Status::Busy;
+        }
+        if !state.acme_hosts.allow(
+            host,
+            now,
+            self.limits.max_acme_hosts_per_week,
+            listener.address,
+        ) {
             return Status::Busy;
         }
         listener.acme = Some((value, now));
@@ -148,6 +192,9 @@ impl Hub {
     #[must_use]
     pub fn web_route(&self, host: &HostLabel) -> Option<RouteId> {
         let state = self.state();
+        if state.web_blocked.contains(host) {
+            return None;
+        }
         let route = *state.web_hosts.get(host)?;
         state
             .listeners
@@ -170,18 +217,18 @@ impl Hub {
     /// UDP now. Its source may be forged, so being over it only sends the
     /// asker to TCP (`dns`).
     pub fn allow_lookup(&self, address: std::net::IpAddr) -> Outcome {
-        self.lookups.check(address)
+        self.counted(self.lookups.check(address), RateLimited::DnsLookup)
     }
 
     /// The same over TCP, whose address is proven, from its own allowance:
     /// a UDP flood forged in a resolver's name cannot spend it.
     pub fn allow_tcp_lookup(&self, address: std::net::IpAddr) -> Outcome {
-        self.tcp_lookups.check(address)
+        self.counted(self.tcp_lookups.check(address), RateLimited::DnsLookup)
     }
 
     /// Whether `address` may open another connection to a web share now.
     pub fn allow_visit(&self, address: std::net::IpAddr) -> Outcome {
-        self.visits.check(address)
+        self.counted(self.visits.check(address), RateLimited::WebVisit)
     }
 
     /// Tells `route`'s listener that a browser at `visitor` reached one of
@@ -196,6 +243,9 @@ impl Hub {
         let (accepted, receiver) = oneshot::channel();
         let mut guard = self.state();
         let state = &mut *guard;
+        if state.web_blocked.contains(&HostLabel::of(&route)) {
+            return Ok(Err(DialRefusal::Offline));
+        }
         let Some(listener) = state
             .listeners
             .get_mut(&route)

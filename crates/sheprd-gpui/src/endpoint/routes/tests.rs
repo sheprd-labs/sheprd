@@ -2,6 +2,9 @@ use super::*;
 use sheprd_client::SavedHost;
 use std::collections::HashMap;
 
+mod direct;
+mod switch;
+
 fn saved(id: &str, label: &str, target: &str, enabled: bool) -> SavedHost {
     SavedHost {
         id: id.into(),
@@ -127,71 +130,118 @@ fn canonical_choice_prefers_enabled_over_paused_and_non_relay_over_relay() {
     assert_eq!(grouped[0].merged[0].id, "ts-paused");
 }
 
-#[test]
-fn auto_selection_picks_fastest_ping_and_uses_hysteresis_when_connected() {
-    let now = Instant::now();
-    let mut routes = HostRoutes::new("m4-pro-1.taile9ca9.ts.net");
-    routes.add_discovered(
-        "penso@r-73d6e8be8c302847.sheprd.invalid".into(),
-        RouteKind::Relay,
-        RouteSource::Fleet,
-    );
-    routes.add_discovered(
-        "penso@m4-pro-1.local".into(),
-        RouteKind::Lan,
-        RouteSource::LocalDiscovery,
-    );
+const LAN: &str = "penso@m4-pro-1.local";
+const TAILSCALE: &str = "m4-pro-1.taile9ca9.ts.net";
+const RELAY: &str = "penso@r-73d6e8be8c302847.sheprd.invalid";
 
-    // Offline: immediately pick LAN (1 ms) over Tailscale (8 ms) and Relay (45 ms).
-    routes.apply_probe(
-        vec![
-            ProbeResult {
-                target: "penso@m4-pro-1.local".into(),
-                probe: RouteProbe::Reachable { rtt_ms: 1 },
-                detail: None,
-            },
-            ProbeResult {
-                target: "m4-pro-1.taile9ca9.ts.net".into(),
-                probe: RouteProbe::Reachable { rtt_ms: 8 },
-                detail: None,
-            },
-            ProbeResult {
-                target: "penso@r-73d6e8be8c302847.sheprd.invalid".into(),
-                probe: RouteProbe::Reachable { rtt_ms: 45 },
-                detail: Some("fra1".into()),
-            },
-        ],
-        now,
-    );
-    assert_eq!(
-        routes.choose_route(false, now).as_deref(),
-        Some("penso@m4-pro-1.local")
-    );
+/// A host reached over Tailscale as saved, its relay, and the local network.
+fn three_routes() -> HostRoutes {
+    let mut routes = HostRoutes::new(TAILSCALE);
+    routes.add_discovered(RELAY.into(), RouteKind::Relay, RouteSource::Fleet);
+    routes.add_discovered(LAN.into(), RouteKind::Lan, RouteSource::LocalDiscovery);
+    routes
+}
 
-    // Connected on Tailscale at 8 ms vs LAN at 1 ms -> does not interrupt
-    // healthy low-latency Tailscale session (< 15 ms).
-    assert_eq!(routes.choose_route(true, now), None);
-
-    // Connected on Tailscale at 25 ms vs LAN at 1 ms -> upgrades cleanly!
-    routes.apply_probe(
-        vec![ProbeResult {
-            target: "m4-pro-1.taile9ca9.ts.net".into(),
-            probe: RouteProbe::Reachable { rtt_ms: 25 },
+/// One probe pass: each route's ping, `None` for one that did not answer.
+fn probe(routes: &mut HostRoutes, readings: &[(&str, Option<u32>)], now: Instant) {
+    let results = readings
+        .iter()
+        .map(|(target, rtt)| ProbeResult {
+            target: (*target).into(),
+            probe: rtt.map_or(RouteProbe::Unreachable, |rtt_ms| RouteProbe::Reachable {
+                rtt_ms,
+            }),
             detail: None,
-        }],
-        now,
-    );
-    assert_eq!(
-        routes.choose_route(true, now).as_deref(),
-        Some("penso@m4-pro-1.local")
-    );
+        })
+        .collect();
+    routes.apply_probe(results, now);
+}
 
-    // Connected on Relay at 45 ms vs Tailscale at 25 ms -> upgrades off Relay!
-    routes.active = "penso@r-73d6e8be8c302847.sheprd.invalid".into();
+#[test]
+fn an_unconnected_host_takes_local_then_relay_then_tailscale_whatever_the_ping() {
+    let now = Instant::now();
+    let mut routes = three_routes();
+    let all = [(LAN, Some(600)), (RELAY, Some(90)), (TAILSCALE, Some(2))];
+    probe(&mut routes, &all, now);
+    assert_eq!(routes.choose_route(false, now).as_deref(), Some(LAN));
+    let order: Vec<_> = routes
+        .candidates
+        .iter()
+        .map(|c| c.target.as_str())
+        .collect();
+    assert_eq!(order, [LAN, RELAY, TAILSCALE], "the menu lists them alike");
+
+    probe(&mut routes, &[(LAN, None)], now);
+    assert_eq!(routes.choose_route(false, now).as_deref(), Some(RELAY));
+    probe(&mut routes, &[(RELAY, None)], now);
     assert_eq!(
-        routes.choose_route(true, now).as_deref(),
-        Some("penso@m4-pro-1.local")
+        routes.choose_route(false, now),
+        None,
+        "already on Tailscale"
     );
+}
+
+#[test]
+fn a_working_connection_ignores_ping_jitter_and_missed_probes() {
+    let now = Instant::now();
+    let mut routes = three_routes();
+    routes.active = LAN.into();
+    // Readings seen over one Wi-Fi link to a busy host.
+    for (lan, relay, tailscale) in [
+        (Some(3), Some(40), Some(25)),
+        (Some(621), Some(45), Some(4)),
+        (None, Some(45), Some(4)),
+        (None, Some(45), Some(4)),
+        (None, Some(45), Some(4)),
+        (None, None, Some(4)),
+    ] {
+        let readings = [(LAN, lan), (RELAY, relay), (TAILSCALE, tailscale)];
+        probe(&mut routes, &readings, now);
+        assert_eq!(routes.choose_route(true, now), None);
+        assert!(!routes.confirming(now));
+    }
+}
+
+#[test]
+fn a_working_connection_moves_up_once_the_preferred_route_keeps_answering() {
+    let now = Instant::now();
+    let mut routes = three_routes();
+    let answering = [(LAN, Some(5)), (TAILSCALE, Some(4))];
+    probe(&mut routes, &answering, now);
+    probe(&mut routes, &answering, now);
+    assert_eq!(routes.choose_route(true, now), None);
+    assert!(routes.confirming(now), "probed again soon");
+    // One miss starts the count over.
+    probe(&mut routes, &[(LAN, None)], now);
+    assert!(!routes.confirming(now));
+    for _ in 0..2 {
+        probe(&mut routes, &answering, now);
+        assert_eq!(routes.choose_route(true, now), None);
+    }
+    probe(&mut routes, &answering, now);
+    assert_eq!(routes.choose_route(true, now).as_deref(), Some(LAN));
+}
+
+#[test]
+fn a_route_that_keeps_failing_is_left_alone_longer_each_time() {
+    let start = Instant::now();
+    let mut routes = three_routes();
+    let mut waits = Vec::new();
+    for _ in 0..8 {
+        routes.record_failure(LAN, false, start);
+        let entry = routes.candidates.iter().find(|c| c.target == LAN).unwrap();
+        waits.push(entry.failed_until.unwrap() - start);
+    }
+    assert_eq!(waits[0], Duration::from_secs(30));
+    assert_eq!(waits[1], Duration::from_secs(60));
+    assert_eq!(waits[7], MAX_NETWORK_FAILURE_COOLDOWN);
+
+    // Once a connection over it has held, a failure is a first one again.
+    routes.active = LAN.into();
+    routes.note_stable();
+    routes.record_failure(LAN, false, start);
+    let entry = routes.active_entry().unwrap();
+    assert_eq!(entry.failed_until, Some(start + NETWORK_FAILURE_COOLDOWN));
 }
 
 #[test]
@@ -222,7 +272,7 @@ fn connected_unprobeable_proxied_route_is_not_dropped_for_relay() {
 }
 
 #[test]
-fn pinned_route_overrides_fastest_and_failure_triggers_failover_when_auto() {
+fn pinned_route_overrides_the_order_and_failure_triggers_failover_when_auto() {
     let now = Instant::now();
     let mut routes = HostRoutes::new("m4-pro-1.taile9ca9.ts.net");
     routes.add_discovered(
@@ -359,6 +409,7 @@ fn verify_discovered_routes_requires_key_proof_pin_and_matching_user() {
             &["alice@m4-pro-1.ts.net".into()],
             &snapshot,
             None,
+            &discover::LocalNetwork::default(),
         )
         .is_empty()
     );
@@ -471,4 +522,56 @@ fn peer_matching_matches_label_or_short_hostname() {
     );
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].target, "m4-pro-1.local");
+}
+
+/// A check macOS refused the local network is remembered, so the picker can
+/// say why the Local route does not answer; a check over a LAN address
+/// without a refusal clears it, and one through Tailscale or a relay says
+/// nothing.
+#[test]
+fn a_refused_local_network_is_noted_only_from_checks_over_it() {
+    use super::discover::LocalNetwork;
+    use sheprd_client::{HostKeyProof, SshFailure};
+    let direct = "me@d-0123456789abcdef.sheprd.invalid";
+    let relay = "me@r-0123456789abcdef.sheprd.invalid";
+    let refused = HostKeyProof::Unproven(SshFailure::LocalNetworkDenied);
+
+    let untouched = LocalNetwork::default();
+    assert!(!untouched.note(relay, &HostKeyProof::Unproven(SshFailure::NoRoute)));
+    assert_eq!(untouched.refused(), None);
+
+    let blocked = LocalNetwork::default();
+    assert!(!blocked.note(direct, &refused));
+    assert!(blocked.note(relay, &HostKeyProof::Proven));
+    assert_eq!(blocked.refused(), Some(true));
+
+    let open = LocalNetwork::default();
+    assert!(open.note(direct, &HostKeyProof::Proven));
+    assert_eq!(open.refused(), Some(false));
+    // A route verified before the refusal shows it in its latency check.
+    let verified = LocalNetwork::default();
+    verified.note_probe(direct, sheprd_client::RouteProbeOutcome::LocalNetworkDenied);
+    assert_eq!(verified.refused(), Some(true));
+    // A saved LAN address clears the warning once it answers; a Tailscale
+    // one never went over the local network.
+    let answered = sheprd_client::RouteProbeOutcome::Reachable(Duration::from_millis(1));
+    let lan = LocalNetwork::default();
+    lan.note_probe("me@192.168.1.20", answered);
+    assert_eq!(lan.refused(), Some(false));
+    let tailscale = LocalNetwork::default();
+    tailscale.note_probe("me@100.101.102.103", answered);
+    tailscale.note_probe("me@studio.tail1234.ts.net", answered);
+    assert_eq!(tailscale.refused(), None);
+    let proxied = LocalNetwork::default();
+    proxied.note_probe(direct, sheprd_client::RouteProbeOutcome::Unsupported);
+    assert_eq!(proxied.refused(), None);
+}
+
+/// A new saved target starts without the warning the old one earned.
+#[test]
+fn changing_the_saved_target_clears_a_refused_local_network() {
+    let mut routes = HostRoutes::new("me@host.local");
+    routes.local_network_refused = true;
+    routes.reset("me@other.local");
+    assert!(!routes.local_network_refused);
 }

@@ -12,7 +12,7 @@
 
 use crate::{
     NavigationTarget, SheprdWindow,
-    browser::GroupId,
+    browser::{ClosedHerdrTab, GroupId, Scope, Store},
     i18n::{Localize, fl},
     window::Flash,
 };
@@ -48,6 +48,14 @@ pub(crate) fn takes_briefs(program: &Path) -> bool {
 pub(crate) fn takes_finds(program: &Path) -> bool {
     sheprd_client::agent_choice::offers(program, sheprd_chat_protocol::find::FILE_OPTION)
 }
+
+mod watch;
+pub(crate) use watch::Launched;
+
+/// The most bytes a line typed into a new pane may hold with its Enter. Until
+/// the pane's shell reads keys itself, the terminal keeps the line, and macOS
+/// drops what is past 1024 bytes, so the shell would run a cut command.
+pub(crate) const MAX_TYPED_LINE: usize = 1024;
 
 /// How long a start may wait for the daemon to make its tab.
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -162,13 +170,18 @@ pub(crate) fn command_line(
 /// environment, such as a new worktree's root pane: its path and the
 /// `[chat.env]` variables ride in the line. Read by `sh`, so not for
 /// Windows panes; `None` when a word holds a quote or control character.
+/// A `brief` the chat starts with is named before the agent.
 pub(crate) fn shell_line(
     agent: Agent,
     program: &Path,
     choice: AgentChoice,
     env: &BTreeMap<String, String>,
+    brief: Option<&super::brief::Brief>,
 ) -> Option<String> {
-    let words = shell_words(agent, program, choice, env)?;
+    let mut words = shell_words(agent, program, choice, env)?;
+    if let Some(brief) = brief {
+        brief.insert_into(&mut words);
+    }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     sheprd_client::quoted_line(&words)
 }
@@ -217,6 +230,18 @@ pub(crate) fn remote_command_line(
     )
 }
 
+/// `line`, a [`remote_command_line`] whose words read the brief's file from
+/// [`super::brief::FILE_ENV`], with that variable set to the host's copy:
+/// a line typed into a pane has no environment of its own to carry it.
+pub(super) fn with_brief_file(line: &str, brief: &super::brief::Brief) -> String {
+    let file = format!(
+        " env {}={} ",
+        super::brief::FILE_ENV,
+        sheprd_client::shell_quote(&brief.program_file())
+    );
+    line.replacen(" env ", &file, 1)
+}
+
 /// The `tab.create` a chat runs in, labelled after its agent, with the
 /// `[chat.env]` variables in its environment. A local chat also carries
 /// this app's program there; a remote one finds its host's own.
@@ -254,8 +279,15 @@ pub(crate) fn tab_params(
 #[derive(Debug)]
 pub(crate) struct Starting {
     agent: Agent,
+    /// The settings the chat copies from another, and who asked for it, so a
+    /// retry starts the same chat.
+    carry: Option<Settings>,
+    creator: Option<sheprd_chat_protocol::EndpointId>,
+    task: Option<String>,
     /// The brief the chat starts with, whose file its line names.
     brief: Option<super::brief::Brief>,
+    /// Return this entry to its original host if the launch line cannot be sent.
+    reopen: Option<(Scope, ClosedHerdrTab)>,
     /// The session the chat continues.
     resume: Option<super::resume::Resume>,
     /// Whether the chat runs on an SSH host, so its line finds the host's
@@ -269,11 +301,17 @@ pub(crate) struct Starting {
     request: String,
 }
 
+pub(super) enum TabLocation<'a> {
+    Beside(Option<&'a str>),
+    Checkout { workspace: &'a str, cwd: &'a str },
+    Reopen(&'a ClosedHerdrTab),
+}
+
 impl SheprdWindow {
     /// Looks for the program once, off the UI thread, and checks whether it
     /// accepts `--choose` and a brief before publishing it so no early start
     /// omits the one or gives the other to a program that refuses it.
-    pub(super) fn locate_chat_program(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn locate_chat_program(&mut self, cx: &mut Context<Self>) {
         if self.chats.program != Program::Unknown {
             return;
         }
@@ -336,7 +374,7 @@ impl SheprdWindow {
         }
     }
 
-    pub(super) fn chat_route(&self) -> Option<super::Route> {
+    pub(crate) fn chat_route(&self) -> Option<super::Route> {
         self.endpoints
             .get(self.selected_endpoint)
             .and_then(|endpoint| {
@@ -359,17 +397,21 @@ impl SheprdWindow {
         if self.chat_agent_missing(agent) {
             return Err(Error::AgentMissing(agent));
         }
+        let brief = self.chats.brief.as_ref();
         match self.chat_route().ok_or(Error::NotLocal)? {
-            super::Route::Ssh(_) | super::Route::Remote(_) => Ok(remote_command_line(
-                agent,
-                None,
-                self.config.chat.pi_program,
-            )),
+            super::Route::Ssh(_) | super::Route::Remote(_) => {
+                let line = remote_command_line(agent, brief, self.config.chat.pi_program);
+                Ok(match brief {
+                    Some(brief) => with_brief_file(&line, brief),
+                    None => line,
+                })
+            }
             super::Route::Local => shell_line(
                 agent,
-                self.chats.program.found()?,
+                &self.local_brief_program()?,
                 self.chats.program_choice,
                 &self.app_chat_env(),
+                brief,
             )
             .ok_or(Error::Line),
         }
@@ -381,10 +423,25 @@ impl SheprdWindow {
     /// their bound; else the new chat starts with its agent's own.
     pub(crate) fn chat_env(&self, carry: Option<&Settings>) -> Cow<'_, BTreeMap<String, String>> {
         let brief = self.chats.brief.as_ref();
-        if carry.is_none() && brief.is_none() {
-            return Cow::Owned(self.app_chat_env());
-        }
         let mut env = self.app_chat_env();
+        if let Some(creator) = &self.chats.creator {
+            env.insert(
+                sheprd_chat_protocol::EndpointId::CREATOR_ENV.into(),
+                creator.to_string(),
+            );
+            if let Some(thread) = self.chats.thread_of(creator) {
+                env.insert(
+                    sheprd_chat_protocol::EndpointId::CREATOR_THREAD_ENV.into(),
+                    thread.to_string(),
+                );
+            }
+            if let Some(task) = &self.chats.home.task {
+                env.insert(
+                    sheprd_chat_protocol::EndpointId::TASK_ENV.into(),
+                    task.clone(),
+                );
+            }
+        }
         if let Some(brief) = brief {
             if let Some(parent) = &brief.parent
                 && let Ok(value) = serde_json::to_string(parent)
@@ -429,8 +486,13 @@ impl SheprdWindow {
     /// runs with, for a new chat like it; `None` when no chat this window
     /// shows runs there, or it runs a custom command.
     pub(crate) fn like_chat(&self, key: &str) -> Option<(Agent, Settings)> {
-        let transcript = self.chats.pane(key)?.session.transcript();
-        let agent = transcript
+        let transcript = self.chats.launching_chat(key)?.session.transcript();
+        let agent = Self::home_agent(transcript)?;
+        Some((agent, Settings::of(agent, transcript)))
+    }
+
+    pub(super) fn home_agent(transcript: &sheprd_chat_protocol::Transcript) -> Option<Agent> {
+        transcript
             .harnesses
             .as_ref()
             .and_then(|harnesses| harnesses.current)
@@ -439,8 +501,7 @@ impl SheprdWindow {
                     .iter()
                     .copied()
                     .find(|agent| agent.display_name() == transcript.agent)
-            })?;
-        Some((agent, Settings::of(agent, transcript)))
+            })
     }
 
     /// This computer's program, refused when a brief starts the chat and it
@@ -476,6 +537,29 @@ impl SheprdWindow {
         &mut self,
         agent: Agent,
         beside: Option<&str>,
+        carry: Option<&Settings>,
+        focus: bool,
+    ) -> Result<(), Error> {
+        self.start_chat_at(agent, TabLocation::Beside(beside), carry, focus)
+    }
+
+    /// A workspace menu targets the checkout, not a shell's current directory.
+    pub(crate) fn start_checkout_chat(
+        &mut self,
+        agent: Agent,
+        workspace: &str,
+        cwd: &str,
+    ) -> Result<(), Error> {
+        if cwd.trim().is_empty() {
+            return Err(Error::NoWorkspace);
+        }
+        self.start_chat_at(agent, TabLocation::Checkout { workspace, cwd }, None, true)
+    }
+
+    pub(super) fn start_chat_at(
+        &mut self,
+        agent: Agent,
+        location: TabLocation<'_>,
         carry: Option<&Settings>,
         focus: bool,
     ) -> Result<(), Error> {
@@ -515,27 +599,43 @@ impl SheprdWindow {
             .as_deref()
             .filter(|_| self.live.status.is_connected())
             .ok_or(Error::NotConnected)?;
-        let pane = beside
-            .or(snapshot.focused_pane_id.as_deref())
-            .and_then(|id| snapshot.panes.iter().find(|pane| pane.pane_id == id));
-        let workspace = pane
-            .map(|pane| pane.workspace_id.clone())
-            .or_else(|| snapshot.focused_workspace_id.clone())
-            .ok_or(Error::NoWorkspace)?;
-        // A resumed session runs in its own folder, whatever the pane's.
-        let cwd = match &self.chats.resume {
-            Some(resume) => Some(resume.cwd.to_string_lossy().into_owned()),
-            None => pane.and_then(|pane| pane.foreground_cwd.clone().or_else(|| pane.cwd.clone())),
+        let (workspace, cwd, reopen) = match location {
+            TabLocation::Checkout { workspace, cwd } => (workspace, Some(Cow::Borrowed(cwd)), None),
+            TabLocation::Reopen(tab) => (
+                tab.workspace_id.as_str(),
+                tab.cwd.as_deref().map(Cow::Borrowed),
+                Some(tab),
+            ),
+            TabLocation::Beside(beside) => {
+                let pane = beside
+                    .or(snapshot.focused_pane_id.as_deref())
+                    .and_then(|id| snapshot.panes.iter().find(|pane| pane.pane_id == id));
+                let workspace = pane
+                    .map(|pane| pane.workspace_id.as_str())
+                    .or(snapshot.focused_workspace_id.as_deref())
+                    .ok_or(Error::NoWorkspace)?;
+                // A resumed session runs in its own folder, whatever the pane's.
+                let cwd = match &self.chats.resume {
+                    Some(resume) => Some(resume.cwd.to_string_lossy()),
+                    None => pane
+                        .and_then(|pane| pane.foreground_cwd.as_deref().or(pane.cwd.as_deref()))
+                        .map(Cow::Borrowed),
+                };
+                (workspace, cwd, None)
+            }
         };
         let boot = snapshot.boot_id.clone();
-        let params = tab_params(
-            &workspace,
+        let mut params = tab_params(
+            workspace,
             cwd.as_deref(),
             agent,
             program.as_deref(),
             &self.chat_env(carry),
             focus,
         );
+        if let Some(label) = reopen.and_then(|tab| tab.label.as_deref()) {
+            params["label"] = json!(label);
+        }
         let endpoint = &self.endpoints[self.selected_endpoint];
         let request = endpoint
             .connection
@@ -544,7 +644,11 @@ impl SheprdWindow {
         self.chats.last_started = Some(agent);
         self.chats.starting = Some(Starting {
             agent,
+            carry: carry.cloned(),
+            creator: self.chats.creator.clone(),
+            task: self.chats.home.task.clone(),
             brief: self.chats.brief.clone(),
+            reopen: reopen.map(|tab| (crate::browser::scope(endpoint), tab.clone())),
             resume: self.chats.resume.clone(),
             remote: program.is_none(),
             boot,
@@ -560,10 +664,8 @@ impl SheprdWindow {
     /// [`Self::start_chat`], reporting a failure as a flash.
     /// Herdr-core chats open in a new tab, like Herdr 1 chats.
     pub(crate) fn start_chat_or_flash(&mut self, agent: Agent, cx: &mut Context<Self>) {
-        if let Err(error) = self.start_chat_here(agent, cx) {
-            self.flash_chat_error(&error, cx);
-        }
-        cx.notify();
+        let started = self.start_chat_here(agent, cx);
+        self.report_chat_start(agent, started, cx);
     }
 
     /// [`Self::start_chat_or_flash`] with `brief` as the chat's first
@@ -601,26 +703,32 @@ impl SheprdWindow {
     /// strip's group as one from the strip's "+" does.
     /// Herdr-core chats use the same group ownership as terminal tabs.
     pub(crate) fn start_chat_in(&mut self, agent: Agent, group: GroupId, cx: &mut Context<Self>) {
-        if let Some(tab) = self.core_chat_group_tab(Some(group), cx) {
-            if let Err(error) = self.start_core_chat_in_tab(agent, tab, Some(group), cx) {
-                self.flash_chat_error(&error, cx);
-            }
-            cx.notify();
-            return;
-        }
-        if self.kept_in_front().is_some() {
-            if let Err(error) = self.start_kept_core_chat(agent, None, Some(group), true, cx) {
-                self.flash_chat_error(&error, cx);
-            }
-            cx.notify();
-            return;
-        }
-        let started = self.start_chat(agent, None, None);
+        let started = if let Some(tab) = self.core_chat_group_tab(Some(group), cx) {
+            self.start_core_chat_in_tab(agent, tab, Some(group), cx)
+        } else if self.kept_in_front().is_some() {
+            self.start_kept_core_chat(agent, None, Some(group), true, cx)
+        } else {
+            self.start_chat(agent, None, None)
+                .map(|()| self.expect_new_tab_in(group))
+        };
+        self.report_chat_start(agent, started, cx);
+    }
+
+    fn report_chat_start(
+        &mut self,
+        agent: Agent,
+        started: Result<(), Error>,
+        cx: &mut Context<Self>,
+    ) {
         match started {
-            Ok(()) => self.expect_new_tab_in(group),
             Err(error) => self.flash_chat_error(&error, cx),
+            // Herdr 1 already shows the pending tab request in the status bar.
+            Ok(()) if self.chat_starting() => cx.notify(),
+            Ok(()) => self.show_flash(
+                Flash::hint(fl!("chat-home-starting", agent = agent.display_name())),
+                cx,
+            ),
         }
-        cx.notify();
     }
 
     pub(in crate::chat) fn flash_chat_error(&mut self, error: &Error, cx: &mut Context<Self>) {
@@ -651,7 +759,7 @@ impl SheprdWindow {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.boot_id == starting.boot);
         if !current {
-            discard_brief(self.chats.starting.take(), cx);
+            failed_start(self.chats.starting.take(), cx);
             return self.show_flash(
                 Flash::warning(fl!(
                     "chat-start-failed",
@@ -661,7 +769,7 @@ impl SheprdWindow {
             );
         }
         if Instant::now() >= starting.deadline {
-            discard_brief(self.chats.starting.take(), cx);
+            failed_start(self.chats.starting.take(), cx);
             return self.show_flash(
                 Flash::warning(fl!("chat-start-failed", error = Error::Timeout.localize())),
                 cx,
@@ -690,7 +798,7 @@ impl SheprdWindow {
         let (tab, pane, terminal_id) = match created {
             Ok(created) => created,
             Err(error) => {
-                discard_brief(Some(starting), cx);
+                failed_start(Some(starting), cx);
                 self.show_flash(
                     Flash::warning(fl!("chat-start-failed", error = error.localize())),
                     cx,
@@ -712,6 +820,12 @@ impl SheprdWindow {
                 starting.resume.as_ref(),
             )
         };
+        if line.len() >= MAX_TYPED_LINE {
+            tracing::warn!(
+                bytes = line.len(),
+                "A new chat's line may be cut before its shell reads it"
+            );
+        }
         if starting.focus {
             match self.type_script_line(&starting.boot, &pane, &line) {
                 Ok(()) => {
@@ -722,10 +836,11 @@ impl SheprdWindow {
                         "Typed a new chat's line into its tab"
                     );
                     self.navigate_endpoint(&starting.endpoint_id, NavigationTarget::Tab(&tab), cx);
+                    self.watch_chat_start(starting, pane);
                     cx.notify();
                 }
                 Err(error) => {
-                    discard_brief(Some(starting), cx);
+                    failed_start(Some(starting), cx);
                     self.show_flash(
                         Flash::warning(fl!("chat-start-failed", error = error.localize())),
                         cx,
@@ -756,6 +871,7 @@ impl SheprdWindow {
                     remote,
                     "Typed a new chat's line into its background tab"
                 );
+                let _ = this.update(cx, |this, _| this.watch_chat_start(starting, pane));
             }
             Err(error) => {
                 tracing::warn!(
@@ -783,9 +899,19 @@ impl SheprdWindow {
     }
 }
 
-/// Deletes, off the UI thread, the brief of a chat that did not start.
-fn discard_brief(starting: Option<Starting>, cx: &App) {
-    if let Some(brief) = starting.and_then(|starting| starting.brief) {
+/// No launch line went out, so the user can retry immediately, even
+/// after switching hosts while the request was in flight.
+fn failed_start(starting: Option<Starting>, cx: &mut App) {
+    let Some(starting) = starting else {
+        return;
+    };
+    if let Some(resume) = starting.resume {
+        resume.release_claim(starting.deadline, cx);
+    }
+    if let Some((scope, tab)) = starting.reopen {
+        Store::update(cx, |store| store.restore_closed_herdr_tab(scope, tab));
+    }
+    if let Some(brief) = starting.brief {
         cx.background_executor()
             .spawn(async move { brief.discard() })
             .detach();

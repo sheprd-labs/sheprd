@@ -66,6 +66,8 @@ final class AgentControl {
 
     /// What the window shows, as the root view reports it.
     @ObservationIgnored var front = Front()
+    /// The terminal a swipe shows on the screen opened for another.
+    @ObservationIgnored var swiped: [PaneKey: PaneKey] = [:]
 
     /// How long an open waits for the screen to follow before saying
     /// what is in front.
@@ -188,14 +190,16 @@ final class AgentControl {
             answer(.done(state(for: computer, model: model)))
         case let .luau(screen, files):
             #if DEBUG
-            let report = LuauLive.shared.apply(screen: screen, files: files)
             log.notice("an agent on \(computer.name, privacy: .public) changed the Luau of \(screen, privacy: .public)")
             banner = Banner(
                 computer: model.displayName(computer),
                 text: files.isEmpty ? "\(screen) is back to its bundled Luau" : "\(screen)'s Luau changed by an agent on \(model.displayName(computer))",
                 note: false
             )
-            answer(.luau(report))
+            Task {
+                let report = await LuauLive.shared.apply(screen: screen, files: files, prefetched: model.agentsLayout)
+                answer(.luau(report))
+            }
             #else
             // Only a debug build runs Luau it did not ship with.
             answer(.refused(.other))
@@ -379,6 +383,8 @@ final class AgentControl {
         let locked = LockState.shared.hidesNames
         // Nothing shows behind the lock, so nothing is said of it.
         guard !locked else { return AgentPhoneState(screen: nil, locked: true) }
+        var front = front
+        if case let .term(key, title)? = front.route, let shown = swiped[key] { front.route = .term(shown, title: title) }
         return AgentPhoneState(screen: Self.screen(front, creating: model.creating, voice: model.voice != nil, device: computer.device))
     }
 

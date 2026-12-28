@@ -2,6 +2,8 @@
 use super::*;
 use crate::sidebar::layout_tests::{REPO_KEY, fixture_window, snapshot};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod auto_teleport;
 mod closing;
 mod core_only;
 mod dialogs;
@@ -15,6 +17,7 @@ mod list_budget;
 mod muting;
 #[cfg(unix)]
 mod remote;
+mod renaming;
 mod reporting;
 
 /// A caller in workspace `workspace` of the fixture window's daemon.

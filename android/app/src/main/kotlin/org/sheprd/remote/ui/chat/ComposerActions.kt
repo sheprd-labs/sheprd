@@ -1,0 +1,157 @@
+package org.sheprd.remote.ui.chat
+
+import android.net.Uri
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.launch
+import org.sheprd.model.ComposerChoice
+import org.sheprd.model.ComposerChoice.Tab
+import org.sheprd.model.OptionCategory
+import org.sheprd.model.SlashCommand
+import org.sheprd.model.Transcript
+import org.sheprd.remote.data.FleetController
+import org.sheprd.remote.data.UserSettings
+import org.sheprd.remote.ui.design.ComposerPalette
+import org.sheprd.remote.ui.design.SlashResults
+import org.sheprd.remote.ui.settings.ChatsSettingsPage
+
+/** Only a chat can send a shortcut straight from the + sheet. */
+@Composable
+internal fun composerActions(
+    fleet: FleetController,
+    settings: UserSettings,
+    transcript: Transcript?,
+    draft: String,
+    picker: DraftPicker?,
+    full: Boolean,
+    hasAttachments: Boolean,
+    onPhotos: () -> Unit,
+    onCapture: (Uri) -> Unit,
+    onPaste: () -> Unit,
+    onSession: () -> Unit,
+    onSendShortcut: ((String) -> Unit)?,
+    onText: (String, Boolean) -> Unit,
+): () -> Unit = composerActions(
+    fleet = fleet,
+    settings = settings,
+    agent = transcript?.agent.orEmpty(),
+    commands = transcript?.commands.orEmpty(),
+    session = transcript?.readOnly == false,
+    model = transcript?.options?.any { it.category == OptionCategory.MODEL } == true,
+    busy = transcript?.answering == true,
+    draft = draft,
+    picker = picker,
+    full = full,
+    hasAttachments = hasAttachments,
+    onPhotos = onPhotos,
+    onCapture = onCapture,
+    onPaste = onPaste,
+    onSession = onSession,
+    onSendShortcut = onSendShortcut,
+    onText = onText,
+)
+
+/** Shared + sheet and inline `/` suggestions for both live chats and new workspaces. */
+@Composable
+internal fun composerActions(
+    fleet: FleetController,
+    settings: UserSettings,
+    agent: String,
+    commands: List<SlashCommand>,
+    session: Boolean,
+    model: Boolean,
+    busy: Boolean,
+    draft: String,
+    picker: DraftPicker?,
+    full: Boolean,
+    hasAttachments: Boolean,
+    onPhotos: () -> Unit,
+    onCapture: (Uri) -> Unit,
+    onPaste: () -> Unit,
+    onSession: () -> Unit = {},
+    enabled: Boolean = true,
+    onSendShortcut: ((String) -> Unit)? = null,
+    onText: (String, Boolean) -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val capture = rememberCameraCapture(onCapture, fleet::notify)
+    var open by rememberSaveable { mutableStateOf(false) }
+    var manage by rememberSaveable { mutableStateOf(false) }
+    var paste by remember { mutableStateOf(false) }
+    val preferences = remember { context.getSharedPreferences("composer", 0) }
+    var tab by remember { mutableStateOf(Tab.entries.firstOrNull { it.name == preferences.getString("tab", null) } ?: Tab.Commands) }
+    fun change(page: Tab) {
+        tab = page
+        preferences.edit().putString("tab", page.name).apply()
+    }
+    fun browse(page: Tab) {
+        if (!enabled) return
+        change(page)
+        paste = ClipboardPictures.available(context)
+        focus.clearFocus()
+        open = true
+    }
+    val choices = remember(commands, settings.shortcuts, session, model) {
+        ComposerChoice.choices(commands, settings.shortcuts.usable(), session, model)
+    }
+    fun sendsImmediately(row: ComposerChoice) =
+        row.sendsImmediately(draft, hasAttachments, canSend = onSendShortcut != null)
+
+    fun pick(row: ComposerChoice) {
+        if (!enabled) return
+        val text = row.applyingTo(draft, agent, hasAttachments)
+        if (text == null) {
+            fleet.notify("Send or clear your draft and attachments before using ${row.title}.")
+            return
+        }
+        row.shortcut?.let { shortcut ->
+            scope.launch {
+                fleet.repository.updateSettings { s ->
+                    s.copy(shortcuts = s.shortcuts.recordingUse(shortcut.id, System.currentTimeMillis()))
+                }
+            }
+            if (onSendShortcut != null && sendsImmediately(row)) {
+                onSendShortcut(text)
+                return
+            }
+        }
+        if (picker != null) picker.field = TextFieldValue(text, TextRange(text.length))
+        onText(text, !row.opensSession)
+        if (row.opensSession) onSession()
+    }
+    if (open && enabled) {
+        ComposerPalette(
+            agent, choices, tab, busy, full, ::change, { open = false },
+            ::pick, onPhotos, capture, onPaste.takeIf { paste },
+            if (picker == null) null else { kind -> picker.page = ContextPage(kind = kind) },
+            onManage = { manage = true },
+            sendsImmediately = ::sendsImmediately,
+        )
+    } else if (!manage && enabled) {
+        ComposerChoice.slashQuery(draft)?.let { SlashResults(choices, it, busy, ::browse, ::pick) }
+    }
+    if (manage) {
+        Dialog(onDismissRequest = { manage = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.safeDrawingPadding()) {
+                    TextButton(onClick = { manage = false; open = true }) { Text("Done") }
+                    ChatsSettingsPage(settings, shortcutsOnly = true) { update ->
+                        scope.launch { fleet.repository.updateSettings(update) }
+                    }
+                }
+            }
+        }
+    }
+    return { browse(tab) }
+}

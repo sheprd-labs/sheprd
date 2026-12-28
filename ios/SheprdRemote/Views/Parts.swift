@@ -1,66 +1,79 @@
 import SheprdRemoteCore
 import SwiftUI
 
-/// Compact unread dot paired with a row's trailing timestamp.
-private struct InlineUnreadDot: View {
-    var body: some View {
-        Circle()
-            .fill(.tint)
-            .frame(width: Tokens.Size.unreadDot, height: Tokens.Size.unreadDot)
-            .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + Tokens.Size.unreadDot / 2 }
-            .accessibilityLabel("Unread")
-    }
-}
-
-/// Quiet metadata footer below an agent row's preview: worktree and host
-/// (omitted when grouped by workspace), optional tags, and pull request badge.
-private struct AgentRowFooter: View {
+/// Worktree and PR above the hostname and status, as in HomeRowFooter.
+private struct AgentRowFooter<Status: View>: View {
     @Environment(\.appFont) private var appFont
-    var computerName: String
+    var hostname: String
     var workspace: Home.Workspace
     var tags: [String]
-    var showsComputer: Bool
     var showsWorkspace: Bool
     var showsPullRequest: Bool
-
-    private var place: Text? {
-        RowPlace.place(
-            workspace: showsWorkspace ? workspace : nil,
-            computer: showsComputer ? computerName : nil
-        )
-    }
+    @ViewBuilder var status: () -> Status
 
     private var showsBadge: Bool {
         showsPullRequest && WorkspacePullRequestBadge.shows(for: workspace)
     }
 
     var body: some View {
-        if place != nil || showsBadge {
-            HStack(alignment: .center, spacing: 6) {
-                if let place {
-                    place
+        let showName = showsWorkspace && RowText.showsWorktree(workspace)
+        if showName || showsBadge {
+            HStack(spacing: 6) {
+                if showName {
+                    RowPlace.workspace(workspace)
                         .font(appFont.font(for: .caption))
-                        .lineLimit(1)
-                        .accessibilityValue(showsWorkspace && !showsPullRequest && workspace.merged ? "Pull request merged" : "")
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityValue(!showsPullRequest && workspace.merged ? "Pull request merged" : "")
                 }
-                Spacer(minLength: 4)
-                if showsBadge {
-                    WorkspacePullRequestBadge(workspace: workspace).fixedSize()
-                }
+                Spacer(minLength: 0)
+                if showsBadge { WorkspacePullRequestBadge(workspace: workspace).fixedSize() }
             }
             .padding(.top, 1)
+        }
+        if !hostname.isEmpty {
+            let name = Text(hostname)
+                .font(appFont.font(for: .caption, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.78))
+                .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    name
+                    Spacer(minLength: 0)
+                    status()
+                }
+                VStack(spacing: 3) {
+                    name.frame(maxWidth: .infinity, alignment: .leading)
+                    status().frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+        } else {
+            status().frame(maxWidth: .infinity, alignment: .trailing)
         }
         AgentLabels(tags: tags)
     }
 }
 
 private struct AgentLabels: View {
+    @Environment(AppModel.self) private var model: AppModel?
     let tags: [String]
 
     var body: some View {
         if !tags.isEmpty {
             PillFlow(spacing: 4) {
-                ForEach(tags, id: \.self) { TagPill(tag: $0) }
+                ForEach(tags, id: \.self) { tag in
+                    if let model {
+                        Button {
+                            model.agentScopeStore.label = tag
+                            model.pendingTabRoot = true
+                            model.pendingTab = .home
+                        } label: { TagPill(tag: tag) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Filter agents by this label")
+                    } else {
+                        TagPill(tag: tag)
+                    }
+                }
             }
             .padding(.top, 2)
         }
@@ -107,7 +120,6 @@ struct ChatRowLabel: View {
     @AppStorage(RowLines.key) private var lines = RowLines.detailDefault
     @AppStorage(RowLines.titleKey) private var titleLines = RowLines.titleDefault
     var item: ChatItem
-    var showsComputer = true
     /// Off on the workspace's own screen, which names it already.
     var showsWorkspace = true
     /// Off on the workspace's own screen, which lists its pull request.
@@ -117,9 +129,7 @@ struct ChatRowLabel: View {
 
     var body: some View {
         let line = item.statusLine
-        // Pure typographic hierarchy: title + time, status line, full-width
-        // preview, and a quiet worktree · host footer with the pull request
-        // pill.
+        // Keep the title and preview full width. The footer carries the clock.
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 RowMarkdownText.text(title).lineLimit(RowLines.clamped(titleLines))
@@ -130,32 +140,33 @@ struct ChatRowLabel: View {
                         .font(.footnote).foregroundStyle(.tint)
                         .accessibilityLabel("Draft not sent")
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if item.unread { InlineUnreadDot() }
-                    if !line.carriesTime, let date = item.lastAnswer {
-                        LastAnswer(date: date, unread: item.unread)
-                    }
+                if !line.carriesTime, let date = item.lastAnswer {
+                    LastAnswer(date: date, unread: item.unread)
                 }
             }
-            StatusLine(line: line)
+            if let update = RowText.update(of: item) {
+                Text("\(Text(Image(systemName: update.symbol)).foregroundStyle(update.color)) \(update.text)")
+                    .foregroundStyle(update.mark == .failed ? update.color : .secondary)
+                    .font(appFont.font(for: .footnote))
+                    .lineLimit(1)
+            }
             detail
                 .font(appFont.font(for: .subheadline))
                 .foregroundStyle(item.unread ? .primary : .secondary)
                 .lineLimit(RowLines.clamped(lines))
                 .frame(maxWidth: .infinity, alignment: .leading)
             AgentRowFooter(
-                computerName: item.computer.name,
+                hostname: item.computer.name,
                 workspace: item.workspace,
                 tags: item.workspace.rowLabels(agent: item.chat.labels),
-                showsComputer: showsComputer,
                 showsWorkspace: showsWorkspace,
                 showsPullRequest: showsPullRequest
-            )
+            ) { StatusLine(line: line) }
             if let action = line.action { StatusActionButton(item: item, action: action) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // In the row's leading margin, so active and idle rows share one text edge.
-        .leadingStatusRail(status: line.rail ?? .idle, dashed: line.dashedRail, spoken: false)
+        .leadingStatusRail(status: line.rail ?? .idle, unread: item.unread, dashed: line.dashedRail)
     }
 
     private var title: String { RowText.title(of: item) }
@@ -174,6 +185,14 @@ struct ChatRowLabel: View {
 /// What a chat's row says, worked out once for the SwiftUI rows and
 /// Home's UIKit list (`HomeRowContent`) alike.
 enum RowText {
+    /// Match generated checkout labels, never the branch. A first prompt
+    /// can rename the workspace while its branch keeps the random slug.
+    static func showsWorktree(_ workspace: Home.Workspace) -> Bool {
+        guard workspace.worktree?.linked != false else { return true }
+        let label = workspace.label.split(separator: "/", omittingEmptySubsequences: false).last
+        return label?.wholeMatch(of: /(?:worktree-)?[a-z]+-[a-z]+-[0-9a-f]{4}/) == nil
+    }
+
     /// The chat's title, else its first prompt, else its agent's name, so a
     /// chat not yet titled still has a row that says what it is.
     static func title(of item: ChatItem) -> String {
@@ -217,6 +236,12 @@ enum RowText {
                 .flatMap { $0.isEmpty ? nil : $0 }
             return (nil, said)
         }
+    }
+
+    /// The update Sheprd sent that woke the latest turn, over what the agent
+    /// made of it; a waiting question matters more.
+    static func update(of item: ChatItem) -> UpdateDigest? {
+        item.question == nil ? item.chat.summary?.update : nil
     }
 
     /// Never a blank line: a chat with nothing said yet says so.
@@ -301,7 +326,6 @@ struct AgentTerminalRowLabel: View {
     @AppStorage(RowLines.key) private var lines = RowLines.detailDefault
     @AppStorage(RowLines.titleKey) private var titleLines = RowLines.titleDefault
     var item: TerminalItem
-    var showsComputer = true
     /// Off on the workspace's own screen, which names it already.
     var showsWorkspace = true
     /// Off on the workspace's own screen, which lists its pull request.
@@ -311,17 +335,9 @@ struct AgentTerminalRowLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(item.title).lineLimit(RowLines.clamped(titleLines))
-                    .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if item.unread { InlineUnreadDot() }
-                    if !item.needsYou, !item.working, let date = item.changed {
-                        LastAnswer(date: date, unread: item.unread)
-                    }
-                }
-            }
+            Text(item.title).lineLimit(RowLines.clamped(titleLines))
+                .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(Image(systemName: "apple.terminal")) \(preview)")
                 .font(appFont.font(for: .subheadline))
                 .foregroundStyle(item.unread ? .primary : .secondary)
@@ -329,16 +345,21 @@ struct AgentTerminalRowLabel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(Text("Terminal: \(preview)"))
             AgentRowFooter(
-                computerName: item.computer.name,
+                hostname: item.computer.name,
                 workspace: item.workspace,
                 tags: item.workspace.rowLabels(agent: item.agent?.labels),
-                showsComputer: showsComputer,
                 showsWorkspace: showsWorkspace,
                 showsPullRequest: showsPullRequest
-            )
+            ) {
+                if let status = item.agent?.status, item.needsYou || item.working {
+                    Text(status.label).font(.footnote).foregroundStyle(status.ink)
+                } else if let date = item.changed {
+                    LastAnswer(date: date, unread: item.unread)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .leadingStatusRail(status: item.agent?.status ?? .unknown)
+        .leadingStatusRail(status: item.agent?.status ?? .unknown, unread: item.unread)
     }
 
     private var preview: String { RowText.terminalPreview(of: item, showsWorkspace: showsWorkspace) }

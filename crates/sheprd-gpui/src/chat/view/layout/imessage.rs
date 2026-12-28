@@ -37,8 +37,14 @@ impl ChatLayout for IMessage {
         };
         let theme = look.theme;
         let id = row.entry.id.0;
-        let tail = (row.next != Some(side)).then_some(side);
-        let delivered = side == Side::User && row.next.is_none();
+        let sender = row.sender();
+        // The right is the person's alone, as in a group conversation.
+        let place = if sender.is_some() { Side::Agent } else { side };
+        let tail = (row.next != Some(side)).then_some(place);
+        let delivered = place == Side::User && row.next.is_none();
+        let heading = sender
+            .filter(|_| row.speaker())
+            .map(|sender| sender.heading(id, look).pl(px(12.)).pb(px(3.)));
         let above = if row.speaker() { GAP } else { RUN_GAP };
         let small = px((look.text - 2.).max(10.));
         let body = match &row.entry.kind {
@@ -54,6 +60,10 @@ impl ChatLayout for IMessage {
                 .child(row.content.max_w_full()),
             kind => {
                 let (fill, text) = match side {
+                    _ if let Some(sender) = sender => {
+                        let fill = sender.wash(theme, theme.background);
+                        (fill, theme.text_on(fill))
+                    }
                     Side::User => (user_blue(look), WHITE),
                     Side::Agent => {
                         let share = if matches!(kind, EntryKind::Thought { .. }) {
@@ -86,8 +96,9 @@ impl ChatLayout for IMessage {
                     // Rich blocks need the available cross-axis width;
                     // horizontal auto flex sizing collapses their percentages.
                     .flex_col()
-                    .when(side == Side::User, |row| row.items_end())
-                    .when(side == Side::Agent, |row| row.items_start())
+                    .when(place == Side::User, |row| row.items_end())
+                    .when(place == Side::Agent, |row| row.items_start())
+                    .children(heading)
                     .child(bubble)
             }
         };
@@ -237,7 +248,7 @@ impl ChatLayout for IMessage {
                         theme.foreground,
                         12,
                     ))))
-                    .child(parts.shortcuts.mb(px(3.)))
+                    .child(parts.drafts.mb(px(3.)))
                     .child(field),
             )
             .child(
@@ -337,7 +348,7 @@ fn bubble(content: Div, fill: u32, tail: Option<Side>, look: &Look<'_>) -> Div {
 /// `side` the bubble's edge running down into a point that curls out past it,
 /// its foot flat with the bubble's bottom. One path, so no seam shows where
 /// the tail meets the bubble.
-fn outline(bubble: Bounds<Pixels>, side: Side, scale: f32) -> Result<Path<Pixels>> {
+fn outline(bubble: Bounds<Pixels>, side: Side, scale: f32) -> Result<Path> {
     let (left, top, right, bottom) = (
         f32::from(bubble.left()),
         f32::from(bubble.top()),

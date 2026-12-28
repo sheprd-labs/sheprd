@@ -7,21 +7,32 @@ import org.sheprd.model.AgentMessage
 import org.sheprd.model.Author
 import org.sheprd.model.BubbleEffect
 import org.sheprd.model.ChatTurns
+import org.sheprd.model.ChatVideo
 import org.sheprd.model.ComponentFence
 import org.sheprd.model.Entry
 import org.sheprd.model.EntryKind
 import org.sheprd.model.MarkdownBlock
+import org.sheprd.model.ResponsePoint
 import org.sheprd.model.ScreenEffect
 import org.sheprd.model.Tool
+import org.sheprd.model.UpdateDigest
+import org.sheprd.model.UpdateLine
+import org.sheprd.model.UpdateTurns
 
 @Immutable
 internal sealed class ChatListItem {
     abstract val key: String
     abstract val contentType: String
 
-    data class Prompt(val turnId: Long, val text: String) : ChatListItem() {
+    data class Prompt(val turnId: Long, val text: String, val guest: Boolean = false) : ChatListItem() {
         override val key: String = "p:$turnId"
         override val contentType: String = "prompt"
+    }
+
+    /** What starts a turn an update from Sheprd woke, in a prompt's place. */
+    data class Update(val turnId: Long, val text: String, val line: UpdateLine) : ChatListItem() {
+        override val key: String = "p:$turnId"
+        override val contentType: String = "update"
     }
 
     data class Tools(val turnId: Long, val tools: List<Tool>) : ChatListItem() {
@@ -29,7 +40,8 @@ internal sealed class ChatListItem {
         override val contentType: String = "tools"
     }
 
-    data class MarkdownRow(val id: String, val block: MarkdownBlock) : ChatListItem() {
+    data class MarkdownRow(val id: String, val block: MarkdownBlock, val entry: Long, val point: ResponsePoint? = null) : ChatListItem() {
+        val video = ChatVideo.from(block)
         override val key: String = id
         override val contentType: String = when (block) {
             is MarkdownBlock.Paragraph -> "md_p"
@@ -73,20 +85,35 @@ internal sealed class ChatListItem {
         override val contentType: String = "picture"
     }
 
-    data class TurnFooter(val turnId: Long, val text: String) : ChatListItem() {
+    data class TurnFooter(val turnId: Long, val summary: EntryKind.TurnEntry, val steps: List<Tool>, val point: ResponsePoint? = null) : ChatListItem() {
         override val key: String = "f:$turnId"
         override val contentType: String = "footer"
     }
 }
 
-internal fun flattenChatTurns(entries: List<Entry>, promptsOnly: Boolean): List<ChatListItem> {
-    val turns = ChatTurns.split(entries)
+internal fun flattenChatTurns(
+    entries: List<Entry>,
+    promptsOnly: Boolean,
+    /** Runs of updates shown in full, by the prompt of one of their turns. */
+    opened: Set<Long> = emptySet(),
+    digest: (EntryKind.User) -> UpdateDigest? = { null },
+): List<ChatListItem> {
+    val points = ResponsePoint.points(entries)
+    val updates = UpdateTurns(ChatTurns.split(entries), opened, folds = !promptsOnly, digest = digest)
+    val turns = updates.turns
     if (turns.isEmpty()) return emptyList()
     return buildList(turns.size * 4) {
+        // Steering prompts split display sections but only a response footer closes a turn.
+        val steps = mutableListOf<Tool>()
         for (turn in turns) {
             turn.prompt?.let { p ->
                 val userText = (p.kind as? EntryKind.User)?.text.orEmpty()
-                add(ChatListItem.Prompt(turn.id, userText))
+                val line = updates.lines[turn.id]
+                if (line != null) {
+                    add(ChatListItem.Update(turn.id, userText, line))
+                } else {
+                    add(ChatListItem.Prompt(turn.id, userText, guest = (p.kind as? EntryKind.User)?.guest != null))
+                }
             }
             if (promptsOnly) {
                 // The person's own attachments belong with their prompt.
@@ -100,15 +127,23 @@ internal fun flattenChatTurns(entries: List<Entry>, promptsOnly: Boolean): List<
             if (tools.isNotEmpty()) {
                 add(ChatListItem.Tools(turn.id, tools))
             }
+            var toolIndex = 0
             for ((entryIdx, entry) in turn.entries.withIndex()) {
                 when (val kind = entry.kind) {
+                    is EntryKind.ToolEntry -> steps.add(tools[toolIndex++])
+                    is EntryKind.TurnEntry -> {
+                        if (turn.id !in updates.plain) {
+                            add(ChatListItem.TurnFooter(entry.id, kind, steps.toList(), points[entry.id]))
+                        }
+                        steps.clear()
+                    }
                     is EntryKind.Agent -> {
                         val parsed = cachedAgentMessage(kind.text)
                         for ((partIdx, part) in parsed.parts.withIndex()) {
                             when (part) {
                                 is AgentMessage.Part.Markdown -> {
                                     for ((blockIdx, block) in part.blocks.withIndex()) {
-                                        add(ChatListItem.MarkdownRow("b:${turn.id}:$entryIdx:$partIdx:$blockIdx", block))
+                                        add(ChatListItem.MarkdownRow("b:${turn.id}:$entryIdx:$partIdx:$blockIdx", block, entry.id, points[entry.id]))
                                     }
                                 }
                                 is AgentMessage.Part.Bubble -> {
@@ -136,21 +171,17 @@ internal fun flattenChatTurns(entries: List<Entry>, promptsOnly: Boolean): List<
                     else -> {}
                 }
             }
-            turn.summary?.let { sum ->
-                val duration = formatTurnDuration(sum.durationMs)
-                val tok = sum.tokens?.let { " · ${formatCompactCount(it.total)} tokens" }.orEmpty()
-                add(ChatListItem.TurnFooter(turn.id, "$duration$tok · ${sum.end.wire}"))
-            }
         }
     }
 }
 
 internal fun formatTurnDuration(durationMs: Long): String {
-    val totalSecs = durationMs / 1000.0
-    if (totalSecs < 60.0) return "%.1fs".format(totalSecs)
-    val mins = (totalSecs / 60).toLong()
-    val remSecs = (totalSecs % 60).toLong()
-    return "${mins}m ${remSecs}s"
+    val seconds = durationMs.coerceAtLeast(0) / 1000
+    return when {
+        seconds >= 3600 -> "${seconds / 3600}h ${seconds / 60 % 60}m"
+        seconds >= 60 -> "${seconds / 60}m ${seconds % 60}s"
+        else -> "${seconds}s"
+    }
 }
 
 internal fun formatCompactCount(value: Long): String = when {

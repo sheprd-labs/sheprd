@@ -13,13 +13,13 @@ person's computers, so a desktop answers its own agents without the
 clipboard, and a Mac mini bought this morning is set up from the phone in
 a few taps.
 
-**Design only; nothing here is built.** The owner settled the first round
-of open questions (Decided); decisions still marked *(proposed)* need
-confirmation before their phase starts.
+**Phases 1–2 are built. Phases 3–6 are in progress.** The [phase notes](#phases)
+list remaining work, including the command-line follow-ups to phase 2.
+Decisions marked *(proposed)* still need confirmation.
 
-## Where things stand
+## Starting point before phase 1
 
-| Piece | Today | What the vault needs from it |
+| Piece | Before the vault | What the vault needs from it |
 | --- | --- | --- |
 | Desktop secret prompt (`:::secret` block in a chat, `sheprd modal secret`; `crates/sheprd-control-protocol/src/protocol/modal.rs`, `crates/sheprd-gpui/src/agent_interactions/`) | The desktop card takes the value from the desktop clipboard and writes it with `agent_interactions/vault.rs`: an upsert of `KEY=value` into a `0600` env file confined to the workspace root (no `..`, no symlinks, exclusive temp file, fsync, rename), or `keychain:NAME` through `sheprd-credentials`. The agent gets back a receipt naming the key, byte count, and path, never the value. | The writer, moved below the GUI so the daemon can run it (Crates). |
 | Phone secret cards (`ios/SheprdRemote/Views/AgentInteractionCard.swift`, Android `ChatEffects.kt`) | iOS shows the key and destination with "handled on your Mac"; Android shows the title only. Neither can answer. The only reply path is `Command::Prompt`, which is chat text and so unsafe for a value. | A new, value-carrying route that never touches the transcript. |
@@ -525,6 +525,35 @@ needs a new dependency (`libfido2` bindings or a pure Rust CTAP client);
 it goes in the root `[workspace.dependencies]` behind a `sheprd-credentials`
 feature, chosen in phase 5.
 
+## Sheprd's own credentials
+
+Sheprd automatically adds the person's credentials to the vault so their
+other devices can use them (Decided). This covers agent API keys, cloud
+provider tokens and credentials saved through `sheprd_credentials::save`
+and `keyring_save` (GitHub, GitLab, Azure DevOps and review providers).
+For **Enter once**, "Save to vault" becomes the default.
+
+How it fits the rest of the plan *(proposed)*:
+
+- **The keychain keeps a working copy of reusable credentials.** Background
+  tasks need these tokens many times an hour without a biometric prompt.
+  Each device that receives a shared credential writes a working copy to
+  its keychain. A change or a sign-out on one device updates or removes
+  the working copies on the others.
+- **Saving asks for nothing.** The value is sealed to the device's own vault
+  recipient key, whose public half needs no unlock, and becomes a full entry
+  at the next unlock. Only reading a value out of the vault needs presence.
+- **Marked as Sheprd's.** Such an entry names the feature and account it
+  belongs to, is never offered to an agent's request, and syncs to the
+  devices its scope covers, like any other.
+- **Rotating OAuth credentials use vault-managed brokered leases.** Only
+  the device named by `refresh_owner` can refresh the account. Peers get
+  short-lived access grants as described in phase 6.
+- **Device keys stay local.** Pairing, tunnel, fleet, and signing keys,
+  the daemon's CA, and the vault key itself stay out of vault entries.
+
+It needs sync (phase 4) and the desktop vault (phase 5), so it is phase 6.
+
 ## Crates
 
 | Change | Crate |
@@ -581,11 +610,13 @@ answer.
 
 ### 2. Answer requests
 
-Built: the shared writer, the four `/api/v2/vault/*` routes for `:::secret`
-blocks, the audit log, and the phone cards. For now a delivery must answer
-a pending request, and `env` is refused, as nothing gives that file to
-agents before phase 3. Still to do: requests from `sheprd modal secret`,
-the push of requests in the live stream, and the commands.
+Built: the shared writer, the four `/api/v2/vault/*` routes, the audit log,
+and the phone cards, for `:::secret` blocks and for `sheprd modal secret` run
+in a chat, which the app offers to its daemon while the card is open and the
+phones learn of from `Home.secrets` in the live stream. For now a delivery
+must answer a pending request, and `env` is refused, as nothing gives that
+file to agents before phase 3. Still to do: the commands, and `modal secret`
+run in a terminal with no chat, which has nowhere to take a receipt.
 
 - The writer moves to `sheprd-credentials` with its existing tests.
 - `control::vault`, `/api/v2/vault/{deliver,remove,held,requests}`,
@@ -645,11 +676,45 @@ the push of requests in the live stream, and the commands.
   screen lock, sleep, Lock now, and removal of its phone; Paste once
   clears the clipboard.
 
+### 6. Sheprd's own credentials
+
+Use one save path in `sheprd-credentials` for reusable credentials, including
+agent API keys in `~/.config/sheprd/agent-env/<agent>.env` under the default
+Unix config root. Import existing keys and keychain entries once, after the
+person sees the list. Preserve each agent and provider binding. Future saves,
+rotations and sign-outs update the vault and the scoped working copies.
+
+#### Vault-managed brokered leases for rotating OAuth tokens
+
+Reuse the MCP gateway's [home-device refresh pattern](../crates/sheprd-mcp/src/gateway/sharing.rs)
+and the [iOS GitHub lease](../ios/SheprdRemoteCore/Sources/SheprdGitHub/Lease.swift).
+
+1. Sync only account metadata, scope and `refresh_owner` through the vault.
+   The rotating refresh token stays sealed on the owner, outside sync and
+   backups. The owner serializes refreshes and seals each replacement before
+   issuing a grant.
+2. A paired peer requests a short-lived `Grant` over the tunnel. The owner
+   checks membership and scope and returns only the access token and expiry.
+   The peer tracks the lender and renews before expiry. After a rejection it
+   sends the rejected token's `TokenId` so the owner can reuse a newer grant
+   without rotating again. An offline owner cannot extend an expired lease.
+3. Hand off ownership atomically. Pause refreshes on the old owner, stage
+   the latest token sealed to the successor over the tunnel, then commit the
+   change to `refresh_owner` only if the previous owner and generation still
+   match. Retire the old owner's copy before enabling refresh on the new one.
+   If the outcome is uncertain, keep refresh paused until both devices can
+   establish which generation committed.
+
+Test locked saves and one-time import, sign-out across devices, device-key
+exclusion and filtering of agent requests. Verify that sync and grants never
+carry a refresh token, out-of-scope peers are refused, concurrent rejections
+cause one refresh, and an interrupted handoff never enables two owners.
+
 ## Later
 
-- **Leases**: "remove after a time" or "when the chat ends" on a
-  delivery, enforced by the daemon, which like a removal would touch only
-  its own generation. Not needed for now (Decided).
+- **Timed removal of delivered secrets** would let the daemon remove a
+  delivery after a set time or when the chat ends. It would remove only
+  the generation it delivered.
 
 ## Decided
 
@@ -678,13 +743,21 @@ The owner's answers, in two rounds:
    fallback the owner allowed was dropped in review: it would let a
    compromised computer read secrets scoped away from it.
 10. **Sync is automatic**, with no "this device only" flag.
-11. **No leases for now** (Later).
+11. **Timed removal of delivered secrets is deferred** (Later). OAuth
+    access grants still expire in phase 6.
 12. **Limits are enough**: 64 KiB per entry, 1,000 entries per vault.
 13. **Google sign-in is acceptable** on Android for the Drive part of the
     backup.
 14. **Desktop unlocks choose their length when approved**: just this
     once, or allow for 10 minutes (Unlock windows).
+15. **Sheprd's own credentials go in the vault automatically**, so they
+    reach the person's other devices (Sheprd's own credentials).
 
 ## Open questions
 
-None remain from review. New ones go here as phases start.
+- Sheprd's own credentials: is a working copy in each device's keychain
+  acceptable, read without a biometric, as today? Without one, background
+  work such as pull request checks stops whenever the vault is locked.
+- Does sharing mean the person's own devices only, as everything here
+  assumes, or other people too? Other people would need their own
+  recipient keys, invitations, and removal, which the fleet does not have.

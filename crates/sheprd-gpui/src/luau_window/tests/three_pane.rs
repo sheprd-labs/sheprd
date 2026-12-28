@@ -171,7 +171,7 @@ fn count_pointer_and_popovers(node: &Node) -> (usize, usize) {
     }
 }
 
-fn slot_texts(workspace: &Workspace, name: &str) -> Vec<String> {
+pub(super) fn slot_texts(workspace: &Workspace, name: &str) -> Vec<String> {
     let slot = workspace
         .slot(name)
         .unwrap_or_else(|| panic!("missing {name} slot"));
@@ -371,7 +371,7 @@ fn three_pane_keeps_native_left_sidebar_and_shows_ios_style_scoped_agents() {
         .unwrap_or_else(|| panic!("missing worktrees view"));
     let mut wt_regions = Vec::new();
     regions(wt_view, &mut wt_regions);
-    assert_eq!(wt_regions, vec!["sidebar_title", "worktrees"]);
+    assert_eq!(wt_regions, vec!["worktrees"]);
 
     // Middle pane defaults to Recent sort (newest first), shows title + `host · preview` (3 lines) + time,
     // and omits harness names, project names, worktree names, PR/diff counts, and inline Settle buttons.
@@ -660,6 +660,21 @@ fn collect_mounts<'a>(node: &'a Node, found: &mut Vec<&'a str>) {
     }
 }
 
+/// How many children the row measuring the layout switcher holds.
+fn switcher_box_children(node: &Node) -> Option<usize> {
+    match node {
+        Node::Stack(stack) => match &stack.measure {
+            Some(moonframe::moonframe_core::Action::Send { msg, .. })
+                if msg.get("measured").and_then(Data::as_str) == Some("switcher") =>
+            {
+                Some(stack.children.len())
+            }
+            _ => stack.children.iter().find_map(switcher_box_children),
+        },
+        _ => None,
+    }
+}
+
 #[test]
 fn moonframe_layouts_defaults_off_to_classic_shell_and_enables_live() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("moonframe/app");
@@ -696,7 +711,7 @@ fn moonframe_layouts_defaults_off_to_classic_shell_and_enables_live() {
     let mut off_texts = Vec::new();
     texts(off_view, &mut off_texts);
     assert!(
-        !off_texts.contains(&"Three-Pane") && !off_texts.contains(&"Settled Stream"),
+        !off_texts.contains(&"Three-Pane") && !off_texts.contains(&"Agent View"),
         "expected layout switcher to stay hidden while moonframe_layouts is off, got: {off_texts:?}"
     );
     let mut off_regions = Vec::new();
@@ -705,6 +720,8 @@ fn moonframe_layouts_defaults_off_to_classic_shell_and_enables_live() {
         !off_regions.contains(&"host"),
         "expected zero-size host anchor to stay omitted while moonframe_layouts is off, got: {off_regions:?}"
     );
+    // Still mounted, so that it reports no width and the header gets its room back.
+    assert_eq!(switcher_box_children(off_view), Some(0));
 
     // Flipping `moonframe_layouts = true` enables the layout switcher and selected layout live.
     workspace.set_host(

@@ -39,6 +39,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.sheprd.model.Queued
+import org.sheprd.model.AutomaticUpdate
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.clickable
 
 /**
  * A prompt waiting for the agent, drawn as the person's own prompt not yet
@@ -49,7 +55,13 @@ import org.sheprd.model.Queued
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun QueuedPromptRow(queued: Queued, onSendNow: () -> Unit, onRemove: () -> Unit) {
+internal fun QueuedPromptRow(
+    queued: Queued, onSendNow: () -> Unit, onRemove: () -> Unit, onEdit: (() -> Unit)? = null,
+    showActions: Boolean = true,
+    update: AutomaticUpdate? = if (queued.guest != null) null else AutomaticUpdates.of(queued.text),
+) {
+    // A long message opens in place.
+    var open by rememberSaveable(queued.id) { mutableStateOf(false) }
     val accent = MaterialTheme.colorScheme.primary
     val shape = MaterialTheme.shapes.large
     Column(
@@ -64,12 +76,17 @@ internal fun QueuedPromptRow(queued: Queued, onSendNow: () -> Unit, onRemove: ()
                 .then(if (queued.steered) Modifier else Modifier.dashedBorder(accent.copy(alpha = 0.6f))),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (queued.text.isNotEmpty()) {
+                if (update != null) {
+                    AutomaticUpdateContent(update, queued.text)
+                } else if (queued.text.isNotEmpty()) {
                     Text(
                         text = queued.text,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 5,
+                        maxLines = if (open) Int.MAX_VALUE else 5,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Show less" else "Show all") {
+                            open = !open
+                        },
                     )
                 }
                 val pictures = queued.attachments.size
@@ -100,8 +117,11 @@ internal fun QueuedPromptRow(queued: Queued, onSendNow: () -> Unit, onRemove: ()
                 color = if (queued.steered) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
             )
-            if (!queued.steered) {
+            if (showActions && !queued.steered) {
                 val compact = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                if (onEdit != null && queued.editToken != null) {
+                    OutlinedButton(onClick = onEdit, contentPadding = compact) { Text("Edit") }
+                }
                 OutlinedButton(
                     onClick = onRemove,
                     contentPadding = compact,

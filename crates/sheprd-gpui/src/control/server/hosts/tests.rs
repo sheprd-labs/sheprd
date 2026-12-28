@@ -4,6 +4,7 @@ use crate::sidebar::layout_tests::fixture_window;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 mod automation;
+mod calls;
 mod capacity;
 #[cfg(feature = "cloud")]
 mod cloud_setup;
@@ -21,6 +22,7 @@ mod pr_create;
 mod pr_create_core;
 mod quota;
 mod quota_accounts;
+mod rank;
 mod remote_update;
 mod security;
 mod security_open;

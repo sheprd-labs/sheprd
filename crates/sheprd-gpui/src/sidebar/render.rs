@@ -9,14 +9,13 @@ use super::{
     agents_sort,
     cell::{Cell, Fold, RowContext, RowData, WorkspaceRow, layout_for},
     cull, label_text, layout, line_height,
-    reorder::KeeperPlan,
+    reorder::MixedPlan,
     repository,
     row::{RowBadge, RowIcon, RowLift, RowTree, shared_mark::SharedMark},
     scaled, sidebar_width, sticky,
     tokens::{self, SpaceContext},
     workspaces::{
-        displayed_workspace_status, visible_workspace_rows, workspace_badge_with_saved_pr,
-        workspace_label, workspace_note,
+        displayed_workspace_status, workspace_badge_with_saved_pr, workspace_label, workspace_note,
     },
 };
 use crate::direction::Logical;
@@ -32,12 +31,14 @@ mod agent_rows;
 mod device_tree;
 mod edges;
 mod fold_hosts;
+mod group_heading;
 mod header;
 mod lines_under;
 mod menu_overlay;
 mod merged;
 mod nested_agents;
 mod nesting;
+mod older_row;
 mod project_header;
 mod sections;
 
@@ -59,9 +60,7 @@ impl SheprdWindow {
         let split = self.sidebar_split.unwrap_or(0.5).clamp(0.1, 0.9);
         let font = &self.config.sidebar;
         let theme = &self.theme;
-        let agents_panel = self.config.show_agents
-            && self.config.agents_placement == AgentsPlacement::Panel
-            && self.config.layout.mode.lists_workspaces();
+        let agents_panel = self.agents_panel_shown() && self.config.layout.mode.lists_workspaces();
         let (mut spaces, drag) = self.sidebar_worktrees(indicators, width, window, cx);
         spaces.style().flex_grow = Some(if agents_panel { split } else { 1. });
         div()
@@ -84,7 +83,7 @@ impl SheprdWindow {
             .bg(self.fill().panel(theme.sidebar_background()))
             .border_e(px(1.))
             .border_color(rgb(theme.active))
-            .child(spaces.child(self.sidebar_actions(cx)))
+            .child(spaces)
             .when(agents_panel, |sidebar| {
                 let mut agents = self.render_agent_section(indicators, width, window, cx);
                 agents.style().flex_grow = Some(1. - split);
@@ -112,7 +111,18 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Div, AnyElement) {
-        let look = layout::for_config(&self.config, self.fill());
+        self.sidebar_worktrees_with_header(indicators, width, false, window, cx)
+    }
+
+    pub(crate) fn sidebar_worktrees_with_header(
+        &self,
+        indicators: Indicators,
+        width: f32,
+        hosted_header: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, AnyElement) {
+        let look = layout::for_config(&self.config, self.fill()).fit(width);
         let rows = layout_for(self.config.layout.mode);
         // The row a workspace menu was opened for keeps looking hovered while
         // the pointer is over the menu.
@@ -125,10 +135,6 @@ impl SheprdWindow {
             && self.config.sidebar_layout.spaces != crate::config::SpaceLayout::default();
         let repository_gap = repository::gap(&self.config);
         let theme = &self.theme;
-        // The field is the heading, so it takes the heading's face.
-        self.sidebar_search.input.update(cx, |input, cx| {
-            input.set_appearance(font.clone(), theme.clone(), cx);
-        });
         // The Devices layout heads every device, even a lone one, and lists
         // its agents under it in place of its workspaces. Its own field
         // narrows that tree in place, so the sidebar's search, whose results
@@ -197,7 +203,7 @@ impl SheprdWindow {
         let heading_look = look;
         let look = layout::SidebarLook {
             group_indent: if grouped {
-                scaled(font, HOST_ARROW_WIDTH) + look.density.host_gap()
+                look.group_step(scaled(font, HOST_ARROW_WIDTH), look.density.host_gap())
             } else {
                 0.
             },
@@ -319,36 +325,39 @@ impl SheprdWindow {
                 collapsed_repos,
                 &self.config.sidebar_style.workspace_groups,
             );
-            let entries = visible_workspace_rows(
-                workspaces,
-                collapsed_repos,
-                &self.config.sidebar_style.workspace_groups,
-            );
-            // A drag reorders its keeper's rows. Retained rows follow all
-            // live rows and have no daemon reorder target.
+            let group_heading::Sectioned {
+                entries,
+                older,
+                headings,
+                sectioned,
+            } = self.sectioned_rows(endpoint, workspaces, collapsed_repos, activity.as_ref(), cx);
+            let mut headings = headings.into_iter().peekable();
+            // A drag reorders both keepers' rows as one list. Retained rows
+            // follow all live rows and have no reorder target.
+            let live = |row: &sheprd_session::Workspace| {
+                !self.is_closed_project_row(&endpoint_id, &row.id, cx)
+            };
             let drag = self.workspace_drag.as_ref().filter(|drag| {
-                let own = workspaces.iter().filter(|row| row.keeper == drag.keeper);
                 selected
                     && drag.previewing(
-                        own.take_while(|row| {
-                            !self.is_closed_project_row(&endpoint_id, &row.id, cx)
-                        })
-                        .map(|row| row.id.as_str()),
+                        workspaces
+                            .iter()
+                            .filter(|row| live(row))
+                            .map(|row| row.id.as_str()),
                     )
             });
             let floating = drag.is_some_and(|drag| drag.floating());
             let plan = drag.and_then(|drag| {
-                KeeperPlan::new(
+                MixedPlan::new(
                     workspaces,
-                    drag.keeper,
-                    |rows| self.live_workspace_count(rows, cx),
+                    live,
                     &self.config.sidebar_style.workspace_groups,
                     &drag.workspace,
                 )
             });
-            let units = plan
-                .as_ref()
-                .map_or_else(Vec::new, |plan| plan.units(&entries));
+            let units = plan.as_ref().map_or_else(Vec::new, |plan| {
+                group_heading::draggable(plan.units(&entries), sectioned)
+            });
             // Each unit's shift for the drop in preview, from the heights the
             // last frame laid out: shifting moves rows, never resizes them.
             let base = space_rows;
@@ -372,13 +381,24 @@ impl SheprdWindow {
                     .map_or(plan.dragged(), |target| target.slot);
                 crate::reorder::preview(&heights, plan.dragged(), slot)
             });
-            let places = nesting::places(&entries.iter().map(|e| e.1).collect::<Vec<_>>());
+            let (places, older_trees) = older_row::places(&entries, &older);
+            let mut older = older.into_iter().zip(older_trees).peekable();
             // Gap separates one repository from the next, not a parent from
             // the linked worktrees under it. Reset per host.
             let mut previous_indented = None;
+            let listed = entries.len();
             for (position, (index, depth, group)) in entries.into_iter().enumerate() {
                 if multi && endpoint.collapsed {
                     break;
+                }
+                while let Some((_, heading)) = headings.next_if(|(at, _)| *at == position) {
+                    spaces = spaces.child(self.group_heading(&heading, indicators, look, cx));
+                    space_rows += 1;
+                }
+                while let Some((fold, place)) = older.next_if(|(fold, _)| fold.before == position) {
+                    let row = self.older_row(&endpoint_id, &fold, place, rows, &row_cx, cx);
+                    spaces = spaces.child(row);
+                    space_rows += 1;
                 }
                 let workspace = &workspaces[index];
                 let (extract_main, skip_collapsed) = self.maybe_append_three_pane_project_header(
@@ -400,27 +420,22 @@ impl SheprdWindow {
                     continue;
                 }
                 let indented = depth > 0 || extract_main;
-                let nesting::Place { tree, passing } = places[position];
-                let tree = if extract_main { RowTree::Child } else { tree };
-                // A hub child's worktree steps in one more indent, under
-                // its own checkout; the hub's trunk passes it to the next.
+                let place = places[position];
+                let tree = if extract_main {
+                    RowTree::Child
+                } else {
+                    place.tree
+                };
                 let parent_cx = &row_cx;
                 let row_cx = RowContext {
                     nest: parent_cx.nest
-                        + if depth > 1 {
-                            rows.child_step(parent_cx)
-                        } else {
-                            0.
-                        },
+                        + f32::from(depth.saturating_sub(1)) * rows.child_step(parent_cx),
                     ..*parent_cx
                 };
-                let pass = |suffix: &str| {
-                    let key = format!("pass-{endpoint_id}-{}{suffix}", workspaces[index].id);
-                    passing
-                        .then(|| rows.trunk_below(&key, RowTree::Child, parent_cx))
-                        .flatten()
-                };
-                let (pass_row, pass_below) = (pass(""), pass("-below"));
+                let pass =
+                    |suffix| place.trunks(rows, parent_cx, &endpoint_id, &workspace.id, suffix);
+                let (pass_row, inner_row) = pass("");
+                let (pass_below, inner_below) = pass("-below");
                 let linked = crate::worktree_identity::is_linked(workspace);
                 let focused = selected
                     && crate::session_model::Sessions::front_of(
@@ -528,17 +543,7 @@ impl SheprdWindow {
                     Some(_) if !indented => repository_gap,
                     _ => 0.,
                 };
-                let removing_row = selected
-                    && self.live.status.is_connected()
-                    && snapshot.is_some_and(|snapshot| {
-                        self.removal.as_ref().is_some_and(|removal| {
-                            removal.pending_for(
-                                (self.selection_epoch, endpoint.generation),
-                                &snapshot.boot_id,
-                                &workspace.id,
-                            )
-                        })
-                    });
+                let removing_row = self.workspace_removing(endpoint_index, workspace, snapshot);
                 // Lines under the row start under its label column, clear of
                 // the status dot.
                 let under_left = content_x
@@ -627,6 +632,7 @@ impl SheprdWindow {
                     RowData::Workspace(Box::new(WorkspaceRow {
                         workspace,
                         label,
+                        inline_host: None,
                         tree,
                         repository: self
                             .config
@@ -664,6 +670,7 @@ impl SheprdWindow {
                                 (
                                     (endpoint_index == 0).then_some(&self.git),
                                     self.config.sidebar_style.change_counts,
+                                    self.uncommitted_source(endpoint_index, cx).as_ref(),
                                 ),
                                 (&self.teleport_marks, &endpoint.id),
                                 (note.as_deref(), muted),
@@ -697,6 +704,7 @@ impl SheprdWindow {
                 })
                 .row()
                 .when_some(pass_row, |row, pass| row.relative().child(pass))
+                .when_some(inner_row, |row, pass| row.relative().child(pass))
                 .when(picked, |row| {
                     let mark =
                         super::space_selection::picked_mark(&endpoint_id, &id, theme.primary());
@@ -896,7 +904,8 @@ impl SheprdWindow {
                                 // not hide it, as a row draws its guide over
                                 // its own fill.
                                 .children(trunk)
-                                .children(pass_below),
+                                .children(pass_below)
+                                .children(inner_below),
                         )
                         .children(workspace_bounds)
                         .into_any_element()
@@ -908,6 +917,15 @@ impl SheprdWindow {
                 } else {
                     spaces.child(element)
                 };
+            }
+            for (_, heading) in headings.filter(|_| !(multi && endpoint.collapsed)) {
+                spaces = spaces.child(self.group_heading(&heading, indicators, look, cx));
+                space_rows += 1;
+            }
+            for (fold, place) in older.filter(|(fold, _)| fold.before == listed) {
+                let row = self.older_row(&endpoint_id, &fold, place, rows, &row_cx, cx);
+                spaces = spaces.child(row);
+                space_rows += 1;
             }
         }
         if sliding {
@@ -944,6 +962,7 @@ impl SheprdWindow {
                 headed,
                 searchable,
                 tree_search,
+                hosted_header,
                 look,
             },
             spaces,

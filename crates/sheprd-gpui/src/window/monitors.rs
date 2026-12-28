@@ -24,6 +24,11 @@ impl SheprdWindow {
         if remote_refresh && self.config.usage.show {
             self.usage.refresh_host(crate::usage::Host::Local, now);
         }
+        // A chat's turn ended or its model or thinking level changed: read
+        // this computer's plans for the credit ledger.
+        if crate::usage::ledger::take_boundary() && self.config.usage.show {
+            self.usage.snapshot(crate::usage::Host::Local, now);
+        }
         let granted = crate::usage::KeychainGrants::granted(cx);
         let changed = self.usage.poll(
             host,
@@ -38,7 +43,33 @@ impl SheprdWindow {
         for provider in self.usage.take_denied() {
             crate::usage::KeychainGrants::revoke(provider, cx);
         }
+        let fresh = self.usage.take_fresh();
+        crate::usage::ledger::write(crate::usage::ledger::rows(&fresh), cx);
+        crate::usage::credit::poll(cx);
         changed
+    }
+
+    pub(super) fn poll_system_load(&mut self, cx: &mut Context<Self>) {
+        if self.update_system_load() {
+            self.load_changed(cx);
+        }
+    }
+
+    pub(crate) fn load_changed(&self, cx: &mut Context<Self>) {
+        // These screens also use readings in the body or to rank hosts.
+        if !self.hosted
+            || self.devices_overview_open()
+            || self.overview_shown()
+            || self.dispatch_sampling()
+            || self.orchestrator_sampling
+            || self.menu.page.is_some()
+        {
+            crate::redraw::count(cx, "request.load_window");
+            cx.notify();
+        } else {
+            crate::redraw::count(cx, "request.load_regions");
+            cx.emit(crate::redraw::LoadChanged);
+        }
     }
 
     /// CPU, memory, GPU and disk space are sampled for every enabled host,
@@ -191,7 +222,9 @@ impl SheprdWindow {
         }
         self.checkpoints
             .retain_endpoints(|endpoint| watched.iter().any(|watched| watched == endpoint));
+        self.bind_chat_checkpoints();
         let (changed, restored) = self.checkpoints.poll();
+        let changed = self.refresh_chat_history() || changed;
         for restored in restored {
             let flash = match restored.result {
                 Ok(()) => Flash::success(fl!(

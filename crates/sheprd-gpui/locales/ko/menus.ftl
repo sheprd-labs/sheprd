@@ -25,6 +25,8 @@ menus-close-tab = 탭 닫기...
 menus-reopen-closed-tab = 닫은 탭 다시 열기
 
 menus-edit = 편집
+menus-undo = 실행 취소
+menus-redo = 실행 복귀
 menus-cut = 오려두기
 menus-copy = 복사하기
 menus-paste = 붙여넣기
@@ -38,14 +40,13 @@ menus-increase-font-size = 글꼴 크기 키우기
 menus-decrease-font-size = 글꼴 크기 줄이기
 menus-reset-font-size = 글꼴 크기 초기화
 menus-devices-overview = 기기 개요
+menus-floating-inbox = 떠 있는 받은함
 menus-toggle-full-screen = 전체 화면 전환
 menus-toggle-zen-mode = 젠 모드 전환
 
 menus-terminal = 터미널
 menus-split-vertically-right = 세로로 분할 (오른쪽)
 menus-split-horizontally-down = 가로로 분할 (아래)
-menus-next-tab = 다음 탭
-menus-previous-tab = 이전 탭
 menus-back = 뒤로
 menus-forward = 앞으로
 menus-toggle-pane-zoom = 패인 확대 전환
@@ -70,6 +71,7 @@ menus-cycle-through-windows = 창 순환
 menus-close-window = 창 닫기
 menus-logs = 로그
 menus-help = 도움말
+menus-take-the-tour = 투어 시작
 
 ## QA 메뉴: qa_menu 기능을 켰을 때 손으로 확인하는 미리 보기입니다.
 
@@ -95,4 +97,14 @@ menus-qa-notification = 3초 뒤 알림 보내기
 
 menus-menu = 메뉴
 menus-menu-bar = 메뉴 막대
-menus-back-to = { $menu } 메뉴로 돌아가기
+
+menus-workspace = 워크스페이스
+menus-tab = 탭
+menus-pane = 패널
+menus-agent = 에이전트
+menus-tools = 도구
+menus-focus-workspace = 워크스페이스로 이동
+menus-focus-tab = 탭으로 이동
+menus-focus-agent = 에이전트로 이동
+menus-resize-pane = 패널 크기 조절
+menus-swap-pane = 패널 교환

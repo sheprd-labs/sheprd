@@ -8,8 +8,8 @@ import UIKit
 /// Showing a row sets finished text and pictures (`HomeRowContent`) and
 /// places them at frames worked out once per row and width
 /// (`HomeRowLayout`): no Auto Layout, no text measured, and no picture
-/// drawn while scrolling. Only the text is in views; the status rail,
-/// pills, unread dot, chevron, and separator are bare layers showing cached
+/// drawn while scrolling. Labels are tappable. The status rail, PR badge,
+/// chevron, and separator are bare layers showing cached
 /// bitmaps, which a cell going in and out of reuse does not have to tell
 /// about traits, visibility, or touches. The status line's glyph is one
 /// too, turned by Core Animation while the chat works. A row with a button
@@ -30,17 +30,19 @@ final class HomeRowCell: UITableViewCell {
         return layer
     }()
     private let glyph = HomeRowCell.layer()
-    private let dot = HomeRowCell.layer()
     private let draft = HomeRowCell.layer()
     private let pill = HomeRowCell.layer()
-    private let chevron = HomeRowCell.layer()
+    private let disclosure = HomeRowCell.layer()
     private let separator = HomeRowCell.layer()
-    private var tags: [CALayer] = []
+    let labels = HomeLabelButtons()
     private let title = UILabel()
     private let time = UILabel()
     private let status = UILabel()
+    private let update = UILabel()
     private let detail = UILabel()
     private let place = UILabel()
+    private let hostname = UILabel()
+    private let offline = UIImageView()
     private var button: CardPillButton?
 
     private(set) var content: HomeRowContent?
@@ -54,20 +56,23 @@ final class HomeRowCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         rail.cornerRadius = HomeRowStyle.railWidth / 2
-        dot.cornerRadius = HomeRowStyle.dotSide / 2
-        for label in [title, status, detail, place] {
+        for label in [title, status, update, detail, place, hostname] {
             label.lineBreakMode = .byTruncatingTail
         }
         status.numberOfLines = 1
-        place.numberOfLines = 1
+        place.numberOfLines = 0
         time.textAlignment = .right
+        status.textAlignment = .right
+        hostname.textColor = .label.withAlphaComponent(0.78)
         let layer = contentView.layer
-        for sublayer in [rail, dashes, glyph, dot, draft, pill, chevron, separator] {
+        for sublayer in [rail, dashes, glyph, draft, pill, disclosure, separator] {
             layer.addSublayer(sublayer)
         }
-        for label in [title, time, status, detail, place] {
+        for label in [title, time, status, update, detail, place, hostname] {
             contentView.addSubview(label)
         }
+        offline.contentMode = .scaleAspectFit
+        contentView.addSubview(offline)
         isAccessibilityElement = true
         accessibilityTraits = .button
     }
@@ -103,7 +108,7 @@ final class HomeRowCell: UITableViewCell {
         let text = content.text(style)
         let traits = traitCollection
         let scale = traits.displayScale
-        for layer in [rail, dashes, glyph, dot, draft, pill, chevron, separator] + tags {
+        for layer in [rail, dashes, glyph, draft, pill, disclosure, separator] {
             layer.contentsScale = scale
         }
         let dashed = face.dashedRail && !style.differentiateWithoutColor
@@ -128,19 +133,26 @@ final class HomeRowCell: UITableViewCell {
             rail.contents = nil
             rail.backgroundColor = nil
         }
-        dot.backgroundColor = tintColor.resolvedColor(with: traits).cgColor
-        dot.isHidden = !face.unread
+        disclosure.contents = style.chevronImage?.cgImage
         title.attributedText = text.title
         title.numberOfLines = style.titleLines
+        labels.show(face.tags, in: contentView, style: style)
         showLine(face.line, style: style, now: now)
+        update.attributedText = content.updateText(style)
+        update.isHidden = face.update == nil
         detail.attributedText = text.detail
         detail.numberOfLines = style.detailLines
         place.attributedText = text.place
-        place.isHidden = face.place.isEmpty
+        place.isHidden = face.place == nil
+        hostname.font = style.captionSemibold
+        hostname.text = face.hostname
+        hostname.isHidden = face.hostname == nil
+        offline.image = face.offline ? style.offlineImage : nil
         draft.isHidden = !face.drafted
         if face.drafted { draft.contents = style.art.painted("pencil.circle.fill", font: style.footnote, color: tintColor)?.cgImage }
         time.font = HomeRowLayout.timeFont(face, style)
         switch face.trailing {
+        case let .status(status): time.textColor = UIColor(status.ink)
         case .time(_, unread: true): time.textColor = tintColor
         case .time(_, unread: false), .none: time.textColor = .secondaryLabel
         }
@@ -148,23 +160,12 @@ final class HomeRowCell: UITableViewCell {
         time.isHidden = time.text == nil
         pill.contents = face.pill.map { HomeRowLayout.pill($0, style).cgImage } ?? nil
         pill.isHidden = face.pill == nil
-        while tags.count < face.tags.count {
-            let layer = Self.layer()
-            layer.contentsScale = scale
-            contentView.layer.addSublayer(layer)
-            tags.append(layer)
-        }
-        for (index, layer) in tags.enumerated() {
-            layer.isHidden = index >= face.tags.count
-            if index < face.tags.count { layer.contents = HomeRowLayout.tag(face.tags[index], style).cgImage }
-        }
-        chevron.contents = style.chevronImage?.cgImage
         separator.backgroundColor = UIColor.separator.resolvedColor(with: traits).cgColor
         accessibilityLabel = face.accessibility
         setNeedsLayout()
     }
 
-    /// The status line under the title, and the button it asks for.
+    /// The footer status, and the button it asks for.
     private func showLine(_ line: ChatStatusLine?, style: HomeRowStyle, now: Date) {
         glyph.isHidden = line == nil
         status.isHidden = line == nil
@@ -181,9 +182,10 @@ final class HomeRowCell: UITableViewCell {
     /// Draws the button as the row's chat has it: again once a restart was
     /// refused, after the tap turned it off.
     func showAction() {
+        var actions = labels.actions
+        defer { accessibilityCustomActions = actions.isEmpty ? nil : actions }
         guard let style, let action = content?.face.line?.action else {
             self.button?.isHidden = true
-            accessibilityCustomActions = nil
             return
         }
         let button = self.button ?? makeButton()
@@ -191,12 +193,12 @@ final class HomeRowCell: UITableViewCell {
         button.configure(title: action.title, prominent: false, compact: true, style: style)
         button.isEnabled = action.isEnabled
         // The row is one element to VoiceOver, so the button is its action.
-        accessibilityCustomActions = action.isEnabled
-            ? [UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+        if action.isEnabled {
+            actions.insert(UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
                 self?.tapped()
                 return true
-            }]
-            : nil
+            }, at: 0)
+        }
     }
 
     private func makeButton() -> CardPillButton {
@@ -242,10 +244,21 @@ final class HomeRowCell: UITableViewCell {
         guard let line = content?.face.line else { return }
         if line.clock != .none {
             let said = line.text(at: now)
-            if status.text != said { status.text = said }
+            if status.text != said {
+                status.text = said
+                alignGlyph()
+            }
         }
         // Reduce Motion may have changed since.
         turn()
+    }
+
+    /// The label reserves room for a longer time. Keep its orbit beside
+    /// the actual digits, even when the duration changes units.
+    private func alignGlyph() {
+        guard !status.isHidden else { return }
+        let width = min(status.bounds.width, ceil(status.intrinsicContentSize.width))
+        glyph.position.x = status.frame.maxX - width - HomeRowStyle.glyphGap - glyph.bounds.width / 2
     }
 
     override func layoutSubviews() {
@@ -264,16 +277,19 @@ final class HomeRowCell: UITableViewCell {
         dashes.path = line
         glyph.frame = layout.glyph
         status.frame = layout.status
+        alignGlyph()
         button?.frame = layout.button
-        dot.frame = layout.dot
         title.frame = layout.title
         draft.frame = layout.draft
         time.frame = layout.time
+        update.frame = layout.update
         detail.frame = layout.detail
         place.frame = layout.place
+        hostname.frame = layout.hostname
+        offline.frame = layout.offline
         pill.frame = layout.pill
-        for (layer, frame) in zip(tags, layout.tags) { layer.frame = frame }
-        chevron.frame = layout.chevron
+        labels.place(layout.tags)
+        disclosure.frame = layout.accessory
         let hairline = 1 / max(traitCollection.displayScale, 1)
         separator.frame = CGRect(
             x: layout.separator, y: contentView.bounds.height - hairline,

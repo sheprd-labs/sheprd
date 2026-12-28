@@ -22,6 +22,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.sheprd.model.GitPullHandoff
 import org.sheprd.model.Home
 import org.sheprd.model.SheprdJson
 import java.util.concurrent.TimeUnit
@@ -48,6 +49,8 @@ data class GitHubPullSummary(
     val commentsCount: Int = 0,
     val updatedAt: String = "",
     val createdAt: String = "",
+    // Preserve the publication guard when restoring the navigation stack.
+    val publication: GitPullHandoff? = null,
 ) {
     val id: String get() = "$host/$owner/$repo#$number"
     val fullRepo: String get() = "$owner/$repo"
@@ -154,6 +157,7 @@ data class PullRequestDetail(
     val comments: List<PullRequestComment> = emptyList(),
     val checks: List<PullRequestCheckItem> = emptyList(),
     val changedFiles: Int = 0,
+    val headOid: String? = null,
 )
 
 @Serializable
@@ -186,6 +190,10 @@ class GitHubClient(
         .readTimeout(20, TimeUnit.SECONDS)
         .build(),
 ) {
+    val projects = ProjectTasks(http)
+
+    val reviews = HostedReviewApi(http)
+
     suspend fun fetchPullLists(token: String, host: String = "github.com"): PullRequestLists =
         withContext(Dispatchers.IO) {
             val query = """
@@ -226,6 +234,62 @@ class GitHubClient(
         )
     }
 
+    /** Pull requests [numbers] of `owner/repo`, without those GitHub does not have. Throws when the repository cannot be read. */
+    suspend fun fetchPulls(token: String, host: String, owner: String, repo: String, numbers: List<Long>): List<GitHubPullSummary> =
+        withContext(Dispatchers.IO) {
+            numbers.filter { it in 1..Int.MAX_VALUE }.distinct().chunked(PULL_BATCH_LIMIT).flatMap { batch ->
+                val variables = buildJsonObject {
+                    put("owner", owner)
+                    put("repo", repo)
+                    batch.forEachIndexed { index, number -> put("p$index", number) }
+                }
+                parsePullsResponse(graphql(host, token, pullsQuery(batch.size), variables), host, owner, repo, batch)
+            }
+        }
+
+    /** Names and numbers travel as variables, never inside the query text. */
+    internal fun pullsQuery(count: Int): String {
+        val parameters = (0 until count).joinToString("") { ", \$p$it: Int!" }
+        val fields = (0 until count).joinToString("\n") { "    p$it: pullRequest(number: \$p$it) { ...PrFields }" }
+        return """
+query(${'$'}owner: String!, ${'$'}repo: String!$parameters) {
+  repository(owner: ${'$'}owner, name: ${'$'}repo) {
+$fields
+  }
+}
+fragment PrFields on PullRequest {
+  number title url isDraft state updatedAt createdAt headRefName
+  author { login }
+  reviewDecision
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}
+""".trim()
+    }
+
+    internal fun parsePullsResponse(root: JsonObject, host: String, owner: String, repo: String, numbers: List<Long>): List<GitHubPullSummary> {
+        val found = root["data"].asObj()?.get("repository").asObj() ?: error(graphqlErrorMessage(root) ?: "Repository unavailable")
+        return numbers.mapIndexedNotNull { index, number ->
+            found["p$index"].asObj()?.let { parsePrNode(it, host, owner, repo) }?.takeIf { it.number == number }
+        }
+    }
+
+    suspend fun contextPulls(token: String, host: String, owner: String, repo: String): List<GitHubPullSummary> =
+        withContext(Dispatchers.IO) {
+            val query = """
+                query(${'$'}owner: String!, ${'$'}repo: String!) {
+                  repository(owner: ${'$'}owner, name: ${'$'}repo) {
+                    pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+                      nodes { number title url state headRefName }
+                    }
+                  }
+                }
+            """.trimIndent()
+            val root = graphql(host, token, query, buildJsonObject { put("owner", owner); put("repo", repo) })
+            val pulls = root["data"].asObj()?.get("repository").asObj()?.get("pullRequests").asObj()
+                ?: error("Repository unavailable")
+            pulls["nodes"].asArr().orEmpty().mapNotNull { it.asObj()?.let { node -> parsePrNode(node, host, owner, repo) } }
+        }
+
     suspend fun fetchPullDetail(
         token: String,
         host: String,
@@ -238,7 +302,7 @@ class GitHubClient(
               repository(owner: ${"$"}owner, name: ${"$"}repo) {
                 pullRequest(number: ${"$"}number) {
                   number title url body isDraft state additions deletions changedFiles updatedAt createdAt
-                  baseRefName headRefName mergeable reviewDecision mergeStateStatus
+                  baseRefName headRefName headRefOid mergeable reviewDecision mergeStateStatus
                   author { login }
                   comments(last: 30) {
                     totalCount
@@ -323,6 +387,7 @@ class GitHubClient(
         }
         PullRequestDetail(
             summary = summary,
+            headOid = pr["headRefOid"].asPrim()?.contentOrNull,
             body = pr["body"].asPrim()?.contentOrNull.orEmpty(),
             baseBranch = pr["baseRefName"].asPrim()?.contentOrNull ?: "main",
             headBranch = pr["headRefName"].asPrim()?.contentOrNull.orEmpty(),
@@ -398,6 +463,7 @@ class GitHubClient(
     ): IssueDetail = withContext(Dispatchers.IO) {
         val query = """
             query(${"$"}owner: String!, ${"$"}repo: String!, ${"$"}number: Int!) {
+              viewer { login }
               repository(owner: ${"$"}owner, name: ${"$"}repo) {
                 nameWithOwner
                 issue(number: ${"$"}number) {
@@ -482,7 +548,7 @@ class GitHubClient(
             }
         }
 
-    private fun graphql(host: String, token: String, query: String, variables: JsonObject? = null): JsonObject {
+    internal fun graphql(host: String, token: String, query: String, variables: JsonObject? = null): JsonObject {
         val url = if (host.equals("github.com", ignoreCase = true)) {
             "https://api.github.com/graphql"
         } else {
@@ -525,10 +591,11 @@ class GitHubClient(
         val review = obj["reviewDecision"].asPrim()?.contentOrNull
         val tone = when {
             state == "MERGED" -> Home.PullRequest.Tone.MERGED
-            isDraft -> Home.PullRequest.Tone.OTHER
+            state == "CLOSED" -> Home.PullRequest.Tone.ATTENTION
+            // A draft is toned by its checks and review, as on the desktop.
             rollupState in setOf("FAILURE", "ERROR") || review == "CHANGES_REQUESTED" -> Home.PullRequest.Tone.ATTENTION
             rollupState in setOf("PENDING", "EXPECTED") -> Home.PullRequest.Tone.WAITING
-            review == "APPROVED" && rollupState == "SUCCESS" -> Home.PullRequest.Tone.READY
+            review != "REVIEW_REQUIRED" && rollupState == "SUCCESS" -> Home.PullRequest.Tone.READY
             else -> Home.PullRequest.Tone.WAITING
         }
         return GitHubPullSummary(
@@ -564,6 +631,7 @@ class GitHubClient(
     )
 
     companion object {
+        private const val PULL_BATCH_LIMIT = 20
         private const val ISSUE_LIMIT = 50
         private const val ISSUE_LABEL_LIMIT = 6
         private const val ISSUE_ASSIGNEE_LIMIT = 5
@@ -755,6 +823,7 @@ class GitHubClient(
             val safeUrl = GitHubTextSanitizer.validHttpsUrl(rawUrl) ?: "https://$host/$owner/$repo/issues/$number"
 
             return IssueDetail(
+                viewerLogin = GitHubTextSanitizer.validName(root["data"].asObj()?.get("viewer").asObj()?.get("login").asPrim()?.contentOrNull),
                 id = GitHubTextSanitizer.validNodeId(issueObj["id"].asPrim()?.contentOrNull),
                 host = host,
                 owner = owner,

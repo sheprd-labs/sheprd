@@ -78,7 +78,6 @@ class ReleaseTests(unittest.TestCase):
                     files = {m.name: m for m in archive.getmembers() if m.isfile()}
                     self.assertEqual(set(files), {base + p for p in [
                         "bin/sheprd", "bin/sheprd-acp", "bin/sheprd-remote-control", "bin/sheprd-automate",
-                        "bin/herdr-acp", "bin/herdr-remote-control", "bin/herdr-automate", "bin/herdr-nearby",
                         "bin/sheprd-nearby", "bin/sheprd-notify",
                         "bin/herdr-core",
                         "share/applications/org.sheprd.Sheprd.desktop",
@@ -94,13 +93,11 @@ class ReleaseTests(unittest.TestCase):
                     self.assertTrue(alias.issym())
                     self.assertEqual(alias.linkname, "sheprd")
                     self.assertEqual(archive.extractfile(base + "bin/herdr-gpui").read(), binary.read_bytes())
-                    for legacy, canonical in [(f"herdr-{helper}", f"sheprd-{helper}")
-                                              for helper in ("acp", "remote-control", "automate", "nearby")]:
-                        for name in (legacy, canonical):
-                            self.assertTrue(files[base + "bin/" + name].isreg())
-                            self.assertEqual(files[base + "bin/" + name].mode & 0o777, 0o755)
-                        self.assertEqual(archive.extractfile(base + "bin/" + legacy).read(),
-                                         archive.extractfile(base + "bin/" + canonical).read())
+                    links = {m.name: m.linkname for m in archive.getmembers() if m.issym() or m.islnk()}
+                    self.assertEqual(links, {
+                        base + "bin/herdr-gpui": "sheprd",
+                        **{base + f"bin/herdr-{helper}": f"sheprd-{helper}"
+                           for helper in ("acp", "remote-control", "automate", "nearby")}})
                     self.assertEqual(files[base + "bin/sheprd-acp"].mode & 0o777, 0o755)
                     self.assertEqual(archive.extractfile(base + "bin/sheprd-acp").read(), acp.read_bytes())
                     self.assertEqual(files[base + "bin/sheprd-remote-control"].mode & 0o777, 0o755)
@@ -335,6 +332,9 @@ class ReleaseTests(unittest.TestCase):
             (folder / "sheprd-automate").write_bytes(b"automation daemon")
             (folder / "sheprd-notify").write_bytes(b"notification daemon")
             (folder / "sheprd-nearby").write_bytes(b"bluetooth helper")
+            (folder / "sheprd-machine-broker").write_bytes(b"vm mcp broker")
+            (folder / "sheprd-vm").write_bytes(b"virtual machine service")
+            (folder / "sheprd-vm-menubar").write_bytes(b"vm menu bar app")
             (folder / "herdr-core").write_bytes(b"herdr-core daemon")
             (folder / "herdr-core-licenses.txt").write_bytes(b"herdr-core notices")
             binaries.append(folder / "herdr-gpui")
@@ -348,9 +348,14 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({str(p.relative_to(app)) for p in app.rglob("*") if p.is_file()}, {
             "Contents/MacOS/sheprd", "Contents/MacOS/sheprd-acp", "Contents/MacOS/sheprd-remote-control",
             "Contents/MacOS/sheprd-automate", "Contents/MacOS/sheprd-notify", "Contents/MacOS/sheprd-nearby",
-            "Contents/MacOS/herdr-core",
+            "Contents/MacOS/sheprd-machine-broker", "Contents/MacOS/herdr-core",
             "Contents/MacOS/herdr-acp", "Contents/MacOS/herdr-remote-control",
             "Contents/MacOS/herdr-automate", "Contents/MacOS/herdr-nearby",
+            "Contents/Helpers/SheprdVM.app/Contents/MacOS/sheprd-vm",
+            "Contents/Helpers/SheprdVM.app/Contents/Info.plist",
+            "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS/sheprd-vm-menubar",
+            "Contents/Helpers/SheprdVMMenuBar.app/Contents/Info.plist",
+            "Contents/Helpers/SheprdVMMenuBar.app/Contents/Resources/Sheprd.icns",
             "Contents/Info.plist", "Contents/Resources/Sheprd.icns",
             "Contents/Resources/Assets.car",
             "Contents/Resources/LICENSE-APACHE", "Contents/Resources/NOTICE.md",
@@ -359,12 +364,16 @@ class ReleaseTests(unittest.TestCase):
             "Contents/Resources/SOUND-NOTICE.md",
             "Contents/Resources/HERDR-CORE-LICENSES.txt",
         })
+        # Bundled SheprdVMMenuBar.app must not duplicate SheprdVM.app or sheprd-machine-broker.
+        self.assertFalse((app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/Helpers").exists())
+        self.assertFalse((app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS/sheprd-machine-broker").exists())
         self.assertEqual((app / "Contents/Resources/THIRD-PARTY-NOTICES.txt").read_bytes(), self.notices.read_bytes())
         self.assertFalse((app / "Contents/MacOS/Herdr").exists())
         self.assertFalse((app / "Contents/MacOS/sheprd").is_symlink())
         for helper in ("acp", "remote-control", "automate", "nearby"):
-            self.assertEqual((app / f"Contents/MacOS/herdr-{helper}").read_bytes(),
-                             (app / f"Contents/MacOS/sheprd-{helper}").read_bytes())
+            alias = app / f"Contents/MacOS/herdr-{helper}"
+            self.assertEqual(os.readlink(alias), f"sheprd-{helper}")
+            self.assertTrue(os.access(alias, os.X_OK))
         # sheprd-notify is newer than the rename: no legacy copy.
         self.assertFalse((app / "Contents/MacOS/herdr-notify").exists())
         self.assertEqual((app / "Contents/Resources/HERDR-CORE-LICENSES.txt").read_bytes(), b"herdr-core notices")
@@ -377,7 +386,7 @@ class ReleaseTests(unittest.TestCase):
     def test_assembly_requires_each_companion_beside_each_binary(self):
         self.mock_tools()
         for companion in ("sheprd-acp", "sheprd-remote-control", "sheprd-automate", "sheprd-notify", "sheprd-nearby",
-                          "herdr-core"):
+                          "sheprd-machine-broker", "herdr-core", "sheprd-vm", "sheprd-vm-menubar"):
             with self.subTest(companion=companion):
                 arm, intel = self.macos_builds()
                 (intel.parent / companion).unlink()
@@ -404,6 +413,7 @@ class ReleaseTests(unittest.TestCase):
         for path in ["scripts/release/common.sh", "scripts/release/package-macos.sh",
                      "scripts/release/package-linux.sh", "scripts/release/build-icon.py",
                      "scripts/release/org.sheprd.Sheprd.desktop", "assets/macos/Info.plist",
+                     "assets/macos/SheprdVM-Info.plist", "assets/macos/SheprdVMMenuBar-Info.plist",
                       "LICENSE", "NOTICE", "assets/icons/LICENSE-octicons",
                       "crates/sheprd-gpui/SOUND-NOTICE.md",
                      "crates/sheprd-protocol/LICENSE-APACHE", "crates/sheprd-protocol/NOTICE.md"]:
@@ -439,14 +449,19 @@ class ReleaseTests(unittest.TestCase):
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/MacOS/sheprd").write_text("never run")
         (app / "Contents/MacOS/sheprd").chmod(0o755)
+        (app / "Contents/Helpers/SheprdVM.app/Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Helpers/SheprdVM.app/Contents/MacOS/sheprd-vm").write_text("never run")
+        (app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS/sheprd-vm-menubar").write_text("never run")
         (app / "Contents/MacOS/sheprd-acp").write_text("never run")
         (app / "Contents/MacOS/sheprd-remote-control").write_text("never run")
         (app / "Contents/MacOS/sheprd-automate").write_text("never run")
         (app / "Contents/MacOS/sheprd-notify").write_text("never run")
         (app / "Contents/MacOS/sheprd-nearby").write_text("never run")
+        (app / "Contents/MacOS/sheprd-machine-broker").write_text("never run")
         (app / "Contents/MacOS/herdr-core").write_text("never run")
         for helper in ("acp", "remote-control", "automate", "nearby"):
-            (app / f"Contents/MacOS/herdr-{helper}").write_text("never run")
+            (app / f"Contents/MacOS/herdr-{helper}").symlink_to(f"sheprd-{helper}")
         (app / "Contents/Resources").mkdir()
         (app / "Contents/Resources/THIRD-PARTY-NOTICES.txt").write_bytes(self.notices.read_bytes())
         self.env.update(
@@ -513,14 +528,19 @@ class ReleaseTests(unittest.TestCase):
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/MacOS/sheprd").write_text("never run")
         (app / "Contents/MacOS/sheprd").chmod(0o755)
+        (app / "Contents/Helpers/SheprdVM.app/Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Helpers/SheprdVM.app/Contents/MacOS/sheprd-vm").write_text("never run")
+        (app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Helpers/SheprdVMMenuBar.app/Contents/MacOS/sheprd-vm-menubar").write_text("never run")
         (app / "Contents/MacOS/sheprd-acp").write_text("never run")
         (app / "Contents/MacOS/sheprd-remote-control").write_text("never run")
         (app / "Contents/MacOS/sheprd-automate").write_text("never run")
         (app / "Contents/MacOS/sheprd-notify").write_text("never run")
         (app / "Contents/MacOS/sheprd-nearby").write_text("never run")
+        (app / "Contents/MacOS/sheprd-machine-broker").write_text("never run")
         (app / "Contents/MacOS/herdr-core").write_text("never run")
         for helper in ("acp", "remote-control", "automate", "nearby"):
-            (app / f"Contents/MacOS/herdr-{helper}").write_text("never run")
+            (app / f"Contents/MacOS/herdr-{helper}").symlink_to(f"sheprd-{helper}")
         (app / "Contents/Resources").mkdir()
         (app / "Contents/Resources/THIRD-PARTY-NOTICES.txt").write_bytes(self.notices.read_bytes())
         self.env.update(
@@ -541,6 +561,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(update.exists(), accepted)
                 self.assertFalse(list(self.work.glob(".herdr-sign.*")))
         with tarfile.open(update) as archive:
+            for helper in ("acp", "remote-control", "automate", "nearby"):
+                alias = archive.getmember(f"Sheprd.app/Contents/MacOS/herdr-{helper}")
+                self.assertTrue(alias.issym())
+                self.assertEqual(alias.linkname, f"sheprd-{helper}")
+                self.assertTrue(archive.getmember(f"Sheprd.app/Contents/MacOS/sheprd-{helper}").isfile())
             self.assertEqual(archive.extractfile("Sheprd.app/Contents/MacOS/sheprd").read(), b"never run")
             self.assertEqual(archive.extractfile("Sheprd.app/Contents/_CodeSignature/CodeResources").read(), b"mock code signature")
             self.assertEqual(archive.extractfile("Sheprd.app/Contents/CodeResources").read(), b"mock stapled ticket")
@@ -567,11 +592,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(update.exists())
         self.assertFalse(list(self.work.glob(".herdr-sign.*")))
         (app / ("x" * 101)).unlink()
-        # A DMG above installed updaters' 256 MiB limit fails before notarization.
+        # A DMG one byte over 1 GiB fails before notarization.
+        dmg_limit = 1024 ** 3
         before_oversized_hdiutil = len((self.work / "log").read_text().splitlines())
-        self.env["MOCK_HDIUTIL_SIZE"] = str(268435456 + 1)
+        self.env["MOCK_HDIUTIL_SIZE"] = str(dmg_limit + 1)
         result = self.run_script("sign-macos.sh", "20260920.3", app, self.work, success=False)
-        self.assertIn("256 MiB", result.stderr)
+        self.assertIn("1 GiB", result.stderr)
         self.assertFalse(output.exists())
         self.assertFalse(update.exists())
         self.assertFalse(list(self.work.glob(".herdr-sign.*")))
@@ -581,12 +607,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(
             any(c[:3] == ["xcrun", "notarytool", "submit"] and c[3].endswith(".dmg") for c in hdiutil_run_calls)
         )
-        # A DMG that fits after hdiutil but grows past 256 MiB during stapling is also rejected.
+        # Exactly 1 GiB reaches stapling, but the final image must still fit.
         before_oversized_staple = len((self.work / "log").read_text().splitlines())
-        self.env["MOCK_HDIUTIL_SIZE"] = str(268435456)
-        self.env["MOCK_STAPLER_DMG_SIZE"] = str(268435456 + 1)
+        self.env["MOCK_HDIUTIL_SIZE"] = str(dmg_limit)
+        self.env["MOCK_STAPLER_DMG_SIZE"] = str(dmg_limit + 1)
         result = self.run_script("sign-macos.sh", "20260920.3", app, self.work, success=False)
-        self.assertIn("256 MiB", result.stderr)
+        self.assertIn("1 GiB", result.stderr)
         self.assertFalse(output.exists())
         self.assertFalse(update.exists())
         self.assertFalse(list(self.work.glob(".herdr-sign.*")))
@@ -602,8 +628,7 @@ class ReleaseTests(unittest.TestCase):
         hdiutil_calls = [c for c in calls if c[:2] == ["hdiutil", "create"]]
         self.assertTrue(hdiutil_calls)
         for call in hdiutil_calls:
-            self.assertIn("-imagekey", call)
-            self.assertEqual(call[call.index("-imagekey") + 1], "zlib-level=9")
+            self.assertEqual(call[call.index("-format") + 1], "ULMO")
         restores = [c for c in calls if c[:5] == ["security", "list-keychains", "-d", "user", "-s"]]
         self.assertTrue(restores)
         originals = ["/mock/login keychain-db", "/mock/system.keychain"]
@@ -627,10 +652,19 @@ class ReleaseTests(unittest.TestCase):
         # sheprd-notify, sheprd-nearby, and herdr-core are signed before the
         # app seals it, without the app's entitlements.
         targets = [c[-1].rsplit("/", 1)[-1] for c in signs]
+        for helper in ("acp", "remote-control", "automate", "nearby"):
+            self.assertNotIn(f"herdr-{helper}", targets)
         for nested in ("sheprd-acp", "sheprd-remote-control", "sheprd-automate", "sheprd-notify", "sheprd-nearby",
-                       "herdr-core"):
+                       "sheprd-machine-broker", "herdr-core"):
             self.assertLess(targets.index(nested), targets.index("Sheprd.app"))
             self.assertFalse(any("--entitlements" in c for c in signs if c[-1].endswith(f"/{nested}")))
+        # The virtual machine service may use Virtualization, and nothing else.
+        self.assertLess(targets.index("SheprdVM.app"), targets.index("Sheprd.app"))
+        vm = next(c for c in signs if c[-1].endswith("/SheprdVM.app"))
+        self.assertTrue(vm[vm.index("--entitlements") + 1].endswith("/SheprdVM.entitlements"))
+        # The menu bar helper carries no entitlements (zero host permissions).
+        self.assertLess(targets.index("SheprdVMMenuBar.app"), targets.index("Sheprd.app"))
+        self.assertFalse(any("--entitlements" in c for c in signs if c[-1].endswith("/SheprdVMMenuBar.app")))
         self.assertTrue(all("--timestamp" in c for c in signs))
         self.assertTrue(all("runtime" in c for c in signs if not c[-1].endswith(".dmg")))
         del self.env["APPLE_API_PRIVATE_KEY"]

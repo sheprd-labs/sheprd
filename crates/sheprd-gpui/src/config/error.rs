@@ -34,10 +34,14 @@ pub enum Error {
     InvalidFontWeight(&'static str),
     #[error("sidebar.hosts.{host:?} must be a #rgb or #rrggbb colour, not {value:?}")]
     InvalidHostColor { host: String, value: String },
+    #[error("inbox.undo_ms must be between 0 and 10000")]
+    InvalidInboxUndo,
     #[error("{0}.line_height must be a finite number between 1 and 2 times the font size")]
     InvalidLineHeight(&'static str),
     #[error("chat.long_*_chars must be 1–99999, and chat.long_*_lines 1–999")]
     InvalidLongText,
+    #[error("project_size must be a TOML table")]
+    InvalidProjectSizeTable,
     #[error("layout.sidebar_gap must be finite and between 0 and 64 logical pixels")]
     InvalidSidebarGap,
     #[error("sidebar.{key} must be finite and between 0 and {max} logical pixels")]
@@ -66,6 +70,8 @@ pub enum Error {
     KeyNotTable { key: String },
     #[error("Cannot migrate {}: {} already contains different settings. Merge your old settings into the local file, then remove the old config; it will be regenerated.", original.display(), local.display())]
     MigrationConflict { original: PathBuf, local: PathBuf },
+    #[error("{key} can only be changed by the person, in Settings > General > Automatic moves")]
+    PersonOnly { key: String },
     #[error("preferences must be an object")]
     PreferencesNotObject,
     #[error("line {line}: {key}: {source}")]

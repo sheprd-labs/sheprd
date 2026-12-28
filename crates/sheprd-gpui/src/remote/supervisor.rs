@@ -8,7 +8,8 @@
 use super::service::{self, Outcome};
 use crate::{config::RemoteConfig, i18n::Localize};
 use gpui::{App, BackgroundExecutor, Global, Task};
-use sheprd_remote_control::app::firewall::{self, Approval};
+use sheprd_remote_control::app::firewall::Approval;
+use sheprd_remote_control::app::firewalld::{Change, Error as FirewallError, Plan};
 use sheprd_remote_control::control::browser_tabs::BrowserTabs;
 use sheprd_remote_control::control::displays::DisplaySessions;
 use sheprd_remote_control::control::machines::MachineSessions;
@@ -16,15 +17,26 @@ use sheprd_remote_control::control::pull_requests::PullRequests;
 use sheprd_remote_control::control::usage::ProviderUsage;
 use sheprd_remote_control::control::{self, Device, DeviceId, Request, Response, Status};
 
+#[cfg(target_os = "macos")]
+mod browser_live;
 mod browser_tabs;
 mod changes;
+mod device_live;
 mod displays;
+mod firewalld;
+pub(crate) use firewalld::Notice;
+use firewalld::Pending;
 mod github;
 mod heal;
+mod host;
 mod links;
 mod machines;
 mod pull_requests;
 mod push_status;
+mod secrets;
+mod shares;
+pub(crate) use secrets::Take;
+pub(crate) use shares::Expiries;
 mod update;
 mod usage;
 pub(crate) use links::Links;
@@ -57,6 +69,12 @@ type Reconcile = fn(&RemoteConfig, Send) -> crate::Result<Outcome>;
 type Restart = fn(&RemoteConfig) -> crate::Result<Outcome>;
 /// How long the firewall's approval of the service's daemon lasts. Blocking.
 type CheckApproval = fn() -> Approval;
+/// Plans the firewalld change a config needs, without elevating anything.
+/// Blocking.
+type PlanFirewall = fn(&RemoteConfig) -> Result<Plan, FirewallError>;
+/// Carries out an approved firewalld change. Blocking: it may wait on the
+/// person at the `pkexec` dialog.
+type ApplyFirewall = fn(&RemoteConfig, &Change) -> Result<(), FirewallError>;
 
 /// What the daemon last said about itself.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -108,6 +126,8 @@ pub(crate) struct Supervisor {
     // keep-sorted start
     /// Where the daemon listens; `None` without a state directory.
     address: Option<PathBuf>,
+    /// Carries out an approved firewalld change. Blocking.
+    apply_firewall: ApplyFirewall,
     /// How long the firewall's approval of the running daemon lasts, as
     /// last checked after a service change.
     approval: Approval,
@@ -125,6 +145,16 @@ pub(crate) struct Supervisor {
     displays_sent: Option<Arc<DisplaySessions>>,
     /// Why the last service change failed, until the next one.
     failure: Option<Arc<crate::Error>>,
+    /// Whether a firewalld apply is running now.
+    firewall_applying: bool,
+    /// Why the firewalld port is not open, until the next service change.
+    firewall_notice: Option<Notice>,
+    /// The change waiting for the person's approval in its dialog.
+    firewall_pending: Option<Pending>,
+    /// Whether a firewalld plan has been recorded since the app started.
+    firewall_planned: bool,
+    /// In-flight firewalld apply, awaited on quit.
+    firewall_task: Option<Task<()>>,
     /// Lending the main GitHub account to phones.
     github: github::Lending,
     /// Self-healing watcher that restarts an unresponsive daemon with backoff.
@@ -146,6 +176,9 @@ pub(crate) struct Supervisor {
     machine_frames: machines::MachineFrames,
     machines: Option<Arc<MachineSessions>>,
     machines_sent: Option<Arc<MachineSessions>>,
+    /// Plans the firewalld change a config needs, without elevating.
+    /// Blocking.
+    plan_firewall: PlanFirewall,
     /// Ask now rather than at the next interval.
     poke: bool,
     polling: bool,
@@ -163,9 +196,11 @@ pub(crate) struct Supervisor {
     reconcile_task: Option<Task<bool>>,
     reconciling: bool,
     restart: Restart,
+    /// Offering `sheprd modal secret` cards to phones.
+    secrets: secrets::Secrets,
     send: Send,
     /// Local chat panes known to have an active read-only share.
-    shared_panes: std::collections::BTreeSet<String>,
+    shares: shares::Shares,
     /// The settings the service was last brought in line with.
     synced: Option<RemoteConfig>,
     /// Where the app's updater stands, and a phone's update running.
@@ -184,17 +219,23 @@ impl Default for Supervisor {
         Self {
             // keep-sorted start
             address: super::state_dir().ok().map(|dir| control::address(&dir)),
+            apply_firewall: host::apply_firewall_host,
             approval: Approval::Lasting,
             browser_tabs: None,
             browser_tabs_sent: None,
             changes: changes::Changes::default(),
-            check_approval: check_approval_host,
+            check_approval: host::check_approval_host,
             config: RemoteConfig::default(),
             devices: None,
             display_frames: displays::DisplayFrames::default(),
             displays: None,
             displays_sent: None,
             failure: None,
+            firewall_applying: false,
+            firewall_notice: None,
+            firewall_pending: None,
+            firewall_planned: false,
+            firewall_task: None,
             github: github::Lending::default(),
             heal: heal::Watcher::default(),
             health: Health::Off,
@@ -207,6 +248,7 @@ impl Default for Supervisor {
             machine_frames: machines::MachineFrames::default(),
             machines: None,
             machines_sent: None,
+            plan_firewall: host::plan_firewall_host,
             poke: false,
             polling: false,
             pull_requests: None,
@@ -215,12 +257,13 @@ impl Default for Supervisor {
             pull_requests_sent_at: None,
             push_status: None,
             quitting: false,
-            reconcile: reconcile_host,
+            reconcile: host::reconcile_host,
             reconcile_task: None,
             reconciling: false,
-            restart: restart_host,
+            restart: host::restart_host,
+            secrets: secrets::Secrets::default(),
             send: control::request,
-            shared_panes: std::collections::BTreeSet::new(),
+            shares: shares::Shares::default(),
             synced: None,
             updates: Updates::default(),
             usage: None,
@@ -235,60 +278,6 @@ impl Default for Supervisor {
 }
 
 impl Global for Supervisor {}
-
-/// The real service change: this user's host, the daemon's address.
-fn reconcile_host(config: &RemoteConfig, send: Send) -> crate::Result<Outcome> {
-    let state_dir = super::state_dir()?;
-    let address = control::address(&state_dir);
-    let host = super::host(state_dir)?;
-    service::reconcile(
-        config,
-        &host,
-        |request| send(&address, request),
-        service::run,
-    )
-    .map_err(Into::into)
-}
-
-/// The real approval check: the daemon the service runs, which is the one
-/// beside the app after a service change.
-fn check_approval_host() -> Approval {
-    let Some(program) = crate::bundled::locate(service::PROGRAM) else {
-        return Approval::Lasting;
-    };
-    firewall::approval(&program).unwrap_or_else(|error| {
-        tracing::debug!(%error, "Cannot tell how long the firewall allows remote control");
-        Approval::Lasting
-    })
-}
-
-/// The real restart: this user's host, and the daemon answering its address.
-fn restart_host(config: &RemoteConfig) -> crate::Result<Outcome> {
-    let state_dir = super::state_dir()?;
-    let address = control::address(&state_dir);
-    let host = super::host(state_dir)?;
-    service::restart(
-        config,
-        &host,
-        |request| control::request(&address, request),
-        service::run,
-    )
-    .map_err(Into::into)
-}
-
-/// The firewall check after a service change: only a running service has
-/// a daemon to approve.
-fn approval_after(
-    config: &RemoteConfig,
-    result: &crate::Result<Outcome>,
-    check: CheckApproval,
-) -> Approval {
-    if config.enabled && result.is_ok() {
-        check()
-    } else {
-        Approval::Lasting
-    }
-}
 
 /// Sends `Shutdown` to the daemon on quit. When an in-flight start or restart
 /// just launched a replacement, retries briefly while the new process binds its
@@ -344,15 +333,19 @@ impl Supervisor {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
+                #[cfg(target_os = "macos")]
+                cx.update(crate::browser::live::expire);
                 cx.update(Self::tick);
             }
         })
         .detach();
     }
 
-    /// Stops further supervision and waits for any in-flight reconcile or
-    /// restart before sending the final `Shutdown` (when `keep_running` is
-    /// off), so an automatic restart cannot launch a replacement after quit.
+    /// Stops further supervision and waits for any in-flight reconcile,
+    /// restart, or firewalld apply before sending the final `Shutdown`
+    /// (when `keep_running` is off), so an automatic restart cannot launch a
+    /// replacement after quit and a finished apply is its last word on the
+    /// port.
     pub(super) fn quit(cx: &mut App) -> Task<()> {
         let supervisor = cx.global_mut::<Self>();
         supervisor.quitting = true;
@@ -361,6 +354,7 @@ impl Supervisor {
             .reconciling
             .then(|| supervisor.reconcile_task.take())
             .flatten();
+        let firewall = supervisor.firewall_task.take();
         let stop = supervisor.config.enabled && !supervisor.config.keep_running;
         let (address, send) = (supervisor.address.clone(), supervisor.send);
         let executor = cx.background_executor().clone();
@@ -369,6 +363,9 @@ impl Supervisor {
                 Some(pending) => pending.await,
                 None => false,
             };
+            if let Some(firewall) = firewall {
+                firewall.await;
+            }
             if let (true, Some(address)) = (stop, address) {
                 shutdown_daemon(&executor, address, send, launched).await;
             }
@@ -398,6 +395,7 @@ impl Supervisor {
 
     /// Starts what is due: a service change for new settings, then a poll.
     pub(crate) fn tick(cx: &mut App) {
+        crate::display::simulator::expire(cx);
         let executor = cx.background_executor().clone();
         let supervisor = cx.global_mut::<Self>();
         if supervisor.quitting || !supervisor.loaded {
@@ -420,27 +418,31 @@ impl Supervisor {
         let supervisor = cx.global_mut::<Self>();
         if !supervisor.reconciling && supervisor.synced.as_ref() != Some(&supervisor.config) {
             supervisor.reconciling = true;
-            let (config, reconcile, send, check) = (
+            let (config, reconcile, send, check, plan) = (
                 supervisor.config.clone(),
                 supervisor.reconcile,
                 supervisor.send,
                 supervisor.check_approval,
+                supervisor.plan_firewall,
             );
             let task = executor.spawn(async move {
                 let result = reconcile(&config, send);
-                let approval = approval_after(&config, &result, check);
-                (config, result, approval)
+                let approval = host::approval_after(&config, &result, check);
+                let firewall = host::plan_after(&config, &result, plan);
+                (config, result, approval, firewall)
             });
             let pending = cx.spawn(async move |cx| {
-                let (config, result, approval) = task.await;
+                let (config, result, approval, firewall) = task.await;
                 let launched = matches!(result, Ok(Outcome::Installed | Outcome::Started));
                 cx.update(|cx| {
                     cx.global_mut::<Self>().reconciled(
                         config,
                         result,
                         approval,
+                        firewall,
                         heal::ReconcileKind::Config,
                     );
+                    Self::settle_firewall_dialog(cx);
                     cx.refresh_windows();
                 });
                 launched
@@ -474,6 +476,10 @@ impl Supervisor {
         Self::poll_voice(cx);
         Self::poll_machine_frames(cx);
         Self::poll_display_frames(cx);
+        Self::poll_device_live(cx);
+        #[cfg(target_os = "macos")]
+        Self::poll_browser_live(cx);
+        Self::poll_secrets(cx);
         let supervisor = cx.global_mut::<Self>();
         let watched = supervisor.watchers.get() > 0;
         let interval = if watched { WATCHED } else { UNWATCHED };
@@ -489,6 +495,7 @@ impl Supervisor {
             return;
         };
         supervisor.polling = true;
+        supervisor.shares.asked();
         supervisor.poke = false;
         supervisor.last_poll = Some(Instant::now());
         let send = supervisor.send;
@@ -686,6 +693,7 @@ impl Supervisor {
                 if supervisor.polled(status, devices) || push_changed || usage_refresh_asked {
                     cx.refresh_windows();
                 }
+                Self::forget_ended_shares(cx);
                 if let Some(hosts) = hosts {
                     Self::take_incoming(cx, hosts);
                 }
@@ -699,10 +707,12 @@ impl Supervisor {
         config: RemoteConfig,
         result: crate::Result<Outcome>,
         approval: Approval,
+        firewall: Result<Plan, FirewallError>,
         kind: heal::ReconcileKind,
     ) {
         self.reconciling = false;
         self.approval = approval;
+        self.record_firewall_plan(&config, firewall);
         self.poke = !self.quitting;
         let program_missing = matches!(
             &result,
@@ -760,7 +770,8 @@ impl Supervisor {
             None if matches!(health, Health::Running(_)) => self.devices.clone(),
             _ => None,
         };
-        let changed = health != self.health || devices != self.devices;
+        let ended = self.shares.answered(&health);
+        let changed = ended || health != self.health || devices != self.devices;
         self.health = health;
         self.devices = devices;
         changed
@@ -771,37 +782,6 @@ impl Supervisor {
     pub(crate) fn health(cx: &App) -> Health {
         cx.try_global::<Self>()
             .map_or(Health::Off, |supervisor| supervisor.health.clone())
-    }
-
-    pub(crate) fn is_pane_shared(pane: &str, cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|supervisor| {
-            supervisor.shared_panes.contains(pane) || supervisor.viewers(pane).is_some()
-        })
-    }
-
-    /// How many guests read `pane`'s share now, from this computer's
-    /// daemon's last status; `None` when it does not share the pane, or is
-    /// older than the count. A share hosted on another computer has none.
-    pub(crate) fn pane_viewers(pane: &str, cx: &App) -> Option<usize> {
-        cx.try_global::<Self>()?.viewers(pane)
-    }
-
-    fn viewers(&self, pane: &str) -> Option<usize> {
-        match &self.health {
-            Health::Running(status) => status.shares.get(pane).copied(),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn set_pane_shared(cx: &mut App, pane: &str, active: bool) {
-        if cx.has_global::<Self>() {
-            let supervisor = cx.global_mut::<Self>();
-            if active {
-                supervisor.shared_panes.insert(pane.to_owned());
-            } else {
-                supervisor.shared_panes.remove(pane);
-            }
-        }
     }
 
     pub(crate) fn devices(cx: &App) -> Option<&[Device]> {
@@ -837,10 +817,10 @@ impl Supervisor {
         })
     }
 
-    /// Whether the service is being changed now.
+    /// Whether the service or its firewall is being changed now.
     pub(crate) fn busy(cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|supervisor| supervisor.reconciling)
+            .is_some_and(|supervisor| supervisor.reconciling || supervisor.firewall_applying)
     }
 
     /// Phones with a stream open now, for the status bar.
@@ -877,7 +857,12 @@ impl Supervisor {
         let supervisor = cx.global_mut::<Self>();
         supervisor.synced = None;
         supervisor.failure = None;
+        supervisor.firewall_notice = None;
+        supervisor.firewall_pending = None;
         supervisor.heal.reset();
+        // A dialog standing over the old plan goes with it, so its Allow is
+        // never a button that carries nothing out.
+        Self::settle_firewall_dialog(cx);
         Self::tick(cx);
     }
 
@@ -894,10 +879,11 @@ impl Supervisor {
         if supervisor.quitting || supervisor.reconciling || !supervisor.config.enabled {
             return false;
         }
-        let (config, restart, check) = (
+        let (config, restart, check, plan) = (
             supervisor.config.clone(),
             supervisor.restart,
             supervisor.check_approval,
+            supervisor.plan_firewall,
         );
         let kind = if automatic {
             heal::ReconcileKind::AutoHeal
@@ -918,15 +904,17 @@ impl Supervisor {
         }
         let task = cx.background_executor().spawn(async move {
             let result = restart(&config);
-            let approval = approval_after(&config, &result, check);
-            (result, config, approval)
+            let approval = host::approval_after(&config, &result, check);
+            let firewall = host::plan_after(&config, &result, plan);
+            (result, config, approval, firewall)
         });
         let pending = cx.spawn(async move |cx| {
-            let (result, config, approval) = task.await;
+            let (result, config, approval, firewall) = task.await;
             let launched = matches!(result, Ok(Outcome::Installed | Outcome::Started));
             cx.update(|cx| {
                 cx.global_mut::<Self>()
-                    .reconciled(config, result, approval, kind);
+                    .reconciled(config, result, approval, firewall, kind);
+                Self::settle_firewall_dialog(cx);
                 cx.refresh_windows();
             });
             launched

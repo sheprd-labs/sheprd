@@ -51,7 +51,7 @@ struct IPadRoot: View {
     /// inside it, hiding their search and buttons.
     var body: some View {
         Group {
-            if model.hasComputers || model.serverDeploy.hasWorkspaceEntry {
+            if model.hasComputers || model.serverDeploy.hasWorkspaceEntry || model.sshInstall.hasWorkspaceEntry {
                 columns
             } else {
                 // Nothing to list yet: the offer to install, pair, or
@@ -64,6 +64,11 @@ struct IPadRoot: View {
         .sheet(isPresented: $pairing) { PairView().environment(model) }
         .onChange(of: model.pendingTab) { _, wanted in
             guard let wanted else { return }
+            if wanted == .home, model.agentScopeStore.label != nil {
+                query = ""
+                searching = false
+                sidebarShown = true
+            }
             // An agent's open shows the tab itself, not a page beside it.
             // A computer's page opens in the tab, under any workspace sheet.
             if model.pendingComputer != nil {
@@ -166,6 +171,8 @@ struct IPadRoot: View {
             ChatWithTerminal(key: key, title: title).id(key)
         case let .term(key, title)?:
             NavigationStack { TerminalScreen(key: key, title: title) }.id(key)
+                // The sidebar follows a swipe to another terminal.
+                .environment(\.terminalSwiped) { selection = .term($0, title: $1) }
         case let .workspace(key)?:
             // Unfolding a phone that was showing one.
             NavigationStack { WorkspaceScreen(key: key).withRoutes() }.id(key)
@@ -187,7 +194,7 @@ struct IPadRoot: View {
         TabView(selection: $tab) {
             Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: SidebarTab.chats) {
                 NavigationStack { chats.makesRoomForConnectionToast() }
-                    .connectionToast(pairing: $pairing)
+                    .connectionToast(pairing: $pairing, skipping: query.isEmpty && !searching ? LinkNotice.agentListSkips : [])
             }
             .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: SidebarTab.workspaces) {
@@ -240,6 +247,8 @@ struct IPadRoot: View {
                             .transition(.opacity)
                     }
                 }
+                // The usual notice host is clipped with the sidebar.
+                .creationNoticesAbove(when: !sidebarShown)
         }
     }
 
@@ -257,6 +266,7 @@ struct IPadRoot: View {
                 LibraryFind()
             } else if query.isEmpty || !model.hasComputers {
                 AttentionList(selection: $selection)
+                    .safeAreaInset(edge: .top, spacing: 0) { ActiveAgentLabel() }
             } else {
                 SearchResults(query: query)
             }
@@ -304,7 +314,7 @@ private struct AttentionList: View {
         IPadSidebarTable(
             model: model,
             sort: sort,
-            selection: selection,
+            selection: listed,
             actions: IPadSidebarController.Actions(
                 select: { selection = $0 },
                 openWindow: { openWindow(value: $0) },
@@ -313,6 +323,14 @@ private struct AttentionList: View {
         )
         .equatable()
         .ignoresSafeArea()
+    }
+
+    /// What the list has a row for: a tab's row stands for all its panes.
+    private var listed: Route? {
+        guard case let .term(key, _)? = selection else { return selection }
+        return model.fleet.terminalItems.first { item in
+            item.computer.device == key.device && item.terminal.panes.contains { $0.pane == key.pane }
+        }?.route ?? selection
     }
 }
 
@@ -367,7 +385,7 @@ private struct ChatKeys: View {
         // Only the chats the sidebar lists, so a filter hides them from
         // the shortcuts too.
         let listed = model.agentListFilter()
-        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace) }
+        let items = model.fleet.chatItems.filter { listed($0.computer, $0.workspace, $0.chat.labels) }
         let ordered = items.filter(\.needsYou) + items.filter(\.working) + items.filter { !$0.needsYou && !$0.working }
         let routes = ordered.map { Route.chat($0.key, title: $0.chat.title) }
         guard !routes.isEmpty else { return }
@@ -438,7 +456,7 @@ private struct ChatWithTerminal: View {
                     MiniTerminal(key: PaneKey(device: key.device, pane: pane.pane)).id(pane.pane)
                 }
             }
-            .background(TerminalScreen.background)
+            .background(TerminalPane.background)
             .environment(\.colorScheme, .dark)
             .inspectorColumnWidth(min: 300, ideal: 420)
         }
@@ -457,12 +475,12 @@ private struct MiniTerminal: View {
     var body: some View {
         GeometryReader { geometry in
             if let screen = store?.screen {
-                let size = TerminalScreen.fit(columns: screen.columns, width: geometry.size.width - 16)
+                let look = model.termLook.look
+                let size = look.font.fit(columns: screen.columns, width: geometry.size.width - TermLook.inset)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(screen.rows.enumerated()), id: \.offset) { _, row in
-                            Text(row.reduce(into: AttributedString()) { line, run in line += TerminalScreen.styled(run) })
-                                .font(.system(size: size, design: .monospaced))
+                            Text(row.reduce(into: AttributedString()) { line, run in line += look.styled(run, size: size) })
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -471,6 +489,7 @@ private struct MiniTerminal: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .defaultScrollAnchor(.bottom)
+                .background(look.paper(screen))
             } else {
                 TermWaitingView(store: store)
             }

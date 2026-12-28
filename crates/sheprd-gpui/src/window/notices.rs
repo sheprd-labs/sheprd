@@ -9,10 +9,12 @@ use gpui::{prelude::*, *};
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum NoticeCard {
     AppConfig,
+    AutoTeleport,
     IconFont,
     DaemonConfig,
     Announcement,
     BorrowMachine,
+    T3Connect,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     MachineSettings,
     #[cfg(any(not(any(target_os = "macos", windows)), test))]
@@ -37,10 +39,12 @@ impl SheprdWindow {
         use NoticeCard::*;
         [
             AppConfig,
+            AutoTeleport,
             IconFont,
             DaemonConfig,
             Announcement,
             BorrowMachine,
+            T3Connect,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             MachineSettings,
             #[cfg(any(not(any(target_os = "macos", windows)), test))]
@@ -55,6 +59,7 @@ impl SheprdWindow {
         self.notices_allowed()
             && match card {
                 NoticeCard::AppConfig => self.gui_config_diagnostic.visible().is_some(),
+                NoticeCard::AutoTeleport => self.menu.auto_teleport,
                 NoticeCard::IconFont => self.icon_font_notice.visible().is_some(),
                 NoticeCard::DaemonConfig => self
                     .endpoints
@@ -63,6 +68,7 @@ impl SheprdWindow {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 NoticeCard::MachineSettings => self.menu.machine_settings_request.is_some(),
                 NoticeCard::BorrowMachine => self.menu.machine_borrow.is_some(),
+                NoticeCard::T3Connect => self.core_terminals.t3_notice,
                 #[cfg(any(not(any(target_os = "macos", windows)), test))]
                 NoticeCard::PageResult => self.browser.loopback_result.is_some(),
                 NoticeCard::Announcement => self.live.product_announcement().is_some(),
@@ -78,12 +84,20 @@ impl SheprdWindow {
             return None;
         }
         let mut cards = self.config_diagnostic_cards(cx);
+        cards.extend(self.auto_teleport_notice(cx).map(|card| Notice {
+            card,
+            shrinks: true,
+        }));
         #[cfg(any(not(any(target_os = "macos", windows)), test))]
         cards.extend(self.page_result_notice(cx).map(|card| Notice {
             card,
             shrinks: false,
         }));
         cards.extend(self.borrow_notice(cx).map(|card| Notice {
+            card,
+            shrinks: false,
+        }));
+        cards.extend(self.t3_notice(cx).map(|card| Notice {
             card,
             shrinks: false,
         }));

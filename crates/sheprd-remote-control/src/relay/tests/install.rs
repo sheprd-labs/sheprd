@@ -12,7 +12,9 @@ async fn a_shared_app_installs_through_a_relay_that_serves_links() {
     let http = tcp.local_addr().unwrap();
     let (endpoint, info) =
         sheprd_relay::bind_quic("127.0.0.1:0".parse().unwrap(), None, None).unwrap();
+    const LISTEN_TOKEN: &str = "test-install-listener";
     let options = RelayOptions {
+        listen_token: Some(LISTEN_TOKEN.into()),
         metrics: None,
         install_links: true,
         public_host: Some(http.to_string()),
@@ -32,6 +34,8 @@ async fn a_shared_app_installs_through_a_relay_that_serves_links() {
     let dir = tempfile::tempdir().unwrap();
     let mut shared = state(dir.path());
     let endpoint = Endpoint::parse(&format!("http://{http}")).unwrap();
+    let listen_token = ListenToken::parse(LISTEN_TOKEN).unwrap();
+    relay_tokens::set(dir.path(), &endpoint, Some(listen_token)).unwrap();
     let relays = Arc::new(Relays::load(dir.path(), vec![endpoint.into()]).unwrap());
     Arc::get_mut(&mut shared).unwrap().relay = Some(Arc::clone(&relays));
     let (_device, token) = signed_in(&shared, 9);
@@ -46,6 +50,8 @@ async fn a_shared_app_installs_through_a_relay_that_serves_links() {
         &[
             ("CFBundleIdentifier", "so.pen.herdr.remote"),
             ("CFBundleShortVersionString", "1.4"),
+            ("CFBundleVersion", "42"),
+            ("SheprdInstallVerification", "1"),
             ("CFBundleDisplayName", "Sheprd"),
         ],
         true,
@@ -69,6 +75,9 @@ async fn a_shared_app_installs_through_a_relay_that_serves_links() {
     let link: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(link["title"], "Sheprd");
     assert_eq!(link["version"], "1.4");
+    assert_eq!(link["ios"]["bundle"], "so.pen.herdr.remote");
+    assert_eq!(link["ios"]["build"], "42");
+    assert_eq!(link["ios"]["verification"], true);
     let page = link["page"].as_str().unwrap();
     assert!(
         page.starts_with(&format!("http://{http}/install/")),

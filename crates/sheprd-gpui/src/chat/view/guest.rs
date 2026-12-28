@@ -2,61 +2,53 @@
 //! the chat through a tool (`docs/chat-guests.md`). Its row is named, so it
 //! never reads as the person's own.
 
-use super::*;
+use super::{
+    layout::{Sender, sender_of},
+    *,
+};
 use crate::notifications::safe_text;
 use sheprd_chat_protocol::{
-    Entry, EntryKind, GuestPrompt, MAX_GUEST_NAME, MAX_GUEST_PROMPT_SIZE, MAX_GUEST_TOOL,
+    Entry, GuestPrompt, MAX_GUEST_NAME, MAX_GUEST_PROMPT_SIZE, MAX_GUEST_TOOL,
 };
 
 /// The height a waiting guest prompt's text takes before it scrolls.
 const ASK_HEIGHT: f32 = 160.;
 
 impl SheprdWindow {
-    /// `row`, a prompt's row, under the name of the guest who wrote it.
-    pub(super) fn with_chat_guest(&self, entry: &Entry, row: AnyElement) -> AnyElement {
-        let EntryKind::User {
-            guest: Some(guest), ..
-        } = &entry.kind
-        else {
+    /// `row`, a prompt's row, under the name of who wrote it, when that is a
+    /// guest or the chat that started this one.
+    pub(super) fn with_chat_sender(&self, entry: &Entry, row: AnyElement) -> AnyElement {
+        // What Sheprd sent names itself in its own words' place.
+        let Some(sender @ (Sender::Guest(_) | Sender::Creator)) = sender_of(&entry.kind) else {
             return row;
         };
-        // Layouts that name who speaks name the guest there instead.
-        if matches!(
+        // The other layouts name who speaks in the row itself.
+        if !matches!(
             self.config.chat.layout,
-            crate::config::ChatLayoutMode::Document | crate::config::ChatLayoutMode::Timeline
+            crate::config::ChatLayoutMode::IA
+                | crate::config::ChatLayoutMode::OpenCode
+                | crate::config::ChatLayoutMode::Terminal
         ) {
             return row;
         }
-        let theme = &self.theme;
-        let id = entry.id.0;
-        let label = fl!(
-            "chat-guest-label",
-            name = safe_text(&guest.name, MAX_GUEST_NAME),
-            tool = safe_text(&guest.tool, MAX_GUEST_TOOL)
-        );
-        // Over the prompt: at the right where the person's words are in
-        // bubbles on the right, else at the column's start.
-        let right = matches!(
-            self.config.chat.layout,
-            crate::config::ChatLayoutMode::Bubbles | crate::config::ChatLayoutMode::IMessage
-        );
+        let color = sender.color(&self.theme);
+        let selector = sender.selector(entry.id.0);
         let line = div()
-            .debug_selector(move || format!("chat-guest-{id}"))
+            .debug_selector(move || selector)
             .px(px(16.))
             .pt(px(8.))
             .flex()
-            .when(right, |line| line.justify_end())
             .items_center()
             .gap(px(4.))
             .text_size(self.chat_small_text())
-            .text_color(rgb(Hues::of(theme).purple))
+            .text_color(rgb(color))
             .child(
                 svg()
-                    .path("icons/user.svg")
+                    .path(sender.icon())
                     .size(px(11.))
-                    .text_color(rgb(Hues::of(theme).purple)),
+                    .text_color(rgb(color)),
             )
-            .child(label);
+            .child(sender.name());
         let line = self.chat_column(line);
         // As wide as any row, so the prompt keeps its own alignment.
         div()

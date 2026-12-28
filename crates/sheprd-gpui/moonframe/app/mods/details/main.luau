@@ -8,6 +8,9 @@ local file_icon = use "sheprd-file-icon"
 -- the same rhythm from top to bottom.
 local ROW = 22
 
+-- The lift of the selected row, as the Agents panel lifts its selected card.
+local LIFT_SHADOW = "0 1px 2px #0000000f, 0 3px 10px #00000014"
+
 local function list_row()
 	return ui.row {
 		align = "center", gap = "small", height = ROW, shrink = false,
@@ -256,6 +259,40 @@ local function history_pane(git)
 	}
 end
 
+-- The focused checkout's weight, as a pill beside the pane's title. It
+-- appears once the background measurement answers; its colour follows the
+-- [project_size] bands, in megabytes.
+local SIZE_COLORS = { green = "#3fb950", yellow = "#d29922", orange = "#db6d28", red = "#f85149" }
+
+local function size_color(megabytes, scale)
+	scale = scale or {}
+	if megabytes >= (scale.red or 2000) then return SIZE_COLORS.red end
+	if megabytes >= (scale.orange or 1000) then return SIZE_COLORS.orange end
+	if megabytes >= (scale.yellow or 500) then return SIZE_COLORS.yellow end
+	if megabytes >= (scale.green or 100) then return SIZE_COLORS.green end
+	return nil
+end
+
+local function size_pill(bytes, scale)
+	if type(bytes) ~= "number" or bytes <= 0 then return false end
+	local value, unit
+	if bytes >= 1073741824 then
+		value, unit = bytes / 1073741824, "GB"
+	elseif bytes >= 1048576 then
+		value, unit = bytes / 1048576, "MB"
+	else
+		value, unit = bytes / 1024, "KB"
+	end
+	local text = if value >= 100
+		then string.format("%.0f %s", value, unit)
+		else string.format("%.1f %s", value, unit)
+	local color = size_color(bytes / 1048576, scale)
+	local style = if color then { color = color, background = `{color}1f` } else {}
+	return ui.text { text, class = "details-size", style = style }
+end
+
+-- A workspace on a main checkout another one shares: not a linked worktree,
+-- so both see the same files and branch. The way out is a worktree of its own.
 local function shared_notice(focused)
 	if not focused.shared_checkout then return false end
 	local other = focused.shared_with or "another workspace"
@@ -264,7 +301,7 @@ local function shared_notice(focused)
 		else `This workspace works in the same folder as {other}: both see the same files, index, and branch.`
 	return ui.column {
 		gap = "small",
-		ui.text { "Not a linked worktree", weight = "semibold", tone = if focused.shared_checkout == "contended" then "warning" else nil },
+		ui.text { "Shared checkout", weight = "semibold", tone = if focused.shared_checkout == "contended" then "warning" else nil },
 		ui.text { text, tone = "muted", wrap = true },
 		choice("New worktree…", { command = "new_worktree" }, "provider:sheprd"),
 	}
@@ -382,14 +419,10 @@ local function agent_card(agent: any, theme: any)
 	local activity = agent_activity(agent, title)
 	local focused = agent.focused == true
 	local blocked = status == "blocked"
-	local border_color = if focused
-		then (theme.accent or theme.muted)
-		elseif blocked and theme.danger then `{theme.danger}66`
+	local border_color = if blocked and theme.danger then `{theme.danger}66`
 		elseif theme.sidebar then `{theme.sidebar}00`
 		else nil
-	local background = if focused
-		then (if theme.foreground then `{theme.foreground}14` else theme.active)
-		else nil
+	local background = if focused then (theme.background or theme.active) else nil
 	return ui.column {
 		class = "details-agent",
 		selected = focused,
@@ -405,6 +438,7 @@ local function agent_card(agent: any, theme: any)
 			border = "all",
 			border_color = border_color,
 			background = background,
+			shadow = if focused then LIFT_SHADOW else nil,
 		},
 		ui.row {
 			align = "center",
@@ -547,7 +581,11 @@ return mod {
 			padding = "normal",
 			style = { background = theme.sidebar },
 			ui.row { choice("Files", { tab = "files" }), choice("Git", { tab = "git" }), choice("Agents", { tab = "agents" }) },
-			ui.text { focused.label, class = "details-title", size = "large", weight = "bold", truncate = true },
+			ui.row {
+				align = "center", gap = "small", shrink = false,
+				ui.row { grow = true, ui.text { focused.label, class = "details-title", size = "large", weight = "bold", truncate = true } },
+				size_pill(focused.project_size, sheprd.project_size),
+			},
 			shared_notice(focused),
 			ci_block(sheprd.main_ci, theme),
 			if state.tab == "agents"

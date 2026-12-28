@@ -47,16 +47,19 @@ mod provider;
 pub(crate) mod recent;
 mod recovery;
 mod requests;
+mod reroute;
 #[cfg(feature = "rex")]
 mod rex;
 mod screen;
 mod selection;
 mod session;
+mod sheprd_hub;
 mod sidebar;
 mod spaces;
 mod split;
 mod start;
 mod starting;
+mod t3;
 mod tabs;
 #[cfg(test)]
 mod testing;
@@ -74,7 +77,7 @@ pub(crate) use checkouts::CachedCheckouts;
 pub(crate) use commands::acts_on_panes;
 pub(crate) use error::Error;
 pub(crate) use fallback::Holder;
-pub(crate) use hosts::{Host, target_supports_tmux};
+pub(crate) use hosts::{Host, target_supports_sheprd, target_supports_tmux};
 pub(crate) use hub::{Hub, Start, State, restart_local};
 pub(crate) use infos::TmuxState;
 pub(crate) use sheprd_session::panes;
@@ -82,7 +85,7 @@ pub(crate) use sheprd_session::panes;
 pub(crate) use spaces::edits_for_test as spaces_edits_for_test;
 pub(crate) use start::StartReply;
 pub(crate) use view::{CoreTerminalView, LinkClick, Look};
-pub(crate) use workspaces::{kept_label, refused_workspace, too_many_workspaces};
+pub(crate) use workspaces::{kept_label, refused_text, refused_workspace, too_many_workspaces};
 
 use crate::config::TerminalBackend;
 use crate::{
@@ -418,12 +421,17 @@ pub(crate) struct CoreTerminals {
     adopt_checked: Option<std::time::Instant>,
     /// Terminals labelled for a workspace that were put in a tab, so each
     /// is put in one only once.
-    adopted: std::collections::HashSet<TerminalId>,
+    adopted: std::collections::HashSet<(Host, TerminalId)>,
+    /// When a saved host's terminal asking for a new workspace was first seen.
+    unsettled: HashMap<(Host, TerminalId), std::time::Instant>,
     /// When the linked worktrees of this computer's repositories were made.
     births: births::Poller,
     /// The Git checkout of each kept workspace's folder and of the shown
     /// pane's.
     checkouts: checkouts::Checkouts,
+    /// The order the user mixed each host's Herdr 1 and Herdr 2 rows in,
+    /// read from the store with the sessions (`session_model::Order`).
+    orders: Vec<(Scope, crate::session_model::Order)>,
     /// The views the window drew in its last frame: a cached view of a tab
     /// no group shows is not among them.
     drawn: Vec<EntityId>,
@@ -433,10 +441,15 @@ pub(crate) struct CoreTerminals {
     /// exists.
     focus_wanted: Option<TabId>,
     pub(crate) hub: Hub,
+    /// Local `sheprd-acp daemon` backend connection (`TerminalBackend::Sheprd`).
+    sheprd_hub: sheprd_hub::SheprdHub,
     /// A tab or split for one of the Herdr desktop app's spaces was
     /// refused since the last tick, to say once (`herdr_app.rs`).
-    herdr_app_refused: bool,
+    herdr_app_refused: Option<herdr_app::Owner>,
     infos: infos::Infos,
+    /// Whether the notice offering to sign in to a T3 Code server shows
+    /// (`t3.rs`).
+    pub(crate) t3_notice: bool,
     /// How the views draw now, to tell when the window's look changed.
     look: Option<Look>,
     /// The kept workspace the user brought to the front, by its host.
@@ -648,7 +661,10 @@ impl SheprdWindow {
     /// host that is one whose core answers while its Herdr 1 does not, and
     /// never one found to have no herdr-core.
     pub(crate) fn new_workspaces_use_core(&self) -> bool {
-        if self.config.terminal_backend == TerminalBackend::Tmux {
+        if matches!(
+            self.config.terminal_backend,
+            TerminalBackend::Tmux | TerminalBackend::Sheprd
+        ) {
             return true;
         }
         if !self.selected_is_remote() {
@@ -760,15 +776,28 @@ impl SheprdWindow {
             *group = self.active_group();
         }
         let host = self.purpose_host(&purpose);
-        let backend = choice.unwrap_or_else(|| match &purpose {
+        let mut backend = choice.unwrap_or_else(|| match &purpose {
             Purpose::Tab { .. } => self.config.terminal_backend,
             Purpose::Split { at, .. } => TerminalBackend::owner(at),
         });
-        let Some(hub) = self.core_hub(&host) else {
-            return false;
-        };
-        if backend != TerminalBackend::Tmux {
+        if backend == TerminalBackend::Sheprd && !self.sheprd_supported_on(&host) {
+            if choice.is_some() {
+                tracing::warn!(?host, "Sheprd daemon is not supported on this host");
+                return false;
+            }
+            backend = TerminalBackend::Core;
+        }
+        if backend == TerminalBackend::Sheprd {
+            if !self.connect_sheprd_now(&host) {
+                return false;
+            }
+        } else if backend != TerminalBackend::Tmux {
+            let Some(hub) = self.core_hub(&host) else {
+                return false;
+            };
             hub.connect(Start::IfMissing);
+        } else if self.core_hub(&host).is_none() {
+            return false;
         }
         self.give_core_context(&purpose, &host, &mut spawn, cx);
         // The chat this start runs reads the window's brief; once queued, the
@@ -852,6 +881,7 @@ impl SheprdWindow {
         self.poll_core_edits(cx);
         self.sync_shared_spaces(cx);
         self.sync_herdr_app(cx);
+        self.sync_t3(window, cx);
         #[cfg(feature = "rex")]
         self.sync_rex(cx);
         self.flash_herdr_app_refused(cx);
@@ -866,10 +896,8 @@ impl SheprdWindow {
         let fallback = self.core_fallback_view();
         self.answer_phone_split(cx);
         self.answer_phone_show(window, cx);
-        let dispatching = self.dispatch_sampling();
         let listed = self.core_terminals.poll_infos(
             std::time::Instant::now(),
-            dispatching,
             self.config.terminal_backend == TerminalBackend::Tmux
                 || fallback
                     .as_ref()
@@ -883,8 +911,10 @@ impl SheprdWindow {
             self.hear_core_agents(cx);
             cx.notify();
         }
-        if self.config.features.moonframe_layouts && self.poll_core_previews(cx) {
-            cx.notify();
+        // Only the hosted state feed reads preview text. It publishes the
+        // latest revision on its own clock, without dirtying native views.
+        if self.hosted && self.config.features.moonframe_layouts && self.poll_core_previews(cx) {
+            crate::redraw::count(cx, "update.terminal_preview");
         }
         if let Some(view) = fallback {
             let cwd = self

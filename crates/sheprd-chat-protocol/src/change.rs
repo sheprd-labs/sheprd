@@ -11,6 +11,9 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "change")]
 pub enum Change {
+    Inbox {
+        state: crate::inbox::State,
+    },
     /// A new entry after every existing one.
     Push {
         entry: Entry,
@@ -116,6 +119,22 @@ pub enum Change {
     WorktreeRailPanels {
         panels: Vec<crate::WorktreeRailPanel>,
     },
+    /// The agent wrote a tab in the chat right sidebar (revision 19).
+    RailTabWrite {
+        tab: Box<crate::RailTab>,
+    },
+    /// The person closed a tab (revision 19).
+    RailTabClose {
+        id: String,
+    },
+    /// The person opened a closed tab again (revision 19).
+    RailTabReopen {
+        id: String,
+    },
+    /// The person turned the tabs on or off (revision 19).
+    RailTabsOn {
+        on: bool,
+    },
 }
 
 impl Transcript {
@@ -129,6 +148,7 @@ impl Transcript {
             return Err(Error::QuestionAnswersLimit(entry.id));
         }
         match change {
+            Change::Inbox { state } => self.inbox = Some(*state),
             Change::Push { entry } => {
                 if let Some(last) = self.last_entry_id()
                     && entry.id <= last
@@ -224,6 +244,10 @@ impl Transcript {
                 }
                 self.worktree_rail_panels.clone_from(panels);
             }
+            Change::RailTabWrite { tab } => self.rail_tabs.write(tab)?,
+            Change::RailTabClose { id } => self.rail_tabs.close(id),
+            Change::RailTabReopen { id } => self.rail_tabs.reopen(id)?,
+            Change::RailTabsOn { on } => self.rail_tabs.on = *on,
         }
         Ok(())
     }

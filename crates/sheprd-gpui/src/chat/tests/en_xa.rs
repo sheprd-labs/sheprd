@@ -68,6 +68,7 @@ fn working() -> ServerMessage {
         call_id: "shell".into(),
         detail: None,
         finished_ms: None,
+        hidden_steps: Vec::new(),
         kind: ActivityKind::Shell,
         label: SHELL.into(),
         started_ms: now_ms().saturating_sub(65_000),
@@ -86,7 +87,7 @@ fn a_chat_shows_only_messages_and_its_conversation_under_en_xa() {
         let (view, _peer, cx) = open(cx, ConnectTarget::Local);
         let program = Program::new();
         draw(cx);
-        recorder.take();
+        recorder.baseline();
         let _stream = attach_with(&view, &program, working(), cx);
         // The tool pane names a command's group by the program it runs.
         let program_name = TITLE.split_whitespace().next().unwrap_or(TITLE);

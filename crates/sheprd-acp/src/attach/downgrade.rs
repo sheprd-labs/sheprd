@@ -47,9 +47,12 @@ const OUTLINE: u32 = 13;
 const LIVE_BUTTONS: u32 = 15;
 /// The revision that added entry-level delta snapshots (`ServerMessage::DeltaSnapshot`).
 const DELTA_SNAPSHOT: u32 = 16;
+/// The revision that added tabs in the chat right sidebar.
+const RAIL_TABS: u32 = 19;
 
 #[derive(Debug)]
 pub(crate) struct Downgrade {
+    pub(super) inbox: bool,
     /// The client asked for interactive agent auth prompts whatever its revision.
     auth: bool,
     /// The attached-client count the client holds, known from its snapshot.
@@ -68,6 +71,7 @@ impl Downgrade {
         Self {
             auth: auth || revision >= AUTH,
             clients: None,
+            inbox: false,
             drafts: drafts || revision >= DRAFTS,
             lazy_media: false,
             revision,
@@ -106,6 +110,9 @@ impl Downgrade {
                 mut transcript,
             } => {
                 self.clients = Some(transcript.clients);
+                if !self.inbox {
+                    transcript.inbox = None;
+                }
                 if self.revision < THREADS {
                     before_threads(&mut transcript);
                 }
@@ -132,6 +139,9 @@ impl Downgrade {
                         shared.panel.without_live_buttons();
                     }
                 }
+                if self.revision < RAIL_TABS {
+                    transcript.rail_tabs = sheprd_chat_protocol::RailTabs::default();
+                }
                 if !self.viewed {
                     transcript.pull_requests.retain_mut(without_viewed);
                 }
@@ -154,6 +164,7 @@ impl Downgrade {
                         self.clients = Some(count);
                         Change::Clients { count }
                     }
+                    change @ Change::Inbox { .. } if self.inbox => change,
                     change @ Change::Draft { .. } if self.drafts => change,
                     change @ Change::Auth { .. } if self.auth => change,
                     change if self.revision < since(&change) => Change::Clients {
@@ -195,6 +206,7 @@ impl Downgrade {
 /// The revision that added `change`.
 fn since(change: &Change) -> u32 {
     match change {
+        Change::Inbox { .. } => 18,
         Change::Activity { .. } => 1,
         Change::Harnesses { .. } => 2,
         Change::PullRequest { .. } => PULL_REQUESTS,
@@ -204,6 +216,10 @@ fn since(change: &Change) -> u32 {
         Change::Auth { .. } => AUTH,
         Change::RailPanelUpsert { .. } | Change::RailPanelRemove { .. } => RAIL_PANELS,
         Change::WorktreeRailPanels { .. } => WORKTREE_RAIL_PANELS,
+        Change::RailTabWrite { .. }
+        | Change::RailTabClose { .. }
+        | Change::RailTabReopen { .. }
+        | Change::RailTabsOn { .. } => RAIL_TABS,
         _ => 0,
     }
 }

@@ -16,6 +16,8 @@ use crate::{
     session::{Config, Flow, HarnessId, Input, Session, Update},
 };
 
+mod resume_lock;
+
 /// Inputs waiting for the session thread.
 const INPUTS: usize = 1024;
 
@@ -56,7 +58,7 @@ fn agent(options: &Options, cwd: &std::path::Path, servers: &[crate::mcp::Server
                 *agent,
                 options.load.as_deref(),
                 adapter(options),
-                cwd,
+                Some(cwd),
                 servers,
                 options.pi_program,
             );
@@ -73,7 +75,7 @@ fn agent(options: &Options, cwd: &std::path::Path, servers: &[crate::mcp::Server
                     .map_or_else(|| "Agent".to_owned(), |n| n.to_string_lossy().into_owned())
             }),
             // A custom command speaks ACP; the chat keeps no thread for it.
-            given: in_session(servers),
+            given: in_session(&crate::mcp::with_gateway(servers, "custom")),
             history: None,
             login_hint: None,
             start: Start {
@@ -104,11 +106,12 @@ fn builtin(
     agent: crate::agents::Agent,
     load: Option<&str>,
     adapter: bool,
-    cwd: &std::path::Path,
+    history_dir: Option<&std::path::Path>,
     servers: &[crate::mcp::Server],
     pi_program: Option<PiProgram>,
 ) -> Agent {
     use crate::mcp::Given;
+    let servers = &crate::mcp::with_gateway(servers, agent.name());
     let path = search_path();
     let mut env = Vec::new();
     let mut history = None;
@@ -125,7 +128,7 @@ fn builtin(
                             .any(|server| server.name == crate::thread_mcp::NAME),
                     };
                 }
-                history = native_history(agent, load, cwd);
+                history = history_dir.and_then(|cwd| native_history(agent, load, cwd));
                 if matches!(agent, crate::agents::Agent::Claude) {
                     let set = std::env::var_os(crate::claude::TODO_TOOLS);
                     env = crate::claude::env(set.as_deref());
@@ -334,10 +337,19 @@ fn start(
 /// its grace period never holds up the session. The program joins the
 /// thread before it exits, so an agent that ignores the first request is
 /// still killed rather than outliving the chat.
-fn stop_later(process: process::AgentProcess) -> Option<thread::JoinHandle<()>> {
+fn stop_later(
+    process: process::AgentProcess,
+    retiring: Option<resume_lock::Retiring>,
+) -> Option<thread::JoinHandle<()>> {
+    // If spawning fails, keep the lock through the synchronous fallback too.
+    let retiring = retiring.map(std::sync::Arc::new);
     let stopping = thread::Builder::new().name("acp-stop".to_owned()).spawn({
         let process = process.clone();
-        move || process.stop()
+        let retiring = retiring.clone();
+        move || {
+            process.stop();
+            drop(retiring);
+        }
     });
     match stopping {
         Ok(handle) => Some(handle),
@@ -444,12 +456,32 @@ pub(crate) fn run_owned(
     let cwd = cwd
         .canonicalize()
         .with_context(|| format!("no directory {}", cwd.display()))?;
+    let continuation = if let Some(id) = options.continuation {
+        let dir = sheprd_chat_protocol::thread::threads_dir().context("no thread directory")?;
+        let launch = sheprd_chat_protocol::thread::continuation::Launch::take(&dir, id)?;
+        anyhow::ensure!(
+            launch.cwd == cwd
+                && matches!(options.agent, AgentChoice::Builtin {agent,..} if agent == launch.agent),
+            "continuation destination changed"
+        );
+        Some(launch)
+    } else {
+        None
+    };
+    // Serialize concurrent strict resumes across desktop and phone launches.
+    let resume_lock = resume_lock::ResumeLock::new();
+    if options.require_load {
+        resume_lock
+            .acquire(options.load.as_deref())
+            .map_err(crate::Error::ResumeLock)?;
+    }
     // A built-in agent's chat is a thread, `--thread`'s or a new one,
     // which a restore continues.
     let thread_id = match &options.agent {
         AgentChoice::Builtin { .. } => Some(
             options
                 .thread
+                .or(options.continuation)
                 .unwrap_or_else(sheprd_chat_protocol::thread::ThreadId::random),
         ),
         AgentChoice::Command { .. } => None,
@@ -469,7 +501,17 @@ pub(crate) fn run_owned(
         .chain(chat.as_ref().and_then(crate::mcp::Server::rail))
         .chain(options.mcp_servers.iter().cloned())
         .collect();
-    let agent = agent(&options, &cwd, &servers);
+    let mut agent = agent(&options, &cwd, &servers);
+    if let Some(point) = continuation.as_ref().and_then(|start| start.fork) {
+        use crate::agents::Agent::Codex;
+        anyhow::ensure!(
+            agent.start.builtin == Some(Codex)
+                && matches!(crate::agents::launch(Codex, Some(&search_path()), adapter(&options), None),
+                Launch::Native(path) if path.as_os_str() == agent.start.program),
+            "Provider forks require native Codex"
+        );
+        agent.start.reach = crate::codex::fork(&agent.start.program, point)?;
+    }
     let (inputs, receiver) = bounded::<Input>(INPUTS);
     let sheprd_bin = crate::context::sheprd_executable();
     let first = start(
@@ -501,12 +543,9 @@ pub(crate) fn run_owned(
             None
         }
     });
-    // Held to the end: dropping the server removes its socket.
-    let (_server, endpoint) = match address {
-        Some(address) => listen(address, inputs.clone(), &mut notices),
-        None => (None, None),
-    };
-    let listens = endpoint.is_some();
+    let attach = crate::attach::retry::prepare(address, inputs.clone(), &mut notices);
+    let endpoint = attach.endpoint().cloned();
+    let listens = endpoint.is_some() || attach.is_pending();
     let target = Target::from_env();
     let thread = thread_id
         .zip(sheprd_chat_protocol::thread::threads_dir())
@@ -522,44 +561,54 @@ pub(crate) fn run_owned(
                 }
             },
         );
+    if options.thread.is_some() && thread.is_none() {
+        anyhow::bail!("The continued conversation cannot acquire its private thread lock");
+    }
     let keeper = crate::restore::keeper(
         target.as_ref(),
-        endpoint.as_ref(),
+        attach.reserved_endpoint(),
         &options.agent,
         adapter(&options),
         &cwd,
         agent_process.id(),
         thread_id,
-    );
+    )
+    .map(|keeper| crate::restore::SharedKeeper::new(keeper, agent_process.id()));
     let resumer = crate::resume::from_env(&options, adapter(&options), &cwd, thread_id);
     let session_resumer = resumer.clone();
     if let Some(keeper) = &keeper
-        && let Err(error) = keeper.agent_started(agent_process.id())
+        && let Err(error) = keeper.agent_started()
     {
         notices.push((
             NoticeLevel::Warning,
             format!("This chat cannot be restored if it is lost: {error:#}"),
         ));
     }
-    let reporter = match &target {
-        Some(target) => Some(Reporter::start(
-            target.clone(),
-            agent.display.clone(),
-            endpoint.map(|id| id.to_string()),
-        )?),
-        #[cfg(feature = "tmux")]
-        None => Reporter::on_tmux(agent.display.clone(), endpoint.map(|id| id.to_string()))?,
-        #[cfg(not(feature = "tmux"))]
-        None => None,
-    };
+    let reporter = Reporter::for_pane(
+        target.as_ref(),
+        agent.display.clone(),
+        endpoint.map(|id| id.to_string()),
+        attach.is_pending(),
+    )?;
     let report = reporter.as_ref().map(Reporter::handle);
+    let late_keeper = keeper.clone();
+    let late_report = reporter.as_ref().map(Reporter::handle);
+    // Held to the end: dropping the handle stops any retry and removes its socket.
+    let _server = attach.start(move |id| {
+        if let Some(keeper) = late_keeper {
+            keeper.repersist();
+        }
+        if let Some(report) = late_report {
+            report.endpoint(id.to_string());
+        }
+    })?;
     let lock_releaser = crate::locks::TurnLockReleaser::start(sheprd_bin.clone());
     let lock_release = lock_releaser
         .as_ref()
         .map(crate::locks::TurnLockReleaser::handle);
-    let mut session_keeper = keeper.as_ref().map(|k| k.copy());
+    let session_keeper = keeper.clone();
     let keep_history = keeper.is_some();
-    let switch_keeper = keeper.as_ref().map(|k| k.copy());
+    let switch_keeper = keeper.clone();
     let adapter = adapter(&options);
 
     let harness = match &options.agent {
@@ -640,10 +689,11 @@ pub(crate) fn run_owned(
     let session_thread = thread::Builder::new()
         .name("acp-session".to_owned())
         .spawn(move || {
+            let opened_lock = &resume_lock;
             let mut had_working_turn = false;
             let mut session = Session::new(config, first.outbox, move |update| match update {
                 Update::Harness(agent) => {
-                    if let Some(keeper) = &mut session_keeper {
+                    if let Some(keeper) = &session_keeper {
                         keeper.switched(agent);
                     }
                     crate::resume::with(session_resumer.as_ref(), |resumer| {
@@ -654,11 +704,13 @@ pub(crate) fn run_owned(
                     }
                 }
                 Update::Started(pid) => {
-                    if let Some(keeper) = &mut session_keeper {
+                    if let Some(keeper) = &session_keeper {
                         keeper.agent_switched(pid);
                     }
                 }
                 Update::Opened(id) => {
+                    // A reset or failed replay may have opened a different session.
+                    drop(opened_lock.release_unless(Some(&id)));
                     if let Some(keeper) = &session_keeper {
                         keeper.opened(&id);
                     }
@@ -693,11 +745,17 @@ pub(crate) fn run_owned(
                     }
                 }
             });
+            if let Some(launch) = continuation {
+                session.continue_from(launch);
+            }
             if keep_history && let Some(dir) = sheprd_chat_protocol::restore::restore_dir() {
                 session.keep_history(dir.with_file_name("conversations"));
             }
+            session.link_creator();
             if let Some(brief) = &brief {
-                session.link_delegation(&brief.text);
+                session.link_delegation(&brief.text, options.muted_brief);
+            } else {
+                session.link_task();
             }
             if let Some(dir) = crate::briefs::dir() {
                 session.keep_briefs(dir);
@@ -711,9 +769,16 @@ pub(crate) fn run_owned(
             if let Some(dir) = sheprd_chat_protocol::worktree_rail::worktree_rail_dir() {
                 session.keep_worktree_rail(dir);
             }
+            if let Some(dir) = chat.as_ref().and_then(sheprd_chat_protocol::rail_tab::dir) {
+                session.keep_rail_tabs(dir);
+            }
+            if let Some(chat) = chat.as_ref() {
+                session.prepare_pod(chat);
+            }
             for (level, text) in notices {
                 session.notice(level, text);
             }
+            session.enable_idle();
             session.start();
             if let Some(brief) = brief {
                 session.brief(brief);
@@ -723,12 +788,21 @@ pub(crate) fn run_owned(
             }
             let mut current = Some(first.process);
             let mut stopping = Vec::new();
+            let mut retiring = resume_lock::Retirements::default();
+            let mut ready = crossbeam_channel::never::<()>();
+            let mut deferred = Flow::Continue;
             loop {
                 let timer = match session.next_tick() {
                     Some(deadline) => crossbeam_channel::at(deadline),
                     None => crossbeam_channel::never(),
                 };
+                let mut resuming = false;
                 let (expected, flow) = crossbeam_channel::select! {
+                    recv(ready) -> _ => {
+                        resuming = true;
+                        ready = crossbeam_channel::never();
+                        (false, std::mem::replace(&mut deferred, Flow::Continue))
+                    },
                     recv(receiver) -> input => match input {
                         Ok(input) => {
                             let expected = crate::restore::expected_end(&input);
@@ -739,6 +813,14 @@ pub(crate) fn run_owned(
                     recv(timer) -> _ => {
                         let now = std::time::Instant::now();
                         session.tick(now);
+                        if session.idle_at(now, |agent, id| {
+                            crate::history::saved(agent, id, &cwd)
+                                && current.as_ref().is_some_and(process::AgentProcess::can_hibernate)
+                                && receiver.is_empty()
+                        }) && let Some(old) = current.take() {
+                            stopping.retain(|handle: &thread::JoinHandle<()>| !handle.is_finished());
+                            stopping.extend(stop_later(old, None));
+                        }
                         match session.take_launch() {
                             Some(flow) => (false, flow),
                             None => match session.take_expiry(now) {
@@ -748,35 +830,49 @@ pub(crate) fn run_owned(
                         }
                     }
                 };
+                if !resuming && let Flow::Launch { ref load, .. } = flow {
+                    // A newer switch supersedes a launch still waiting for its old writer.
+                    ready = crossbeam_channel::never();
+                    deferred = Flow::Continue;
+                    let held = switch_keeper.as_ref().map_or(Ok(()), |keeper| keeper.hold_for_switch());
+                    let leaving = resume_lock.release_unless(load.as_deref());
+                    if let Some(old) = current.take() {
+                        stopping.retain(|handle| !handle.is_finished());
+                        stopping.extend(stop_later(old, leaving.map(|lock| retiring.track(lock))));
+                    }
+                    if let Err(error) = held {
+                        drop(resume_lock.release_unless(None));
+                        session.launch_failed(&error);
+                        continue;
+                    }
+                    if let Some(done) = retiring.pending(load.as_deref()) {
+                        ready = done;
+                        deferred = flow;
+                        continue;
+                    }
+                }
                 match flow {
                     Flow::Continue => {}
                     Flow::Exit => {
                         if let Some(recorder) = session.finish_library() {
                             recorder.finish(crate::library::FINISH);
                         }
-                        return (expected, current, stopping);
+                        return (expected, current, stopping, resume_lock);
                     }
                     Flow::Launch {
                         agent,
                         harness,
                         load,
                     } => {
-                        let held = switch_keeper
-                            .as_ref()
-                            .map_or(Ok(()), |keeper| keeper.hold_for_switch());
-                        // The session left the old agent either way.
-                        if let Some(old) = current.take() {
-                            stopping.extend(stop_later(old));
-                        }
-                        if let Err(error) = held {
-                            session.launch_failed(&error);
+                        if let Err(error) = resume_lock.acquire(load.as_deref()) {
+                            session.launch_failed(&crate::Error::ResumeLock(error));
                             continue;
                         }
                         let mut next = builtin(
                             agent,
                             load.as_deref(),
                             adapter,
-                            &cwd,
+                            None, // The live chat already has its transcript.
                             &servers,
                             options.pi_program,
                         );
@@ -794,12 +890,15 @@ pub(crate) fn run_owned(
                                 current = Some(started.process);
                                 session.launched(started.outbox, pid, next.given);
                             }
-                            Err(error) => session.launch_failed(&error),
+                            Err(error) => {
+                                drop(resume_lock.release_unless(None));
+                                session.launch_failed(&error);
+                            }
                         }
                     }
                 }
             }
-            (false, current, stopping)
+            (false, current, stopping, resume_lock)
         })?;
 
     // Headless, the session ends when the agent does; otherwise when the view quits.
@@ -810,8 +909,9 @@ pub(crate) fn run_owned(
         let _ = inputs.send(Input::Shutdown);
         result
     };
-    let (ended, current, stopping) = session_thread.join().unwrap_or_default();
+    let (ended, current, stopping, _resume_lock) = session_thread.join().unwrap_or_default();
     let expected = ended && result.is_ok();
+    drop(_server);
     // Only an intentional close or successful agent exit forgets continuity.
     // A failed view, failed agent, or panicked session keeps its record.
     if expected && let Some(keeper) = &keeper {
@@ -881,26 +981,6 @@ fn headless_result(expected: bool) -> anyhow::Result<()> {
         Ok(())
     } else {
         Err(crate::Error::AgentEnded.into())
-    }
-}
-
-fn listen(
-    address: crate::Result<(PathBuf, EndpointId)>,
-    inputs: Sender<Input>,
-    notices: &mut Vec<(NoticeLevel, String)>,
-) -> (Option<crate::attach::Server>, Option<EndpointId>) {
-    let listening = address.and_then(|(address, id)| {
-        crate::attach::Server::listen(&address, inputs).map(|server| (server, id))
-    });
-    match listening {
-        Ok((server, id)) => (Some(server), Some(id)),
-        Err(error) => {
-            notices.push((
-                NoticeLevel::Warning,
-                format!("Sheprd cannot attach: {:#}", anyhow::Error::from(error)),
-            ));
-            (None, None)
-        }
     }
 }
 

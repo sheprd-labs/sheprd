@@ -16,6 +16,7 @@ fn shell(state: ActivityState) -> Activity {
         call_id: "toolu_bg".into(),
         detail: None,
         finished_ms: (state != ActivityState::Running).then_some(now_ms()),
+        hidden_steps: Vec::new(),
         kind: ActivityKind::Shell,
         label: "npm run dev".into(),
         started_ms: now_ms().saturating_sub(65_000),
@@ -137,6 +138,12 @@ fn the_agent_row_spins_while_a_shell_runs_after_the_turn(cx: &mut TestAppContext
     let mut stream = attach_with(&view, &program, idle_with_a_shell(), cx);
     poll(&view, &program, cx);
     assert_eq!(row_status(&view, cx), AgentStatus::Working);
+    let blocks_cleanup = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| {
+            view.chats.pane("w1:p1").unwrap().session.blocks_cleanup()
+        })
+    };
+    assert!(blocks_cleanup(cx));
 
     send(
         &mut stream,
@@ -151,6 +158,7 @@ fn the_agent_row_spins_while_a_shell_runs_after_the_turn(cx: &mut TestAppContext
         poll(&view, &program, cx);
         row_status(&view, cx) == AgentStatus::Idle
     });
+    assert!(!blocks_cleanup(cx));
     // Only the row's look moved: the daemon's status, which notifications
     // and waits follow, stayed idle.
     assert_eq!(
@@ -260,6 +268,7 @@ fn monitor(call_id: &str, state: ActivityState) -> Activity {
         call_id: call_id.into(),
         detail: None,
         finished_ms: (state != ActivityState::Running).then_some(now_ms()),
+        hidden_steps: Vec::new(),
         kind: ActivityKind::Monitor,
         label: "gh pr checks --watch".into(),
         started_ms: now_ms().saturating_sub(5_000),

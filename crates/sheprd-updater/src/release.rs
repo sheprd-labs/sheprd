@@ -2,6 +2,7 @@
 //! The caller supplies the compile-time HERDR_UPDATE_PUBLIC_KEY, never a secret.
 
 use super::UpdateChannel;
+mod changelog;
 mod format;
 mod host;
 mod host_agent;
@@ -9,10 +10,12 @@ mod host_chat;
 mod packed;
 mod repository;
 use super::error::{Error, Result};
+pub use changelog::{Change, ChangeKind, ReleaseChanges, is_newer, is_release, release_changes};
 pub(super) use format::Format;
 pub use host::{HOST_TARGETS, download_host_build};
 pub use host_agent::{AGENT_TARGETS, download_host_agent};
 pub use host_chat::download_host_chat;
+pub(super) use sheprd_client::parse_release_version as parse_version;
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -29,9 +32,6 @@ use std::os::unix::fs::OpenOptionsExt;
 
 const MANIFEST_LIMIT: usize = 64 * 1024;
 /// Upper bound on any single release asset or downloaded update archive.
-/// Raised to 1 GiB (from the legacy 256 MiB cap) so future releases are not
-/// refused as universal bundles grow; release packaging still enforces the
-/// 256 MiB bridge cap while older clients remain deployed.
 const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
 /// Maximum number of assets accepted on a GitHub release (raised from 128).
 const RELEASE_ASSET_LIMIT: usize = 256;
@@ -111,23 +111,6 @@ impl Offer {
     pub(super) fn same_signed_manifest(&self, other: &Self) -> bool {
         self.manifest_bytes == other.manifest_bytes && self.signature == other.signature
     }
-}
-
-/// Releases are calendar versions: an eight-digit `YYYYMMDD` date and a same-day
-/// counter starting at 1. Both components compare numerically, so publication
-/// order is version order.
-pub(super) fn parse_version(value: &str) -> Option<(u64, u64)> {
-    let (date, counter) = value.split_once('.')?;
-    if date.len() != 8
-        || date.starts_with('0')
-        || !date.bytes().all(|byte| byte.is_ascii_digit())
-        || counter.is_empty()
-        || counter.starts_with('0')
-        || !counter.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((date.parse().ok()?, counter.parse().ok()?))
 }
 
 pub(super) fn target() -> Option<&'static str> {
@@ -344,13 +327,19 @@ fn request_exact(
 ) -> Result<ureq::http::Response<ureq::Body>> {
     let agent: ureq::Agent = request_config(profile).into();
     request_with(url, cancel, |url, accept| {
-        agent
+        let response = agent
             .get(url)
             .header("User-Agent", "sheprd-updater")
             .header("Accept", accept)
             .header("Accept-Encoding", "identity")
             .call()
-            .map_err(|source| Error::Http(Box::new(source)))
+            .map_err(|source| Error::Http(Box::new(source)))?;
+        super::quota::record(
+            response.status().as_u16(),
+            response.headers(),
+            chrono::Utc::now(),
+        );
+        Ok(response)
     })
 }
 
@@ -440,6 +429,8 @@ struct Release {
     /// listing would otherwise fail the whole check.
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -532,7 +523,6 @@ fn newest_release(mut fetch: impl FnMut(&str, usize) -> Result<Vec<u8>>) -> Resu
 /// version order, or there are as many as the notes can show.
 fn history(
     current: (u64, u64),
-    channel: UpdateChannel,
     mut fetch: impl FnMut(&str, usize) -> Result<Vec<u8>>,
 ) -> Result<Vec<Release>> {
     let mut releases = Vec::new();
@@ -544,12 +534,13 @@ fn history(
                     .published()
                     .is_some_and(|version| version.0 < current.0)
             });
-        releases.extend(listing.into_iter().filter(|release| {
-            release.published().is_some()
-                // A stable installation never included a prerelease, so its notes
-                // are not part of what this user is being offered.
-                && (channel == UpdateChannel::Beta || !release.prerelease)
-        }));
+        // Every target already includes its preceding betas. Only production
+        // releases need separate headings in the compact dialog.
+        releases.extend(
+            listing
+                .into_iter()
+                .filter(|release| !release.prerelease && release.published().is_some()),
+        );
         // One more than shown, so the notes can say that some were left out.
         if complete || releases.len() > MAX_GROUPED_RELEASES {
             break;
@@ -565,7 +556,7 @@ fn parse_history(bytes: &[u8]) -> Result<Vec<Release>> {
     serde_json::from_slice(bytes).map_err(Error::ReleaseJson)
 }
 
-/// The notes for every release between the installed version and the target,
+/// The notes for production releases between the installed version and the target,
 /// newest first, each under its own heading: what a user several versions
 /// behind is actually getting, rather than only the newest release's notes.
 ///
@@ -758,7 +749,7 @@ fn check_with(
     // The grouped history is a nicety, so a listing that cannot be read — a
     // rate limit, a network blip, a body we did not expect — must never fail the
     // update: fall back to the target release's own notes.
-    let notes = history(current, channel, &mut fetch)
+    let notes = history(current, &mut fetch)
         .ok()
         .and_then(|releases| {
             history_notes(releases, current, &release.version, release.body.as_deref())

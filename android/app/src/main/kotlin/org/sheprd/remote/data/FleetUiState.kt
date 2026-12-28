@@ -4,11 +4,15 @@ import androidx.compose.runtime.Immutable
 import org.sheprd.fleetlog.FleetStatus
 import org.sheprd.fleetlog.HostLink
 import org.sheprd.github.ComputerWorkspaces
+import org.sheprd.github.ConfirmedMerges
 import org.sheprd.github.IssueLists
+import org.sheprd.github.GitHubPullSummary
 import org.sheprd.github.PullRequestLists
 import org.sheprd.model.ChatItem
+import org.sheprd.model.ChatSnapshot
 import org.sheprd.model.Computer
 import org.sheprd.model.Cursor
+import org.sheprd.model.CursorChange
 import org.sheprd.model.Home
 import org.sheprd.model.PaneKey
 import org.sheprd.model.PendingFavorites
@@ -33,6 +37,8 @@ data class MachineState(
     val activeOrigin: String? = null,
     val home: Home? = null,
     val diagnostic: String? = null,
+    /** Whether the computer has sent this home since it last connected. */
+    val homeLive: Boolean = false,
 ) {
     val presentedStatus: MachineLinkState
         get() = if (home?.needsUpdate == true) MachineLinkState.OUTDATED else status
@@ -45,14 +51,47 @@ data class ChatViewState(
     val cursor: Cursor? = null,
     val connected: Boolean = false,
     val problem: String? = null,
-)
+    internal val complete: Boolean = true,
+    val stale: Boolean = transcript == null,
+    internal val generation: Long = 0,
+) {
+    val refreshing: Boolean get() = stale && problem == null
+
+    internal fun disconnected() = copy(connected = false, problem = null, stale = true, generation = generation + 1)
+
+    internal fun withPreview(snapshot: ChatSnapshot, complete: Boolean = false): ChatViewState =
+        if (transcript != null || !stale || snapshot.pane != key.pane) this
+        else copy(transcript = snapshot.transcript, cursor = snapshot.cursor, complete = complete)
+
+    internal fun withSnapshot(snapshot: ChatSnapshot, fallbackFor: Long? = null): ChatViewState {
+        if (snapshot.pane != key.pane) return this
+        if (fallbackFor != null && (!refreshing || generation != fallbackFor)) return this
+        return ChatViewState(key, snapshot.transcript, snapshot.cursor, snapshot.connected, generation = generation + 1)
+    }
+
+    internal fun resumed(at: Cursor, connected: Boolean): ChatViewState =
+        if (resumeCursor != at || !stale) this
+        else copy(connected = connected, stale = false, generation = generation + 1)
+
+    // Keep the last good preview while we request a fresh snapshot after a gap.
+    internal fun applyingCompleteBatch(batch: List<CursorChange>): ChatViewState {
+        if (stale) return this
+        val next = applying(batch)
+        return if (next.complete) next else disconnected().copy(complete = false)
+    }
+}
 
 @Immutable
 data class TermViewState(
     val key: PaneKey,
     val screen: TermScreen? = null,
+    /** The size this phone asked the terminal to take, kept for resubscribing. */
     val size: TermSize? = null,
     val problem: String? = null,
+    /** Whether the computer has sent this screen since it last connected. */
+    val live: Boolean = false,
+    /** When this phone last asked for the screen (`SystemClock.elapsedRealtime`), which times the wait for it. */
+    val askedAtMs: Long = 0,
 )
 
 sealed class PairingState {
@@ -72,7 +111,10 @@ data class FleetUiState(
     val fleetStatus: FleetStatus = FleetStatus(),
     val hostLinksByDevice: Map<String, List<HostLink>> = emptyMap(),
     val postingHosts: Set<String> = emptySet(),
+    val merges: ConfirmedMerges = ConfirmedMerges(),
     val pullRequests: PullRequestLists? = null,
+    /** Pull requests read by address, by id: those a chat mentions, which the lists may not hold. */
+    val mentionedPulls: Map<String, GitHubPullSummary> = emptyMap(),
     val pullRequestsLoading: Boolean = false,
     val pullRequestsError: String? = null,
     val issues: IssueLists? = null,
@@ -80,6 +122,11 @@ data class FleetUiState(
     val issuesError: String? = null,
     val pendingFavorites: PendingFavorites<PaneKey> = PendingFavorites(),
 ) {
+    /** Every pull request known by address, the freshest read first. */
+    val knownPulls: List<GitHubPullSummary> by lazy(LazyThreadSafetyMode.NONE) {
+        mentionedPulls.values + pullRequests?.mine.orEmpty() + pullRequests?.reviewRequested.orEmpty()
+    }
+
     val hasComputers: Boolean get() = machines.isNotEmpty()
     val waitingCount: Int by lazy(LazyThreadSafetyMode.NONE) {
         machines.sumOf { it.home?.waiting ?: 0 }

@@ -1,16 +1,82 @@
 //! The right sidebar's own chrome: the compact `Context` topbar with its
-//! `Sections` toggle (the header's panel button closes the rail), the inline `Sections` visibility &
+//! `Sections` toggle (the panel button above it closes the rail), the inline `Sections` visibility &
 //! reset-order panel, and the calm empty state shown when opened on a fresh
 //! chat.
 
-use super::{
-    chat_rail_badge,
-    order::{is_hidden, toggle_hidden},
-};
+use super::order::{is_hidden, toggle_hidden};
 use crate::{SheprdWindow, chat::chats::ChatPane, config::corners, i18n::fl};
 use gpui::{prelude::*, *};
 
 impl SheprdWindow {
+    /// The button that shows and hides the rail, sized by the bar it sits in.
+    pub(super) fn chat_rail_toggle(
+        &self,
+        chat: &ChatPane,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let pane_id = chat.target.pane_id.clone();
+        let label = if shown {
+            fl!("chat-rail-hide")
+        } else {
+            fl!("chat-rail-show")
+        };
+        div()
+            .id("chat-rail-toggle")
+            .debug_selector(|| "chat-rail-toggle".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(shown)
+            .tooltip(self.chat_hint(label))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|button| button.bg(rgb(theme.active)))
+            .child(
+                svg()
+                    .path("icons/panel-right.svg")
+                    .size(px(13.))
+                    .text_color(rgb(if shown { theme.foreground } else { theme.muted })),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if let Some(pane) = this.chats.pane_mut(&pane_id) {
+                    pane.rail = !shown;
+                    pane.rail_state.pinned_open = !shown;
+                    if shown {
+                        pane.rail_state.customize_open = false;
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The rail's controls at the end of `group`'s tab strip, above the rail,
+    /// so the button stays put as the rail opens and closes. Only for a chat
+    /// that shares the window's controls.
+    pub(crate) fn strip_rail_controls(
+        &self,
+        group: crate::browser::GroupId,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self
+            .group_slots()
+            .first()
+            .is_none_or(|slot| slot.id != group)
+        {
+            return Vec::new();
+        }
+        self.header_chat(cx)
+            .map(|(chat, bounds)| {
+                self.render_chat_rail_controls(chat, super::fits(bounds), true, cx)
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn render_chat_rail_topbar(
         &self,
         chat: &ChatPane,
@@ -22,6 +88,9 @@ impl SheprdWindow {
         let active = theme.active;
         let pane_cust = chat.target.pane_id.clone();
         let customize_open = chat.rail_state.customize_open;
+        let has_tabs =
+            chat.rail_state.tabs.blank || !chat.session.transcript().rail_tabs.open.is_empty();
+        let on_context = chat.rail_state.tabs.front == crate::chat::rail_tabs::Front::Context;
 
         div()
             .flex_none()
@@ -33,44 +102,53 @@ impl SheprdWindow {
             .py(px(6.))
             .border_b_1()
             .border_color(rgb(theme.active))
+            .child(self.render_chat_rail_tab_row(chat, visible_count, cx))
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(px(5.))
-                    .text_size(small)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.muted))
-                    .child(fl!("chat-rail-context"))
-                    .child(chat_rail_badge(
-                        visible_count.to_string(),
-                        rgb(theme.muted),
-                        small * 0.9,
-                    )),
-            )
-            .child(
-                div().flex().items_center().gap(px(4.)).child(
-                    div()
-                        .id("chat-rail-customize")
-                        .debug_selector(|| "chat-rail-customize".into())
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(corners::SMALL))
-                        .cursor_pointer()
-                        .when(customize_open, |b| b.bg(rgb(active)))
-                        .hover(move |b| b.bg(rgb(active)))
-                        .text_size(small * 0.95)
-                        .text_color(rgb(theme.subtext()))
-                        .child(fl!("chat-rail-sections"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            if let Some(pane) = this.chats.pane_mut(&pane_cust) {
-                                pane.rail_state.customize_open = !pane.rail_state.customize_open;
-                            }
-                            cx.notify();
-                        })),
-                ),
+                    .gap(px(4.))
+                    .children(self.render_chat_rail_closed_toggle(chat, cx))
+                    .when(on_context, |row| {
+                        row.child(
+                            div()
+                                .id("chat-rail-customize")
+                                .debug_selector(|| "chat-rail-customize".into())
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(corners::SMALL))
+                                .cursor_pointer()
+                                .when(customize_open, |b| b.bg(rgb(active)))
+                                .hover(move |b| b.bg(rgb(active)))
+                                .text_size(small * 0.95)
+                                .text_color(rgb(theme.subtext()))
+                                .role(Role::Button)
+                                .aria_label(fl!("chat-rail-sections"))
+                                // Beside other tabs, a gear leaves them room.
+                                .map(|button| {
+                                    if has_tabs {
+                                        button.child(
+                                            svg()
+                                                .path("icons/settings.svg")
+                                                .size(px(12.))
+                                                .text_color(rgb(theme.subtext())),
+                                        )
+                                    } else {
+                                        button.child(fl!("chat-rail-sections"))
+                                    }
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(pane) = this.chats.pane_mut(&pane_cust) {
+                                        pane.rail_state.customize_open =
+                                            !pane.rail_state.customize_open;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -178,69 +256,63 @@ impl SheprdWindow {
             )
     }
 
-    pub(super) fn render_chat_rail_empty(&self) -> Div {
+    /// A rail with nothing to show, and, while the chat can have agent tabs
+    /// and has none, the button that adds one.
+    pub(super) fn render_chat_rail_empty(&self, chat: &ChatPane, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
-        let small = self.chat_small_text();
         div()
             .debug_selector(|| "chat-rail-empty".into())
-            .mt(px(8.))
-            .p(px(14.))
-            .rounded(px(corners::CONTROL))
-            .border_1()
-            .border_color(rgb(theme.active))
-            .bg(rgb(theme.surface))
+            .py(px(24.))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .items_center()
+            .gap(px(10.))
             .child(
                 div()
-                    .text_size(small)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme.foreground))
+                    .text_size(self.chat_small_text())
+                    .text_color(rgb(theme.muted))
                     .child(fl!("chat-rail-empty-title")),
             )
-            .child(
-                div()
-                    .text_size(small * 0.95)
-                    .text_color(rgb(theme.muted))
-                    .child(fl!("chat-rail-empty-body")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .pt(px(2.))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-pull-requests"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    ))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-worktree-panels"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    ))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-automations"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    ))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-agent-panels"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    ))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-shells"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    ))
-                    .child(chat_rail_badge(
-                        fl!("chat-rail-changed"),
-                        rgb(theme.muted),
-                        small * 0.88,
-                    )),
-            )
+            .children(self.render_chat_rail_empty_add(chat, cx))
+    }
+
+    fn render_chat_rail_empty_add(
+        &self,
+        chat: &ChatPane,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let transcript = chat.session.transcript();
+        // Only Sheprd's own chat program writes tabs.
+        if transcript.service.is_some()
+            || !transcript.rail_tabs.open.is_empty()
+            || chat.rail_state.tabs.blank
+        {
+            return None;
+        }
+        let theme = &self.theme;
+        let active = theme.active;
+        let pane = chat.target.pane_id.clone();
+        Some(
+            div()
+                .id("chat-rail-empty-add-tab")
+                .debug_selector(|| "chat-rail-empty-add-tab".into())
+                .role(Role::Button)
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(corners::SMALL))
+                .border_1()
+                .border_color(rgb(active))
+                .cursor_pointer()
+                .hover(move |b| b.bg(rgb(active)))
+                .text_size(self.chat_small_text() * 0.95)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.primary()))
+                .child(fl!("chat-rail-tabs-new"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.add_rail_tab(&pane, cx);
+                })),
+        )
     }
 }

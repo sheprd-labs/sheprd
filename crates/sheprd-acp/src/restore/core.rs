@@ -222,6 +222,7 @@ pub(crate) fn run(endpoint: EndpointId) -> anyhow::Result<()> {
     crate::app::run_owned(
         None,
         Options {
+            continuation: None,
             adapter: record.adapter,
             agent: AgentChoice::Builtin {
                 agent: record.agent,
@@ -229,6 +230,7 @@ pub(crate) fn run(endpoint: EndpointId) -> anyhow::Result<()> {
             },
             attach: true,
             brief_file: None,
+            muted_brief: false,
             brief_from: None,
             choose: true,
             cwd: Some(record.cwd),

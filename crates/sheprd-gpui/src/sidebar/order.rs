@@ -6,8 +6,13 @@ use super::{
     Listed,
     agents::{groups::Groups, listed::listed_agents, panel_agents},
     visible_workspace_entries,
+    workspaces::visible_workspace_rows,
 };
-use crate::{SheprdWindow, controls::Command, state::LiveState};
+use crate::{
+    SheprdWindow,
+    controls::Command,
+    state::{ConnectionStatus, LiveState},
+};
 use gpui::{App, Context, Window};
 use sheprd_client::protocol::ClientShellSnapshot;
 use std::sync::Arc;
@@ -59,17 +64,6 @@ impl SheprdWindow {
             .extend(projects.map(|project| project.workspace()));
         sessions.herdr_1 = Some(Arc::new(local));
         sessions
-    }
-
-    pub(super) fn live_workspace_count(
-        &self,
-        rows: &[sheprd_session::Workspace],
-        cx: &App,
-    ) -> usize {
-        let endpoint = &self.endpoints[self.selected_endpoint].id;
-        rows.iter()
-            .position(|row| self.is_closed_project_row(endpoint, &row.id, cx))
-            .unwrap_or(rows.len())
     }
 
     pub(crate) fn sidebar_fold_key(&self, id: &str, cx: &App) -> Option<String> {
@@ -160,9 +154,12 @@ impl SheprdWindow {
             .filter_map(|(index, live)| live.snapshot.as_deref().map(|snapshot| (index, snapshot)))
     }
 
-    /// The workspace rows the sidebar shows: a folded group or host hides
-    /// its rows here too.
+    /// The workspace rows the sidebar shows: a folded group, sub-group, or host
+    /// hides its rows here too.
     pub(crate) fn sidebar_workspaces(&self, cx: &App) -> Vec<WorkspaceRow> {
+        if self.uses_merged_sidebar() {
+            return self.merged_sidebar_workspaces(cx);
+        }
         let multi = self.endpoints.len() > 1;
         self.listed_lives()
             .map(|(index, _)| index)
@@ -178,16 +175,108 @@ impl SheprdWindow {
                 };
                 let sessions = self.sidebar_sessions(index, cx);
                 let session = sessions.merged();
-                visible_workspace_entries(
+                let endpoint = &self.endpoints[index];
+                // Stepping skips worktrees folded behind an "N older" row,
+                // and follows the user's groups, only while the list that
+                // draws them is the one drawn: the rail and the merged-hosts
+                // list show every row in the daemon's order.
+                if !self.folds_older_rows() {
+                    return visible_workspace_rows(
+                        &session.workspaces,
+                        collapsed,
+                        &self.config.sidebar_style.workspace_groups,
+                    )
+                    .into_iter()
+                    .map(|(row, _, _)| (index, session.workspaces[row].id.clone()))
+                    .collect::<Vec<_>>();
+                }
+                let activity = self.device_activity(
+                    index,
+                    endpoint,
+                    index == self.selected_endpoint,
+                    &session,
+                    self.kept_in_front(),
+                    cx,
+                );
+                self.sectioned_rows(
+                    endpoint,
                     &session.workspaces,
                     collapsed,
-                    &self.config.sidebar_style.workspace_groups,
+                    Some(&activity),
+                    cx,
                 )
+                .entries
                 .into_iter()
                 .map(|(row, _, _)| (index, session.workspaces[row].id.clone()))
                 .collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// Whether the drawn Spaces list renders the unified merged-hosts tree
+    /// instead of per-host sections.
+    pub(super) fn uses_merged_sidebar(&self) -> bool {
+        self.sidebar_mode() != super::rail::SidebarMode::Rail
+            && self.config.layout.mode.lists_workspaces()
+            && self.endpoints.len() > 1
+            && self.merge_hosts_active()
+    }
+
+    /// Whether the drawn Spaces list folds dormant worktrees behind an
+    /// "N older" row: the expanded per-host list does; the compact rail, the
+    /// merged-hosts list, and the Devices layout do not.
+    pub(super) fn folds_older_rows(&self) -> bool {
+        self.sidebar_mode() != super::rail::SidebarMode::Rail
+            && self.config.layout.mode.lists_workspaces()
+            && !self.uses_merged_sidebar()
+    }
+
+    /// Whether the sidebar gives the agents their own panel: shown apart from
+    /// their workspaces, and holding something. Before the first agent the
+    /// workspaces take the whole column, so a new install opens on one list.
+    /// A host still connecting may hold agents, and a picked group or a
+    /// plugin's agent view says why its list is short, so each keeps the
+    /// panel.
+    pub(crate) fn agents_panel_shown(&self) -> bool {
+        self.config.show_agents
+            && self.config.agents_placement == crate::config::AgentsPlacement::Panel
+            && (self.agent_group_filter().is_some()
+                || self.listed_lives().any(|(_, live)| match &live.snapshot {
+                    Some(snapshot) => snapshot.agent_view_label.is_some(),
+                    // A host that is down, such as a Herdr 1 never installed,
+                    // holds nothing to wait for.
+                    None => matches!(
+                        live.status,
+                        ConnectionStatus::Connecting
+                            | ConnectionStatus::StartingDaemon
+                            | ConnectionStatus::AwaitingSnapshot
+                    ),
+                })
+                || !self.panel_agents().is_empty())
+    }
+
+    /// The row a workspace command lands on. Previous and next pass over
+    /// retained projects, whose activation reopens a folder as a new space;
+    /// numbers count every row, as the compact rail shows them.
+    pub(crate) fn workspace_step(&self, command: Command, cx: &App) -> Option<WorkspaceRow> {
+        let mut listed = self.sidebar_workspaces(cx);
+        if !matches!(command, Command::WorkspaceNumber(_)) {
+            listed.retain(|(host, id)| {
+                !self.is_closed_project_row(&self.endpoints[*host].id, id, cx)
+            });
+        }
+        let rows: Vec<(usize, &str)> = listed
+            .iter()
+            .map(|(host, id)| (*host, id.as_str()))
+            .collect();
+        let selected = self.selected_endpoint;
+        // The workspace in front may be one the app keeps for Herdr 2.
+        let front = self.browser_key().map(|(_, workspace)| workspace);
+        let current = rows
+            .iter()
+            .position(|&(host, id)| host == selected && Some(id) == front.as_deref());
+        let index = step(&rows, current, selected, command)?;
+        listed.into_iter().nth(index)
     }
 
     /// The agents the panel paints, by host index, in its order: every

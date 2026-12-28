@@ -27,6 +27,11 @@ use std::collections::{BTreeSet, HashMap};
 /// phone asks for. 1: chats take a `start`, and `/api/v2/update` exists.
 pub(crate) const API_LEVEL: u32 = 1;
 
+/// What this daemon's live socket offers besides [`API_LEVEL`], which a
+/// phone checks before it relies on one: `term_bytes` streams a terminal's
+/// raw output (`term_attach`).
+pub(crate) const CAPABILITIES: &[&str] = &["term_bytes"];
+
 /// Every workspace of this computer, with its chats and terminal tabs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Home {
@@ -34,6 +39,9 @@ pub(crate) struct Home {
     /// leave it out, which the phone reads as too old.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) api: Option<u32>,
+    /// [`CAPABILITIES`]; older servers leave them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) capabilities: Vec<String>,
     pub(crate) computer: String,
     pub(crate) fingerprint: String,
     /// Host-local standalone GitHub reads were explicitly enabled. Not a
@@ -65,6 +73,8 @@ pub(crate) struct Home {
     /// reads (`GET /api/v2/signing/requests`); none from older servers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) signatures: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_request: Option<uuid::Uuid>,
     /// The tags this computer carries; older servers leave them out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) tags: Option<ComputerTags>,
@@ -73,6 +83,8 @@ pub(crate) struct Home {
     /// Older servers leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) shortcuts_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recap_seen: Option<u64>,
     /// What the last workspace a phone made here was made with, which the
     /// New Workspace form opens with; absent until one is made, and from
     /// older servers.
@@ -85,6 +97,12 @@ pub(crate) struct Home {
     /// Active remote host displays and ADB-connected Android devices; older servers leave it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) displays: Vec<super::displays::Display>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) simulators: Vec<crate::control::device_live::Session>,
+    /// Secrets that commands run in chats here ask for, which no transcript
+    /// shows; a phone then reads them (`GET /api/v2/vault/requests`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) secrets: Vec<super::secrets::Secret>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -179,6 +197,18 @@ pub(crate) struct PullRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Chat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) creator: Option<String>,
+    /// What the creator worked on, to name it by once no listed chat is
+    /// `creator`; absent from older servers and when it is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) creator_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coordinator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recommendations: Option<crate::control::recommendations::Recommendations>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) label_target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) labels: Vec<String>,
     pub(crate) pane: String,
@@ -203,6 +233,12 @@ pub(crate) struct Chat {
 /// What a list row shows of a chat's transcript.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ChatSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) epoch: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) thread_id: Option<sheprd_chat_protocol::thread::ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) inbox: Option<sheprd_chat_protocol::inbox::State>,
     pub(crate) connected: bool,
     pub(crate) status: Status,
     /// Where the chat stands: `starting`, `idle`, `working`, `asking`,
@@ -217,6 +253,10 @@ pub(crate) struct ChatSummary {
     /// absent before one is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) first_prompt: Option<String>,
+    /// The update Sheprd sent that woke the latest turn, on one line;
+    /// absent when the person's own prompt did, and from older computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) update: Option<sheprd_chat_protocol::Digest>,
     /// What the chat's agent said of where it stands, when the person asked
     /// (`POST /api/v2/chat/{pane}/summarize`); absent until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +351,8 @@ pub(crate) struct Pane {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct TerminalAgent {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) label_target: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) labels: Vec<String>,
     pub(crate) name: Option<String>,
@@ -432,17 +474,16 @@ pub(crate) fn screen(text: &str) -> (usize, Vec<Vec<Run>>) {
 }
 
 /// The pull request Sheprd found for `workspace` in the same boot.
-fn pull_request<'a>(
+pub(super) fn pull_request<'a>(
     pull_requests: &'a PullRequests,
     boot: &str,
     workspace: &hub::Workspace,
 ) -> Option<&'a WorkspacePullRequest> {
     (pull_requests.boot_id == boot).then_some(())?;
-    pull_requests.entries.iter().find(|entry| {
-        entry.workspace_id == workspace.id
-            && entry.cwd == workspace.cwd
-            && Some(entry.branch.as_str()) == workspace.branch.as_deref()
-    })
+    pull_requests
+        .entries
+        .iter()
+        .find(|entry| workspace.matches_pull(entry))
 }
 
 /// The commits Sheprd found waiting for a pull request on `workspace` in the
@@ -479,12 +520,16 @@ impl From<Summary> for ChatSummary {
     fn from(summary: Summary) -> Self {
         Self {
             connected: summary.connected,
+            epoch: summary.epoch,
+            thread_id: summary.thread_id,
+            inbox: summary.inbox,
             standing: Some(summary.standing),
             status: summary.status,
             question: summary.question,
             questions: summary.questions,
             last_text: summary.last_text,
             first_prompt: summary.first_prompt,
+            update: summary.update,
             row_summary: summary.row_summary,
             turn_started_ms: summary.turn_started_ms,
             last_turn_ended_ms: summary.last_turn_ended_ms,
@@ -492,6 +537,76 @@ impl From<Summary> for ChatSummary {
             running: summary.running,
         }
     }
+}
+
+fn recommendations(
+    report: &PullRequests,
+    boot: &str,
+    workspace: &hub::Workspace,
+    row: &ChatRow,
+    tests: Option<u64>,
+) -> Option<crate::control::recommendations::Recommendations> {
+    use crate::control::recommendations::{rail_key, revision};
+    let mut rail = report
+        .rail
+        .get(&rail_key(&row.endpoint))
+        .filter(|_| report.boot_id == boot)
+        .cloned()
+        .unwrap_or_default();
+    rail.tests = tests;
+    let pr = pull_request(report, boot, workspace);
+    let dirty = uncommitted(report, boot, workspace);
+    let absent = report.boot_id == boot
+        && report.absent.iter().any(|entry| {
+            entry.workspace_id == workspace.id
+                && entry.cwd == workspace.cwd
+                && Some(&entry.branch) == workspace.branch.as_ref()
+        });
+    let checkout = crate::control::recommendations::Checkout {
+        pr: pr.and_then(|entry| entry.facts.clone()),
+        cleanup: pr
+            .filter(|entry| entry.state == crate::control::pull_requests::State::Merged)
+            .map(|entry| revision((&entry.url, &entry.head_oid)))
+            .filter(|rev| Some(*rev) == rail.clean_merged),
+        unpublished: pr.is_none()
+            && (dirty && absent || unopened_commits(report, boot, workspace).is_some()),
+        dirty,
+    };
+    let result = checkout.suggest(&rail);
+    (result.passed || !result.hints.is_empty()).then_some(result)
+}
+
+/// The listed chats' label targets by the thread each holds: a chat resumed
+/// in another program keeps its thread but not its target.
+fn threads(
+    layout: &Layout,
+    summaries: &HashMap<String, Summary>,
+) -> HashMap<sheprd_chat_protocol::thread::ThreadId, String> {
+    layout
+        .workspaces
+        .iter()
+        .flat_map(|workspace| &workspace.chats)
+        .filter_map(|row| {
+            let id = summaries.get(&row.pane)?.thread_id?;
+            Some((id, row.endpoint.chat_target()))
+        })
+        .collect()
+}
+
+/// The target phones find `summary`'s creator by: its own while that chat is
+/// listed, else the one that holds its thread now.
+fn creator(
+    summary: &Summary,
+    listed: &BTreeSet<String>,
+    threads: &HashMap<sheprd_chat_protocol::thread::ThreadId, String>,
+) -> Option<String> {
+    let creator = summary.creator.as_ref()?;
+    let moved = summary
+        .creator_thread
+        .as_ref()
+        .filter(|_| !listed.contains(creator))
+        .and_then(|thread| threads.get(&thread.id));
+    Some(moved.unwrap_or(creator).clone())
 }
 
 fn chat(
@@ -510,17 +625,34 @@ fn chat(
         .filter(|agent| !agent.is_empty())
         .map(str::to_owned)
         .or_else(|| row.agent.clone());
-    // A chat no one named shows its first prompt over the tab's label.
+    // A chat no one named shows its first prompt over the tab's label. One
+    // an older chat program named after an update shows the person's latest.
     let title = summary
         .as_ref()
-        .and_then(|summary| summary.first_prompt.clone())
-        .filter(|_| !row.named)
+        .and_then(|summary| {
+            if sheprd_chat_protocol::Automatic::titled(&row.title) {
+                summary.last_prompt.clone()
+            } else {
+                summary.first_prompt.clone().filter(|_| !row.named)
+            }
+        })
         .unwrap_or_else(|| row.title.clone());
+    let key = labels::chat_key(row.endpoint.as_str());
+    let creator = summary.as_ref().and_then(|s| s.creator.clone());
+    let creator_title = summary
+        .as_ref()
+        .and_then(|summary| summary.creator_thread.as_ref()?.title.clone());
+    let coordinator = summary
+        .as_ref()
+        .filter(|_| creator.is_none())
+        .and_then(|s| s.coordinator.clone());
     Chat {
-        labels: labels
-            .get(&labels::chat_key(row.endpoint.as_str()))
-            .cloned()
-            .unwrap_or_default(),
+        creator,
+        creator_title,
+        coordinator,
+        recommendations: None,
+        label_target: labels::target_id(&key),
+        labels: labels.get(&key).cloned().unwrap_or_default(),
         pane: row.pane.clone(),
         tab: row.tab.clone(),
         title,
@@ -564,20 +696,21 @@ fn terminal(
                     }),
             })
             .collect(),
-        agent: terminal.agent.as_ref().map(|agent| TerminalAgent {
-            labels: labels
-                .get(&labels::terminal_key(agent))
-                .cloned()
-                .unwrap_or_default(),
-            name: agent.name.clone(),
-            status: agent.status,
-            favorite: favorites.contains(&agent.pane),
-            unread: unread.contains(&agent.pane),
-            pane: Some(agent.pane.clone()),
-            title: agent.title.clone(),
-            changed_ms: agent.changed_ms,
-            preview: None,
-            transcript: hub::observable(&agent.pane, agent.name.as_deref()),
+        agent: terminal.agent.as_ref().map(|agent| {
+            let key = labels::terminal_key(agent);
+            TerminalAgent {
+                label_target: labels::target_id(&key),
+                labels: labels.get(&key).cloned().unwrap_or_default(),
+                name: agent.name.clone(),
+                status: agent.status,
+                favorite: favorites.contains(&agent.pane),
+                unread: unread.contains(&agent.pane),
+                pane: Some(agent.pane.clone()),
+                title: agent.title.clone(),
+                changed_ms: agent.changed_ms,
+                preview: None,
+                transcript: hub::observable(&agent.pane, agent.name.as_deref()),
+            }
         }),
         convert: terminal.convert.as_ref().map(|(pane, agent)| ConvertOffer {
             agent: agent.name().to_owned(),
@@ -646,6 +779,13 @@ impl Home {
             version,
             waiting,
         } = sources;
+        let listed: BTreeSet<String> = layout
+            .workspaces
+            .iter()
+            .flat_map(|workspace| &workspace.chats)
+            .map(|row| row.endpoint.chat_target())
+            .collect();
+        let threads = threads(layout, &summaries);
         let workspaces = layout
             .workspaces
             .iter()
@@ -676,7 +816,19 @@ impl Home {
                 chats: workspace
                     .chats
                     .iter()
-                    .map(|row| chat(row, &mut summaries, favorites, labels, unread))
+                    .map(|row| {
+                        let tests = summaries
+                            .get(&row.pane)
+                            .and_then(|summary| summary.failed_tests);
+                        let creator = summaries
+                            .get(&row.pane)
+                            .and_then(|summary| creator(summary, &listed, &threads));
+                        let mut item = chat(row, &mut summaries, favorites, labels, unread);
+                        item.creator = creator;
+                        item.recommendations =
+                            recommendations(pull_requests, &layout.boot, workspace, row, tests);
+                        item
+                    })
                     .collect(),
                 terminals: workspace
                     .terminals
@@ -688,6 +840,7 @@ impl Home {
             .collect();
         Self {
             api: Some(API_LEVEL),
+            capabilities: CAPABILITIES.iter().map(|name| (*name).to_owned()).collect(),
             computer: computer.to_owned(),
             fingerprint: fingerprint.to_owned(),
             github: None,
@@ -695,13 +848,19 @@ impl Home {
             connected: layout.connected,
             waiting,
             signatures: Vec::new(),
+            host_request: None,
             load,
             working: Some(layout.working),
             tags: Some(tags),
             shortcuts_ms: Some(shortcuts_ms),
+            recap_seen: pull_requests
+                .recap_seen
+                .filter(|_| pull_requests.boot_id == layout.boot),
             recent_workspace: None,
             machines: Vec::new(),
             displays: Vec::new(),
+            simulators: Vec::new(),
+            secrets: Vec::new(),
             version: Some(version.to_owned()),
             workspaces,
         }

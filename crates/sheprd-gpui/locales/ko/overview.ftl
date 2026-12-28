@@ -17,6 +17,7 @@ overview-main-checkout = 기본 체크아웃
 # 요약 옆의 목록/보드 전환입니다.
 overview-mode-list = 목록
 overview-mode-board = 보드
+overview-board-merged = 병합됨
 # 보드 열 아래 문구입니다. 누르면 유휴 에이전트가 있는 목록을 보여 줍니다.
 overview-board-idle = 유휴 에이전트 { $count }개 · 목록에서 보기
 overview-filter-all = 전체
@@ -24,12 +25,21 @@ overview-search-placeholder = 작업, 저장소, 브랜치 필터…
 overview-group-status = 상태
 overview-group-repo = 저장소
 overview-group-host = 호스트
-overview-inline-reply-placeholder = 답장하거나 후속 메시지를 대기열에 넣기…
+overview-inline-when-free = 여유가 생기면 보내기…
+overview-inline-queue = 대기열에 추가
+overview-answer-sending = 보내는 중: { $answer }
+overview-answer-undo = 실행 취소
+overview-answer-sent = 보냄: { $answer }
+overview-answer-in-chat = 채팅을 열어 답하세요
 overview-inline-reply-send = 보내기
 overview-no-matches = 이 필터에 맞는 에이전트가 없습니다
 overview-wakes = { $time }에 깨어남
 overview-woke = 깨어남
 overview-run-failed = 실행 실패: { $title }
+overview-run-dismiss = 닫기
+overview-runs-more = 실패한 실행 { $count }개 더 있음
+overview-hosts-offline = 오프라인 +{ $count }
+overview-hosts-offline-hide = 오프라인 숨기기
 # 브랜치가 업스트림보다 앞선 커밋 수와 뒤처진 커밋 수입니다.
 overview-inspector-drift = ↑{ $ahead } ↓{ $behind }
 overview-reopen = 다시 열기

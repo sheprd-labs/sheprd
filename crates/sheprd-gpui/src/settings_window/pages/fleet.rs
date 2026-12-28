@@ -25,6 +25,7 @@ mod banner;
 mod joins;
 mod restart;
 mod scrub;
+mod stuck;
 pub(in crate::settings_window) mod updates;
 pub(in crate::settings_window) use restart::fleet_needs_remote_description;
 
@@ -83,15 +84,8 @@ pub(crate) enum Pending {
 /// Opens Settings at Fleet, asking what `pending` says.
 pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, pending: Pending, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        move |view, window, cx| {
             view.select_section(Section::Fleet, window, cx);
             match pending {
                 Pending::Nothing => {}
@@ -104,8 +98,9 @@ pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, pending: Pending, cx
                 Pending::Join(machine) => view.fleet.join_through = machine,
             }
             cx.notify();
-        });
-    });
+        },
+        cx,
+    );
 }
 
 impl SettingsWindow {
@@ -190,6 +185,19 @@ impl SettingsWindow {
                 ),
             );
         }
+        // The notice shows whole: every host name it lists is sanitized
+        // and bounded where it enters (`plain::homed_notice`), so no list
+        // length loses a name or the words that end it.
+        if let Some(notice) = Fleet::notice(cx) {
+            page = page.child(
+                ui::card(theme).mt(px(8.)).child(
+                    ui::row(theme, "fleet-notice", fl!("settings-fleet-homed-notice"))
+                        .description(notice)
+                        .dot(theme.ink(theme.palette[3]))
+                        .last(),
+                ),
+            );
+        }
         let Some(view) = Fleet::view(cx).cloned() else {
             if let Some(row) = self.fleet_needs_remote(cx) {
                 return page
@@ -255,6 +263,7 @@ impl SettingsWindow {
                             .last(),
                     ),
                 )
+                .children(self.fleet_stuck_card(&view, cx))
                 .child(ui::section(theme, &fl!("settings-fleet-members"), None))
                 .child(ui::rows_card(theme, self.fleet_member_names(&view)))
                 .children(self.fleet_scrub_only(cx));
@@ -279,6 +288,7 @@ impl SettingsWindow {
                 .children(self.fleet_scrub_only(cx));
         }
         page = page
+            .children(self.fleet_stuck_card(&view, cx))
             .children(self.fleet_invite_card(cx))
             .children(self.fleet_share_plain_card(&view, cx))
             .children(self.fleet_updates(&view, cx));

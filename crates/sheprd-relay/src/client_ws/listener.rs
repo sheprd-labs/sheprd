@@ -50,18 +50,23 @@ pub enum ListenerStatus {
 }
 
 /// Why a listener is not on its route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Unreachable {
     /// The relay banned this address.
+    #[error("this relay has banned your network address")]
     Banned,
     /// The relay closed the socket with this code (`socket::code`), or
     /// without one.
+    #[error("the relay closed the socket (code {0:?})")]
     Closed(Option<u16>),
     /// The relay answered HTTP with this status instead of a socket.
+    #[error("the relay answered HTTP {0}")]
     Http(u16),
     /// The relay could not be reached: DNS, TCP, TLS, or a timeout.
+    #[error("could not reach the relay")]
     Network,
     /// The relay said something that is not the protocol.
+    #[error("the relay sent something that is not its protocol")]
     Protocol,
 }
 
@@ -96,7 +101,7 @@ impl Default for Backoff {
 }
 
 /// What a listener needs.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ListenerConfig {
     pub backoff: Backoff,
     pub endpoint: Endpoint,
@@ -112,6 +117,14 @@ pub struct ListenerConfig {
     pub silence: Duration,
     /// The relay's listen token, when it asks for one.
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ListenerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenerConfig")
+            .field("has_token", &self.token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ListenerConfig {
@@ -303,9 +316,17 @@ async fn run(mut task: Task) {
         };
         match ended {
             Ended::Lost(reason) => {
+                let delay = if matches!(
+                    reason,
+                    Unreachable::Closed(Some(crate::socket::code::REFUSED))
+                ) {
+                    wait.max(Duration::from_secs(120))
+                } else {
+                    wait
+                };
                 task.status
                     .send_replace(ListenerStatus::Unreachable(reason));
-                if !task.pause(jittered(wait)).await {
+                if !task.pause(jittered(delay)).await {
                     break;
                 }
                 wait = (wait * 2).min(task.config.backoff.max);

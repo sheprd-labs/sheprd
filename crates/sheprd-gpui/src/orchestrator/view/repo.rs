@@ -40,6 +40,8 @@ pub(crate) struct Repo {
     pub(super) stand_ins: Vec<Item>,
     pub(super) issue_rows: Vec<ItemRow>,
     pub(super) pull_request_rows: Vec<ItemRow>,
+    /// First open review requested of the reader, independent of list filters.
+    pub(super) review_request: Option<usize>,
     /// Filled only while the Tasks list shows.
     pub(super) task_rows: Vec<ItemRow>,
     /// Every matching issue on its own line, which the Issues scopes
@@ -47,6 +49,8 @@ pub(crate) struct Repo {
     pub(super) issue_matches: Vec<ItemRow>,
     /// The signed-in GitHub login on its host, for "Mine".
     pub(super) login: Option<String>,
+    /// Whether the worker was last told that no GitHub account is signed in.
+    pub(super) github_signed_out: bool,
     /// What it reads from Azure DevOps when no checkout is behind it: an
     /// organization's own pull requests, or a repository browsed to.
     pub(super) remote: Option<RemoteScope>,
@@ -77,9 +81,11 @@ impl Repo {
             stand_ins: Vec::new(),
             issue_rows: Vec::new(),
             pull_request_rows: Vec::new(),
+            review_request: None,
             task_rows: Vec::new(),
             issue_matches: Vec::new(),
             login: None,
+            github_signed_out: false,
             remote: None,
             pending_dispatches: 0,
             attempted_branches: VecDeque::new(),
@@ -120,9 +126,11 @@ impl Repo {
             stand_ins: Vec::new(),
             issue_rows: Vec::new(),
             pull_request_rows: Vec::new(),
+            review_request: None,
             task_rows: Vec::new(),
             issue_matches: Vec::new(),
             login: None,
+            github_signed_out: false,
             remote: Some(scope),
             pending_dispatches: 0,
             attempted_branches: VecDeque::new(),
@@ -213,6 +221,16 @@ impl Repo {
         self.snapshot.repo.as_ref().is_some_and(|info| info.beads)
     }
 
+    /// Whether its remote is on a forge (GitHub, GitLab, or Azure DevOps),
+    /// whatever the sign-in: one that holds pull requests and issues.
+    pub(crate) fn has_forge(&self) -> bool {
+        self.snapshot
+            .repo
+            .as_ref()
+            .and_then(|info| info.remote.as_ref())
+            .is_some_and(|remote| remote.source.provider != crate::orchestrator::Provider::Beads)
+    }
+
     /// Whether its folder turned out not to be in a Git repository: a
     /// workspace opened on any folder is no project, so it is left out
     /// rather than reported.
@@ -226,7 +244,7 @@ impl Repo {
             .items
             .iter()
             .chain(&self.stand_ins)
-            .find(|item| item.key.canonical() == key)
+            .find(|item| item.key.is_canonical(key))
     }
 
     /// Remembers `branch` as attempted for this repository, bounded to
@@ -269,4 +287,23 @@ pub(super) fn remote_key(scope: &RemoteScope) -> String {
 pub(super) fn last_part(named: &str) -> &str {
     let trimmed = named.trim_end_matches(['/', '\\']);
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+}
+
+impl crate::SheprdWindow {
+    /// A review already requested of this repository's reader. Opening a
+    /// chat never starts an orchestrator or asks a provider for new data.
+    pub(crate) fn chat_review_request<'a>(
+        &self,
+        common: &std::path::Path,
+        cx: &'a gpui::App,
+    ) -> Option<&'a Item> {
+        self.orchestrators.values().find_map(|handle| {
+            let view = handle.view.read(cx);
+            let repo = view.repos.iter().find(|repo| {
+                matches!(repo.snapshot.repo.as_ref().map(|info| &info.repository),
+                    Some(crate::orchestrator::Repository::Local(path)) if path == common)
+            })?;
+            repo.snapshot.items.get(repo.review_request?)
+        })
+    }
 }

@@ -4,7 +4,7 @@ Local, SSH, and WSL client for Herdr's stable generation 1 endpoint. Local
 connections and SSH endpoints work on Unix and on Windows, and WSL
 distributions are Windows-only. This crate
 does not link Herdr, GPUI, ratatui, crossterm, Tokio, or a PTY implementation.
-The workspace centralizes the pinned GPUI dependency (`gpui-pre` 0.3.10) for the GUI member.
+The workspace centralizes the pinned GPUI dependency (0.3.0) for the GUI member.
 
 ```rust,no_run
 use sheprd_client::{connect, ClientEvent, ConnectOptions, ConnectTarget};
@@ -738,3 +738,18 @@ it verifies the daemon is still alive and reconnects to the same boot ID with
 the created workspace/tab state intact. Normal `cargo test` leaves it ignored;
 explicitly running it without `HERDR_TEST_BINARY` fails rather than falling
 back to a personal daemon. No root manifest or additional dependency is needed.
+
+## Terminal observation
+
+Terminal observation accepts Herdr's exact `claude` (or npm's `claude.exe`)
+process name when WSL omits `argv`, while still verifying its foreground
+process group and birth. Present arguments take precedence. Codex observation
+requires arguments for its resume-session checks; moving an agent into a chat
+also requires arguments so the original launch flags can be preserved. Both
+refusals say that the arguments are missing.
+
+Finding the process never reads `/proc/PID/cmdline`, which can block on WSL
+while the process exits. `sheprd-acp observe` does read `/proc/PID/environ`
+once as it starts, for a `CLAUDE_CONFIG_DIR` or `CODEX_HOME` override, and that
+read can block the same way. It runs in the observer's own process, and a
+phone's request stops waiting for it after ten seconds.

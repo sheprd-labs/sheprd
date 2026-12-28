@@ -181,6 +181,14 @@ impl Buttons {
     }
 }
 
+/// Same buttons, gap and horizontal padding as `render_controls`.
+pub(crate) fn controls_width(enabled: bool, window: &Window) -> Pixels {
+    Buttons::of(enabled, window).map_or(px(0.), |buttons| {
+        let optional = u8::from(buttons.minimize) + u8::from(buttons.maximize);
+        px(10. + 28. + 32. * f32::from(optional))
+    })
+}
+
 /// Minimize, maximize or restore, and close, at the end of the title bar of
 /// a client-decorated window: the right, or the left right to left, as
 /// Windows puts its own. `close` runs the window's own close
@@ -204,6 +212,7 @@ fn render_controls(
     let button = |id: &'static str, icon: &'static str, label: String| {
         div()
             .id(id)
+            .map(super::in_bar)
             .debug_selector(move || id.into())
             .role(Role::Button)
             .aria_label(label)

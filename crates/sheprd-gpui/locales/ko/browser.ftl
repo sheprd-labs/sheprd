@@ -1,5 +1,6 @@
 # 브라우저 탭: 워크스페이스의 터미널 옆에 보이는 웹 페이지와 에이전트가 쓴 파일입니다.
 browser-unsupported = 브라우저 탭에는 macOS, Windows, 또는 X11을 쓰는 Linux가 필요합니다
+browser-xwayland-hint = 설정 → 일반에서 ‘Wayland에서 브라우저 탭 사용’을 켜고 Sheprd를 다시 시작하세요.
 browser-no-pages = 내장 페이지에는 macOS, Windows, 또는 X11을 쓰는 Linux가 필요합니다
 browser-open-workspace-first = 먼저 워크스페이스를 여세요
 browser-too-many-tabs = 열린 브라우저 탭이 너무 많습니다
@@ -28,3 +29,17 @@ browser-loopback-result-sent = 결과를 에이전트에게 보냈습니다
 browser-loopback-result-kept = 에이전트용 결과를 보관했습니다
 browser-loopback-result-copied = 결과를 복사했습니다
 browser-loopback-result-queued = { $count }개 중 1번째
+browser-phone-request = { $device }에서 로그인된 이 탭을 보려고 합니다
+browser-phone-watching = { $device }에서 이 탭을 보고 있습니다
+browser-phone-claim = { $device }에서 이 탭을 제어하도록 허용할까요?
+browser-phone-control = { $device }에서 이 탭을 제어하고 있습니다
+browser-phone-allow = 이번만 허용
+browser-phone-stop = 중지
+browser-phone-in-use = 여기서 이 페이지를 쓰려면 휴대폰 제어를 중지하세요.
+browser-phone-pending-label = 휴대폰 요청 · { $title }
+browser-phone-watch-label = 공유 중 · { $title }
+browser-phone-label = 휴대폰 제어 · { $title }
+browser-simulator-view-request = { $phone }에서 화면의 모든 내용을 포함해 { $target }을(를) 보려고 합니다.
+browser-simulator-claim-request = { $phone }에서 { $target }을(를) 제어하고 에이전트 입력을 일시 중지하도록 허용할까요?
+browser-simulator-watching = { $phone }에서 { $target }을(를) 보고 있습니다
+browser-simulator-control = { $phone }에서 { $target } 제어 중 · 에이전트 입력 일시 중지됨

@@ -51,20 +51,24 @@ final class MenuScrollTests: XCTestCase {
             "-sharedTextShortcuts", "<" + saved.map { String(format: "%02x", $0) }.joined() + ">",
         ]
         app.launch()
-        let attach = app.buttons["Add a picture or shortcut"]
+        let attach = app.buttons["Add photos, context, commands, shortcuts or skills"]
         XCTAssertTrue(attach.waitForExistence(timeout: 10))
         attach.tap()
-        // It opens upward, the first shortcut nearest the button.
-        let first = app.buttons["Shortcut 0"]
+        let shortcutsTab = app.segmentedControls.buttons["Shortcuts"]
+        XCTAssertTrue(shortcutsTab.waitForExistence(timeout: 5))
+        shortcutsTab.tap()
+        let first = app.buttons["composerChoice.Shortcuts:s0"]
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         XCTAssertTrue(first.isHittable)
 
-        // Scrolled up through the shortcuts, the first leaves the menu and
-        // later ones come into it.
-        drag(app.windows.firstMatch, from: 0.45, to: 0.85, velocity: .fast)
+        attachScreenshot(app, "Shortcut sheet")
+        drag(app.windows.firstMatch, from: 0.85, to: 0.35, velocity: .slow)
+        if first.isHittable {
+            drag(app.windows.firstMatch, from: 0.85, to: 0.35, velocity: .slow)
+        }
         XCTAssertFalse(first.exists && first.isHittable, "The menu did not stay scrolled")
         let shown = try XCTUnwrap(
-            (1..<shortcuts.count).lazy.map { app.buttons["Shortcut \($0)"] }.first { $0.exists && $0.isHittable },
+            (1..<shortcuts.count).lazy.map { app.buttons["composerChoice.Shortcuts:s\($0)"] }.first { $0.exists && $0.isHittable },
             "The menu closed instead of scrolling"
         )
         let scrolled = shown.frame.minY
@@ -73,6 +77,55 @@ final class MenuScrollTests: XCTestCase {
         XCTAssertTrue(shown.isHittable, "The menu closed")
         XCTAssertEqual(shown.frame.minY, scrolled, accuracy: 2, "The menu moved")
         XCTAssertFalse(first.exists && first.isHittable, "The menu jumped back")
+    }
+
+    @MainActor
+    private func shortcutChat() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let saved = Data(#"{"shortcuts":[{"id":"ship","title":"Ship","text":"Commit my changes"}],"updated_ms":1}"#.utf8)
+        app.launchArguments = [
+            "-demo", "YES", "-demoChat", "c1", "-hideDemoBar", "YES", "-draft", "",
+            "-provisionalAlerts", "YES", "-AppleLanguages", "(en)", "-sharedTextShortcuts",
+            "<" + saved.map { String(format: "%02x", $0) }.joined() + ">",
+        ]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func testShortcutSheetSendsOnTapAndKeepsARefusedPromptForRetry() {
+        let app = shortcutChat()
+        let attach = app.buttons["Add photos, context, commands, shortcuts or skills"]
+        XCTAssertTrue(attach.waitForExistence(timeout: 10))
+        attach.tap()
+        let tab = app.segmentedControls.buttons["Shortcuts"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.tap()
+        let shortcut = app.buttons["composerChoice.Shortcuts:ship"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 5))
+        shortcut.tap()
+
+        // Only a send reaches the demo computer, which refuses every prompt.
+        let refusal = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "This is a demo, so nothing is sent.")
+        )
+        XCTAssertTrue(refusal.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textViews.firstMatch.value as? String, "Commit my changes")
+    }
+
+    @MainActor
+    func testSlashInsertsShortcut() throws {
+        let app = shortcutChat()
+        let field = app.textViews.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("/shi")
+        let match = app.buttons["composerChoice.Shortcuts:ship"]
+        XCTAssertTrue(match.waitForExistence(timeout: 5))
+        attachScreenshot(app, "Slash results")
+        match.tap()
+        XCTAssertEqual(field.value as? String, "Commit my changes")
     }
 
     /// Scrolls the open menu by dragging from one height of the screen to

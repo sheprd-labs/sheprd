@@ -3,7 +3,7 @@
 // i18n: migrated
 use super::{
     SettingsWindow,
-    pages::{Spacing, padding_ids, size_control},
+    pages::{SizeBand, Spacing, padding_ids, size_control},
     ui,
 };
 use crate::{
@@ -28,6 +28,7 @@ pub(in crate::settings_window) enum NumberField {
     EdgeLightWidth,
     EdgeLightTrail,
     Spacing(Spacing),
+    SizeThreshold(SizeBand),
     FontSize(FontFace),
     ToastDelay,
     SoundVolume,
@@ -47,6 +48,7 @@ impl NumberField {
             Self::EdgeLightWidth => "edge-light-width-control",
             Self::EdgeLightTrail => "edge-light-trail-control",
             Self::Spacing(spacing) => spacing.control(),
+            Self::SizeThreshold(band) => band.control(),
             Self::FontSize(face) => size_control(face),
             Self::ToastDelay => "notif-delay-control",
             Self::SoundVolume => "notif-volume-control",
@@ -80,6 +82,7 @@ impl NumberField {
                 f32::from(*range.start())..=f32::from(*range.end())
             }
             Self::Spacing(spacing) => spacing.range(),
+            Self::SizeThreshold(_) => 1.0..=crate::config::MAX_MB as f32,
             Self::FontSize(_) => FONT_SIZE_RANGE,
             Self::ToastDelay => 0.0..=3600.0,
             Self::SoundVolume => 0.0..=f32::from(SoundConfig::MAX_VOLUME),
@@ -106,10 +109,16 @@ pub(in crate::settings_window) enum DropdownField {
     Language,
     ToastPosition,
     QuietHours,
+    InboxShortcut,
+    InboxUndo,
     SpeechVoice,
     SpeechModel,
+    TranscriptionModel,
     RemoteBind,
     PiProgram,
+    /// What kind of virtual machine Settings > Virtual Machines makes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    NewMachine,
 }
 
 impl DropdownField {
@@ -122,9 +131,14 @@ impl DropdownField {
             Self::ToastPosition => "notif-position-control",
             Self::SpeechVoice => "voice-choice",
             Self::SpeechModel => "voice-model-choice",
+            Self::TranscriptionModel => "voice-transcription-model-choice",
             Self::QuietHours => "notif-quiet-hours-control",
+            Self::InboxShortcut => "notif-inbox-shortcut-control",
+            Self::InboxUndo => "notif-inbox-undo-control",
             Self::RemoteBind => "remote-bind-control",
             Self::PiProgram => "chat-pi-program-control",
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Self::NewMachine => "machine-create-menu",
         }
     }
 }
@@ -145,6 +159,29 @@ impl SettingsWindow {
             field,
             options,
             selected,
+            self.config.ui.font(),
+            window,
+            cx,
+        ));
+        cx.notify();
+    }
+
+    /// Opens a list whose options carry a second, quieter line.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn open_dropdown_choices(
+        &mut self,
+        field: DropdownField,
+        choices: Vec<crate::dropdown::Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.quitting {
+            return;
+        }
+        self.dropdown = Some(ui::Dropdown::open_choices(
+            field,
+            choices,
+            0,
             self.config.ui.font(),
             window,
             cx,
@@ -194,6 +231,15 @@ impl SettingsWindow {
                 self.pick_model(index, cx);
                 return;
             }
+            DropdownField::TranscriptionModel => {
+                self.pick_transcription_model(index, cx);
+                return;
+            }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            DropdownField::NewMachine => {
+                self.pick_new_machine(index, cx);
+                return;
+            }
             DropdownField::RemoteBind => {
                 self.pick_remote_bind(index, cx);
                 cx.notify();
@@ -217,6 +263,22 @@ impl SettingsWindow {
                     return;
                 };
                 Preference::NotificationQuietHours(*hours)
+            }
+            DropdownField::InboxShortcut => {
+                let choices = super::pages::inbox_shortcuts(&self.config.inbox.shortcut);
+                let Some(shortcut) = choices.into_iter().nth(index) else {
+                    cx.notify();
+                    return;
+                };
+                Preference::InboxShortcut(shortcut)
+            }
+            DropdownField::InboxUndo => {
+                let choices = super::pages::inbox_undos(self.config.inbox.undo_ms);
+                let Some(ms) = choices.get(index).and_then(|ms| u32::try_from(*ms).ok()) else {
+                    cx.notify();
+                    return;
+                };
+                Preference::InboxUndo(ms)
             }
             DropdownField::ClipboardEnabled => Preference::ClipboardEnabled(flag),
             DropdownField::ClipboardPosition => Preference::ClipboardPosition(
@@ -445,6 +507,9 @@ impl SettingsWindow {
                 NumberField::RemotePort => {
                     let edit = crate::config::remote::Edit::Port(value as u16);
                     self.save_preference(Preference::Remote(edit), cx);
+                }
+                NumberField::SizeThreshold(band) => {
+                    self.set_size_threshold(band, value.round() as u32, cx);
                 }
                 NumberField::Spacing(_) => {}
             }

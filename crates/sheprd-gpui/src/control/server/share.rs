@@ -33,7 +33,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 /// Maximum size of a single shared image file (16 MiB).
@@ -383,12 +383,7 @@ fn start_dispatch(
             };
             let branch = branch.trim().to_owned();
             let branch = if branch.is_empty() {
-                let seed = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(1, |duration| {
-                        u64::try_from(duration.as_micros()).unwrap_or(1)
-                    });
-                crate::worktree::generated_branch_slug(seed)
+                crate::worktree::proposed_branch()
             } else if let Err(error) = crate::worktree::validate_branch(&branch) {
                 sink.finish(
                     Response::error(ErrorCode::InvalidRequest, error.to_string()),
@@ -672,7 +667,7 @@ fn send_to_existing_chat(
         let Some(pane) = view.chats.pane_mut(pane_id) else {
             return not_found(format!("Chat {pane_id} is no longer open"));
         };
-        let origin = Some(pane.target.origin());
+        let origin = Some(pane.target.origin(cx));
         if let Err(error) = pane.send(Command::Prompt {
             text: prompt,
             attachments,
@@ -895,7 +890,7 @@ fn try_deliver_to_new_chat(
             }
         }
         let pane_id = pane.target.pane_id.clone();
-        let origin = Some(pane.target.origin());
+        let origin = Some(pane.target.origin(cx));
         if let Err(error) = pane.send(Command::Prompt {
             text: prompt,
             attachments: resolved,

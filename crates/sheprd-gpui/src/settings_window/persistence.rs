@@ -253,7 +253,7 @@ impl SettingsWindow {
                     .theme_intent
                     .as_ref()
                     .map(|_| (self.config.theme.clone(), self.theme.clone()));
-                crate::caffeine::set_scope(loaded.config.status_bar.keep_awake_scope, cx);
+                crate::caffeine::configure(&loaded.config.status_bar, cx);
                 // Settings may outlive every main window, whose reload also follows it.
                 crate::i18n::follow_config(&loaded.config.language, cx);
                 // The language list's choices follow the setting (a tag
@@ -293,12 +293,15 @@ impl SettingsWindow {
                 self.forget_code_test_unless(&code_before);
                 self.sync_px0_field(cx);
                 self.sync_chat_env_field(cx);
-                // The saved volume reaches the shared sound worker now, not when
+                // The saved sound configuration reaches the shared sound worker now, not when
                 // a main window's watcher next reloads, which waits for its
                 // samples and holds off while that window's theme picker is open.
-                if let Some(source) = self.source.upgrade() {
-                    source.read(cx).sound.set_volume(self.config.sound.volume);
-                }
+                let sound = self
+                    .source
+                    .upgrade()
+                    .map(|source| source.read(cx).sound.clone())
+                    .unwrap_or_else(|| crate::app::shared_sound(cx));
+                sound.configure(self.config.sound);
             }
             Err(error) => self.error = Some(fl!("settings-error-reload", error = error.localize())),
         }
@@ -473,6 +476,8 @@ impl SettingsWindow {
                 let sidebar_saved = this.finish_sidebar_save(sidebar_save, saved.is_ok(), cx);
                 this.finish_px0_save(saved.is_ok(), cx);
                 this.finish_chat_env_save(saved.is_ok(), cx);
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                this.finish_external_mcp_save(saved.is_ok(), cx);
                 this.apply_loaded(loaded, cx);
                 if sidebar_saved {
                     this.broadcast_sidebar(cx);

@@ -178,6 +178,8 @@ fn initial_tail_slices_snapshot_and_load_history_bridges_memory_and_disk() {
 #[test]
 fn initial_tail_on_unkept_session_pages_in_memory_entries_and_completes() {
     let mut harness = ready();
+    let creator = sheprd_chat_protocol::EndpointId::random().chat_target();
+    harness.session.transcript.creator = Some(creator.clone());
     for i in 0..8 {
         let id = prompt(&mut harness, 0, &format!("prompt {i}"));
         harness.agent_says(&format!("reply {i}"));
@@ -205,6 +207,7 @@ fn initial_tail_on_unkept_session_pages_in_memory_entries_and_completes() {
         .unwrap();
     assert_eq!(snapshot.entries.len(), 4);
     assert!(snapshot.truncated);
+    assert_eq!(snapshot.creator, Some(creator));
 
     let mut before = snapshot.entries[0].id;
     let mut collected = snapshot.entries;
@@ -364,6 +367,13 @@ fn lazy_media_strips_images_and_serves_load_media_while_legacy_gets_inline() {
         ))
     )));
 
+    // An idle chat releases cached bytes. Its live entry locations still
+    // serve both kinds of image to the same lazy client.
+    assert!(harness.session.media.get(&expected_a.0).is_some());
+    harness.session.configure_idle(0);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(360);
+    assert!(!harness.session.idle_at(later, |_, _| panic!()));
+    assert!(harness.session.media.get(&expected_a.0).is_none());
     // Command::LoadMedia returns full bytes matching the content digest.
     let fetched_a = load_media(&mut harness, ConnId(2), &lazy_rx, &expected_a.0).unwrap();
     assert_eq!(fetched_a.data, PNG_A);

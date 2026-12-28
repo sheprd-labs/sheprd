@@ -34,12 +34,19 @@ impl<R: FnMut(Update)> Session<R> {
             }
             // A resumed session replays history the transcript already
             // shows.
-            Inbound::Notification { .. } if self.thread.replaying() => {}
+            Inbound::Notification { .. }
+                if self.thread.replaying() || (!self.ready && self.idle.waking.is_some()) => {}
             Inbound::Notification { method, params } => match method.as_str() {
                 "session/update" => self.session_update(params),
+                "sheprd/codexLimit"
+                    if self.config.harness == Some(Agent::Codex) && self.turn.is_none() =>
+                {
+                    self.quota(params["reset_ms"].as_u64(), false);
+                }
                 steer::STEERED => self.steer_notified(true, params),
                 steer::UNSTEERED => self.steer_notified(false, params),
                 crate::harness::reset::METHOD => self.conversation_reset(params),
+                crate::harness::woken::METHOD => self.woken_reply_ended(params),
                 project::opencode::METHOD => {
                     if let Some(session) = &self.acp_session {
                         let changes = self.projector.opencode_child(
@@ -279,12 +286,14 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     fn session_opened(&mut self, loaded: bool, result: Result<Value, wire::Error>) {
+        // What the replay ends on belongs to it: it was kept when first sent.
+        self.close_message();
         self.loading = None;
         let mut value = match result {
             Ok(value) => value,
             // An agent switched back to that cannot continue its earlier
             // session starts a new one, and is handed the conversation.
-            Err(error) if loaded && self.thread.replaying() => {
+            Err(error) if loaded && self.thread.replaying() && !self.config.require_load => {
                 self.thread.resume_failed();
                 let notice = self.projector.notice(
                     NoticeLevel::Warning,
@@ -322,6 +331,14 @@ impl<R: FnMut(Update)> Session<R> {
                 return self.fail(&format!("Could not start the session: {}", error.message));
             }
         };
+        // Both native bridges return the ID they opened. A different (or
+        // missing) ID cannot safely receive a sleeping chat's queued prompt.
+        if self.idle.waking.is_some()
+            && (!loaded
+                || value.get("sessionId").and_then(Value::as_str) != self.config.load.as_deref())
+        {
+            return self.fail("The agent did not resume the original session.");
+        }
         // Read apart from the rest, so a setting of a kind this program does
         // not know cannot fail the whole session.
         let options = value
@@ -358,19 +375,31 @@ impl<R: FnMut(Update)> Session<R> {
         let Some(id) = self.acp_session.clone() else {
             return;
         };
-        self.open_history(&id.0, loaded);
-        if loaded {
+        let waking = self.idle.waking.is_some();
+        if !waking {
+            self.open_history(&id.0, loaded);
+        }
+        if loaded && !waking {
             self.thread.seed(&self.transcript.entries);
             if let Some(prompt) = self.thread.first_prompt().map(str::to_owned) {
                 self.keep_started(&prompt);
             }
         }
         self.ready = true;
+        {
+            let mut commands = self.transcript.commands.clone();
+            self.add_pod_command(&mut commands);
+            self.add_budget_command(&mut commands);
+            if commands != self.transcript.commands {
+                self.emit(Change::Commands { commands });
+            }
+        }
         (self.report)(Update::Opened(id.0.to_string()));
         self.keep_opened(id.0.as_ref());
         let continued = self.continued(loaded);
         self.emit(Change::Session {
             session: Some(sheprd_chat_protocol::SessionInfo {
+                restored_entries: self.restored_entries(),
                 can_steer: self.can_steer,
                 continued,
                 cwd: Some(self.config.cwd.display().to_string()),
@@ -390,19 +419,31 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.learn(loaded);
         self.projector.close();
-        self.hand_over(loaded);
+        if !waking {
+            self.hand_over(loaded);
+        }
         self.sign_in_ready();
-        self.status(Status::Idle);
         if loaded {
-            // A continued session keeps its own settings.
-            self.config.settings = None;
+            // Native processes can start with default settings even on load.
+            // Restore this pane's choices before draining its wake-up queue.
+            self.config.settings = self.idle.waking.take();
         }
         self.carry_picks(loaded);
         self.apply_pending_model();
         self.carry_deferred();
-        self.note_carried();
-        self.carry_next();
-        self.next_queued();
+        if waking {
+            self.idle.waking.clone_from(&self.config.settings);
+        } else {
+            self.note_carried();
+        }
+        // An idle snapshot promises that the first prompt can run with
+        // the permissions it shows. Keep starting until the last reply.
+        if self.carrying() {
+            self.carry_next();
+        } else {
+            self.status(Status::Idle);
+            self.next_queued();
+        }
     }
 
     /// The notice under the conversation a continued session brought with
@@ -499,6 +540,16 @@ impl<R: FnMut(Update)> Session<R> {
             return;
         }
         let mut update = notification.update;
+        if matches!(
+            &update,
+            wire::SessionUpdate::AgentMessageChunk(_)
+                | wire::SessionUpdate::AgentThoughtChunk(_)
+                | wire::SessionUpdate::ToolCall(_)
+                | wire::SessionUpdate::ToolCallUpdate(_)
+                | wire::SessionUpdate::Plan(_)
+        ) {
+            self.recovery.progressed();
+        }
         // A hook-steered prompt was already shown in the transcript when popped;
         // suppress a mid-turn echo if the agent replays the injected user step.
         if self.turn.is_some()
@@ -523,10 +574,33 @@ impl<R: FnMut(Update)> Session<R> {
             content.text = rest.to_owned();
         }
         self.commands.keep(&update);
+        match &update {
+            wire::SessionUpdate::AgentMessageChunk(chunk)
+                if project::is_own_chunk(chunk)
+                    && let wire::ContentBlock::Text(content) = &chunk.content =>
+            {
+                self.replayed_note = None;
+                let message = chunk.message_id.as_ref().map(|id| id.0.to_string());
+                self.agent_text(message, &content.text);
+                return;
+            }
+            wire::SessionUpdate::AgentMessageChunk(chunk)
+            | wire::SessionUpdate::AgentThoughtChunk(chunk)
+                if !project::is_own_chunk(chunk) => {}
+            wire::SessionUpdate::AgentMessageChunk(_)
+            | wire::SessionUpdate::AgentThoughtChunk(_)
+            | wire::SessionUpdate::UserMessageChunk(_)
+            | wire::SessionUpdate::ToolCall(_) => self.end_agent_text(),
+            _ => {}
+        }
         let mut changes = self.projector.update(&self.transcript, update, now_ms());
         // The note goes with the words that follow it, and with nothing
         // after something else began.
         for change in &mut changes {
+            if let Change::Commands { commands } = change {
+                self.add_pod_command(commands);
+                self.add_budget_command(commands);
+            }
             if let Change::Push { entry } = change {
                 let note = self.replayed_note.take();
                 if let sheprd_chat_protocol::EntryKind::User {
@@ -559,14 +633,26 @@ impl<R: FnMut(Update)> Session<R> {
                 return;
             }
         };
+        self.recovery.progressed();
         let call_id = request.tool_call.tool_call_id.0.to_string();
-        let question = request
+        let mut question = request
             .meta
             .as_ref()
             .and_then(|meta| meta.get(crate::harness::out::QUESTION))
             .and_then(|question| serde_json::from_value::<Question>(question.clone()).ok());
+        if let Some(q) = &mut question {
+            // A bridge can opt into file answers, but cannot choose or reuse a token.
+            q.file_token = request
+                .meta
+                .as_ref()
+                .is_some_and(|m| {
+                    m.get(crate::harness::out::QUESTION_FILES) == Some(&Value::Bool(true))
+                })
+                .then(sheprd_chat_protocol::CommandId::random);
+        }
         let fields = request.tool_call.fields;
         let title = fields.title.clone();
+        self.end_agent_text();
         let tool = self.projector.tool(&self.transcript, &call_id, |tool| {
             project::apply_fields(tool, fields);
         });
@@ -608,6 +694,9 @@ impl<R: FnMut(Update)> Session<R> {
         self.asked.insert(
             permission,
             Asked {
+                manual: request.meta.as_ref().is_some_and(|meta| {
+                    meta.get(crate::harness::out::MANUAL) == Some(&Value::Bool(true))
+                }),
                 options: options.iter().map(|option| option.id.clone()).collect(),
                 request: id,
             },
@@ -670,27 +759,41 @@ impl<R: FnMut(Update)> Session<R> {
         }
     }
 
-    fn turn_ended(&mut self, id: i64, result: Result<Value, wire::Error>) {
+    pub(super) fn turn_ended(&mut self, id: i64, result: Result<Value, wire::Error>) {
         if self.turn != Some(id) {
             return;
         }
-        self.turn = None;
         self.watchdog.clear();
+        // Capture unresolved questions before the normal end-of-turn cleanup.
+        let quota = self.quota_failure(result.as_ref().err());
         self.resolve_all();
+        self.end_agent_text();
         self.projector.close();
+        if let Err(error) = &result
+            && self.wait_for_network(error)
+        {
+            return;
+        }
+        self.recovery.clear();
+        self.turn = None;
+        let codex_turn = result.as_ref().ok().and_then(|value| {
+            value
+                .get("sheprdCodexTurn")?
+                .as_str()?
+                .parse::<uuid::Uuid>()
+                .ok()
+        });
         let tokens = result.as_ref().ok().and_then(project::tokens);
+        let patch = result
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get("sheprdTurnPatch")?.as_str())
+            .filter(|patch| patch.len() <= project::MAX_ENTRY_TEXT)
+            .map(str::to_owned);
         let (end, tokens, error, needs_auth) =
             match result.map(serde_json::from_value::<wire::PromptResponse>) {
                 Ok(Ok(response)) => {
-                    let end = match response.stop_reason {
-                        wire::StopReason::EndTurn => TurnEnd::Done,
-                        wire::StopReason::Cancelled => TurnEnd::Cancelled,
-                        wire::StopReason::MaxTokens | wire::StopReason::MaxTurnRequests => {
-                            TurnEnd::Limit
-                        }
-                        wire::StopReason::Refusal => TurnEnd::Refused,
-                        _ => TurnEnd::Other,
-                    };
+                    let end = super::woken::turn_end(response.stop_reason);
                     // The agent answered, so it is signed in: elsewhere, if
                     // the prompt to do so is still open here.
                     if end == TurnEnd::Done && self.auth_runner.is_none() {
@@ -713,7 +816,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.emit_all(ended);
         // A turn the agent rejected may not have read the handoff it
         // carried, so the next prompt carries it again.
-        self.thread.turn_ended(error.is_some());
+        let arrived = self.thread.turn_ended(end);
         if let Some(error) = error {
             if needs_auth {
                 self.offer_agent_auth(error.clone());
@@ -726,20 +829,59 @@ impl<R: FnMut(Update)> Session<R> {
             .turn
             .map_or_else(now_ms, |turn| turn.started_ms);
         let ended = now_ms();
-        let summary = self.projector.turn(TurnSummary {
+        let summary = TurnSummary {
+            patch,
             duration_ms: ended.saturating_sub(started),
             ended_ms: Some(ended),
             end,
             tokens,
-        });
+        };
+        self.finish_budget(Some(&summary));
+        let summary = self.projector.turn(summary);
+        self.idle.finished(end);
         self.emit(summary);
+        if end == TurnEnd::Done
+            && self.config.harness == Some(Agent::Codex)
+            && let Some(turn) = codex_turn
+            && let Some(through) = self.transcript.last_entry_id()
+            && let Some(session) = self
+                .transcript
+                .session
+                .as_ref()
+                .and_then(|s| s.id.parse().ok())
+            && let Some(thread) = &mut self.transcript.thread
+        {
+            use sheprd_chat_protocol::thread::continuation::CodexPoint;
+            let points = &mut thread.codex_points;
+            points.push(CodexPoint {
+                through,
+                session,
+                turn,
+            });
+            points.drain(
+                ..points
+                    .len()
+                    .saturating_sub(sheprd_chat_protocol::thread::MAX_CODEX_POINTS),
+            );
+            self.thread_changed();
+        }
         self.emit(Change::Turn { turn: None });
         if matches!(self.transcript.status, Status::Working) {
             self.status(Status::Idle);
         }
         self.keep_entries();
+        if let Some(job) = arrived {
+            self.finish_arrival(job);
+        }
+        self.finish_dispatch();
         self.turn_ended_steering();
-        if self.run_pending_switch(end == TurnEnd::Cancelled) {
+        if let Some(failure) = quota {
+            // Queue changes wake the inbox. Publish the limit last so it
+            // survives the hold, even when several follow-ups are waiting.
+            self.hold_queue();
+            self.record_quota_failure(failure);
+        }
+        if self.run_pending_switch(end == TurnEnd::Cancelled) || quota.is_some() {
             return;
         }
         self.next_queued();
@@ -760,6 +902,7 @@ impl<R: FnMut(Update)> Session<R> {
             message.push_str(&stderr.join("\n"));
         }
         self.asked.clear();
+        self.end_agent_text();
         self.drop_guests(sheprd_chat_protocol::Rejection::NotReady);
         let pending: Vec<PermissionId> = self.transcript.permissions.iter().map(|p| p.id).collect();
         for id in pending {
@@ -769,6 +912,8 @@ impl<R: FnMut(Update)> Session<R> {
         self.pending.clear();
         self.pending_model = None;
         self.pending_switch = None;
+        self.finish_budget(None);
+        self.recovery.clear();
         self.turn = None;
         self.watchdog.clear();
         self.ready = false;

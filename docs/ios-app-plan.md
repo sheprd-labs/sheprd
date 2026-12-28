@@ -98,12 +98,17 @@ This is a new module beside `web/`. It reads the same hub and uses the same
   with its revision.
 - `GET /api/v2/live` (WebSocket):
   - The client sends `subscribe {home}`, `{chat, pane, after_revision}`, or
-    `{term, pane, size?}`, and their `unsubscribe`s, and `term_scroll
-    {pane, lines}`.
+    `{term, pane, size?}`, and their `unsubscribe`s, `term_scroll
+    {pane, lines}`, and for a phone running its own emulator
+    `term_attach {pane, columns, rows}`, `term_ack {pane, seq}` and
+    `term_detach {pane}`.
   - The server sends `home` (whole value, coalesced at 400 ms; then
     `home_changes`, the workspaces that changed, when asked),
     `chat_changes {pane, revision, changes: [Change]}` (coalesced at 120 ms),
-    `term_screen {pane, rows: [[Run]]}` (only when it changed, 300 ms), and
+    `term_screen {pane, rows: [[Run]]}` (only when it changed, 300 ms),
+    `term_bytes {pane, seq, reset, data}` (a Herdr 2 terminal's raw
+    output, or a Herdr 1, tmux or Sheprd terminal's screens painted as
+    VT, after `term_attach`), and
     `reload {view}` when the client lagged past the bounded queue.
   - `?compress=deflate` sends `home` and `home_changes` as binary frames
     of one DEFLATE stream, several times smaller than their JSON; the
@@ -203,7 +208,8 @@ mirrored. Bearer auth as today (`Authorization: Bearer TOKEN`).
   and no terminal is attached, so the pane keeps its size. At most eight
   observers run; past that the oldest no phone follows ends. Where it
   cannot be read (a Windows host, a session Herdr does not name, a Codex
-  launched to resume another session, a `CLAUDE_CONFIG_DIR` or
+  launched to resume another session, a Codex whose launch arguments
+  Herdr does not report, as on WSL, a `CLAUDE_CONFIG_DIR` or
   `CODEX_HOME` on macOS) the subscription answers `error`, and the
   phone offers the terminal. Replies go to the terminal through
   `/api/term/{pane}/paste` and Enter. Absent (false) from older daemons.
@@ -237,7 +243,10 @@ mirrored. Bearer auth as today (`Authorization: Bearer TOKEN`).
   and the move says to wait.
 - `load` is the computer's CPU and memory in whole percentages, read
   every five seconds; it is absent until the first reading and from older
-  daemons. A home goes out again when either figure moves by a point.
+  daemons. Optional `load.disk` gives `total` and `available` bytes on the
+  volume holding the home folder. Available space is rounded down to whole
+  MiB unless less than one remains. Settings → Computers shows the used
+  percentage and space left. Disk is live only, outside the CPU and memory history.
 - `worktree` is Herdr's `ClientShellWorktree`: every checkout of one
   repository shares `key`, and `label` is the repository's name. The
   Workspaces tab lists a repository's own checkouts, then its linked
@@ -256,6 +265,25 @@ mirrored. Bearer auth as today (`Authorization: Bearer TOKEN`).
 
 `GET /api/v2/chat/{pane}` answers a `chat_snapshot` message (below)
 without its `type`.
+
+For a truncated chat, **Load earlier messages** requests
+`GET /api/v2/chat/{pane}/history?epoch=UUID&before=ENTRY_ID`. Use the current
+cursor’s epoch and the oldest displayed entry ID. The reply carries
+`entries` (up to 100 strictly earlier entries, oldest first), `has_more`,
+and `trimmed` (the computer cannot supply the rest). One tap keeps loading
+pages until the phone finds an earlier user prompt or runs out of available
+history. If a request fails, retry resumes from the oldest loaded entry.
+Only the requesting phone sees the pages. It keeps them apart from the
+live cursor and cache, drops them on a new epoch or when leaving the chat,
+and retains up to 32 pages or 24 MiB of image data for the full chat.
+Older daemons return 404.
+
+On both phones **Prompts only** continues through prompt-bearing pages
+automatically. Past the full chat limit the phone keeps just user entries,
+advancing `before` from the oldest scanned entry even on reply-only pages.
+The additional scan stops after 512 pages, 5,000 prompts or 16 MiB of
+prompt text. These older prompts never enter the full conversation or
+participate in inline reply expansion.
 
 `GET /api/v2/search?q=TEXT` searches what was said in every chat the
 daemon follows: user and agent messages, ignoring case and runs of
@@ -301,6 +329,9 @@ The phone sends:
 {"type": "subscribe", "view": "term", "pane": "p2", "size": {"cols": 46, "rows": 30}}
 {"type": "unsubscribe", "view": "chat", "pane": "p1"}
 {"type": "term_scroll", "pane": "p2", "lines": 3}
+{"type": "term_attach", "pane": "core:t1", "columns": 46, "rows": 30}
+{"type": "term_ack", "pane": "core:t1", "seq": 65536}
+{"type": "term_detach", "pane": "core:t1"}
 ```
 
 `since` is optional: the cursor of the transcript the phone has cached.
@@ -356,6 +387,53 @@ cannot scroll from the phone" once per subscription and ignores later
 scrolls; scrolling a terminal the socket does not follow answers it each
 time.
 
+`term_attach` follows a terminal as raw output for a phone that runs its
+own emulator (`docs/ios-terminal-ghostty-spike.md`), in place of a
+`term` subscription of the same pane, which it replaces (and the other
+way round). Only a computer whose `home` lists `term_bytes` in
+`capabilities` takes it; without it the phone keeps `term_screen`. It
+holds the terminal at `columns` by `rows` as `size` does, under the same
+bounds and with the same fallback to the layout's size, but without an
+`error`: the `reset` paint's `columns` and `rows` say the size it is for,
+and an `error` on a terminal followed as bytes always means it ended (the
+phone then sends `term_detach`). Sending it again with another size
+resizes and paints afresh. Acknowledgements past what the view sent, as a
+stale one from before a reconnect, are ignored. `term_detach`, closing the
+socket, or the view ending gives the size back. A Herdr 2 terminal
+answers with `term_bytes`: the daemon watches it through an attach of
+its own, whose first paint (the screen and up to 200 history lines) goes
+out with `reset: true`, then its live output as the core sends it.
+`seq` counts every byte sent on that view up to the end of the message's
+`data`; the phone sends `term_ack` with the latest `seq` it applied.
+Past 256 KiB unacknowledged the daemon stops sending and lets the attach
+go; once the phone has acknowledged everything sent, it attaches again
+and sends a fresh `reset` paint instead of the backlog. A size change
+also paints afresh. `seq` keeps counting across those paints and starts
+at zero with each new view, as after a reconnect. A Herdr 1, tmux or
+Sheprd terminal is read as cell screens, as for `term` (every 300 ms,
+and at once and shortly after the phone types), and sent as VT bytes:
+the first paint (the screen alone, no history) with `reset: true` and
+the phone's size, then only the changed spans of changed rows, and
+nothing while the screen is unchanged. Each new paint above (size change,
+catching up) is a full one again. Their history stays on the computer, so
+each paint first switches the phone's emulator to its alternate screen,
+where a swipe sends `term_scroll` instead of scrolling the phone's own,
+empty history. `term_scroll` then does what it does for `term`: Herdr 1
+scrolls the terminal itself, and a tmux or Sheprd view moves through the
+history the computer keeps, stays on its lines as output arrives, and
+shows the live screen again when this phone types. The scrolled screen
+arrives as changes. A pane whose screen cannot be read answers
+`term_unsupported`, and so does a tmux, Sheprd or Herdr 1 terminal on an
+older daemon, so the phone subscribes to `term` instead. On a Herdr 2
+terminal `term_scroll` turns the wheel for a program that reads it, and
+otherwise the phone scrolls its own history.
+
+`data` is base64 in a JSON text frame. Binary frames already carry the
+optional DEFLATE stream of the lists, which the phone inflates frame by
+frame, so raw bytes would need a framing of their own on every transport
+(LAN, relay, Bluetooth); the spike measures base64's cost first. Terminal
+output is never compressed (see `?compress=deflate`).
+
 The daemon sends:
 
 ```json
@@ -366,6 +444,9 @@ The daemon sends:
 {"type": "chat_changes", "pane": "p1", "changes": [{"cursor": {"epoch": "uuid", "seq": 42}, "change": {"change": "append", "id": 7, "text": "…"}}]}
 {"type": "chat_connection", "pane": "p1", "connected": false}
 {"type": "term_screen", "pane": "p2", "columns": 120, "rows": [[{"text": "PASS", "fg": "green", "bold": true}]]}
+{"type": "term_bytes", "pane": "core:t1", "seq": 9, "reset": true, "data": "G1sySmhlbGxv", "columns": 46, "rows": 30}
+{"type": "term_bytes", "pane": "core:t1", "seq": 13, "reset": false, "data": "bW9yZQ=="}
+{"type": "term_unsupported", "pane": "tmux:%1"}
 {"type": "reload", "view": "chat", "pane": "p1"}
 {"type": "error", "message": "no such chat", "view": "chat", "pane": "p1"}
 {"type": "bye", "reason": "revoked"}
@@ -381,7 +462,9 @@ The daemon sends:
 
 - A subscription answers at once with the current state: `home`; for a
   chat, `chat_resumed` when `since` equals the chat's cursor, otherwise
-  `chat_snapshot`; for a terminal, `term_screen`.
+  `chat_snapshot`; for a terminal, `term_screen`; for a `term_attach`,
+  a `term_bytes` with `reset`, which carries the `columns` and `rows` its
+  paint is for (live chunks leave them out).
 - `home` is sent whole after each burst of changes, gathered 400 ms, and
   never for streamed text alone. To a phone that subscribed with
   `changes`, each after the first is a `home_changes` instead: `home`
@@ -449,6 +532,9 @@ app learns the pane it should open:
   creation, which is kept ten minutes once it ends; a device runs at most
   four at once. The phone checks every half second. An older computer
   answers 404, and the phone waits on `POST /api/v2/workspaces` instead.
+  When `GET /api/v2/new` advertises `issue_tasks`, an issue worktree can
+  include a [task reference](mobile-projects.md#creation-and-recovery) and
+  recover a lost acknowledgement by polling the client-selected ID.
 - `PUT /api/v2/new/recent` takes what the New Workspace form just made a
   workspace with, `{"folder", "project", "start", "opens", "agent",
   "least_busy"}`, where `start` is `folder`, `new_branch`, `branch`, `pull`,
@@ -476,12 +562,15 @@ app learns the pane it should open:
   the agent can take up to 30 s. A refusal, such as a busy agent or one
   Herdr reports no session for, is a `409` whose `error` the phone shows;
   every refusal comes before the agent is touched, and leaves it running.
-- `POST /api/v2/chat/{pane}/summarize` asks Claude, run once on its own,
-  where the chat stands, from the end of its transcript, whatever the
-  chat's agent: Codex and Gemini cannot run without tools or MCP servers.
-  Claude runs with no tools, no MCP server, only the user's own settings,
-  and no saved session, in a fresh private folder and its own process
-  group, which ends with it; it is stopped after 90 s. Nothing reaches the
+- `POST /api/v2/chat/{pane}/summarize` asks an isolated agent to summarize the end
+  of the transcript. Codex chats try Codex first with no file access, project
+  instructions, shell, user configuration, or MCP servers. If it is missing,
+  fails, or gives no answer, Claude gets the same excerpt. Other chats use
+  Claude directly. Claude runs without tools or MCP servers and reads only
+  user settings. Each run uses a fresh private folder, saves no session,
+  and ends its process group on exit. A 90 s timeout stops the request
+  without fallback. A failure names the agent and can report an API status
+  or recovery step without exposing raw output. Nothing reaches the
   chat itself. It answers `202` at once, or `400` when nothing was said yet or three summaries are
   already running, and the result reaches every phone as the chat's
   `summary.row_summary` on `home`: `{"state": "pending", "since_ms"}`,
@@ -542,7 +631,9 @@ app learns the pane it should open:
   A prompt over 256 KiB, an unknown agent, a folder not offered, or an
   invalid branch is answered 400 before anything is created.
 
-A workspace's changes and its pull request's checks are read-only. Sheprd
+The original comparison and checks endpoints remain read-only. See
+[Git from Changes](mobile-git.md) for the optional guarded workflow.
+Sheprd
 works them out while it is open and lists the workspace; otherwise (Sheprd
 closed, a Herdr 2 workspace it does not list, or any workspace on a host)
 the daemon asks Git in the workspace's listed folder itself
@@ -560,6 +651,45 @@ the daemon asks Git in the workspace's listed folder itself
   "truncated": false}`. `path` must be one the list gave; anything else
   answers 404, so a phone cannot read other files. At most 3,000 lines,
   512 KiB, and 500 characters a line; `truncated` says lines were cut.
+- `POST /api/v2/workspaces/{workspace}/changes/commit` with `{"message"}`
+  stages everything (`git add -A`) and commits it in the workspace's
+  checkout, and `POST /api/v2/workspaces/{workspace}/changes/push` pushes
+  the workspace's branch to `origin`. Both answer `{"message"}`, such as
+  `Committed 1a2b3c4 Fix the title`. The daemon runs them itself with
+  `sheprd-vcs`, the code the desktop runs, so hooks run and a push uses
+  this computer's Git credentials. They work only in a workspace the
+  daemon lists that is on a branch, and run one at a time per checkout:
+  - a second change in the same checkout answers 429. The claim is a lock
+    file in the checkout's Git folder (`sheprd_vcs::git::claim`), so it
+    holds across every folder of the checkout and across processes, such as
+    `sheprd-remote-control call`. The desktop's own commits and pushes wait
+    up to 30 seconds for it, and every checkpoint restore, the desktop's or
+    the phone's, holds it: the phone's in the daemon, the desktop dialog's in
+    its script (Perl or `flock`; a host with neither refuses the restore);
+  - a workspace whose folder is no longer on its listed branch answers 409,
+    so a stale listing never writes another worktree;
+  - an empty message, or one over 4,096 bytes, answers 400;
+  - nothing to commit, a failing hook, or a rejected push answers 409 with
+    Git's words.
+
+  The demo runs no Git. These are step 1 of
+  `docs/hosts-without-ssh-plan.md`.
+- `GET /api/v2/workspaces/{workspace}/checkpoints` answers `{"checkpoints":
+  [{"id", "created", "label", "branch"?, "files", "additions",
+  "deletions"}]}`, newest first. `POST` to the same path with
+  `{"label"?}` takes one and answers `{"id"}`, or `{"id": null}` when
+  nothing changed since the last. `POST
+  .../checkpoints/{id}/restore` puts the checkout back to `id`. It first
+  takes a checkpoint of the current state, so a restore can be undone.
+
+  They use the same scripts and refs as the desktop's checkpoints dialog
+  (`sheprd_vcs::checkpoint::direct`), and share Commit's one-change-per-
+  checkout rule. Local checkpoint scripts require a Linux or macOS host.
+  Other hosts answer 409 for checkpoint operations. On supported hosts:
+  - an unknown `id` answers 404;
+  - a checkpoint from another branch, or a merge or rebase in progress,
+    answers 409;
+  - a label of more than 200 bytes or more than one line answers 400.
 - `GET /api/v2/workspaces/{workspace}/checks` answers `{"number"?, "checks":
   [{"name", "state", "job"?, "url"?}]}` from the desktop's pull request
   cache, so it is as fresh as the desktop's last lookup. Only Sheprd signs
@@ -726,9 +856,14 @@ and TXT `v=1`, `fp=` the fingerprint's first 16 hex, and `pairing=1`
 while a pairing dialog is open (`0` otherwise).
 - On macOS, `sheprd-nearby` registers it through the system's DNS-SD while
   the dialog is open. A second mDNS responder beside mDNSResponder (the
-  daemon's `mdns-sd`) is invisible to browsers on the same Mac and
-  contends for its host name, so the daemon does not advertise there.
-- On Linux and Windows, the daemon advertises with `mdns-sd`.
+  daemon's `mdns-sd`) is invisible to browsers on the same Mac, so the
+  daemon does not advertise there.
+- On Linux and Windows, the daemon advertises with `mdns-sd`, under a host
+  name of its own, `HOST-sheprd.local`, so it never contends with the
+  system's responder for `HOST.local`. The certificate lists both names. It
+  publishes the LAN interfaces' addresses only: none of a virtual machine,
+  container, or VPN interface (a Linux bridge with a physical port counts as
+  LAN), and no link-local ones, which need a scope ID.
 - `--no-bonjour` turns the daemon's advertising off.
 
 Shared vectors (`Fixtures/nearby/*.json`) fix every key and nonce and
@@ -1271,7 +1406,7 @@ A `ios-testflight` job in `.github/workflows/ios.yml` builds and uploads on
 every push to `main` that touches `ios/**` or the v2 fixtures, and on each
 release tag; pull requests run only `ios-test` and the unsigned build.
 
-- The upload runs on GitHub's `xcode-27` runner (macOS 27, Xcode 27), never on our own Macs, since it imports signing keys; the tests and unsigned build use our macOS 27 runners (`CI_MACOS_RUNNER`) for members' code. App Store Connect requires the iOS 27 SDK from April 2027, and both jobs fail on an older one.
+- The upload runs on GitHub's `xcode-27` runner (macOS 27, Xcode 27), never on our own Macs, since it imports signing keys; the tests and unsigned build use it too, or our macOS 27 runners for members' code when `CI_IOS_RUNNER` names them. App Store Connect requires the iOS 27 SDK from April 2027, and both jobs fail on an older one.
 - `xcodegen`, then `xcodebuild archive` with automatic signing through an
   App Store Connect API key (`-allowProvisioningUpdates
   -authenticationKeyPath ... -authenticationKeyID ... -authenticationKeyIssuerID ...`),

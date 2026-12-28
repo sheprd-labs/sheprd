@@ -11,6 +11,28 @@ run-moonframe *args:
     cargo build --locked --release -p sheprd-acp -p sheprd-automate --target-dir target/moonframe
     SHEPRD_MOONFRAME=1 cargo run --locked --release -p sheprd-gpui --features moonframe-studio --target-dir target/moonframe -- {{args}}
 
+# In your own settings, the unfinished layouts too; undo with
+# `sheprd config unset window_layouts`. The names are read from the shell, so a
+# new layout is included. Needs a sheprd that knows `window_layouts`: while the
+# installed one is older, `just all-layouts target/release/sheprd`.
+# Offer every built-in window layout in the Moonframe window's switcher.
+all-layouts sheprd="sheprd":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    layouts=$(sed -n '/^local LAYOUTS = {/,/^}/s/.*{ id = "\([a-z_]*\)".*/\1/p' crates/sheprd-gpui/moonframe/app/main.luau \
+        | sed 's/^settled_stream$/agent-view/; y/_/-/; s/.*/"&"/' | paste -sd, -)
+    [ -n "$layouts" ] || { echo "No layouts found in main.luau" >&2; exit 1; }
+    "{{sheprd}}" config set window_layouts "[$layouts]"
+
+# Development only. Like run-moonframe, uses the normal profile and daemon.
+run-moondata *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    MOONFRAME_ROOT=$(python3 -I -B crates/sheprd-gpui/moonframe/moonframe_root.py)
+    export MOONFRAME_ROOT SHEPRD_MOONFRAME=1
+    cargo build --locked -p sheprd-acp -p sheprd-automate
+    exec cargo run --locked -p sheprd-gpui --features moondata -- {{args}}
+
 # Launch the bundle so macOS reads Sheprd's identity and privacy declarations.
 run *args:
     #!/usr/bin/env bash
@@ -61,12 +83,12 @@ lint:
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
     cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
 
-test:
-    cargo test --locked --workspace
-    cargo test --locked --workspace --all-features
+# Nextest gives each test a process. Cargo runs the doctests separately.
+test: nextest
+    cargo test --locked --workspace --doc
+    cargo test --locked --workspace --all-features --doc
 
-# The same suites under cargo-nextest, a process per test (see .config/nextest.toml).
-# Doctests do not run here; `just test` remains the CI gate.
+# Run just the nextest suites, optionally filtered.
 nextest *args:
     cargo nextest run --locked --workspace {{args}}
     cargo nextest run --locked --workspace --all-features {{args}}
@@ -202,13 +224,13 @@ bundle profile="release" features="":
     esac
     app=target/{{profile}}/Sheprd.app
     cargo build --locked $flags --target-dir target -p sheprd-gpui --features "{{features}}" -p sheprd-acp
-    cargo build --locked $flags --target-dir target -p sheprd-automate -p sheprd-notify -p sheprd-remote-control
+    cargo build --locked $flags --target-dir target -p sheprd-automate -p sheprd-notify -p sheprd-remote-control -p sheprd-vm -p sheprd-machine-broker -p sheprd-vm-menubar
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     # Replace the executables rather than rewrite them in place: macOS keeps
     # a signed file's old signature with its inode, so reading the rewritten
     # pages kills the reader, and a chat still running the old sheprd-acp
     # keeps its own copy.
-    rm -f "$app/Contents/MacOS/sheprd" "$app/Contents/MacOS/sheprd-acp" "$app/Contents/MacOS/sheprd-automate" "$app/Contents/MacOS/sheprd-remote-control" "$app/Contents/MacOS/sheprd-notify" "$app/Contents/MacOS/sheprd-nearby"
+    rm -f "$app/Contents/MacOS/sheprd" "$app/Contents/MacOS/sheprd-acp" "$app/Contents/MacOS/sheprd-automate" "$app/Contents/MacOS/sheprd-remote-control" "$app/Contents/MacOS/sheprd-notify" "$app/Contents/MacOS/sheprd-nearby" "$app/Contents/MacOS/sheprd-machine-broker"
     cp target/{{profile}}/sheprd "$app/Contents/MacOS/sheprd"
     # The automation daemon, found beside the app's executable.
     cp target/{{profile}}/sheprd-automate "$app/Contents/MacOS/sheprd-automate"
@@ -219,6 +241,26 @@ bundle profile="release" features="":
     cp target/{{profile}}/sheprd-remote-control "$app/Contents/MacOS/sheprd-remote-control"
     # Notifications post from the sheprd-notify beside it while it is closed.
     cp target/{{profile}}/sheprd-notify "$app/Contents/MacOS/sheprd-notify"
+    # Optional external MCP broker daemon, started only when enabled in Settings.
+    cp target/{{profile}}/sheprd-machine-broker "$app/Contents/MacOS/sheprd-machine-broker"
+    codesign --force --sign - "$app/Contents/MacOS/sheprd-machine-broker"
+    # Virtual machines run in the sheprd-vm service, in a bundle of its own.
+    # Virtualization refuses a process without the entitlement.
+    vm="$app/Contents/Helpers/SheprdVM.app"
+    rm -rf "$vm"
+    mkdir -p "$vm/Contents/MacOS"
+    cp target/{{profile}}/sheprd-vm "$vm/Contents/MacOS/sheprd-vm"
+    cp assets/macos/SheprdVM-Info.plist "$vm/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string so.pen.herdr-gpui.dev.vm "$vm/Contents/Info.plist"
+    codesign --force --sign - --entitlements assets/macos/SheprdVM.entitlements "$vm"
+    # Optional macOS VM menu bar helper (LSUIElement, zero host permissions);
+    # reuses Sheprd.app's SheprdVM.app and sheprd-machine-broker.
+    menubar="$app/Contents/Helpers/SheprdVMMenuBar.app"
+    rm -rf "$menubar"
+    mkdir -p "$menubar/Contents/MacOS"
+    cp target/{{profile}}/sheprd-vm-menubar "$menubar/Contents/MacOS/sheprd-vm-menubar"
+    cp assets/macos/SheprdVMMenuBar-Info.plist "$menubar/Contents/Info.plist"
+    codesign --force --sign - "$menubar"
     # Bluetooth pairing and presence run the Swift helper beside it; without
     # it the app pairs over the network only.
     xcrun swiftc -O -swift-version 6 macos/sheprd-nearby/main.swift macos/sheprd-nearby/Framing.swift \
@@ -230,6 +272,7 @@ bundle profile="release" features="":
     xcrun swiftc -O -swift-version 6 -module-name SheprdShare -parse-as-library \
         -Xlinker -e -Xlinker _NSExtensionMain \
         -framework AppKit -framework SwiftUI -framework Foundation -framework UniformTypeIdentifiers \
+        ios/SheprdRemoteCore/Sources/SheprdRemoteCore/Live/BranchProposal.swift \
         macos/sheprd-share/Models.swift macos/sheprd-share/ControlSocket.swift \
         macos/sheprd-share/ShareViewController.swift macos/sheprd-share/ShareView.swift \
         -o "$share_appex/Contents/MacOS/SheprdShare"
@@ -277,9 +320,37 @@ bundle profile="release" features="":
     # The linker's ad-hoc signature names the bare executable and binds no
     # Info.plist, so services that trust the bundle ID refuse the app:
     # notification authorization fails without a prompt. Ad-hoc sign the
-    # assembled bundle so its identity is so.pen.herdr-gpui.dev. Machine tabs
-    # need the entitlements: Virtualization refuses a process without its own.
+    # assembled bundle so its identity is so.pen.herdr-gpui.dev. Making a
+    # virtual Mac needs the entitlements: the app itself installs macOS.
     codesign --force --sign - --entitlements assets/macos/Sheprd.entitlements "$app"
+
+# Bundle the standalone macOS VM menu bar app (`SheprdVMMenuBar.app`, LSUIElement)
+# alongside `sheprd-machine-broker`, with zero host Accessibility/Screen Recording permissions.
+bundle-vm-menubar profile="release":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
+    case "{{profile}}" in
+        release) flags="--release" ;;
+        debug) flags="" ;;
+        *) echo "Unknown profile: {{profile}} (release or debug)" >&2; exit 2 ;;
+    esac
+    cargo build --locked $flags --target-dir target -p sheprd-vm-menubar -p sheprd-machine-broker -p sheprd-vm
+    bash scripts/build-machine-agent.sh "target/{{profile}}/MachineAgent.img"
+    rm -rf "target/{{profile}}/SheprdVMMenuBar.app"
+    bash scripts/release/package-vm-menubar.sh --ad-hoc-sign 0.1.0 \
+        "target/{{profile}}/sheprd-vm-menubar" \
+        "target/{{profile}}/sheprd-machine-broker" \
+        "target/{{profile}}/sheprd-vm" \
+        "target/{{profile}}/MachineAgent.img" \
+        "target/{{profile}}"
+
+# Build and launch the standalone macOS VM menu bar app.
+run-vm-menubar *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{just_executable()}} bundle-vm-menubar release
+    exec target/release/SheprdVMMenuBar.app/Contents/MacOS/sheprd-vm-menubar {{args}}
 
 # Link the actual optimized application and exercise its CLI without a desktop.
 test-build: build-release
@@ -306,6 +377,15 @@ check-mobile-tokens:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_mobile_tokens.py
     python3 scripts/mobile-tokens.py --check
 
+# Check that the phones' terminal themes match assets/themes.
+check-terminal-themes:
+    python3 scripts/test_terminal_themes.py
+    python3 scripts/terminal-themes.py --check
+
+# Regenerate the phones' terminal themes from assets/themes.
+terminal-themes:
+    python3 scripts/terminal-themes.py
+
 # Regenerate the iOS and Android design tokens from design/mobile-tokens.json.
 mobile-tokens:
     python3 scripts/mobile-tokens.py
@@ -329,6 +409,11 @@ ios-generate:
 ios-fleet-ffi:
     sh ios/tools/build-fleet-ffi.sh
 
+# libghostty-vt for the Labs terminal renderer (ios/tools/build-ghostty-vt.sh).
+# Optional: without it the app builds and the renderer says it is not built.
+ios-ghostty-vt:
+    sh ios/tools/build-ghostty-vt.sh
+
 # Swift package tests, against the fixtures the daemon's Rust tests write.
 ios-test: ios-fleet-ffi
     PYTHONDONTWRITEBYTECODE=1 python3 ios/tools/test_next_build.py
@@ -342,7 +427,7 @@ ios-build: ios-fleet-ffi ios-generate
     cd ios && xcodebuild -project SheprdRemote.xcodeproj -scheme SheprdRemote -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
 
 # Archive and upload to TestFlight, taking the key from `pass` when unset.
-ios-testflight: ios-fleet-ffi
+ios-testflight: ios-fleet-ffi ios-ghostty-vt
     #!/usr/bin/env bash
     set -euo pipefail
     # CI sets these from the `testflight` environment's secrets; here what
@@ -422,6 +507,9 @@ ios-ota-key *flags:
 # Build Sheprd for the team's devices and share it with paired phones, to
 # install over the air through a relay that serves install links.
 ios-ota: ios-fleet-ffi
+    # The Labs terminal renderer when Zig 0.16 is here; otherwise the build
+    # still installs and that renderer says it is not built.
+    sh ios/tools/build-ghostty-vt.sh || echo "warning: libghostty-vt not built; the Labs terminal renderer stays off" >&2
     sh ios/tools/ota.sh
 
 # Render the native screen mockups in a headless simulator.
@@ -442,8 +530,9 @@ android-fleet-ffi:
 android-test:
     cd android && ./gradlew :core-tunnel:test :core-model:test :core-nearby:test :core-relay:test :core-terminal:test :core-github:test :core-voice:test :core-fleet-log:test :core-luau:test
 
-# Assemble the Android direct (sideload / OTA) debug APK.
-android-build:
+# Assemble the Android direct (sideload / OTA) debug APK, with the Rust
+# library that draws chat diagrams and replays the fleet log.
+android-build: android-fleet-ffi
     cd android && ./gradlew :app:assembleDirectDebug
 
 # Reads the `pass` entry ANDROID_DEBUG_KEY_PASS_ENTRY (default
@@ -486,7 +575,7 @@ android-debug-key *flags:
 
 # Build the Android direct APK and share it with paired phones for over-the-air
 # install (encrypted in-app download + temporary relay install page).
-android-ota:
+android-ota: android-fleet-ffi
     bash android/tools/ota.sh
 
 test-mockup-wait:
@@ -495,8 +584,18 @@ test-mockup-wait:
 test-pr-closure:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_close_low_confidence_prs.py
 
+test-main-fix:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_main_fix.py
+
+# Uses the GitHub CLI's sign-in when there is one, since anonymous API calls
+# are limited to 60 an hour.
+#
+# Print app downloads from GitHub Releases by platform.
+download-stats:
+    @GH_TOKEN="${GH_TOKEN:-$(gh auth token 2>/dev/null)}" python3 -B website/tools/download_count.py
+
 # Mirrors the `deploy` job of .github/workflows/site.yml from this checkout:
-# generate /docs in a throwaway venv,
+# generate /docs in a throwaway venv, verify and keep the live signed mobile feeds,
 # then upload website/site with no Netlify build. It refuses a dirty tree or
 # a commit not on origin/main unless given `--allow-unpublished`;
 # `--dry-run` does everything but the upload. Needs the `netlify` CLI, logged
@@ -538,7 +637,13 @@ site-deploy *flags:
     python3 -m venv "$venv"
     PIP_DISABLE_PIP_VERSION_CHECK=1 "$venv/bin/pip" install --quiet --require-hashes -r website/requirements.txt
     "$venv/bin/python" website/tools/docs.py
+    python3 -B website/tools/download_redirects.py website/site/_redirects || \
+        python3 -B website/tools/download_redirects.py --preserve website/site/_redirects
+    python3 -B website/tools/download_count.py website/site/downloads.json || \
+        python3 -B website/tools/download_count.py --preserve website/site/downloads.json
+    python3 -B website/tools/preserve_changelogs.py
     test -f website/site/docs/index.html || { echo "error: website/site/docs/index.html was not generated" >&2; exit 1; }
+    test -f website/site/_redirects || { echo "error: website/site/_redirects was not generated" >&2; exit 1; }
     if [ -e website/site/relays.json.sig ]; then
         echo "Removing website/site/relays.json.sig: only CI signs the relay list." >&2
         rm -f website/site/relays.json.sig
@@ -620,7 +725,11 @@ test-relays:
 test-announcements:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_announcements.py
 
-ci: format-check check-file-size check-sorted check-i18n check-mobile-tokens check-artwork lint test test-mockup-wait test-pr-closure test-relay-deploy test-push-relay-deploy test-relays test-announcements
+# The share viewer's Markdown and sandboxed Luau WASM runtime tests.
+test-share-viewer-js:
+    node --test scripts/test-share-viewer-markdown.mjs scripts/test-share-viewer-luau.mjs scripts/test-share-viewer-tools.mjs
+
+ci: format-check check-file-size check-sorted check-i18n check-mobile-tokens check-terminal-themes check-artwork lint test test-mockup-wait test-pr-closure test-main-fix test-relay-deploy test-push-relay-deploy test-relays test-announcements test-share-viewer-js
 
 # Tools are listed in scripts/setup-ci.sh; Docker for lint-linux is only checked.
 # Install the tools local CI-equivalent runs need, on macOS or Ubuntu.

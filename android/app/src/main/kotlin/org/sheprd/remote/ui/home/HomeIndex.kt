@@ -14,13 +14,21 @@ internal fun sectionHeaderKey(section: AgentSort.Section): String = "header:${se
  * each header and row its place in the list, which has [leading] items above
  * the first header, and what to call it. Folded sections show no rows.
  */
-internal class HomeIndex(sections: List<AgentSort.Section>, isFolded: (AgentSort.Section) -> Boolean, leading: Int) {
+internal class HomeIndex(
+    sections: List<AgentSort.Section>,
+    isFolded: (AgentSort.Section) -> Boolean,
+    leading: Int,
+    recap: Boolean = false,
+) {
     val parts: List<EdgeIndex.Part>
+    /** Keep Favorites and Needs you above the recap, even when folded. */
+    val recapAfterSection = if (recap) sections.lastOrNull { it.id == "starred" || it.id == "needs_you" }?.id else null
     private val items = HashMap<String, Int>()
     private val labels = HashMap<String, EdgeIndexLabel>()
 
     init {
         var item = leading
+        if (recap && recapAfterSection == null) item++
         parts = sections.map { section ->
             val header = sectionHeaderKey(section)
             val count = section.items.size
@@ -35,7 +43,7 @@ internal class HomeIndex(sections: List<AgentSort.Section>, isFolded: (AgentSort
                     labels[row.id] = EdgeIndexLabel(section.title, row.indexTitle, row.indexStatus)
                     EdgeIndex.Row(row.id, row.indexStatus)
                 },
-            )
+            ).also { if (section.id == recapAfterSection) item++ }
         }
     }
 

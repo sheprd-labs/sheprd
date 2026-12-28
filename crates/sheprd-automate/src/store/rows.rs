@@ -4,10 +4,10 @@
 use super::count;
 use rusqlite::Row;
 use sheprd_automation::report::{
-    Reason, RunInput, RunState, ScriptCaps, StepState, Terminals, Tokens, TriggerStatus,
+    Reason, RunHook, RunInput, RunState, ScriptCaps, StepState, Terminals, Tokens, TriggerStatus,
 };
 
-pub(super) const RUN_COLUMNS: &str = "id, path, name, trigger, trigger_name, reason, scheduled, hash, started_at, finished_at, state, detail, steps, input";
+pub(super) const RUN_COLUMNS: &str = "id, path, name, trigger, trigger_name, reason, scheduled, hash, started_at, finished_at, state, detail, steps, input, hook";
 pub(super) const STEP_COLUMNS: &str = "run, position, kind, summary, started_at, finished_at, state, exit, log_tail, worktree, pane, cpu_ms, peak_memory, terminals";
 pub(super) const AGENT_COLUMNS: &str = "run, position, path, harness, pane, cwd, started_at, done_at, \
      input, output, cache_read, cache_write, cpu_ms, peak_memory, sampled_at, terminals, \
@@ -102,6 +102,8 @@ pub struct RunRow {
     pub steps: u32,
     /// What a person started it for (`run-now --pane` or `--space`).
     pub input: Option<RunInput>,
+    /// The webhook delivery it was started for.
+    pub hook: Option<RunHook>,
 }
 
 impl RunRow {
@@ -121,6 +123,9 @@ impl RunRow {
             detail: row.get(11)?,
             steps: u32::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
             input: input_from_column(row.get(13)?),
+            hook: row
+                .get::<_, Option<String>>(14)?
+                .and_then(|text| serde_json::from_str(&text).ok()),
         })
     }
 }
@@ -255,7 +260,13 @@ impl RequestKind {
                 trigger,
                 input,
             } => (
-                "run-now",
+                // Older daemons ignore unfamiliar request kinds. They must
+                // never interpret a guarded selection as a plain path.
+                if input.as_ref().is_some_and(|i| i.confirmed.is_some()) {
+                    "run-confirmed-space"
+                } else {
+                    "run-now"
+                },
                 Some(path.clone()),
                 trigger.clone(),
                 input_column(input.as_ref()),
@@ -281,6 +292,19 @@ impl Request {
             row.get::<_, Option<String>>(2)?,
             row.get::<_, Option<String>>(3)?,
         ) {
+            ("run-confirmed-space", Some(path), trigger) => {
+                let Some(input) = input_from_column(row.get(5)?) else {
+                    return Ok(None);
+                };
+                if input.confirmed.is_none() {
+                    return Ok(None);
+                }
+                RequestKind::RunNow {
+                    path,
+                    trigger,
+                    input: Some(input),
+                }
+            }
             ("run-now", Some(path), trigger) => RequestKind::RunNow {
                 path,
                 trigger,
@@ -308,6 +332,7 @@ pub(crate) fn reason_name(reason: Reason) -> &'static str {
         Reason::Manual => "manual",
         Reason::Commit => "commit",
         Reason::PullRequest => "pull-request",
+        Reason::Webhook => "webhook",
     }
 }
 
@@ -317,6 +342,7 @@ pub(crate) fn reason_from_name(name: &str) -> Reason {
         "late" => Reason::Late,
         "commit" => Reason::Commit,
         "pull-request" => Reason::PullRequest,
+        "webhook" => Reason::Webhook,
         _ => Reason::Manual,
     }
 }

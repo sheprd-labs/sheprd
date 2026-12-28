@@ -1,6 +1,7 @@
 #!/bin/sh
 # Regenerate the static guest assets embedded in the native relay binary.
 # Pass --css-only to rebuild viewer.css with Tailwind without rebuilding WASM.
+# Pass --luau to also rebuild the Emscripten Luau WASM runtime (requires em++).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -21,6 +22,12 @@ if [ "${1:-}" = "--css-only" ]; then
     exit 0
 fi
 
+if [ "${1:-}" = "--luau" ]; then
+    sh scripts/build-share-luau.sh
+    build_css
+    exit 0
+fi
+
 bindgen=${WASM_BINDGEN:-wasm-bindgen}
 required=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
 if [ "$("$bindgen" --version)" != "wasm-bindgen $required" ]; then
@@ -31,8 +38,9 @@ target=wasm32-unknown-unknown
 # Keep developer-specific paths out of panic locations in the distributed binary.
 root=$(pwd)
 registry=${CARGO_HOME:-$HOME/.cargo}/registry/src
+checkouts=${CARGO_HOME:-$HOME/.cargo}/git/checkouts
 sysroot=$(rustc --print sysroot)
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$root=/src --remap-path-prefix=$registry=/registry --remap-path-prefix=$sysroot=/rust"
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$root=/src --remap-path-prefix=$registry=/registry --remap-path-prefix=$checkouts=/git --remap-path-prefix=$sysroot=/rust"
 cargo build --locked --release --target "$target" -p sheprd-share-viewer
 output=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 "$bindgen" --target web --no-typescript --out-name guest \

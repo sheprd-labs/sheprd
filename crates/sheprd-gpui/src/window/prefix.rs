@@ -79,6 +79,7 @@ impl SheprdWindow {
             typed.find_unheld(|keystroke| self.bound(keystroke, false), held)
         };
         if !armed {
+            let key = typed.keystroke();
             match bound {
                 Some(Bound::Prefix) => {
                     self.prefix_armed = true;
@@ -86,8 +87,32 @@ impl SheprdWindow {
                     cx.notify();
                 }
                 Some(Bound::Custom(id, action)) => {
+                    // Only the focused composer owns these direct keys.
+                    // Keep the daemon binding available in terminals.
+                    if crate::actions::history_key(key)
+                        && self.chats.panes().any(|pane| {
+                            pane.composer
+                                .as_ref()
+                                .is_some_and(|input| input.read(cx).focus.is_focused(window))
+                        })
+                    {
+                        return;
+                    }
                     cx.stop_propagation();
                     self.invoke_custom_command(&id, action, cx);
+                }
+                // Unbound F10 opens the menu even in hosted fields. Prefixes
+                // and custom commands above, pane keys and GPUI bindings win.
+                None if crate::menus::IN_WINDOW
+                    && key.key == "f10"
+                    && key.modifiers == gpui::Modifiers::default()
+                    && self.menu.page.is_none()
+                    && !self.keymap().holds_directly(key) =>
+                {
+                    let compact = self.menu.application_bar.compact();
+                    self.open_application_menu((!compact).then_some(0), window, cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
                 }
                 Some(Bound::Chord(_)) | None => {}
             }

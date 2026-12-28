@@ -28,6 +28,34 @@ import Testing
             == ActionButton(label: "Open", url: "https://e.x"))
     }
 
+    @Test func anExpiringButtonNamesWhenItsLinkStops() throws {
+        let button = try #require(ActionButton(line: "::button[Install](https://e.x/ota){expires=2026-12-11T18:42:05Z}"))
+        #expect(button.url == "https://e.x/ota")
+        #expect(button.expires == Date(timeIntervalSince1970: 1_797_014_525))
+        #expect(!button.expired(at: Date(timeIntervalSince1970: 1_797_014_524)))
+        #expect(button.expired(at: Date(timeIntervalSince1970: 1_797_014_525)))
+        #expect(ActionButton(line: "::button[Leap](https://e.x){expires=2000-02-29T00:00:00Z}")?.expires
+            == Date(timeIntervalSince1970: 951_782_400))
+        #expect(ActionButton(line: "::button[Open](https://e.x)")?.expired(at: .distantFuture) == false)
+        #expect(ActionButton.labels(in: "Ready: ::button[Install](https://e.x){expires=2026-12-11T18:42:05Z} now")
+            == "Ready: Install now")
+    }
+
+    @Test func aMalformedExpiryIsNotAButton() {
+        for line in [
+            "::button[Open](https://e.x){expires=2026-12-11T18:42:05}",
+            "::button[Open](https://e.x){expires=2026-12-11 18:42:05Z}",
+            "::button[Open](https://e.x){expires=2026-02-30T00:00:00Z}",
+            "::button[Open](https://e.x){expires=2026-13-01T00:00:00Z}",
+            "::button[Open](https://e.x){expires=1969-12-31T23:59:59Z}",
+            "::button[Open](https://e.x){expires=+026-12-11T18:42:05Z}",
+            "::button[Open](https://e.x){until=2026-12-11T18:42:05Z}",
+            "::button[Open](https://e.x) {expires=2026-12-11T18:42:05Z}",
+        ] {
+            #expect(ActionButton(line: line) == nil, "\(line)")
+        }
+    }
+
     @Test func otherLinesAreNotButtons() {
         let lines = [
             "    ::button[Open](https://e.x)", // four spaces is code
@@ -116,7 +144,7 @@ import Testing
     }
 
     @Test func aButtonToALinkProseRefusesShowsAsTheLinkText() {
-        for url in ["javascript:alert`1`", "file:///etc/hosts", "tel:123", "x-app://open"] {
+        for url in ["javascript:alert`1`", "file://other-host/etc/hosts", "tel:123", "x-app://open"] {
             let message = AgentMessage.parse("Done.\n::button[Open](\(url))")
             #expect(message.buttons.isEmpty, "\(url)")
             guard case let .markdown(blocks) = message.parts.first, case let .paragraph(text) = blocks.first else {
@@ -128,6 +156,10 @@ import Testing
             #expect(InlineMarkdown.attributed(text).runs.allSatisfy { $0.link == nil })
             #expect(InlineMarkdown.plain(text) == "Done.\nOpen")
         }
+        // Local file URLs are also refused for buttons and fall back to a prose file link.
+        let fileButton = AgentMessage.parse("Done.\n::button[Open](file:///etc/hosts)")
+        #expect(fileButton.buttons.isEmpty)
+        #expect(fileButton.parts == [.markdown([.paragraph("Done.\n[Open](file:///etc/hosts)")])])
         // A refused one does not count toward the cap or split a row.
         #expect(shape("::button[A](https://e.x/a)\n::button[B](file:///b)\n::button[C](https://e.x/c)")
             == ["buttons:A", "text:[B](file:///b)", "buttons:C"])

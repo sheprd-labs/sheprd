@@ -21,11 +21,13 @@ mod phone;
 mod rail;
 mod remote;
 mod reviews;
+mod secret;
 mod settings;
 mod share;
 mod spaces;
 mod suggest;
 mod tabs;
+mod traces;
 mod work;
 
 #[cfg(feature = "mockup")]
@@ -363,6 +365,11 @@ pub(crate) fn status(error: &crate::Error) -> u8 {
         // or not a token is the caller's to fix.
         crate::Error::ListenToken(crate::control::listen_token::Error::Read(_)) => exit::REFUSED,
         crate::Error::ListenToken(_) => exit::USAGE,
+        // So for an update password.
+        crate::Error::UpdatePassword(crate::control::update_password::Error::Read(_)) => {
+            exit::REFUSED
+        }
+        crate::Error::UpdatePassword(_) => exit::USAGE,
         // So for a pairing link.
         crate::Error::LinkInput(crate::control::link_input::Error::Read(_)) => exit::REFUSED,
         crate::Error::LinkInput(_) => exit::USAGE,
@@ -409,13 +416,15 @@ fn chat_pull_requests_status(error: &crate::chat::pull_requests::Error) -> u8 {
         | Error::Rejected(Rejection::InvalidPullRequest | Rejection::InvalidRailPanel) => {
             exit::USAGE
         }
-        Error::NoPaneChat(_) => exit::NOT_FOUND,
+        Error::NoPaneChat(_) | Error::NoPullRequest => exit::NOT_FOUND,
         Error::Connect(_) => exit::NOT_RUNNING,
-        Error::Timeout => exit::TIMEOUT,
+        Error::Timeout | Error::GitHub(sheprd_client::gh::Error::Timeout) => exit::TIMEOUT,
         Error::Rejected(
             Rejection::Unsupported | Rejection::AgentMissing | Rejection::AgentFixed,
         ) => exit::UNSUPPORTED,
         Error::Closed
+        | Error::GitHub(_)
+        | Error::GitHubAnswer
         | Error::Io(_)
         | Error::NoEndpointDir
         | Error::Open { .. }
@@ -557,6 +566,16 @@ pub(crate) fn run(invocation: Invocation) -> ExitCode {
         }
         #[cfg(feature = "mcp")]
         ControlCommand::Mcp(crate::cli::control::McpCommand::Serve) => return crate::mcp::serve(),
+        #[cfg(feature = "mcp")]
+        ControlCommand::Mcp(crate::cli::control::McpCommand::Gateway) => {
+            return match sheprd_mcp::gateway::forward("external".into()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("sheprd: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         ControlCommand::Lock(crate::cli::control::LockCommand::Hook(hook)) => {
             return locks::hook::run(hook, &context);
         }
@@ -600,6 +619,13 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         ControlCommand::Notes(command) => work::notes(command, context),
         ControlCommand::Library(command) => work::library(command, context),
         ControlCommand::Memory(command) => work::memory(command, context),
+        ControlCommand::Traces(command) => traces::run(command),
+        #[cfg(feature = "mcp")]
+        ControlCommand::Mcp(crate::cli::control::McpCommand::Review { name, action }) => context
+            .act(
+                Request::Ui,
+                crate::control::protocol::app::UiOp::Mcp { name, action },
+            ),
         #[cfg(feature = "mcp")]
         ControlCommand::Mcp(command) => crate::mcp::command(command),
         ControlCommand::Worktree(command) => work::worktree(command, context),
@@ -608,9 +634,7 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         ControlCommand::Feedback { wait } => browser::feedback(wait, context),
         ControlCommand::Checkpoint(command) => work::checkpoint(command, context),
         ControlCommand::Scripts { kind } => work::scripts(kind, context),
-        ControlCommand::Teleport { worktree, host } => {
-            work::teleport(worktree.as_deref(), host, context)
-        }
+        ControlCommand::Teleport(command) => work::teleport(command, context),
         ControlCommand::FanOut(fan_out) => work::fan_out(fan_out, context),
         ControlCommand::Pr(command) => hosts::pr(command, context),
         ControlCommand::Host(command) => hosts::host(command, context),
@@ -628,6 +652,7 @@ pub(crate) fn dispatch(command: ControlCommand, context: &Context) -> crate::Res
         ControlCommand::Automation(command) => hosts::automation(command, context),
         ControlCommand::Remote(command) => remote::remote(command, context),
         ControlCommand::Fleet(command) => fleet::fleet(command, context),
+        ControlCommand::Secret(op) => secret::secret(op, context),
         ControlCommand::Phone(command) => phone::phone(command, context),
         ControlCommand::Share(command) => share::run(command, context),
         ControlCommand::Mod(command) => mods::run(command, context),

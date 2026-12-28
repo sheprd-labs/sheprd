@@ -17,9 +17,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Home
@@ -58,6 +60,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import org.sheprd.model.CreditNeed
+import org.sheprd.model.CreditSuggestion
+import org.sheprd.model.DemoChatCredit
 import org.sheprd.model.DemoLibrary
 import kotlinx.coroutines.launch
 import org.sheprd.model.AgentSort
@@ -65,8 +70,15 @@ import org.sheprd.model.ChatRowState
 import org.sheprd.model.Home
 import org.sheprd.model.LibraryKind
 import org.sheprd.model.HomeRow
+import org.sheprd.remote.ui.chat.ChatCreditLine
+import org.sheprd.remote.ui.chat.ChatCreditSuggestion
+import org.sheprd.remote.ui.chat.CreditFactorPill
 import org.sheprd.remote.ui.chat.NextStepPill
 import org.sheprd.remote.ui.chat.NextStepSuggestions
+import org.sheprd.model.NextSuggestion
+import org.sheprd.remote.ui.chat.PinnedPromptCard
+import org.sheprd.remote.ui.chat.PromptPanel
+import org.sheprd.remote.ui.chat.PromptTitle
 import org.sheprd.remote.ui.design.AccountButton
 import org.sheprd.remote.ui.design.AccountLink
 import org.sheprd.remote.ui.design.AccountPerson
@@ -84,8 +96,9 @@ import org.sheprd.remote.ui.design.CompactSwitch
 import org.sheprd.remote.ui.design.FloatingTab
 import org.sheprd.remote.ui.design.FloatingTabBar
 import org.sheprd.remote.ui.design.IconCircleButton
-import org.sheprd.remote.ui.design.InlineUnreadDot
 import org.sheprd.remote.ui.design.LibraryCard
+import org.sheprd.remote.ui.design.VideoPlayerCard
+import org.sheprd.remote.ui.design.VideoPosterCard
 import org.sheprd.remote.ui.design.LibraryRow
 import org.sheprd.remote.ui.design.LibraryTile
 import org.sheprd.remote.ui.design.Pill
@@ -108,6 +121,7 @@ import org.sheprd.remote.ui.design.StatusBadge
 import org.sheprd.remote.ui.design.StatusGlyph
 import org.sheprd.remote.ui.design.StatusLine
 import org.sheprd.remote.ui.design.StatusRail
+import org.sheprd.remote.ui.design.EditableLabelPill
 import org.sheprd.remote.ui.design.TagPill
 import org.sheprd.remote.ui.design.Toast
 import org.sheprd.remote.ui.design.ToastLead
@@ -146,7 +160,7 @@ internal fun StatusPage() {
             WorkingOrbit(color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    CatalogSection("Status rail · color, then Color Correction") {
+    CatalogSection("Unread rail · color, then Color Correction") {
         Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xl), verticalAlignment = Alignment.CenterVertically) {
             statuses.forEach { StatusRail(it, Modifier.height(36.dp), differentiateWithoutColor = false) }
             StatusRail(Home.AgentStatus.WORKING, Modifier.height(36.dp), dashed = true, differentiateWithoutColor = false)
@@ -177,6 +191,7 @@ internal fun StatusPage() {
         }
     }
     CatalogSection("Pills") {
+        EditableLabelPill("Review", rename = {}, remove = {})
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             TagPill("ios")
             TagPill("urgent")
@@ -193,7 +208,6 @@ internal fun StatusPage() {
             UncommittedMark()
             RepositoryAvatar("sheprd")
             RepositoryAvatar("moonframe", size = Tokens.Size.agentIconLarge)
-            InlineUnreadDot()
         }
     }
 }
@@ -282,6 +296,12 @@ private fun LibrarySection() {
         LibraryCard(items.first(), null, "22:04", onClick = {}, strip = true)
         CatalogCaption("Without a preview, a tile shows the file's type or the kind's glyph.")
     }
+    CatalogSection("Video · poster, player") {
+        VideoPosterCard("Settings tour", onPlay = {}, detail = "Three scenes", size = 68_682_444, lengthMillis = 475_000)
+        VideoPosterCard("Settings tour", onPlay = {}, problem = "This video is no longer on the computer.")
+        VideoPlayerCard("Settings tour", 16f / 9, 133_000, 475_000, playing = true, onToggle = {}, onScrub = {}, onScrubbed = {}, onExpand = {}) {}
+        CatalogCaption("A video in a reply: a poster at rest, the player in its place once tapped.")
+    }
 }
 
 /** Home's groups in one scrolling list under one strip, shown touched until it is used. */
@@ -326,6 +346,53 @@ private fun EdgeIndexExample() {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ControlsPage() {
+    CatalogSection("Turn completion") {
+        val step = org.sheprd.model.EntryKind.ToolEntry("read", status = org.sheprd.model.ToolStatus.COMPLETED,
+            title = "Read retry.ts").toTool()
+        val ended = remember { System.currentTimeMillis() }
+        for (end in listOf(org.sheprd.model.TurnEnd.DONE, org.sheprd.model.TurnEnd.CANCELLED, org.sheprd.model.TurnEnd.FAILED)) {
+            org.sheprd.remote.ui.chat.TurnCompletion(
+                org.sheprd.model.EntryKind.TurnEntry(453_000, end, endedMs = ended), listOf(step),
+            )
+        }
+    }
+    CatalogSection("Review changes") {
+        org.sheprd.remote.ui.chat.ReviewChangesCard(3, 26, 5) {}
+        org.sheprd.remote.ui.chat.ReviewChangesCard(0, 0, 0) {}
+        var hidden by remember { mutableStateOf(false) }
+        org.sheprd.remote.ui.chat.ReviewFilter(hidden, 1, 1,
+            listOf(org.sheprd.model.ChangedFile("retry.ts", added = 10, removed = 3)), 2) { hidden = it }
+    }
+    CatalogSection("Context tray") {
+        org.sheprd.remote.ui.chat.ContextTray(listOf(org.sheprd.model.DraftContext(
+            "sample", "demo", "example", org.sheprd.model.DraftContext.Kind.FILE,
+            "tides.ts", "Studio", first = 7, last = 10,
+        ))) {}
+    }
+    CatalogSection("Files · navigation, selection and editing") {
+        org.sheprd.remote.ui.workspaces.FileBreadcrumb("src/stations") {}
+        org.sheprd.remote.ui.workspaces.SourceSelection(20, 7..10) {}
+        org.sheprd.remote.ui.workspaces.EditorKeys {}
+    }
+    CatalogSection("InboxSelectionBar") {
+        org.sheprd.remote.ui.design.InboxSelectionBar(3, 2, 2, 0, false) {}
+        org.sheprd.remote.ui.design.InboxSelectionBar(0, 0, 0, 2, true) {}
+    }
+    CatalogSection("Browser control") {
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(false, false) {}
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(true, false) {}
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(false, true) {}
+    }
+    CatalogSection("Device control") {
+        org.sheprd.remote.ui.chat.DeviceCount(2)
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(false, false, device = true) {}
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(true, false, device = true) {}
+        org.sheprd.remote.ui.workspaces.BrowserControlBar(false, true, device = true) {}
+    }
+    CatalogSection("MorningBulb") {
+        org.sheprd.remote.ui.design.MorningBulb("1 needs attention · 1 ready to merge", false, true, {}, {})
+        org.sheprd.remote.ui.design.MorningBulb("1 ready to merge", true, false, {}, {})
+    }
     CatalogSection("Buttons") {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m), verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
             SheprdButton("Pair", onClick = {})
@@ -341,6 +408,16 @@ internal fun ControlsPage() {
             IconCircleButton(Icons.Rounded.Mic, "Dictate", onClick = {})
             IconCircleButton(Icons.Rounded.Stop, "Stop", onClick = {}, role = ButtonRole.DESTRUCTIVE)
         }
+    }
+    CatalogSection("MergeMethodPicker") {
+        org.sheprd.remote.ui.design.MergeMethodPicker(
+            org.sheprd.github.MergeMethod.entries, org.sheprd.github.MergeMethod.SQUASH,
+            count = 4, base = "main", enabled = true,
+        ) {}
+    }
+    CatalogSection("GitHub Projects") {
+        org.sheprd.remote.ui.github.ProjectItemLabel("Remember the offline map", "luma/atlas #42 · Open · @sky · mobile")
+        org.sheprd.remote.ui.github.ProjectItemLabel("Explore route sharing", "Draft · No repository")
     }
     CatalogSection("Search, filters and segments") {
         var query by remember { mutableStateOf("") }
@@ -362,20 +439,113 @@ internal fun ControlsPage() {
             }
         }
     }
+    CatalogSection("On this phone") {
+        org.sheprd.remote.ui.chat.OutboxRow(1, "Label both trailheads.", 1, false, {}, {})
+        org.sheprd.remote.ui.chat.OutboxRow(2, "Shorten the labels.", 0, true, {}, {})
+    }
+    CatalogSection("Queue edits and question files") {
+        var editing by remember { mutableStateOf<org.sheprd.remote.ui.chat.MessageEdit?>(null) }
+        val row = org.sheprd.model.Queued("sample", "Label both trailheads.", editToken = "revision")
+        org.sheprd.remote.ui.chat.QueuedPromptRow(row, {}, {}, {
+            editing = org.sheprd.remote.ui.chat.MessageEdit(row.text, emptyList(), row)
+        })
+        editing?.let { org.sheprd.remote.ui.chat.MessageEditor(it, { editing = null }) { null } }
+        org.sheprd.remote.ui.chat.QueuedPromptRow(
+            org.sheprd.model.Queued("update", "The whole text the agent gets.", steered = true), {}, {},
+            update = org.sheprd.model.AutomaticUpdate(
+                "pull_requests",
+                "#7: A check failed · Conflicts with main",
+                news = listOf(
+                    org.sheprd.model.AutomaticUpdate.News(
+                        "acme/trails#7", "https://github.com/acme/trails/pull/7",
+                        listOf("A check failed", "Conflicts with main"),
+                    ),
+                ),
+            ),
+        )
+        org.sheprd.remote.ui.design.QuestionFileRow("survey.csv", false, true, true) {}
+        org.sheprd.remote.ui.design.QuestionFileRow("map.csv", true, false, false) {}
+        org.sheprd.remote.ui.design.QuestionFileRow("notes.txt", false, false, true) {}
+    }
+    CatalogSection("Update line") {
+        val at = 1_798_422_720_000L
+        var shown by remember { mutableStateOf(false) }
+        for ((line, news) in listOf(
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("pull_requests", "passed", "#7 · 6 checks passed"),
+                earlier = 5, isOpen = shown, fromMs = at - 660_000, toMs = at,
+            ) to "A check passed",
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("pull_requests", "failed", "#7 · A check failed"), toMs = at,
+            ) to "A check failed",
+            org.sheprd.model.UpdateLine(
+                org.sheprd.model.UpdateDigest("workers", "note", "“Fix the parser” finished"), toMs = at,
+            ) to null,
+        )) {
+            org.sheprd.remote.ui.chat.AutomaticUpdateLine(
+                line,
+                org.sheprd.model.AutomaticUpdate(
+                    line.digest.kind,
+                    news = listOf(
+                        if (news == null) {
+                            org.sheprd.model.AutomaticUpdate.News(line.digest.text)
+                        } else {
+                            org.sheprd.model.AutomaticUpdate.News(
+                                "acme/trails#7", "https://github.com/acme/trails/pull/7", listOf(news),
+                            )
+                        },
+                    ),
+                ),
+                "The whole text the agent gets.",
+                onRun = { shown = it },
+            )
+        }
+    }
     CatalogSection("Composer and next step") {
         NextStepPill("Run the full test suite", onSend = {}, onEdit = {}, onDismiss = {})
+        NextStepPill("Run the tests", onSend = {}, onEdit = {}, onDismiss = {}, command = "just test", runs = true)
         NextStepSuggestions(
-            listOf("Commit and open a PR", "Run it 50 times to confirm", "Apply the fix to iOS too"),
+            listOf(
+                "Merge PR #830 `$ gh pr merge 830 --repo acme/api --merge`",
+                "Run the tests `$ just test`",
+                "Test the Update button first",
+            ).map(NextSuggestion::plain),
+            onSend = {},
+            onEdit = {},
+            onDismiss = {},
+            runs = true,
+        )
+        NextStepSuggestions(
+            listOf("Commit and open a PR", "Run it 50 times to confirm", "Apply the fix to iOS too").map(NextSuggestion::plain),
             onSend = {},
             onEdit = {},
             onDismiss = {},
         )
+        NextStepSuggestions(
+            listOf(NextSuggestion.plain("Apply the fix to iOS too")),
+            onSend = {}, onEdit = {}, onDismiss = {}, adding = true,
+        )
         ComposerBarSamples()
+        org.sheprd.remote.ui.design.ComposerPaletteSample()
+    }
+    CatalogSection("Plan credit") {
+        val credit = DemoChatCredit.sample
+        credit.suggestion?.let { ChatCreditSuggestion(it, onUse = {}) }
+        ChatCreditSuggestion(CreditSuggestion(CreditNeed.DEEP, "model", "opus", "Opus", "~2.1×"), onUse = {})
+        ChatCreditLine(credit)
+        Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            listOf("~0.03×", "0.4×", "~1.7×", "1×").forEach { CreditFactorPill(it) }
+        }
     }
 }
 
 @Composable
 internal fun SurfacesPage() {
+    CatalogSection("Pull request review") {
+        org.sheprd.remote.ui.design.ReviewDestination("nia", "lumen/hourglass #84", "b713e8a")
+        org.sheprd.remote.ui.design.ReviewThreadLabel("clock.ts · L42", resolved = false, outdated = false)
+        org.sheprd.remote.ui.design.ReviewThreadLabel("clock.ts · L19", resolved = true, outdated = true)
+    }
     CatalogSection("Needs-you card") {
         val asking = remember { CatalogSamples.askingChat() }
         val question = asking?.question
@@ -401,7 +571,33 @@ internal fun SurfacesPage() {
             iconLabel = "Critical",
         )
     }
+    CatalogSection("Prompt title · sticky bar and prompt panel") {
+        var open by remember { mutableStateOf(true) }
+        var favorite by remember { mutableStateOf(false) }
+        PinnedPromptCard(
+            text = "Fix the widget refresh and open a pull request once the tests pass.\nKeep the timeline when the app is in the background.",
+            onReveal = {},
+        )
+        PromptTitle(
+            "Fix the widget refresh and open a pull request once…",
+            open,
+            onToggle = { open = !open },
+            subtitle = "Claude · Opus 5.5 · Default",
+        )
+        if (open) {
+            PromptPanel(
+                prompt = "Fix the widget refresh and open a pull request once the tests pass. Keep the timeline when the app is in the background.",
+                session = "Claude · Opus 5.5 · Default",
+                favorite = favorite,
+                onReveal = { open = false },
+                onSession = {},
+                onFavorite = { favorite = !favorite },
+            )
+        }
+    }
     CatalogSection("Toasts") {
+        Toast("Pulled main", ToastLead.Glyph(Icons.Rounded.AccountTree, Tokens.Status.idle.current), detail = "herdr-gpui", compact = true)
+        Toast("Copied to clipboard", ToastLead.Glyph(Icons.Rounded.Check, Tokens.Status.done.current), compact = true)
         Toast("studio is offline", ToastLead.Glyph(Icons.Rounded.WifiOff, Tokens.Tone.held.current), detail = "Last seen 4 min ago")
         Toast("Creating relay-fix", ToastLead.Progress, detail = "Git is checking out files · 3 s", progress = 0.4f)
         Toast("relay-fix is ready", ToastLead.Glyph(Icons.Rounded.CheckCircle, Tokens.Status.idle.current), actionLabel = "Open", onAction = {})
@@ -444,6 +640,15 @@ internal fun SurfacesPage() {
     }
     CatalogSection("Sheet") {
         SheetMock("New workspace") { CreateSheetBody() }
+    }
+    CatalogSection("Card design picker · tap a thumbnail, Grid unavailable") {
+        CardDesignPickerSample()
+    }
+    CatalogSection("Cost card picker · Classic, Receipt, Story and Grid") {
+        CostCardPickerSample()
+    }
+    CatalogSection("Computer picker · All computers, counting note") {
+        AllComputersSample()
     }
 }
 

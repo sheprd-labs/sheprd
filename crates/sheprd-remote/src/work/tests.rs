@@ -4,7 +4,7 @@ mod owned_cleanup;
 use sheprd_client::ConnectTarget;
 use std::{fs, path::PathBuf, process::Command};
 
-mod deadline;
+mod base;
 mod host_paths;
 mod uncertain_start;
 

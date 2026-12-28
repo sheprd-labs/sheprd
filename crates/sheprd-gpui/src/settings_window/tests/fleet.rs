@@ -24,7 +24,11 @@ static IN_FLEET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// The fleet removed this computer.
 static REMOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// This computer holds the log as a shared host, not as a member.
-static HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(super) static HOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// This computer's log refuses changes for being full.
+pub(super) static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The fleet split, as this computer's daemon sees it.
+pub(super) static SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The joins the daemon lists.
 static JOINS: Mutex<Vec<control::fleet::sync::Join>> = Mutex::new(Vec::new());
 /// Hosts the daemon reports as removed (`Ask::RemovedHosts`).
@@ -48,6 +52,7 @@ fn view() -> View {
         grants: grants.iter().map(|grant| (*grant).to_owned()).collect(),
         relays: Vec::new(),
         target: None,
+        direct_target: None,
         ssh_host_keys: Vec::new(),
         rev: 1,
         held: false,
@@ -56,6 +61,13 @@ fn view() -> View {
     View {
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
         fleet: "f".repeat(64),
         me: "a".into(),
         members: vec![
@@ -93,6 +105,22 @@ fn daemon(_: &Path, request: &Request) -> Result<Response, control::Error> {
                 if REMOVED.load(Ordering::SeqCst) {
                     view.members.retain(|member| member.id != view.me);
                 }
+                if SPLIT.load(Ordering::SeqCst) {
+                    view.split = Some(control::fleet::SplitView {
+                        since_ms: 1,
+                        last_ms: 2,
+                        root: None,
+                        others: vec!["cd".repeat(32)],
+                        reason: "it lacks a member".into(),
+                    });
+                }
+                if FULL.load(Ordering::SeqCst) {
+                    view.full = Some(control::fleet::FullView {
+                        since_ms: 1,
+                        last_ms: 2,
+                        refusals: 3,
+                    });
+                }
                 Box::new(view)
             }),
             me: Some("a".into()),
@@ -126,6 +154,8 @@ pub(super) fn page(cx: &mut TestAppContext, in_fleet: bool) -> &mut VisualTestCo
     IN_FLEET.store(in_fleet, Ordering::SeqCst);
     REMOVED.store(false, Ordering::SeqCst);
     HOSTED.store(false, Ordering::SeqCst);
+    FULL.store(false, Ordering::SeqCst);
+    SPLIT.store(false, Ordering::SeqCst);
     ASKED.lock().unwrap().clear();
     JOINS.lock().unwrap().clear();
     REMOVED_HOSTS.lock().unwrap().clear();

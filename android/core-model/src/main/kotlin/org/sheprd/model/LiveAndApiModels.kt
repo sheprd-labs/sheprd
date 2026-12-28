@@ -253,17 +253,30 @@ sealed class LiveEvent {
 
 /** Commands sent via `POST /api/chat/{pane}/command`. */
 sealed class ChatCommand {
-    data class Prompt(val text: String, val attachments: List<String> = emptyList()) : ChatCommand()
+    /** [shortcuts]: the person's text shortcuts an agent may suggest by id ([TextShortcuts.hints]). */
+    data class Prompt(
+        val text: String,
+        val attachments: List<String> = emptyList(),
+        val shortcuts: List<ShortcutHint> = emptyList(),
+    ) : ChatCommand()
     data object Cancel : ChatCommand()
     data class Answer(val permission: Long, val option: String) : ChatCommand()
     data class AnswerQuestion(val permission: Long, val answers: List<String>) : ChatCommand()
     data class SetMode(val id: String) : ChatCommand()
     data class SetOptionChoice(val id: String, val choiceId: String) : ChatCommand()
     data class SetOptionToggle(val id: String, val value: Boolean) : ChatCommand()
+    data class EditQueued(
+        val id: String, val token: String, val text: String, val keep: List<Int>, val uploads: List<String>,
+    ) : ChatCommand()
+    data class AnswerWithFile(
+        val permission: Long, val token: String, val text: String, val upload: String,
+    ) : ChatCommand()
     data class Unqueue(val id: String) : ChatCommand()
     data class SendNow(val id: String) : ChatCommand()
     data class SetAutoAccept(val on: Boolean) : ChatCommand()
     data class StopActivity(val callId: String) : ChatCommand()
+    /** Runs [line] in the chat's folder without the agent; only for something tapped. */
+    data class RunCommand(val line: String) : ChatCommand()
     data class SetAgent(val agent: String) : ChatCommand()
     /** Hands the chat to [agent] once the running turn ends, for the next prompt. */
     data class SwitchAgentWhenIdle(val agent: String) : ChatCommand()
@@ -283,12 +296,42 @@ sealed class ChatCommand {
                     for (id in attachments) add(buildJsonObject { put("path", id) })
                 })
                 // The daemon sets the device and connection itself; `suggests` says this app
-                // shows an agent's `::next` suggestion as a button.
+                // shows an agent's `::next` suggestion as a button, and `shortcuts` which of the
+                // person's text shortcuts it may suggest as `::next shortcut:ID`.
                 put("origin", buildJsonObject {
                     put("device", "phone_app")
                     put("via", "other")
                     put("suggests", true)
+                    if (shortcuts.isNotEmpty()) {
+                        put("shortcuts", buildJsonArray {
+                            for (hint in shortcuts.take(ShortcutHint.MAX_HINTS)) {
+                                add(buildJsonObject {
+                                    put("id", hint.id)
+                                    put("title", hint.title)
+                                })
+                            }
+                        })
+                    }
                 })
+            }
+
+            is EditQueued -> {
+                put("command", "edit_queued")
+                put("id", id)
+                put("edit_token", token)
+                put("text", text)
+                put("keep", JsonArray(keep.map { JsonPrimitive(it) }))
+                put("attachments", buildJsonArray {
+                    for (upload in uploads) add(buildJsonObject { put("path", upload) })
+                })
+            }
+
+            is AnswerWithFile -> {
+                put("command", "answer_with_file")
+                put("permission", permission)
+                put("file_token", token)
+                put("text", text)
+                put("attachment", buildJsonObject { put("path", upload) })
             }
 
             is Cancel -> put("command", "cancel")
@@ -345,6 +388,11 @@ sealed class ChatCommand {
             is StopActivity -> {
                 put("command", "stop_activity")
                 put("call_id", callId)
+            }
+
+            is RunCommand -> {
+                put("command", "run_command")
+                put("line", line)
             }
 
             is SetAgent -> {

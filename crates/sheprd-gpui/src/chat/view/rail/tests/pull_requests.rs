@@ -1,4 +1,3 @@
-use super::*;
 use crate::pull_request::Tone;
 
 #[core::prelude::v1::test]
@@ -11,14 +10,33 @@ fn a_listed_item_settles_only_merged_and_closed() {
 }
 
 #[core::prelude::v1::test]
-fn the_pull_requests_section_folds_on_its_own_like_the_changed_files() {
-    use crate::chat::rail_folds::RailFolds;
-    let folds = RailFolds::default();
+fn a_mentioned_pull_requests_number_shows_its_state_and_its_title_stays_muted() {
+    use crate::{chat::view::rail::pull_requests::row_colors, pull_request::tone_color};
+    let theme = crate::config::Theme::default();
+    let merged = tone_color(Tone::Merged, &theme);
+    let failing = tone_color(Tone::Attention, &theme);
+    assert_ne!(merged, failing);
     assert_eq!(
-        folds.is_open(RailSection::PullRequests, true),
-        folds.is_open(RailSection::Changed, true)
+        row_colors(false, Some(Tone::Merged), &theme),
+        (merged, theme.muted)
     );
-    assert!(folds.is_open(RailSection::PullRequests, false));
+    assert_eq!(
+        row_colors(false, Some(Tone::Attention), &theme),
+        (failing, theme.muted)
+    );
+    // Not known yet: the text color, never a gray that reads as a status.
+    assert_eq!(
+        row_colors(false, None, &theme),
+        (theme.foreground, theme.muted)
+    );
+    assert_eq!(
+        row_colors(true, Some(Tone::Merged), &theme),
+        (merged, merged)
+    );
+    assert_eq!(
+        row_colors(true, None, &theme),
+        (theme.foreground, theme.foreground)
+    );
 }
 
 #[core::prelude::v1::test]

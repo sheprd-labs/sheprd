@@ -55,6 +55,7 @@ pub(super) fn items(
             Label::NOTE,
         ));
     }
+    items.extend(crate::menu::worktree_note::protect_item(target));
     // As for Herdr 1: a file is read only once asked, so every Git checkout
     // offers its scripts and one without them says so.
     if git && target.worktree.is_some() {
@@ -114,6 +115,7 @@ impl WorkspaceTarget {
             },
             keeper: Keeper::App,
             muted: false,
+            protected: None,
             retained: false,
             retained_pr: None,
         }
@@ -139,12 +141,13 @@ impl SheprdWindow {
             self.selection_epoch,
             self.endpoints[self.selected_endpoint].generation,
         );
-        let muted = self.muted_on_selected(crate::notification_mutes::Scope::Workspace, id, cx);
         self.menu.target = Some(WorkspaceTarget {
-            muted,
+            muted: self.muted_on_selected(crate::notification_mutes::Scope::Workspace, id, cx),
             fold_key: self.sidebar_fold_key(id, cx),
             ..WorkspaceTarget::kept(workspace)
         });
+        self.mark_menu_protection(cx);
+        self.menu.space_groupable = self.groupable_menu_workspace(cx).is_some();
         self.menu.anchor = anchor;
         self.menu.page = Some(Page::Workspace);
         self.refresh_workspace_pr();
@@ -222,19 +225,16 @@ impl SheprdWindow {
                     cx.notify();
                     return;
                 }
-                if self
+                if !self
                     .menu
-                    .input
+                    .close_check
                     .as_ref()
-                    .is_some_and(|input| input.marked.is_some())
-                    || !self.menu.close_check.as_ref().is_some_and(|check| {
-                        check.allows(&text, self.config.confirm_close_workspace)
-                    })
+                    .is_some_and(|check| check.ready())
                 {
                     return;
                 }
-                // A branch switched since the check makes its report, and
-                // any consent typed for it, stale: look again, start over.
+                // A branch switched since the check makes its report stale:
+                // look again, start over.
                 if let Some(seen) = &seen {
                     let fresh = match self.menu.target.as_ref().map(|target| &target.source) {
                         Some(Source::Directory(dir)) => seen.is_current(dir),
@@ -285,6 +285,10 @@ impl SheprdWindow {
                 return;
             }
             WorkspaceAction::DeleteWorktree => {
+                let scope = crate::browser::scope(&self.endpoints[self.selected_endpoint]);
+                if self.kept_removal_pending(&scope, &id) {
+                    return;
+                }
                 let Some(deletion) = self
                     .menu
                     .deletion
@@ -306,13 +310,13 @@ impl SheprdWindow {
                     }
                     Some((launch, config))
                 });
-                let Some((launch, config)) = archive else {
-                    self.remove_kept_worktree(cx);
-                    return;
-                };
-                if let Err(error) = self.start_archive_script(launch, config, cx) {
-                    self.menu.error = Some(error.localize());
-                    cx.notify();
+                if let Some((launch, config)) = archive {
+                    if let Err(error) = self.start_archive_script(launch, config, cx) {
+                        self.menu.error = Some(error.localize());
+                        cx.notify();
+                        return;
+                    }
+                } else if !self.remove_kept_worktree(cx) {
                     return;
                 }
             }

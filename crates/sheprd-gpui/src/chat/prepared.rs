@@ -25,8 +25,10 @@ use std::{
     rc::Rc,
 };
 
+mod browser;
 pub(crate) mod buttons;
 mod files;
+pub(crate) mod interactions;
 mod picture;
 pub(crate) mod tool;
 
@@ -205,6 +207,8 @@ pub(crate) enum Part {
     /// The pane effect an agent's message asks for, as a `::confetti` line
     /// does; it draws as the link that plays it again.
     Screen(super::effects::Screen),
+    /// The title of a browser activity the agent has finished.
+    BrowserComplete(String),
     /// A row of action buttons, from consecutive `::button[label](url)`
     /// lines; the first is the primary one.
     Buttons(Rc<[buttons::Button]>),
@@ -221,8 +225,11 @@ pub(crate) enum Part {
         code: tool::Code,
     },
     /// An HTML fence: a page the user may preview, or its source as code.
+    /// One a running turn has not closed yet is `writing`: a card that
+    /// counts its lines, its source shown only when asked.
     Html {
         code: tool::Code,
+        writing: bool,
     },
     /// A `sheprd-luau` fence: a component running in the message, or its
     /// source as code (`super::widgets::luau`).
@@ -273,7 +280,7 @@ impl Body {
             .flat_map(|part| {
                 let (own, blocks): (_, &[super::rich::Block]) = match part {
                     Part::Remote { id, .. } => (Some(*id), &[]),
-                    Part::Html { code } | Part::Luau { code } | Part::Diagram { code, .. } => {
+                    Part::Html { code, .. } | Part::Luau { code } | Part::Diagram { code, .. } => {
                         (Some(code.id), &[])
                     }
                     Part::File { id, blocks, .. } => (Some(*id), &blocks[..]),
@@ -282,6 +289,7 @@ impl Body {
                     | Part::Widget(_)
                     | Part::Picture { .. }
                     | Part::Screen(_)
+                    | Part::BrowserComplete(_)
                     | Part::Buttons(_)
                     | Part::Interaction(_)
                     | Part::Cue(_) => (None, &[]),
@@ -399,8 +407,8 @@ impl Prepared {
 
     /// Apply before `update`: folded records contribute only their visible
     /// label/gist, never undisclosed source text between selected messages.
-    pub(super) fn set_inspected_tool(&mut self, id: Option<EntryId>) {
-        self.text.inspected_tool = id;
+    pub(super) fn set_folds(&mut self, tool: Option<EntryId>, hidden: HashSet<EntryId>) {
+        (self.text.inspected_tool, self.text.hidden) = (tool, hidden);
     }
 
     pub(crate) fn set_expanded(&mut self, expanded: &HashSet<EntryId>) {
@@ -459,9 +467,9 @@ impl Prepared {
                                 block.request_visible(&self.visuals);
                             }
                         }
-                        Part::Html { code } | Part::Luau { code } | Part::Diagram { code, .. } => {
-                            code.request_visible(&self.visuals)
-                        }
+                        Part::Html { code, .. }
+                        | Part::Luau { code }
+                        | Part::Diagram { code, .. } => code.request_visible(&self.visuals),
                         _ => {}
                     }
                 }
@@ -509,7 +517,13 @@ impl Prepared {
                     });
                     match file {
                         Some(file) => Body::UserTextFile(file),
-                        None => Body::Message(message(text, Author::User, self.diagrams, visuals)),
+                        None => Body::Message(message(
+                            text,
+                            Author::User,
+                            self.diagrams,
+                            false,
+                            visuals,
+                        )),
                     }
                 }
                 EntryKind::Notice { answers, .. } if !answers.is_empty() => {
@@ -526,7 +540,16 @@ impl Prepared {
                             }
                             Body::Summary(summary)
                         }
-                        None => Body::Message(message(text, Author::Agent, self.diagrams, visuals)),
+                        None => {
+                            let writing = revision & super::session::STREAMING != 0;
+                            Body::Message(message(
+                                text,
+                                Author::Agent,
+                                self.diagrams,
+                                writing,
+                                visuals,
+                            ))
+                        }
                     }
                 }
                 EntryKind::Image { image, .. } => Body::Image(visuals.want_image(image)),
@@ -675,11 +698,18 @@ pub(super) fn answers_text(answers: &[QuestionAnswer]) -> String {
 
 /// A message as Markdown text with its diagrams, pages, and
 /// pictures between it. Only a closed fence becomes a diagram or a page, so
-/// one still streaming shows as code. A user's own text is shown as Markdown,
+/// one still streaming shows as code, but for a page the agent is still
+/// `writing`, which shows as a card. A user's own text is shown as Markdown,
 /// but only an agent's reply can become a live card or a page preview:
 /// pasting an earlier reply must not turn the user's bubble into a form that
 /// sends prompts.
-fn message(text: &str, author: Author, diagrams_on: bool, visuals: &mut Visuals) -> Vec<Part> {
+fn message(
+    text: &str,
+    author: Author,
+    diagrams_on: bool,
+    writing: bool,
+    visuals: &mut Visuals,
+) -> Vec<Part> {
     let end = MESSAGE
         .clip(text)
         .split_inclusive('\n')
@@ -713,6 +743,7 @@ fn message(text: &str, author: Author, diagrams_on: bool, visuals: &mut Visuals)
     let (mut diagrams, mut pages, mut widgets, mut bubbles) = (0, 0, 0, 0);
     let mut screen = None;
     let mut drawn = buttons::Drawn::default();
+    let browser_title = browser::title_parser(text);
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
         let indentation = &line[..line.len() - trimmed.len()];
@@ -723,6 +754,11 @@ fn message(text: &str, author: Author, diagrams_on: bool, visuals: &mut Visuals)
         if author == Author::Agent {
             // A suggested next message is for a phone's button, never shown.
             if next_line(line).is_some() {
+                continue;
+            }
+            if let Some(title) = browser_title(trimmed) {
+                flush(&mut markdown, &mut parts, visuals);
+                parts.push(Part::BrowserComplete(title));
                 continue;
             }
             match drawn.line(line) {
@@ -833,7 +869,13 @@ fn message(text: &str, author: Author, diagrams_on: bool, visuals: &mut Visuals)
             Embed::Luau => super::widgets::luau::MAX_SOURCE,
             Embed::Code => MESSAGE.body,
         };
-        if !closed || source.trim().is_empty() || source.len() > limit {
+        if source.trim().is_empty() || source.len() > limit {
+            markdown.push_str(&block);
+            continue;
+        }
+        // An open fence takes the rest of the message: a page still being
+        // written counts its lines rather than scroll its code by.
+        if !closed && !(writing && matches!(kind, Embed::Page)) {
             markdown.push_str(&block);
             continue;
         }
@@ -872,6 +914,7 @@ fn message(text: &str, author: Author, diagrams_on: bool, visuals: &mut Visuals)
                 pages += 1;
                 parts.push(Part::Html {
                     code: tool::Code::new("html", source.into()),
+                    writing: !closed,
                 });
             }
         }

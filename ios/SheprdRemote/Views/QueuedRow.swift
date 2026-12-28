@@ -1,3 +1,4 @@
+import SheprdFleetLog
 import SheprdRemoteCore
 import SwiftUI
 
@@ -8,6 +9,13 @@ struct QueuedRow: View {
     let queued: Queued
     let sendNow: () -> Void
     let remove: () -> Void
+    var edit: (() -> Void)?
+    /// A long message and an update Sheprd sent open in place. The chat
+    /// keeps how far, as its cells come and go.
+    @Binding var opening: MessageOpening
+
+    /// Sheprd's update, unless a guest wrote the words.
+    private var update: AutomaticUpdate? { queued.guest == nil ? AutomaticUpdate.of(queued.text) : nil }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -22,12 +30,14 @@ struct QueuedRow: View {
                     HStack(spacing: 8) {
                         status
                         Spacer(minLength: 0)
+                        editButton
                         removeButton
                         sendButton
                     }
                     VStack(alignment: .trailing, spacing: 8) {
                         status
                         HStack(spacing: 8) {
+                            editButton
                             removeButton
                             sendButton
                         }
@@ -35,39 +45,54 @@ struct QueuedRow: View {
                     VStack(alignment: .trailing, spacing: 8) {
                         status
                         sendButton
+                        editButton
                         removeButton
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        // The chat's cells can inherit an icon-only label style, which
+        // left the buttons without their words.
+        .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder private var editButton: some View {
+        if let edit, queued.editToken != nil {
+            Button("Edit", action: edit).buttonStyle(ActionPillStyle(primary: false))
+                .accessibilityLabel("Edit queued message")
+        }
     }
 
     private var removeButton: some View {
         Button(action: remove) {
-            Label("Remove", systemImage: "xmark")
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1).fixedSize()
-                .padding(.horizontal, 4).frame(minHeight: 30)
+            Label("Remove", systemImage: "xmark").lineLimit(1).fixedSize()
         }
-        .buttonStyle(.glass)
+        // Not glass: in the chat's table cells a glass button can draw
+        // its capsule without its label.
+        .buttonStyle(ActionPillStyle(primary: false))
         .accessibilityLabel("Remove from the queue")
     }
 
     private var sendButton: some View {
         Button(action: sendNow) {
             // A held prompt waits for no turn: it starts one.
-            Label(queued.held ? "Send now" : "Steer now", systemImage: "arrow.up")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1).fixedSize()
-                .padding(.horizontal, 4).frame(minHeight: 30)
+            Label(queued.held ? "Send now" : "Steer now", systemImage: "arrow.up").lineLimit(1).fixedSize()
         }
-        .buttonStyle(.glassProminent)
+        .buttonStyle(ActionPillStyle(primary: true))
     }
 
     private var bubble: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !queued.text.isEmpty { Text(queued.text).lineLimit(5) }
+            if let update {
+                AutomaticUpdateCard(update: update, text: queued.text, opening: $opening)
+                    .padding(.horizontal, -14).padding(.vertical, -10)
+            } else if !queued.text.isEmpty {
+                Text(queued.text)
+                    .lineLimit(opening == .closed ? 5 : nil)
+                    .onTapGesture { opening = opening == .closed ? .open : .closed }
+                    .accessibilityHint(opening == .closed ? "Tap to show all" : "Tap to show less")
+            }
             let pictures = queued.attachments.count
             if pictures > 0 {
                 Label("\(pictures) picture\(pictures == 1 ? "" : "s")", systemImage: "photo")
@@ -82,7 +107,7 @@ struct QueuedRow: View {
                     .strokeBorder(.tint.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
             }
         }
-        .padding(.leading, 40)
+        .padding(.leading, update != nil && opening != .closed ? 0 : 40)
     }
 
     private var status: some View {

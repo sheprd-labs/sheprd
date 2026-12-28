@@ -26,7 +26,6 @@ use crate::{
 use gpui::App;
 use serde_json::{Value, json};
 use sheprd_session::{Keeper, Workspace};
-#[cfg(feature = "moonframe")]
 use std::path::Path;
 use std::{
     collections::{HashMap, HashSet},
@@ -46,7 +45,7 @@ struct Place<'a> {
     /// The status its dot shows: a folded group's most urgent, when the
     /// config shows statuses inline, as the window's own row does.
     status: sheprd_client::protocol::AgentStatus,
-    /// The main checkout it shares with another workspace, if it does.
+    /// The checkout it shares with another workspace, if it does.
     shared: Option<SharedMark>,
 }
 
@@ -257,7 +256,13 @@ impl SheprdWindow {
                 });
             }
         }
-        let resolved = resolve_merged_projects(&flat_entries);
+        let mut resolved = resolve_merged_projects(&flat_entries);
+        if self.merge_hosts_hides_host() {
+            for meta in &mut resolved {
+                meta.show_host = false;
+                meta.show_backend = false;
+            }
+        }
 
         let none = HashSet::new();
         let mut rows = Vec::with_capacity(resolved.len());
@@ -409,6 +414,21 @@ impl SheprdWindow {
             });
         let closed = self.closed_project(&place.endpoint.id, &workspace.id, cx);
         let retained = closed.is_some();
+        let local_folder = (place.endpoint.id == crate::endpoint::LOCAL
+            && !place.endpoint.connection.target.is_remote()
+            && (workspace.keeper == Keeper::App || self.local_git_endpoint(place.index))
+            && !retained)
+            .then_some(&workspace.cwd);
+        // Only the focused checkout is measured: its size is what the Details
+        // pane shows. The scan runs off the UI thread and answers later.
+        let project_size = if place.focused
+            && self.details_position.visible()
+            && self.config.features.moonframe_tools
+        {
+            local_folder.and_then(|folder| crate::project_size::of(Path::new(folder)))
+        } else {
+            None
+        };
         // A session left alone for a week, with nothing running in it, recedes
         // in the sidebar; the user still sees it is there.
         let dormant = activity.dormant(workspace, retained, place.focused, place.status);
@@ -428,6 +448,7 @@ impl SheprdWindow {
             (
                 (place.index == 0).then_some(&self.git),
                 self.config.sidebar_style.change_counts,
+                self.uncommitted_source(place.index, cx).as_ref(),
             ),
             (&self.teleport_marks, &place.endpoint.id),
             (note, place.muted),
@@ -456,17 +477,23 @@ impl SheprdWindow {
         #[cfg(feature = "moonframe")]
         let project_key = group.and_then(|_| super::group_actions::project_key(workspace));
         #[cfg(feature = "moonframe")]
-        let (membership, session) = (
-            group.and_then(|g| g.group_of(project_key?)),
-            group.and_then(|g| g.workspace_group(Path::new(&workspace.cwd))),
-        );
+        let session = group.and_then(|g| g.workspace_group(Path::new(&workspace.cwd)));
+        // The saved placement, as the native sidebar reads it: a linked
+        // worktree placed on its own lists there rather than with its
+        // project. A group's own workspace stays out of its member list.
+        #[cfg(feature = "moonframe")]
+        let membership = group
+            .filter(|_| session.is_none())
+            .and_then(|g| g.member(workspace))
+            .map(|(id, _)| id);
         #[cfg(not(feature = "moonframe"))]
         let (membership, session): (Option<uuid::Uuid>, Option<uuid::Uuid>) = (None, None);
         #[cfg(not(feature = "moonframe"))]
         let project_key: Option<&str> = None;
         let mut row = json!({
             "project_key": project_key,
-            "local_folder": (place.endpoint.id == crate::endpoint::LOCAL && !place.endpoint.connection.target.is_remote() && (workspace.keeper == Keeper::App || self.local_git_endpoint(place.index)) && !retained).then_some(&workspace.cwd),
+            "local_folder": local_folder,
+            "project_size": project_size,
             "project_group": membership, "group_session": session,
             "added": counts.map(|counts| counts.additions.clone()),
             "agent_status": status_name(place.status),
@@ -500,7 +527,7 @@ impl SheprdWindow {
             "repo_tile": tile,
             "repo_key": tree.map(|tree| tree.key.clone()),
             "teleported": badge.as_ref().is_some_and(|badge| badge.teleported),
-            // On a main checkout another workspace shares: `checkout`, or
+            // On a checkout another workspace shares: `checkout`, or
             // `contended` while agents work in both, with the other's name.
             "shared_checkout": place.shared.as_ref().map(|shared| shared.sharing.name()),
             "shared_with": place.shared.as_ref().map(|shared| shared.partner.as_str()),
@@ -511,12 +538,8 @@ impl SheprdWindow {
             map.insert("backend_label".into(), json!(meta.backend.short_label()));
             map.insert("project_id".into(), json!(meta.project_id));
             map.insert("project_name".into(), json!(meta.project_name));
-            if meta.show_host {
-                map.insert("show_host".into(), json!(true));
-            }
-            if meta.show_backend {
-                map.insert("show_backend".into(), json!(true));
-            }
+            map.insert("show_host".into(), json!(meta.show_host));
+            map.insert("show_backend".into(), json!(meta.show_backend));
             if meta.host_count > 1 {
                 map.insert("host_count".into(), json!(meta.host_count));
             }
@@ -544,7 +567,9 @@ fn search_rows(endpoint: &Endpoint, sessions: &Sessions, cx: &App) -> Vec<Value>
                 "endpoint": endpoint.id,
                 "id": workspace.id,
                 "label": workspace_label(workspace, child),
+                "linked": workspace.worktree.as_ref().is_some_and(|tree| tree.linked),
                 "note": workspace_note(workspace, notes, &endpoint.id),
+                "repo": workspace.worktree.as_ref().map(|tree| &tree.label),
             })
         })
         .collect()

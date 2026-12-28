@@ -3,7 +3,7 @@
 //! without an agent are shared as plain hosts; removed hosts, unchecked
 //! targets, and non-members are never auto-merged.
 
-use super::*;
+use crate::fleet::tests::*;
 use crate::fleet::{
     flows::{InviteCheck, bundle_removed_host, should_auto_invite},
     plain::{PlainCheck, bulk_share_removed, should_auto_share},
@@ -29,6 +29,7 @@ fn member_view(relays: &[&str]) -> View {
         admitted_by: None,
     });
     view.hosts.push(HostView {
+        direct_target: None,
         id: "me-host".into(),
         name: "m4max".into(),
         kind: HostKind::Member,
@@ -239,6 +240,7 @@ fn auto_share_plain_checks_removed_relays_membership_and_relay_targets() {
 
     // Already live in the fleet: do not auto-re-share.
     view.hosts.push(HostView {
+        direct_target: None,
         id: key_id,
         name: "build-01".into(),
         kind: HostKind::Agent,
@@ -254,6 +256,14 @@ fn auto_share_plain_checks_removed_relays_membership_and_relay_targets() {
     });
     assert_eq!(
         should_auto_share(&view, "deploy@build-01", &known, &[]),
+        PlainCheck::Skip
+    );
+
+    // A failed probe of a CA-identified computer must not create an agent.
+    let mut admitted = member_view(&["https://relay.example"]);
+    admitted.hosts[0].ssh_host_keys = known.clone();
+    assert_eq!(
+        should_auto_share(&admitted, "deploy@build-01", &known, &[]),
         PlainCheck::Skip
     );
 

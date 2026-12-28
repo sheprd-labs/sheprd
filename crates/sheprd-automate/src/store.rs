@@ -11,8 +11,11 @@ use sheprd_automation::report::{Reason, RunState, Tokens, TriggerStatus};
 use std::path::Path;
 
 mod commits;
+pub(crate) mod graph;
+pub(crate) mod hooks;
 mod prs;
 mod rows;
+mod schema;
 mod wal;
 
 pub use prs::PrTrigger;
@@ -21,84 +24,8 @@ pub use rows::{
 };
 pub use wal::WalCheckpoint;
 
-pub(crate) const SCHEMA_VERSION: i64 = 4;
-/// What each older schema needs to become the next one.
-const MIGRATIONS: &[(i64, &str)] = &[
-    (
-        1,
-        "ALTER TABLE steps ADD COLUMN terminals TEXT NOT NULL DEFAULT 'herdr';
-         ALTER TABLE agents ADD COLUMN terminals TEXT NOT NULL DEFAULT 'herdr';",
-    ),
-    (
-        2,
-        "ALTER TABLE agents ADD COLUMN existing INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE agents ADD COLUMN base_input INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE agents ADD COLUMN base_output INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE agents ADD COLUMN base_cache_read INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE agents ADD COLUMN base_cache_write INTEGER NOT NULL DEFAULT 0;
-         CREATE TABLE IF NOT EXISTS dispatches (
-             script TEXT NOT NULL, kind TEXT NOT NULL, item_key TEXT NOT NULL,
-             fingerprint TEXT NOT NULL, pane TEXT, dispatched_at INTEGER NOT NULL,
-             PRIMARY KEY (script, kind, item_key, fingerprint));",
-    ),
-    (
-        3,
-        "ALTER TABLE runs ADD COLUMN input TEXT;
-         ALTER TABLE requests ADD COLUMN input TEXT;",
-    ),
-];
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS repos (path TEXT PRIMARY KEY, added_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS approvals (
-    path TEXT PRIMARY KEY, hash TEXT NOT NULL, approved_at INTEGER NOT NULL, by TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS switches (
-    path TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
-    disabled INTEGER NOT NULL DEFAULT 0, reason TEXT);
-CREATE TABLE IF NOT EXISTS scripts (
-    path TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT, hash TEXT NOT NULL,
-    error TEXT, plan TEXT, triggers TEXT, caps TEXT, seen_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS cursors (
-    path TEXT NOT NULL, trigger INTEGER NOT NULL, checked INTEGER NOT NULL, fired INTEGER,
-    PRIMARY KEY (path, trigger));
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, name TEXT NOT NULL,
-    trigger INTEGER NOT NULL, trigger_name TEXT, reason TEXT NOT NULL, scheduled INTEGER,
-    hash TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
-    state TEXT NOT NULL, detail TEXT, steps INTEGER NOT NULL DEFAULT 0, input TEXT,
-    UNIQUE (path, trigger, scheduled));
-CREATE INDEX IF NOT EXISTS runs_by_path ON runs (path, id);
-CREATE TABLE IF NOT EXISTS steps (
-    run INTEGER NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL, summary TEXT NOT NULL,
-    started_at INTEGER NOT NULL, finished_at INTEGER, state TEXT NOT NULL, exit INTEGER,
-    log_tail TEXT NOT NULL DEFAULT '', worktree TEXT, pane TEXT,
-    cpu_ms INTEGER, peak_memory INTEGER, terminals TEXT NOT NULL DEFAULT 'herdr',
-    PRIMARY KEY (run, position));
-CREATE TABLE IF NOT EXISTS agents (
-    run INTEGER NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL, harness TEXT NOT NULL,
-    pane TEXT NOT NULL, cwd TEXT NOT NULL, started_at INTEGER NOT NULL, done_at INTEGER,
-    input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER,
-    cpu_ms INTEGER, peak_memory INTEGER, sampled_at INTEGER,
-    terminals TEXT NOT NULL DEFAULT 'herdr',
-    existing INTEGER NOT NULL DEFAULT 0,
-    base_input INTEGER NOT NULL DEFAULT 0, base_output INTEGER NOT NULL DEFAULT 0,
-    base_cache_read INTEGER NOT NULL DEFAULT 0, base_cache_write INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (run, position));
-CREATE TABLE IF NOT EXISTS agent_days (
-    run INTEGER NOT NULL, position INTEGER NOT NULL, day INTEGER NOT NULL,
-    input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL,
-    cache_write INTEGER NOT NULL, PRIMARY KEY (run, position, day));
-CREATE TABLE IF NOT EXISTS requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, path TEXT, argument TEXT,
-    created_at INTEGER NOT NULL, taken_at INTEGER, input TEXT);
-CREATE TABLE IF NOT EXISTS daemon (
-    id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER, version TEXT, started_at INTEGER,
-    beat_at INTEGER, paused_all INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS dispatches (
-    script TEXT NOT NULL, kind TEXT NOT NULL, item_key TEXT NOT NULL,
-    fingerprint TEXT NOT NULL, pane TEXT, dispatched_at INTEGER NOT NULL,
-    PRIMARY KEY (script, kind, item_key, fingerprint));
-";
+pub(crate) use schema::SCHEMA_VERSION;
+use schema::{MIGRATIONS, SCHEMA};
 
 pub struct Store {
     connection: Connection,
@@ -154,10 +81,7 @@ fn apply_migrations(transaction: &Transaction<'_>, found: i64) -> Result<()> {
     Ok(())
 }
 
-/// Brings a database written by an older daemon up to [`SCHEMA_VERSION`],
-/// all in one `IMMEDIATE` transaction, so a failure leaves it as it was.
-/// The version is read again once the write lock is held: the daemon and a
-/// command opening the same old database together must not both run a step.
+/// Recheck the schema under the write lock so concurrent opens migrate only once.
 #[cfg_attr(not(test), allow(dead_code))]
 fn migrate(connection: &Connection) -> Result<()> {
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
@@ -186,6 +110,11 @@ fn initialize_or_migrate(connection: &mut Connection) -> Result<()> {
         }
         None => {
             transaction.execute_batch(SCHEMA)?;
+            transaction.execute_batch(graph::SCHEMA)?;
+            transaction.execute_batch(hooks::SCHEMA)?;
+            transaction.execute_batch(hooks::PENDING)?;
+            transaction.execute_batch(hooks::ABOUT)?;
+            transaction.execute_batch(hooks::CLOSED)?;
             transaction.execute(
                 "INSERT INTO meta (key, value) VALUES ('schema', ?1)",
                 params![SCHEMA_VERSION.to_string()],
@@ -208,6 +137,7 @@ impl Store {
             .open(path)
             .map_err(crate::Error::io(path))?;
         let mut connection = Connection::open(path)?;
+        sheprd_client::profile_sql!(connection, "automations", false);
         wal::configure_read_write(&mut connection)?;
         // Fast path: already at SCHEMA_VERSION; verify WAL without taking a write lock.
         match read_schema_version(&connection) {
@@ -246,6 +176,7 @@ impl Store {
             }
             Err(error) => return Err(error.into()),
         };
+        sheprd_client::profile_sql!(connection, "automations", true);
         wal::configure_read_only(&mut connection)?;
         match read_schema_version(&connection)? {
             Some(SCHEMA_VERSION) => Ok(Some(Self { connection })),
@@ -272,6 +203,11 @@ impl Store {
     fn empty_read_only() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
         connection.execute_batch(SCHEMA)?;
+        connection.execute_batch(graph::SCHEMA)?;
+        connection.execute_batch(hooks::SCHEMA)?;
+        connection.execute_batch(hooks::PENDING)?;
+        connection.execute_batch(hooks::ABOUT)?;
+        connection.execute_batch(hooks::CLOSED)?;
         wal::configure_read_only(&mut connection)?;
         Ok(Self { connection })
     }
@@ -380,11 +316,17 @@ impl Store {
     }
 
     pub fn set_switch(&self, path: &str, switch: &Switch) -> Result<()> {
-        self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO switches (path, paused, disabled, reason) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (path) DO UPDATE SET paused = ?2, disabled = ?3, reason = ?4",
             params![path, switch.paused, switch.disabled, switch.reason],
         )?;
+        tx.execute(
+            "DELETE FROM dispatches WHERE script=?1 AND kind='linked-pr'",
+            [path],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -903,11 +845,16 @@ impl Store {
     }
 
     pub fn set_paused_all(&self, paused: bool) -> Result<()> {
-        self.connection.execute(
+        let tx = self.connection.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO daemon (id, paused_all) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET paused_all = ?1",
             params![paused],
         )?;
+        if paused {
+            tx.execute("DELETE FROM dispatches WHERE kind='linked-pr'", [])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

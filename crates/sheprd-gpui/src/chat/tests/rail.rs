@@ -14,6 +14,7 @@ fn activity(call: &str, kind: ActivityKind, stoppable: bool) -> Activity {
         call_id: call.into(),
         detail: Some("Compiling".into()),
         finished_ms: None,
+        hidden_steps: Vec::new(),
         kind,
         label: "npm run dev".into(),
         started_ms: now_ms().saturating_sub(65_000),
@@ -161,8 +162,8 @@ fn a_custom_luau_chat_rail_mod_replaces_the_rail(cx: &mut TestAppContext) {
     .unwrap();
     std::fs::write(
         custom.join("main.luau"),
-        "local ui = require(\"@herdr/ui\")\n\
-         return herdr.mod {\n\
+        "local ui = require(\"@sheprd/ui\")\n\
+         return sheprd.mod {\n\
            watch = { \"chat\" },\n\
            view = function(_, app)\n\
              if not app.chat then return nil end\n\
@@ -204,7 +205,7 @@ fn a_custom_rail_returning_nil_keeps_the_running_table_accessible(cx: &mut TestA
     .unwrap();
     std::fs::write(
         custom.join("main.luau"),
-        "return herdr.mod { watch = { \"chat\" }, view = function() return nil end }\n",
+        "return sheprd.mod { watch = { \"chat\" }, view = function() return nil end }\n",
     )
     .unwrap();
 
@@ -317,6 +318,8 @@ fn both_luau_and_classic_rails_order_pr_plan_work_changed(cx: &mut TestAppContex
             cx,
         );
 
+        assert!(cx.debug_bounds("chat-pull-requests").is_some());
+        assert!(cx.debug_bounds("chat-changed").is_some());
         let pr = cx.debug_bounds("chat-rail-section-5").unwrap();
         let plan = cx.debug_bounds("chat-rail-section-3").unwrap();
         let shells = cx.debug_bounds("chat-rail-section-1").unwrap();
@@ -624,6 +627,7 @@ fn rail_shows_scheduled_and_tab_attached_automations_and_toggles_visibility(
         unreachable!("snapshot returns a Snapshot");
     };
     transcript.session = Some(SessionInfo {
+        restored_entries: Default::default(),
         can_steer: false,
         continued: None,
         cwd: Some("/work/sheprd".into()),
@@ -642,12 +646,16 @@ fn rail_shows_scheduled_and_tab_attached_automations_and_toggles_visibility(
     prompted_detail.run.input = Some(sheprd_automation::report::RunInput::pr_pane("w1:p1"));
     let prompted_summary = prompted_detail.run.clone();
     let status = AutoStatus {
+        webhook_chats: Vec::new(),
+        receiving: false,
         protocol: PROTOCOL,
         version: "0.1.0".into(),
         daemon: Daemon::default(),
         caps: HostCaps::default(),
         today: Tokens::default(),
         repos: vec!["/work/sheprd".into()],
+        connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts: vec![
             ScriptStatus {
                 path: "/work/sheprd/.herdr/automations/security-check.luau".into(),

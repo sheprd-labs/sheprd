@@ -404,21 +404,43 @@ impl SheprdWindow {
     /// `[chat.host_agents]` for that remote host, or `None` until that probe
     /// answers.
     pub(crate) fn probed_chat_agents(&self) -> Option<Vec<Agent>> {
-        self.endpoints
-            .get(self.selected_endpoint)
-            .and_then(|endpoint| {
-                let agents = self
-                    .chats
-                    .agents
-                    .agents_for(&endpoint.id, &endpoint.connection.target)?;
-                let host = crate::config::chat::host_key(&endpoint.connection.target);
-                Some(
-                    self.config
-                        .chat
-                        .agents_for_host(host.as_deref())
-                        .filter(agents),
-                )
-            })
+        self.probed_chat_agents_at(self.selected_endpoint)
+    }
+
+    pub(crate) fn probed_chat_agents_at(&self, index: usize) -> Option<Vec<Agent>> {
+        self.endpoints.get(index).and_then(|endpoint| {
+            let agents = self
+                .chats
+                .agents
+                .agents_for(&endpoint.id, &endpoint.connection.target)?;
+            let host = crate::config::chat::host_key(&endpoint.connection.target);
+            Some(
+                self.config
+                    .chat
+                    .agents_for_host(host.as_deref())
+                    .filter(agents),
+            )
+        })
+    }
+
+    /// The agents a new chat may run on host `index`: the installed ones
+    /// offered by that host's allowlist once known, none before.
+    pub(crate) fn chat_agents_at(&self, index: usize) -> Vec<Agent> {
+        if !self.config.features.acp_chats {
+            return Vec::new();
+        }
+        let Some(endpoint) = self.endpoints.get(index) else {
+            return Vec::new();
+        };
+        let can_start = if endpoint.connection.target.is_remote() {
+            endpoint.enabled
+        } else {
+            matches!(self.chats.program, Program::Found(_))
+        };
+        if !can_start {
+            return Vec::new();
+        }
+        self.probed_chat_agents_at(index).unwrap_or_default()
     }
 
     /// The agents a new chat may run on the selected host: the installed ones

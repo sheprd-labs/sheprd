@@ -16,6 +16,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.sheprd.model.AppAppearance
 import org.sheprd.model.ChatLink
 import org.sheprd.model.PaneKey
@@ -92,6 +95,28 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private var recapUpdates: Job? = null
+
+    override fun onStart() {
+        super.onStart()
+        val app = SheprdApp.from(this)
+        app.morning.resume()
+        recapUpdates = lifecycleScope.launch {
+            app.morning.collect(app.fleet.state)
+        }
+    }
+
+    override fun onStop() {
+        val app = SheprdApp.from(this)
+        recapUpdates?.cancel()
+        app.drafts.flush()
+        if (!isChangingConfigurations) {
+            app.morning.leave(app.fleet.state.value)
+            app.fleet.onBackground()
+        }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         val app = SheprdApp.from(this)
@@ -121,6 +146,17 @@ class MainActivity : FragmentActivity() {
         if (BuildConfig.DEBUG && intent?.getStringExtra(EXTRA_SAMPLE_CHAT) == "components") {
             pendingLink.value = PendingDeepLink(openChat = SheprdApp.from(this).fleet.showSampleChat(AgentViewSamples.chat))
             return
+        }
+        if (BuildConfig.DEBUG && intent?.getBooleanExtra(EXTRA_OPEN_PAIR, false) == true) {
+            pendingLink.value = PendingDeepLink(openPair = true)
+            return
+        }
+        if (BuildConfig.DEBUG) {
+            intent?.getStringExtra(EXTRA_SSH_INSTALL_STAGE)?.let { stage ->
+                SheprdApp.from(this).sshInstall.applyPreviewStage(stage)
+                pendingLink.value = PendingDeepLink(openSshInstall = true)
+                return
+            }
         }
         val data = intent?.data?.toString() ?: return
         val app = SheprdApp.from(this)
@@ -165,6 +201,12 @@ class MainActivity : FragmentActivity() {
 
         /** Debug builds: `--es sampleChat components` opens a chat with a running component, as iOS's `-sampleChat`. */
         const val EXTRA_SAMPLE_CHAT = "sampleChat"
+
+        /** Debug builds: `--ez openPair true` opens the Pair a Computer sheet. */
+        const val EXTRA_OPEN_PAIR = "openPair"
+
+        /** Debug builds: `--es sshInstallStage form|verify|progress` opens the SSH installer preview. */
+        const val EXTRA_SSH_INSTALL_STAGE = "sshInstallStage"
 
         /** The appearance a `catalogAppearance` extra names, or null to keep the saved one. */
         internal fun catalogAppearance(value: String?): AppAppearance? = when (value?.lowercase()) {

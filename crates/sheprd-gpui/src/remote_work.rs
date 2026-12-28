@@ -5,7 +5,7 @@ mod claim;
 use crate::{
     SheprdWindow,
     browser::{Scope, Store, TabId},
-    control::server::{RemoteCreation, RemoteServed},
+    control::server::{RemoteAsking, RemoteCreation, RemoteServed},
     core_terminals::Host,
     window::main_window::MainWindow,
 };
@@ -80,6 +80,8 @@ enum Step {
     Claim(std::sync::mpsc::Receiver<sheprd_core_client::Result<claim::Outcome>>),
     /// A worktree creation under way, answered once Git is done.
     Creating(RemoteCreation),
+    /// An automatic move the app has yet to decide.
+    Asking(RemoteAsking),
     Reply(std::sync::mpsc::Receiver<sheprd_core_client::Result<()>>),
     Waiting,
 }
@@ -164,6 +166,9 @@ impl SheprdWindow {
                             .into_iter()
                             .map(|info| (info.id.clone(), info))
                             .collect();
+                        let wait = request.as_ref().map_or(CREATE_TIMEOUT, |asked| {
+                            Duration::from_secs(asked.operation.wait_seconds())
+                        });
                         let served = match request {
                             Ok(request) => self.serve_remote_work_deferred(
                                 pending.target(),
@@ -183,8 +188,12 @@ impl SheprdWindow {
                                 };
                                 pending.step = Step::Reply(reply);
                             }
+                            RemoteServed::Asking(asking) => {
+                                pending.timeout = wait;
+                                pending.step = Step::Asking(asking);
+                            }
                             RemoteServed::Creating(creating) => {
-                                pending.timeout = CREATE_TIMEOUT;
+                                pending.timeout = wait;
                                 pending.step = Step::Creating(creating);
                             }
                         }
@@ -204,6 +213,18 @@ impl SheprdWindow {
                         pending.step = Step::Reply(reply);
                     } else {
                         pending.step = Step::Creating(creating);
+                    }
+                }
+                Step::Asking(mut asking) => {
+                    let answer = self.poll_remote_asking(pending.target(), &mut asking, window, cx);
+                    if let Some(response) = answer {
+                        let Some(reply) = self.send_remote_reply(&pending, encode(&response))
+                        else {
+                            continue;
+                        };
+                        pending.step = Step::Reply(reply);
+                    } else {
+                        pending.step = Step::Asking(asking);
                     }
                 }
                 Step::Reply(receiver) => match receiver.try_recv() {
@@ -273,17 +294,17 @@ impl SheprdWindow {
                 };
                 let endpoint = endpoint.saved_target().clone();
                 let claimed = cx.default_global::<Claims>();
-                claimed
-                    .0
-                    // Long enough to outlive a worktree creation's answer.
-                    .retain(|_, started| {
-                        now.duration_since(*started) < TIMEOUT * 4 + CREATE_TIMEOUT
-                    });
+                claimed.0.retain(|_, until| now < *until);
                 let identity = (found.scope.clone(), found.terminal.clone(), key.clone());
                 if claimed.0.len() >= LIMIT * 8 || claimed.0.contains_key(&identity) {
                     continue;
                 }
-                claimed.0.insert(identity, now);
+                // Keep the claim past the answer, including long chat setup,
+                // without extending every ordinary request's retention.
+                let wait = request.as_ref().map_or(CREATE_TIMEOUT, |asked| {
+                    Duration::from_secs(asked.operation.wait_seconds()).max(CREATE_TIMEOUT)
+                });
+                claimed.0.insert(identity, now + TIMEOUT * 4 + wait);
                 let Some(backend) = self
                     .core_terminals
                     .hub_of(&Host::Remote(found.scope.clone()))

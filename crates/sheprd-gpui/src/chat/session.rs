@@ -3,10 +3,13 @@
 //! from a link's messages, so ordering and fencing are tested without a
 //! socket.
 
+mod revisions;
+
 use super::{Error, MAX_PENDING, Result};
+use revisions::EntryRevision;
 use sheprd_chat_protocol::{
-    Change, ClientMessage, Command, CommandId, Cursor, EntryId, Image, OutlineTurn, Rejection,
-    ServerMessage, Transcript, VERSION, valid_media_id,
+    Change, ClientMessage, Command, CommandId, Cursor, EntryId, Image, OutlineTurn, PermissionId,
+    Rejection, ServerMessage, Transcript, VERSION, valid_media_id,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -18,6 +21,9 @@ use std::{
 /// again on every reconnect and never come back. Only connections the
 /// program greeted count, so an outage alone never drops a prompt.
 const SENDS: u8 = 2;
+/// The bit of a list key that says its agent message is still being
+/// written; revisions count changes, so they never reach it.
+pub(crate) const STREAMING: u64 = 1 << 63;
 /// Recent command acknowledgements kept for callers waiting on a specific
 /// `CommandId` (such as `sheprd chat switch`).
 const MAX_ACKS: usize = 64;
@@ -59,6 +65,11 @@ pub(crate) struct Session {
     acks: VecDeque<(CommandId, Option<Rejection>)>,
     /// The agent the program greeted with, until a transcript names one.
     agent: String,
+    /// An empty replay or agent restart must not turn a conversation back
+    /// into a fresh chat, even if it briefly has no entries.
+    conversation_started: bool,
+    /// Turn ends and model or thinking level changes, for the credit ledger.
+    credit: crate::usage::ledger::Boundary,
     /// The last change applied, or `None` when the next connection must
     /// start from a snapshot.
     cursor: Option<Cursor>,
@@ -78,13 +89,20 @@ pub(crate) struct Session {
     /// The prompts before the first entry held.
     outline: super::outline::Outline,
     pending: Vec<Pending>,
+    // Connection preferences must never enter the reconnect resend queue.
+    pods: bool,
+    pod_updates: Vec<CommandId>,
     /// Received `ServerMessage::Media` replies waiting to be handed to visuals.
     received_media: VecDeque<(String, Option<Image>)>,
     /// The last command the program refused, shown until the next one.
     rejection: Option<Rejection>,
+    /// The rail tabs' Luau loaded so far.
+    tab_sources: super::rail_tabs::Sources,
+    /// The tab the agent last published, until the rail takes it.
+    tab_written: Option<String>,
     /// The revision each entry last changed at, so the view redraws only
     /// the entries that did.
-    revisions: HashMap<EntryId, u64>,
+    revisions: HashMap<EntryId, EntryRevision>,
     revision: u64,
     /// Snapshots applied, so the view starts its list over after one.
     snapshots: u64,
@@ -95,6 +113,8 @@ pub(crate) struct Session {
     /// held, until the view takes it.
     tail_changed: bool,
     transcript: Transcript,
+    /// The prompt that opened the live turn, stable across steering and paging.
+    pub(super) turn_prompt: Option<EntryId>,
     /// Whether the current connection has greeted.
     welcomed: bool,
 }
@@ -103,6 +123,23 @@ impl Session {
     /// A new connection: it must greet before anything else counts.
     pub(crate) fn begin(&mut self) {
         self.welcomed = false;
+        self.pods = false;
+        self.pod_updates.clear();
+    }
+
+    pub(super) fn sync_pods(&mut self, on: bool, send: impl FnOnce(ClientMessage) -> Result<()>) {
+        if on == self.pods || !self.live() || self.transcript.read_only {
+            return;
+        }
+        let id = CommandId::random();
+        let command = Command::SetVirtualPods { on };
+        if send(ClientMessage::Command { command, id }).is_ok() {
+            self.pods = on;
+            if self.pod_updates.len() >= MAX_PENDING {
+                self.pod_updates.remove(0);
+            }
+            self.pod_updates.push(id);
+        }
     }
 
     /// Seeds the session with a cached transcript loaded from disk before the
@@ -120,6 +157,7 @@ impl Session {
         }
         self.agent = transcript.agent.clone();
         self.transcript = transcript;
+        self.observe_conversation();
         self.cursor = Some(cursor);
         self.revisions.clear();
         self.snapshots = 1;
@@ -149,6 +187,8 @@ impl Session {
             self.history_state = HistoryState::Available;
         }
         self.outline.lost();
+        // A load the connection dropped is asked again on the next one.
+        self.tab_sources.lost();
         if error.desynced() {
             self.cursor = None;
         }
@@ -172,6 +212,40 @@ impl Session {
     /// Greeted, and holding the program's current transcript.
     pub(crate) fn live(&self) -> bool {
         self.welcomed && self.cursor.is_some()
+    }
+
+    fn observe_conversation(&mut self) {
+        let t = &self.transcript;
+        self.conversation_started |= !t.entries.is_empty()
+            || t.truncated
+            || t.turn.is_some()
+            || !t.queued.is_empty()
+            || t.status == sheprd_chat_protocol::Status::Working
+            || t.session.as_ref().is_some_and(|s| s.continued.is_some());
+    }
+
+    pub(super) fn before_first_prompt(&self) -> bool {
+        !self.conversation_started && !self.sending_prompt()
+    }
+
+    pub(super) fn sending_prompt(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.command, Command::Prompt { .. }))
+    }
+
+    /// A prompt can be in flight before either daemon reports work, and a
+    /// shell or monitor can outlive the turn that started it.
+    pub(crate) fn blocks_cleanup(&self) -> bool {
+        let transcript = self.transcript();
+        self.sending_prompt()
+            || !transcript.queued.is_empty()
+            || transcript.turn.is_some()
+            || !matches!(
+                transcript.standing(),
+                sheprd_chat_protocol::Standing::Idle | sheprd_chat_protocol::Standing::Exited
+            )
+            || transcript.still_running() > 0
     }
 
     pub(crate) fn transcript(&self) -> &Transcript {
@@ -270,19 +344,34 @@ impl Session {
         })
     }
 
+    /// How many pictures were asked for and are not here yet.
+    pub(crate) fn media_in_flight(&self) -> usize {
+        self.in_flight_media.len()
+    }
+
     /// Cancels an unsent `Command::LoadMedia` slot.
     pub(crate) fn cancel_media_request(&mut self, media_id: &str) {
         self.in_flight_media.remove(media_id);
     }
 
+    /// The tab the agent published since the last call, even unchanged.
+    pub(crate) fn take_tab_written(&mut self) -> Option<String> {
+        self.tab_written.take()
+    }
+
+    /// The rail tabs' Luau loaded so far.
+    pub(crate) fn loaded_tabs(&self) -> &super::rail_tabs::Sources {
+        &self.tab_sources
+    }
+
+    /// The rail tabs' loaded Luau, beside the transcript naming their versions.
+    pub(crate) fn tab_sources(&mut self) -> (&mut super::rail_tabs::Sources, &Transcript) {
+        (&mut self.tab_sources, &self.transcript)
+    }
+
     /// Drains received `ServerMessage::Media` replies for the view's visual pipeline.
     pub(crate) fn take_received_media(&mut self) -> Vec<(String, Option<Image>)> {
         self.received_media.drain(..).collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn in_flight_media_count(&self) -> usize {
-        self.in_flight_media.len()
     }
 
     /// Wall-clock milliseconds when the running turn last received a live
@@ -360,9 +449,11 @@ impl Session {
     }
 
     /// Each entry with the revision it last changed at. A sub-agent's call
-    /// lists its steps, so it changes with the latest of them too.
+    /// lists its steps, so it changes with the latest of them too. The agent
+    /// message a running turn still writes carries [`STREAMING`], so it is
+    /// prepared and measured again once the turn ends.
     pub(crate) fn keys(&self) -> Vec<(EntryId, u64)> {
-        let revision = |id: &EntryId| self.revisions.get(id).copied().unwrap_or(0);
+        let revision = |id: &EntryId| self.revisions.get(id).map_or(0, |r| r.number);
         let mut steps: HashMap<&str, u64> = HashMap::new();
         for entry in &self.transcript.entries {
             if let sheprd_chat_protocol::EntryKind::Tool(tool) = &entry.kind
@@ -372,7 +463,8 @@ impl Session {
                 *latest = (*latest).max(revision(&entry.id));
             }
         }
-        self.transcript
+        let mut keys: Vec<(EntryId, u64)> = self
+            .transcript
             .entries
             .iter()
             .map(|entry| {
@@ -385,7 +477,16 @@ impl Session {
                 };
                 (entry.id, own.max(steps))
             })
-            .collect()
+            .collect();
+        let writing = self.transcript.status == sheprd_chat_protocol::Status::Working;
+        if writing
+            && let Some(last) = self.transcript.entries.last()
+            && matches!(last.kind, sheprd_chat_protocol::EntryKind::Agent { .. })
+            && let Some((_, revision)) = keys.last_mut()
+        {
+            *revision |= STREAMING;
+        }
+        keys
     }
 
     /// The commands to send again on a new connection, in order. The
@@ -417,6 +518,27 @@ impl Session {
             .collect()
     }
 
+    /// The last mode requested, until the program accepts or rejects it.
+    pub(super) fn pending_mode(&self) -> Option<&str> {
+        self.pending
+            .iter()
+            .rev()
+            .find_map(|pending| super::modes::chosen(&self.transcript, &pending.command))
+    }
+
+    /// Whether an answer to `permission` went out that the program has not
+    /// acknowledged yet.
+    pub(crate) fn answering(&self, permission: PermissionId) -> bool {
+        self.pending.iter().any(|pending| {
+            matches!(
+                pending.command,
+                Command::Answer { permission: answered, .. }
+                | Command::AnswerQuestion { permission: answered, .. }
+                    if answered == permission
+            )
+        })
+    }
+
     /// Records `command` as waiting and returns the message that sends it.
     pub(crate) fn submit(&mut self, command: Command) -> Result<ClientMessage> {
         if self.transcript.read_only {
@@ -439,6 +561,33 @@ impl Session {
     /// Applies one message, returning whether anything shown changed. An
     /// error ends the connection; the session keeps what it had.
     pub(crate) fn receive(&mut self, message: ServerMessage) -> Result<bool> {
+        let previous = self.transcript.turn;
+        let epoch = self.cursor.map(|cursor| cursor.epoch);
+        let changed = self.apply(message)?;
+        if changed {
+            // A live turn starts just after its prompt. Reading this once
+            // avoids attributing changes to later steering or imported history.
+            if self.cursor.map(|cursor| cursor.epoch) != epoch {
+                self.turn_prompt = None;
+            } else if self.transcript.turn != previous {
+                use sheprd_chat_protocol::EntryKind;
+                self.turn_prompt = self.transcript.turn.and_then(|_| {
+                    self.transcript
+                        .entries
+                        .iter()
+                        .rev()
+                        .take_while(|entry| !matches!(entry.kind, EntryKind::Turn(_)))
+                        .find(|entry| matches!(entry.kind, EntryKind::User { .. }))
+                        .map(|entry| entry.id)
+                });
+            }
+            self.observe_conversation();
+            let _ = self.credit.observe(&self.transcript);
+        }
+        Ok(changed)
+    }
+
+    fn apply(&mut self, message: ServerMessage) -> Result<bool> {
         match message {
             ServerMessage::Welcome { agent, version, .. } => {
                 if version != VERSION {
@@ -524,7 +673,8 @@ impl Session {
                         .binary_search_by_key(&entry.id, |existing| existing.id)
                         .is_ok()
                     {
-                        self.revisions.insert(entry.id, self.revision);
+                        self.revisions
+                            .insert(entry.id, EntryRevision::imported(self.revision));
                     }
                 }
                 self.summary_revision += 1;
@@ -577,6 +727,7 @@ impl Session {
                     self.cursor = Some(cursor);
                     return Ok(false);
                 }
+                let origin = self.interaction_origin_before(&change);
                 if matches!(change, Change::Truncate { .. })
                     && (self.history_loaded
                         || matches!(self.history_state, HistoryState::Loading(_)))
@@ -599,7 +750,7 @@ impl Session {
                 }
                 self.cursor = Some(cursor);
                 self.record_activity(&change);
-                self.touch(&change);
+                self.touch(&change, origin);
                 Ok(true)
             }
             ServerMessage::History {
@@ -622,10 +773,25 @@ impl Session {
                 self.received_media.push_back((media_id, image));
                 Ok(true)
             }
+            ServerMessage::RailTabSource {
+                id,
+                tab,
+                hash,
+                source,
+            } => Ok(self.tab_sources.receive(id, tab, hash, source)),
             ServerMessage::Outline { id, turns, gap } => Ok(self.outline.receive(id, turns, gap)),
             ServerMessage::Ack { id, rejected } => {
+                // A previous-version host can decline the optional feature
+                // without showing a rejection for the user's last prompt.
+                if let Some(index) = self.pod_updates.iter().position(|pending| *pending == id) {
+                    self.pod_updates.swap_remove(index);
+                    return Ok(false);
+                }
                 if self.outline.refused(id) {
                     return Ok(false);
+                }
+                if self.tab_sources.acked(id, rejected) {
+                    return Ok(rejected.is_some());
                 }
                 if self.history_state == HistoryState::Loading(id) {
                     self.history_state = if self.transcript.truncated {
@@ -659,7 +825,19 @@ impl Session {
                         }
                     }
                 }
-                self.pending.retain(|pending| pending.id != id);
+                // Even a successful acknowledgement clears the home’s pending label.
+                let mut mode_changed = false;
+                self.pending.retain(|pending| {
+                    if pending.id != id {
+                        return true;
+                    }
+                    if rejected.is_none() && matches!(pending.command, Command::Prompt { .. }) {
+                        self.conversation_started = true;
+                    }
+                    mode_changed =
+                        super::modes::chosen(&self.transcript, &pending.command).is_some();
+                    false
+                });
                 self.record_ack(id, rejected);
                 // Another client answering first is how a race ends, not
                 // a failure worth showing.
@@ -667,7 +845,7 @@ impl Session {
                 if shown.is_some() {
                     self.rejection = shown;
                 }
-                Ok(shown.is_some())
+                Ok(mode_changed || shown.is_some())
             }
             ServerMessage::Bye { reason } => Err(Error::Bye(reason)),
         }
@@ -767,44 +945,6 @@ impl Session {
         };
         if active {
             self.last_activity_ms = Some(super::now_ms());
-        }
-    }
-
-    fn touch(&mut self, change: &Change) {
-        self.revision += 1;
-        if self.affects_summary(change) {
-            self.summary_revision += 1;
-        }
-        let id = match change {
-            Change::Push { entry } | Change::Replace { entry } => entry.id,
-            Change::Append { id, .. } => *id,
-            Change::Truncate { .. } => {
-                let entries = &self.transcript.entries;
-                self.revisions
-                    .retain(|id, _| entries.binary_search_by_key(id, |entry| entry.id).is_ok());
-                return;
-            }
-            _ => return,
-        };
-        self.revisions.insert(id, self.revision);
-    }
-
-    fn affects_summary(&self, change: &Change) -> bool {
-        match change {
-            Change::Push { entry } | Change::Replace { entry } => {
-                !matches!(entry.kind, sheprd_chat_protocol::EntryKind::Notice { .. })
-            }
-            Change::Append { id, .. } => self.transcript.entry(*id).is_some_and(|entry| {
-                matches!(entry.kind, sheprd_chat_protocol::EntryKind::User { .. })
-            }),
-            Change::Status { .. }
-            | Change::PermissionAsked { .. }
-            | Change::PermissionResolved { .. }
-            | Change::Plan { .. }
-            | Change::Turn { .. }
-            | Change::Session { .. }
-            | Change::Activity { .. } => true,
-            _ => false,
         }
     }
 }

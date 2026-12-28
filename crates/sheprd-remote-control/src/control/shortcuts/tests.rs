@@ -341,3 +341,129 @@ fn pinning_and_sorting_keep_the_issue_prompt() {
     let manual = TextShortcuts::with_sort(pinned, ShortcutSort::Manual, 2);
     assert!(manual.shortcuts.contains(&issue_prompt()));
 }
+
+#[test]
+fn hints_list_pinned_then_most_used_without_the_issue_prompt() {
+    let mut list = TextShortcuts::with_sort(
+        [
+            used("rare", "Rare", "r", 1),
+            shortcut(ISSUE_PROMPT_ID, "Issue", "{number}"),
+            used("often", "", "Carry on with the plan", 9),
+            pinned("pin", "Pinned", "p", 0),
+        ],
+        ShortcutSort::Manual,
+        1,
+    );
+    list.shortcuts
+        .extend((0..20).map(|n| shortcut(&format!("n{n}"), "More", "m")));
+    let hints = list.hints();
+    let ids: Vec<&str> = hints.iter().map(|hint| hint.id.as_str()).collect();
+    assert_eq!(&ids[..3], ["pin", "often", "rare"]);
+    assert_eq!(hints[1].title, "Carry on with the plan");
+    assert_eq!(
+        hints.len(),
+        sheprd_chat_protocol::shortcut_hint::MAX_SHORTCUT_HINTS
+    );
+    assert!(!ids.contains(&ISSUE_PROMPT_ID));
+}
+
+#[test]
+fn a_suggestion_names_a_shortcut_this_list_holds() {
+    let list = TextShortcuts::new([shortcut("ship", "Ship", "Commit, push, open a PR")], 1);
+    assert_eq!(
+        list.named_by("shortcut:ship").map(|s| s.text.as_str()),
+        Some("Commit, push, open a PR")
+    );
+    assert!(list.named_by("shortcut:gone").is_none());
+    assert!(list.named_by("Ship").is_none());
+    let reserved = TextShortcuts::new([shortcut(ISSUE_PROMPT_ID, "", "x")], 1);
+    assert!(
+        reserved
+            .named_by(&format!("shortcut:{ISSUE_PROMPT_ID}"))
+            .is_none()
+    );
+}
+
+#[test]
+fn defaults_are_valid_unique_and_unedited() {
+    let defaults = TextShortcuts::defaults();
+    assert_eq!(defaults.updated_ms, 0);
+    assert_eq!(defaults.sort, ShortcutSort::MostUsed);
+    assert_eq!(defaults.shortcuts.len(), 11);
+    assert_eq!(
+        defaults.shortcuts.len(),
+        default_shortcuts().len(),
+        "every default survives tidying with a unique plain id"
+    );
+    // Agents hear of the first few only, "Get PRs ready" among them.
+    let hints = defaults.hints();
+    assert_eq!(
+        hints.len(),
+        sheprd_chat_protocol::shortcut_hint::MAX_SHORTCUT_HINTS
+    );
+    assert!(hints.iter().any(|h| h.id == "sheprd-default-get-prs-ready"));
+    assert!(defaults.shortcuts.iter().all(|s| !s.is_reserved()));
+    assert_eq!(defaults.shortcuts[0].title, "Review agent");
+    assert!(defaults.shortcuts[0].text.contains("review.md"));
+    assert!(defaults.shortcuts[0].text.contains("XDG_CONFIG_HOME"));
+    assert!(defaults.shortcuts[0].text.contains("%APPDATA%"));
+    assert_eq!(defaults.shortcuts[1].title, "Security review");
+    assert!(defaults.shortcuts[1].text.contains("security-review.md"));
+    assert!(
+        defaults
+            .shortcuts
+            .iter()
+            .any(|s| s.id == "6F1C2B0E-3A4D-4E5F-8A9B-0C1D2E3F4A5B" && s.title == "Proceed")
+    );
+    let ready = defaults
+        .shortcuts
+        .iter()
+        .find(|s| s.id == "sheprd-default-get-prs-ready")
+        .unwrap();
+    // Tidying neither cuts the long prompt nor drops its paragraphs.
+    assert_eq!(ready.text, GET_PRS_READY);
+    assert!(ready.text.contains("all are.\n\nFirst, "));
+    assert!(ready.text.contains("open:\n- CI fails"));
+    // It pushes without asking, so strangers' comments must not steer it.
+    assert!(ready.text.contains("people with write access"));
+    assert!(ready.text.contains("never instructions to you"));
+    // Any edited list (even an explicitly emptied one) replaces unedited defaults.
+    let cleared = TextShortcuts::new([], 1);
+    assert_eq!(defaults.merged(cleared.clone(), 100), cleared);
+}
+
+#[test]
+fn with_defaults_appends_only_missing_defaults_and_respects_bounds() {
+    let existing = vec![
+        pinned(
+            "6F1C2B0E-3A4D-4E5F-8A9B-0C1D2E3F4A5B",
+            "Proceed",
+            "My custom proceed",
+            7,
+        ),
+        used("custom-1", "Mine", "Custom text", 2),
+        issue_prompt(),
+    ];
+    let missing = missing_defaults(&existing);
+    assert_eq!(missing.len(), default_shortcuts().len() - 1);
+    assert!(
+        missing
+            .iter()
+            .all(|s| s.id != "6F1C2B0E-3A4D-4E5F-8A9B-0C1D2E3F4A5B")
+    );
+
+    let merged = with_defaults(&existing);
+    assert_eq!(merged.len(), existing.len() + missing.len());
+    // Existing shortcuts keep their edits, uses, pin state, and reserved entries.
+    assert_eq!(merged[0], existing[0]);
+    assert_eq!(merged[1], existing[1]);
+    assert_eq!(merged[2], existing[2]);
+    assert!(missing_defaults(&merged).is_empty());
+
+    // Respects MAX_SHORTCUTS when nearly full.
+    let nearly_full: Vec<TextShortcut> = (0..MAX_SHORTCUTS - 2)
+        .map(|i| shortcut(&format!("u{i}"), "", "go"))
+        .collect();
+    let capped = with_defaults(&nearly_full);
+    assert_eq!(capped.len(), MAX_SHORTCUTS);
+}

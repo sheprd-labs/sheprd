@@ -88,9 +88,11 @@ fn a_merge_reply_must_name_the_same_pull_request() {
     let target = target();
     let reply = |state: &str, url: &str| json!({"data": {"mergePullRequest": {"pullRequest": {"state": state, "url": url}}}});
     let done = merged(&reply("MERGED", &target.url), &target).unwrap();
+    assert_eq!(done.merged_urls, std::slice::from_ref(&target.url));
     assert_eq!(done.message, "Merged pull request #8");
     assert_eq!(done.url.as_deref(), Some(target.url.as_str()));
     let queued = merged(&reply("OPEN", &target.url), &target).unwrap();
+    assert!(queued.merged_urls.is_empty());
     assert!(queued.message.contains("not merged yet"));
     assert!(matches!(
         merged(
@@ -279,6 +281,7 @@ fn another_pull_request_drops_the_conversation_but_a_new_head_does_not() {
     let mut actions = tracked();
     actions.comments = Some(Arc::from([]));
     actions.outcome = Some(Outcome {
+        merged_urls: Vec::new(),
         message: "Commented on pull request #8".into(),
         url: None,
     });
@@ -336,7 +339,10 @@ fn a_lost_worker_reports_instead_of_resending() {
     assert!(actions.running().is_none());
     assert!(actions.waiting.is_none());
     assert!(actions.take_settled());
-    assert_eq!(actions.error(), Some(Error::Worker.to_string().as_str()));
+    assert!(matches!(
+        actions.error(),
+        Some(crate::Error::PrActions(Error::Worker))
+    ));
 }
 
 #[test]
@@ -360,4 +366,27 @@ fn a_closed_pull_request_can_be_read_but_never_written() {
     // An open one reads and writes alike.
     let open = Target::for_reading(&fixture().unwrap()).unwrap();
     assert_eq!(Some(&open), Some(&target()));
+}
+
+#[test]
+fn asking_for_a_review_names_the_person_and_keeps_the_others_asked() {
+    let mut sent = Vec::new();
+    let outcome = perform(
+        &target(),
+        Action::RequestReview("U_maya".into()),
+        |context, query, variables| {
+            sent.push((context, query.to_owned(), variables));
+            Ok(json!({}))
+        },
+        |_| panic!("no landing"),
+    )
+    .unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "pr_request_review");
+    assert!(sent[0].1.contains("union: true"));
+    assert_eq!(
+        sent[0].2,
+        json!({"id": "PR_kwDOfixture8", "user": "U_maya"})
+    );
+    assert!(outcome.merged_urls.is_empty());
 }

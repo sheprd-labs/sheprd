@@ -12,6 +12,7 @@ use std::{sync::Arc, time::SystemTime};
 mod actions;
 mod autostart;
 mod branding;
+mod cap;
 mod droplets;
 mod en_xa;
 mod local_update;
@@ -20,7 +21,7 @@ mod parse;
 mod review;
 mod rows;
 mod samples;
-mod section;
+pub(crate) mod section;
 mod stale;
 mod timeline;
 mod turned_off;
@@ -47,6 +48,7 @@ pub(crate) fn run(id: i64, script: &str, state: RunState, started_at: i64) -> Ru
         agents: 1,
         tokens: Some(1_200_000),
         input: None,
+        hook: None,
     }
 }
 
@@ -90,6 +92,8 @@ pub(crate) fn status() -> Status {
     waiting.reason = Some("Changed by git pull".to_owned());
     let paused = script("cleanup", ScriptState::Paused);
     Status {
+        webhook_chats: Vec::new(),
+        receiving: false,
         protocol: sheprd_automation::report::PROTOCOL,
         version: "0.3.1".to_owned(),
         daemon: Daemon {
@@ -109,6 +113,8 @@ pub(crate) fn status() -> Status {
             cache_write: 0,
         },
         repos: vec!["/repo".to_owned()],
+        connected: Vec::new(),
+        webhooks: Vec::new(),
         scripts: vec![running, failing, waiting, paused],
         runs: vec![
             run(128, "nightly", RunState::Running, NOW - 12 * 60),

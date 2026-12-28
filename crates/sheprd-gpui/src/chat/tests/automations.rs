@@ -1,4 +1,4 @@
-//! The composer's automations button, its popover, and the strip that
+//! Automations under +, the popover, and the strip that
 //! follows a run the chat started. Nothing here starts a run: clicking Run
 //! would ask this machine's `herdr-automate`, so the strip is drawn from a
 //! run read to its end.
@@ -7,9 +7,10 @@ use super::{
     overlay::{attach_with, open, poll},
     *,
 };
-use crate::automations::{ChatRun, ChatScope, Machine, Read, Wanted, chat_fixtures};
-use crate::{SheprdWindow, teleport::Host};
+use crate::automations::{ChatRun, ChatScope, Machine, Read, Wanted, automate_pane, chat_fixtures};
+use crate::{SheprdWindow, sidebar::ActivityPanel, teleport::Host};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use sheprd_automation::report::{RunHook, Status as HostStatus};
 use sheprd_client::ConnectTarget;
 use std::sync::Arc;
 
@@ -25,6 +26,10 @@ fn snapshot() -> ServerMessage {
 
 /// This machine, as read with one chat automation on it.
 fn offer(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
+    install(view, chat_fixtures::status(), cx);
+}
+
+fn install(view: &Entity<SheprdWindow>, status: HostStatus, cx: &mut VisualTestContext) {
     view.update(cx, |view, _| {
         let Ok(host) = Host::new(&ConnectTarget::Local) else {
             panic!("this machine's host");
@@ -36,7 +41,7 @@ fn offer(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
                 endpoint: None,
                 host,
             },
-            Read::Ready(Arc::new(chat_fixtures::status())),
+            Read::Ready(Arc::new(status)),
         );
     });
 }
@@ -59,17 +64,18 @@ fn pane_id(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> String {
 }
 
 #[gpui::test]
-fn the_button_shows_only_when_the_host_offers_an_automation(cx: &mut TestAppContext) {
+fn plus_shows_automations_only_when_the_host_offers_an_automation(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let _stream = attach_with(&view, &program, snapshot(), cx);
-    assert!(cx.debug_bounds("chat-shortcuts").is_some());
+    click(cx, "chat-attach");
+    poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-automations").is_none());
     offer(&view, cx);
     poll(&view, &program, cx);
-    let shortcuts = cx.debug_bounds("chat-shortcuts").unwrap();
+    let files = cx.debug_bounds("chat-attach-files").unwrap();
     let automations = cx.debug_bounds("chat-automations").unwrap();
-    assert!(shortcuts.right() <= automations.left());
+    assert!(files.bottom() <= automations.top());
 }
 
 #[gpui::test]
@@ -78,6 +84,8 @@ fn the_popover_lists_the_automation_with_a_scope_switch(cx: &mut TestAppContext)
     let program = Program::new();
     let _stream = attach_with(&view, &program, snapshot(), cx);
     offer(&view, cx);
+    poll(&view, &program, cx);
+    click(cx, "chat-attach");
     poll(&view, &program, cx);
     click(cx, "chat-automations");
     poll(&view, &program, cx);
@@ -99,7 +107,7 @@ fn the_popover_lists_the_automation_with_a_scope_switch(cx: &mut TestAppContext)
     assert_eq!(scope(&view, cx), ChatScope::All);
     // The switch keeps the popover open.
     assert!(cx.debug_bounds("chat-automations-popover").is_some());
-    click(cx, "chat-automations");
+    click(cx, "chat-attach");
     poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-automations-popover").is_none());
 }
@@ -134,4 +142,86 @@ fn the_strip_follows_the_chat_s_run_until_dismissed(cx: &mut TestAppContext) {
     click(cx, "chat-automation-dismiss");
     poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-automation-strip").is_none());
+}
+
+fn user(id: u64, text: &str) -> Entry {
+    Entry {
+        id: EntryId(id),
+        kind: EntryKind::User {
+            guest: None,
+            files: 0,
+            note: None,
+            text: text.into(),
+        },
+    }
+}
+
+#[gpui::test]
+fn a_chat_a_webhook_started_names_it_above_the_first_prompt(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut transcript = Transcript::new("Claude");
+    transcript.status = Status::Idle;
+    transcript.entries = vec![user(1, "Fix CI."), agent(2, "Done.")];
+    let snapshot = ServerMessage::Snapshot {
+        cursor: cursor(1, 0),
+        transcript: Box::new(transcript),
+    };
+    let _stream = attach_with(&view, &program, snapshot, cx);
+    let started_for = |pane: String| {
+        let mut status = chat_fixtures::status();
+        let mut run = chat_fixtures::prompted().run;
+        run.hook = Some(Box::new(RunHook {
+            event: "workflow_run".into(),
+            action: "failure".into(),
+            branch: "main".into(),
+            panes: vec![pane],
+            ..RunHook::default()
+        }));
+        status.runs = vec![run];
+        status
+    };
+    install(&view, started_for("another".into()), cx);
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-webhook").is_none());
+
+    let pane = view.update(cx, |view, _| {
+        automate_pane(&view.chats.panes().next().unwrap().target)
+    });
+    install(&view, started_for(pane), cx);
+    poll(&view, &program, cx);
+    click(cx, "chat-webhook");
+    view.read_with(cx, |view, _| {
+        assert!(view.automations.opened.is_some());
+        assert_eq!(view.activity.panel, ActivityPanel::Automations);
+    });
+}
+
+#[gpui::test]
+fn a_chat_still_names_its_webhook_once_its_run_is_not_recent(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut transcript = Transcript::new("Claude");
+    transcript.status = Status::Idle;
+    transcript.entries = vec![user(1, "Fix CI."), agent(2, "Done.")];
+    let snapshot = ServerMessage::Snapshot {
+        cursor: cursor(1, 0),
+        transcript: Box::new(transcript),
+    };
+    let _stream = attach_with(&view, &program, snapshot, cx);
+    let pane = view.update(cx, |view, _| {
+        automate_pane(&view.chats.panes().next().unwrap().target)
+    });
+    let mut status = chat_fixtures::status();
+    let mut run = chat_fixtures::prompted().run;
+    run.id = 3;
+    run.hook = Some(Box::new(RunHook {
+        panes: vec![pane],
+        ..RunHook::default()
+    }));
+    status.webhook_chats = vec![run];
+    assert!(crate::automations::find_run(&status, 3).is_some());
+    install(&view, status, cx);
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-webhook").is_some());
 }

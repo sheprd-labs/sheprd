@@ -11,9 +11,9 @@ use crate::{
     SheprdWindow,
     control::protocol::{
         Caller, ErrorCode, Response,
-        settings::{IntegrationInfo, Reply},
+        settings::{CliUpdateAgentInfo, IntegrationInfo, Reply, UpdatePassword},
     },
-    updater::{State, Updater},
+    updater::{Progress, State, Updater},
 };
 use gpui::App;
 use std::time::Duration;
@@ -31,6 +31,13 @@ pub(super) fn describe(state: &State) -> (&'static str, Option<String>, Option<&
         State::Ready { version } => ("ready", None, Some(version)),
         State::Installing => ("installing", None, None),
         State::Homebrew { version, .. } => ("homebrew", None, Some(version)),
+        // Another Sheprd asks for this computer's password on these.
+        State::Upgrading {
+            detail: Progress::Approve,
+        } => ("authorizing", Some(Progress::Approve.to_string()), None),
+        State::Upgrading {
+            detail: Progress::Rejected,
+        } => ("rejected", Some(Progress::Rejected.to_string()), None),
         State::Upgrading { detail } => ("upgrading", Some(detail.to_string()), None),
         State::Restart { version } => ("restart", None, Some(version)),
         State::Restarting => ("restarting", None, None),
@@ -82,12 +89,18 @@ pub(super) fn update(cx: &mut App) -> Response {
         .unwrap_or_else(|_| no_window())
 }
 
-/// `update install`. Unconfirmed, it opens the window's update dialog and
+/// `update install`. Unconfirmed, it opens the App Updates window and
 /// the user decides there. Confirmed, the user approved it in the Sheprd
 /// that reached this machine over SSH, and the updater is stepped through
 /// download, install, and restart. A caller in one of this app's panes or
 /// terminals is an agent here, which must not approve the update itself.
-pub(super) fn install_update(caller: &Caller, confirmed: bool, cx: &mut App) -> Response {
+pub(super) fn install_update(
+    caller: &Caller,
+    confirmed: bool,
+    password: Option<UpdatePassword>,
+    remember: bool,
+    cx: &mut App,
+) -> Response {
     let Some(handle) = updater_window(cx) else {
         return no_window();
     };
@@ -106,14 +119,12 @@ pub(super) fn install_update(caller: &Caller, confirmed: bool, cx: &mut App) -> 
     if !confirmed {
         return handle
             .update(cx, |view, window, cx| {
-                if view.menu.page.is_some() {
+                if !view.request_update_confirmation(window, cx) {
                     return Response::error(
                         ErrorCode::WindowBusy,
-                        "A dialog is open in the window; close it first",
+                        "App Updates or another dialog is already open; close it first",
                     );
                 }
-                view.open_app_update(false, window, cx);
-                view.menu.opened_without_user_gesture = view.menu.page.is_some();
                 reply(&view.updater)
             })
             .unwrap_or_else(|_| no_window());
@@ -124,6 +135,21 @@ pub(super) fn install_update(caller: &Caller, confirmed: bool, cx: &mut App) -> 
             "Only the Sheprd that connects to this machine can confirm its update; \
              run `sheprd update install` to ask here",
         );
+    }
+    if let Some(password) = password {
+        let credential = crate::updater::Credential::new(
+            zeroize::Zeroizing::new(password.expose().to_owned()),
+            remember,
+        );
+        let Some(credential) = credential else {
+            return Response::error(
+                ErrorCode::InvalidRequest,
+                "The password is empty or spans lines",
+            );
+        };
+        // The install running now takes it at once; one about to start
+        // takes it when it asks.
+        let _ = handle.read_with(cx, |view, _| view.updater.authorize(credential));
     }
     if !crate::remote::Supervisor::request_update(cx) {
         return Response::error(
@@ -239,4 +265,94 @@ fn listed(view: &SheprdWindow) -> Option<Response> {
                 .collect(),
         },
     })
+}
+
+fn cli_updates_reply(cx: &App) -> Response {
+    use crate::cli_updater::{CliUpdateStage, CliUpdater};
+    let snapshot = CliUpdater::snapshot(cx);
+    if !snapshot.installed {
+        return Response::error(
+            ErrorCode::Unsupported,
+            "Agent CLI updates are not active in this instance",
+        );
+    }
+    let agents = snapshot
+        .entries
+        .into_iter()
+        .map(|(agent, entry)| {
+            let state = entry.stage.name().to_owned();
+            let (version, previous, method, detail) = match entry.stage {
+                CliUpdateStage::Idle => (None, None, None, None),
+                CliUpdateStage::Updating { step } => (None, None, None, Some(step)),
+                CliUpdateStage::Updated {
+                    previous,
+                    current,
+                    method,
+                } => (current, previous, Some(method), None),
+                CliUpdateStage::UpToDate { version, method } => (version, None, Some(method), None),
+                CliUpdateStage::Skipped { reason } => (None, None, None, Some(reason)),
+                CliUpdateStage::Failed { message } => (None, None, None, Some(message)),
+            };
+            CliUpdateAgentInfo {
+                agent: agent.name().to_owned(),
+                name: agent.display_name().to_owned(),
+                state,
+                version,
+                previous,
+                method,
+                detail,
+            }
+        })
+        .collect();
+    Response::Settings {
+        reply: Reply::CliUpdates {
+            auto_update: snapshot.auto_update,
+            running: snapshot.running,
+            last_check_secs_ago: snapshot.last_check_secs_ago,
+            agents,
+        },
+    }
+}
+
+pub(super) fn cli_updates(cx: &App) -> Response {
+    cli_updates_reply(cx)
+}
+
+pub(super) fn run_cli_updates(caller: &Caller, agent: Option<&str>, cx: &mut App) -> Response {
+    use crate::cli_updater::CliUpdater;
+    // Refuse callers running inside an agent pane/terminal or relayed over MCP/Lend
+    // so an agent cannot silently install or replace local CLI binaries without
+    // the person at the machine.
+    if caller.pane_id.is_some() || caller.terminal_id.is_some() || caller.via.is_some() {
+        return Response::error(
+            ErrorCode::Failed,
+            "Agents and relays cannot start CLI updates; run `sheprd update clis run` \
+             from your own shell or update from Settings > Chat > Agents",
+        );
+    }
+    if !CliUpdater::snapshot(cx).installed {
+        return Response::error(
+            ErrorCode::Unsupported,
+            "Agent CLI updates are not active in this instance",
+        );
+    }
+    let started = match agent {
+        Some(raw) => match raw.parse::<sheprd_chat_protocol::Agent>() {
+            Ok(parsed) => CliUpdater::update_agent(parsed, cx),
+            Err(_) => {
+                return Response::error(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "Unknown agent `{raw}`; expected one of: {}",
+                        sheprd_chat_protocol::Agent::names()
+                    ),
+                );
+            }
+        },
+        None => CliUpdater::check_now(cx),
+    };
+    if !started {
+        return Response::error(ErrorCode::Busy, "Agent CLI updates are already running");
+    }
+    cli_updates_reply(cx)
 }

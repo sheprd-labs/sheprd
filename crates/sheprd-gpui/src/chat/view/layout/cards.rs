@@ -30,11 +30,26 @@ impl ChatLayout for Cards {
         // A card opens at a prompt, or at whatever follows a closed card.
         let opens = match side {
             Some(Side::User) => row.speaker(),
-            _ => row.previous.is_none(),
+            _ => row.previous.is_none() || row.answers_update(),
         };
-        let closes = side.is_none();
+        let closes = side.is_none() || row.last;
         let speaker = row.speaker();
+        let sender = row.sender();
         let inner = match side {
+            // Its source heads the card, on its own color.
+            Some(Side::User) if let Some(sender) = sender.filter(|_| speaker) => div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .rounded_t(px(corners::PANEL - 1.))
+                        .bg(rgb(sender.wash(theme, fill(look))))
+                        .child(sender.heading(id, look)),
+                )
+                .child(div().px(px(12.)).py(px(8.)).min_w_0().child(row.content)),
+            Some(Side::User) if sender.is_some() => div().px(px(12.)).pb(px(8.)).child(row.content),
             Some(Side::User) if speaker => div()
                 .flex()
                 .gap(px(8.))
@@ -121,7 +136,7 @@ impl ChatLayout for Cards {
             .child(
                 super::composer_foot(
                     parts.attach,
-                    parts.shortcuts,
+                    parts.drafts,
                     parts.settings,
                     parts.usage,
                     parts.send,

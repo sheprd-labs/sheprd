@@ -79,6 +79,30 @@ class NoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "escapes package"):
             notices.collect(self.package)
 
+    def test_gpui_macros_shared_license_and_windows_link_file(self):
+        root = self.root / "crates/component-macros"
+        root.mkdir(parents=True)
+        self.package.update(name="gpui-component-macros", manifest_path=str(root / "Cargo.toml"),
+                            source="git+https://github.com/longbridge/gpui-kit?rev=abc#abc")
+        self.write("LICENSE-APACHE", "Shared license")
+        path = root / "LICENSE-APACHE"
+        expected = [("LICENSE-APACHE", "Shared license")]
+        path.write_text("../../LICENSE-APACHE")
+        self.assertEqual(notices.collect(self.package), expected)
+        path.unlink()
+        path.symlink_to("../../LICENSE-APACHE")
+        self.assertEqual(notices.collect(self.package), expected)
+
+        shared = self.root / "LICENSE-APACHE"
+        shared.unlink()
+        shared.symlink_to(Path(__file__).resolve())
+        with self.assertRaisesRegex(ValueError, "escapes package"):
+            notices.collect(self.package)
+        path.unlink()
+        path.symlink_to(Path(__file__).resolve())
+        with self.assertRaisesRegex(ValueError, "escapes package"):
+            notices.collect(self.package)
+
     def test_missing_unresolved_and_empty_evidence_fail(self):
         for field, value in [("crates", []), ("licenses", [])]:
             evidence = dict(self.evidence, **{field: value})
@@ -100,6 +124,12 @@ class NoticeTests(unittest.TestCase):
         self.package.update(name="option-ext", version="0.2.0")
         self.assertIn("option-ext/0.2.0/download", notices.render(self.evidence, b"lock"))
         self.package["version"] = "0.3.0"
+        with self.assertRaisesRegex(ValueError, "MPL exception needs version review"):
+            notices.render(self.evidence, b"lock")
+        for version in ("0.28.0", "0.29.4"):
+            self.package.update(name="cbindgen", version=version)
+            self.assertIn(f"cbindgen/{version}/download", notices.render(self.evidence, b"lock"))
+        self.package.update(name="cbindgen", version="0.29.5")
         with self.assertRaisesRegex(ValueError, "MPL exception needs version review"):
             notices.render(self.evidence, b"lock")
 

@@ -12,6 +12,7 @@ fn activity() -> Change {
             call_id: "task".to_owned(),
             detail: None,
             finished_ms: None,
+            hidden_steps: Vec::new(),
             kind: ActivityKind::Subagent,
             label: "Review the reducer tests".to_owned(),
             started_ms: 1_000,
@@ -439,5 +440,28 @@ fn a_client_before_viewed_never_learns_of_pull_requests_only_read() {
         };
         assert_eq!(transcript.pull_requests.len(), 3);
         assert_eq!(asking.message(read.clone()), Some(read.clone()));
+    }
+}
+
+#[test]
+fn inbox_goes_only_to_capable_clients() {
+    let epoch = Cursor::new_epoch();
+    let event = change(
+        Change::Inbox {
+            state: sheprd_chat_protocol::inbox::State::new(),
+        },
+        1,
+        epoch,
+    );
+    for (revision, opt_in) in [(4, false), (4, true), (17, false), (18, false)] {
+        let mut client = Downgrade::new(revision, false, false, false);
+        client.inbox = opt_in;
+        client.message(snapshot(3, epoch));
+        let expected = if opt_in || revision >= 18 {
+            event.clone()
+        } else {
+            change(Change::Clients { count: 3 }, 1, epoch)
+        };
+        assert_eq!(client.message(event.clone()), Some(expected));
     }
 }

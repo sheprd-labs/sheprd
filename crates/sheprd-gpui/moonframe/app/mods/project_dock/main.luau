@@ -4,6 +4,10 @@
 
 local SHEPRD = "provider:sheprd"
 local meta_row = use "sheprd-meta-row"
+local agent_card = use "sheprd-agent-card"
+
+-- The lift of the selected column entry, as the Agents panel lifts its selected card.
+local LIFT_SHADOW = "0 1px 2px #0000000f, 0 3px 10px #00000014"
 
 local function is_random_slug(s: string?): boolean
 	if type(s) ~= "string" or s == "" then return false end
@@ -129,11 +133,12 @@ return mod {
 		end
 		local active_proj = if state.project and by_proj[state.project] then state.project else (focused_proj or order[1])
 
+		local hide_host = sheprd.hide_host == true
 		local function render_proj_row(i)
 			local id = order[i]
 			local p = by_proj[id]
 			local sel = id == active_proj
-			local backends_tag = if #p.backend_list > 1 then table.concat(p.backend_list, "·") else nil
+			local backends_tag = if not hide_host and #p.backend_list > 1 then table.concat(p.backend_list, "·") else nil
 			return ui.column {
 				key = `proj_{i}`,
 				grow = true,
@@ -146,9 +151,8 @@ return mod {
 					style = {
 						padding = { x = 9, y = 8 },
 						radius = 10,
-						border = "all",
-						border_color = if sel then theme.accent else theme.active,
-						background = if sel then theme.active else theme.surface,
+						background = if sel then theme.background elseif theme.foreground then `{theme.foreground}0d` else theme.surface,
+						shadow = if sel then LIFT_SHADOW else nil,
 					},
 					ui.row {
 						align = "center",
@@ -160,7 +164,7 @@ return mod {
 						gap = "small",
 						style = { padding = { top = 4 } },
 						ui.text { `{#p.items} wt`, size = "small", tone = "muted" },
-						if #p.host_list > 1 then ui.text { `{#p.host_list}h`, size = "small", tone = "muted" } else false,
+						if not hide_host and #p.host_list > 1 then ui.text { `{#p.host_list}h`, size = "small", tone = "muted" } else false,
 						if backends_tag then ui.text { backends_tag, size = "small", tone = "muted" } else false,
 						if p.blocked > 0 then ui.text { `{p.blocked} blocked`, size = "small", weight = "bold", style = { color = theme.danger } } else false,
 						if p.working > 0 then ui.text { `{p.working} live`, size = "small", weight = "semibold", style = { color = theme.warning } } else false,
@@ -173,7 +177,7 @@ return mod {
 		local agents_by_ws = index_agents(sheprd)
 		local wt_items = {}
 		local chosen = active_proj and by_proj[active_proj]
-		local active_host = if chosen and state.host ~= "all" and chosen.host_set[state.host] then state.host else "all"
+		local active_host = if not hide_host and chosen and state.host ~= "all" and chosen.host_set[state.host] then state.host else "all"
 		if chosen then
 			for _, ws in ipairs(chosen.items) do
 				local ws_host = ws.host or ws.endpoint or "Local"
@@ -192,29 +196,24 @@ return mod {
 			local ag = agents_by_ws[`{ws.endpoint or "local"}/{ws.id}`]
 			local primary_agent = ag and ag.primary
 			local title, used_note, is_quiet = smart_ws_title(ws, primary_agent)
-			local st_col = (theme.status and theme.status[ws.agent_status]) or theme.muted
 			return ui.column {
 				key = `wt_{i}`,
 				grow = true,
 				gap = "none",
 				style = { padding = { bottom = 6 } },
-				ui.column {
-					grow = true,
-					gap = "none",
+				agent_card {
+					look = "tile",
+					stack = "none",
+					selected = ws.focused == true,
+					unread = (primary_agent and primary_agent.unread == true) or false,
+					status = ws.agent_status,
+					theme = theme,
 					msg = { focus_workspace = ws.id, endpoint = ws.endpoint },
 					to = SHEPRD,
 					context = { menu = "workspace", workspace = ws.id, endpoint = ws.endpoint },
-					style = {
-						padding = { x = 10, y = 8 },
-						radius = 10,
-						border = "all",
-						border_color = if ws.focused then theme.accent elseif ws.agent_status == "blocked" then theme.danger else theme.active,
-						background = if ws.focused then theme.active else theme.surface,
-					},
 					ui.row {
 						align = "center",
 						gap = "small",
-						ui.row { width = 7, height = 7, shrink = false, style = { radius = 4, background = st_col } },
 						ui.row {
 							grow = true,
 							ui.text {
@@ -234,6 +233,7 @@ return mod {
 							ws = ws,
 							agent = primary_agent,
 							multi = sheprd.multi == true,
+							hide_host = hide_host,
 							theme = theme,
 							show_pr = false,
 							skip_note = used_note,
@@ -305,7 +305,7 @@ return mod {
 						mode_btn("worktrees", "Worktrees"),
 						mode_btn("local", "Local"),
 					},
-					if chosen and #chosen.host_list > 1 then (function()
+					if not hide_host and chosen and #chosen.host_list > 1 then (function()
 						local host_chips = {
 							ui.row {
 								shrink = false,

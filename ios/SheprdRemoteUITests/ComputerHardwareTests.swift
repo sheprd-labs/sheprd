@@ -12,9 +12,11 @@ final class ComputerHardwareTests: XCTestCase {
         app.launchArguments = ["-demo", "YES", "-hideDemoBar", "YES", "-tab", "workspaces",
                                "-provisionalAlerts", "YES", "-AppleLanguages", "(en)"]
         app.launch()
-        let more = app.buttons["Studio actions"]
+        let more = app.buttons["Studio actions"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
+        // Listed twice, by the table and by its section header, and only one
+        // of them counts as hittable.
+        more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["Computer Details"].tap()
         // A labelled row reads its value as one element or two, so look
         // for the text in labels and values alike.
@@ -43,14 +45,16 @@ final class ComputerHardwareTests: XCTestCase {
         app.launchArguments = ["-demo", "YES", "-hideDemoBar", "YES", "-tab", "workspaces",
                                "-provisionalAlerts", "YES", "-AppleLanguages", "(en)"]
         app.launch()
-        let more = app.buttons["Studio actions"]
+        let more = app.buttons["Studio actions"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
+        // Listed twice, by the table and by its section header, and only one
+        // of them counts as hittable.
+        more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         app.buttons["Computer Details"].tap()
         let cpu = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'CPU, busiest'")).firstMatch
         let week = app.buttons["7d"]
-        XCTAssertTrue(week.waitForExistence(timeout: 5))
-        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["Cores"].waitForExistence(timeout: 5))
+        for _ in 0..<6 where !(week.exists && week.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(cpu.waitForExistence(timeout: 5))
         week.tap()
         XCTAssertTrue(app.staticTexts["A bar per 4 hours, each its busiest half hour."].waitForExistence(timeout: 5))
@@ -88,6 +92,9 @@ final class ComputerHardwareTests: XCTestCase {
         )).firstMatch
         XCTAssertTrue(studioRow.waitForExistence(timeout: 5))
         XCTAssertTrue(laptopRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(studioRow.label.contains("Disk 96 percent used, 40"))
+        XCTAssertTrue(studioRow.label.contains("GB free"))
+        XCTAssertFalse(laptopRow.label.contains("percent used,"))
 
         let listingShot = XCTAttachment(screenshot: app.screenshot())
         listingShot.name = "Computers listing compact total usage"
@@ -95,7 +102,13 @@ final class ComputerHardwareTests: XCTestCase {
         add(listingShot)
 
         totalUsageRow.tap()
-        XCTAssertTrue(app.staticTexts["A bar per 30 minutes, combined across 2 computers."].waitForExistence(timeout: 5))
+        func combinedLabel(_ unit: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Busiest half hour per \(unit) · 2 of 2 computers")).firstMatch
+        }
+        XCTAssertTrue(combinedLabel("30 minutes").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Heatmap"].isSelected)
+        app.buttons["Lines"].tap()
+        XCTAssertTrue(app.buttons["Lines"].isSelected)
         let combinedCPU = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH 'CPU, busiest'")).firstMatch
         let combinedMem = app.descendants(matching: .any)
@@ -111,7 +124,9 @@ final class ComputerHardwareTests: XCTestCase {
         let week = app.buttons["7d"]
         XCTAssertTrue(week.waitForExistence(timeout: 5))
         week.tap()
-        XCTAssertTrue(app.staticTexts["A bar per 4 hours, combined across 2 computers."].waitForExistence(timeout: 5))
+        XCTAssertTrue(combinedLabel("4 hours").waitForExistence(timeout: 5))
+        app.buttons["Bars"].tap()
+        XCTAssertTrue(app.buttons["Bars"].isSelected)
 
         let weekShot = XCTAttachment(screenshot: app.screenshot())
         weekShot.name = "Total Usage pushed screen 7d"

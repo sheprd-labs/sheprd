@@ -11,14 +11,20 @@ pub(super) enum Pane {
     Workspace,
     Agents,
     Code,
+    Browser,
+    #[cfg(feature = "mcp")]
+    Mcp,
     Providers,
     Notifications,
+    Sound,
+    Voice,
     #[cfg(feature = "cloud")]
     Cloud,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Machines,
     Remote,
     Fleet,
+    Vault,
     Labs,
     Configuration,
 }
@@ -32,14 +38,20 @@ impl Pane {
         Self::Workspace,
         Self::Agents,
         Self::Code,
+        Self::Browser,
+        #[cfg(feature = "mcp")]
+        Self::Mcp,
         Self::Providers,
         Self::Notifications,
+        Self::Sound,
+        Self::Voice,
         #[cfg(feature = "cloud")]
         Self::Cloud,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Self::Machines,
         Self::Remote,
         Self::Fleet,
+        Self::Vault,
         Self::Labs,
         Self::Configuration,
     ];
@@ -52,14 +64,20 @@ impl Pane {
             Self::Workspace => Section::Sidebar,
             Self::Agents => Section::Chat,
             Self::Code => Section::Code,
+            Self::Browser => Section::Browser,
+            #[cfg(feature = "mcp")]
+            Self::Mcp => Section::Mcp,
             Self::Providers => Section::Providers,
             Self::Notifications => Section::Notifications,
+            Self::Sound => Section::Sound,
+            Self::Voice => Section::Voice,
             #[cfg(feature = "cloud")]
             Self::Cloud => Section::CloudDevices,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => Section::Machines,
             Self::Remote => Section::RemoteControl,
             Self::Fleet => Section::Fleet,
+            Self::Vault => Section::Vault,
             Self::Labs => Section::Labs,
             Self::Configuration => Section::Configuration,
         }
@@ -70,12 +88,20 @@ impl Pane {
     pub(super) const fn cluster(self) -> u8 {
         match self {
             Self::General | Self::Appearance | Self::Workspace => 0,
-            Self::Agents | Self::Code | Self::Providers | Self::Notifications => 1,
+            #[cfg(feature = "mcp")]
+            Self::Mcp => 1,
+            Self::Agents
+            | Self::Code
+            | Self::Browser
+            | Self::Providers
+            | Self::Notifications
+            | Self::Sound
+            | Self::Voice => 1,
             #[cfg(feature = "cloud")]
             Self::Cloud => 2,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => 2,
-            Self::Remote | Self::Fleet => 2,
+            Self::Remote | Self::Fleet | Self::Vault => 2,
             Self::Labs | Self::Configuration => 3,
         }
     }
@@ -91,14 +117,20 @@ impl Pane {
             Self::Workspace => "settings-pane-workspace",
             Self::Agents => "settings-pane-agents",
             Self::Code => "settings-pane-code",
+            Self::Browser => "settings-browser-section",
+            #[cfg(feature = "mcp")]
+            Self::Mcp => "settings-section-mcp",
             Self::Providers => "settings-section-providers",
             Self::Notifications => "settings-section-notifications",
+            Self::Sound => "settings-section-sound",
+            Self::Voice => "settings-section-voice",
             #[cfg(feature = "cloud")]
             Self::Cloud => "settings-section-cloud-devices",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => "settings-section-machines",
             Self::Remote => "settings-section-remote-control",
             Self::Fleet => "settings-fleet-section",
+            Self::Vault => "settings-vault-section",
             Self::Labs => "settings-section-labs",
             Self::Configuration => "settings-section-configuration",
         }
@@ -111,14 +143,20 @@ impl Pane {
             Self::Workspace => "icons/panel-left.svg",
             Self::Agents => "icons/chat.svg",
             Self::Code => "icons/vscode.svg",
+            Self::Browser => "icons/globe.svg",
+            #[cfg(feature = "mcp")]
+            Self::Mcp => "icons/link.svg",
             Self::Providers => "icons/plug.svg",
             Self::Notifications => "icons/bell.svg",
+            Self::Sound => "icons/waveform.svg",
+            Self::Voice => "icons/mic.svg",
             #[cfg(feature = "cloud")]
             Self::Cloud => "icons/globe.svg",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => "icons/computer.svg",
             Self::Remote => "icons/phone.svg",
             Self::Fleet => "icons/link.svg",
+            Self::Vault => "icons/lock.svg",
             Self::Labs => "icons/sparkles.svg",
             Self::Configuration => "icons/file.svg",
         }
@@ -132,14 +170,20 @@ impl Pane {
             Self::Workspace => 0x0a84ff,
             Self::Agents => 0x5e5ce6,
             Self::Code => 0x0284c7,
+            Self::Browser => 0x2563eb,
+            #[cfg(feature = "mcp")]
+            Self::Mcp => 0x0e7490,
             Self::Providers => 0x059669,
             Self::Notifications => 0xe11d48,
+            Self::Sound => 0x0d9488,
+            Self::Voice => 0xdb2777,
             #[cfg(feature = "cloud")]
             Self::Cloud => 0xea580c,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => 0x0891b2,
             Self::Remote => 0x16a34a,
             Self::Fleet => 0x7c3aed,
+            Self::Vault => 0x8b6cf6,
             Self::Labs => 0xd97706,
             Self::Configuration => 0x475569,
         }
@@ -184,13 +228,17 @@ pub(super) enum Section {
     StatusBar,
     Indicators,
     Chat,
-    Voice,
     TextShortcuts,
     Code,
+    Browser,
     Integrations,
     Plugins,
+    #[cfg(feature = "mcp")]
+    Mcp,
     Providers,
     Notifications,
+    Sound,
+    Voice,
     #[cfg(feature = "cloud")]
     CloudDevices,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -198,6 +246,7 @@ pub(super) enum Section {
     RemoteControl,
     ServerDeploy,
     Fleet,
+    Vault,
     Labs,
     Configuration,
 }
@@ -205,7 +254,9 @@ pub(super) enum Section {
 impl Section {
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::Browser => "browser",
             Self::Fleet => "fleet",
+            Self::Vault => "vault",
             Self::ServerDeploy => "server-deploy",
             Self::Tabs => "tabs",
             Self::TextShortcuts => "text-shortcuts",
@@ -226,13 +277,17 @@ impl Section {
         Self::StatusBar,
         Self::Indicators,
         Self::Chat,
-        Self::Voice,
         Self::TextShortcuts,
         Self::Code,
+        Self::Browser,
         Self::Integrations,
         Self::Plugins,
+        #[cfg(feature = "mcp")]
+        Self::Mcp,
         Self::Providers,
         Self::Notifications,
+        Self::Sound,
+        Self::Voice,
         #[cfg(feature = "cloud")]
         Self::CloudDevices,
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -240,6 +295,7 @@ impl Section {
         Self::RemoteControl,
         Self::ServerDeploy,
         Self::Fleet,
+        Self::Vault,
         Self::Labs,
         Self::Configuration,
     ];
@@ -250,16 +306,22 @@ impl Section {
             Self::General => Pane::General,
             Self::Theme | Self::Fonts => Pane::Appearance,
             Self::Sidebar | Self::Tabs | Self::StatusBar | Self::Indicators => Pane::Workspace,
-            Self::Chat | Self::Voice | Self::TextShortcuts => Pane::Agents,
+            Self::Chat | Self::TextShortcuts => Pane::Agents,
             Self::Code | Self::Integrations | Self::Plugins => Pane::Code,
+            Self::Browser => Pane::Browser,
+            #[cfg(feature = "mcp")]
+            Self::Mcp => Pane::Mcp,
             Self::Providers => Pane::Providers,
             Self::Notifications => Pane::Notifications,
+            Self::Sound => Pane::Sound,
+            Self::Voice => Pane::Voice,
             #[cfg(feature = "cloud")]
             Self::CloudDevices => Pane::Cloud,
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             Self::Machines => Pane::Machines,
             Self::RemoteControl | Self::ServerDeploy => Pane::Remote,
             Self::Fleet => Pane::Fleet,
+            Self::Vault => Pane::Vault,
             Self::Labs => Pane::Labs,
             Self::Configuration => Pane::Configuration,
         }
@@ -286,11 +348,15 @@ impl Section {
             Self::Tabs => "settings-section-tabs-and-panes",
             Self::Chat => "settings-section-chat",
             Self::Code => "settings-section-code",
+            Self::Browser => "settings-browser-section",
             Self::Notifications => "settings-section-notifications",
+            Self::Sound => "settings-section-sound",
             Self::Voice => "settings-section-voice",
             Self::TextShortcuts => "settings-text-shortcuts-section",
             Self::Integrations => "settings-section-integrations",
             Self::Plugins => "settings-section-plugins",
+            #[cfg(feature = "mcp")]
+            Self::Mcp => "settings-section-mcp",
             Self::Providers => "settings-section-providers",
             #[cfg(feature = "cloud")]
             Self::CloudDevices => "settings-section-cloud-devices",
@@ -299,6 +365,7 @@ impl Section {
             Self::RemoteControl => "settings-section-remote-control",
             Self::ServerDeploy => "server-deploy-section",
             Self::Fleet => "settings-fleet-section",
+            Self::Vault => "settings-vault-section",
             Self::Labs => "settings-section-labs",
             Self::Configuration => "settings-section-configuration",
         }
@@ -314,8 +381,11 @@ impl Section {
             Self::StatusBar => "settings-lead-status-bar",
             Self::Chat => "settings-lead-chat",
             Self::Code => "settings-lead-code",
+            Self::Browser => "settings-browser-lead",
             Self::Integrations => "settings-lead-integrations",
             Self::Plugins => "settings-lead-plugins",
+            #[cfg(feature = "mcp")]
+            Self::Mcp => "settings-lead-mcp",
             Self::Providers => "settings-lead-providers",
             Self::Voice => "settings-voice-lead",
             Self::TextShortcuts => "settings-text-shortcuts-lead",
@@ -326,9 +396,11 @@ impl Section {
             Self::RemoteControl => "settings-lead-remote-control",
             Self::ServerDeploy => "server-deploy-lead",
             Self::Fleet => "settings-fleet-lead",
+            Self::Vault => "settings-vault-lead",
             Self::Labs => "settings-lead-labs",
             Self::Configuration => "settings-lead-configuration",
             Self::Tabs | Self::Notifications => return None,
+            Self::Sound => "settings-sound-lead",
         };
         Some(i18n::message(id, &[]))
     }
@@ -344,11 +416,15 @@ impl Section {
             Self::Tabs => "icons/tabs.svg",
             Self::Chat => "icons/chat.svg",
             Self::Code => "icons/vscode.svg",
+            Self::Browser => "icons/globe.svg",
             Self::Notifications => "icons/bell.svg",
-            Self::Voice => "icons/pulse.svg",
+            Self::Sound => "icons/waveform.svg",
+            Self::Voice => "icons/mic.svg",
             Self::TextShortcuts => "icons/note.svg",
             Self::Integrations => "icons/agent-generic.svg",
             Self::Plugins => "icons/plug.svg",
+            #[cfg(feature = "mcp")]
+            Self::Mcp => "icons/link.svg",
             Self::Providers => "icons/plug.svg",
             #[cfg(feature = "cloud")]
             Self::CloudDevices => "icons/globe.svg",
@@ -357,6 +433,7 @@ impl Section {
             Self::RemoteControl => "icons/phone.svg",
             Self::ServerDeploy => "icons/globe.svg",
             Self::Fleet => "icons/link.svg",
+            Self::Vault => "icons/lock.svg",
             Self::Labs => "icons/sparkles.svg",
             Self::Configuration => "icons/file.svg",
         }

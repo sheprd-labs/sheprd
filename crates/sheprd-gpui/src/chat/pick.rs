@@ -1,7 +1,7 @@
 //! The agent a new chat starts with, by plan usage on the selected host.
 //!
 //! The one Agent button starts the agent the person last started or picked,
-//! unless its plan is spent or close to its limit and another installed
+//! unless usage suggestions are on, its plan is short and another installed
 //! agent's is not ([`sheprd_usage::pick`]). Usage is read every few minutes
 //! by the status bar's worker, so this only looks at what it last read and
 //! never reads anything itself.
@@ -50,21 +50,45 @@ impl SheprdWindow {
         group: crate::browser::GroupId,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.keeping_preferred_agent(|view| view.start_chat_in(agent, group, cx));
+    }
+
+    /// [`Self::start_suggested_chat_in`] where a new chat opens by itself:
+    /// a tab of the workspace shown.
+    pub(crate) fn start_suggested_chat_or_flash(
+        &mut self,
+        agent: Agent,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.keeping_preferred_agent(|view| view.start_chat_or_flash(agent, cx));
+    }
+
+    fn keeping_preferred_agent(&mut self, start: impl FnOnce(&mut Self)) {
         let preferred = self.chats.last_started;
-        self.start_chat_in(agent, group, cx);
+        start(self);
         if preferred.is_some() {
             self.chats.last_started = preferred;
         }
     }
 
     /// The agent a chat that names none starts with, among `agents`: the
-    /// one last started or picked, unless its plan is short.
+    /// one last started or picked, unless usage suggestions favor another.
     pub(crate) fn suggested_chat_agent(
         &self,
         agents: &[Agent],
         now: SystemTime,
     ) -> Option<Pick<Agent>> {
-        pick(&self.chat_agent_rooms(agents, now), self.chats.last_started)
+        let preferred = self.chats.last_started;
+        if !self.config.chat.usage_suggestions {
+            let chosen = preferred
+                .filter(|agent| agents.contains(agent))
+                .or_else(|| agents.first().copied())?;
+            return Some(Pick {
+                chosen,
+                instead_of: None,
+            });
+        }
+        pick(&self.chat_agent_rooms(agents, now), preferred)
     }
 }
 

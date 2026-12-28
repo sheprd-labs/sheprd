@@ -18,7 +18,7 @@ use crate::{
 use jiff::Timestamp;
 use sheprd_automation::{
     Plan, Schedule, Source, due,
-    report::{InputKind, Reason, RunInput, RunState},
+    report::{InputKind, Reason, RunHook, RunInput, RunState},
 };
 use std::{
     collections::HashMap,
@@ -101,6 +101,15 @@ struct Loaded {
     repo: Option<PathBuf>,
 }
 
+/// What a run may start with besides its trigger and input.
+#[derive(Default)]
+struct Extra<'t> {
+    /// The graph task it claims.
+    task: Option<&'t crate::store::graph::Ready>,
+    /// The webhook delivery it runs on.
+    hook: Option<sheprd_automation::HookValues>,
+}
+
 /// A run going on, by script path.
 struct Live {
     run: i64,
@@ -126,6 +135,9 @@ struct Daemon<'a> {
     next_commit_poll: i64,
     /// `on_pr`'s GitHub polls.
     pr_polls: prs::Polls,
+    /// `on_webhook`'s registry and deliveries, and nudges.
+    #[cfg(unix)]
+    hooks: hooks::Hooks,
 }
 
 pub fn serve(paths: &Paths) -> Result<()> {
@@ -161,6 +173,18 @@ pub fn serve(paths: &Paths) -> Result<()> {
         );
         thread::spawn(move || sampler::run(&paths, &drive, &log, &stop))
     };
+    #[cfg(not(test))]
+    let shutdown = match sheprd_client::signals::ShutdownWatcher::install() {
+        Ok(watcher) => Some(watcher),
+        Err(error) => {
+            log.warn(format!("shutdown signal watcher not installed: {error}"));
+            None
+        }
+    };
+    #[cfg(test)]
+    let shutdown: Option<sheprd_client::signals::ShutdownWatcher> = None;
+    #[cfg(unix)]
+    let (hooks, hook_threads) = hooks::start(paths, &log, settings.gh.clone(), &stop_sampler);
     let (done, finished) = mpsc::channel();
     let mut daemon = Daemon {
         paths,
@@ -176,11 +200,24 @@ pub fn serve(paths: &Paths) -> Result<()> {
         commit_watch: crate::commits::Watch::default(),
         next_commit_poll: 0,
         pr_polls: prs::Polls::default(),
+        #[cfg(unix)]
+        hooks,
     };
-    let served = daemon.serve(started, &finished);
+    let served = daemon.serve(started, &finished, shutdown.as_ref());
+    // Restore default dispositions before waiting up to SHUTDOWN_WAIT for
+    // active scripts, so a second Ctrl-C/SIGTERM terminates immediately.
+    drop(shutdown);
+    // Withdraw the heartbeat before shutdown waits for running scripts.
+    if let Some(base) = &paths.worktree_rail {
+        let _ = sheprd_chat_protocol::inbox::release(&base.with_file_name("chat-recovery"), 0, 0);
+    }
     daemon.shut_down(&finished)?;
     stop_sampler.store(true, Ordering::Relaxed);
     let _ = sampler.join();
+    #[cfg(unix)]
+    for thread in hook_threads {
+        let _ = thread.join();
+    }
     daemon.store.clear_beat()?;
     if let Err(error) = daemon.store.wal_checkpoint_truncate_nowait() {
         daemon
@@ -191,14 +228,42 @@ pub fn serve(paths: &Paths) -> Result<()> {
 }
 
 impl Daemon<'_> {
+    fn recover_chats(&self, paused: bool) {
+        let Some(base) = &self.paths.worktree_rail else {
+            return;
+        };
+        let dir = base.with_file_name("chat-recovery");
+        let ms = u64::try_from(Timestamp::now().as_millisecond()).unwrap_or_default();
+        match self
+            .slots
+            .recover(&self.store, &self.settings, &dir, ms, paused)
+        {
+            Ok(0) => {}
+            Ok(n) => self
+                .log
+                .info(format!("released {n} one-time chat recoveries")),
+            Err(e) => self.log.warn(format!("chat recovery: {e}")),
+        }
+    }
+
     fn serve(
         &mut self,
         started: i64,
         finished: &mpsc::Receiver<(String, i64, Result<Ended>)>,
+        shutdown: Option<&sheprd_client::signals::ShutdownWatcher>,
     ) -> Result<()> {
+        // Account for still-running turns before manual requests can start agents.
+        self.recover_chats(true);
         let mut next_scan = 0;
         let mut last_checkpoint_at = 0;
+        let mut bots = crate::bots::BotScheduler::default();
         loop {
+            if let Some(signal) =
+                shutdown.and_then(sheprd_client::signals::ShutdownWatcher::received)
+            {
+                self.log.info(format!("received {signal}; stopping daemon"));
+                return Ok(());
+            }
             let now = runner::now();
             self.store
                 .beat(std::process::id(), version(), started, now)?;
@@ -228,12 +293,25 @@ impl Daemon<'_> {
                 return Ok(());
             }
             let paused_all = self.store.paused_all()?;
+            self.recover_chats(paused_all);
+            if let Err(error) = self.tick_graphs(paused_all) {
+                self.log.error(format!("task graphs: {error}"));
+            }
+
             let paths = self.loaded.keys().cloned().collect::<Vec<_>>();
             for path in paths {
                 self.schedule(&path, paused_all, now)?;
             }
             self.watch_commits(paused_all, now);
+            #[cfg(unix)]
+            self.send_nudges(now);
             self.watch_prs(paused_all, now);
+            #[cfg(unix)]
+            {
+                self.sync_hooks(paused_all, now);
+                self.take_hooks(now);
+            }
+            bots.tick(paused_all, self.settings.gh.as_deref(), &self.log, now);
             while let Ok((path, run, ended)) = finished.try_recv() {
                 self.live.remove(&path);
                 self.finish(&path, run, ended)?;
@@ -245,7 +323,14 @@ impl Daemon<'_> {
                 self.checkpoint_wal(wal_over_limit);
                 last_checkpoint_at = now;
             }
-            thread::sleep(TICK);
+            if let Some(watcher) = shutdown {
+                if let Some(signal) = watcher.wait_timeout(TICK) {
+                    self.log.info(format!("received {signal}; stopping daemon"));
+                    return Ok(());
+                }
+            } else {
+                thread::sleep(TICK);
+            }
         }
     }
 
@@ -436,7 +521,10 @@ impl Daemon<'_> {
         for (index, trigger) in script.plan.triggers.iter().enumerate() {
             if matches!(
                 trigger.schedule,
-                Schedule::Manual | Schedule::Commit { .. } | Schedule::PullRequest { .. }
+                Schedule::Manual
+                    | Schedule::Commit { .. }
+                    | Schedule::PullRequest { .. }
+                    | Schedule::Webhook(_)
             ) {
                 continue;
             }
@@ -489,6 +577,19 @@ impl Daemon<'_> {
         scheduled: Option<i64>,
         input: Option<RunInput>,
     ) {
+        self.start_with_task(path, index, reason, scheduled, input, Extra::default());
+    }
+
+    fn start_with_task(
+        &mut self,
+        path: &str,
+        index: usize,
+        reason: Reason,
+        scheduled: Option<i64>,
+        input: Option<RunInput>,
+        extra: Extra<'_>,
+    ) {
+        let Extra { task, hook } = extra;
         let Some(script) = self.loaded.get(path) else {
             return;
         };
@@ -527,7 +628,11 @@ impl Daemon<'_> {
             started_at: runner::now(),
             input: input.clone(),
         };
-        let run = match self.store.start_run(&new) {
+        let claim = match task {
+            Some(task) => self.store.claim_task(task, &new),
+            None => self.store.start_run(&new),
+        };
+        let run = match claim {
             Ok(Some(run)) => run,
             Ok(None) => return,
             Err(error) => {
@@ -536,6 +641,22 @@ impl Daemon<'_> {
                 return;
             }
         };
+        if let (Some(hook), Schedule::Webhook(webhook)) = (&hook, &trigger.schedule) {
+            let about = webhook.about(&hook.data, None);
+            let started_for = RunHook {
+                event: hook.event.chars().take(64).collect(),
+                delivery: hook.delivery.chars().take(64).collect(),
+                repo: webhook.repository(&hook.data),
+                action: about.action,
+                branch: about.branch,
+                late: hook.late,
+                panes: Vec::new(),
+            };
+            if let Err(error) = self.store.set_run_hook(run, &started_for) {
+                self.log
+                    .warn(format!("{name}: could not record its webhook: {error}"));
+            }
+        }
         self.log.info(format!(
             "{name}: run {run} started ({})",
             crate::store::reason_label(reason)
@@ -552,6 +673,7 @@ impl Daemon<'_> {
             time: local.strftime("%H:%M").to_string(),
             input,
             on_pr: reason == Reason::PullRequest,
+            hook,
             stop: stop.clone(),
         };
         self.live.insert(path.to_owned(), Live { run, stop });
@@ -654,6 +776,11 @@ pub(crate) fn input_trigger(plan: &Plan, wanted: Option<&str>, input: &RunInput)
 }
 
 mod commits;
+mod graph;
+#[cfg(unix)]
+mod hooks;
+#[cfg(unix)]
+mod nudges;
 mod prs;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used)]

@@ -2,7 +2,7 @@
 //! find destinations, review what will move, and move it.
 
 use super::{
-    core, credentials,
+    chat, core, credentials,
     error::{Error, Result, Step},
     git,
     host::Host,
@@ -15,6 +15,7 @@ use super::{
     warning::Warning,
 };
 use sheprd_backend::TerminalBackend;
+use sheprd_chat_protocol::EndpointId;
 use sheprd_client::{protocol::ClientShellSnapshot, shell_quote};
 use sheprd_session::{Keeper, panes::Panes};
 use std::{
@@ -33,7 +34,7 @@ pub(super) mod plan;
 // Only the live tests read a host's repositories outside discovery.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub use discover::repositories_of;
-pub use discover::resolve;
+pub use discover::{destinations, resolve};
 pub use land::Landed;
 use land::{Landing, land, retire};
 pub use plan::{Action, GitHubAccess, PanePlan, Review, review};
@@ -159,6 +160,21 @@ pub struct Outcome {
     /// The tabs rebuilt in the destination's herdr-core, for the app to open
     /// in the workspace, in order.
     pub core_tabs: Vec<Panes>,
+    /// The chats that went on there, each confirmed. Empty after recovery,
+    /// which has no chat to tell anything.
+    pub chats: Vec<ChatArrival>,
+}
+
+/// A chat that moved with its history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatArrival {
+    /// Its endpoint before the move.
+    pub from: EndpointId,
+    pub to: EndpointId,
+    /// Its folder on the destination.
+    pub cwd: String,
+    /// The MCP servers given to it alone, which stayed behind.
+    pub tools: Vec<String>,
 }
 
 /// The repositories open in `snapshot`, one per Git common directory, each
@@ -206,7 +222,8 @@ pub fn run(
     // Agents may have moved on to another conversation since the review.
     // Both backends are checked before
     // anything changes, so a refusal leaves nothing behind on either host.
-    confirm::sessions(from, review, cancelled)?;
+    confirm::programs(source, review, cancelled)?;
+    confirm::chats(&source.place, review, &confirm::Copied::new(), cancelled)?;
 
     // The repository comes first: if it cannot be put on the destination,
     // nothing on the source has been touched.
@@ -265,6 +282,7 @@ pub fn run(
     }
 
     report(Step::Capture);
+    let ignored = review.ignored.capture(from, &review.checkout, cancelled)?;
     let dest = git::destination_branch(to, key, &review.branch, cancelled)?;
     // Coming back, the branch is checked out in the very checkout being
     // reclaimed, which is backed up rather than refused.
@@ -289,6 +307,14 @@ pub fn run(
     let fetched = git::fetch(to, key, &uploaded, &reference, cancelled);
     let _ = git::discard_upload(to, &uploaded, cancelled);
     fetched?;
+    // Read before the landing drops the reference.
+    let captured = match git::captured(to, key, &reference, cancelled) {
+        Ok(captured) => captured,
+        Err(error) => {
+            git::drop_reference(to, key, &reference, &AtomicBool::new(false));
+            return Err(error);
+        }
+    };
 
     // Herdr 2 and tmux terminals started from here on end again unless the
     // move finishes, since only its outcome gives them tabs.
@@ -303,6 +329,10 @@ pub fn run(
             &mut report,
             cancelled,
         )?;
+        // Restore private files outside Git, before any moved program starts.
+        if let Some(files) = ignored {
+            files.install(to, &landing.checkout, cancelled)?;
+        }
         let rebuilt = rebuild_tabs(to, &landing, review, &mut spawned, &mut report, cancelled)?;
         Ok((landing, rebuilt))
     })();
@@ -317,12 +347,21 @@ pub fn run(
     // Only idle, still-selected sessions can be copied. Source programs stay
     // alive until their destination has acknowledged the resume and the app
     // has durably recorded its arrival.
-    confirm::sessions(from, review, cancelled)?;
+    confirm::programs(source, review, cancelled)?;
+    let copied = confirm::chats(&source.place, review, &confirm::Copied::new(), cancelled)?;
 
     report(Step::Sessions);
     let mut launches = Vec::new();
     for (plan, target) in review.panes().zip(&panes) {
         let mut resume = None;
+        let route = Route {
+            environment: None,
+            source: from,
+            destination: to,
+            from: &review.checkout,
+            to: &landing.checkout,
+            cwd: &target.cwd,
+        };
         let line = match &plan.action {
             Action::Shell | Action::Missing(_) => None,
             Action::Resume(agent) => {
@@ -339,11 +378,7 @@ pub fn run(
                 )?;
                 let route = Route {
                     environment: Some(&environment),
-                    source: from,
-                    destination: to,
-                    from: &review.checkout,
-                    to: &landing.checkout,
-                    cwd: &target.cwd,
+                    ..route
                 };
                 let reference = move_session(*agent, session, &route, cancelled)?;
                 let argv = environment.resume(
@@ -353,8 +388,26 @@ pub fn run(
                     &review.checkout,
                     &landing.checkout,
                 );
-                resume = Some(acknowledge::Resume::new(*agent, reference));
+                resume = Some(Resumed::Session(acknowledge::Resume::new(
+                    *agent, reference,
+                )));
                 Some(argv)
+            }
+            Action::ResumeChat(_) => {
+                let Work::Chat(chat) = &plan.work else {
+                    continue;
+                };
+                let there = &destination.place;
+                let argv = chat::carry(chat, &source.place, there, &route, cancelled)?;
+                resume = Some(Resumed::Chat(chat));
+                Some(argv)
+            }
+            Action::NewChat(_) => {
+                let Work::Chat(chat) = &plan.work else {
+                    continue;
+                };
+                let there = &destination.place;
+                Some(chat::start(chat, there, route.from, route.to, cancelled)?)
             }
             Action::Handoff { note, to: agent } => {
                 let note = format!("{}/{note}", landing.checkout);
@@ -391,6 +444,7 @@ pub fn run(
     }
 
     report(Step::Launch);
+    let mut chats = Vec::new();
     for (target, argv, resume) in launches {
         let mut line = command_line(&argv);
         if target.cwd != target.created_in {
@@ -404,12 +458,27 @@ pub fn run(
             )?,
             _ => terminals::type_line(to, &target.pane_id, &line, cancelled)?,
         }
-        if let Some(resume) = resume {
-            acknowledge::wait(to, target, &resume, &destination.place.label, cancelled)?;
+        let there = &destination.place;
+        match resume {
+            Some(Resumed::Session(resume)) => {
+                acknowledge::wait(to, target, &resume, &there.label, cancelled)?;
+            }
+            Some(Resumed::Chat(chat)) => {
+                let to = chat::wait(there, target.generation, &target.pane_id, chat, cancelled)?;
+                chats.push(ChatArrival {
+                    from: chat.endpoint().clone(),
+                    to,
+                    cwd: target.cwd.clone(),
+                    tools: chat.tools().to_vec(),
+                });
+            }
+            None => {}
         }
     }
 
-    confirm::sessions(from, review, cancelled)?;
+    confirm::programs(source, review, cancelled)?;
+    confirm::chats(&source.place, review, &copied, cancelled)?;
+    confirm::checkout(from, review, &captured, cancelled)?;
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
@@ -421,6 +490,7 @@ pub fn run(
         branch: review.branch.clone(),
         warnings,
         core_tabs,
+        chats,
     };
     // Commit point: failures before this keep the source and clean up new
     // terminals. After this, the destination is recoverable even if retirement
@@ -436,7 +506,12 @@ pub fn run(
                 .push(Warning::DestinationTabsOpen { source });
         }
     }
-    match confirm::sessions(from, review, &finish)
+    // The checkout first: it can take a while, and the programs are to be
+    // read as shortly before they end as possible.
+    match confirm::checkout(from, review, &captured, &finish)
+        .and_then(|()| confirm::programs(source, review, &finish))
+        .and_then(|()| confirm::chats(&source.place, review, &copied, &finish))
+        .map(drop)
         .and_then(|()| retire(source, review, &finish))
         .and_then(|()| terminals::stop(from, &core::ids(&source.core_tabs), &finish))
     {
@@ -530,6 +605,12 @@ pub(super) fn open_workspace(
     }
     let opened: WorkspaceCreated = to.herdr(Step::Open, &args, cancelled)?;
     Ok(opened.workspace.workspace_id)
+}
+
+/// What a started pane must show before the source may stop.
+enum Resumed<'a> {
+    Session(acknowledge::Resume),
+    Chat(&'a chat::Chat),
 }
 
 /// A destination pane standing in for a source pane: a Herdr 1 pane, or a

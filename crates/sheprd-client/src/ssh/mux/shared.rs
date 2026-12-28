@@ -11,7 +11,7 @@ use super::{
     READY_TIMEOUT, RELAY_BACKOFF,
     identity::{self, Key, RESOLVE_TIMEOUT, ResolveOutcome},
 };
-use crate::ssh::{HostKeys, SshFailure};
+use crate::ssh::{HostKeys, SshFailure, calls::Origin};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -285,7 +285,14 @@ impl Registry {
         deadline: Instant,
         cancelled: impl Fn() -> bool,
     ) -> Open {
-        self.open_with_keys(target, HostKeys::of(target), lane, deadline, cancelled)
+        self.open_with_keys(
+            Origin::here(),
+            target,
+            HostKeys::of(target),
+            lane,
+            deadline,
+            cancelled,
+        )
     }
 
     /// A channel on the canonical master for `(target, host_keys)`, starting
@@ -293,6 +300,7 @@ impl Registry {
     /// momentarily busy rather than opening an extra un-multiplexed login.
     pub(crate) fn open_with_keys(
         self: &Arc<Self>,
+        origin: Origin,
         target: &str,
         host_keys: HostKeys,
         lane: Lane,
@@ -300,17 +308,14 @@ impl Registry {
         cancelled: impl Fn() -> bool,
     ) -> Open {
         let wait = wait.into();
-        let mut deadline = wait.until;
-        // Since when the host's login has been waiting for a turn, while it
-        // is and that does not count.
-        let mut queued_since: Option<Instant> = None;
+        let mut budget = signin::Budget::new(wait);
         let asked = Instant::now();
         let mut waited = false;
         if cancelled() {
             return Open::Cancelled;
         }
         let relay = crate::relay_host::is_relay_target(target);
-        let key = match self.resolve_key(target, host_keys, deadline, &cancelled) {
+        let key = match self.resolve_key(target, host_keys, wait.until, &cancelled) {
             ResolveOutcome::Key(key) => key,
             ResolveOutcome::Cancelled => return Open::Cancelled,
             ResolveOutcome::Timeout => return Open::Timeout,
@@ -323,6 +328,7 @@ impl Registry {
                 tracing::debug!(
                     category = "ssh_mux",
                     ?lane,
+                    feature = %origin,
                     reason = "cancelled",
                     wait_ms = elapsed_ms(asked),
                     resolve_ms,
@@ -335,16 +341,7 @@ impl Registry {
             sweep(&mut hosts, now, self.idle);
             let host = hosts.entry(key.clone()).or_default();
             host.targets.insert(target.to_owned());
-            if wait.turns_excused {
-                match (host.queued, queued_since) {
-                    (true, None) => queued_since = Some(now),
-                    (false, Some(since)) => {
-                        deadline += now.saturating_duration_since(since);
-                        queued_since = None;
-                    }
-                    _ => {}
-                }
-            }
+            let until = budget.deadline(now, host.queued);
             let live = host.masters.iter().filter(|m| !m.retired).count();
             if let Some(master) = host.masters.iter_mut().find(|m| {
                 !m.retired
@@ -359,6 +356,7 @@ impl Registry {
                 tracing::debug!(
                     category = "ssh_mux",
                     ?lane,
+                    feature = %origin,
                     wait_ms = elapsed_ms(asked),
                     resolve_ms,
                     waited,
@@ -381,6 +379,7 @@ impl Registry {
                         tracing::debug!(
                             category = "ssh_mux",
                             ?lane,
+                            feature = %origin,
                             reason = "backoff",
                             wait_ms = elapsed_ms(asked),
                             resolve_ms,
@@ -398,6 +397,7 @@ impl Registry {
                         tracing::debug!(
                             category = "ssh_mux",
                             ?lane,
+                            feature = %origin,
                             reason = "failed_backoff",
                             wait_ms = elapsed_ms(asked),
                             resolve_ms,
@@ -419,6 +419,7 @@ impl Registry {
                             tracing::debug!(
                                 category = "ssh_mux",
                                 ?lane,
+                                feature = %origin,
                                 reason = "spawn_failed",
                                 wait_ms = elapsed_ms(asked),
                                 resolve_ms,
@@ -433,6 +434,7 @@ impl Registry {
                 tracing::debug!(
                     category = "ssh_mux",
                     ?lane,
+                    feature = %origin,
                     reason = "cancelled",
                     wait_ms = elapsed_ms(asked),
                     resolve_ms,
@@ -441,11 +443,11 @@ impl Registry {
                 );
                 return Open::Cancelled;
             }
-            let until = deadline + queued_since.map_or(Duration::ZERO, |since| now - since);
             let Some(left) = until.checked_duration_since(now) else {
                 tracing::info!(
                     category = "ssh_mux",
                     ?lane,
+                    feature = %origin,
                     reason = "timeout",
                     wait_ms = elapsed_ms(asked),
                     resolve_ms,
@@ -555,8 +557,7 @@ impl Registry {
     }
 
     /// See `super::bridge_connecting`. True when it is a reconnect, which
-    /// retired the host's masters. Clears failure backoff so the explicit
-    /// connect tries at once.
+    /// retired the host's masters.
     pub(crate) fn bridge_connecting(&self, target: &str, session: &str) -> bool {
         let first = self
             .bridges
@@ -566,14 +567,16 @@ impl Registry {
         if !first {
             self.retire(target);
         }
-        self.clear_failure_for_target(target);
+        if !crate::relay_host::is_relay_target(target) {
+            self.forget_failures(target);
+        }
         !first
     }
 
     /// A bridge to `target` authenticated and connected, proving SSH works
     /// now. Clear any start backoff (unless the user's own master was found).
     pub(crate) fn bridge_connected(&self, target: &str) {
-        self.clear_failure_for_target(target);
+        self.forget_failures(target);
     }
 
     /// Clears failure backoff for `(target, host_keys)` ahead of an explicit
@@ -597,7 +600,8 @@ impl Registry {
         }
     }
 
-    fn clear_failure_for_target(&self, target: &str) {
+    /// See `super::forget_failures`.
+    pub(crate) fn forget_failures(&self, target: &str) {
         let mut hosts = self.lock();
         let mut woke = false;
         for (key, host) in hosts.iter_mut() {

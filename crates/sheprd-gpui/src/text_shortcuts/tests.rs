@@ -463,3 +463,116 @@ fn the_store_keeps_the_issue_prompt_through_every_edit(cx: &mut gpui::TestAppCon
         assert!(kept(cx));
     });
 }
+
+#[gpui::test]
+fn a_secondary_takes_the_newest_copy_until_it_edits_its_own(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Store {
+            sharing: true,
+            read_only: true,
+            ..Store::default()
+        });
+        Store::read(cx, "studio", Some(list(&["new"], 20)));
+        Store::read(cx, "laptop", Some(list(&["old"], 10)));
+        assert_eq!(
+            Store::current(cx).shortcuts[0].text,
+            "new",
+            "the newest stands"
+        );
+
+        Store::set(cx, vec![shortcut("a", "", "mine")]);
+        assert!(cx.global::<Store>().kept);
+        assert!(
+            cx.global::<Store>().links.values().all(|link| !link.due),
+            "nothing is offered to a computer"
+        );
+        Store::read(cx, "studio", Some(list(&["newer"], u64::MAX)));
+        assert_eq!(Store::current(cx).shortcuts[0].text, "mine");
+    });
+}
+
+#[gpui::test]
+fn a_secondary_keeps_the_newest_time_of_the_same_shortcuts(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Store {
+            sharing: true,
+            read_only: true,
+            ..Store::default()
+        });
+        Store::read(cx, "studio", Some(list(&["a"], 100)));
+        Store::read(cx, "laptop", Some(list(&["a"], 300)));
+        Store::read(cx, "phone", Some(list(&["b"], 200)));
+        assert_eq!(Store::current(cx).shortcuts[0].text, "a");
+        assert_eq!(Store::current(cx).updated_ms, 300);
+    });
+}
+
+#[test]
+fn an_unedited_peer_does_not_overwrite_defaults_or_edits() {
+    let defaults = TextShortcuts::defaults();
+    let empty_unedited = TextShortcuts::default();
+    assert_eq!(
+        settle(&defaults, 0, empty_unedited.clone(), None, false, NOW),
+        Settled::Keep,
+        "an older unedited daemon returning empty does not clear defaults"
+    );
+    // An explicitly emptied list (updated_ms > 0) does replace defaults.
+    let cleared = TextShortcuts::new([], 10);
+    assert_eq!(
+        settle(&defaults, 0, cleared.clone(), None, false, NOW),
+        Settled::Take(cleared)
+    );
+    // Once edited locally, an unedited peer reply asks to re-offer.
+    let mine = list(&["custom"], 50);
+    assert_eq!(
+        settle(&mine, 50, empty_unedited, None, false, NOW),
+        Settled::Again
+    );
+}
+
+#[gpui::test]
+fn store_install_seeds_defaults_and_add_defaults_merges_missing(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        Store::install(cx);
+        let initial = Store::current(cx);
+        assert_eq!(*initial, TextShortcuts::defaults());
+        assert_eq!(initial.updated_ms, 0);
+
+        // Replacing with a custom list and calling add_defaults appends all
+        // missing defaults while keeping the custom entry intact.
+        Store::set(cx, vec![pinned("custom", "Mine", "Do mine", 4)]);
+        let before_ms = Store::current(cx).updated_ms;
+        Store::add_defaults(cx);
+        let after = Store::current(cx);
+        assert!(after.updated_ms > before_ms);
+        assert_eq!(after.shortcuts[0].id, "custom");
+        assert_eq!(after.shortcuts[0].uses, 4);
+        assert!(after.shortcuts[0].pinned);
+        assert_eq!(
+            after.shortcuts.len(),
+            1 + TextShortcuts::defaults().shortcuts.len()
+        );
+        // Calling add_defaults again when none are missing is a no-op.
+        let stamped = after.updated_ms;
+        Store::add_defaults(cx);
+        assert_eq!(Store::current(cx).updated_ms, stamped);
+    });
+}
+
+#[gpui::test]
+fn a_secondary_keeps_defaults_when_a_host_is_unedited(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Store {
+            list: Arc::new(TextShortcuts::defaults()),
+            sharing: true,
+            read_only: true,
+            ..Store::default()
+        });
+        Store::read(cx, "old-host", Some(TextShortcuts::default()));
+        assert_eq!(*Store::current(cx), TextShortcuts::defaults());
+        // Once a host has an edited copy (even empty), the secondary takes it.
+        let edited_empty = TextShortcuts::new([], 25);
+        Store::read(cx, "studio", Some(edited_empty.clone()));
+        assert_eq!(*Store::current(cx), edited_empty);
+    });
+}

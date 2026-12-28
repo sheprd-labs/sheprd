@@ -1,6 +1,7 @@
 package org.sheprd.remote.net
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,7 +18,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -41,8 +42,13 @@ import org.sheprd.model.Created
 import org.sheprd.model.FileDiff
 import org.sheprd.model.Fingerprint
 import org.sheprd.model.Home
+import org.sheprd.model.ChatInbox
 import org.sheprd.model.InstallLink
+import org.sheprd.model.LabelEdit
+import org.sheprd.model.ByteRange
+import org.sheprd.model.ChatVideoRequest
 import org.sheprd.model.LibraryCursor
+import org.sheprd.model.LibraryItem
 import org.sheprd.model.LibraryListing
 import org.sheprd.model.LibraryPurged
 import org.sheprd.model.LibraryQuery
@@ -52,6 +58,7 @@ import org.sheprd.model.NewOptions
 import org.sheprd.model.NewProjectRequest
 import org.sheprd.model.NewSources
 import org.sheprd.model.NewWorkspaceRequest
+import org.sheprd.model.PromptOrigin
 import org.sheprd.model.ProviderUsage
 import org.sheprd.model.PullRequestChecks
 import org.sheprd.model.PushApiPayloads
@@ -74,6 +81,9 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class RemoteStatusException(val statusCode: Int, message: String) : Exception(message)
+
+/** The computer drew the [drawn] design (its wire name) when asked for another: its Sheprd predates the designs. */
+class CardDesignNotDrawnException(val drawn: String) : Exception("The computer drew the $drawn card")
 class UnauthorizedDeviceException : Exception("This device was unpaired or revoked on the computer")
 
 /**
@@ -83,9 +93,16 @@ class UnauthorizedDeviceException : Exception("This device was unpaired or revok
 class RemoteClient(
     val origin: String,
     val fingerprint: Fingerprint,
+    events: okhttp3.EventListener = okhttp3.EventListener.NONE,
 ) {
     private val isLoopback = origin.startsWith("https://127.0.0.1:")
     private val client: OkHttpClient = PinnedTrustManager.buildClient(fingerprint, isLoopbackRelay = isLoopback)
+        .newBuilder().eventListener(events).build()
+
+    internal suspend fun botChallenge(): BotChallenge = send("POST", "/api/v2/bots/challenge")
+
+    internal suspend fun bots(body: String, bearer: String? = null): BotPage =
+        send("POST", if (bearer == null) "/api/v2/bots/recipient" else "/api/v2/bots", body, bearer, 65)
 
     suspend fun pingFingerprint(): Fingerprint {
         @Serializable data class Ping(val fingerprint: Fingerprint)
@@ -104,6 +121,7 @@ class RemoteClient(
                 "POST",
                 "/api/session/challenge",
                 bodyJson = SheprdJson.encodeToString(ApiModels.ChallengeRequest.serializer(), ApiModels.ChallengeRequest(device)),
+                timeoutSec = 8,
             )
         } catch (e: RemoteStatusException) {
             if (e.statusCode == 403) throw UnauthorizedDeviceException()
@@ -118,6 +136,7 @@ class RemoteClient(
                 ApiModels.SessionRequest.serializer(),
                 ApiModels.SessionRequest(challenge.challenge, sig),
             ),
+            timeoutSec = 8,
         )
     }
 
@@ -126,9 +145,12 @@ class RemoteClient(
      * as text, the lists inflated from the daemon's binary frames. A daemon
      * that predates compression ignores the query and sends text.
      */
-    fun openLiveSocket(bearer: String, listener: WebSocketListener): WebSocket {
+    internal fun openLiveSocket(bearer: String, listener: LiveSocketListener): WebSocket {
         val wsUrl = origin.replaceFirst("https://", "wss://") + "/api/v2/live?compress=deflate"
-        val wsClient = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build()
+        val wsClient = client.newBuilder()
+            .readTimeout(0, TimeUnit.SECONDS)
+            .pingInterval(10, TimeUnit.SECONDS)
+            .build()
         val req = Request.Builder()
             .url(wsUrl)
             .header("Authorization", "Bearer $bearer")
@@ -136,10 +158,53 @@ class RemoteClient(
         return wsClient.newWebSocket(req, InflatingListener(listener))
     }
 
+    suspend fun continuation(bearer: String, request: org.sheprd.model.ContinueRequest): org.sheprd.model.ContinueReply =
+        send("POST", "/api/v2/continuations", bodyJson = SheprdJson.encodeToString(
+            org.sheprd.model.ContinueRequest.serializer(), request,
+        ), bearer = bearer, timeoutSec = 20)
+
+    internal suspend fun moveChat(req: MoveRequest, bearer: String): MoveReply =
+        send("POST", "/api/v2/chat-moves", SheprdJson.encodeToString(MoveRequest.serializer(), req), bearer, 90)
+
+    suspend fun automations(bearer: String, script: String?): org.sheprd.model.AutomationInventory =
+        send("GET", "/api/v2/automations" + (script?.let { "?script=" + q(it) } ?: ""), bearer = bearer, timeoutSec = 35)
+
+    suspend fun automationRun(bearer: String, id: Long): org.sheprd.model.AutomationRecord =
+        send("GET", "/api/v2/automations/runs/$id", bearer = bearer)
+
+    suspend fun automationAction(bearer: String, body: String): org.sheprd.model.AutomationAnswer =
+        send("POST", "/api/v2/automations/actions", bodyJson = body, bearer = bearer, timeoutSec = 35)
+
     suspend fun getHome(bearer: String): Home = send("GET", "/api/v2/home", bearer = bearer)
 
     suspend fun getChat(pane: String, bearer: String): ChatSnapshot =
         send("GET", "/api/v2/chat/${seg(pane)}", bearer = bearer)
+
+    suspend fun chatHistory(pane: String, bearer: String, epoch: String, before: Long): org.sheprd.model.ChatHistoryPage =
+        send("GET", "/api/v2/chat/${seg(pane)}/history?epoch=${q(epoch)}&before=$before", bearer = bearer, timeoutSec = 30)
+
+    suspend fun browserAction(tab: String, request: org.sheprd.model.BrowserRequest, bearer: String): org.sheprd.model.BrowserReply =
+        send("POST", "/api/v2/browser/${seg(tab)}/live", bodyJson = SheprdJson.encodeToString(
+            org.sheprd.model.BrowserRequest.serializer(), request), bearer = bearer, timeoutSec = 5)
+
+    suspend fun deviceAction(target: String, request: org.sheprd.model.DeviceRequest, bearer: String): org.sheprd.model.BrowserReply =
+        send("POST", "/api/v2/simulators/${seg(target)}/live", bodyJson = SheprdJson.encodeToString(
+            org.sheprd.model.DeviceRequest.serializer(), request), bearer = bearer, timeoutSec = 7)
+
+    /**
+     * [pane]'s plan credit for [draft] (`POST /api/v2/chat/{pane}/credit`), or null while
+     * nothing is known. The draft goes in the body, never the URL; older computers answer 404.
+     */
+    suspend fun chatCredit(bearer: String, pane: String, draft: String): org.sheprd.model.ChatCredit? = send(
+        "POST",
+        "/api/v2/chat/${seg(pane)}/credit",
+        bodyJson = SheprdJson.encodeToString(
+            org.sheprd.model.ChatCreditRequest.serializer(),
+            org.sheprd.model.ChatCreditRequest(org.sheprd.model.ChatCredit.draftForRequest(draft)),
+        ),
+        bearer = bearer,
+        timeoutSec = 20,
+    )
 
     suspend fun getMachineFrame(
         name: String,
@@ -202,14 +267,42 @@ class RemoteClient(
         }
     }
 
-    suspend fun sendCommand(command: ChatCommand, pane: String, bearer: String): String? {
+    suspend fun sendCommand(command: ChatCommand, pane: String, bearer: String, contextEpoch: String? = null): String? {
+        val guardQuery = contextEpoch?.let { "?context_epoch=" + q(it) }.orEmpty()
         @Serializable data class Answer(val rejected: String? = null)
         return send<Answer>(
             "POST",
-            "/api/chat/${seg(pane)}/command",
+            "/api/chat/${seg(pane)}/command$guardQuery",
             bodyJson = command.toJsonObject().toString(),
             bearer = bearer,
         ).rejected
+    }
+
+    @Serializable
+    internal data class Delivery(val status: String, val reason: String? = null)
+
+    internal suspend fun delivery(
+        pane: String,
+        id: String,
+        bearer: String,
+        target: JsonElement,
+        prompt: ChatCommand.Prompt?,
+    ): Delivery = send(
+        if (prompt == null) "GET" else "POST",
+        "/api/chat/${seg(pane)}/deliveries/$id",
+        bodyJson = prompt?.let { buildJsonObject {
+            put("target", target)
+            put("prompt", it.toJsonObject())
+        }.toString() },
+        bearer = bearer,
+    )
+
+    suspend fun uploadAnswerFile(
+        pane: String, permission: Long, token: String, name: String, bytes: ByteArray, bearer: String,
+    ): String {
+        @Serializable data class Answer(val id: String)
+        val path = "/api/chat/${seg(pane)}/questions/$permission/${seg(token)}/file?name=${seg(name)}"
+        return sendBinary<Answer>("POST", path, bytes, bearer, timeoutSec = 60).id
     }
 
     suspend fun uploadChatImage(bytes: ByteArray, pane: String, bearer: String): String {
@@ -235,6 +328,47 @@ class RemoteClient(
         withContext(Dispatchers.IO) {
             LibraryListing.decode(executeRaw("GET", "/api/v2/library?${query.parameters(before, limit)}", null, bearer, 20))
         }
+
+    suspend fun chatVideo(request: ChatVideoRequest, bearer: String): LibraryItem? = withContext(Dispatchers.IO) {
+        val body = SheprdJson.encodeToString(ChatVideoRequest.serializer(), request)
+        try {
+            val text = executeRaw("POST", "/api/v2/library/video", body, bearer, 20)
+            LibraryItem.decode(SheprdJson.parseToJsonElement(text))
+        } catch (e: RemoteStatusException) {
+            if (e.statusCode == 404) null else throw e
+        }
+    }
+
+    /**
+     * The bytes from [start], [count] of them, of a video at [path], and the
+     * file's whole size. Null from a computer too old to send a part, without
+     * taking the whole file from it. Blocks, as a player's own thread waits.
+     */
+    fun videoPart(path: VideoPath, start: Long, count: Int, bearer: String): Pair<ByteArray, Long>? {
+        val route = when (path) {
+            is VideoPath.Library -> "/api/v2/library/${seg(path.id)}/file"
+            is VideoPath.Shared -> "/api/v2/files/${seg(path.id)}"
+        }
+        val req = Request.Builder().url(origin + route)
+            .header("Authorization", "Bearer $bearer")
+            .header("Range", "bytes=$start-${start + count - 1}")
+            // Compressed, a part would not be the bytes asked for.
+            .header("Accept-Encoding", "identity")
+            .build()
+        client.newBuilder().readTimeout(30, TimeUnit.SECONDS).build().newCall(req).execute().use { res ->
+            if (res.code == 200) return null
+            if (res.code == 404 || res.code == 410) throw RemoteStatusException(res.code, "This video is no longer on the computer.")
+            val part = res.header("Content-Range")?.let(ByteRange::parse)
+            if (res.code != 206 || part == null || part.start != start) {
+                throw RemoteStatusException(res.code, "The computer couldn’t send this video (HTTP ${res.code}).")
+            }
+            val length = part.last - part.start + 1
+            if (length > count) throw IOException("More of the video than asked for")
+            val bytes = (res.body ?: throw IOException("Empty response body")).bytes()
+            if (bytes.size.toLong() != length) throw IOException("The video was cut short")
+            return bytes to part.total
+        }
+    }
 
     /** A Library item's JPEG preview, or null when the computer has none. */
     suspend fun libraryThumb(id: String, bearer: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -268,11 +402,23 @@ class RemoteClient(
         return send("POST", "/api/v2/library/purge", bodyJson = body, bearer = bearer, timeoutSec = 60)
     }
 
+    suspend fun downloadWorkspaceVideo(
+        workspace: String,
+        query: org.sheprd.model.FileQuery,
+        destFile: File,
+        bearer: String,
+        onProgress: (Long, Long) -> Unit,
+    ): File = download(
+        "/api/v2/workspaces/${seg(workspace)}/files", destFile, bearer, onProgress,
+        SheprdJson.encodeToString(org.sheprd.model.FileQuery.serializer(), query),
+    )
+
     private suspend fun download(
         path: String,
         destFile: File,
         bearer: String,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        videoQuery: String? = null,
     ): File =
         withContext(Dispatchers.IO) {
             destFile.parentFile?.mkdirs()
@@ -280,12 +426,23 @@ class RemoteClient(
             val req = Request.Builder()
                 .url(origin + path)
                 .header("Authorization", "Bearer $bearer")
+                .apply { if (videoQuery != null) post(videoQuery.toRequestBody("application/json".toMediaType())) }
                 .build()
             try {
                 client.newBuilder().readTimeout(60, TimeUnit.SECONDS).build().newCall(req).execute().use { res ->
                     if (!res.isSuccessful) throw RemoteStatusException(res.code, "Could not download file (HTTP ${res.code})")
                     val body = res.body ?: error("Empty response body")
                     val total = body.contentLength()
+                    if (videoQuery != null && body.contentType()?.toString() != "application/octet-stream") {
+                        val answer = res.peekBody(8192).string()
+                        val error = runCatching { SheprdJson.decodeFromString(org.sheprd.model.FileAnswer.serializer(), answer).error }.getOrNull()
+                        throw IOException(when (error) {
+                            "large" -> "Video preview is limited to 512 MiB."
+                            "moved" -> "Workspace changed. Reopen Files."
+                            "busy" -> "Computer busy. Try again."
+                            else -> "Couldn’t download video. Check that the computer is up to date."
+                        })
+                    }
                     onProgress(0L, total)
                     body.byteStream().use { input ->
                         partFile.outputStream().use { output ->
@@ -293,6 +450,7 @@ class RemoteClient(
                             var copied = 0L
                             var lastReported = 0L
                             while (true) {
+                                ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
@@ -345,7 +503,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/workspaces",
-            bodyJson = SheprdJson.encodeToString(NewWorkspaceRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewWorkspaceRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = if (req.source?.kind == "pull") 100 else 30,
         )
@@ -355,7 +516,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/creations",
-            bodyJson = SheprdJson.encodeToString(NewWorkspaceRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewWorkspaceRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = 15,
         )
@@ -373,7 +537,10 @@ class RemoteClient(
         send(
             "POST",
             "/api/v2/workspaces/${seg(workspace)}/chats",
-            bodyJson = SheprdJson.encodeToString(NewChatRequest.serializer(), req),
+            bodyJson = SheprdJson.encodeToString(
+                NewChatRequest.serializer(),
+                if (req.origin == null) req.copy(origin = PromptOrigin.phoneApp()) else req,
+            ),
             bearer = bearer,
             timeoutSec = 30,
         )
@@ -456,8 +623,30 @@ class RemoteClient(
         sendUnit("POST", "/api/v2/workspaces/${seg(workspace)}/remove-worktree$suffix", "{}", bearer, timeoutSec = 80)
     }
 
+    suspend fun git(workspace: String, request: org.sheprd.model.GitRequest, bearer: String): org.sheprd.model.GitReply =
+        send("POST", "/api/v2/workspaces/${seg(workspace)}/changes/git",
+            bodyJson = SheprdJson.encodeToString(org.sheprd.model.GitRequest.serializer(), request),
+            bearer = bearer, timeoutSec = if (request.action.writes) 210 else 50)
+
     suspend fun changes(workspace: String, scope: ChangeScope, bearer: String): ChangeList =
         send("GET", "/api/v2/workspaces/${seg(workspace)}/changes?scope=${scope.wire}", bearer = bearer, timeoutSec = 30)
+
+    suspend fun draftSource(workspace: String, pane: String, tab: String?, bearer: String): org.sheprd.model.ContextAnswer {
+        val fields = kotlinx.serialization.json.buildJsonObject {
+            put("kind", kotlinx.serialization.json.JsonPrimitive(if (tab == null) "chat" else "terminal"))
+            put("pane", kotlinx.serialization.json.JsonPrimitive(pane))
+            if (tab != null) put("tab", kotlinx.serialization.json.JsonPrimitive(tab))
+        }
+        return send("POST", "/api/v2/workspaces/${seg(workspace)}/context", bodyJson = fields.toString(),
+            bearer = bearer, timeoutSec = 15)
+    }
+
+    suspend fun files(workspace: String, query: org.sheprd.model.FileQuery, bearer: String): org.sheprd.model.FileAnswer =
+        withContext(Dispatchers.IO) {
+            send("POST", "/api/v2/workspaces/${seg(workspace)}/files",
+                bodyJson = SheprdJson.encodeToString(org.sheprd.model.FileQuery.serializer(), query),
+                bearer = bearer, timeoutSec = 30)
+        }
 
     suspend fun fileDiff(path: String, workspace: String, scope: ChangeScope, bearer: String): FileDiff =
         send("GET", "/api/v2/workspaces/${seg(workspace)}/changes/diff?path=${q(path)}&scope=${scope.wire}", bearer = bearer, timeoutSec = 30)
@@ -471,6 +660,10 @@ class RemoteClient(
     suspend fun githubTokenLease(host: String, bearer: String): LeaseAnswer =
         send("GET", "/api/v2/github/token?host=${q(host)}", bearer = bearer, timeoutSec = 30)
 
+    suspend fun editInbox(pane: String, edit: ChatInbox.Edit, bearer: String): ChatInbox =
+        send("POST", "/api/v2/chat/${seg(pane)}/inbox",
+            bodyJson = SheprdJson.encodeToString(ChatInbox.Edit.serializer(), edit), bearer = bearer)
+
     suspend fun summarize(pane: String, bearer: String) {
         sendUnit("POST", "/api/v2/chat/${seg(pane)}/summarize", "{}", bearer)
     }
@@ -478,6 +671,10 @@ class RemoteClient(
     suspend fun suggestTitle(pane: String, bearer: String): String {
         @Serializable data class Answer(val title: String)
         return send<Answer>("POST", "/api/v2/chat/${seg(pane)}/title", bodyJson = "{}", bearer = bearer, timeoutSec = 100).title
+    }
+
+    suspend fun saveLabels(edit: LabelEdit, bearer: String) {
+        sendUnit("POST", "/api/v2/labels", SheprdJson.encodeToString(LabelEdit.serializer(), edit), bearer)
     }
 
     suspend fun setFavorite(favorite: Boolean, pane: String, bearer: String) {
@@ -554,8 +751,27 @@ class RemoteClient(
     suspend fun cancelComputerAgentAuth(agentId: String, bearer: String): org.sheprd.model.ManagedAgentsStatus =
         send("POST", "/api/v2/agents/${seg(agentId)}/auth/cancel", bodyJson = "{}", bearer = bearer, timeoutSec = 15)
 
+    suspend fun mcpOverview(bearer: String): McpOverview = send("GET", "/api/v2/mcp/manage", bearer = bearer)
+
+    suspend fun mcpImports(bearer: String): List<McpImport> = send("GET", "/api/v2/mcp/imports", bearer = bearer)
+
+    suspend fun manageMcp(bearer: String, request: JsonElement): McpReceipt =
+        send("POST", "/api/v2/mcp/manage", bodyJson = request.toString(), bearer = bearer, timeoutSec = 40)
+
+    suspend fun mcpServers(bearer: String): List<McpServer> = send("GET", "/api/v2/mcp", bearer = bearer)
+
+    suspend fun changeMcp(bearer: String, server: McpServer, enabled: Boolean?): List<McpServer> =
+        send("POST", "/api/v2/mcp", bodyJson = buildJsonObject {
+            put("id", server.id)
+            put("version", server.version)
+            if (enabled == null) put("forget", true) else put("enabled", enabled)
+        }.toString(), bearer = bearer)
+
     suspend fun providerUsage(bearer: String): ProviderUsage = send("GET", "/api/v2/usage", bearer = bearer, timeoutSec = 30)
     suspend fun refreshProviderUsage(bearer: String): ProviderUsage = send("POST", "/api/v2/usage/refresh", bodyJson = "{}", bearer = bearer, timeoutSec = 30)
+
+    suspend fun loadHistory(bearer: String, range: String): org.sheprd.model.LoadHistory =
+        send("GET", "/api/v2/load/history?range=${q(range)}", bearer = bearer, timeoutSec = 15)
 
     /** Token and cost activity over [range] (`GET /api/v2/usage/activity`), optionally for one fleet [host]. */
     suspend fun usageActivity(bearer: String, range: String, tzMinutes: Int, host: String? = null): org.sheprd.model.UsageSummary {
@@ -563,21 +779,52 @@ class RemoteClient(
         return send("GET", "/api/v2/usage/activity?range=${q(range)}&tz=$tzMinutes$hostQuery", bearer = bearer, timeoutSec = 30)
     }
 
-    /** Your prompting habits over [range] (`GET /api/v2/usage/you`); older computers answer 404. */
-    suspend fun usageYou(bearer: String, range: String, tzMinutes: Int): org.sheprd.model.YouSummary =
-        send("GET", "/api/v2/usage/you?range=${q(range)}&tz=$tzMinutes", bearer = bearer, timeoutSec = 30)
+    /**
+     * Your prompting habits over [range] (`GET /api/v2/usage/you`), optionally on one fleet [host];
+     * older computers ignore [host] and echo none, and the oldest answer 404.
+     */
+    suspend fun usageYou(bearer: String, range: String, tzMinutes: Int, host: String? = null): org.sheprd.model.YouSummary {
+        val hostQuery = host?.takeIf { it.isNotBlank() }?.let { "&host=${q(it)}" }.orEmpty()
+        return send("GET", "/api/v2/usage/you?range=${q(range)}&tz=$tzMinutes$hostQuery", bearer = bearer, timeoutSec = 30)
+    }
 
-    /** The shareable You card for [range] as PNG bytes (`GET /api/v2/usage/you/card`); older computers answer 404. */
-    suspend fun usageYouCard(bearer: String, range: String, tzMinutes: Int): ByteArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("$origin/api/v2/usage/you/card?range=${q(range)}&tz=$tzMinutes")
-            .get()
-            .header("Authorization", "Bearer $bearer")
-            .build()
+    /**
+     * Draws the posted You card [body] (`POST /api/v2/usage/you/card`, a [org.sheprd.model.UsageCardJson.you]
+     * body) in [design] as PNG bytes; computers from before the post answer 404 or 405.
+     */
+    suspend fun postUsageYouCard(bearer: String, design: String, body: String): ByteArray =
+        cardImage(Request.Builder().url("$origin/api/v2/usage/you/card").post(body.toRequestBody("application/json".toMediaType())), bearer, design)
+
+    /**
+     * Draws the posted cost card [body] (`POST /api/v2/usage/activity/card`, a [org.sheprd.model.UsageCardJson.cost]
+     * body) in [design] as PNG bytes; computers from before the cost card answer 404 or 405.
+     */
+    suspend fun postUsageCostCard(bearer: String, design: String, body: String): ByteArray =
+        cardImage(Request.Builder().url("$origin/api/v2/usage/activity/card").post(body.toRequestBody("application/json".toMediaType())), bearer, design)
+
+    /**
+     * The shareable You card for [range] in [design] as PNG bytes (`GET /api/v2/usage/you/card`);
+     * older computers ignore [design], draw the classic card, and name no design, which throws
+     * [CardDesignNotDrawnException] rather than pass the wrong card off; the oldest answer 404.
+     */
+    suspend fun usageYouCard(bearer: String, range: String, tzMinutes: Int, design: String): ByteArray {
+        return cardImage(Request.Builder().url("$origin/api/v2/usage/you/card?range=${q(range)}&tz=$tzMinutes&design=${q(design)}").get(), bearer, design)
+    }
+
+    /**
+     * A card's PNG bytes; throws [CardDesignNotDrawnException] when the computer names another
+     * design than [design], or none, which computers from before the designs do.
+     */
+    private suspend fun cardImage(builder: Request.Builder, bearer: String, design: String): ByteArray = withContext(Dispatchers.IO) {
+        val req = builder.header("Authorization", "Bearer $bearer").build()
         val callClient = client.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
         callClient.newCall(req).execute().use { resp ->
             when (resp.code) {
-                200 -> resp.body?.bytes()?.takeIf { it.isNotEmpty() } ?: throw RemoteStatusException(502, "Empty card image")
+                200 -> {
+                    val drawn = resp.header(org.sheprd.model.YouCardDesign.DRAWN_HEADER) ?: org.sheprd.model.YouCardDesign.CLASSIC.wire
+                    if (drawn != design) throw CardDesignNotDrawnException(drawn)
+                    resp.body?.bytes()?.takeIf { it.isNotEmpty() } ?: throw RemoteStatusException(502, "Empty card image")
+                }
                 401, 403 -> throw UnauthorizedDeviceException()
                 else -> throw RemoteStatusException(resp.code, extractRefusal(resp.code, resp.body?.string().orEmpty()))
             }
@@ -622,22 +869,21 @@ class RemoteClient(
         HostState.fromJson(obj)
     }
 
-    /** Pending secret requests on this computer (`GET /api/v2/vault/requests`); a 404 means the daemon predates the vault. */
+    internal suspend fun vaultPost(route: String, body: String, bearer: String) =
+        executeRaw("POST", "/api/v2/vault/$route", body, bearer, 30)
+
     suspend fun vaultRequests(bearer: String): VaultRequestsResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeRequests(executeRaw("GET", "/api/v2/vault/requests", null, bearer, 15))
     }
 
-    /** Writes up to 16 values (`POST /api/v2/vault/deliver`); one receipt per item, in order. The body is never logged. */
     suspend fun vaultDeliver(body: VaultDeliverRequest, bearer: String): VaultDeliverResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeDeliver(executeRaw("POST", "/api/v2/vault/deliver", VaultWire.encodeDeliver(body), bearer, 30))
     }
 
-    /** Removes what earlier deliveries wrote, while each is still the latest (`POST /api/v2/vault/remove`). */
     suspend fun vaultRemove(body: VaultRemoveRequest, bearer: String): VaultRemoveResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeRemove(executeRaw("POST", "/api/v2/vault/remove", VaultWire.encodeRemove(body), bearer, 30))
     }
 
-    /** What this computer holds from this phone (`GET /api/v2/vault/held`). */
     suspend fun vaultHeld(bearer: String): VaultHeldResponse = withContext(Dispatchers.IO) {
         VaultWire.decodeHeld(executeRaw("GET", "/api/v2/vault/held", null, bearer, 15))
     }
@@ -706,14 +952,9 @@ class RemoteClient(
         timeoutSec: Long,
     ): String {
         val url = (origin + path).toHttpUrlOrNull() ?: throw IllegalArgumentException("Invalid URL: $origin$path")
-        val builder = Request.Builder().url(url)
-        if (bearer != null) builder.header("Authorization", "Bearer $bearer")
-        when (method) {
-            "GET", "DELETE" -> builder.method(method, null)
-            else -> builder.method(method, (bodyJson ?: "{}").toRequestBody("application/json".toMediaType()))
-        }
-        val callClient = client.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS).build()
-        val call = callClient.newCall(builder.build())
+        val transport = client.newBuilder().readTimeout(timeoutSec, TimeUnit.SECONDS)
+        val request = transport.jsonRequest(url, method, bodyJson, bearer)
+        val call = transport.build().newCall(request)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(
@@ -728,7 +969,8 @@ class RemoteClient(
                                 val text = res.body?.string().orEmpty()
                                 if (!res.isSuccessful) {
                                     if (cont.isActive) {
-                                        cont.resumeWithException(RemoteStatusException(res.code, extractRefusal(res.code, text)))
+                                        val reason = if ("/vault/" in path) "Vault request refused" else extractRefusal(res.code, text)
+                                        cont.resumeWithException(RemoteStatusException(res.code, reason))
                                     }
                                     return
                                 }
@@ -761,4 +1003,38 @@ class RemoteClient(
     private companion object {
         const val MAX_THUMB = 1024L * 1024
     }
+}
+
+/** Decide retry policy from the route alone. A context_epoch query must never allow replay. */
+internal fun OkHttpClient.Builder.jsonRequest(
+    url: HttpUrl, method: String, bodyJson: String?, bearer: String?,
+): Request {
+    val request = Request.Builder().url(url)
+    if (bearer != null) request.header("Authorization", "Bearer $bearer")
+    if (method == "GET" || method == "DELETE") return request.method(method, null).build()
+
+    val path = url.encodedPath
+    val oneShot = path.endsWith("/command") || "/deliveries/" in path ||
+        "/auth/" in path || "/vault/" in path || path.endsWith("/changes/git") ||
+        path.endsWith("/chats") || path.endsWith("/chat-moves") || path.endsWith("/automations/actions") ||
+        ("/api/term/" in path && (path.endsWith("/keys") || path.endsWith("/paste")))
+    val json = bodyJson ?: "{}"
+    val media = "application/json".toMediaType()
+    if (!oneShot) return request.method(method, json.toRequestBody(media)).build()
+
+    // Even a retryable HTTP response must not duplicate a prompt or action.
+    retryOnConnectionFailure(false).followRedirects(false)
+    val bytes = json.toByteArray()
+    return request.method(method, object : okhttp3.RequestBody() {
+        override fun isOneShot() = true
+        override fun contentType() = media
+        override fun contentLength() = bytes.size.toLong()
+        override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }
+    }).build()
+}
+
+/** Where a computer keeps a video the phone plays. */
+sealed interface VideoPath {
+    data class Library(val id: String) : VideoPath
+    data class Shared(val id: String) : VideoPath
 }

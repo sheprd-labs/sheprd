@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{StatusIcons, preferences::Preference};
+use crate::config::{StatusIcons, StillMotion, preferences::Preference};
 use crate::settings_window::controls::preferences::PreferenceIo;
 use std::sync::{Arc, Mutex};
 
@@ -143,4 +143,70 @@ fn searching_for_the_icons_opens_the_cards(cx: &mut TestAppContext) {
             .is_some_and(|rows| rows.0.contains_key("indicators-sets"))
     });
     assert!(tracked, "the cards record no bounds for search");
+}
+
+/// While motion is held still to save power, the page says why its marks do
+/// not move, and the note goes once they may move again.
+#[gpui::test]
+fn the_page_says_when_power_saving_stills_the_marks(cx: &mut TestAppContext) {
+    let (_, cx, _) = indicators_page(cx);
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
+    };
+    assert!(cx.debug_bounds("indicators-still").is_none(), "moving");
+    cx.update(|_, cx| crate::motion::set_power_policy(StillMotion::Always, cx));
+    redraw(cx);
+    assert!(cx.debug_bounds("indicators-still").is_some(), "held still");
+    cx.update(|_, cx| crate::motion::set_power_policy(StillMotion::Never, cx));
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("indicators-still").is_none(),
+        "moving again"
+    );
+}
+
+/// A new reason while motion stays still redraws the page on its own, so the
+/// note never names a cause that no longer holds.
+#[gpui::test]
+fn the_note_follows_a_new_reason_while_motion_stays_still(cx: &mut TestAppContext) {
+    let (_, cx, _) = indicators_page(cx);
+    cx.update(|_, cx| crate::motion::set_power_policy(StillMotion::Always, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("indicators-still-always").is_some());
+    // Motion was already still: only the reason changes, with no draw asked.
+    cx.update(|_, cx| crate::motion::set_system(true, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("indicators-still-always").is_none(),
+        "stale"
+    );
+    assert!(cx.debug_bounds("indicators-still-system").is_some());
+}
+
+/// Stopping animations is one click on the page, for computers where drawing
+/// them costs too much, and Automatic stays the default.
+#[gpui::test]
+fn animations_can_be_stopped_from_the_page(cx: &mut TestAppContext) {
+    let (view, cx, edits) = indicators_page(cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.config.power.still_motion, StillMotion::Auto);
+        assert!(!view.is_modified("indicators-still-motion"));
+    });
+    for (segment, value) in [
+        ("indicators-still-motion-control-1", StillMotion::Always),
+        ("indicators-still-motion-control-2", StillMotion::Never),
+    ] {
+        let bounds = cx.debug_bounds(segment).unwrap();
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            std::mem::take(&mut *edits.lock().unwrap()),
+            [Preference::StillMotion(value)]
+        );
+    }
+    view.update(cx, |view, _| {
+        view.config.power.still_motion = StillMotion::Always;
+        assert!(view.is_modified("indicators-still-motion"));
+    });
 }

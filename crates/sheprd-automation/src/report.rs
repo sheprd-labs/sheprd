@@ -5,8 +5,37 @@
 
 use serde::{Deserialize, Serialize};
 
+mod hooks;
+
+pub use hooks::{
+    DeliveryAbout, RECENT_DELIVERIES, REPOSITORY_WEBHOOK, RepoConnection, RepoConnections,
+    RepoWebhook, RepoWebhooks, RunHook, WebhookAdding, WebhookDelivery, WebhookOwner,
+    WebhookSecrets, WebhookStatus,
+};
+
 /// Bumped when a client could misread a report.
 pub const PROTOCOL: u32 = 1;
+
+/// Bounded stdin plan returned by `check-draft NAME --json`. The host
+/// compares the hash with its exact bytes before showing or saving a plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPlan {
+    pub hash: String,
+    pub text: String,
+    pub uses_run: bool,
+}
+
+#[cfg(feature = "engine")]
+impl DraftPlan {
+    pub fn build(source: &crate::Source) -> crate::Result<Self> {
+        let plan = crate::Plan::build(source, crate::Limits::default())?;
+        Ok(Self {
+            hash: plan.hash.clone(),
+            text: plan.to_string(),
+            uses_run: plan.uses_run(),
+        })
+    }
+}
 
 /// The longest log text one answer carries.
 pub const MAX_LOG_BYTES: usize = 256 * 1024;
@@ -23,12 +52,30 @@ pub struct Status {
     /// Registered repository paths on this host.
     #[serde(default)]
     pub repos: Vec<String>,
+    /// Repositories (`owner/name`) whose own webhook GitHub sends to this
+    /// host's daemon, scripts or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connected: Vec<String>,
+    /// Whether deliveries reach the host now: its daemon runs, and remote
+    /// control has an address GitHub can send to. What a webhook last
+    /// delivered does not tell. Asked only of a host that has a webhook.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receiving: bool,
+    /// Every webhook the host takes, by script and trigger, a repository's
+    /// own ones last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhooks: Vec<WebhookStatus>,
     pub scripts: Vec<ScriptStatus>,
     /// Recent runs of every script, newest first, at most [`RECENT_RUNS`].
     pub runs: Vec<RunSummary>,
+    /// Older runs a webhook started that opened a chat, newest first, at
+    /// most [`WEBHOOK_CHATS`], so the chat still tells where it came from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub webhook_chats: Vec<RunSummary>,
 }
 
 pub const RECENT_RUNS: usize = 50;
+pub const WEBHOOK_CHATS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Daemon {
@@ -252,6 +299,19 @@ impl ItemRef {
     }
 }
 
+/// What the phone confirmed. The target digest also binds the layout boot
+/// and Git checkout. The worker asks the serving host to verify it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmedSpace {
+    pub target: String,
+    pub workspace: String,
+    pub cwd: String,
+    pub repo: String,
+    pub branch: Option<String>,
+    pub script_hash: String,
+}
+
 /// What someone started an input-taking run for, limiting it to those items.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RunInput {
@@ -261,6 +321,8 @@ pub struct RunInput {
     /// Boxed: most inputs have none, and `RunInput` travels inside commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<Box<CommitRange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Box<ConfirmedSpace>>,
 }
 
 /// The commit an `on_commit` run is for, and where its review starts.
@@ -280,6 +342,7 @@ impl RunInput {
             kind,
             items,
             commit: None,
+            confirmed: None,
         }
     }
 
@@ -293,6 +356,17 @@ impl RunInput {
                 pane: Some(pane.into()),
             }],
         )
+    }
+
+    pub fn confirmed_space(space: ConfirmedSpace) -> Self {
+        let item = ItemRef::Space {
+            id: Some(space.workspace.clone()),
+            path: Some(space.cwd.clone()),
+            name: None,
+        };
+        let mut input = Self::new(InputKind::Space, vec![item]);
+        input.confirmed = Some(Box::new(space));
+        input
     }
 
     /// Spaces referenced by Herdr workspace ID.
@@ -350,6 +424,7 @@ impl<'de> Deserialize<'de> for RunInput {
                 items: Vec<ItemRef>,
                 #[serde(default)]
                 commit: Option<Box<CommitRange>>,
+                confirmed: Option<Box<ConfirmedSpace>>,
             },
             LegacyPane {
                 pane: String,
@@ -363,10 +438,12 @@ impl<'de> Deserialize<'de> for RunInput {
                 kind,
                 items,
                 commit,
+                confirmed,
             } => Self {
                 kind,
                 items,
                 commit,
+                confirmed,
             },
             Wire::LegacyPane { pane } => Self::pr_pane(pane),
             Wire::LegacySpaces { spaces } => Self::spaces(spaces),
@@ -387,6 +464,8 @@ pub enum Reason {
     Commit,
     /// GitHub reported a pull request's new state (`sheprd.on_pr`).
     PullRequest,
+    /// A delivery reached its webhook (`sheprd.on_webhook`).
+    Webhook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +506,9 @@ pub struct RunSummary {
     /// What a person started the run for; `None` for every other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<RunInput>,
+    /// The webhook delivery it was started for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<Box<RunHook>>,
 }
 
 /// `herdr-automate runs show ID --json`.
@@ -480,6 +562,8 @@ pub enum Terminals {
     HerdrCore,
     /// Sheprd's tmux server, whose agents run as Sheprd chats.
     Tmux,
+    /// Sheprd's native session daemon (`sheprd-acp daemon`).
+    Sheprd,
 }
 
 impl Terminals {
@@ -489,11 +573,12 @@ impl Terminals {
             Self::Herdr => "herdr",
             Self::HerdrCore => "herdr-core",
             Self::Tmux => "tmux",
+            Self::Sheprd => "sheprd",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Herdr, Self::HerdrCore, Self::Tmux]
+        [Self::Herdr, Self::HerdrCore, Self::Tmux, Self::Sheprd]
             .into_iter()
             .find(|terminals| terminals.name() == name)
     }

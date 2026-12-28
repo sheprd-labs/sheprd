@@ -1,5 +1,8 @@
 use super::*;
-use crate::push::directives::{next_steps, without_directives, without_next_steps, wizzes};
+use crate::{
+    push::directives::{next_steps, without_directives, wizzes},
+    reply::without_next_steps,
+};
 
 /// The main suggestion `text` offers.
 fn next_step(text: &str) -> Option<String> {
@@ -108,6 +111,7 @@ fn ended_after(entries: Vec<EntryKind>, privacy: Privacy) -> Notification {
         entry: Entry {
             id: EntryId(100),
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 ended_ms: None,
                 duration_ms: 1_000,
                 end: TurnEnd::Done,
@@ -135,6 +139,7 @@ fn an_earlier_turns_wizz_does_not_nudge_again() {
         Privacy::Excerpt,
     );
     assert!(!later.wizz);
+    assert_eq!(later.body, "Task: plan", "never reuse an earlier reply");
     assert_eq!(later.urgency, Urgency::Normal);
 }
 
@@ -154,13 +159,9 @@ fn a_turn_ending_in_a_wizz_is_urgent_whatever_the_privacy() {
 #[test]
 fn a_finished_turns_excerpt_leaves_out_its_directives() {
     let wizz = ended(":::slam\nCome look\n:::\n::wizz", Privacy::Excerpt);
-    assert!(wizz.body.starts_with("Come look\n"), "{}", wizz.body);
+    assert_eq!(wizz.body, "Come look");
     let sized = ended(":big[All clean.] On `main`\n::confetti", Privacy::Excerpt);
-    assert!(
-        sized.body.starts_with("All clean. On main\n"),
-        "{}",
-        sized.body
-    );
+    assert_eq!(sized.body, "All clean.");
 }
 
 #[test]
@@ -227,6 +228,7 @@ fn a_next_line_never_reaches_a_notifications_text() {
         "```\n::next Commit\n```"
     );
     let ended = ended("All done.\n::next Commit and open a PR", Privacy::Excerpt);
+    assert!(!ended.title.contains("Commit"));
     assert!(!ended.body.contains("Commit"), "{}", ended.body);
     assert!(!ended.message(0).body.contains("Commit"));
 }
@@ -298,11 +300,13 @@ fn the_web_app_draws_rows_of_openable_buttons() {
             Segment::Buttons(vec![
                 ActionButton {
                     label: "A",
-                    url: "https://a.test"
+                    url: "https://a.test",
+                    expires: None,
                 },
                 ActionButton {
                     label: "B",
-                    url: "https://b.test"
+                    url: "https://b.test",
+                    expires: None,
                 },
             ]),
             Segment::Markdown(
@@ -319,4 +323,42 @@ fn the_web_app_draws_rows_of_openable_buttons() {
         got[1],
         Segment::Markdown("[8](https://x.test/8)\n[9](https://x.test/9)".to_owned())
     );
+}
+
+#[test]
+fn a_separate_suggestion_keeps_the_adjacent_result() {
+    let alert = ended_after(
+        vec![
+            EntryKind::Agent {
+                text: "Moved GitHub sign-in to Settings.".into(),
+            },
+            EntryKind::Agent {
+                text: "::next Commit".into(),
+            },
+        ],
+        Privacy::Excerpt,
+    );
+    assert_eq!(alert.body, "Moved GitHub sign-in to Settings.");
+    assert_eq!(alert.next, ["Commit"]);
+}
+
+#[test]
+fn linked_images_do_not_hide_the_result_before_a_suggestion() {
+    use sheprd_chat_protocol::{Author, Image};
+    let picture = EntryKind::Image {
+        author: Author::Agent,
+        image: Image::new("image/png", "YQ==".into()).unwrap(),
+        caption: Some("Preview".into()),
+    };
+    let mut entries = vec![EntryKind::Agent {
+        text: "Restored scroll position.\n![Preview](/tmp/preview.png)".into(),
+    }];
+    // Pictures must not spend the three-fragment search budget.
+    entries.extend(std::iter::repeat_n(picture, 4));
+    entries.push(EntryKind::Agent {
+        text: "::next Commit".into(),
+    });
+    let alert = ended_after(entries, Privacy::Excerpt);
+    assert_eq!(alert.body, "Restored scroll position.");
+    assert_eq!(alert.next, ["Commit"]);
 }

@@ -79,6 +79,11 @@ impl Read for Reader {
 pub struct Writer(Arc<UnixStream>);
 
 impl Writer {
+    /// Bounds each write; `None` waits as long as it takes.
+    pub fn set_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_write_timeout(timeout)
+    }
+
     #[cfg(test)]
     pub(super) fn raw_fd(&self) -> std::os::fd::RawFd {
         std::os::fd::AsRawFd::as_raw_fd(self.0.as_ref())
@@ -98,6 +103,11 @@ impl Write for Writer {
 pub struct Closer(Arc<UnixStream>);
 
 impl Closer {
+    /// Signal EOF while allowing replies to already written requests to drain.
+    pub fn finish_writing(&self) {
+        let _ = self.0.shutdown(Shutdown::Write);
+    }
+
     /// Ends the connection both ways: the reader sees the end of the stream
     /// and further writes fail.
     pub fn close(&self) {

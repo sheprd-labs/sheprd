@@ -19,16 +19,24 @@ public struct NextDirective: Hashable, Sendable {
         offered.append(text)
     }
 
-    /// What it suggests: `nil` for a `::next` with no text, or one too long.
+    /// What it suggests: `nil` for a `::next` with no text, one too long, or
+    /// a bracket the line does not end by closing.
     public var text: String?
 
     /// The directive `line` is: `::next`, then at least one space or tab
-    /// and the suggestion, indented by three spaces at most.
+    /// and the suggestion, indented by three spaces at most. Agents also
+    /// write `::next[suggestion]`, as they do `::button[label]`.
     public init?(line: String) {
         guard let trimmed = directive(line), trimmed.hasPrefix("::next") else { return nil }
         let rest = trimmed.dropFirst("::next".count)
-        guard rest.isEmpty || rest.first == " " || rest.first == "\t" else { return nil }
-        let words = rest.trimmingCharacters(in: .whitespaces)
+        let words: String
+        if rest.first == "[" {
+            words = rest.count > 1 && rest.last == "]"
+                ? rest.dropFirst().dropLast().trimmingCharacters(in: .whitespaces) : ""
+        } else {
+            guard rest.isEmpty || rest.first == " " || rest.first == "\t" else { return nil }
+            words = rest.trimmingCharacters(in: .whitespaces)
+        }
         text = words.isEmpty || words.unicodeScalars.count > Self.maxLength ? nil : words
     }
 }
@@ -54,11 +62,162 @@ extension AgentMessage {
         }
         return next
     }
+
+    /// Whether `text` ends with a question (`NextStep.Question`), skipping
+    /// code fences, including one opened beside a bubble's name. Agrees with
+    /// `next_steps::asks` on the computer.
+    public static func asks(_ text: String) -> Bool {
+        guard text.contains("?") || text.contains("\u{FF1F}") else { return false }
+        var fence: OpenFence?
+        var question = NextStep.Question()
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : String(raw)
+            if let open = fence {
+                if open.closes(line) { fence = nil }
+                question.code()
+                continue
+            }
+            fence = OpenFence(opening: line)
+            if fence == nil, case let .bubble(_, rest, closed)? = ChatDirective(line: line), !closed {
+                fence = OpenFence(opening: rest)
+            }
+            if fence != nil {
+                question.code()
+            } else {
+                question.line(line)
+            }
+        }
+        return question.asks
+    }
 }
 
 /// When a chat offers its agent's suggested next messages (`::next`) as
 /// buttons above the composer.
 public enum NextStep {
+    /// Closing marks that may follow a question's mark at a line's end.
+    private static let closers: Set<Character> = ["*", "_", ")", "\"", "'", "\u{201D}", "\u{2019}", "\u{BB}"]
+
+    /// How `text`, one line of prose, bears on whether a reply ends with a
+    /// question (`next_step::question` on the computer): `true` when its
+    /// last mark is `?` or `？`, perhaps inside emphasis, parentheses or
+    /// quotes, `false` for other prose, and `nil` for a blank line or one
+    /// starting with `::`, which leave the answer to the lines before.
+    static func question(_ text: String) -> Bool? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let unindented = text.drop { $0 == " " }
+        if trimmed.isEmpty || (text.count - unindented.count <= 3 && unindented.hasPrefix("::")) { return nil }
+        var end = Substring(trimmed)
+        while let last = end.last, last.isWhitespace || closers.contains(last) { end = end.dropLast() }
+        return end.last == "?" || end.last == "\u{FF1F}"
+    }
+
+    /// Reads a reply line by line to tell whether it ends with a question
+    /// (`next_step::Question` on the computer): its last line of prose asks
+    /// one, and no code or interaction block follows. A bubble's text counts
+    /// as prose, without its `:::`. The reader skips code fences itself and
+    /// gives each of their lines to `code()`; `line(_:)` also tells indented
+    /// code (four columns after a blank line) from prose.
+    struct Question {
+        private(set) var asks = false
+        private var blank = true
+        private var indented = false
+        private var form = false
+
+        mutating func line(_ line: String) {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                blank = true
+                return
+            }
+            if !form, blank || indented, Self.columns(line) >= 4 {
+                code()
+                indented = true
+                return
+            }
+            blank = false
+            indented = false
+            if form {
+                form = !ChatDirective.closes(line)
+                return
+            }
+            let answer: Bool?
+            switch ChatDirective(line: line) {
+            case .interaction?:
+                form = true
+                answer = false
+            case let .bubble(_, text, _)?:
+                answer = NextStep.question(text)
+            case .some:
+                answer = nil
+            case .none:
+                answer = NextStep.question(ChatDirective.bubbleEnd(line) ?? line)
+            }
+            if let answer { asks = answer }
+        }
+
+        mutating func code() {
+            asks = false
+            blank = false
+            indented = false
+        }
+
+        /// How far `line` is indented, a tab reaching the next multiple of four.
+        private static func columns(_ line: String) -> Int {
+            var width = 0
+            for character in line {
+                if character == " " {
+                    width += 1
+                } else if character == "\t" {
+                    width += 4 - width % 4
+                } else {
+                    break
+                }
+            }
+            return width
+        }
+    }
+
+    public struct Recommendations: Codable, Hashable, Sendable {
+        public struct Hint: Codable, Hashable, Sendable {
+            public let key: String
+            public let label: String
+            public let shortcut: String?
+            /// The command following it runs, in place of prompting the agent.
+            public var run: String?
+        }
+        public let hints: [Hint]
+        public let passed: Bool
+
+        /// The live suggestions, then the agent's. With `answers`, the
+        /// agent's answer its question, so they come first.
+        func merge(_ agent: [String], answers: Bool, hidden: Set<String>, shortcuts: [TextShortcut]) -> [String] {
+            let chips = agent.compactMap { Suggestion(text: $0, shortcuts: shortcuts) }
+                .filter { !(passed && $0.label.lowercased() == "fix ci") }
+            func same(_ hint: Hint, _ chip: Suggestion) -> Bool {
+                let label = chip.label.lowercased()
+                if let number = RunStep.merges(hint.label), number == RunStep.merges(chip.label) { return true }
+                return hint.label.lowercased() == label || hint.shortcut?.lowercased() == label
+            }
+            let live = hints
+                .filter { hint in
+                    !hidden.contains(hint.key) && !(answers && chips.contains { same(hint, $0) })
+                }
+                .compactMap { hint in
+                    let shortcut = hint.shortcut.flatMap { name in
+                        shortcuts.first { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+                    }
+                    return Suggestion(text: shortcut.map { "shortcut:\($0.id)" } ?? hint.run.flatMap { RunStep.text(label: hint.label, line: $0) } ?? hint.label, shortcuts: shortcuts)
+                }
+            let ranked = answers ? chips + live : live + chips.filter { chip in !hints.contains { same($0, chip) } }
+            // Two that send the same words are one, whatever they are called.
+            var sent: Set<String> = []
+            var result: [String] = []
+            for chip in ranked where sent.insert(chip.text).inserted {
+                NextDirective.offer(chip.id, to: &result)
+            }
+            return result
+        }
+    }
+
     /// The suggestions the chat offers, best first and never empty, and
     /// the agent message they came with, which dismissing them is
     /// remembered by.
@@ -73,13 +232,83 @@ public enum NextStep {
 
         /// The main suggestion.
         public var text: String { texts.first ?? "" }
+
+        /// The suggestions as the chat offers them, with `shortcuts`, the
+        /// person's text shortcuts, resolving those that name one
+        /// (`shortcut:ID`): best first, without any naming a shortcut
+        /// `shortcuts` lacks, so possibly empty.
+        public func suggestions(shortcuts: [TextShortcut]) -> [Suggestion] {
+            texts.compactMap { Suggestion(text: $0, shortcuts: shortcuts) }
+        }
+    }
+
+    /// Keep the remaining rows available while composing from this reply.
+    public struct Draft: Sendable {
+        public let entry: EntryId
+        public private(set) var hintKeys: Set<String> = []
+        private var picked: [String] = []
+        public private(set) var text = ""
+
+        public init(entry: EntryId) { self.entry = entry }
+
+        public mutating func add(_ choices: [Suggestion], live: Recommendations? = nil) {
+            if let live { hintKeys.formUnion(live.hints.map(\.key)) }
+            for choice in choices where !picked.contains(choice.text) {
+                picked.append(choice.text)
+            }
+            text = picked.joined(separator: "\n")
+        }
+
+        public func remaining(in offer: Offer, shortcuts: [TextShortcut]) -> [Suggestion] {
+            guard entry == offer.entry else { return [] }
+            return offer.suggestions(shortcuts: shortcuts).filter { !picked.contains($0.text) }
+        }
+    }
+
+    /// One suggestion as a button offers it: words to send as written, or
+    /// one of the person's text shortcuts, shown by its label and sending
+    /// its whole text.
+    public struct Suggestion: Hashable, Identifiable, Sendable {
+        /// The `::next` line's text, unique within its offer.
+        public var id: String
+        /// What the button shows.
+        public var label: String
+        /// What the button sends.
+        public var text: String
+        /// The id of the shortcut it sends, whose use sending it records.
+        public var shortcut: String?
+        /// The command it runs where the chat runs, in place of sending
+        /// `text`, when the chat runs commands (`Transcript.runsCommands`).
+        public var run: String?
+
+        /// `text` as a button offers it: a `shortcut:ID` naming one of
+        /// `shortcuts` as that shortcut, one naming none as `nil`, and any
+        /// other text as itself.
+        public init?(text: String, shortcuts: [TextShortcut]) {
+            id = text
+            guard let named = ShortcutHint.shortcutID(in: text) else {
+                let step = RunStep(text)
+                label = step?.label ?? text
+                self.text = text
+                shortcut = nil
+                run = step?.line
+                return
+            }
+            guard let found = shortcuts.first(where: { $0.id == named }) else { return nil }
+            label = found.label
+            self.text = found.text
+            shortcut = found.id
+        }
     }
 
     /// The suggestions `transcript` offers: the last agent message's, when
     /// nothing was said after it, the turn is over with nothing waiting on
-    /// the person, and it is not the one `dismissed`. The composer offers
-    /// it only while empty.
-    public static func offer(in transcript: Transcript, dismissed: EntryId? = nil) -> Offer? {
+    /// the person, and it is not the one `dismissed`. They come after
+    /// `live`'s, unless the reply ends with a question they answer.
+    public static func offer(
+        in transcript: Transcript, dismissed: EntryId? = nil, live: Recommendations? = nil,
+        hidden: Set<String> = [], shortcuts: [TextShortcut] = []
+    ) -> Offer? {
         guard transcript.status == .idle, transcript.turn == nil, !transcript.readOnly,
               transcript.permissions.isEmpty, transcript.queued.isEmpty
         else { return nil }
@@ -88,8 +317,11 @@ public enum NextStep {
             case .user, .image(author: .user, _, _):
                 return nil
             case let .agent(text):
-                let next = AgentMessage.nextSteps(in: text)
-                guard entry.id != dismissed, !next.isEmpty else { return nil }
+                let agent = entry.id == dismissed ? [] : AgentMessage.nextSteps(in: text)
+                let next = live?.merge(
+                    agent, answers: !agent.isEmpty && AgentMessage.asks(text), hidden: hidden, shortcuts: shortcuts
+                ) ?? agent
+                guard !next.isEmpty else { return nil }
                 return Offer(entry: entry.id, texts: next)
             case .thought, .image, .tool, .turn, .notice:
                 continue

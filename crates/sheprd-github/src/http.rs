@@ -327,6 +327,7 @@ pub fn rest<T: DeserializeOwned>(
     if cancelled() {
         return Err(crate::pull_request::Error::Cancelled.into());
     }
+    crate::idle::mark_used(&token.token);
     if let Some(transport) = crate::transport::transport() {
         let reply = transport.send(crate::transport::TransportRequest {
             method: crate::transport::TransportMethod::Get,
@@ -382,6 +383,7 @@ pub fn rest_put(
     body: &Value,
     timeout: Duration,
 ) -> Result<Value> {
+    crate::idle::mark_used(&token.token);
     if let Some(transport) = crate::transport::transport() {
         let reply = transport.send(crate::transport::TransportRequest {
             method: crate::transport::TransportMethod::Put,
@@ -473,6 +475,15 @@ pub(super) fn query_error(
     {
         return Error::RateLimit { reset };
     }
+    // Only a refusal of the mutation itself is a merge permission failure.
+    // A nested field can fail even after GitHub has accepted the write.
+    if token_kind == "github_app_user"
+        && let [error] = listed
+        && error["type"] == "FORBIDDEN"
+        && error["path"] == serde_json::json!(["mergePullRequest"])
+    {
+        return crate::pr_actions::Error::AppMergeDenied.into();
+    }
     let hidden = listed.iter().any(|error| {
         error["type"].as_str() == Some("NOT_FOUND")
             && error["path"] == serde_json::json!(["repository"])
@@ -525,6 +536,9 @@ fn post(
     deadline: Instant,
     cooldown: &mut Option<Duration>,
 ) -> Result<(Value, log::Exchange)> {
+    if context != crate::idle::ORGANIZATIONS {
+        crate::idle::mark_used(&token.token);
+    }
     let payload = serde_json::json!({"query":query,"variables":variables});
     if let Some(transport) = crate::transport::transport() {
         let started = Instant::now();

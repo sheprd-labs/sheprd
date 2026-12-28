@@ -1,5 +1,5 @@
 //! The title bar folded into the tab row, as Chrome and Conductor draw it.
-//! With Herdr's tab bar at the top the window keeps no header of its own: the
+//! With one row and top tabs the window keeps no header of its own: the
 //! sidebar's column starts with the traffic-light clearance, the sidebar
 //! toggle, and Back and Forward. The leftmost group's strip takes the controls
 //! that no longer fit in the sidebar, and the rightmost one ends with git, account,
@@ -52,7 +52,8 @@ impl SheprdWindow {
     /// tabs stay left to right with the panes under them, and one row cannot
     /// read both ways.
     pub(crate) fn tabs_in_titlebar(&self, first: GroupId, cx: &App) -> bool {
-        self.tab_bar_position() == TabBarPosition::Top
+        self.config.header_layout == crate::config::HeaderLayout::OneRow
+            && self.tab_bar_position() == TabBarPosition::Top
             && !self.strip_hidden(first, cx)
             && !crate::direction::is_rtl()
     }
@@ -61,9 +62,13 @@ impl SheprdWindow {
     /// room on Linux/Windows, but not beside macOS's traffic-light clearance.
     /// The activity bar's column holds the toggle in its own title instead.
     fn sidebar_header_has_toggle(&self, window: &Window) -> bool {
+        self.toggle_fits_sidebar(f32::from(window.viewport_size().width))
+    }
+
+    fn toggle_fits_sidebar(&self, window_width: f32) -> bool {
         !self.activity_bar_leads()
             && self
-                .sidebar_column_width(f32::from(window.viewport_size().width))
+                .sidebar_column_width(window_width)
                 .is_some_and(|width| width >= LEADING + SIDEBAR_TOGGLE_SIZE)
     }
 
@@ -93,6 +98,20 @@ impl SheprdWindow {
         let column = self.sidebar_column_width(window_width).unwrap_or(0.);
         mode == SidebarMode::Expanded
             && column >= LEADING + self.header_lead() + Style::NATIVE.width() + SIDEBAR_END
+    }
+
+    /// The width [`Self::sidebar_header`]'s controls take from its start, for
+    /// a window `window_width` wide: a host draws beside them.
+    pub(crate) fn sidebar_header_lead(&self, window_width: f32) -> f32 {
+        let toggle = if self.toggle_fits_sidebar(window_width) {
+            SIDEBAR_TOGGLE_SIZE
+        } else {
+            0.
+        };
+        if !self.navigation_fits_sidebar(window_width) {
+            return LEADING + toggle;
+        }
+        LEADING + self.header_lead() + Style::NATIVE.width()
     }
 
     /// The sidebar column's first row, level with the strips beside it. It
@@ -244,7 +263,7 @@ impl SheprdWindow {
                         let _ = view.update(cx, |this, cx| {
                             if this.strip_navigation_fits != fits {
                                 this.strip_navigation_fits = fits;
-                                cx.notify();
+                                Self::hosted_layout_changed(cx);
                             }
                         });
                     },

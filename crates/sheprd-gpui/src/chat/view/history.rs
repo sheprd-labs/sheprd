@@ -2,7 +2,7 @@
 //! thread, are currently loading, or were trimmed.
 
 use super::{
-    super::{chats::HISTORY_PAGE_LIMIT, session::HistoryState},
+    super::session::HistoryState,
     layout::{Row, Side, layout_for},
 };
 use crate::{SheprdWindow, i18n::fl};
@@ -46,7 +46,7 @@ impl SheprdWindow {
                         cx.stop_propagation();
                         if let Some(chat) = this.chats.pane_mut(&pane) {
                             chat.glide.user_scrolled();
-                            chat.load_earlier_history(HISTORY_PAGE_LIMIT);
+                            chat.load_to_prompt();
                         }
                         cx.notify();
                     }))
@@ -71,6 +71,7 @@ impl SheprdWindow {
         let rule = Entry {
             id: EntryId(0),
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 duration_ms: 0,
                 ended_ms: None,
                 end: TurnEnd::Done,
@@ -82,8 +83,10 @@ impl SheprdWindow {
             Row {
                 entry: &rule,
                 previous: None,
-                previous_guest: None,
+                previous_sender: None,
                 next: Some(Side::User),
+                last: false,
+                update: None,
                 agent: &agent,
                 live: false,
                 current: false,

@@ -189,30 +189,67 @@ impl HookSteer {
 
 impl<R: FnMut(Update)> Session<R> {
     /// Whether the running turn takes a prompt now.
-    fn steers_now(&self) -> bool {
-        self.can_steer && self.turn.is_some() && self.ready && !self.carrying()
+    pub(super) fn steers_now(&self) -> bool {
+        self.can_steer
+            && self.recovery.deadline().is_none()
+            && self.turn.is_some()
+            && self.ready
+            && !self.carrying()
     }
 
     /// Sends a queued or held prompt ahead of the others: into the running
     /// turn when the agent steers, else in place of it, as the turn stops.
     /// With no turn running, it goes next.
-    pub(super) fn send_now(&mut self, id: CommandId) -> Result<(), Rejection> {
+    pub(super) fn send_now(&mut self, receipt: CommandId, id: CommandId) -> Result<(), Rejection> {
+        self.check_budget()?;
         let mut queued = self.transcript.queued.clone();
         let index = queued
             .iter()
             .position(|queued| queued.id == id && !queued.steered)
             .ok_or(Rejection::UnknownQueued)?;
         let mut next = queued.remove(index);
-        next.held = false;
-        if self.steers_now() {
-            let origin = self.queued_origin(&next);
-            next.steered = self.steer(id, &next.text, &next.attachments, origin);
+        if !self.steering.contains_key(&id) && !next.attachments.iter().all(crate::files::readable)
+        {
+            return Err(Rejection::UnknownFile);
         }
-        let steered = next.steered;
-        queued.insert(0, next);
-        self.queue_changed(queued);
-        if steered {
-            return Ok(());
+        // Before the running turn takes it, or stops for it.
+        if self.turn.is_some()
+            && !(self.steers_now() && self.runs_command(&next.text))
+            && self.waits_for_plan()
+        {
+            return self.send_after_plan(receipt, id);
+        }
+        next.held = false;
+        // An attempted steer may retain the exact prepared bytes even when
+        // returned to the queue. Never advertise an edit for those bytes.
+        next.edit_token = None;
+        if self.steers_now() {
+            // Commands need a new turn. Reject a steer without interrupting
+            // this turn or taking the command out of the queue.
+            if self.runs_command(&next.text) {
+                return Err(Rejection::NotReady);
+            }
+            let origin = self.queued_origin(&next);
+            // Fence before even a hook can take this prompt.
+            next.steered = true;
+            queued.insert(0, next.clone());
+            self.save_queue(&queued, Some(receipt))?;
+            if self.steer(id, &next.text, &next.attachments, origin) {
+                self.queue_changed(queued);
+                return Ok(());
+            }
+            // A failed RPC may have already interrupted the whole queue.
+            if matches!(
+                self.transcript.status,
+                sheprd_chat_protocol::Status::Failed { .. }
+            ) {
+                return Ok(());
+            }
+            queued[0].steered = false;
+            self.update_queue(queued);
+        } else {
+            queued.insert(0, next);
+            self.publish_queue(queued, receipt)?;
         }
         if self.turn.is_some() {
             // The turn's end sends it, first.
@@ -225,16 +262,28 @@ impl<R: FnMut(Update)> Session<R> {
     /// A stopped turn's queue waits: nothing in it goes until sent now, and
     /// a prompt steered into the turn waits with the rest.
     pub(super) fn hold_queue(&mut self) {
+        let _ = self.save_hold(None);
+    }
+
+    pub(super) fn save_hold(&mut self, receipt: Option<CommandId>) -> Result<(), Rejection> {
+        // Even when nothing is left to hold, or it cannot be saved.
+        self.stop_stands();
         self.hook_steer.clear_pending();
-        if self.transcript.queued.iter().all(|queued| queued.held) {
-            return;
+        self.budget.plan.sending.clear();
+        let changed = self.transcript.queued.iter().any(|q| !q.held);
+        if !changed && receipt.is_none() {
+            return Ok(());
         }
         let mut queued = self.transcript.queued.clone();
         for waiting in &mut queued {
             waiting.held = true;
             waiting.steered = false;
         }
-        self.queue_changed(queued);
+        self.save_queue(&queued, receipt)?;
+        if changed {
+            self.queue_changed(queued);
+        }
+        Ok(())
     }
 
     /// Sends the prompt into the running turn; `false` if it could not go.
@@ -325,6 +374,14 @@ impl<R: FnMut(Update)> Session<R> {
     /// Finalizes a leased `steer_pop` batch once the socket handler confirms
     /// whether the hook received and acknowledged it.
     pub(super) fn steer_confirm(&mut self, epoch: u64, ids: Vec<CommandId>, delivered: bool) {
+        // A lost hook acknowledgement can mean the bytes reached the hook.
+        if !delivered
+            && epoch == self.hook_steer.lease_epoch
+            && ids.iter().any(|id| self.hook_steer.in_flight.contains(id))
+            && self.hold_uncertain_steer()
+        {
+            return;
+        }
         let committed = self.hook_steer.confirm(epoch, &ids, delivered);
         if committed.is_empty() {
             return;
@@ -365,6 +422,19 @@ impl<R: FnMut(Update)> Session<R> {
         }
     }
 
+    /// Drops what prompts were prepared with unless `keep` holds for them:
+    /// their notes never reached the agent.
+    pub(super) fn keep_prepared(&mut self, keep: impl Fn(CommandId) -> bool) {
+        let context = &mut self.context;
+        self.steering.retain(|id, outgoing| {
+            let kept = keep(*id);
+            if !kept {
+                context.unsent(outgoing.sent.as_deref());
+            }
+            kept
+        });
+    }
+
     /// The agent took the prompt: it leaves the queue and shows in the
     /// conversation, after what the agent said before taking it.
     fn steered(&mut self, id: CommandId) {
@@ -374,8 +444,10 @@ impl<R: FnMut(Update)> Session<R> {
         let mut queued = self.transcript.queued.clone();
         queued.retain(|queued| queued.id != id);
         if queued.len() != self.transcript.queued.len() {
-            self.queue_changed(queued);
+            self.update_queue(queued);
         }
+        self.recovery.progressed();
+        let guest = outgoing.guest.is_some();
         self.show_prompt(
             &outgoing.shown,
             outgoing.files,
@@ -383,7 +455,15 @@ impl<R: FnMut(Update)> Session<R> {
             outgoing.images,
             outgoing.guest,
         );
-        (self.report)(Update::Prompt(outgoing.shown));
+        self.report_prompt(outgoing.shown, guest);
+    }
+
+    /// Reports a prompt that went to the agent, which names the pane and its
+    /// tab. An update Sheprd wrote keeps the name the person's words gave.
+    pub(super) fn report_prompt(&mut self, shown: String, guest: bool) {
+        if guest || sheprd_chat_protocol::Automatic::of(&shown).is_none() {
+            (self.report)(Update::Prompt(shown));
+        }
     }
 
     /// The prompt did not reach the turn: it waits as an ordinary prompt,
@@ -391,27 +471,32 @@ impl<R: FnMut(Update)> Session<R> {
     fn unsteer(&mut self, id: CommandId) {
         let mut queued = self.transcript.queued.clone();
         let Some(waiting) = queued.iter_mut().find(|queued| queued.id == id) else {
-            self.steering.remove(&id);
+            self.keep_prepared(|kept| kept != id);
             return;
         };
         if !waiting.steered {
             return;
         }
         waiting.steered = false;
-        self.queue_changed(queued);
+        self.update_queue(queued);
         self.next_queued();
     }
 
-    /// The turn ended: a prompt still marked steered waits for the next
-    /// one.
+    /// An unleased hook prompt is known unsent. A native steer with no
+    /// final notification or an outstanding lease can already have run.
     pub(super) fn turn_ended_steering(&mut self) {
+        let uncertain = !self.hook_steer.in_flight.is_empty()
+            || (!self.hook_steer.is_active() && self.transcript.queued.iter().any(|q| q.steered));
         self.hook_steer.turn_ended();
+        if uncertain && self.hold_uncertain_steer() {
+            return;
+        }
         if self.transcript.queued.iter().any(|queued| queued.steered) {
             let mut queued = self.transcript.queued.clone();
             for waiting in &mut queued {
                 waiting.steered = false;
             }
-            self.queue_changed(queued);
+            self.update_queue(queued);
         }
     }
 }

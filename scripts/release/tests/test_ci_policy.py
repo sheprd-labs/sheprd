@@ -20,7 +20,9 @@ PR_ONLY_JOBS = ("build-macos", "relay-agent")
 
 
 # The self-hosted build jobs' runners, kept here so a change to them is deliberate.
-MACOS_CHECKS = "${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.pull_request.author_association))) && (matrix.runner == 'macos-15' && vars.CI_MACOS_RUNNER || matrix.runner == 'ubuntu-24.04-arm' && vars.CI_LINUX_ARM_RUNNER) || toJSON(matrix.runner)) }}"
+MACOS_CHECKS = "${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.pull_request.author_association))) && (matrix.runner == 'macos-15' && vars.CI_MACOS_RUNNER || matrix.runner == 'ubuntu-24.04-arm' && (github.event_name == 'pull_request' && vars.CI_LINUX_PR_RUNNER || vars.CI_LINUX_ARM_RUNNER) || matrix.runner == 'ubuntu-24.04' && vars.CI_LINUX_RUNNER) || toJSON(matrix.runner)) }}"
+# The agent builds keep one leg for each architecture.
+RELAY_AGENT = "${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.pull_request.author_association))) && (matrix.runner == 'macos-15' && vars.CI_MACOS_RUNNER || matrix.runner == 'ubuntu-24.04-arm' && vars.CI_LINUX_ARM_RUNNER || matrix.runner == 'ubuntu-24.04' && vars.CI_LINUX_RUNNER) || toJSON(matrix.runner)) }}"
 MACOS_RELEASE = "${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.pull_request.author_association))) && vars.CI_MACOS_RUNNER || '\"macos-15\"') }}"
 
 
@@ -77,6 +79,7 @@ class CiPolicy(unittest.TestCase):
             "needs.commits.outputs.full": "true",
             "needs.commits.outputs.macos_release": "true",
             "needs.commits.outputs.relay_agent": "true",
+            "needs.commits.outputs.scripts": "true",
             "needs.commits.outputs.website": "true",
             "needs.commits.outputs.windows": "true",
             "needs.commits.outputs.windows_native": "true",
@@ -135,26 +138,14 @@ class CiPolicy(unittest.TestCase):
 
     def test_macos_code_runs_every_platform_but_windows(self):
         # ci-scope.py leaves Windows out of a pull request whose platform code
-        # is macOS's alone; the merge queue and main still run it.
+        # is macOS's alone; main still runs it.
         context = self.context(**{"needs.commits.outputs.windows": "false"})
         for job in PR_JOBS:
             self.assertEqual(condition_matches(job, context),
                              job not in ("windows", "windows-native", "windows-package"), job)
 
-    def test_merge_queue_runs_every_platform_but_no_main_release_build(self):
-        # The queue's ref and actor are GitHub's; it checks what reaches main.
-        for actor in ("larry0x", "penso", "github-merge-queue[bot]"):
-            context = self.context(**{
-                "github.event_name": "merge_group",
-                "github.ref": "refs/heads/gh-readonly-queue/main/pr-456-0123456789abcdef",
-                "github.actor": actor, "github.triggering_actor": actor,
-            })
-            for job in JOBS:
-                with self.subTest(actor=actor, job=job):
-                    self.assertEqual(condition_matches(job, context), job != "build")
-
     def test_other_repositories_cannot_run_jobs(self):
-        for event in ("pull_request", "merge_group", "push", "workflow_dispatch"):
+        for event in ("pull_request", "push", "workflow_dispatch"):
             context = self.context(**{
                 "github.repository": "larry0x/herdr-gpui", "github.event_name": event,
                 "github.ref": "refs/heads/main", "github.actor": "penso",
@@ -192,7 +183,12 @@ class CiPolicy(unittest.TestCase):
             context = self.context(**{"needs.commits.outputs.code": code})
             for job in PR_JOBS:
                 self.assertEqual(condition_matches(job, context),
-                                 job not in ("source-checks", "checks", "windows"), (job, code))
+                                 job not in ("checks", "windows"), (job, code))
+        # The source and script checks follow scripts, which code implies.
+        for scripts in ("false", ""):
+            context = self.context(**{"needs.commits.outputs.scripts": scripts})
+            for job in PR_JOBS:
+                self.assertEqual(condition_matches(job, context), job != "source-checks", (job, scripts))
         # The GUI tests and the macOS release builds follow their own inputs.
         for output, selected in (("windows_native", "windows-native"),
                                  ("macos_release", "build-macos"),
@@ -215,7 +211,9 @@ class CiPolicy(unittest.TestCase):
         def gate(code, checks, windows, native, commits, package_inputs="false", package="skipped",
                  event="push", macos=None, site_inputs="false", site="skipped", full="true",
                  native_inputs=None, macos_inputs=None, zizmor="success", relay_inputs="false",
-                 relay="skipped", windows_scope=None, source=None):
+                 relay="skipped", windows_scope=None, source=None, scripts=None):
+            if scripts is None:
+                scripts = code if code in ("true", "false") else "false"
             if source is None:
                 source = checks
             if windows_scope is None:
@@ -225,12 +223,12 @@ class CiPolicy(unittest.TestCase):
             if macos_inputs is None:
                 macos_inputs = native_inputs
             if macos is None:
-                before_merge = event in ("pull_request", "merge_group")
+                before_merge = event == "pull_request"
                 selected = code == macos_inputs == full == "true" and before_merge
                 macos = "success" if selected else "skipped"
             return subprocess.run(
                 ["bash", "-e", "-c", script], capture_output=True,
-                env={**os.environ, "CODE": code, "RESULT": checks, "SOURCE": source, "WINDOWS": windows,
+                env={**os.environ, "CODE": code, "SCRIPTS": scripts, "RESULT": checks, "SOURCE": source, "WINDOWS": windows,
                      "NATIVE": native, "NATIVE_INPUTS": native_inputs, "COMMITS": commits,
                      "FULL": full, "WINDOWS_SCOPE": windows_scope,
                      "PACKAGE_INPUTS": package_inputs, "PACKAGE": package,
@@ -238,6 +236,17 @@ class CiPolicy(unittest.TestCase):
                      "SITE_INPUTS": site_inputs, "SITE": site, "ZIZMOR": zizmor,
                      "RELAY_AGENT_INPUTS": relay_inputs, "RELAY_AGENT": relay},
             ).returncode == 0
+
+        # Scripts alone run the source and script checks, which must then pass.
+        self.assertTrue(gate("false", "skipped", "skipped", "skipped", "success", scripts="true",
+                             source="success"))
+        for source in ("skipped", "failure", "cancelled"):
+            self.assertFalse(gate("false", "skipped", "skipped", "skipped", "success", scripts="true",
+                                  source=source), source)
+        self.assertFalse(gate("false", "skipped", "skipped", "skipped", "success", scripts="false",
+                              source="success"))
+        self.assertFalse(gate("false", "skipped", "skipped", "skipped", "success", scripts="",
+                              source="skipped"))
 
         # A pull request needing every platform for macOS code leaves Windows
         # out (scripts/ci-scope.py): skipped passes, and a Windows run that
@@ -288,29 +297,29 @@ class CiPolicy(unittest.TestCase):
             self.assertEqual(gate("true", "success", "success", "success", "success", inputs, package),
                              expected, (inputs, package))
         # A pull request may run Linux alone: the other platforms must then
-        # have been skipped. Main and the merge queue must run every one, and
+        # have been skipped. Main must run every one, and
         # selection that failed to say fails the gate.
         for event, full, windows in itertools.product(
-                ("pull_request", "merge_group", "push", "workflow_dispatch"), ("true", "false", ""),
+                ("pull_request", "push", "workflow_dispatch"), ("true", "false", ""),
                 ("success", "failure", "skipped")):
             expected = (full == "true" and windows == "success") or (
                 event == "pull_request" and full == "false" and windows == "skipped")
             self.assertEqual(gate("true", "success", windows, windows, "success", event=event, full=full),
                              expected, (event, full, windows))
-        for event, full in itertools.product(("merge_group", "push"), ("false", "")):
+        for full in ("false", ""):
             self.assertFalse(gate("false", "skipped", "skipped", "skipped", "success",
-                                  event=event, full=full), (event, full))
+                                  event="push", full=full), full)
         # The macOS release builds run, and must pass, before merge with every
         # platform when their inputs change only; anywhere else they must
         # have been skipped.
         for code, inputs, event, macos in itertools.product(
                 ("true", "false"), ("true", "false"),
-                ("pull_request", "merge_group", "push", "workflow_dispatch"),
+                ("pull_request", "push", "workflow_dispatch"),
                 ("success", "failure", "cancelled", "skipped")):
             if code == "false" and inputs == "true":
                 continue  # Its inputs are code, so detection never reports this.
             platform = "success" if code == "true" else "skipped"
-            before_merge = event in ("pull_request", "merge_group")
+            before_merge = event == "pull_request"
             selected = code == inputs == "true" and before_merge
             expected = macos == ("success" if selected else "skipped")
             self.assertEqual(gate(code, platform, platform, platform, "success", event=event,
@@ -326,15 +335,27 @@ class CiPolicy(unittest.TestCase):
                                   site_inputs=inputs, site=site),
                              expected, (inputs, site))
 
+    def test_website_runs_browser_tests(self):
+        self.assertIn("\n          node website/tools/test_homepage.cjs\n", JOBS["website"])
+
     def test_merges_do_not_cancel_the_run_on_main(self):
         # Merges land faster than a full run takes.
         self.assertIn("\n  group: ci-${{ github.workflow }}-${{ github.ref }}\n"
                       "  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n", WORKFLOW)
 
+    def test_a_merge_never_cancels_a_run_on_main(self):
+        # The run in progress finishes and only the newest merge waits.
+        kept = {"false", "${{ github.ref != 'refs/heads/main' }}",
+                "${{ github.event_name == 'pull_request' }}"}
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for value in re.findall(r"^ *cancel-in-progress: (.+)$", path.read_text(), re.M):
+                with self.subTest(workflow=path.name):
+                    self.assertIn(value, kept)
+
     def test_ci_has_no_privileged_trigger_or_credentials(self):
         triggers = WORKFLOW.split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M),
-                         ["push", "pull_request", "merge_group", "workflow_dispatch"])
+                         ["push", "pull_request", "workflow_dispatch"])
         self.assertIn("\npermissions: {}\n", WORKFLOW)
         for name, job in JOBS.items():
             with self.subTest(job=name):
@@ -353,7 +374,7 @@ class CiPolicy(unittest.TestCase):
         self.assertEqual(re.findall(r"^    runs-on: (.+)$", WORKFLOW, re.M), [
             "ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04", MACOS_CHECKS,
             "${{ matrix.runner }}", "${{ matrix.runner }}", "windows-2025",
-            "ubuntu-24.04", "ubuntu-24.04", "${{ matrix.runner }}", MACOS_CHECKS, MACOS_RELEASE,
+            "ubuntu-24.04", "ubuntu-24.04", "${{ matrix.runner }}", RELAY_AGENT, MACOS_RELEASE,
         ])
         for name in ("checks", "build-macos"):
             with self.subTest(job=name):
@@ -364,9 +385,37 @@ class CiPolicy(unittest.TestCase):
                               "        run: bash scripts/ci-clean-self-hosted.sh", JOBS[name])
         self.assertEqual(re.findall(r"^        runner: (.+)$", WORKFLOW, re.M), [
             "[macos-15, ubuntu-24.04, ubuntu-24.04-arm]",
-            "[windows-2025, windows-11-arm]",
-            "[windows-2025, windows-11-arm]",
+            "[windows-2025]",
+            "[windows-2025]",
             "[ubuntu-24.04, ubuntu-24.04-arm, macos-15]",
         ])
         self.assertEqual(re.findall(r"^          - runner: (.+)$", WORKFLOW, re.M),
                          ["ubuntu-24.04", "ubuntu-24.04-arm"])
+
+    def test_linux_checks_bound_cargo_memory_for_both_architectures(self):
+        checks = JOBS["checks"]
+        self.assertIn(
+            "timeout-minutes: ${{ matrix.runner == 'macos-15' && 120 || "
+            "(startsWith(matrix.runner, 'ubuntu-') && matrix.features == 'all') && 90 || 60 }}",
+            checks,
+        )
+        self.assertIn(
+            "- name: Bound Cargo memory on Linux builds\n        if: runner.os == 'Linux'\n",
+            checks,
+        )
+        self.assertIn(
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld",
+            checks,
+        )
+        self.assertIn(
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld",
+            checks,
+        )
+        # It would replace .cargo/config.toml's, which isolates each test.
+        self.assertNotIn("_LINUX_GNU_RUNNER=", checks)
+        self.assertIn(
+            "- name: Limit build jobs on hosted Linux all-features\n"
+            "        if: runner.environment != 'self-hosted' && runner.os == 'Linux' && matrix.features == 'all'\n"
+            "        run: echo \"CARGO_BUILD_JOBS=1\" >> \"$GITHUB_ENV\"\n",
+            checks,
+        )

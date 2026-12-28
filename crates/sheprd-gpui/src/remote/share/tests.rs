@@ -12,6 +12,9 @@ use sheprd_remote_control::control::{
 use std::path::Path;
 use uuid::Uuid;
 
+/// When fixture shares are made: far enough ahead that none has expired.
+const LATER: u64 = 4_000_000_000_000;
+
 fn fixture_status() -> Status {
     let mut relays = BTreeMap::new();
     relays.insert(
@@ -35,6 +38,7 @@ fn fixture_status() -> Status {
         voice_asks: 0,
         shares: Default::default(),
         web: None,
+        hooks: None,
         relays,
     }
 }
@@ -105,8 +109,8 @@ fn mock_daemon(_: &Path, request: &Request) -> Result<Response, control::Error> 
                     mode: *mode,
                     history: *history,
                     include_tools: *include_tools,
-                    created_ms: 1_000,
-                    expires_ms: 1_000 + lifetime_secs * 1_000,
+                    created_ms: LATER + 1_000,
+                    expires_ms: LATER + 1_000 + lifetime_secs * 1_000,
                     grants: 1,
                     relay: relay
                         .clone()
@@ -359,8 +363,8 @@ fn mock_host_delegated(
                     mode: *mode,
                     history: *history,
                     include_tools: *include_tools,
-                    created_ms: 2_000,
-                    expires_ms: 2_000 + lifetime_secs * 1_000,
+                    created_ms: LATER + 2_000,
+                    expires_ms: LATER + 2_000 + lifetime_secs * 1_000,
                     grants: 1,
                     relay: relay
                         .clone()
@@ -507,8 +511,8 @@ fn mock_local_with_fallback_share(_: &Path, request: &Request) -> Result<Respons
                 mode: ShareMode::Live,
                 history: ShareHistory::FromNow,
                 include_tools: false,
-                created_ms: 1_000,
-                expires_ms: 4_600_000,
+                created_ms: LATER + 1_000,
+                expires_ms: LATER + 4_600_000,
                 grants: 1,
                 relay: "https://relay.example.test".into(),
                 card: ShareCard::None,
@@ -541,8 +545,8 @@ fn mock_host_delegated_strict(
                 mode: ShareMode::Live,
                 history: ShareHistory::FromNow,
                 include_tools: false,
-                created_ms: 2_000,
-                expires_ms: 4_602_000,
+                created_ms: LATER + 2_000,
+                expires_ms: LATER + 4_602_000,
                 grants: 1,
                 relay: "https://m4max-relay.example.test".into(),
                 card: ShareCard::None,
@@ -649,8 +653,9 @@ fn share_dialog_card_choice_draws_its_preview_and_goes_with_the_link(cx: &mut Te
     cx.run_until_parked();
     view.read_with(cx, |view, _| {
         let dialog = view.menu.remote_share.as_ref().unwrap();
-        assert_eq!(dialog.card, ShareCard::None);
-        assert!(dialog.card_image.is_none());
+        // A link asks for the transcript card unless the owner picks another.
+        assert_eq!(dialog.card, ShareCard::Transcript);
+        assert!(dialog.card_image.is_some(), "the default card is drawn");
     });
 
     // Create waits for the chosen card's preview: sent now, the link would
@@ -682,18 +687,6 @@ fn share_dialog_card_choice_draws_its_preview_and_goes_with_the_link(cx: &mut Te
                 card = crate::i18n::fl!("remote-share-card-activity")
             ))
         );
-    });
-
-    // Back to no image: the next preview carries none.
-    view.update(cx, |view, cx| view.set_share_card(ShareCard::None, cx));
-    cx.run_until_parked();
-    view.read_with(cx, |view, _| {
-        let dialog = view.menu.remote_share.as_ref().unwrap();
-        assert!(dialog.card_image.is_none());
-        match &dialog.preview {
-            PreviewState::Ready(preview) => assert!(preview.card.is_none()),
-            other => panic!("expected Ready preview, got {other:?}"),
-        }
     });
 }
 
@@ -823,7 +816,8 @@ fn a_custom_length_is_kept_until_a_preset_is_picked(cx: &mut TestAppContext) {
         view.pick_share_lifetime(Some(6 * 60 * 60), cx)
     });
     assert_eq!(read(&view, cx), (6 * 60 * 60, false));
-    // The link asks for what was chosen.
+    // The link asks for what was chosen, once its card is redrawn.
+    cx.run_until_parked();
     view.update(cx, |view, cx| view.create_share_link(cx));
     cx.run_until_parked();
     view.read_with(cx, |view, _| {

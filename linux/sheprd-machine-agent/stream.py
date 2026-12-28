@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any
 
-from wayland import Refusal, WaylandBackend
+from wayland import Refusal, WaylandBackend, grim_jpeg_argv
 
 FRAME_MAGIC = b"SHFM"
 CONFIG_MAGIC = b"SHCF"
@@ -86,9 +86,9 @@ def _poll_control(
             chunk += more
         magic, new_w, new_q, new_fps, _ = CONFIG_STRUCT.unpack(chunk)
         if magic == CONFIG_MAGIC:
-            width = _clamp(new_w, 160, 1920)
+            width = _clamp(new_w, 160, 2560)
             quality = _clamp(new_q, 20, 95)
-            max_fps = _clamp(new_fps, 1, 30)
+            max_fps = _clamp(new_fps, 1, 60)
             reconfigured = True
 
 
@@ -114,9 +114,9 @@ def run_stream(
         send_reply(Refusal("invalid", "stream width, quality, and max_fps must be integers").reply())
         return
 
-    width = _clamp(raw_width, 160, 1920)
+    width = _clamp(raw_width, 160, 2560)
     quality = _clamp(raw_quality, 20, 95)
-    max_fps = _clamp(raw_fps, 1, 30)
+    max_fps = _clamp(raw_fps, 1, 60)
 
     state = backend.probe()
     if not state.desktop_ready:
@@ -148,10 +148,9 @@ def run_stream(
             last_hash = None
             unchanged_streak = 0
 
-        scale = min(1.0, max(0.1, width / full_w)) if full_w > 0 else 1.0
         target_w = min(full_w, width) if full_w > 0 else width
         target_h = max(1, (full_h * target_w) // full_w) if full_w > 0 else 1
-        argv = ["grim", "-t", "jpeg", "-q", str(quality), "-s", f"{scale:.4f}", "-"]
+        argv = grim_jpeg_argv(width, quality, state.display)
 
         started = time.monotonic()
         try:

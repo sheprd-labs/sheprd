@@ -302,7 +302,7 @@ impl SheprdWindow {
                 .spawn(async move {
                     transcribe::account().map(|account| {
                         account.map(|account| {
-                            let language = transcribe::language(account.provider);
+                            let language = transcribe::effective_language(&account);
                             Ready { account, language }
                         })
                     })
@@ -405,7 +405,7 @@ impl SheprdWindow {
                         talk.conversation.send_failed(fl!("chat-prompt-too-long"));
                         continue;
                     }
-                    let mut origin = pane.target.origin();
+                    let mut origin = pane.target.origin(cx);
                     origin.spoken = true;
                     let sent = pane.send(Command::Prompt {
                         attachments: Vec::new(),

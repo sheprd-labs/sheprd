@@ -13,7 +13,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,22 +42,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.sheprd.model.InstallLink
 import org.sheprd.model.LinkOpening
 import org.sheprd.model.SharedFileLink
+import org.sheprd.model.TextFile
+import org.sheprd.model.VideoSource
 import org.sheprd.model.formatByteSize
 import org.sheprd.remote.data.FleetController
 import org.sheprd.remote.system.ApkInstallOutcome
 import org.sheprd.remote.system.ApkInstaller
+import org.sheprd.remote.ui.components.TextFilePage
 import org.sheprd.remote.ui.components.openLocalFile
 import org.sheprd.remote.ui.components.openWebLink
+import org.sheprd.remote.ui.components.readTextFile
 import org.sheprd.remote.ui.components.shareLocalFile
+import org.sheprd.remote.ui.design.Tokens
 import java.io.File
 
 private enum class FileSheetPhase {
@@ -83,6 +94,15 @@ fun SharedFileSheet(
     file: SharedFileLink,
     onDismiss: () -> Unit,
 ) {
+    if (TextFile.isTextFile(file.filename)) {
+        SharedTextFileDialog(
+            fleet = fleet,
+            deviceId = deviceId,
+            file = file,
+            onDismiss = onDismiss,
+        )
+        return
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -97,6 +117,14 @@ fun SharedFileSheet(
     var canInstall by remember(file.id) { mutableStateOf(ApkInstaller.canRequestInstalls(context)) }
     var relayLink by remember(file.id) { mutableStateOf<InstallLink?>(null) }
     var openingRelayLink by remember(file.id) { mutableStateOf(false) }
+
+    val video = VideoSource.isFile(file.filename)
+    val cache = fleet.repository.cache
+    val dest = File(cache.shared, file.id)
+    DisposableEffect(cache, dest) {
+        val hold = cache.hold(dest, handoff = true)
+        onDispose { hold.close() }
+    }
 
     // Re-check unknown-app-sources permission when returning from Android Settings.
     DisposableEffect(lifecycleOwner) {
@@ -162,13 +190,13 @@ fun SharedFileSheet(
         statusNote = null
         scope.launch {
             runCatching {
-                val dest = File(File(context.cacheDir, "shared"), file.id)
                 val (client, bearer) = fleet.sessionFor(deviceId)
                 client.downloadSharedFile(file.id, dest, bearer) { got, total ->
                     downloadedBytes = got
                     totalBytes = total
                 }
             }.onSuccess { downloaded ->
+                cache.changed()
                 localFile = downloaded
                 if (installAfter && file.isAndroidApp && ApkInstaller.canInstallInApp) {
                     phase = FileSheetPhase.INSTALLING
@@ -183,6 +211,7 @@ fun SharedFileSheet(
                     }
                 } else {
                     phase = FileSheetPhase.READY
+                    if (video) openLocalFile(context, downloaded, file.filename)
                     statusNote = "Downloaded (${formatByteSize(downloaded.length())})."
                 }
             }.onFailure { err ->
@@ -190,6 +219,10 @@ fun SharedFileSheet(
                 error = err.message ?: "Download failed."
             }
         }
+    }
+
+    LaunchedEffect(file.id) {
+        if (video && phase == FileSheetPhase.IDLE) startDownload(installAfter = false)
     }
 
     fun shareRelayInstallPage() {
@@ -227,7 +260,11 @@ fun SharedFileSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Icon(
-                    imageVector = if (file.isAndroidApp) Icons.Default.Android else Icons.Default.InsertDriveFile,
+                    imageVector = when {
+                        video -> Icons.Default.PlayArrow
+                        file.isAndroidApp -> Icons.Default.Android
+                        else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                    },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(32.dp),
@@ -399,7 +436,7 @@ fun SharedFileSheet(
                                 onClick = { openLocalFile(context, existing, file.filename) },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("Open")
+                                Text(if (video) "Play" else "Open")
                             }
                             OutlinedButton(
                                 onClick = { shareLocalFile(context, existing, file.filename) },
@@ -424,5 +461,119 @@ fun SharedFileSheet(
 
             Spacer(Modifier.height(4.dp))
         }
+    }
+}
+
+@Composable
+private fun SharedTextFileDialog(
+    fleet: FleetController,
+    deviceId: String,
+    file: SharedFileLink,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val cache = fleet.repository.cache
+    val dest = remember(file.id) { File(cache.shared, file.id) }
+    DisposableEffect(cache, dest) {
+        val hold = cache.hold(dest, handoff = true)
+        onDispose { hold.close() }
+    }
+
+    var attempt by remember(file.id) { mutableIntStateOf(0) }
+    var downloadedBytes by remember(file.id) { mutableLongStateOf(0L) }
+    var totalBytes by remember(file.id) { mutableLongStateOf(-1L) }
+    var localFile by remember(file.id) { mutableStateOf<File?>(null) }
+    var text by remember(file.id) { mutableStateOf<String?>(null) }
+    var problem by remember(file.id) { mutableStateOf<String?>(null) }
+    var retryable by remember(file.id) { mutableStateOf(false) }
+
+    LaunchedEffect(file.id, attempt) {
+        downloadedBytes = 0L
+        totalBytes = -1L
+        localFile = null
+        text = null
+        problem = null
+        retryable = false
+        val downloaded = try {
+            val (client, bearer) = fleet.sessionFor(deviceId)
+            client.downloadSharedFile(file.id, dest, bearer) { got, total ->
+                downloadedBytes = got
+                totalBytes = total
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: Exception) {
+            problem = err.message ?: "Couldn’t download file."
+            retryable = true
+            return@LaunchedEffect
+        }
+        cache.changed()
+        localFile = downloaded
+        when (val decoded = readTextFile(downloaded)) {
+            is TextFile.Decoded.Ready -> text = decoded.text
+            TextFile.Decoded.TooLarge -> {
+                problem = "This file is too large to display here. Open or share it instead."
+            }
+            TextFile.Decoded.Binary -> {
+                problem = "This file isn’t plain UTF-8 text. Open or share it instead."
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val readyFile = localFile?.takeIf { it.exists() }
+        TextFilePage(
+            title = file.filename,
+            filename = file.filename,
+            text = text,
+            onDismiss = onDismiss,
+            onShare = readyFile?.let { f -> { shareLocalFile(context, f, file.filename) } },
+            onOpenExternal = readyFile?.let { f -> { openLocalFile(context, f, file.filename) } },
+            waiting = {
+                Column(
+                    Modifier.padding(Tokens.Space.xxxl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.l),
+                ) {
+                    val currentProblem = problem
+                    if (currentProblem == null) {
+                        CircularProgressIndicator()
+                        val progressLabel = when {
+                            totalBytes > 0L -> "Downloading ${formatByteSize(downloadedBytes)} of ${formatByteSize(totalBytes)}…"
+                            downloadedBytes > 0L -> "Downloading ${formatByteSize(downloadedBytes)}…"
+                            else -> "Opening ${file.filename}…"
+                        }
+                        Text(
+                            progressLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    } else {
+                        Text(
+                            currentProblem,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (retryable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (retryable) {
+                            Button(onClick = { attempt++ }) { Text("Try Again") }
+                        } else if (readyFile != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
+                                Button(onClick = { openLocalFile(context, readyFile, file.filename) }) {
+                                    Text("Open")
+                                }
+                                OutlinedButton(onClick = { shareLocalFile(context, readyFile, file.filename) }) {
+                                    Text("Share")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
     }
 }

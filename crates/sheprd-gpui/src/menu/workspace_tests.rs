@@ -9,6 +9,7 @@ mod close_unconfirmed;
 mod dialog_layout;
 mod dispatch;
 mod en_xa;
+mod favorite;
 mod folder_fold;
 mod issues;
 mod kept_close;
@@ -25,6 +26,7 @@ mod left_checkout_lookup;
 mod merged_removal;
 mod mute;
 mod naming;
+mod protect;
 mod pull_requests;
 mod remote_branches;
 mod rename_double_click;
@@ -37,6 +39,7 @@ mod sandbox_dispatch;
 ))]
 mod sandbox_images;
 mod scripts;
+mod shared_removal;
 mod targets;
 mod tiles;
 mod worktree_create;
@@ -112,7 +115,6 @@ pub(crate) fn submit_focus_change(
     view.menu.page = Some(super::Page::Dialog(action));
     if let Some(check) = close_check {
         view.menu.close_check = Some(check);
-        view.menu.input = Some(DialogInput::new("close".into()));
     }
     if action == WorkspaceAction::DeleteWorktree {
         view.menu.deletion = Some(Deletion {
@@ -135,11 +137,11 @@ pub(crate) fn submit_focus_change(
     }
     view.submit_workspace_dialog(window, cx);
     assert!(view.menu.error.is_none() && view.local_error.is_none());
-    // Creation and removal both await their correlated response. Removal also
-    // keeps the id on the window in case its confirmation is dismissed.
+    // Opening awaits its correlated response in the dialog; removal hides the
+    // dialog immediately and tracks the request on the window.
     let pending = match action {
         WorkspaceAction::DeleteWorktree => {
-            assert_eq!(view.menu.page, Some(super::Page::Dialog(action)));
+            assert_eq!(view.menu.page, None);
             view.removal.as_ref().unwrap().pending.clone()
         }
         WorkspaceAction::NewWorktree | WorkspaceAction::OpenWorktree => view.menu.creation.clone(),
@@ -151,10 +153,12 @@ pub(crate) fn submit_focus_change(
             .inbox
             .lock()
             .unwrap();
-        assert_eq!(
-            inbox.dialog_response.as_ref().map(|(id, _)| id),
-            pending.as_ref()
-        );
+        let slot = if action == WorkspaceAction::DeleteWorktree {
+            &inbox.removal_response
+        } else {
+            &inbox.dialog_response
+        };
+        assert_eq!(slot.as_ref().map(|(id, _)| id), pending.as_ref());
     }
     view.dismiss_menu(window, cx);
 }
@@ -272,14 +276,13 @@ pub(crate) fn check_menu_interactions(
         let view = view.read(cx);
         assert_eq!(view.menu.selected, None);
         if view.menu.page == Some(super::Page::Workspace) {
-            // The first two actions in keyboard order, whichever tiles they are.
+            // The header's mute button and branch copy precede the tiles.
             let items = view.workspace_items();
             (
                 super::Page::Workspace,
-                items.len(),
-                // Debug selectors are static; leaking two test labels is fine.
+                view.workspace_menu_actions().len(),
                 &*format!("workspace-menu-{}", items[0].1.english()).leak(),
-                &*format!("workspace-menu-{}", items[1].1.english()).leak(),
+                "workspace-menu-branch",
             )
         } else {
             (
@@ -351,12 +354,21 @@ pub(crate) fn check_menu_interactions(
     });
     let second_action = cx.update(|_, cx| {
         let view = view.read(cx);
-        (page == super::Page::Workspace).then(|| view.workspace_items()[1].0)
+        (page == super::Page::Workspace).then(|| view.workspace_menu_actions()[1])
     });
     cx.simulate_keystrokes("enter");
     cx.update(|_, cx| {
         let opened = view.read(cx).menu.page;
         match second_action {
+            Some(WorkspaceMenuAction::CopyBranch) => {
+                assert_eq!(opened, Some(page));
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("develop")
+                );
+            }
             Some(WorkspaceMenuAction::Dialog(action)) => {
                 assert!(opened == Some(super::Page::Dialog(action)))
             }

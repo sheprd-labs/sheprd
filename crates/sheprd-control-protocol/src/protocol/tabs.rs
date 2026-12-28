@@ -7,7 +7,11 @@ pub use finished::{
     AgentStatus, CloseFinishedSummary, ClosedTab, MAX_CLOSE_FINISHED_IDS, PaneLifecycle,
     SkipReason, SkippedTab, TabCloseEligibility, TabPaneInfo,
 };
-pub use machine::{AgentCapabilities, GuestArch, GuestOs, MachineCapabilities};
+pub use machine::{GuestArch, GuestOs, MachineCapabilities};
+pub use sheprd_machine_protocol::{
+    AgentCapabilities, MACHINE_TYPE_GAP_MS, MACHINE_TYPE_SECONDS, MAX_MACHINE_SCROLL_DELTA,
+    MAX_MACHINE_TYPE_CHARS, MachineButton, MachineModifier,
+};
 
 use super::cloud::ExecInfo;
 use serde::{Deserialize, Serialize};
@@ -17,14 +21,6 @@ pub const PAGE_WAIT_SECONDS: u64 = 15;
 /// How long the window may take to switch to the caller's workspace before
 /// opening a tab there.
 pub const ARRIVE_WAIT_SECONDS: u64 = 5;
-/// The most text `machine type` posts at once.
-pub const MAX_MACHINE_TYPE_CHARS: usize = 4096;
-/// The pause Sheprd Agent takes after each character it types, so apps see
-/// them in order.
-pub const MACHINE_TYPE_GAP_MS: u64 = 8;
-/// How long the longest `machine type` takes in the guest.
-pub const MACHINE_TYPE_SECONDS: u64 =
-    (MAX_MACHINE_TYPE_CHARS as u64 * MACHINE_TYPE_GAP_MS).div_ceil(1000);
 /// How long Sheprd Agent inside a virtual Mac may take to take a picture or
 /// post input. Input waits for any typing already under way, as the agent
 /// posts one request's input at a time.
@@ -125,6 +121,39 @@ pub enum TabOp {
         button: MachineButton,
         /// 2 for a double click.
         count: u8,
+    },
+    /// Scroll at a point of the screen of the virtual machine called `name`.
+    /// Positive `delta_y` scrolls down; positive `delta_x` scrolls right.
+    MachineScroll {
+        name: String,
+        x: u32,
+        y: u32,
+        #[serde(default)]
+        delta_x: i32,
+        #[serde(default)]
+        delta_y: i32,
+    },
+    /// Drag with `button` held between two screen points in `name`.
+    MachineDrag {
+        name: String,
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        #[serde(default)]
+        button: MachineButton,
+    },
+    /// Move the pointer to a screen point in `name` without clicking.
+    MachineMove {
+        name: String,
+        x: u32,
+        y: u32,
+    },
+    /// Wait up to `wait_seconds` for two consecutive screen frames of `name`
+    /// to match.
+    MachineWait {
+        name: String,
+        wait_seconds: u64,
     },
     /// Run `command` (a program and its arguments) as the logged-in user of
     /// the virtual Mac called `name`, in `cwd` when given, for at most
@@ -260,15 +289,19 @@ impl TabOp {
             Self::MachineAgent { .. }
                 | Self::MachineClaim { .. }
                 | Self::MachineClick { .. }
+                | Self::MachineDrag { .. }
                 | Self::MachineExec { .. }
                 | Self::MachineKey { .. }
                 | Self::MachineList
+                | Self::MachineMove { .. }
                 | Self::MachinePeek { .. }
                 | Self::MachineRelease { .. }
                 | Self::MachineScreenshot { .. }
+                | Self::MachineScroll { .. }
                 | Self::MachineStart { .. }
                 | Self::MachineSuspend { .. }
                 | Self::MachineType { .. }
+                | Self::MachineWait { .. }
         )
     }
 
@@ -292,14 +325,17 @@ impl TabOp {
     pub fn wait_seconds(&self) -> u64 {
         match self {
             Self::Text { .. } | Self::Screenshot { .. } => PAGE_WAIT_SECONDS,
-            Self::MachineExec { wait_seconds, .. } => {
+            Self::MachineExec { wait_seconds, .. } | Self::MachineWait { wait_seconds, .. } => {
                 wait_seconds.saturating_add(MACHINE_AGENT_WAIT_SECONDS)
             }
             Self::MachineAgent { .. }
             | Self::MachineClick { .. }
+            | Self::MachineDrag { .. }
             | Self::MachineKey { .. }
+            | Self::MachineMove { .. }
             | Self::MachinePeek { .. }
-            | Self::MachineScreenshot { .. } => MACHINE_AGENT_WAIT_SECONDS,
+            | Self::MachineScreenshot { .. }
+            | Self::MachineScroll { .. } => MACHINE_AGENT_WAIT_SECONDS,
             Self::MachineType { .. } => MACHINE_AGENT_WAIT_SECONDS + MACHINE_TYPE_SECONDS,
             Self::MachineOn { request, .. } => request
                 .wait_seconds()
@@ -338,42 +374,6 @@ impl TabOp {
             | Self::MachineSuspend { .. }
             | Self::Zoom { .. } => 0,
         }
-    }
-}
-
-/// Which mouse button a click in a virtual Mac presses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineButton {
-    #[default]
-    Left,
-    Right,
-}
-
-/// A key held while `machine key` presses another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineModifier {
-    // keep-sorted start
-    Cmd,
-    Control,
-    Fn,
-    Option,
-    Shift,
-    // keep-sorted end
-}
-
-impl MachineModifier {
-    /// The modifier as a key combination spells it: `cmd` in `cmd+q`.
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "cmd" | "command" => Self::Cmd,
-            "control" | "ctrl" => Self::Control,
-            "fn" => Self::Fn,
-            "option" | "alt" | "opt" => Self::Option,
-            "shift" => Self::Shift,
-            _ => return None,
-        })
     }
 }
 
@@ -453,6 +453,9 @@ pub struct TabInfo {
     /// Whether this tab is a read-only mirror rather than driving its terminals.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirror: bool,
+    /// An approved paired phone has exclusive control of this page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone_controlled: bool,
     /// Authoritative per-pane agent and lifecycle info for Herdr 2 terminal tabs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<TabPaneInfo>,
@@ -502,6 +505,13 @@ pub enum Reply {
         path: String,
         width: u32,
         height: u32,
+    },
+    /// Two consecutive screen frames matched, settling after `elapsed_ms`.
+    MachineWait {
+        hash: String,
+        width: u32,
+        height: u32,
+        elapsed_ms: u64,
     },
 }
 

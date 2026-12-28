@@ -42,7 +42,7 @@ pub(super) fn ask(
     let Some(machine) = machine else {
         return Response::error(
             ErrorCode::Unsupported,
-            "This computer's Sheprd updates from its own update dialog; \
+            "Update this computer from the App Updates window. \
              `sheprd update` checks it",
         );
     };
@@ -56,6 +56,13 @@ pub(super) fn ask(
         Some(Pill::Failed(_)) => host.remote().and_then(|remote| remote.latest.clone()),
         Some(Pill::Updating) => {
             return nothing(label, Some("it is updating now".into()));
+        }
+        // Only the user, from the host's pill, sends a password.
+        Some(Pill::Password { .. }) => {
+            return nothing(
+                label,
+                Some("it waits for its password; click its Password pill in Sheprd".into()),
+            );
         }
         None => return nothing(label, host.note()),
     };

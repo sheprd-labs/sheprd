@@ -309,8 +309,10 @@ impl SheprdWindow {
         } else {
             &self.endpoints[index].live
         };
-        self.config.terminal_backend == crate::config::TerminalBackend::Tmux
-            || self.config.herdr_2_terminals
+        matches!(
+            self.config.terminal_backend,
+            crate::config::TerminalBackend::Tmux | crate::config::TerminalBackend::Sheprd
+        ) || self.config.herdr_2_terminals
             || live.missing_installation
     }
 
@@ -350,10 +352,10 @@ impl SheprdWindow {
         true
     }
 
-    /// Queues the first shell of a kept space on `backend` and returns a
+    /// Queues the first program of a kept space on `backend` and returns a
     /// one-shot channel that resolves once its terminal actually starts and
     /// its tab opens (with its `core:` pane key) or fails.
-    pub(crate) fn start_space_shell(
+    pub(crate) fn start_space_program(
         &mut self,
         purpose: Purpose,
         spawn: Spawn,
@@ -387,9 +389,10 @@ impl SheprdWindow {
             outcome.map_err(Into::into),
         ));
         self.core_terminals.starting = Some(super::start::Starting {
+            fallback_shell: wanted.fallback_shell(),
             purpose: wanted.purpose,
             host: wanted.host,
-            fallback_shell: None,
+            backend: wanted.backend,
             outcome: receive,
             notify: wanted.notify,
         });
@@ -407,20 +410,30 @@ impl SheprdWindow {
         }
     }
 
-    /// The backend of a terminal still queued to start in kept workspace
+    /// The backend of a terminal starting or queued in kept workspace
     /// `workspace` on `scope`, if any.
     pub(crate) fn pending_workspace_backend(
         &self,
         scope: &Scope,
         workspace: &str,
     ) -> Option<crate::config::TerminalBackend> {
-        self.core_terminals.wanted.iter().find_map(|wanted| {
+        let here = |purpose: &Purpose| {
             matches!(
-                &wanted.purpose,
-                Purpose::Tab { scope: s, workspace: w, .. } if s == scope && w == workspace
+                purpose, Purpose::Tab { scope: s, workspace: w, .. } if s == scope && w == workspace
             )
-            .then_some(wanted.backend)
-        })
+        };
+        self.core_terminals
+            .starting
+            .as_ref()
+            .filter(|start| here(&start.purpose))
+            .map(|start| start.backend)
+            .or_else(|| {
+                self.core_terminals
+                    .wanted
+                    .iter()
+                    .find(|wanted| here(&wanted.purpose))
+                    .map(|wanted| wanted.backend)
+            })
     }
 
     /// The kept workspace on the selected host whose folder is `cwd`.
@@ -579,9 +592,19 @@ impl SheprdWindow {
 
     /// Renames a kept workspace on the selected host.
     pub(crate) fn rename_kept_workspace(&mut self, id: &str, label: &str, cx: &mut Context<Self>) {
-        let scope = scope_of(self);
-        self.note_manual_kept_rename(&scope, id, cx);
-        Store::update(cx, |store| store.rename_kept(&scope, id, label));
+        self.rename_kept_workspace_in(&scope_of(self), id, label, cx);
+    }
+
+    /// [`Self::rename_kept_workspace`] for a workspace kept for `scope`.
+    pub(crate) fn rename_kept_workspace_in(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_manual_kept_rename(scope, id, cx);
+        Store::update(cx, |store| store.rename_kept(scope, id, label));
         self.refresh_core_session(cx);
         cx.notify();
     }
@@ -629,6 +652,7 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.forget_kept_removal(scope, id);
         let host = Host::of(scope);
         let tabs = Store::update(cx, |store| store.forget_kept(scope, id));
         let closed: Vec<String> = tabs.iter().map(|tab| tab.id.to_string()).collect();
@@ -670,29 +694,39 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let starting_here = self.core_terminals.starting.as_ref().is_some_and(|start| {
-            matches!(
-                &start.purpose,
-                Purpose::Tab { scope: s, workspace: w, .. } if s == scope && w == id
-            )
-        });
-        if starting_here || self.pending_workspace_backend(scope, id).is_some() {
-            return;
-        }
-        let empty = cx.try_global::<Store>().is_some_and(|store| {
-            store.kept_workspace(scope, id).is_some()
-                && store.in_workspace(scope, id).next().is_none()
-        });
-        if !empty {
-            return;
-        }
         if *scope == scope_of(self) {
-            self.close_kept_workspace(id, window, cx);
+            if self.kept_workspace_is_empty(scope, id, cx) {
+                self.close_kept_workspace(id, window, cx);
+            }
+            return;
+        }
+        self.forget_empty_unshown_kept_workspace(scope, id, cx);
+    }
+
+    /// As `forget_empty_kept_workspace`, without a window: a workspace of the
+    /// host the window shows stays, for the person to close.
+    pub(crate) fn forget_empty_unshown_kept_workspace(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if *scope == scope_of(self) || !self.kept_workspace_is_empty(scope, id, cx) {
             return;
         }
         Store::update(cx, |store| store.forget_kept(scope, id));
         self.refresh_core_session(cx);
         cx.notify();
+    }
+
+    /// Whether the kept workspace `id` of `scope` has no tab and no terminal
+    /// start pending in it.
+    fn kept_workspace_is_empty(&self, scope: &Scope, id: &str, cx: &App) -> bool {
+        self.pending_workspace_backend(scope, id).is_none()
+            && cx.try_global::<Store>().is_some_and(|store| {
+                store.kept_workspace(scope, id).is_some()
+                    && store.in_workspace(scope, id).next().is_none()
+            })
     }
 
     /// Moves a kept workspace beside another of the selected host's.
@@ -813,13 +847,16 @@ pub(crate) fn too_many_workspaces() -> Flash {
 
 /// The warning for a workspace the app did not keep, saying why.
 pub(crate) fn refused_workspace(refused: Refused) -> Flash {
-    let text = match refused {
+    Flash::warning(refused_text(refused)).sticky()
+}
+
+pub(crate) fn refused_text(refused: Refused) -> String {
+    match refused {
         Refused::HostFull => fl!("core-workspaces-host-full", most = MAX_HOST_WORKSPACES),
         Refused::AllFull => fl!("core-workspaces-all-full", most = MAX_WORKSPACES),
         Refused::FolderTooLong => fl!("core-workspaces-folder-too-long"),
         Refused::Invalid => fl!("core-workspaces-invalid"),
-    };
-    Flash::warning(text).sticky()
+    }
 }
 
 /// The name a new kept workspace in `cwd` gets: `label`, else its folder's,

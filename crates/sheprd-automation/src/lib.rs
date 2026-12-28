@@ -18,6 +18,10 @@
 mod args;
 #[cfg(feature = "engine")]
 mod caps;
+#[cfg(feature = "client")]
+mod chat_task;
+#[cfg(feature = "client")]
+mod display;
 mod error;
 #[cfg(feature = "engine")]
 mod plan;
@@ -27,7 +31,7 @@ pub mod samples;
 mod schedule;
 #[cfg(feature = "engine")]
 mod script;
-#[cfg(feature = "engine")]
+#[cfg(feature = "client")]
 mod source;
 #[cfg(feature = "engine")]
 mod step;
@@ -37,9 +41,11 @@ mod tokens;
 mod vm;
 
 #[cfg(feature = "engine")]
-pub use args::{invisible, visible};
-#[cfg(feature = "engine")]
 pub use caps::Caps;
+#[cfg(feature = "client")]
+pub use chat_task::{ChatTask, Watch};
+#[cfg(feature = "client")]
+pub use display::{invisible, visible};
 #[cfg(feature = "engine")]
 pub use error::{Budget, Problem, Refusal};
 pub use error::{Error, Result};
@@ -47,22 +53,25 @@ pub use error::{Error, Result};
 pub use plan::{Failure, MAX_PATHS, Plan, PlannedStep, TriggerPlan, Walker};
 #[cfg(feature = "engine")]
 pub use schedule::{
-    ClockTime, CommitEvent, Cron, Days, Due, LATE_AFTER, PrEvent, PrScope, Schedule, Zone, due,
-    format_duration, parse_duration,
+    ClockTime, CommitEvent, Cron, Days, Due, LATE_AFTER, PrEvent, PrScope, Schedule, Webhook, Zone,
+    due, format_duration, parse_duration, webhook,
 };
 #[cfg(feature = "engine")]
 pub use script::{End, Script, Trigger};
-#[cfg(feature = "engine")]
+#[cfg(feature = "client")]
+pub use sheprd_chat_protocol::automation::chat_key;
+#[cfg(feature = "client")]
 pub use source::{MAX_SCRIPT_BYTES, Source};
 #[cfg(feature = "engine")]
 pub use step::{
-    AgentMode, Call, Dedupe, IssueSort, Kind, PrCheck, PrCondition, Step, UsageWindow, Verdict,
+    AgentMode, Call, Dedupe, IssueSort, Kind, MergeMethod, PrCheck, PrCondition, Step, UsageWindow,
+    Verdict,
 };
 #[cfg(feature = "engine")]
 pub use tokens::{
-    BATCH_FIELDS, BatchValues, DATE, FILE_FIELDS, FileValues, ISSUE_FIELDS, IssueValues,
-    PANE_FIELDS, PR_FIELDS, PaneValues, PrValues, REPO_FIELDS, RepoValues, Resolved, SPACE_FIELDS,
-    SpaceValues, TIME, Values,
+    BATCH_FIELDS, BatchValues, DATE, FILE_FIELDS, FileValues, HOOK_FIELDS, HOOK_PREFIX, HookValues,
+    ISSUE_FIELDS, IssueValues, PANE_FIELDS, PR_FIELDS, PaneValues, PrValues, REPO_FIELDS,
+    RepoValues, Resolved, SPACE_FIELDS, SpaceValues, TIME, Values,
 };
 #[cfg(feature = "engine")]
 pub use vm::Limits;

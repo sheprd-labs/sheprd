@@ -18,9 +18,11 @@ mod bounds;
 mod briefs;
 mod carry;
 mod checkpoint;
+mod chunk_cost;
 mod commands;
 mod component;
 mod continued;
+mod delivery;
 mod delta_snapshot;
 mod drafts;
 mod find;
@@ -32,6 +34,8 @@ mod harnesses;
 mod history;
 mod history_pagination;
 mod hook_steering;
+mod idle;
+mod inbox;
 mod kept;
 mod known;
 mod lazy_media;
@@ -39,39 +43,46 @@ mod library;
 mod linked_pictures;
 mod media;
 mod muse;
+mod network;
 mod opencode;
 mod origin;
 mod permissions;
 mod picks;
+mod pod;
 mod prompt_titles;
 mod pull_requests;
 mod questions;
+mod rail_tabs;
 mod resets;
 mod restart;
 mod resume;
 mod send_now;
 mod sent_notes;
 mod settings;
+mod sharing;
 mod steering;
 mod streaming;
 mod switch;
 mod thread_read;
 mod threads;
+mod watch;
 mod watchdog;
+mod woken;
+mod workers;
 mod worktree_rail;
 
 type Reports = Rc<RefCell<Vec<Standing>>>;
 type Prompts = Rc<RefCell<Vec<String>>>;
 type TestSession = Session<Box<dyn FnMut(Update)>>;
 
-struct Harness {
+pub(super) struct Harness {
     agent: Receiver<Vec<u8>>,
     /// The session ids the session reported opening.
     opened: Prompts,
     /// The prompts passed on for Herdr.
     prompts: Prompts,
     reports: Reports,
-    session: TestSession,
+    pub(super) session: TestSession,
     /// The settings the session reported a new session offered.
     settings: Rc<RefCell<Vec<(Agent, crate::known::Settings)>>>,
     /// The processes the session reported a switch's agent started as.
@@ -80,7 +91,7 @@ struct Harness {
     switched: Rc<RefCell<Vec<Agent>>>,
 }
 
-fn config() -> Config {
+pub(super) fn config() -> Config {
     Config {
         antigravity_auth_method: None,
         agent: "Claude".to_owned(),
@@ -104,7 +115,7 @@ fn config() -> Config {
     }
 }
 
-fn harness_with(config: Config) -> Harness {
+pub(super) fn harness_with(config: Config) -> Harness {
     let (sender, agent) = bounded(64);
     let reports: Reports = Rc::default();
     let prompts: Prompts = Rc::default();
@@ -145,7 +156,7 @@ fn harness_with(config: Config) -> Harness {
 
 impl Harness {
     /// Every message the session wrote to the agent since the last call.
-    fn sent(&self) -> Vec<Value> {
+    pub(super) fn sent(&self) -> Vec<Value> {
         self.agent
             .try_iter()
             .map(|line| serde_json::from_slice(&line).unwrap())
@@ -160,7 +171,7 @@ impl Harness {
             .unwrap_or_else(|| panic!("no {method} request"))
     }
 
-    fn input(&mut self, input: Input) -> Flow {
+    pub(super) fn input(&mut self, input: Input) -> Flow {
         self.session.handle(input)
     }
 
@@ -258,7 +269,7 @@ impl Harness {
         id
     }
 
-    fn transcript(&self) -> &Transcript {
+    pub(super) fn transcript(&self) -> &Transcript {
         self.session.transcript()
     }
 

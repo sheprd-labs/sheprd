@@ -22,14 +22,28 @@ pub struct TranscriptMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub activities: Vec<Activity>,
     pub agent: String,
+    /// Accepts guarded delivery from a phone's outbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_delivery_v1: bool,
+    /// Runs the person's commands without the agent ([`crate::Command::RunCommand`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runs_commands: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::AuthPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<crate::inbox::State>,
     #[serde(default)]
     pub auto_accept: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub briefs: Vec<crate::Brief>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<crate::brief::DelegatedTask>,
+    /// Immediate creator's opaque chat target. Remains after the initial turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<String>,
+    /// The creator's conversation, which outlives the program `creator` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_thread: Option<crate::thread::CreatorThread>,
     #[serde(default)]
     pub clients: u32,
     #[serde(default)]
@@ -54,6 +68,8 @@ pub struct TranscriptMeta {
     pub rail_panels: Vec<crate::RailPanel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_rail_panels: Vec<crate::WorktreeRailPanel>,
+    #[serde(default, skip_serializing_if = "crate::RailTabs::is_empty")]
+    pub rail_tabs: crate::RailTabs,
     #[serde(default)]
     pub queued: Vec<Queued>,
     #[serde(default)]
@@ -100,14 +116,19 @@ impl Transcript {
         let Self {
             activities,
             agent,
+            prompt_delivery_v1,
+            runs_commands,
             auth,
             auto_accept,
             briefs,
             delegation,
+            creator,
+            creator_thread,
             clients,
             commands,
             draft,
             entries: _,
+            inbox,
             harnesses,
             modes,
             service,
@@ -117,6 +138,7 @@ impl Transcript {
             pull_requests,
             rail_panels,
             worktree_rail_panels,
+            rail_tabs,
             queued,
             read_only,
             session,
@@ -129,14 +151,19 @@ impl Transcript {
         TranscriptMeta {
             activities: activities.clone(),
             agent: agent.clone(),
+            prompt_delivery_v1: *prompt_delivery_v1,
+            runs_commands: *runs_commands,
             auth: auth.clone(),
             auto_accept: *auto_accept,
             briefs: briefs.clone(),
             delegation: delegation.clone(),
+            creator: creator.clone(),
+            creator_thread: creator_thread.clone(),
             clients: *clients,
             commands: commands.clone(),
             draft: draft.clone(),
             harnesses: harnesses.clone(),
+            inbox: *inbox,
             modes: modes.clone(),
             service: *service,
             options: options.clone(),
@@ -145,6 +172,7 @@ impl Transcript {
             pull_requests: pull_requests.clone(),
             rail_panels: rail_panels.clone(),
             worktree_rail_panels: worktree_rail_panels.clone(),
+            rail_tabs: rail_tabs.clone(),
             queued: queued.clone(),
             read_only: *read_only,
             session: session.clone(),
@@ -161,13 +189,18 @@ impl Transcript {
         let TranscriptMeta {
             activities,
             agent,
+            prompt_delivery_v1,
+            runs_commands,
             auth,
             auto_accept,
             briefs,
             delegation,
+            creator,
+            creator_thread,
             clients,
             commands,
             draft,
+            inbox,
             harnesses,
             modes,
             service,
@@ -177,6 +210,7 @@ impl Transcript {
             pull_requests,
             rail_panels,
             worktree_rail_panels,
+            rail_tabs,
             queued,
             read_only,
             session,
@@ -188,14 +222,19 @@ impl Transcript {
         } = meta;
         self.activities = activities;
         self.agent = agent;
+        self.prompt_delivery_v1 = prompt_delivery_v1;
+        self.runs_commands = runs_commands;
         self.auth = auth;
         self.auto_accept = auto_accept;
         self.briefs = briefs;
         self.delegation = delegation;
+        self.creator = creator;
+        self.creator_thread = creator_thread;
         self.clients = clients;
         self.commands = commands;
         self.draft = draft;
         self.harnesses = harnesses;
+        self.inbox = inbox;
         self.modes = modes;
         self.service = service;
         self.options = options;
@@ -204,6 +243,7 @@ impl Transcript {
         self.pull_requests = pull_requests;
         self.rail_panels = rail_panels;
         self.worktree_rail_panels = worktree_rail_panels;
+        self.rail_tabs = rail_tabs;
         self.queued = queued;
         self.read_only = read_only;
         self.session = session;
@@ -248,6 +288,9 @@ impl Transcript {
         }
         for panel in &delta.meta.worktree_rail_panels {
             panel.validate()?;
+        }
+        if !delta.meta.rail_tabs.fits() {
+            return Err(Error::RailTab);
         }
 
         let was_truncated = self.truncated;

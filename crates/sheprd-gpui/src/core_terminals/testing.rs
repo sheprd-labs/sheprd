@@ -2,8 +2,6 @@
 //! tab or a checkout reads as one the hub had already filled.
 
 use super::{CoreTerminals, Host, Panes, Scope, TabId, TabPanes, TerminalInfo};
-// Only the cloud-gated reader of `wanted` names these.
-#[cfg(feature = "cloud")]
 use super::{Purpose, Spawn};
 
 impl CoreTerminals {
@@ -50,7 +48,6 @@ impl CoreTerminals {
     }
 
     /// The latest terminal waiting to start, as no core answers in tests.
-    #[cfg(feature = "cloud")]
     pub(crate) fn last_wanted_for_test(&self) -> Option<(&Purpose, &Spawn)> {
         let wanted = self.wanted.back()?;
         Some((&wanted.purpose, &wanted.spawn))
@@ -80,10 +77,9 @@ impl CoreTerminals {
     pub(crate) fn poll_infos_for_test(
         &mut self,
         now: std::time::Instant,
-        dispatching: bool,
         tmux_preferred: bool,
     ) -> bool {
-        self.poll_infos(now, dispatching, tmux_preferred)
+        self.poll_infos(now, tmux_preferred)
     }
 }
 

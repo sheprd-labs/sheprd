@@ -5,6 +5,7 @@ use super::{
 use std::{ffi::OsString, net::IpAddr, path::PathBuf};
 
 mod bonjour;
+mod call_verb;
 mod control_socket;
 mod desktop;
 mod enroll;
@@ -23,11 +24,13 @@ mod push_status_verb;
 mod relay_enroll;
 mod relay_info_verb;
 mod relay_options;
+mod share_open_verb;
 mod shutdown;
 #[cfg(unix)]
 mod signing;
 mod test_push;
 mod watchdog;
+mod webhooks;
 
 fn args(list: &[&str]) -> Vec<OsString> {
     std::iter::once("herdr-remote-control")

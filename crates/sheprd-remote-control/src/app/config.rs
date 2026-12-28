@@ -15,6 +15,7 @@
 //! push_relay = true            # iPhone pushes through push.sheprd.org, the only way they go
 //! relays = ["https://relay.example.org"]  # reach this computer from any network
 //! web_share = true             # the web app at a public HTTPS address, through the first relay
+//! webhooks = true              # webhooks through the first relay, to the automation daemon
 //! github_hosts = ["ghe.example.com"]       # Enterprise Server hosts besides gh's
 //! ```
 //!
@@ -70,12 +71,16 @@ pub struct RemoteConfig {
     pub device_idle_days: u16,
     /// Whether the daemon is installed as a user service and runs.
     pub enabled: bool,
-    /// Permit paired phones to read PRs with this host's GitHub CLI sign-in.
+    /// Permit paired phones to read checks and logs with this host's GitHub
+    /// CLI sign-in, and have the daemon always look up PR badges itself.
+    /// Without it, the daemon still does while Sheprd is away.
     pub github_cli: bool,
     /// GitHub Enterprise Server hosts whose remotes phones are told are on
     /// GitHub, besides github.com, `*.ghe.com`, and the hosts `gh` is signed
     /// in to; lowercase host names, without a scheme or port.
     pub github_hosts: Vec<String>,
+    /// Permit paired devices to publish via this host's GitHub.com CLI account.
+    pub github_publish: bool,
     /// Whether the daemon keeps serving phones after Sheprd quits.
     pub keep_running: bool,
     pub live_activities: ActivityDetail,
@@ -101,6 +106,10 @@ pub struct RemoteConfig {
     /// Whether the web app is also served at a public HTTPS address under
     /// the first relay's web zone (`docs/web-share-plan.md`); off by default.
     pub web_share: bool,
+    /// Whether webhooks are taken at a public HTTPS address under the first
+    /// relay's web zone and handed to the automation daemon
+    /// (`docs/webhooks-plan.md`); off by default.
+    pub webhooks: bool,
     // keep-sorted end
 }
 
@@ -114,6 +123,7 @@ impl Default for RemoteConfig {
             enabled: false,
             github_cli: false,
             github_hosts: Vec::new(),
+            github_publish: false,
             keep_running: true,
             live_activities: ActivityDetail::default(),
             notifications: Privacy::default(),
@@ -122,6 +132,7 @@ impl Default for RemoteConfig {
             push_relay: true,
             relays: None,
             web_share: false,
+            webhooks: false,
             // keep-sorted end
         }
     }
@@ -371,7 +382,7 @@ impl<'de> Deserialize<'de> for Certificate {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Privacy {
-    /// "Claude needs an answer in herdr-gpui · main", without message text.
+    /// Workspace and status only, without message text.
     Generic,
     /// Also a short excerpt of the message, and on a Live Activity the
     /// question with its answer buttons.
@@ -444,6 +455,8 @@ pub enum Edit {
     /// Whether the web app is served through the first relay as a web
     /// share.
     WebShare(bool),
+    /// Whether GitHub's webhooks reach this computer through the first relay.
+    Webhooks(bool),
 }
 
 impl Edit {
@@ -479,6 +492,7 @@ impl Edit {
             Self::Presence(on) => ("presence", on.into()),
             Self::PushRelay(on) => ("push_relay", on.into()),
             Self::WebShare(on) => ("web_share", on.into()),
+            Self::Webhooks(on) => ("webhooks", on.into()),
             Self::Relays(relays) => {
                 // Written as the daemon names them, each once, so the
                 // list matches the relays its status reports.

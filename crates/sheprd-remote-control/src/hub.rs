@@ -12,19 +12,21 @@ mod convert;
 mod core;
 mod daemon;
 mod launcher;
+pub(crate) use launcher::Continuation;
 mod layout;
 mod new_workspace;
 mod observed;
 mod recency;
 pub(crate) mod row_summary;
 mod sessions;
+mod sheprd;
 #[cfg(feature = "tmux")]
 mod tmux;
 mod wake;
 
 pub(crate) use api::ApiMethod;
 pub(crate) use attach::TermHold;
-pub(crate) use chat::{Chat, Event, Summary, View};
+pub(crate) use chat::{Chat, Event, PushGate, Summary, View};
 pub(crate) use convert::Error as ConvertError;
 #[cfg(test)]
 pub(crate) use core::project_spaces;
@@ -37,6 +39,7 @@ pub(crate) use new_workspace::NewWorkspace;
 pub(crate) use observed::observable;
 pub(crate) use row_summary::RowSummary;
 pub(crate) use sessions::{split_id as split_workspace_id, wsl_distribution};
+pub(crate) use sheprd::is_workspace as is_sheprd_workspace;
 
 use serde_json::{Value, json};
 use sheprd_chat_protocol::{Agent, Command, EndpointId, Rejection};
@@ -61,6 +64,8 @@ const LINK_CHECK: Duration = Duration::from_millis(50);
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     // keep-sorted start
+    #[error("{} is unavailable on this computer", .0.label())]
+    BackendUnavailable(sheprd_backend::WorktreeBackend),
     #[error("too many requests are waiting")]
     Busy,
     #[error("the chat program cannot be reached")]
@@ -85,6 +90,8 @@ pub enum Error {
         "new work here starts in Herdr 2, which has no Herdr 1 sessions; start it from a Herdr 2 workspace"
     )]
     SessionOnHerdr2,
+    #[error(transparent)]
+    SheprdDaemon(#[from] sheprd_daemon::Error),
     #[error("Herdr did not answer in time")]
     Timeout,
     #[cfg(feature = "tmux")]
@@ -140,6 +147,10 @@ pub(crate) struct Hub {
     /// without restarting it. Tests leave it off.
     search_program: bool,
     sessions: Arc<sessions::Sessions>,
+    /// The tmux server panes are read, typed into and held on. Tests give
+    /// one of their own, so none reaches this user's.
+    #[cfg(feature = "tmux")]
+    tmux: sheprd_tmux::Tmux,
     /// Held while this machine's core starts, so phones start one at most;
     /// when the last start failed.
     waking: tokio::sync::Mutex<Option<std::time::Instant>>,
@@ -188,6 +199,7 @@ impl Hub {
         ));
         #[cfg(feature = "tmux")]
         let base_layout = tmux::with_chats(base_layout, &target, state_dir, sessions.clone());
+        let base_layout = sheprd::with_chats(base_layout);
         tokio::spawn(sessions::merge_sources(
             sender,
             base_layout,
@@ -210,6 +222,8 @@ impl Hub {
             program: locate_program(),
             search_program: true,
             sessions,
+            #[cfg(feature = "tmux")]
+            tmux: sheprd_tmux::Tmux::new(0),
             waking: tokio::sync::Mutex::default(),
             worktrees: core::worktree::root(),
         });
@@ -244,6 +258,14 @@ impl Hub {
     #[cfg(all(test, unix))]
     pub(crate) fn offline_with_api(layout: Layout, client_socket: PathBuf) -> Arc<Self> {
         Arc::new(Self::offline_in(layout, None, Some(client_socket)))
+    }
+
+    /// An offline hub whose tmux panes are `tmux`'s.
+    #[cfg(all(test, unix, feature = "tmux"))]
+    pub(crate) fn offline_with_tmux(layout: Layout, tmux: sheprd_tmux::Tmux) -> Arc<Self> {
+        let mut hub = Self::offline_in(layout, None, None);
+        hub.tmux = tmux;
+        Arc::new(hub)
     }
 
     /// An offline hub that connects to the chats of `layout` in `chat_dir`,
@@ -302,6 +324,8 @@ impl Hub {
             program: None,
             search_program: false,
             sessions: sessions::Sessions::offline(),
+            #[cfg(feature = "tmux")]
+            tmux: tmux::offline(),
             waking: tokio::sync::Mutex::default(),
             worktrees: None,
         }
@@ -351,8 +375,14 @@ impl Hub {
         if address.is_empty() {
             return None;
         }
-        let core_key = self
-            .core
+        let core_key = self.core_pane_for_address(address)?;
+        chats
+            .get(&core_key)
+            .map(|(endpoint, chat)| (endpoint.clone(), chat.clone()))
+    }
+
+    pub(crate) fn core_pane_for_address(&self, address: &str) -> Option<String> {
+        self.core
             .as_deref()
             .and_then(|core| core.pane_id_for_address(address))
             .or_else(|| {
@@ -360,10 +390,7 @@ impl Hub {
                     .boot
                     .strip_prefix("core:")
                     .map(|boot| crate::control::favorites::core_pane(boot, address))
-            })?;
-        chats
-            .get(&core_key)
-            .map(|(endpoint, chat)| (endpoint.clone(), chat.clone()))
+            })
     }
 
     pub(crate) async fn command(&self, pane: &str, command: Command) -> Result<Option<Rejection>> {
@@ -380,18 +407,39 @@ impl Hub {
         agent: Agent,
         cwd: Option<&str>,
     ) -> Result<String> {
+        self.continue_chat(workspace, agent, cwd, None).await
+    }
+
+    pub(crate) async fn continue_chat(
+        &self,
+        workspace: &str,
+        agent: Agent,
+        cwd: Option<&str>,
+        continuation: Option<Continuation>,
+    ) -> Result<String> {
         // The program here is this computer's: it cannot run in a
         // distribution, and its endpoint could not be reached there.
         if sessions::in_wsl(workspace) {
             return Err(Error::WslChat);
         }
-        let launcher = self.launcher().await?;
+        let mut launcher = self.launcher().await?;
+        launcher.continuation = continuation;
         let layout = self.layout();
         let folder = layout
             .workspace(workspace)
             .ok_or(Error::UnknownWorkspace)?
             .cwd
             .clone();
+        if sheprd::is_workspace(workspace) {
+            let cwd = cwd.unwrap_or(&folder).to_owned();
+            let workspace = workspace.to_owned();
+            let continuation = launcher.continuation.take();
+            return tokio::task::spawn_blocking(move || {
+                sheprd::open_chat(agent, &workspace, &cwd, continuation)
+            })
+            .await
+            .map_err(|_| Error::NotConnected)?;
+        }
         #[cfg(feature = "tmux")]
         if self.wants_tmux(Some(workspace)).await {
             let cwd = cwd.unwrap_or(&folder).to_owned();
@@ -404,10 +452,14 @@ impl Hub {
         }
         if let Some(core) = self.core_for_work().await? {
             let cwd = cwd.unwrap_or(&folder).to_owned();
-            // Labelled for its workspace, so Sheprd puts it in a tab there.
+            // Labelled for its workspace, so Sheprd puts it in a tab there
+            // when the core's shared document does not keep that workspace.
             let workspace = workspace.to_owned();
             return on_core(move || {
-                core.open_chat(agent, &launcher, &cwd, Some(place(&workspace, &folder)))
+                let place = place(&workspace, &folder);
+                let pane = core.open_chat(agent, &launcher, &cwd, Some(place))?;
+                core.share_tab(&workspace, &pane, agent.display_name());
+                Ok(pane)
             })
             .await;
         }
@@ -421,6 +473,21 @@ impl Hub {
         self.run_line(&pane, &command_line(&launcher, agent))
             .await?;
         Ok(pane)
+    }
+
+    pub(crate) fn can_receive_chat(&self) -> bool {
+        self.active_core().is_some()
+    }
+
+    pub(crate) async fn receive_chat(
+        &self,
+        cwd: String,
+        agent: Agent,
+        thread: sheprd_chat_protocol::thread::ThreadId,
+    ) -> Result<String> {
+        let core = self.active_core().ok_or(Error::NotConnected)?;
+        let launcher = self.launcher().await?;
+        on_core(move || core.receive_chat(agent, &launcher, &cwd, thread)).await
     }
 
     /// Waits up to `limit` for the chat in `pane` to be listed and linked,
@@ -460,6 +527,20 @@ impl Hub {
         if sessions::in_wsl(workspace) {
             return Ok(None);
         }
+        if sheprd::is_workspace(workspace) {
+            let cwd = self
+                .layout()
+                .workspace(workspace)
+                .map_or_else(String::new, |ws| ws.cwd.clone());
+            let workspace = workspace.to_owned();
+            let pane = tokio::task::spawn_blocking(move || sheprd::open_shell(&workspace, &cwd))
+                .await
+                .map_err(|_| Error::NotConnected)??;
+            let mut layout = self.layout.clone();
+            let listed = layout.wait_for(|layout| layout.terminal(&pane).is_some());
+            let _ = tokio::time::timeout(CORE_LISTING, listed).await;
+            return Ok(Some(json!({"pane": {"pane_id": pane}})));
+        }
         #[cfg(feature = "tmux")]
         if self.wants_tmux(Some(workspace)).await {
             return self.new_tmux_tab(workspace).await.map(Some);
@@ -472,7 +553,12 @@ impl Hub {
             .workspace(workspace)
             .map_or_else(String::new, |workspace| workspace.cwd.clone());
         let workspace = workspace.to_owned();
-        let pane = on_core(move || core.open_shell(&cwd, Some(place(&workspace, &cwd)))).await?;
+        let pane = on_core(move || {
+            let pane = core.open_shell(&cwd, Some(place(&workspace, &cwd)))?;
+            core.share_tab(&workspace, &pane, new_workspace::SHELL_TITLE);
+            Ok(pane)
+        })
+        .await?;
         let mut layout = self.layout.clone();
         let listed = layout.wait_for(|layout| layout.terminal(&pane).is_some());
         // An unlisted tab is still made: the phone reloads and finds it.
@@ -502,6 +588,9 @@ impl Hub {
 
     /// Calls Herdr's public API, for the terminal views.
     pub(crate) async fn call(&self, method: ApiMethod, params: Value) -> Result<Value> {
+        if sheprd::owns_params(&params) {
+            return self.sheprd_call(method, params).await;
+        }
         #[cfg(feature = "tmux")]
         if sessions::ID_KEYS.iter().any(|key| {
             params[key]
@@ -682,7 +771,7 @@ fn locate_program() -> Option<PathBuf> {
 }
 
 /// The first runnable `program` where [`program_dirs`] looks.
-fn locate(program: &str) -> Option<PathBuf> {
+pub(crate) fn locate(program: &str) -> Option<PathBuf> {
     locate_on(program, std::env::var_os("PATH").as_deref())
 }
 
@@ -844,10 +933,12 @@ pub(crate) fn in_wsl(id: &str) -> bool {
 }
 
 /// The terminal backend that runs `pane`, from the namespace its id is in:
-/// tmux's and Herdr 2's panes are prefixed, Herdr 1's are not.
+/// Sheprd daemon's, tmux's, and Herdr 2's panes are prefixed, Herdr 1's are not.
 pub(crate) fn pane_backend(pane: &str) -> sheprd_backend::TerminalBackend {
     use sheprd_backend::TerminalBackend;
-    if pane.starts_with("tmux:") {
+    if pane.starts_with("sheprd:") {
+        TerminalBackend::Sheprd
+    } else if pane.starts_with("tmux:") {
         TerminalBackend::Tmux
     } else if Hub::is_core_pane(pane) {
         TerminalBackend::Core

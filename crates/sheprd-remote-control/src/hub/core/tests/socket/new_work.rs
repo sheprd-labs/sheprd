@@ -14,6 +14,7 @@ fn committed_repository(parent: &Path) -> PathBuf {
         let status = sheprd_client::new_command("git")
             .current_dir(&repository)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -36,7 +37,8 @@ fn chat_record(address: &str, endpoint: &EndpointId) -> Value {
 fn hub_on(source: &Arc<Source>, layout: Layout) -> Hub {
     let mut hub = Hub::offline_in(layout, None, None);
     hub.core = Some(source.clone());
-    hub.program = Some(PathBuf::from("/bin/sheprd-acp"));
+    // Not where an installed one could be, which would be asked its options.
+    hub.program = Some(PathBuf::from("/nonexistent/sheprd-acp"));
     hub
 }
 
@@ -73,6 +75,24 @@ fn a_labelled_terminal_is_listed_as_a_chat_and_not_as_a_terminal() {
     assert_eq!(chat.agent.as_deref(), Some("claude"));
     assert!(layout.terminal(&id("t9")).is_none());
     assert!(layout.terminal(&id("t1")).is_some());
+    drop(source);
+    fake.server.join().unwrap();
+}
+
+#[test]
+fn saved_chat_titles_drop_the_sender_and_allow_an_empty_title_to_fall_back() {
+    let mut titled = chat_record("t1", &EndpointId::random());
+    titled["title"] = json!("<hc from=\"t1jvr\">Keep implementing the…");
+    let mut empty = chat_record("t2", &EndpointId::random());
+    empty["title"] = json!("<hc from=\"t1jvr\"></hc>");
+    let (source, fake) = fake_with_doc(false, Value::Null, vec![titled, empty]);
+    let layout = source.poll().unwrap();
+    let chat = layout.chat(&id("t1")).unwrap().1;
+    assert!(chat.named);
+    assert_eq!(chat.title, "Keep implementing the…");
+    let chat = layout.chat(&id("t2")).unwrap().1;
+    assert!(!chat.named);
+    assert!(chat.title.is_empty());
     drop(source);
     fake.server.join().unwrap();
 }
@@ -118,7 +138,7 @@ async fn a_chat_starts_on_the_core_with_its_endpoint_labelled() {
     let run = request(&fake);
     assert_eq!(run["method"], "terminal.run");
     let params = &run["params"];
-    assert_eq!(params["argv"], json!(["/bin/sheprd-acp", "claude"]));
+    assert_eq!(params["argv"], json!(["/nonexistent/sheprd-acp", "claude"]));
     assert_eq!(params["cwd"], "/code/one");
     assert_eq!(params["env"][ENDPOINT_ENV], params["labels"][TOKEN]);
     assert_eq!(params["env"]["HERDR_PANE_ID"], "");
@@ -509,6 +529,59 @@ async fn a_terminal_needs_no_chat_program() {
         "{params}"
     );
     assert!(params["labels"].get(TOKEN).is_none(), "{params}");
+    drop((hub, source));
+    fake.server.join().unwrap();
+}
+
+#[tokio::test]
+async fn explicit_core_overrides_a_herdr_one_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let repository = committed_repository(dir.path());
+    let cwd = repository.to_str().unwrap();
+    let (source, fake) = fake_with_chat(&EndpointId::random());
+    source.poll().unwrap();
+    let mut hub = hub_on(
+        &source,
+        Layout {
+            connected: true,
+            workspaces: vec![workspace("w1", cwd)],
+            ..Layout::default()
+        },
+    );
+    hub.worktrees = Some(dir.path().join("worktrees"));
+    let new = NewWorkspace {
+        base: None,
+        checkout: None,
+        shell: true,
+        agent: Agent::Claude,
+        branch: Some("chosen"),
+        cwd,
+        separate: false,
+        session: None,
+        title: None,
+    };
+    let created = hub
+        .create_finder(
+            new,
+            None,
+            Some(sheprd_backend::WorktreeBackend::CORE),
+            Some(sheprd_client::herdr::AgentKind::Codex),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.pane, id("t9"));
+    let params = &request(&fake)["params"];
+    assert_eq!(params["argv"], json!(["codex"]));
+    assert!(params["labels"].get(TOKEN).is_none());
+    assert!(
+        hub.prompt_new_agent(created.pane, "Review this".into())
+            .await
+    );
+    assert_eq!(request(&fake)["method"], "terminal.wait");
+    let sent = request(&fake);
+    assert_eq!(sent["method"], "terminal.send");
+    assert_eq!(sent["params"]["if"], "idle");
+    assert_eq!(sent["params"]["text"], "Review this");
     drop((hub, source));
     fake.server.join().unwrap();
 }

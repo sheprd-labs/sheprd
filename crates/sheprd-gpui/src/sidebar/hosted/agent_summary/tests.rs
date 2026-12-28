@@ -135,6 +135,7 @@ fn herdr1_title_prefers_pane_then_session_then_agent_and_skips_vendor_name() {
     let mut transcript = Transcript::new("Antigravity");
     transcript.status = Status::Working;
     transcript.session = Some(SessionInfo {
+        restored_entries: Default::default(),
         can_steer: false,
         continued: None,
         cwd: None,
@@ -218,6 +219,7 @@ fn core_agent_resolves_session_terminal_tab_and_prompt_titles() {
     let mut transcript = Transcript::new("Antigravity");
     transcript.status = Status::Working;
     transcript.session = Some(SessionInfo {
+        restored_entries: Default::default(),
         can_steer: false,
         continued: None,
         cwd: None,
@@ -343,6 +345,7 @@ fn activity_prioritizes_permission_then_running_tool_then_background_then_plan_t
         call_id: "bg-1".into(),
         detail: Some("Running cargo test".into()),
         finished_ms: None,
+        hidden_steps: Vec::new(),
         kind: ActivityKind::Shell,
         label: "cargo test".into(),
         started_ms: 1_000,
@@ -393,6 +396,7 @@ fn activity_prioritizes_permission_then_running_tool_then_background_then_plan_t
         id: PermissionId(1),
         options: Vec::new(),
         question: Some(Question {
+            file_token: None,
             header: Some("Confirm".into()),
             multiple: false,
             options: Vec::new(),
@@ -430,6 +434,7 @@ fn idle_and_non_acp_fallbacks_are_concise_and_never_duplicate_title_or_status() 
         Entry {
             id: EntryId(3),
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 duration_ms: 1_200,
                 end: TurnEnd::Done,
                 ended_ms: Some(2_200),

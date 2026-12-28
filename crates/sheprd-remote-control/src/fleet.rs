@@ -26,7 +26,9 @@ pub(crate) mod bluetooth;
 mod checkpoint;
 mod cli;
 mod error;
+mod full;
 pub(crate) mod grants;
+pub(crate) mod hook_labels;
 mod joining;
 pub(crate) mod joins;
 mod leaving;
@@ -36,6 +38,7 @@ mod me;
 mod plain;
 pub(crate) mod removals;
 pub(crate) mod scrub;
+mod split;
 pub(crate) mod spread;
 mod store;
 mod store_retained;
@@ -139,6 +142,7 @@ pub(crate) struct Fleet {
     pub(crate) inbound: tokio::sync::Semaphore,
     /// The log synced with other members over the tunnel (`spread`).
     pub(crate) peers: spread::Peers,
+    hook_labels: hook_labels::HookLabels,
     /// Concurrent HTTP `/api/v2/fleet/sync` requests allowed to buffer/decode.
     sync_in_flight: std::sync::Arc<tokio::sync::Semaphore>,
     /// Per-device rate limit on checkpoint-sized or checkpoint-carrying syncs.
@@ -153,6 +157,10 @@ pub(crate) struct Fleet {
     unsaved: AtomicBool,
     /// The suspensions `peers.json` holds (`store::save`).
     on_disk: Mutex<Suspensions>,
+    /// Whether the log refuses changes for being full.
+    full: full::Tracker,
+    /// The checkpoints the log refuses, and what waits for its history.
+    split: split::Tracker,
 }
 
 /// What removals are passed to: a member's daemon, or a plain host's
@@ -316,6 +324,7 @@ impl Fleet {
             scrubbed: Mutex::new(None),
             inbound: tokio::sync::Semaphore::new(removals::CONCURRENT),
             peers: spread::Peers::default(),
+            hook_labels: hook_labels::HookLabels::load(state_dir),
             sync_in_flight: std::sync::Arc::new(tokio::sync::Semaphore::new(
                 checkpoint::MAX_CONCURRENT_HTTP_SYNCS,
             )),
@@ -324,6 +333,8 @@ impl Fleet {
             _lock: lock,
             unsaved: AtomicBool::new(false),
             on_disk,
+            full: full::Tracker::default(),
+            split: split::Tracker::default(),
         })
     }
 
@@ -381,7 +392,7 @@ impl Fleet {
     /// Signs `body` as this computer, on everything the log holds, and
     /// keeps it. Blocking: it writes the log.
     pub(crate) fn sign(&self, body: Body, now_ms: u64) -> Result<Op> {
-        self.sign_for(body, 0, now_ms)
+        self.note_signed(self.sign_for(body, 0, now_ms), now_ms)
     }
 
     /// Signs `admit` as [`Self::sign`] does, for a joiner whose build said
@@ -392,7 +403,7 @@ impl Fleet {
         level: u8,
         now_ms: u64,
     ) -> Result<Op> {
-        self.sign_for(Body::Admit(admit), level, now_ms)
+        self.note_signed(self.sign_for(Body::Admit(admit), level, now_ms), now_ms)
     }
 
     fn sign_for(&self, body: Body, joiner: u8, now_ms: u64) -> Result<Op> {
@@ -431,11 +442,8 @@ impl Fleet {
         Ok(op)
     }
 
-    /// Signs what `bodies` makes of the log as this computer, in order,
-    /// each on the one before, and keeps them all or none: one the log
-    /// refuses leaves the log, and the file, as they were. Blocking: it
-    /// writes the log.
-    pub(crate) fn sign_all(
+    /// [`Fleet::sign_all`], not noting whether the log was full.
+    fn sign_all_unchecked(
         &self,
         now_ms: u64,
         bodies: impl FnOnce(&Log) -> Vec<Body>,
@@ -690,6 +698,14 @@ impl Fleet {
             || after_root != before_root
             || after_proofs != before_proofs
             || kept != Suspensions::of(&inner);
+        let held = inner.log.as_ref().map(Log::fleet);
+        self.full.received(held, full, changed, now_ms);
+        if after_root != before_root {
+            self.split.moved();
+        }
+        if let Some(log) = &inner.log {
+            self.split.waiting(log, now_ms);
+        }
         if changed || !inner.unconfirmed.is_empty() || !inner.folded.is_empty() || self.is_unsaved()
         {
             // What changed takes effect even if the write fails, which the
@@ -801,6 +817,7 @@ impl Fleet {
             return Ok(());
         };
         let _ = log.insert_all(Vec::new(), now_ms);
+        self.split.waiting(log, now_ms);
         let kept = Suspensions::of(&inner);
         suspensions::settle(&mut inner, now_ms, BTreeSet::new());
         let pruned = self.maybe_proactive_checkpoint(&mut inner, now_ms);

@@ -4,7 +4,7 @@
 
 use crate::{
     control::{self, DeviceId, ErrorCode, Request, Response, Status},
-    web::{State, now_ms},
+    web::{Shared, State, now_ms},
 };
 use sheprd_chat_protocol::{read_frame, write_frame};
 use sheprd_client::private_endpoint::Listener;
@@ -116,14 +116,31 @@ pub(super) fn serve(
     Ok(alive)
 }
 
-pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request) -> Response {
+pub(crate) fn answer(state: &Shared, stop: &watch::Sender<bool>, request: Request) -> Response {
     let now = now_ms();
     let result = match request {
+        Request::HostSharing(poll) => return crate::native::host_sharing::poll(state, *poll),
+        Request::VerifyAutomationSpace { space } => {
+            return if !state.demo
+                && crate::native::automations::still_current(&state.hub.layout(), &space)
+            {
+                Response::Done
+            } else {
+                Response::Error {
+                    code: ErrorCode::Other,
+                    message: "The confirmed workspace is no longer available.".into(),
+                }
+            };
+        }
         Request::Status => {
             // Sheprd asks this while it is open, whether or not it is
             // waiting for phones' questions yet.
             state.changes.seen();
             return Response::Status(status(state));
+        }
+        Request::HooksAddress => {
+            let state = crate::web_share::hooks_status(state);
+            return Response::HooksAddress { state };
         }
         Request::DelegatedLaunch {
             owner,
@@ -137,7 +154,7 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
         }
         Request::PushStatus => return Response::PushStatus(state.pushes.status(&state.apns)),
         Request::ShownPullRequests => {
-            return Response::ShownPullRequests(state.pull_requests.borrow().as_ref().clone());
+            return Response::ShownPullRequests(state.github.report(&state.pull_requests.borrow()));
         }
         Request::RelayInfo => {
             let Some(info) = state
@@ -163,7 +180,7 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
         Request::InstallLink { file } => {
             use crate::relay::install::{Refusal, open};
             return match open(state, &file) {
-                Ok(link) => Response::InstallLink(link),
+                Ok(opened) => Response::InstallLink(opened.link),
                 Err(refusal) => Response::Error {
                     code: match refusal {
                         Refusal::Gone => ErrorCode::Other,
@@ -462,6 +479,9 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
                 },
             };
         }
+        Request::AgentRows => {
+            return Response::AgentRows(crate::native::agent_rows(state));
+        }
         Request::Labels {
             target,
             worktree,
@@ -533,6 +553,17 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
             }
             return Response::Done;
         }
+        Request::SecretRequests(offer) => {
+            if !offer.valid() {
+                return Response::Error {
+                    code: ErrorCode::Unsupported,
+                    message: "Invalid secret requests".into(),
+                };
+            }
+            return Response::SecretRequests {
+                answered: state.vault.offered(offer),
+            };
+        }
         Request::Displays { snapshot } => {
             if !snapshot.valid() {
                 return Response::Error {
@@ -549,6 +580,28 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
             state.display_frames.seen();
             if state.displays.borrow().as_ref() != &snapshot {
                 state.displays.send_replace(Arc::new(snapshot));
+            }
+            return Response::Done;
+        }
+        Request::BrowserLiveAsk => {
+            return Response::BrowserLiveAsk {
+                ask: state.changes.take_browser(control::ASK_WAIT),
+            };
+        }
+        Request::BrowserLiveAnswer { boot, id, answer } => {
+            if boot == state.hub.layout().boot {
+                state.changes.answer_browser(id, answer);
+            }
+            return Response::Done;
+        }
+        Request::DeviceLiveAsk => {
+            return Response::DeviceLiveAsk {
+                ask: state.changes.take_simulator(control::ASK_WAIT),
+            };
+        }
+        Request::DeviceLiveAnswer { boot, id, answer } => {
+            if boot == state.hub.layout().boot {
+                state.changes.answer_simulator(id, answer);
             }
             return Response::Done;
         }
@@ -625,6 +678,7 @@ pub(crate) fn answer(state: &State, stop: &watch::Sender<bool>, request: Request
                     message: "The daemon layout changed".into(),
                 };
             }
+            state.github.published();
             if state.github.enabled() {
                 state.pull_requests.send_if_modified(|current| {
                     // The daemon's own lookups decide which workspaces have
@@ -910,7 +964,9 @@ fn status(state: &State) -> Status {
             .relay
             .as_ref()
             .and_then(|relay| relay.web_share())
-            .map(|web| Box::new(web.status())),
+            .and_then(|web| web.ui_status())
+            .map(Box::new),
+        hooks: crate::web_share::hooks_status(state).map(Box::new),
         relays: state
             .relay
             .as_ref()

@@ -12,7 +12,7 @@ fn a_brief_no_chat_takes_is_deleted(cx: &mut gpui::TestAppContext) {
         start_new(
             &Caller::default(),
             Some("claude".into()),
-            None,
+            Destination::Tab(None),
             Some(brief),
             cx,
         )
@@ -34,7 +34,7 @@ fn a_brief_with_an_unknown_agent_is_deleted(cx: &mut gpui::TestAppContext) {
         start_new(
             &Caller::default(),
             Some("cursor".into()),
-            None,
+            Destination::Tab(None),
             Some(brief),
             cx,
         )
@@ -51,6 +51,7 @@ fn a_brief_is_only_answered_once_written(cx: &mut gpui::TestAppContext) {
     cx.cx.update(|cx| {
         let response = serve(
             call(ChatOp::New {
+                no_push: false,
                 agent: Some("claude".into()),
                 pane: None,
                 prompt: Some("Fix the relay".into()),

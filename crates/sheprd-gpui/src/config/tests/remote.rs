@@ -140,6 +140,7 @@ fn remote_edits_write_what_loading_reads() -> anyhow::Result<()> {
         Edit::DeviceIdleDays(90),
         Edit::Presence(true),
         Edit::PushRelay(true),
+        Edit::Webhooks(true),
         // Written as the daemon names them, each once.
         Edit::Relays(vec![
             " https://relay.example.org/ ".into(),
@@ -159,6 +160,7 @@ fn remote_edits_write_what_loading_reads() -> anyhow::Result<()> {
             enabled: true,
             github_cli: false,
             github_hosts: Vec::new(),
+            github_publish: false,
             keep_running: false,
             live_activities: ActivityDetail::Generic,
             notifications: Privacy::Excerpt,
@@ -170,6 +172,7 @@ fn remote_edits_write_what_loading_reads() -> anyhow::Result<()> {
                 "https://eu.example.org/relay".into(),
             ]),
             web_share: false,
+            webhooks: true,
         }
     );
     // Removing the last relay leaves an empty list, not a stale one, and

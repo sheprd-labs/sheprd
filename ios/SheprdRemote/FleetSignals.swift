@@ -18,7 +18,8 @@ final class FleetSignals {
         let id: String
         let computer: Computer
         let presentedStatus: LinkStatus
-        let isOnline: Bool
+        let status: LinkStatus
+        var isOnline: Bool { if case .online = status { true } else { false } }
         /// A fresh `home` says the computer's Sheprd is too old for this app.
         let needsUpdate: Bool
         /// Set only when offline, so online heartbeat timestamps never invalidate.
@@ -28,7 +29,7 @@ final class FleetSignals {
             lhs.id == rhs.id
                 && lhs.computer.name == rhs.computer.name
                 && lhs.presentedStatus == rhs.presentedStatus
-                && lhs.isOnline == rhs.isOnline
+                && lhs.status == rhs.status
                 && lhs.needsUpdate == rhs.needsUpdate
                 && lhs.offlineSince == rhs.offlineSince
         }
@@ -43,13 +44,28 @@ final class FleetSignals {
         let runsAgent: Bool
     }
 
+    private(set) var recapItems: [MorningRecap.Item] = []
     private(set) var waiting = 0
     private(set) var connections: [MachineConnection] = []
+    /// Use the last confirmed state during retries, just as the account sheet does.
+    var offlineDevices: Set<String> {
+        Set(connections.compactMap { connection in
+            if case .offline = connection.presentedStatus { return connection.id }
+            return nil
+        })
+    }
+
     /// The GitHub accounts each computer offers (`github_hosts`), for the
     /// avatar, which changes without the links changing.
     private(set) var gitHubAccounts: [[Home.GitHubAccount]] = []
     /// The commits waiting for this phone's signature, by computer.
     private(set) var signatures: [String: [String]] = [:]
+    struct HostRequest: Identifiable, Equatable {
+        let id: UUID
+        let device: String
+        let name: String
+    }
+    private(set) var hostRequests: [HostRequest] = []
     private(set) var gitHubRepositories: [String] = []
     private(set) var filterWorkspaces: [FilterWorkspace] = []
 
@@ -58,14 +74,13 @@ final class FleetSignals {
         if waiting != nextWaiting { waiting = nextWaiting }
 
         let nextConnections: [MachineConnection] = machines.map { machine in
-            let isOnline: Bool = if case .online = machine.status { true } else { false }
             let presented = machine.presentedStatus
             let offlineSince: Date? = if case .offline = presented { machine.updated } else { nil }
             return MachineConnection(
                 id: machine.id,
                 computer: machine.computer,
                 presentedStatus: presented,
-                isOnline: isOnline,
+                status: machine.status,
                 needsUpdate: machine.needsUpdate,
                 offlineSince: offlineSince
             )
@@ -78,10 +93,21 @@ final class FleetSignals {
         }
         if signatures != nextSignatures { signatures = nextSignatures }
 
+        let requests = machines.compactMap { machine -> HostRequest? in
+            guard !machine.stale, case .online = machine.status, let id = machine.home?.hostRequest else { return nil }
+            return HostRequest(id: id, device: machine.id, name: machine.computer.name)
+        }
+        if requests != hostRequests { hostRequests = requests }
+
+        var badges: [MorningRecap.Item] = []
         var repoSet = Set<String>()
         var nextWorkspaces: [FilterWorkspace] = []
         for machine in machines {
             for ws in machine.home?.workspaces ?? [] {
+                if !machine.stale, case .online = machine.status, let badge = ws.pullRequest,
+                   let item = MorningRecap.Item(badge, desktopSeen: machine.home?.recapSeen) {
+                    badges.append(item)
+                }
                 if let gh = ws.github, GitHubHost(gh.host)?.name == "github.com" {
                     repoSet.insert("\(gh.owner)/\(gh.repo)".lowercased())
                 }
@@ -97,6 +123,7 @@ final class FleetSignals {
         }
         let nextRepos = repoSet.sorted()
         if gitHubRepositories != nextRepos { gitHubRepositories = nextRepos }
+        if recapItems != badges { recapItems = badges }
         if filterWorkspaces != nextWorkspaces { filterWorkspaces = nextWorkspaces }
     }
 }

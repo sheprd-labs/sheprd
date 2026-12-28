@@ -26,6 +26,8 @@ menus-close-tab = Close Tab...
 menus-reopen-closed-tab = Reopen Closed Tab
 
 menus-edit = Edit
+menus-undo = Undo
+menus-redo = Redo
 menus-cut = Cut
 menus-copy = Copy
 menus-paste = Paste
@@ -39,14 +41,13 @@ menus-increase-font-size = Increase Font Size
 menus-decrease-font-size = Decrease Font Size
 menus-reset-font-size = Reset Font Size
 menus-devices-overview = Devices Overview
+menus-floating-inbox = Floating Inbox
 menus-toggle-full-screen = Toggle Full Screen
 menus-toggle-zen-mode = Toggle Zen Mode
 
 menus-terminal = Terminal
 menus-split-vertically-right = Split Vertically (Right)
 menus-split-horizontally-down = Split Horizontally (Down)
-menus-next-tab = Next Tab
-menus-previous-tab = Previous Tab
 menus-back = Back
 menus-forward = Forward
 menus-toggle-pane-zoom = Toggle Pane Zoom
@@ -99,5 +100,14 @@ menus-qa-notification = Send notification in 3 seconds
 # The single heading a narrow window shows in place of every menu's.
 menus-menu = Menu
 menus-menu-bar = Menu bar
-# Returns from a submenu to the menu $menu.
-menus-back-to = Back to { $menu }
+
+menus-workspace = Workspace
+menus-tab = Tab
+menus-pane = Pane
+menus-agent = Agent
+menus-tools = Tools
+menus-focus-workspace = Focus Workspace
+menus-focus-tab = Focus Tab
+menus-focus-agent = Focus Agent
+menus-resize-pane = Resize Pane
+menus-swap-pane = Swap Pane

@@ -6,7 +6,8 @@ pub(crate) mod listen;
 #[cfg(test)]
 mod live_tests;
 pub(crate) mod reply;
-mod stream;
+pub(crate) mod setup;
+pub(crate) mod stream;
 mod system;
 pub(crate) mod transcribe;
 mod wav;
@@ -22,8 +23,6 @@ use std::{io::Read, time::Duration};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("Set up a speaking voice in Settings → Voice.")]
-    Disconnected,
     #[error("Playback stopped.")]
     Stopped,
     #[error("Check the API key and voice ID. Speech requests support up to 8,000 UTF-8 bytes.")]
@@ -50,6 +49,8 @@ pub(crate) enum Error {
     TranscriptionUnreadable,
     #[error("The transcription provider returned HTTP {0}: {1}")]
     TranscriptionStatus(u16, String),
+    #[error("{0}")]
+    Microphone(String),
     #[error(transparent)]
     Account(#[from] sheprd_remote_control::app::voice::Error),
     #[error(transparent)]
@@ -128,11 +129,6 @@ pub(crate) fn looks_like_elevenlabs_id(key: &str) -> bool {
 }
 
 pub(crate) const SAMPLE: &str = "Two chats need you. Would you like to open the first?";
-
-pub(crate) fn read_message(words: &str, session: &Session) -> Result<(), Error> {
-    let account = load()?.ok_or(Error::Disconnected)?;
-    speak(&account, words, session)
-}
 
 pub(crate) fn speak(account: &Account, words: &str, session: &Session) -> Result<(), Error> {
     if session.cancelled() {

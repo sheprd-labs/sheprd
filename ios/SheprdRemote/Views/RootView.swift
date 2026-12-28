@@ -20,10 +20,17 @@ struct RootView: View {
     /// The routes on `searchPath`, which cannot be read back from it.
     @State private var searchRoutes = PathRoutes()
     @State private var workspacesQuery = ""
+    /// The Search tab's words, typed in the tab bar's field.
+    @State private var searchQuery = ""
+    @FocusState private var searchFocused: Bool
     @State private var selection: Route?
     @State private var windowWidth: CGFloat = 0
     @State private var window = WindowState()
+    @State private var jumps = ChatJumps()
     @State private var account = AccountState()
+    #if DEBUG
+    @State private var debugSshInstall = false
+    #endif
 
     /// What the avatar follows: the links, and the GitHub accounts the
     /// computers offer, which change apart from them.
@@ -135,6 +142,7 @@ struct RootView: View {
         }
         .onChange(of: model.pendingRoute, initial: true) { _, route in
             guard let route else { return }
+            if case let .term(key, _) = route { model.termOpens[key, default: 0] += 1 }
             let replaced = model.pendingRouteReplaces
             model.pendingRouteReplaces = nil
             window.account = false
@@ -165,6 +173,7 @@ struct RootView: View {
         }
         // Outside the sheets, so what they present reads them too.
         .environment(window)
+        .environment(jumps)
         .environment(account)
     }
 
@@ -201,6 +210,7 @@ struct RootView: View {
             await model.signing.follow(model.fleet, computers: read.online, waiting: read.waiting)
         }
         // Along the top edge on every screen; sheets carry their own.
+        .overlay(alignment: .top) { HostSharingNotice() }
         .overlay(alignment: .top) { SyncBar().ignoresSafeArea(edges: .top) }
         // The split view reports its own.
         .onChange(of: wide ? nil : compactFront, initial: true) { _, front in
@@ -241,9 +251,27 @@ struct RootView: View {
             .sheet(isPresented: Binding(get: { window.pairing && !wide && !window.account }, set: { window.pairing = $0 })) {
                 PairView().environment(model)
             }
+            #if DEBUG
+            .sheet(isPresented: $debugSshInstall) {
+                SshInstallView().environment(model)
+            }
+            #endif
             .alert(model.noticeTitle ?? "Not sent", isPresented: Binding(get: { model.notice != nil && !accountCovers }, set: { if !$0 { model.notice = nil; model.noticeTitle = nil } })) {
             } message: {
                 Text(model.notice ?? "")
+            }
+            .alert(item: Binding(get: {
+                accountCovers || model.notice != nil || LockState.shared.hidesNames ? nil : model.unsentIssuePrompts.first
+            }, set: { _ in })) { prompt in
+                Alert(title: Text("First prompt not sent"),
+                      message: Text(verbatim: "Open a chat in \(prompt.name) and check before sending.\n\n\(prompt.text)"),
+                      primaryButton: .default(Text("Copy Prompt")) {
+                          UIPasteboard.general.string = prompt.text
+                          model.unsentIssuePrompts.removeAll { $0.id == prompt.id }
+                      },
+                      secondaryButton: .cancel(Text("Dismiss")) {
+                          model.unsentIssuePrompts.removeAll { $0.id == prompt.id }
+                      })
             }
             // A panel's sheet presents it over itself, as here it would be
             // behind it.
@@ -308,7 +336,7 @@ struct RootView: View {
     }
 
     private var showsTabs: Bool {
-        model.hasComputers || model.serverDeploy.hasWorkspaceEntry
+        model.hasComputers || model.serverDeploy.hasWorkspaceEntry || model.sshInstall.hasWorkspaceEntry
     }
 
     /// The selected tab shows its first screen, with the tab bar under it.
@@ -335,7 +363,7 @@ struct RootView: View {
                 .pushesRoutes(onto: $homePath)
                 // No tabs until there is something to show in them.
                 .slidesTabBar(hidden: !homePath.isEmpty || !showsTabs)
-                .connectionToast(pairing: $window.pairing)
+                .connectionToast(pairing: $window.pairing, skipping: homePath.isEmpty ? LinkNotice.agentListSkips : [])
             }
             .badge(model.fleet.signals.waiting)
             Tab("Workspaces", systemImage: "square.stack.3d.up", value: RootTab.workspaces) {
@@ -353,31 +381,58 @@ struct RootView: View {
                     .pushesRoutes(onto: $gitHubPath)
                     .connectionToast(pairing: $window.pairing)
             }
-            if showsTabs {
-                Tab(value: RootTab.search, role: .search) {
-                    NavigationStack(path: $searchPath) { SearchTab(path: $searchPath).makesRoomForConnectionToast().withRoutes() }
+            if model.hasComputers {
+                // Let destinations hide the bar themselves. Hiding it on the
+                // entire stack moves Search into the navigation bar on Back
+                // from Library, where the first tap only moves it back down.
+                Tab("Search", systemImage: "magnifyingglass", value: RootTab.search, role: .search) {
+                    NavigationStack(path: $searchPath) { SearchTab(path: $searchPath, query: $searchQuery).makesRoomForConnectionToast().withRoutes() }
                         .pushesRoutes(onto: $searchPath, tracking: $searchRoutes)
-                        .slidesTabBar(hidden: !searchPath.isEmpty)
                         .connectionToast(pairing: $window.pairing)
                 }
             }
         }
-        // New Workspace in the bar above the tabs, under the thumb; not
+        // On the tab view, so the Search tab's field is the tab bar's, at
+        // the bottom; picking the tab turns the bar into the field, focused
+        // with the keyboard up, as Photos does, and its close button folds
+        // it back into the tabs.
+        // Without a Search tab, SwiftUI puts the field above the setup offer.
+        .searchable($searchQuery, placement: .automatic, prompt: "Chats, workspaces, pull requests, issues", when: model.hasComputers)
+        .searchFocused($searchFocused)
+        .tabViewSearchActivation(.searchTabSelection)
+        .onChange(of: tab) { _, selected in
+            searchFocused = selected == .search && searchPath.isEmpty
+        }
+        // The large Search title stays over the field's results.
+        .searchPresentationToolbarBehavior(.avoidHidingContent)
+        // Ask and New Workspace in the bar above the tabs, under the thumb; not
         // while searching, nor before there is anything to make it on, nor
         // on a screen pushed over a tab, whose hidden tab bar would leave
         // it floating under a chat's composer. A chat or terminal opened
         // off the tab's path (`navigationDestination(item:)`) counts too.
-        .tabViewBottomAccessory(isEnabled: showsTabs && tab != .search && tabAtRoot && window.typing == 0) {
-            NewWorkspaceAccessory()
+        .tabViewBottomAccessory(isEnabled: showsTabs && tab != .search && tabAtRoot && window.typing == 0 && !window.asking) {
+            AskAccessory(
+                agent: model.recentAgent, enabled: model.hasComputers, showsRecap: tab == .home,
+                ask: { withAnimation(.snappy(duration: Tokens.Motion.quick)) { window.asking = true } },
+                create: { model.creating = .workspace(device: nil) }
+            )
         }
-        // Scrolling down shrinks the tabs and folds New Workspace into a
-        // + beside them; scrolling up or back to the top brings both back.
+        // Scrolling down shrinks the tabs and hides the bar; the top of the
+        // list, or a tap on the shrunken tab, brings both back.
         .tabBarMinimizeBehavior(.onScrollDown)
         // The tabs' own search and New Workspace give way to these, and
         // each tab's bar ends with the avatar.
         .environment(\.newWorkspaceInBar, false)
         .environment(\.searchInTab, false)
         .environment(\.accountInBar, true)
+        // The bar lifts into the composer over the keyboard, the tab dimmed
+        // behind it; a screen opened meanwhile has its own.
+        .overlay {
+            if window.asking, tabAtRoot {
+                AskComposer { withAnimation(.snappy(duration: Tokens.Motion.quick)) { window.asking = false } }
+                    .transition(.opacity)
+            }
+        }
     }
 }
 
@@ -472,6 +527,11 @@ extension RootView {
                 model.talk(saying: next)
             }
         }
+        // `-ask TEXT` opens the quick question composer with TEXT typed.
+        if let question = defaults.string(forKey: "ask") {
+            model.quick.draft = question
+            window.asking = true
+        }
         if defaults.bool(forKey: "newWorkspace") {
             try? await Task.sleep(for: .seconds(2))
             model.creating = .workspace(device: nil)
@@ -511,6 +571,13 @@ extension RootView {
                 model.pendingRoute = .term(PaneKey(device: item.computer.device, pane: pane), title: item.terminal.label)
             }
         }
+        if defaults.bool(forKey: "openPair") {
+            window.pairing = true
+        }
+        if let stage = defaults.string(forKey: "sshInstallStage") {
+            model.sshInstall.applyPreviewStage(stage)
+            debugSshInstall = true
+        }
         await PullRequestsBench.runIfAsked(model: model)
         await HomeBench.runIfAsked()
     }
@@ -524,6 +591,7 @@ struct CreatingSheet: View {
     var body: some View {
         switch creating {
         case let .project(device): NewProjectSheet(device: device)
+        case let .bots(device): NavigationStack { BotsView(device: device) }
         case let .loose(device): LooseChatSheet(device: device)
         case let .workspace(device, folder, session): NewWorkspaceSheet(device: device, folder: folder, session: session)
         case let .chat(device, workspace, label, agent): NewChatSheet(device: device, workspace: workspace, label: label, agent: agent)

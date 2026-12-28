@@ -581,6 +581,7 @@ impl Chat {
                         call_id,
                         detail: detail.map(str::to_owned),
                         finished_ms: None,
+                        hidden_steps: Vec::new(),
                         kind,
                         label: label.to_owned(),
                         started_ms: now_ms(),
@@ -610,6 +611,7 @@ impl Chat {
         };
         let output = 1_800 + (self.next_entry % 7) * 350;
         self.push(EntryKind::Turn(TurnSummary {
+            patch: None,
             duration_ms: duration,
             ended_ms: Some(ended),
             end,

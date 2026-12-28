@@ -10,7 +10,8 @@ final class AccountSheetTests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Exercises the iPhone tab bar.")
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "YES", "-hideDemoBar", "YES", "-gitHubDemo", "YES", "-AppleLanguages", "(en)"]
+        app.launchArguments = ["-demo", "YES", "-hideDemoBar", "YES", "-gitHubDemo", "YES",
+                               "-pullRequestsEngine", "swift", "-AppleLanguages", "(en)"]
         app.launch()
 
         let newWorkspace = app.buttons["New Workspace"].firstMatch
@@ -30,6 +31,29 @@ final class AccountSheetTests: XCTestCase {
         XCTAssertFalse(newWorkspace.waitForExistence(timeout: 2), "New Workspace stays on the GitHub tab's first screen")
         app.navigationBars["#1345"].buttons.firstMatch.tap()
         XCTAssertTrue(newWorkspace.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testReportAProblemOpensBrowserOverSettings() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Exercises the iPhone account sheet.")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-demo", "YES", "-hideDemoBar", "YES", "-tab", "settings",
+            "-accountDetent", "large", "-linkOpening", "sheprd", "-AppleLanguages", "(en)",
+        ]
+        app.launch()
+
+        XCTAssertTrue(app.buttons["accountHeader"].firstMatch.waitForExistence(timeout: 10))
+        let report = app.buttons["Report a Problem"].firstMatch
+        for _ in 0..<6 where !(report.exists && report.isHittable) { app.swipeUp() }
+        XCTAssertTrue(report.isHittable)
+        report.tap()
+
+        // Browser controls appear even if GitHub is unreachable.
+        XCTAssertTrue(app.navigationBars.buttons["Open in Safari"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Done"].tap()
+        XCTAssertTrue(report.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
     /// The avatar's exclamation mark is explained under the name, and a tap

@@ -112,6 +112,54 @@ required.
   Sheprd checks for that case (`socketfilterfw --getglobalstate` and the
   daemon's `TeamIdentifier`) and warns in Settings > Remote control and on
   the title bar's phone button, while the person is still there to act.
+- On Linux with firewalld running, turning remote control on opens its port
+  in firewalld, a port change moves the rule, a change of the listening
+  interface raises it again where the new traffic arrives, and turning remote
+  control off closes the rule again. The changes run `firewall-cmd` elevated
+  with `pkexec`, so the person approves them; the port Sheprd opened is
+  recorded in the daemon's state directory, so a restart knows it is already
+  open and a moved port removes the old rule. A rule goes into the zones its
+  traffic arrives in: a daemon bound to one address is served by the interface
+  holding that address — an unspecified address, `0.0.0.0` or `::`, listens
+  on every interface and is served like `all` — and a daemon listening on
+  every interface by every interface outside traffic can arrive on — not the
+  loopback, which firewalld
+  does not filter, and not a bridge joining only the computer's own
+  containers and VMs together; a bridge with a physical port behind it
+  connects to the outside network and keeps the rule. firewalld may give each of them a zone of its
+  own, so the rule is raised in each of those zones — interfaces sharing a
+  zone share one rule — and the interfaces, the zones, and the bind are
+  remembered beside the port, which is where a move and a close take it
+  down, and where the rule goes when the listening interface changes. The
+  plan checks the arrival interfaces before it trusts a record's zones: a
+  laptop that moved from Wi-Fi to Ethernet leaves a record whose port and
+  bind still match while the traffic arrives on interfaces the rule was not
+  raised for, and the plan raises it again rather than leave phones on the
+  new network blocked. Where the rule goes into firewalld's default zone, the
+  record names that zone rather than leaving it unnamed, so a move or a close
+  takes the rule down where it stands even after firewalld's default has
+  changed. The record's form is marked, so an older record carrying an
+  address bind is never misread as a newer one. A rezone records under no
+  bind until the old zones come down, so the next sync retries the unfinished
+  close. And a permanent add that gave up at its deadline may still be
+  landing — firewalld finishes a request even when the client that sent it
+  is killed before the reply — so the zone it may stand in is recorded under
+  no bind, and a later close or the next sync takes the rule down rather than
+  leaving it standing untracked. Before `pkexec` runs, Sheprd shows a
+  confirmation dialog saying what the change will do, from whatever path the
+  settings came (Settings, the CLI, or the config file), so the system
+  password prompt never arrives unannounced; **Not now**, or closing the
+  dialog, leaves the port closed. The dialog belongs to the change: turning
+  remote control off offers to close the rule, but a start that finds remote
+  control off and a rule standing asks nothing, leaving the rule to the next
+  change. A failure or a No warns in Settings >
+  Remote control beside the switch, with Retry. Whether firewalld runs is
+  asked of systemd (`systemctl is-active`), not of firewalld itself: from
+  firewalld 2.0 on, reading its state over D-Bus needs the same
+  administrator approval as changing it, so asking firewalld would raise the
+  password prompt before the dialog. The plan is recomputed when the service
+  changes, so firewalld starting or stopping afterwards is noticed at the next
+  settings change or restart, not before.
 - The phone installs the CA once during pairing: a `.mobileconfig` profile on
   iOS (then Settings > General > About > Certificate Trust Settings), a CA
   file on Android. The pairing page walks through it and the QR carries the
@@ -206,6 +254,9 @@ daemon post elsewhere. Payloads are encrypted end to end, so the push services
 - **Triggers**, each switchable per device, and mutable per chat:
   - an agent asks a question or a permission (high urgency);
   - a turn ends (agent, workspace, duration, cost through `display`);
+    a turn Sheprd started itself with a watched pull request's news leads with
+    that news (`✅ #7 · All 27 checks passed`), and one that says only that some
+    checks passed pushes nothing;
   - an error notice, or the agent stops while blocked.
 - **No noise**: nothing while that chat is visible on the phone (the service
   worker checks its clients); one tag per chat so a newer push replaces the
@@ -436,6 +487,19 @@ phone never disturbs the desktop's layout.
     (`Request::Favorites`) and a connected machine's by running
     `sheprd-remote-control favorites [--offer]` over SSH, with a change as
     JSON on standard input.
+- **Agent and worktree labels.** A paired phone sends `POST /api/v2/labels`
+  with `pane`, `workspace`, `cwd` and the agent’s opaque `label_target` from
+  Home as `target`. The editor keeps this identity from when it opened, even
+  for a worktree-only edit. A missing or changed target returns HTTP 409
+  before either section is written, including when a restart reuses a pane.
+  The phone sends only the sections it edited,
+  for example `"agent": {"before": ["Review"], "after": ["Ready"]}`.
+  The optional `worktree` section has the same shape. The daemon resolves
+  the agent and checkout, checks the original lists and saves both in one
+  write to the same store as `sheprd labels`. A changed target or conflicting
+  edit returns HTTP 409. Retrying an already saved edit succeeds. Home
+  subscribers receive the update. Phones suggest labels from the selected
+  computer's Home, including its other worktrees.
 - **Unread agents.** Each computer's daemon keeps what was read of its
   agents, by pane as favorites name them (`read.json`, at most 1024 panes,
   the oldest marks dropped first), so reading a chat on any phone or Sheprd
@@ -463,6 +527,11 @@ phone never disturbs the desktop's layout.
     (`Request::Read`) every five seconds and a connected machine's by
     running `sheprd-remote-control read [--offer]` over SSH every 30, a
     change going at once. Without a daemon nothing is unread there.
+- **Agent rows on the desktop.** Sheprd's Agent View draws the rows a
+  phone's Home does. The daemon answers `Request::AgentRows` from the home it
+  sends phones; a connected machine is asked by running
+  `sheprd-remote-control rows` over SSH. Both are read as often as read marks
+  are, and a second after an agent there changes state.
 - **WSL distributions.** A distribution saved as a device on a Windows
   computer is part of that computer, not another machine: it sleeps with it,
   and a phone usually cannot reach its network. So the Windows daemon follows

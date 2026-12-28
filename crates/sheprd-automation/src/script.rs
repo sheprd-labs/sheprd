@@ -5,6 +5,7 @@
 use crate::{
     Caps, Error, Refusal, Result,
     report::InputKind,
+    schedule::Schedule,
     step::{Call, Kind, Verdict},
     tokens,
     vm::{self, Limits},
@@ -108,6 +109,7 @@ impl Script {
         fire.raw_set("date", tokens::DATE)?;
         fire.raw_set("time", tokens::TIME)?;
         let for_pr = trigger.for_each == Some(InputKind::Pr) && !trigger.batch;
+        let by_hand = trigger.schedule == Schedule::Manual;
         if trigger.batch {
             let batch = self.lua.create_table()?;
             for (field, token) in tokens::BATCH_FIELDS {
@@ -121,6 +123,13 @@ impl Script {
                 item.raw_set(*field, *token)?;
             }
             fire.raw_set(key, item)?;
+        }
+        if matches!(trigger.schedule, Schedule::Webhook(_)) {
+            let hook = self.lua.create_table()?;
+            for (field, token) in tokens::HOOK_FIELDS {
+                hook.raw_set(*field, *token)?;
+            }
+            fire.raw_set("hook", hook)?;
         }
         self.meter.reset();
         let steps = self.limits.steps;
@@ -140,6 +149,11 @@ impl Script {
                     .ok_or_else(|| mlua::Error::runtime("unknown step"))?;
                 if kind == Kind::PrCheck && !for_pr {
                     return Err(mlua::Error::external(Refusal::StepOutsidePr(kind.name())));
+                }
+                if kind == Kind::PrLand && !(for_pr && by_hand) {
+                    return Err(mlua::Error::external(Refusal::StepNeedsPickedPr(
+                        kind.name(),
+                    )));
                 }
                 let call = Call::read(kind, args)?;
                 let step = count.get();

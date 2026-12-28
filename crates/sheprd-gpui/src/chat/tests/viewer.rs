@@ -42,6 +42,63 @@ fn with_picture(image: &Image) -> ServerMessage {
 }
 
 #[gpui::test]
+fn a_captioned_picture_keeps_its_bounds_while_reloading(cx: &mut TestAppContext) {
+    use crate::chat::visual::{MathStyle, Visuals, media_cache::MediaCache};
+    use crate::sidebar::layout_tests::full_draw;
+
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let image = png(1120, 320);
+    let lazy = image.to_lazy_ref().unwrap();
+    let mut snapshot = with_picture(&lazy);
+    let ServerMessage::Snapshot { transcript, .. } = &mut snapshot else {
+        unreachable!()
+    };
+    let EntryKind::Image { caption, .. } = &mut transcript.entries[1].kind else {
+        unreachable!()
+    };
+    *caption = Some("Screenshot\nA second line".into());
+    let _stream = attach_with(&view, &program, snapshot, cx);
+
+    // Decode from a real local cache and control the two sweeps between draws.
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(dir.path().join("media"), 1024 * 1024);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&image.data)
+        .unwrap();
+    assert!(cache.put(lazy.id.as_deref().unwrap(), &bytes));
+    let mut visuals = Visuals::default();
+    let id = visuals.want_image(&lazy);
+    let style = view.read_with(cx, |view, _| {
+        MathStyle::of(&view.theme, &view.config.terminal)
+    });
+    visuals.mark_image_visible(id);
+    let job = visuals.jobs(&style).pop().unwrap();
+    let (item, ticket, result) = job.run_with_cache(Some(&cache));
+    assert!(visuals.finish(item, ticket, result));
+    view.update(cx, |view, cx| {
+        view.chats.pane_mut("w1:p1").unwrap().prepared.visuals = visuals;
+        cx.notify();
+    });
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    let card = cx.debug_bounds("chat-visual").unwrap();
+    let header = cx.debug_bounds("chat-visual-caption").unwrap();
+    assert!(card.size.height >= px(160.));
+    view.update(cx, |view, cx| {
+        let visuals = &mut view.chats.pane_mut("w1:p1").unwrap().prepared.visuals;
+        let now = Instant::now();
+        visuals.trim_images(now, false);
+        visuals.trim_images(now + Duration::from_secs(5), false);
+        assert!(matches!(visuals.shown(id), Shown::Pending));
+        cx.notify();
+    });
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    assert_eq!(cx.debug_bounds("chat-visual"), Some(card));
+    assert_eq!(cx.debug_bounds("chat-visual-caption"), Some(header));
+    assert!(cx.debug_bounds("chat-visual-copy").is_none());
+}
+
+#[gpui::test]
 fn a_clicked_picture_opens_large_and_closes(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
@@ -287,6 +344,19 @@ fn captioned_picture_shows_caption_and_supports_copy_and_download(cx: &mut TestA
     // Clicking the caption does not close the viewer.
     cx.simulate_click(viewer_caption.center(), Modifiers::default());
     poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-viewer").is_some());
+
+    let external = cx.debug_bounds("chat-viewer-external").unwrap();
+    cx.simulate_click(external.center(), Modifiers::default());
+    wait_until(|| {
+        cx.run_until_parked();
+        cx.opened_url().is_some()
+    });
+    let copy = url::Url::parse(&cx.opened_url().unwrap())
+        .unwrap()
+        .to_file_path()
+        .unwrap();
+    assert_eq!(std::fs::read(copy).unwrap(), expected_bytes);
     assert!(cx.debug_bounds("chat-viewer").is_some());
 
     // Viewer Copy button writes the image to the clipboard without closing.

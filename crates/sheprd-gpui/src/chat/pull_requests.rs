@@ -11,7 +11,9 @@ pub(crate) use error::{Error, Result};
 
 use sheprd_chat_protocol::{
     ClientKind, ClientMessage, Command, CommandId, EndpointId, PullRequest, REVISION,
-    ServerMessage, VERSION, read_frame, write_frame,
+    ServerMessage, VERSION,
+    cpu_watch::{self, CpuListed},
+    read_frame, watch, write_frame,
 };
 use sheprd_client::private_endpoint::Connection;
 use std::{
@@ -30,12 +32,16 @@ const MAX_MESSAGES: usize = 4096;
 /// Where the chat the caller is the agent of listens, from
 /// [`sheprd_chat_protocol::AGENT_CHAT_ENV`] as `value` gives it.
 pub(crate) fn address(value: Option<&OsStr>) -> Result<PathBuf> {
+    sheprd_chat_protocol::endpoint_address(&endpoint(value)?).ok_or(Error::NoEndpointDir)
+}
+
+/// The chat `value`, as [`address`] takes it, names.
+pub(super) fn endpoint(value: Option<&OsStr>) -> Result<EndpointId> {
     let value = value.ok_or(Error::NoChat)?;
-    let chat: EndpointId = value
+    value
         .to_str()
         .and_then(|value| value.parse().ok())
-        .ok_or(Error::InvalidEndpoint)?;
-    sheprd_chat_protocol::endpoint_address(&chat).ok_or(Error::NoEndpointDir)
+        .ok_or(Error::InvalidEndpoint)
 }
 
 /// Reads the greeting's pane id (if any) and initial transcript snapshot.
@@ -79,6 +85,54 @@ pub(crate) fn add(chat: &Path, url: &str) -> Result<PullRequest> {
     writer.flush()?;
     acked(&mut reader, id)?;
     Ok(pull)
+}
+
+/// The pull requests the chat watches for its agent
+/// ([`sheprd_chat_protocol::watch`]), and the CPU use it waits for.
+pub(crate) fn watches(chat: &Path) -> Result<(Vec<watch::Listed>, Option<CpuListed>)> {
+    let (mut reader, _writer) = connect(chat)?;
+    let (_, transcript) = read_snapshot(&mut reader)?;
+    let panels = &transcript.rail_panels;
+    Ok((watch::listed(panels), cpu_watch::listed(panels)))
+}
+
+/// Has the chat watch the pull request at `url`; the one it watches.
+pub(crate) fn watch(chat: &Path, url: &str, each: bool) -> Result<PullRequest> {
+    let pull = PullRequest::parse(url.trim()).ok_or(Error::InvalidUrl)?;
+    let url = pull.url.clone();
+    send(chat, Command::WatchPullRequest { url, each })?;
+    Ok(pull)
+}
+
+/// Has the chat wake its agent once CPU use averages under `below` percent
+/// over `seconds`.
+pub(crate) fn watch_cpu(chat: &Path, below: u8, seconds: u32) -> Result<()> {
+    send(chat, Command::WatchCpu { below, seconds })
+}
+
+/// Has the chat stop waiting for the CPU.
+pub(crate) fn unwatch_cpu(chat: &Path) -> Result<()> {
+    send(chat, Command::UnwatchCpu)
+}
+
+/// Has the chat stop watching the pull request at `url`, or every one.
+pub(crate) fn unwatch(chat: &Path, url: Option<&str>) -> Result<Option<PullRequest>> {
+    let pull = match url {
+        Some(url) => Some(PullRequest::parse(url.trim()).ok_or(Error::InvalidUrl)?),
+        None => None,
+    };
+    let url = pull.as_ref().map(|pull| pull.url.clone());
+    send(chat, Command::UnwatchPullRequest { url })?;
+    Ok(pull)
+}
+
+/// Sends `command` and waits for the chat to take it.
+pub(super) fn send(chat: &Path, command: Command) -> Result<()> {
+    let (mut reader, mut writer) = connect(chat)?;
+    let id = CommandId::random();
+    write_frame(&mut writer, &ClientMessage::Command { command, id })?;
+    writer.flush()?;
+    acked(&mut reader, id)
 }
 
 /// Waits for the chat to acknowledge the command `id`: `Ok` once it took

@@ -3,7 +3,7 @@ use super::*;
 use crate::sidebar::layout_tests::{SidebarFixture, fixture_window, full_draw};
 use gpui::{AppContext as _, Entity, Modifiers, VisualTestContext, px, size};
 
-pub(super) fn window(
+pub(crate) fn window(
     cx: &mut gpui::TestAppContext,
 ) -> (Entity<SheprdWindow>, &mut VisualTestContext) {
     let (fixture, cx) = cx.add_window_view(|window, cx| {
@@ -20,7 +20,7 @@ pub(super) fn window(
     (view, cx)
 }
 
-pub(super) fn draw(cx: &mut VisualTestContext) {
+pub(crate) fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         window.refresh();
         full_draw(window, cx).clear(cx);
@@ -71,7 +71,8 @@ fn hosts_show_a_card_each_with_a_row_per_script(cx: &mut gpui::TestAppContext) {
     let second = cx.debug_bounds("automations-host-1").unwrap();
     assert!(first.top() >= header.bottom());
     assert!(second.top() > first.bottom());
-    assert!(cx.debug_bounds("automations-meter").is_some());
+    assert!(cx.debug_bounds("automations-meter-0").is_some());
+    assert!(cx.debug_bounds("automations-cap-0").is_some());
     // The host without the program offers to enable it; this one does not.
     assert!(cx.debug_bounds("automations-enable-1").is_some());
     assert!(cx.debug_bounds("automations-enable-0").is_none());

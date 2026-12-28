@@ -3,21 +3,19 @@
 //!
 //! - `GET /api/v2/library` lists a page, newest first, filtered.
 //! - `GET /api/v2/library/{id}/thumb` is an item's JPEG preview.
-//! - `GET /api/v2/library/{id}/file` is the copy kept here.
+//! - `GET /api/v2/library/{id}/file` is the copy kept here, whole or one range of it.
 //! - `POST /api/v2/library/purge` removes the copies kept here of what was
 //!   sent before a time, or says what it would remove.
 
 use axum::{
     Json,
-    body::Body,
     extract::{Path, Query as Params, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse as _, Response},
 };
 use serde::{Deserialize, Serialize};
 use sheprd_library::{Author, Filter, Item, Kind, Library, Listing, Purged};
 use std::path::PathBuf;
-use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
 use super::{ApiError, Device, Shared};
@@ -135,6 +133,35 @@ pub(super) async fn list(
     ))
 }
 
+#[derive(Deserialize)]
+pub(super) struct Video {
+    pane: String,
+    epoch: Uuid,
+    entry: u64,
+    path: String,
+}
+
+/// Resolve the conversation on the host. Phones never receive private thread IDs.
+pub(super) async fn video(
+    _: Device,
+    State(state): State<Shared>,
+    Json(card): Json<Video>,
+) -> Result<Json<Item>, ApiError> {
+    let session = state
+        .hub
+        .chat(&card.pane)
+        .and_then(|chat| chat.library_session(card.epoch, card.entry))
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(
+        blocking(state, move |path| {
+            Library::open_read_only(&path)?
+                .ok_or(sheprd_library::Error::NotFound)?
+                .chat_video(&session, card.entry, &card.path)
+        })
+        .await?,
+    ))
+}
+
 pub(super) async fn thumb(
     _: Device,
     State(state): State<Shared>,
@@ -165,6 +192,7 @@ pub(super) async fn file(
     _: Device,
     State(state): State<Shared>,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let (item, path): (Item, PathBuf) = blocking(state, move |path| {
         Library::open_read_only(&path)?
@@ -175,29 +203,17 @@ pub(super) async fn file(
     let gone = |_| Error::Library(sheprd_library::Error::Gone);
     let file = tokio::fs::File::open(path).await.map_err(gone)?;
     let size = file.metadata().await.map_err(gone)?.len();
-    let chunks = futures_lite::stream::try_unfold(file.take(size), |mut file| async move {
-        let mut bytes = vec![0; 64 * 1024];
-        let read = file.read(&mut bytes).await?;
-        bytes.truncate(read);
-        Ok::<_, std::io::Error>((read != 0).then_some((bytes, file)))
-    });
     // Always a download: a page an agent wrote must not run as this server's.
-    Ok((
-        [
-            (header::CONTENT_LENGTH, size.to_string()),
-            (header::CONTENT_TYPE, "application/octet-stream".into()),
-            (header::CONTENT_DISPOSITION, "attachment".into()),
-            (header::CACHE_CONTROL, "no-store".into()),
-            (
-                header::HeaderName::from_static("x-library-mime"),
-                item.mime
-                    .filter(|mime| mime.bytes().all(|byte| byte.is_ascii_graphic()))
-                    .unwrap_or_default(),
-            ),
-        ],
-        Body::from_stream(chunks),
-    )
-        .into_response())
+    let mut response = super::attachment(file, size, &headers, ());
+    let mime = item
+        .mime
+        .filter(|mime| mime.bytes().all(|byte| byte.is_ascii_graphic()))
+        .and_then(|mime| HeaderValue::from_str(&mime).ok())
+        .unwrap_or(HeaderValue::from_static(""));
+    response
+        .headers_mut()
+        .insert(HeaderName::from_static("x-library-mime"), mime);
+    Ok(response)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

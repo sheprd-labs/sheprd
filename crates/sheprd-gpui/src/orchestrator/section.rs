@@ -14,6 +14,7 @@ impl SheprdWindow {
     /// orchestrator's scripts. Called from the tick and when a section is
     /// picked; a new view, or a new section, gets its list picked here.
     pub(crate) fn sync_activity_section(&mut self, cx: &mut Context<Self>) {
+        self.ensure_bots(cx);
         let Some(list) = self.activity_section().and_then(list_of) else {
             return;
         };
@@ -199,11 +200,14 @@ pub(crate) fn list_of(section: ActivityPanel) -> Option<List> {
         ActivityPanel::Overview
         | ActivityPanel::Security
         | ActivityPanel::Automations
+        | ActivityPanel::Webhooks
         | ActivityPanel::Ports
         | ActivityPanel::Workspaces
         | ActivityPanel::Usage
         | ActivityPanel::Traces
+        | ActivityPanel::Pods
         | ActivityPanel::Memory
+        | ActivityPanel::Bots
         | ActivityPanel::Library => None,
     }
 }

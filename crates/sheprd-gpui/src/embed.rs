@@ -10,7 +10,7 @@
 //! (see [`log_layer`]).
 
 pub use crate::{
-    sidebar::hosted::{Action, Drag, HostedState, Menu, Palette, Stamp},
+    sidebar::hosted::{Action, Drag, HostedState, Menu, NewWorktreeEdit, Palette, Stamp},
     window::host_regions::{Region, Sizes},
 };
 
@@ -183,8 +183,12 @@ impl Host {
         let window_handle = window.window_handle();
         // The first host installs the app, and its view checks for updates
         // as the app's first window does.
+        // A secondary app leaves updating to the primary (`instance.rs`).
         let updater = startup.map(|startup| {
             install(startup, cx);
+            if crate::instance::is_secondary() {
+                return crate::updater::Updater::default();
+            }
             let updates = cx.global::<InitialAppearance>().config.updates;
             let mut updater = crate::updater::Updater::start(updates.channel);
             updater.set_auto_update(updates.auto_update);
@@ -203,6 +207,7 @@ impl Host {
             view.use_sound(sound);
             if let Some(updater) = updater {
                 view.updater = updater;
+                view.note_secondary(cx);
             }
             view
         });
@@ -225,6 +230,11 @@ impl Host {
             }
         });
         self.main()
+    }
+
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn theme<'a>(&self, cx: &'a App) -> &'a crate::config::Theme {
+        &self.window.read(cx).theme
     }
 
     /// What holds the keyboard for the terminals and pages.
@@ -271,6 +281,17 @@ impl Host {
                 let observing = [
                     cx.observe(&window, |_, _, cx| cx.notify()),
                     cx.observe(&sidebar, |_, _, cx| cx.notify()),
+                    cx.subscribe(&window, move |_, _, _: &crate::redraw::LoadChanged, cx| {
+                        if matches!(
+                            region,
+                            Region::Sidebar
+                                | Region::Worktrees
+                                | Region::WorktreesHostedHeader
+                                | Region::Devices
+                        ) {
+                            cx.notify();
+                        }
+                    }),
                 ];
                 cx.on_release(|body: &mut RegionBody, _| {
                     if let Some(marks) = body.marks.take() {
@@ -290,7 +311,14 @@ impl Host {
         }
         cx.new(|cx: &mut Context<RegionView>| {
             // Regions show the window's state, so they redraw with it.
-            let observing = cx.observe(&window, |_, _, cx| cx.notify());
+            let observing = [
+                cx.observe(&window, |_, _, cx| cx.notify()),
+                cx.subscribe(&window, move |_, _, _: &crate::redraw::LoadChanged, cx| {
+                    if region == Region::StatusBar {
+                        cx.notify();
+                    }
+                }),
+            ];
             RegionView {
                 _observing: observing,
                 region,
@@ -307,7 +335,16 @@ impl Host {
 
     /// Equal stamps say [`Self::state`] has nothing new from the window.
     pub fn stamp(&self, cx: &App) -> Stamp {
-        self.window.read(cx).hosted_stamp()
+        self.window.read(cx).hosted_stamp(cx)
+    }
+
+    /// Has the layout draw the new worktree dialog's form itself, from
+    /// `HostedState::new_worktree`, rather than the window drawing it.
+    pub fn draw_new_worktree(&self, layout: bool, cx: &mut App) {
+        self.window.update(cx, |view, cx| {
+            view.luau_new_worktree = layout;
+            cx.notify();
+        });
     }
 
     /// Does what a layout of mods asked.
@@ -341,7 +378,7 @@ impl Host {
 
 /// A [`Region`] drawn through the main window, as `SidebarView` is.
 struct RegionView {
-    _observing: Subscription,
+    _observing: [Subscription; 2],
     region: Region,
     window: WeakEntity<SheprdWindow>,
 }
@@ -349,6 +386,15 @@ struct RegionView {
 impl Render for RegionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let region = self.region;
+        crate::redraw::count(
+            cx,
+            match region {
+                Region::StatusBar => "render.status_bar",
+                Region::Overlay => "render.overlay",
+                Region::Panel => "render.panel",
+                _ => "render.chrome",
+            },
+        );
         self.window
             .update(cx, |view, cx| view.render_region(region, window, cx))
             .unwrap_or_else(|_| Empty.into_any_element())
@@ -369,13 +415,17 @@ struct CachedRegion {
 }
 
 impl Render for CachedRegion {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Its body's marks show only while Moonframe places this region.
+        if let Some(marks) = Marks::of(window, cx) {
+            marks.note_drawn(self.body.entity_id());
+        }
         AnyView::from(self.body.clone()).cached(StyleRefinement::default().size_full())
     }
 }
 
 struct RegionBody {
-    _observing: [Subscription; 2],
+    _observing: [Subscription; 3],
     id: EntityId,
     marks: Option<Rc<Marks>>,
     region: Region,
@@ -384,10 +434,15 @@ struct RegionBody {
 
 impl Render for RegionBody {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        {
-            cx.default_global::<RegionRenders>().0 += 1;
-        }
+        crate::redraw::count(
+            cx,
+            match self.region {
+                Region::Agents => "render.agents",
+                Region::Worktrees | Region::WorktreesHostedHeader => "render.worktrees",
+                Region::Devices => "render.devices",
+                _ => "render.sidebar",
+            },
+        );
         // Its moving marks are reserved again as it renders.
         if let Some(marks) = Marks::of(window, cx) {
             marks.begin_host(self.id);
@@ -399,14 +454,6 @@ impl Render for RegionBody {
             .unwrap_or_else(|_| Empty.into_any_element())
     }
 }
-
-/// How many times cached regions rendered, for tests.
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct RegionRenders(pub(crate) usize);
-
-#[cfg(test)]
-impl gpui::Global for RegionRenders {}
 
 /// What [`drive`] does to the hosted view, in window coordinates.
 #[cfg(feature = "integration-test")]

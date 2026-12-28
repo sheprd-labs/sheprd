@@ -31,23 +31,44 @@ fn arrows_skip_separators_and_disabled_actions(cx: &mut TestAppContext) {
         })
     });
     draw(cx);
-    view.read_with(cx, |view, _| {
+    let (paste, select_all) = view.read_with(cx, |view, _| {
         let menu = view.menu.application.as_ref().unwrap();
-        // Paste and Select All act on an unselected terminal; a separator
-        // sits between them.
-        assert_eq!(menu.selectable(), vec![2, 4]);
-        assert_eq!(menu.selected, Some(2));
+        let items = &menu.at(0).unwrap().items;
+        let index = |action| {
+            items
+                .iter()
+                .position(|item| match item {
+                    OwnedMenuItem::Action { os_action, .. } => *os_action == Some(action),
+                    _ => false,
+                })
+                .unwrap()
+        };
+        let paste = index(OsAction::Paste);
+        let select_all = index(OsAction::SelectAll);
+        // Only Paste and Select All act on an unselected terminal.
+        assert_eq!(
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| enabled(item).then_some(i))
+                .collect::<Vec<_>>(),
+            [paste, select_all]
+        );
+        assert!(
+            items[paste + 1..select_all]
+                .iter()
+                .any(|item| matches!(item, OwnedMenuItem::Separator))
+        );
+        assert_eq!(menu.panels[0].selected, Some(paste));
+        (paste, select_all)
     });
-    cx.simulate_keystrokes("down up");
-    assert_eq!(
-        view.read_with(cx, |view, _| view
-            .menu
-            .application
-            .as_ref()
-            .unwrap()
-            .selected),
-        Some(2)
-    );
+    for (key, expected) in [("down", select_all), ("up", paste)] {
+        cx.simulate_keystrokes(key);
+        view.read_with(cx, |view, _| {
+            let menu = view.menu.application.as_ref().unwrap();
+            assert_eq!(menu.panels[0].selected, Some(expected));
+        });
+    }
     cx.simulate_keystrokes("escape");
     cx.update(|window, cx| {
         assert!(view.read(cx).menu.page.is_none());
@@ -70,9 +91,9 @@ fn nested_layout_menu_preserves_checked_state_and_back_navigation(cx: &mut TestA
     draw(cx);
     view.read_with(cx, |view, _| {
         let menu = view.menu.application.as_ref().unwrap();
-        assert_eq!(menu.current().unwrap().name.as_ref(), "Layout");
+        assert_eq!(menu.at(1).unwrap().name.as_ref(), "Layout");
         let checked: Vec<_> = menu
-            .current()
+            .at(1)
             .unwrap()
             .items
             .iter()
@@ -94,16 +115,15 @@ fn nested_layout_menu_preserves_checked_state_and_back_navigation(cx: &mut TestA
         assert_eq!(checked, vec![view.config.layout.mode]);
     });
     cx.simulate_keystrokes("left");
-    assert_eq!(
-        view.read_with(cx, |view, _| view
-            .menu
-            .application
-            .as_ref()
-            .unwrap()
-            .path
-            .clone()),
-        vec![3]
-    );
+    view.read_with(cx, |view, _| {
+        let menu = view.menu.application.as_ref().unwrap();
+        assert_eq!(menu.heading, Some(3));
+        assert_eq!(menu.panels.len(), 1);
+        assert!(matches!(
+            menu.at(0).unwrap().items[menu.panels[0].selected.unwrap()],
+            OwnedMenuItem::Submenu(_)
+        ));
+    });
     cx.simulate_keystrokes("left");
     assert_eq!(
         view.read_with(cx, |view, _| view
@@ -111,9 +131,8 @@ fn nested_layout_menu_preserves_checked_state_and_back_navigation(cx: &mut TestA
             .application
             .as_ref()
             .unwrap()
-            .path
-            .clone()),
-        vec![2]
+            .heading),
+        Some(2)
     );
 }
 
@@ -134,14 +153,16 @@ fn app_wide_actions_such_as_quit_stay_enabled(cx: &mut TestAppContext) {
     draw(cx);
     view.read_with(cx, |view, _| {
         let menu = view.menu.application.as_ref().unwrap();
-        let quit = menu.menus[0]
+        let quit = menu
+            .at(0)
+            .unwrap()
             .items
             .iter()
             .position(
                 |item| matches!(item, OwnedMenuItem::Action { name, .. } if name == "Quit Sheprd"),
             )
             .unwrap();
-        assert!(menu.selectable().contains(&quit));
+        assert!(enabled(&menu.at(0).unwrap().items[quit]));
     });
     let item = cx.debug_bounds("application-item-Quit Sheprd").unwrap();
     cx.simulate_click(item.center(), Modifiers::none());

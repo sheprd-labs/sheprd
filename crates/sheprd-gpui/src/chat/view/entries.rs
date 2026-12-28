@@ -16,7 +16,7 @@ use super::{
     Hues,
     copy::CopyPlacement,
     disclosure::{HeaderText, chevron},
-    layout::{Row, Side, ToolFold, Voice, guest_of, layout_for, side},
+    layout::{Row, Side, ToolFold, Voice, layout_for, sender_of, side, summary_row},
     visuals::Frame,
 };
 use crate::chat::code_block::scroll_sideways;
@@ -112,6 +112,13 @@ impl SheprdWindow {
             .request_visible(entry.id, chat.expanded.contains(&entry.id));
         let body = chat.prepared.body(entry.id);
         let content = match &entry.kind {
+            EntryKind::User { text, .. }
+                if let Some(line) = chat.updates.line(entry.id)
+                    && !(chat.expanded.contains(&entry.id) && chat.updates.full(entry.id)) =>
+            {
+                let open = chat.expanded.contains(&entry.id);
+                self.render_chat_automatic(pane_id, entry.id, line, text, open, None, cx)
+            }
             EntryKind::User { text, .. } | EntryKind::Agent { text } => {
                 // A layout may set the user's prompts in a quieter voice.
                 let voice = match &entry.kind {
@@ -152,7 +159,6 @@ impl SheprdWindow {
                                 cx,
                             ))
                             .child(self.render_chat_copy(
-                                pane_id,
                                 entry.id.0,
                                 text,
                                 CopyPlacement::Footer,
@@ -169,16 +175,28 @@ impl SheprdWindow {
                         cx,
                     ),
                 };
-                div()
-                    .group("chat-agent-message")
-                    .child(message)
-                    .child(self.render_chat_copy(
+                let message =
+                    div()
+                        .group("chat-agent-message")
+                        .child(message)
+                        .child(self.render_chat_copy(
+                            entry.id.0,
+                            text,
+                            copy_placement(body.as_deref()),
+                            cx,
+                        ));
+                match chat.updates.line(entry.id) {
+                    Some(line) => self.render_chat_automatic(
                         pane_id,
-                        entry.id.0,
+                        entry.id,
+                        line,
                         text,
-                        copy_placement(body.as_deref()),
+                        true,
+                        Some(message),
                         cx,
-                    ))
+                    ),
+                    None => message,
+                }
             }
             EntryKind::Turn(summary) => {
                 let text = self.render_chat_text(
@@ -259,10 +277,19 @@ impl SheprdWindow {
             return div().into_any_element();
         };
         let visible = |candidate: &&Entry| {
-            !matches!(candidate.kind, EntryKind::Tool(_)) || chat.shows_tool(candidate.id)
+            !chat.updates.hides(candidate.id)
+                && (!matches!(candidate.kind, EntryKind::Tool(_)) || chat.shows_tool(candidate.id))
         };
         let previous = entries[..index].iter().rev().find(visible);
         let next = entries[index + 1..].iter().find(visible);
+        // An update's line, and a turn's end its line stands for, end what
+        // came before them.
+        let last = entries[index + 1..]
+            .iter()
+            .find(|candidate| visible(candidate) || chat.updates.quiet(candidate.id))
+            .is_some_and(|after| {
+                chat.updates.quiet(after.id) || chat.updates.line(after.id).is_some()
+            });
         let transcript = chat.session.transcript();
         // The current turn starts at the user's latest prompt.
         let current = entries
@@ -272,8 +299,10 @@ impl SheprdWindow {
         let row = Row {
             entry,
             previous: previous.and_then(|e| side(&e.kind)),
-            previous_guest: previous.and_then(|e| guest_of(&e.kind)),
+            previous_sender: previous.and_then(|e| sender_of(&e.kind)),
             next: next.and_then(|e| side(&e.kind)),
+            last,
+            update: chat.updates.line(entry.id),
             agent: chat.session.agent(),
             live: index + 1 == entries.len()
                 && transcript.status == sheprd_chat_protocol::Status::Working,
@@ -290,9 +319,15 @@ impl SheprdWindow {
             },
             content,
         };
-        let row = layout_for(self.config.chat.layout).row(row, &self.chat_look());
+        let layout = layout_for(self.config.chat.layout);
+        let look = self.chat_look();
+        let row = if row.update.is_some() && !layout.places_updates() {
+            summary_row(row, &look, 14.)
+        } else {
+            layout.row(row, &look)
+        };
         let row = self.with_chat_spoken(entry, row);
-        let row = self.with_chat_guest(entry, row);
+        let row = self.with_chat_sender(entry, row);
         self.with_chat_sent_note(chat, entry, row, cx)
     }
 
@@ -721,13 +756,7 @@ impl SheprdWindow {
                                     cx,
                                 )),
                         )
-                        .child(self.render_chat_copy(
-                            pane_id,
-                            id.0,
-                            details,
-                            CopyPlacement::Footer,
-                            cx,
-                        )),
+                        .child(self.render_chat_copy(id.0, details, CopyPlacement::Footer, cx)),
                 )
             })
     }

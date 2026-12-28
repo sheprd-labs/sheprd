@@ -3,7 +3,7 @@
 The phased build was authorized on 2026-11-22. Host policy, read projection,
 a bounded worker, an encrypted relay gateway, daemon control wiring (`sharing::service`
 over live `Hub` chats and trusted `Relays`), the native **Share this session**
-dialog with live guest preview, chat header Share/Sharing control, and
+dialog with live guest preview, chat header Share control, which turns into a Live pill whose popover copies the link, counts guests and stops the share, and
 `sheprd remote share` / `sheprd remote shares` CLI commands are implemented.
 The iPhone and iPad app offers the same dialog from a chat's Session sheet
 (Share This Session), through the daemon's `/api/v2/chat/{pane}/share` routes
@@ -74,6 +74,13 @@ content; individual text blocks are capped at 16 KiB on UTF-8 boundaries. Older
 content is marked truncated. Revoked grants count toward the grant limit until
 that share ends. No replay archive or transcript is written to disk.
 
+Since text is not redacted, the agent is asked for care: while a live share runs,
+`sharing::service::announce` tells the chat's program, which puts it in the
+[agent's next note](../rich-chat.md#what-the-agent-is-told). A turn already
+running when sharing starts does not hear of it. A static snapshot, an observed
+CLI session, and a program that predates the command tell the agent nothing;
+sharing goes on without it. This lowers the chance of a leak and guarantees nothing.
+
 ## Opening a browser link
 
 The dialog and CLI call the same host service. It selects a trusted HTTPS relay,
@@ -81,12 +88,53 @@ checks the advertised viewer capability and configured QUIC pin, subscribes to
 the chat feed and starts a dedicated listener with the host's listen token.
 It returns the link after the relay acknowledges the grant's dial key.
 
-The relay embeds the landing page and worker bundle. The fragment stays in
-memory until Join. A dedicated WASM entry point, `sheprd-share-viewer`, keeps
+The relay embeds the landing page and worker bundle. The page takes the
+fragment out of the address bar and joins at once, handing it to the worker:
+opening the link is the guest's choice to watch, so it never asks again. A
+dedicated WASM entry point, `sheprd-share-viewer`, keeps
 the daemon and native networking out of the browser build. It shares the
 invitation envelope, admission proof encoding, relay challenge, hybrid tunnel,
 read schema and transcript reducer with the native implementation. The browser
 renders user, agent and opt-in tool text with an inert Markdown subset.
+
+An agent's reply also shows what a Sheprd chat draws beyond Markdown
+([Rich chat](../rich-chat.md#text-size-and-effects)). The worker reads each
+reply with the guest's `rich` module, which applies the shared
+`sheprd_chat_protocol` rules for directives, suggested next messages and
+action buttons, and `rich.js` draws the result: text sizes, bubble effects,
+interaction cards, button rows, and the latest reply's suggested next
+messages. Screen effects and wizz play only for replies that arrive while the
+guest watches; a page joined, paged back, or reconnected shows them at rest,
+and reduced motion stops them. A guest only watches, so suggestions and a
+question's choices are not actions, and a button shows its label and host and
+copies its link rather than opening it; one past its expiry draws muted and
+does nothing. Sign-in, one-time code, and secret
+cards keep their title and prose but never carry their link, code, key, or
+destination to the page: the host takes a sign-in or 2FA block's `url:` and
+`code:` lines and a secret block's `key:` and `dest:` lines out of an agent's
+reply before any guest copy of it is built (`sharing/redact.rs`), wherever in
+the block they sit, so live and static shares, history pages, link cards, and
+the reply text a guest copies never hold them.
+
+Tool calls gather in the same [tool activity pane](../rich-chat.md#tool-calls)
+as the desktop chat (`tools.js`): above the footer while the agent works, then
+folded to its count where the turn ends, with **Timeline** and **By tool**.
+Selecting a call shows its card at its place in the conversation, and selecting
+it again hides it. The host shares no start times or file locations, so rows
+show neither. Titles are read in the page with the desktop's rules for naming a
+command's program and folder (`chat/tool_pane/command.rs`); change both together.
+
+**Continue in Sheprd** in the page's header opens
+`sheprd://share?link=…` with the whole link, fragment included. To offer it
+after joining, the page keeps its own copy of the link in memory, and drops it
+once the link is revoked, expires, fails, or the page goes away. Sheprd reads
+the conversation itself with `sheprd-remote-control share-open`, which takes the
+link on standard input and joins as another guest, so the owner's viewer count
+includes it while it reads. If the page is still in front 1.5 seconds after the
+click, it says where to get Sheprd. On Windows and Linux the browser passes the link
+as a process argument, which other accounts can list, so a link that would
+start the app starts a fresh copy without arguments instead, hands it the
+link over the control socket, and exits.
 
 For local acceptance, install Python Playwright and its Chromium browser, then
 run `python scripts/test-share-viewer.py` from the repository root. Set

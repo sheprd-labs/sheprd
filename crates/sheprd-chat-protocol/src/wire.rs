@@ -33,7 +33,13 @@ pub const VERSION: u32 = 1;
 /// `ServerMessage::DeltaSnapshot`, 17 is `Command::ShowComponent`.
 /// A program sends a client of an earlier revision
 /// only what that client can decode; it names a guest's words in their text.
-pub const REVISION: u32 = 17;
+/// Revision 18 adds the optional inbox and conditional inbox edits.
+/// Revision 19 adds rail tabs: `Transcript::rail_tabs`, `Change::RailTabWrite`,
+/// `Change::RailTabClose`, `Change::RailTabReopen`, `Change::RailTabsOn`,
+/// `Command::WriteRailTab`, `Command::LoadRailTab`, `Command::CloseRailTab`,
+/// `Command::ReopenRailTab`, `Command::SetRailTabs`, and
+/// `ServerMessage::RailTabSource`.
+pub const REVISION: u32 = 19;
 
 /// The longest prompt a client may send, in bytes.
 pub const MAX_PROMPT_SIZE: usize = 256 * 1024;
@@ -79,6 +85,8 @@ pub enum ClientKind {
     Cli,
     /// The remote control daemon, on behalf of paired phones.
     Remote,
+    /// Remote control with inbox updates at the legacy phone entry revision.
+    RemoteInbox,
     #[serde(other)]
     Other,
 }
@@ -130,6 +138,32 @@ pub enum ClientMessage {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "command")]
 pub enum Command {
+    /// Issued only over the chosen local attach socket. An older program
+    /// must reject this instead of accepting an unguarded prompt.
+    BoundPrompt {
+        endpoint: crate::EndpointId,
+        key: String,
+        idle_only: bool,
+        text: String,
+    },
+    /// Only sent to a program advertising Transcript::prompt_delivery_v1.
+    /// A distinct command prevents older programs ignoring the guard.
+    DeliverPrompt {
+        target: Box<DeliveryTarget>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_editor: Option<crate::EditorId>,
+        text: String,
+        attachments: Vec<Attachment>,
+        origin: Origin,
+    },
+    /// Reconcile the host's private handoff decision on the session writer.
+    SyncHandoff {
+        thread: crate::thread::ThreadId,
+        locked: bool,
+    },
+    Inbox {
+        edit: crate::inbox::Edit,
+    },
     /// Sends a prompt now, or queues it behind the running turn.
     Prompt {
         text: String,
@@ -172,6 +206,22 @@ pub enum Command {
         id: String,
         value: OptionValue,
     },
+    /// Replace a still-waiting row. Only retain attachments by their original
+    /// indices. On the phone API new attachments must be upload IDs.
+    EditQueued {
+        id: CommandId,
+        edit_token: CommandId,
+        text: String,
+        keep: Vec<usize>,
+        attachments: Vec<Attachment>,
+    },
+    /// Explicitly submit a custom answer with one staged document.
+    AnswerWithFile {
+        permission: PermissionId,
+        file_token: CommandId,
+        text: String,
+        attachment: Attachment,
+    },
     /// Withdraws a queued prompt before it is sent.
     Unqueue {
         id: CommandId,
@@ -186,10 +236,35 @@ pub enum Command {
     SetAutoAccept {
         on: bool,
     },
+    /// Opt this connection into virtual pods until disabled or detached.
+    /// Older programs acknowledge the unknown command as unsupported.
+    SetVirtualPods {
+        on: bool,
+    },
+    /// Whether live share `share` lets guests read this chat now, and their
+    /// view includes its tool calls, so the agent can be told to keep
+    /// secrets out of it. Lasts until turned off or the connection ends.
+    /// Sent only by the remote control daemon; programs before it refuse it
+    /// as [`Rejection::Unsupported`].
+    SetShared {
+        share: Uuid,
+        on: bool,
+        tools: bool,
+    },
     /// Ends one running sub-agent or background shell the agent marked
     /// stoppable, leaving the turn and everything else running.
     StopActivity {
         call_id: String,
+    },
+    /// Runs `line` with `sh` in the chat's folder, as the person's own
+    /// command: the agent is not asked and hears nothing of it. It shows as
+    /// a tool call of its own. Send it only to a chat whose transcript says
+    /// it [`runs_commands`](crate::Transcript::runs_commands), and only for
+    /// something the person clicked. Refused with
+    /// [`Rejection::InvalidCommand`] unless it is a
+    /// [`valid_line`](crate::run_step::valid_line).
+    RunCommand {
+        line: String,
     },
     /// Runs another agent in the chat, in place of the one it runs, while
     /// the transcript's `harnesses` offers it.
@@ -210,6 +285,51 @@ pub enum Command {
     /// `sheprd chat pr add` asks for one changed without `gh`.
     AddPullRequest {
         url: String,
+    },
+    /// A chat this one delegated work to finished, asks, or failed. Sent
+    /// only over the local attach socket; programs before it refuse it as
+    /// [`Rejection::Unsupported`].
+    ReportWorker {
+        report: Box<crate::WorkerReport>,
+    },
+    /// The chat that started this one has more to say to it. Sent only over
+    /// the local attach socket; refused with [`Rejection::NotCreator`] from
+    /// any other chat, and by programs before it as
+    /// [`Rejection::Unsupported`].
+    MessageWorker {
+        message: Box<crate::WorkerMessage>,
+    },
+    /// How the automatic move this chat's agent asked for ended: wakes the
+    /// agent to go on. Sent only over the local attach socket; programs
+    /// before it refuse it as [`Rejection::Unsupported`].
+    HearMove {
+        news: crate::MoveNews,
+    },
+    /// Watches the pull request at `url` and wakes the agent when its checks
+    /// fail or finish, a review or comment arrives, or it merges or closes
+    /// ([`crate::watch`]); `each` also wakes it for every check that passes.
+    /// Programs before it refuse it as [`Rejection::Unsupported`].
+    WatchPullRequest {
+        url: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        each: bool,
+    },
+    /// Wakes the agent once, when CPU use on the chat's computer averages
+    /// under `below` percent of all cores over `seconds`, or has not for a
+    /// day ([`crate::cpu_watch`]). Replaces the chat's earlier CPU watch.
+    /// Programs before it refuse it as [`Rejection::Unsupported`].
+    WatchCpu {
+        below: u8,
+        seconds: u32,
+    },
+    /// Stops waiting for the CPU.
+    UnwatchCpu,
+    /// Stops watching the pull request at `url`, or, when `None`, every one
+    /// and the CPU.
+    /// A stopped pull request is not watched again when the agent pushes to it.
+    UnwatchPullRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     /// Keeps what a composer holds and has not sent as the chat's draft,
     /// for every client to show; empty text clears it. Refused with
@@ -271,6 +391,30 @@ pub enum Command {
         id: String,
         source: String,
     },
+    /// Publishes tab `id` from the file the agent wrote
+    /// ([`crate::rail_tab::file`]) under `title`: a new version when its
+    /// source changed (revision 19).
+    WriteRailTab {
+        id: String,
+        title: String,
+    },
+    /// Asks for tab `id`'s current source, answered with
+    /// [`ServerMessage::RailTabSource`] to this client only (revision 19).
+    LoadRailTab {
+        id: String,
+    },
+    /// Closes a tab, keeping it to reopen (revision 19).
+    CloseRailTab {
+        id: String,
+    },
+    /// Opens a closed tab again (revision 19).
+    ReopenRailTab {
+        id: String,
+    },
+    /// Turns the tabs on (the **+** button) or off (revision 19).
+    SetRailTabs {
+        on: bool,
+    },
     /// Starts an agent that failed or exited again, continuing its session.
     /// Send it only to a chat whose [`Status`](crate::Status) says it
     /// `restarts` (revision 14).
@@ -312,6 +456,19 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         trimmed: bool,
     },
+    /// A tab's source answering [`Command::LoadRailTab`], sent only to the
+    /// client that asked (revision 19).
+    RailTabSource {
+        /// The command that asked.
+        id: CommandId,
+        /// The tab.
+        tab: String,
+        /// The SHA-256 of `source`, as the transcript names it.
+        hash: String,
+        /// The Luau, or `None` when the program no longer has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
     /// Full image payload answering [`Command::LoadMedia`], sent only to the
     /// client that requested it (`Hello::lazy_media`).
     Media {
@@ -344,6 +501,37 @@ pub enum ServerMessage {
     Bye { reason: ByeReason },
 }
 
+/// Check this in the session task, immediately before accepting the prompt.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryTarget {
+    pub epoch: Uuid,
+    pub agent: String,
+    pub model: Option<String>,
+    pub auto_accept: bool,
+    /// Automatic resumption also requires an unchanged transcript.
+    pub seq: Option<u64>,
+}
+
+impl DeliveryTarget {
+    pub fn matches(&self, chat: &Transcript, cursor: Cursor) -> bool {
+        chat.prompt_delivery_v1
+            && !chat.read_only
+            && chat.auth.is_none()
+            && chat.permissions.is_empty()
+            && self.epoch == cursor.epoch
+            && self.seq.is_none_or(|seq| {
+                seq == cursor.seq
+                    && matches!(chat.status, crate::Status::Idle)
+                    && !chat.auto_accept
+                    && chat.queued.is_empty()
+            })
+            && self.agent == chat.agent
+            && self.auto_accept == chat.auto_accept
+            && self.model.as_deref() == chat.current_choice(crate::OptionCategory::Model)
+            && chat.status.accepts_prompts()
+    }
+}
+
 /// Why a command did nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
@@ -352,6 +540,8 @@ pub enum Rejection {
     EmptyPrompt,
     #[error("the prompt is longer than the program accepts")]
     PromptTooLong,
+    #[error("the chat is busy, so the watch update was not submitted")]
+    WatchBusy,
     #[error("the agent cannot take prompts")]
     NotReady,
     #[error("no turn is running")]
@@ -406,6 +596,16 @@ pub enum Rejection {
     /// A guest's prompt holds characters that do not show as themselves.
     #[error("the guest's prompt holds control, invisible, or direction-changing characters")]
     HiddenText,
+    /// Only the chat that started another one messages it.
+    #[error("only the chat that started that one can message it")]
+    NotCreator,
+    /// The person's stop stands until they write there themselves.
+    #[error("the person stopped that chat; it takes no messages until they write to it")]
+    StoppedByPerson,
+    #[error("the command is empty, too long, or holds hidden characters")]
+    InvalidCommand,
+    #[error("too many commands are running; wait for one to end")]
+    TooManyCommands,
     /// A command this program's version does not know, from a newer client.
     #[error("this chat program is older than Sheprd; start a new chat to use that")]
     Unsupported,

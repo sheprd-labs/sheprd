@@ -103,23 +103,18 @@ fn a_certificate_names_what_it_covers_and_when_to_renew() {
     assert!(TlsCertificate::from_pem(&chain, "not a key").is_err());
 }
 
+#[cfg(unix)]
+mod hooks;
 mod pebble;
 
-/// A relay on loopback offering web shares under [`ZONE`], with its web
-/// share port and the zone's DNS: its HTTP, web port, and DNS addresses.
-async fn web_relay() -> (SocketAddr, SocketAddr, SocketAddr) {
-    let (http, web, dns, _) = web_relay_with_limits(sheprd_relay::Limits::default()).await;
-    (http, web, dns)
+/// The relay's HTTP and web share addresses, and the hub serving both.
+async fn web_relay() -> (SocketAddr, SocketAddr, Arc<sheprd_relay::hub::Hub>) {
+    web_relay_with_limits(sheprd_relay::Limits::default()).await
 }
 
 async fn web_relay_with_limits(
     limits: sheprd_relay::Limits,
-) -> (
-    SocketAddr,
-    SocketAddr,
-    SocketAddr,
-    Arc<sheprd_relay::hub::Hub>,
-) {
+) -> (SocketAddr, SocketAddr, Arc<sheprd_relay::hub::Hub>) {
     let options = RelayOptions {
         limits,
         metrics: None,
@@ -142,26 +137,13 @@ async fn web_relay_with_limits(
     });
     let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let web_address = web.local_addr().unwrap();
-    let authority = Arc::new(sheprd_relay::web_share::dns::Authority {
-        hub: Arc::clone(&hub),
-        zone: Zone::parse(ZONE).unwrap(),
-        addresses: vec!["127.0.0.1".parse().unwrap()],
-    });
-    let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let dns_address = dns.local_addr().unwrap();
-    let dns_tcp = TcpListener::bind(dns_address).await.unwrap();
-    tokio::spawn(sheprd_relay::web_share::dns::serve_udp(
-        dns,
-        Arc::clone(&authority),
-    ));
-    tokio::spawn(sheprd_relay::web_share::dns::serve_tcp(dns_tcp, authority));
     let edge = edge::Edge {
         hub: Arc::clone(&hub),
         zone: Zone::parse(ZONE).unwrap(),
         fallback: None,
     };
     tokio::spawn(edge::run(web, Arc::new(edge)));
-    (http, web_address, dns_address, hub)
+    (http, web_address, hub)
 }
 
 async fn ready(web: &WebShare) -> String {
@@ -296,7 +278,7 @@ async fn a_relay_without_a_zone_says_so_and_still_carries_phones() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_relay_keeps_carrying_phones_when_web_shares_are_refused() {
-    let (http, _, _, hub) = web_relay_with_limits(sheprd_relay::Limits {
+    let (http, _, hub) = web_relay_with_limits(sheprd_relay::Limits {
         max_web_hosts: 1,
         ..sheprd_relay::Limits::default()
     })
@@ -450,6 +432,7 @@ fn a_listener_that_ended_never_undoes_a_newer_ones_share() {
         new,
         certificate.clone(),
         "a.abcdefghijklmnop.fra1.sheprd-relay.dev".into(),
+        None,
     );
     // The old listener's end, and anything it still had in flight, are
     // ignored once a newer one took the share.
@@ -458,6 +441,7 @@ fn a_listener_that_ended_never_undoes_a_newer_ones_share() {
         old,
         certificate.clone(),
         "b.abcdefghijklmnop.fra1.sheprd-relay.dev".into(),
+        None,
     );
     web.clear_with_status(old, WebShareState::Waiting);
     web.record_issue_failure(
@@ -467,7 +451,10 @@ fn a_listener_that_ended_never_undoes_a_newer_ones_share() {
         SystemTime::now() + Duration::from_secs(100 * 24 * 3_600),
     );
     assert!(web.tls().is_some());
-    assert!(web.serves_name(Some("a.abcdefghijklmnop.fra1.sheprd-relay.dev")));
+    assert_eq!(
+        web.target(Some("a.abcdefghijklmnop.fra1.sheprd-relay.dev")),
+        Some(super::Target::Ui)
+    );
     assert!(matches!(web.status(), WebShareState::Ready { .. }));
     // The owner's own end takes it down.
     web.stop(new);
@@ -486,7 +473,7 @@ fn an_expired_certificate_is_cleared_and_reports_renewal_errors() {
     let name = "a.abcdefghijklmnop.fra1.sheprd-relay.dev";
     let url = format!("https://{name}/");
     let generation = web.begin(WebShareState::Waiting);
-    web.install(generation, certificate.clone(), name.into());
+    web.install(generation, certificate.clone(), name.into(), None);
 
     // While the installed certificate is still valid, a renewal failure
     // keeps serving it without hiding its Ready status.
@@ -510,7 +497,7 @@ fn an_expired_certificate_is_cleared_and_reports_renewal_errors() {
 
     // Moving to Issuing when no valid kept certificate remains also clears
     // any previously installed expired certificate.
-    web.install(generation, certificate, name.into());
+    web.install(generation, certificate, name.into(), None);
     web.clear_with_status(generation, WebShareState::Issuing { url: url.clone() });
     assert!(web.tls().is_none());
     assert!(web.origin().is_none());
@@ -669,7 +656,7 @@ async fn ct_watch_surfaces_warning_when_an_unexpected_certificate_appears_for_th
         .with_ct_url(Some(format!("http://{ct_addr}")));
     let generation = web.begin(WebShareState::Waiting);
     let name = web.name(&zone, &host);
-    web.install(generation, cert, name);
+    web.install(generation, cert, name, None);
 
     // Phase 1: CT lists only our own certificate -> Ready with no warning.
     web.check_ct(generation, &zone, &host).await;

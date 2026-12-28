@@ -84,10 +84,21 @@ fn host_menu_shows_active_route_and_lets_user_pin_or_return_to_auto(cx: &mut Tes
     assert!(cx.debug_bounds("device-route-0").is_some());
     assert!(cx.debug_bounds("device-route-1").is_some());
     assert!(cx.debug_bounds("device-route-2").is_some());
+    assert!(cx.debug_bounds("device-route-local-network").is_none());
 
-    // Candidates are sorted fastest-first: 0 = LAN (1 ms), 1 = Tailscale (8 ms), 2 = Relay (45 ms).
-    // Click Relay (index 2) to pin it.
-    let relay_row = cx.debug_bounds("device-route-2").unwrap();
+    // A check macOS refused the local network says so, rather than leaving
+    // the Local route out without a word.
+    view.update(cx, |view, _| {
+        let ep = view.endpoints.iter_mut().find(|e| e.id == HOST).unwrap();
+        ep.routes.as_mut().unwrap().local_network_refused = true;
+    });
+    cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
+    assert!(cx.debug_bounds("device-route-local-network").is_some());
+
+    // Candidates are listed in the order Auto prefers them, whatever their
+    // ping: 0 = LAN (1 ms), 1 = Relay (45 ms), 2 = Tailscale (8 ms).
+    // Click Relay (index 1) to pin it.
+    let relay_row = cx.debug_bounds("device-route-1").unwrap();
     cx.simulate_mouse_down(relay_row.center(), MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(relay_row.center(), MouseButton::Left, Modifiers::default());
     view.read_with(cx, |view, _| {
@@ -105,7 +116,7 @@ fn host_menu_shows_active_route_and_lets_user_pin_or_return_to_auto(cx: &mut Tes
         );
     });
 
-    // Click Auto (fastest) to switch straight to Local (LAN, 1 ms).
+    // Click Auto to switch straight to Local (LAN, 1 ms).
     cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
     let auto_row = cx.debug_bounds("device-route-auto").unwrap();
     cx.simulate_mouse_down(auto_row.center(), MouseButton::Left, Modifiers::default());

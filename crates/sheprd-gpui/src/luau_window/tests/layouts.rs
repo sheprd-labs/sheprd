@@ -1,8 +1,12 @@
 //! Verifies user-created custom layouts appear in the top-right Layout Switcher
 //! select, mount their configured slots or `split-tree` arrangements, support
-//! live Cmd-drag `pane_drop` moves, and preserve `region "body"`.
+//! live Ctrl+Option-drag `pane_drop` moves, and preserve `region "body"`.
 use super::Data;
-use moonframe::moonframe_core::{Held, Node, Roots, Workspace};
+use moonframe::moonframe_core::{Node, Roots, Workspace};
+
+mod crumbs;
+mod offered;
+mod pane_drag;
 
 fn texts<'a>(node: &'a Node, found: &mut Vec<&'a str>) {
     match node {
@@ -192,112 +196,6 @@ fn open_test_workspace() -> (Workspace, tempfile::TempDir) {
 }
 
 #[test]
-fn cmd_drag_pane_drop_rearranges_split_tree_and_exposes_save_and_reset() {
-    let (mut workspace, _fixture) = open_test_workspace();
-    workspace.set_host("sheprd", layouts_host(true, false));
-    workspace.flush();
-    assert!(
-        workspace.problems().is_empty(),
-        "unexpected workspace problems: {:?}",
-        workspace.problems()
-    );
-
-    // Holding Cmd (secondary) lights up the isolated `move_cue` mod.
-    workspace.set_modifiers(Held {
-        secondary: true,
-        ..Held::default()
-    });
-    workspace.flush();
-    let cue_view = workspace
-        .slot("move_cue")
-        .and_then(|slot| slot.view())
-        .unwrap_or_else(|| panic!("missing move_cue view"));
-    let mut cue_texts = Vec::new();
-    texts(cue_view, &mut cue_texts);
-    assert!(
-        cue_texts.iter().any(|t| t.contains("Drag any pane")),
-        "expected move_cue hint while secondary modifier is held, got: {cue_texts:?}"
-    );
-
-    // Dispatch a Cmd-drag hover + center drop swapping `settled_agents` onto `body`
-    // using Moonframe 1.10's real `carry` message payload field.
-    let drop_msg = |phase: &str| {
-        Data::map([
-            ("action", "pane_drop".into()),
-            ("layout_id", "settled_stream".into()),
-            ("phase", phase.into()),
-            ("target", "body".into()),
-            (
-                "carry",
-                Data::map([
-                    ("scope", "sheprd-window".into()),
-                    ("pane", "settled_agents".into()),
-                ]),
-            ),
-            ("x", 0.5_f64.into()),
-            ("y", 0.5_f64.into()),
-        ])
-    };
-    workspace.send("shell", "shell", drop_msg("over"));
-    workspace.flush();
-    let hover_view = workspace
-        .shell()
-        .view()
-        .unwrap_or_else(|| panic!("missing shell view during hover"));
-    let mut hover_texts = Vec::new();
-    texts(hover_view, &mut hover_texts);
-    assert!(
-        hover_texts.iter().any(|t| t.contains("Swap with")),
-        "expected drop preview pill during Cmd-drag hover, got: {hover_texts:?}"
-    );
-    workspace.send("shell", "shell", drop_msg("drop"));
-    workspace.flush();
-
-    let shell = workspace.shell();
-    assert!(shell.error().is_none(), "{:?}", shell.error());
-    let view = shell
-        .view()
-        .unwrap_or_else(|| panic!("missing shell view after pane_drop"));
-
-    let mut found_texts = Vec::new();
-    texts(view, &mut found_texts);
-    assert!(
-        found_texts.contains(&"Save Layout") && found_texts.contains(&"Reset"),
-        "expected Save Layout and Reset pills after pane_drop, got: {found_texts:?}"
-    );
-    let mut found_regions = Vec::new();
-    regions(view, &mut found_regions);
-    assert!(
-        found_regions.contains(&"body"),
-        "expected body region to remain mounted after swap, got: {found_regions:?}"
-    );
-    let mut found_mounts = Vec::new();
-    mounts(view, &mut found_mounts);
-    assert!(
-        found_mounts.contains(&"settled_agents"),
-        "expected settled_agents to remain mounted after swap, got: {found_mounts:?}"
-    );
-
-    // Resetting clears the rearranged tree and hides Save Layout / Reset.
-    workspace.send(
-        "shell",
-        "shell",
-        Data::map([("reset_layout_tree", true.into())]),
-    );
-    workspace.flush();
-    let reset_view = workspace
-        .shell()
-        .view()
-        .unwrap_or_else(|| panic!("missing view after reset"));
-    let mut after_reset = Vec::new();
-    texts(reset_view, &mut after_reset);
-    assert!(
-        !after_reset.contains(&"Save Layout"),
-        "expected Save Layout to hide after reset, got: {after_reset:?}"
-    );
-}
-
-#[test]
 fn custom_split_tree_layout_mounts_exact_leaves_with_body_intact() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("moonframe/app");
     let mut workspace = Workspace::open(Roots::new([root]), true);
@@ -456,7 +354,7 @@ fn preset_top3_from_war_room_activates_fallback_sidebar_and_sidebar_controls_wor
     let mut settled_texts = Vec::new();
     texts(settled_view, &mut settled_texts);
     assert!(
-        settled_texts.contains(&"Settled"),
+        settled_texts.contains(&"All clear — zero active agents match filter"),
         "expected settled_agents to activate after top3 fallback, got: {settled_texts:?}"
     );
 
@@ -608,6 +506,11 @@ fn section_false_preserves_modern_sidebar_overview_and_drag_while_section_true_c
 
     // Rust always publishes `section` as a boolean (`false` in normal windows).
     workspace.set_host("sheprd", layouts_host(true, false));
+    workspace.send(
+        "shell",
+        "shell",
+        Data::map([("set_window_layout", "settled_stream".into())]),
+    );
     workspace.flush();
 
     let normal_view = workspace
@@ -667,7 +570,7 @@ fn section_false_preserves_modern_sidebar_overview_and_drag_while_section_true_c
 }
 
 #[test]
-fn merged_hosts_unifies_projects_across_hosts_and_backends_in_project_dock_and_switcher() {
+fn merged_hosts_unifies_projects_across_hosts_and_backends_in_project_dock() {
     let (mut workspace, _fixture) = open_test_workspace();
     let ws1 = Data::map([
         ("id", "w1".into()),
@@ -747,7 +650,7 @@ fn merged_hosts_unifies_projects_across_hosts_and_backends_in_project_dock_and_s
         "expected Project Dock to merge both hosts and backends under `sheprd`, got: {dock_texts:?}"
     );
 
-    // Opening the top-right Layout Switcher exposes the live "Merge all hosts" toggle.
+    // The Layout Switcher leaves host grouping to the left pane's title menu.
     workspace.send(
         "shell",
         "shell",
@@ -761,9 +664,72 @@ fn merged_hosts_unifies_projects_across_hosts_and_backends_in_project_dock_and_s
     let mut switcher_texts = Vec::new();
     texts(shell_view, &mut switcher_texts);
     assert!(
-        switcher_texts.contains(&"Merge all hosts"),
-        "expected Merge all hosts toggle in Layout Switcher, got: {switcher_texts:?}"
+        switcher_texts.contains(&"Window Layout") && !switcher_texts.contains(&"Merge all hosts"),
+        "expected no Merge all hosts toggle in Layout Switcher, got: {switcher_texts:?}"
     );
+
+    // Hide host mode suppresses host names, backend chips, and host filter bars
+    // in Project Dock even while `multi = true` and rows carry `host`.
+    let hidden_ws1 = Data::map([
+        ("id", "w1".into()),
+        ("endpoint", "local".into()),
+        ("host", "Local".into()),
+        ("backend", "herdr".into()),
+        ("backend_label", "H1".into()),
+        ("project_id", "sheprd-labs/sheprd".into()),
+        ("project_name", "sheprd".into()),
+        ("label", "feat/layouts".into()),
+        ("branch", "feat/layouts".into()),
+        ("linked", true.into()),
+        ("show_host", false.into()),
+        ("show_backend", false.into()),
+        ("focused", true.into()),
+    ]);
+    let hidden_ws2 = Data::map([
+        ("id", "w2".into()),
+        ("endpoint", "ssh:studio".into()),
+        ("host", "studio".into()),
+        ("backend", "herdr-core".into()),
+        ("backend_label", "H2".into()),
+        ("project_id", "sheprd-labs/sheprd".into()),
+        ("project_name", "sheprd".into()),
+        ("label", "fix/relay".into()),
+        ("branch", "fix/relay".into()),
+        ("linked", true.into()),
+        ("show_host", false.into()),
+        ("show_backend", false.into()),
+    ]);
+    workspace.set_host(
+        "sheprd",
+        Data::map([
+            ("moonframe_layouts", true.into()),
+            ("section", false.into()),
+            ("sidebar_visible", true.into()),
+            ("merge_hosts", true.into()),
+            ("hide_host", true.into()),
+            ("multi", true.into()),
+            ("agents_list", true.into()),
+            ("workspaces", Data::List(vec![hidden_ws1, hidden_ws2])),
+            ("agents", Data::List(Vec::new())),
+        ]),
+    );
+    workspace.flush();
+    let hidden_view = workspace
+        .slot("project_dock")
+        .and_then(|slot| slot.view())
+        .unwrap_or_else(|| panic!("missing project_dock view in hide_host mode"));
+    let mut hidden_texts = Vec::new();
+    texts(hidden_view, &mut hidden_texts);
+    assert!(
+        hidden_texts.contains(&"feat/layouts") && hidden_texts.contains(&"fix/relay"),
+        "worktrees must remain visible in Hide host mode, got: {hidden_texts:?}"
+    );
+    for forbidden in ["studio", "2h", "H1·H2", "H1", "H2", "All hosts"] {
+        assert!(
+            !hidden_texts.contains(&forbidden),
+            "Hide host mode must omit `{forbidden}` in Project Dock, got: {hidden_texts:?}"
+        );
+    }
 }
 
 fn find_header_mount_parent_grow(node: &Node) -> Option<bool> {

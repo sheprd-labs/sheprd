@@ -1,6 +1,20 @@
 #!/bin/bash
 # Runs on a Mac mini, copied there by runners.sh: applies each action to every
 # CI VM the host keeps running through a LaunchAgent. macOS's bash 3.2.
+
+wait_for_guests() {
+  local i
+  # A failed setup must not be followed by warm, which starts the runner.
+  for ((i = 0; i < ${#pids[@]}; i++)); do
+    if ! wait "${pids[i]}"; then
+      echo "${guests[i]}: $action failed, skipping remaining changes" >&2
+      skipped+="${guests[i]} "
+      result=1
+    fi
+  done
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 
@@ -79,7 +93,7 @@ resize() {
 setup() {
   wait_up "$1"
   copy_in "$1"
-  echo "$1: $(tart exec "$1" /bin/bash /tmp/guest-setup.sh </dev/null 2>&1 | tail -1)"
+  tart exec "$1" /bin/bash /tmp/guest-setup.sh </dev/null 2>&1 | tail -1 | awk -v vm="$1" '{print vm ": " $0}'
 }
 
 warm() {
@@ -111,7 +125,9 @@ status() {
   # svc.sh stop unloads the macOS agent, so an unlisted runner is stopped.
   runner="$(tart exec "$vm" /bin/bash -c '
     if [[ "$(uname -s)" == Darwin ]]; then
-      launchctl list | awk "/actions\.runner\./ { print (\$1 == \"-\") ? \"stopped\" : \"running\"; found = 1 } END { if (!found) print \"stopped\" }"
+      # A shared guest also lists the runner of the other repository.
+      label="$(basename "$(cat ~/actions-runner/.service)" .plist)"
+      launchctl list | awk -v label="$label" "\$3 == label { print (\$1 == \"-\") ? \"stopped\" : \"running\"; found = 1 } END { if (!found) print \"stopped\" }"
     else
       systemctl is-active "$(cat ~/actions-runner/.service)" 2>/dev/null | sed "s/^inactive$/stopped/; s/^active$/running/"
     fi' 2>/dev/null || echo unreachable)"
@@ -119,7 +135,7 @@ status() {
   hook="$(tart exec "$vm" /bin/bash -c '
     cd ~/actions-runner 2>/dev/null && grep -q "^ACTIONS_RUNNER_HOOK_JOB_STARTED=" .env 2>/dev/null ||
       { echo "NO job hook"; exit 0; }
-    pid="$(pgrep -f "bin/Runner\.Listener" | head -1)"
+    pid="$(pgrep -f "^$PWD/bin[^/]*/Runner\.Listener" | head -1)"
     [[ -n "$pid" ]] || { echo "job hook set"; exit 0; }
     if [[ "$(uname -s)" == Darwin ]]; then
       started="$(date -j -f "%a %b %d %T %Y" "$(ps -o lstart= -p "$pid")" +%s)" changed="$(stat -f %m .env)"
@@ -136,7 +152,10 @@ status() {
 # A VM skipped because it was warming stays skipped for the later actions
 # too: its build may end meanwhile, and `setup warm` would then warm it again.
 skipped=" "
+result=0
 for action in "$@"; do
+  pids=()
+  guests=()
   for vm in $(vms); do
     if [[ "$action" != status && "$action" != wait ]]; then
       [[ "$skipped" == *" $vm "* ]] && continue
@@ -147,14 +166,18 @@ for action in "$@"; do
       fi
     fi
     case "$action" in
-      resize | setup) "$action" "$vm" & ;;
+      resize | setup)
+        "$action" "$vm" &
+        pids+=("$!")
+        guests+=("$vm")
+        ;;
       warm) warm "$vm" ;;
       status) status "$vm" ;;
       wait) while warming "$vm"; do sleep 30; done ;;
       *) echo "unknown action: $action" >&2; exit 64 ;;
     esac
   done
-  wait
+  wait_for_guests
   [[ "$action" == wait ]] && for vm in $(vms); do status "$vm"; done
 done
-exit 0
+exit "$result"

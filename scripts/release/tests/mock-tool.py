@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import sys
 
@@ -52,8 +53,17 @@ elif tool == "base64":
     assert args == ["-D"], args
     sys.stdout.buffer.write(base64.b64decode(sys.stdin.buffer.read(), validate=True))
 elif tool == "plutil" and args[0] == "-extract":
-    print({"LSMinimumSystemVersion": "14.2", "CFBundleExecutable": "sheprd",
-           "CFBundleIdentifier": "so.pen.herdr-gpui"}.get(args[1], "20260920.3"))
+    plist_path = Path(args[-1])
+    if plist_path.is_file():
+        with plist_path.open("rb") as handle:
+            data = plistlib.load(handle)
+        if args[1] not in data:
+            sys.exit(1)
+        val = data[args[1]]
+        print("true" if val is True else ("false" if val is False else val))
+    else:
+        print({"LSMinimumSystemVersion": "14.2", "CFBundleExecutable": "sheprd",
+               "CFBundleIdentifier": "so.pen.herdr-gpui"}.get(args[1], "20260920.3"))
 elif tool == "lipo":
     if args[0] == "-archs":
         # A fixture is named for its architecture, or sits in a folder that is.
@@ -68,7 +78,7 @@ elif tool == "ditto":
     if args[0] == "-c":
         Path(args[-1]).touch()
     else:
-        shutil.copytree(args[0], args[1])
+        shutil.copytree(args[0], args[1], symlinks=True)
 elif tool == "xcrun" and args[:2] == ["notarytool", "submit"]:
     print(os.environ.get("MOCK_NOTARY_JSON", '{"status":"Accepted"}'))
 elif tool == "xcrun" and args[:2] == ["stapler", "staple"]:

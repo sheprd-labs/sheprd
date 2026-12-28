@@ -271,7 +271,20 @@ fn workspace_entries_with(
             entries.extend(children.into_iter().map(|i| (i, true)));
         }
     }
-    entries
+    if !shared.has_linked_groups() {
+        return entries;
+    }
+    // Place every linked checkout at its first space. Keep the repository
+    // child flag here so a standalone checkout cannot claim unrelated rows.
+    let mut ordered = Vec::with_capacity(entries.len());
+    for (index, child) in entries {
+        if shared.is_later(index) && crate::worktree_identity::is_linked(&workspaces[index]) {
+            continue;
+        }
+        ordered.push((index, child));
+        ordered.extend(shared.linked_followers(index).iter().map(|&i| (i, child)));
+    }
+    ordered
 }
 
 /// Visible rows as `(index, child, group)`: `group` names the repository a
@@ -281,10 +294,10 @@ fn workspace_entries_with(
 /// Each parent's linked worktrees, in the order `workspace_entries` lays them
 /// out: a parent's rows follow it, so a hub that claims the parent claims
 /// these with it.
-fn linked_by_parent(workspaces: &[Workspace]) -> HashMap<usize, Vec<usize>> {
+fn linked_by_parent(entries: &[(usize, bool)]) -> HashMap<usize, Vec<usize>> {
     let mut linked = HashMap::<usize, Vec<usize>>::new();
     let mut parent = None;
-    for (index, child) in workspace_entries(workspaces) {
+    for &(index, child) in entries {
         if child {
             if let Some(parent) = parent {
                 linked.entry(parent).or_default().push(index);
@@ -308,9 +321,8 @@ pub(super) fn visible_workspace_entries(
 }
 
 /// [`visible_workspace_entries`] with each row's depth instead of whether it
-/// is a child: 0 for a top-level row, 1 for a child, and 2 for a linked
-/// worktree of a repository that is itself a folder hub's child, so it sits
-/// under its own checkout rather than beside it.
+/// is a child. A folder hub, repository, linked checkout and another space
+/// sharing that checkout can occupy up to four levels (depths 0 through 3).
 pub(super) fn visible_workspace_rows(
     workspaces: &[Workspace],
     collapsed: &HashSet<String>,
@@ -330,7 +342,8 @@ pub(super) fn visible_workspace_rows(
     };
     // Each parent's linked worktrees, in the order `workspace_entries` lays
     // them out, so a parent claimed by a folder keeps them under its row.
-    let linked = linked_by_parent(workspaces);
+    let ordered = workspace_entries_with(workspaces, &grouped, &shared);
+    let linked = linked_by_parent(&ordered);
     let folders = folder_groups(workspaces, workspace_groups);
     let folder_head = folders
         .iter()
@@ -375,7 +388,7 @@ pub(super) fn visible_workspace_rows(
             }
         }
     };
-    for (index, child) in workspace_entries(workspaces) {
+    for (index, child) in ordered {
         if placed.contains(&index)
             || hub_linked.contains(&index)
             || folder_child.contains_key(&index)
@@ -412,6 +425,13 @@ pub(super) fn visible_workspace_rows(
         let group = key.filter(|_| !child).map(str::to_owned);
         entries.push((index, u8::from(child), group));
     }
+    if shared.has_linked_groups() {
+        for (index, depth, _) in &mut entries {
+            if shared.is_later(*index) && crate::worktree_identity::is_linked(&workspaces[*index]) {
+                *depth += 1;
+            }
+        }
+    }
     entries
 }
 
@@ -432,18 +452,32 @@ pub(super) fn workspace_badge(
     (note, muted): (Option<&str>, bool),
     theme: &Theme,
 ) -> Option<RowBadge> {
-    workspace_badge_with_saved_pr(workspace, pr, None, git, marks, (note, muted), theme)
+    let uncommitted = git.0.map(crate::uncommitted::Source::Local);
+    workspace_badge_with_saved_pr(
+        workspace,
+        pr,
+        None,
+        (git.0, git.1, uncommitted.as_ref()),
+        marks,
+        (note, muted),
+        theme,
+    )
 }
 
 pub(super) fn workspace_badge_with_saved_pr(
     workspace: &Workspace,
     pr: Option<(&crate::pull_request::Cache, &crate::pull_request::View)>,
     saved_pr: Option<&crate::pull_request::SavedPullRequest>,
-    git: (Option<&crate::git::Git>, ChangeCounts),
+    (git, change_counts, uncommitted): (
+        Option<&crate::git::Git>,
+        ChangeCounts,
+        Option<&crate::uncommitted::Source<'_>>,
+    ),
     marks: (&crate::teleport::Marks, &str),
     (note, muted): (Option<&str>, bool),
     theme: &Theme,
 ) -> Option<RowBadge> {
+    let git = (git, change_counts);
     let read_only = crate::browser::is_herdr_app(&workspace.id);
     let input = crate::pull_request::session_workspace_input(
         workspace,
@@ -470,15 +504,12 @@ pub(super) fn workspace_badge_with_saved_pr(
             }
         })
         .flatten();
-    let focused_dirty = tracks_this_workspace
-        .then(|| git.0.and_then(|git| git.uncommitted()))
-        .flatten();
     let cached_counts = git
         .0
         .and_then(|git| input.as_ref().and_then(|input| git.counts_for_input(input)));
-    let cached_dirty = git
-        .0
-        .and_then(|git| input.as_ref().and_then(|input| git.dirty_for_input(input)));
+    // This computer's Git for its own rows, a device's report for its rows:
+    // the same answer the chat's right pane gives.
+    let dirty = uncommitted.and_then(|source| source.of(workspace));
     let checkout = workspace
         .worktree
         .as_ref()
@@ -546,7 +577,7 @@ pub(super) fn workspace_badge_with_saved_pr(
             pr.map(|pr| PrBadge::new(&pr, theme))
                 .or_else(|| unopened.then(|| PrBadge::unopened(theme))),
             counts,
-            focused_dirty.or(cached_dirty).unwrap_or(false),
+            dirty.unwrap_or(false),
             checkout.is_some_and(|(key, branch)| marks.find(endpoint, key, branch).is_some()),
             checkout.is_some() && note.is_some(),
             muted,
@@ -617,7 +648,7 @@ impl FolderStatuses {
         let heads = if building {
             // A folded hub hides its children and the linked worktrees those
             // children keep, so the hub's row speaks for all of their work.
-            let linked = linked_by_parent(workspaces);
+            let linked = linked_by_parent(&workspace_entries(workspaces));
             folder_groups(workspaces, workspace_groups)
                 .into_iter()
                 .filter(|group| collapsed.contains(&group.key))

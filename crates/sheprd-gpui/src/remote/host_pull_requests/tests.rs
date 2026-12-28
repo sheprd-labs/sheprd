@@ -1,4 +1,5 @@
 use super::*;
+use sheprd_remote_control::control::pull_requests::AbsentPullRequest;
 
 #[test]
 fn the_script_asks_the_daemon_without_installing_it() {
@@ -66,13 +67,92 @@ fn a_window_with_fewer_devices_keeps_anothers_asks() {
     assert!(!hosts.links.contains_key("ssh:studio"));
 }
 
+#[test]
+fn only_changed_reports_wake_subscribers_and_equal_answers_renew_freshness() {
+    let mut hosts = HostPullRequests::default();
+    let window = EntityId::from(1_u64);
+    let now = Instant::now();
+    let reach = BTreeMap::from([(
+        "host".into(),
+        ConnectTarget::Ssh {
+            target: "host".into(),
+            session: "default".into(),
+        },
+    )]);
+    hosts.reach_at(window, reach.clone(), now);
+    hosts.reach_at(EntityId::from(2_u64), BTreeMap::new(), now);
+    let report = PullRequests {
+        boot_id: "one".into(),
+        absent: vec![AbsentPullRequest {
+            workspace_id: "w1".into(),
+            cwd: "/src/api".into(),
+            branch: "fix".into(),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        hosts.accept("host", Ok(Some(report.clone())), now),
+        [window]
+    );
+    let later = now + Duration::from_secs(1);
+    assert!(
+        hosts
+            .accept("host", Ok(Some(report.clone())), later)
+            .is_empty()
+    );
+    assert_eq!(hosts.reports["host"].at, later);
+    assert!(
+        hosts
+            .accept("host", Err(Error::Unsupported), later)
+            .is_empty()
+    );
+    let stale = later + FRESH;
+    hosts.reach_at(window, reach, stale);
+    assert_eq!(hosts.accept("host", Ok(Some(report)), stale), [window]);
+    assert_eq!(hosts.accept("host", Ok(None), stale), [window]);
+    assert!(hosts.accept("host", Ok(None), stale).is_empty());
+}
+
+#[test]
+fn a_report_nothing_keeps_current_leaves_this_computers_lookups() {
+    let mut hosts = HostPullRequests::default();
+    let now = Instant::now();
+    let answered = PullRequests {
+        boot_id: "one".into(),
+        absent: vec![AbsentPullRequest {
+            workspace_id: "w1".into(),
+            cwd: "/src/api".into(),
+            branch: "fix".into(),
+        }],
+        ..Default::default()
+    };
+    // An older daemon whose Sheprd closed before its first lookup.
+    let empty = PullRequests {
+        boot_id: "one".into(),
+        ..Default::default()
+    };
+    hosts.accept("host", Ok(Some(empty)), now);
+    assert!(!hosts.reports.contains_key("host"));
+    // The host still answers, so it is asked again as soon as any other.
+    assert!(!hosts.links["host"].quiet);
+    hosts.accept("host", Ok(Some(answered.clone())), now);
+    assert!(hosts.reports.contains_key("host"));
+    // Sheprd closed there, and its daemon reads none itself: the report
+    // shown until now goes.
+    let stale = PullRequests {
+        live: Some(false),
+        ..answered
+    };
+    hosts.accept("host", Ok(Some(stale)), now);
+    assert!(!hosts.reports.contains_key("host"));
+}
+
 mod window {
     use super::*;
     use crate::pull_request::{Input, Origin, Tone, View};
+    use crate::sidebar::layout_tests::{CHILD_CWD, LONG_BRANCH_CWD};
     use gpui::TestAppContext;
-    use sheprd_remote_control::control::pull_requests::{
-        AbsentPullRequest, Details, WorkspacePullRequest,
-    };
+    use sheprd_remote_control::control::pull_requests::{Details, WorkspacePullRequest};
 
     const STUDIO: &str = "ssh:studio";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -82,7 +162,7 @@ mod window {
             boot_id: boot.into(),
             entries: vec![WorkspacePullRequest {
                 workspace_id: "w4".into(),
-                cwd: "/tmp".into(),
+                cwd: CHILD_CWD.into(),
                 branch: "worktree/sidebar-child".into(),
                 number: 42,
                 url: "https://github.com/acme/agent-launcher/pull/42".into(),
@@ -95,6 +175,7 @@ mod window {
                     deletions: 3,
                     changed_files: 2,
                 }),
+                facts: None,
                 head_oid: HEAD.into(),
             }],
             ..PullRequests::default()
@@ -215,6 +296,7 @@ mod window {
             title: String::new(),
             state: crate::pull_request::State::Open,
             details: None,
+            facts: None,
             head_oid: String::new(),
         }
     }
@@ -236,7 +318,7 @@ mod window {
                 ));
                 shown.absent.push(AbsentPullRequest {
                     workspace_id: "w5".into(),
-                    cwd: "/tmp".into(),
+                    cwd: LONG_BRANCH_CWD.into(),
                     branch: long.into(),
                 });
                 HostPullRequests::seed(cx, STUDIO, shown.clone());
@@ -250,6 +332,10 @@ mod window {
                 );
                 // Said to have none: none.
                 assert!(cache.found_none(&reported(), &input(long)));
+                // Facts of a checkout the host leaves out come from this
+                // computer's own lookup; of one it answers, only from it.
+                assert_eq!(view.reported_pr_facts(1, &input("develop")), None);
+                assert_eq!(view.reported_pr_facts(1, &input(long)), Some(None));
                 // Its link is off the forges: unanswered, not "none".
                 assert!(!cache.holds(&reported(), [input("develop")].iter()));
                 assert!(!cache.found_none(&reported(), &input("develop")));

@@ -1,6 +1,7 @@
 import SheprdRemoteCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// An item of the Library full screen: a picture on black, swiping through
 /// the others of its list, a page in the sandbox chats open theirs in, or a
@@ -10,12 +11,12 @@ struct LibraryViewer: View {
     @Environment(\.dismiss) private var dismiss
     let opening: LibraryOpening
     /// Opens a chat, once the viewer has closed.
-    let leave: (Route) -> Void
+    let leave: (LibraryDestination) -> Void
     @State private var downloads = LibraryDownloads()
 
     var body: some View {
         let entry = opening.entry
-        let show: (Route) -> Void = { route in
+        let show: (LibraryDestination) -> Void = { route in
             leave(route)
             dismiss()
         }
@@ -45,16 +46,16 @@ private struct LibraryPictures: View {
     @Environment(\.dismiss) private var dismiss
     let entries: [LibraryEntry]
     let downloads: LibraryDownloads
-    let show: (Route) -> Void
+    let show: (LibraryDestination) -> Void
     @State private var selection: String
     @State private var scrolled: ScrollPosition
     @State private var chromeHidden = false
     /// The pictures decoded so far, kept only around the one shown.
-    @State private var decoded: [String: UIImage] = [:]
+    @State private var decoded: [String: DecodedPicture] = [:]
     /// Pictures that came whole but that this phone cannot draw.
     @State private var undrawable: Set<String> = []
 
-    init(entries: [LibraryEntry], selection: String, downloads: LibraryDownloads, show: @escaping (Route) -> Void) {
+    init(entries: [LibraryEntry], selection: String, downloads: LibraryDownloads, show: @escaping (LibraryDestination) -> Void) {
         self.entries = entries
         self.downloads = downloads
         self.show = show
@@ -64,16 +65,22 @@ private struct LibraryPictures: View {
 
     private var entry: LibraryEntry? { entries.first { $0.id == selection } }
 
+    private var nearbyIDs: Set<String> {
+        guard let index = entries.firstIndex(where: { $0.id == selection }) else { return [] }
+        return Set(entries[max(index - 1, 0)...min(index + 1, entries.count - 1)].map(\.id))
+    }
+
     var body: some View {
+        let near = nearbyIDs
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(entries) { entry in
                     page(entry)
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(entry.id)
-                        // Again once `forgetFarPictures` let it go and it
-                        // comes back into view.
-                        .task(id: decoded[entry.id] == nil) { await load(entry) }
+                        .task(id: near.contains(entry.id)) {
+                            if near.contains(entry.id) { await load(entry) }
+                        }
                 }
             }
             .scrollTargetLayout()
@@ -86,7 +93,11 @@ private struct LibraryPictures: View {
         .scrollIndicators(.hidden)
         .ignoresSafeArea()
         .background(.black)
-        .onChange(of: selection) { forgetFarPictures() }
+        .onChange(of: selection) {
+            decoded = decoded.filter { near.contains($0.key) }
+            undrawable.formIntersection(near)
+            downloads.keepPictures(near)
+        }
         .overlay(alignment: .top) {
             if !chromeHidden { chrome.transition(.opacity) }
         }
@@ -110,8 +121,8 @@ private struct LibraryPictures: View {
 
     @ViewBuilder
     private func page(_ entry: LibraryEntry) -> some View {
-        if let image = decoded[entry.id] {
-            ZoomableImage(image: image, tapped: { chromeHidden.toggle() }, closed: { dismiss() })
+        if let shown = decoded[entry.id] {
+            ZoomableImage(picture: shown, onScreen: entry.id == selection, tapped: { chromeHidden.toggle() }, closed: { dismiss() })
         } else if undrawable.contains(entry.id) {
             ContentUnavailableView("Preview Unavailable", systemImage: "photo",
                                    description: Text("Use Share to save or open this file."))
@@ -127,10 +138,19 @@ private struct LibraryPictures: View {
         HStack {
             IconCircleButton(systemImage: "xmark", label: String(localized: "Close")) { dismiss() }
             Spacer(minLength: Tokens.Space.l)
-            if entries.count > 1, let index = entries.firstIndex(where: { $0.id == selection }) {
-                Text("\(index + 1) of \(entries.count)").font(.subheadline.weight(.semibold)).monospacedDigit()
-                    .padding(.horizontal, Tokens.Space.l).padding(.vertical, Tokens.Space.s)
-                    .glassEffect(in: .capsule)
+            let type = entry?.item.mime.flatMap(PictureType.label)
+            if entries.count > 1 || type != nil {
+                HStack(spacing: Tokens.Space.s) {
+                    if entries.count > 1, let index = entries.firstIndex(where: { $0.id == selection }) {
+                        Text("\(index + 1) of \(entries.count)").monospacedDigit()
+                    }
+                    if let type {
+                        Text(verbatim: type).foregroundStyle(entries.count > 1 ? .secondary : .primary)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, Tokens.Space.l).padding(.vertical, Tokens.Space.s)
+                .glassEffect(in: .capsule)
                 Spacer(minLength: Tokens.Space.l)
             }
             if let file = downloads.file(selection) {
@@ -141,35 +161,40 @@ private struct LibraryPictures: View {
                 .buttonStyle(.glass).buttonBorderShape(.circle)
                 .accessibilityLabel("Share")
             }
-            if let image = decoded[selection] {
-                LibraryCopyButton { UIPasteboard.general.image = image }.id(selection)
+            if let shown = decoded[selection] {
+                LibraryCopyButton { copy(shown) }.id(selection)
             }
         }
         .padding(.horizontal, Tokens.Space.xl)
+    }
+
+    private func copy(_ picture: DecodedPicture) {
+        if let animation = SharedAnimation(picture) {
+            UIPasteboard.general.setData(animation.data, forPasteboardType: UTType.gif.identifier)
+        } else {
+            UIPasteboard.general.image = picture.image
+        }
     }
 
     private func load(_ entry: LibraryEntry) async {
         guard decoded[entry.id] == nil else { return }
         await downloads.load(entry, fleet: model.fleet)
         guard let file = downloads.file(entry.id) else { return }
-        let url = file.url
-        let read = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
-            return image.preparingForDisplay() ?? image
+        // A download can finish after a fast swipe has already moved on.
+        guard nearbyIDs.contains(entry.id) else {
+            downloads.keepPictures(nearbyIDs)
+            return
+        }
+        let read = await Task.detached(priority: .userInitiated) { () -> DecodedPicture? in
+            guard let data = try? Data(contentsOf: file.url) else { return nil }
+            return DecodedPicture(data: data)?.prepared()
         }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, nearbyIDs.contains(entry.id) else { return }
         guard let picture = read else {
             undrawable.insert(entry.id)
             return
         }
         decoded[entry.id] = picture
-    }
-
-    /// Keeps the pictures beside the one shown, so swiping on is instant.
-    private func forgetFarPictures() {
-        guard let index = entries.firstIndex(where: { $0.id == selection }) else { return }
-        let near = Set(entries[max(index - 1, 0)...min(index + 1, entries.count - 1)].map(\.id))
-        decoded = decoded.filter { near.contains($0.key) }
     }
 }
 
@@ -180,7 +205,8 @@ private struct LibraryPage: View {
     @Environment(AppModel.self) private var model
     let entry: LibraryEntry
     let downloads: LibraryDownloads
-    let show: (Route) -> Void
+    let show: (LibraryDestination) -> Void
+    @State private var textPreview: TextFile.Decoded?
     @State private var code: String?
 
     var body: some View {
@@ -216,7 +242,8 @@ private struct LibraryFile: View {
     @Environment(\.dismiss) private var dismiss
     let entry: LibraryEntry
     let downloads: LibraryDownloads
-    let show: (Route) -> Void
+    let show: (LibraryDestination) -> Void
+    @State private var textPreview: TextFile.Decoded?
 
     var body: some View {
         Group {
@@ -245,10 +272,22 @@ private struct LibraryFile: View {
         .task { await load() }
     }
 
+    private func displayFilename(_ file: PreviewFile) -> String {
+        if let name = entry.item.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return file.url.lastPathComponent
+    }
+
     @ViewBuilder
     private func preview(_ file: PreviewFile) -> some View {
+        let filename = displayFilename(file)
         if entry.item.isVideo {
             MoviePreview(url: file.url)
+        } else if case let .ready(text) = textPreview {
+            TextFilePreview(text: text, filename: filename)
+        } else if TextFile.isTextFile(filename), textPreview == nil {
+            ProgressView("Opening file…")
         } else if FilePreview.canShow(file) {
             FilePreview(file: file)
         } else {
@@ -258,12 +297,20 @@ private struct LibraryFile: View {
     }
 
     private func copy(_ file: PreviewFile) {
+        if case let .ready(text) = textPreview {
+            UIPasteboard.general.string = text
+            return
+        }
         guard let provider = NSItemProvider(contentsOf: file.url) else { return }
         UIPasteboard.general.itemProviders = [provider]
     }
 
     private func load() async {
         await downloads.load(entry, fleet: model.fleet)
+        guard let file = downloads.file(entry.id) else { return }
+        if TextFile.isTextFile(displayFilename(file)) {
+            textPreview = await TextFilePreview.load(file.url)
+        }
     }
 }
 
@@ -368,7 +415,8 @@ private struct LibraryDetails: View {
     @Environment(AppModel.self) private var model
     let entry: LibraryEntry
     let downloads: LibraryDownloads
-    let show: (Route) -> Void
+    let show: (LibraryDestination) -> Void
+    @State private var textPreview: TextFile.Decoded?
     @State private var saving = Saving.idle
     @State private var problem: String?
     @State private var exporting = false
@@ -433,6 +481,7 @@ private struct LibraryDetails: View {
         let video = entry.item.isVideo
         Task {
             do {
+                defer { withExtendedLifetime(file) {} }
                 try await LibrarySaver.saveToPhotos(file.url, video: video)
                 saving = .saved
             } catch {

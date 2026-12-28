@@ -37,8 +37,26 @@ fn requests_round_trip_with_a_stable_form() {
         SettingsOp::Bell,
         SettingsOp::CheckUpdate,
         SettingsOp::Update,
-        SettingsOp::InstallUpdate { confirmed: true },
-        SettingsOp::InstallUpdate { confirmed: false },
+        SettingsOp::CliUpdates,
+        SettingsOp::RunCliUpdates { agent: None },
+        SettingsOp::RunCliUpdates {
+            agent: Some("codex".into()),
+        },
+        SettingsOp::InstallUpdate {
+            confirmed: true,
+            password: None,
+            remember: false,
+        },
+        SettingsOp::InstallUpdate {
+            confirmed: false,
+            password: None,
+            remember: false,
+        },
+        SettingsOp::InstallUpdate {
+            confirmed: true,
+            password: Some(UpdatePassword::new("pw".into())),
+            remember: true,
+        },
         SettingsOp::Integrations,
     ] {
         let request = request(op);
@@ -115,6 +133,20 @@ fn replies_round_trip() {
                 status: "current".into(),
             }],
         },
+        Reply::CliUpdates {
+            auto_update: true,
+            running: false,
+            last_check_secs_ago: Some(42),
+            agents: vec![CliUpdateAgentInfo {
+                agent: "codex".into(),
+                name: "Codex".into(),
+                state: "updated".into(),
+                version: Some("0.178.0".into()),
+                previous: Some("0.174.0".into()),
+                method: Some("mise".into()),
+                detail: None,
+            }],
+        },
     ] {
         let response = Response::Settings { reply };
         let text = serde_json::to_string(&response).unwrap();
@@ -154,7 +186,26 @@ fn install_update_is_unconfirmed_unless_said() {
             .unwrap();
     assert_eq!(
         minimal,
-        request(SettingsOp::InstallUpdate { confirmed: false })
+        request(SettingsOp::InstallUpdate {
+            confirmed: false,
+            password: None,
+            remember: false,
+        })
+    );
+}
+
+#[test]
+fn an_update_password_never_shows_in_debug_output() {
+    let op = SettingsOp::InstallUpdate {
+        confirmed: true,
+        password: Some(UpdatePassword::new("hunter2".into())),
+        remember: false,
+    };
+    assert!(!format!("{op:?}").contains("hunter2"));
+    assert!(
+        serde_json::to_string(&op)
+            .unwrap()
+            .contains(r#""password":"hunter2""#)
     );
 }
 

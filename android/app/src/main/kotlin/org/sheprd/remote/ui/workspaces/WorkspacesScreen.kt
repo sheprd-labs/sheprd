@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Computer
@@ -195,8 +197,12 @@ internal fun WorkspacesScreen(
     deploying: DeployingServerRow? = null,
     onOpenDeployServer: () -> Unit = {},
     onDismissFailedDeploy: () -> Unit = {},
+    sshInstalling: DeployingServerRow? = null,
+    onOpenSshInstall: () -> Unit = {},
+    onDismissFailedSshInstall: () -> Unit = {},
     onOpenWorkspace: (WorkspaceKey) -> Unit,
     onOpenComputer: (String) -> Unit,
+    onOpenAutomations: (String) -> Unit,
     onNewProject: (String) -> Unit,
     onNewWorkspace: (String?, String?) -> Unit,
 ) {
@@ -455,8 +461,19 @@ internal fun WorkspacesScreen(
                         )
                     }
                 }
+                val shownSsh = sshInstalling.takeIf { query.isEmpty() }
+                if (shownSsh != null) {
+                    item(key = "ws-ssh-installing", contentType = "deploying_server") {
+                        DeployingServerCard(
+                            row = shownSsh,
+                            onOpen = onOpenSshInstall,
+                            onDismiss = onDismissFailedSshInstall,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                    }
+                }
 
-                if (flatItems.isEmpty() && shownDeploy == null) {
+                if (flatItems.isEmpty() && shownDeploy == null && shownSsh == null) {
                     item(key = "ws-empty-all", contentType = "empty_all") {
                         EmptyStateView(
                             title = if (selectedTag != null) "No computers with \"$selectedTag\"" else "No workspaces yet",
@@ -494,6 +511,7 @@ internal fun WorkspacesScreen(
                                     setFolded(setOf(dev), fold = !row.collapsed)
                                 },
                                 onOpenComputer = { onOpenComputer(dev) },
+                                onOpenAutomations = { onOpenAutomations(dev) },
                                 onNewProject = { onNewProject(dev) },
                                 onTogglePresence = {
                                     fleet.updateComputer(dev) { it.copy(presence = !it.presence) }
@@ -745,6 +763,7 @@ private fun MachineHeaderItem(
     cardBg: androidx.compose.ui.graphics.Color,
     onToggleCollapse: () -> Unit,
     onOpenComputer: () -> Unit,
+    onOpenAutomations: () -> Unit,
     onNewProject: () -> Unit,
     onTogglePresence: () -> Unit,
     onForget: () -> Unit,
@@ -799,6 +818,11 @@ private fun MachineHeaderItem(
                         onClick = { menuOpen = false; onNewProject() },
                     )
                     DropdownMenuItem(
+                        text = { Text("Automations") },
+                        leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) },
+                        onClick = { menuOpen = false; onOpenAutomations() },
+                    )
+                    DropdownMenuItem(
                         text = { Text(if (machine.computer.presence) "Desk Presence: On" else "Hold Alerts at Desk") },
                         leadingIcon = { Icon(Icons.Default.NotificationsPaused, contentDescription = null) },
                         onClick = { menuOpen = false; onTogglePresence() },
@@ -849,9 +873,10 @@ private fun MachineHeaderItem(
 }
 
 @Composable
-private fun WorkspaceRowItem(
+internal fun WorkspaceRowItem(
     ws: Home.Workspace,
     repoLabel: String,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     val showBranch = ws.worktree?.linked != true && ws.label == repoLabel && ws.branch != null
@@ -875,6 +900,7 @@ private fun WorkspaceRowItem(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         WorkspaceMark(ws)
+        if (selected) Icon(Icons.Default.Check, contentDescription = "Current workspace")
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = if (showBranch) ws.branch!! else ws.label,

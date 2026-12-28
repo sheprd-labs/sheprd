@@ -15,8 +15,10 @@ use base64::Engine as _;
 use gpui::RenderImage;
 use image::{ImageFormat, ImageReader, Limits};
 use sheprd_chat_protocol::{Image, ImageType};
+mod gif;
 pub(crate) mod media_cache;
 mod remote;
+mod residency;
 pub(crate) mod thumbnail;
 
 use std::{
@@ -191,6 +193,11 @@ pub(crate) struct Drawn {
 /// Prepared by the same bounded worker queue; code has no GPU texture.
 pub(crate) enum Output {
     Image(Drawn),
+    /// Keep only the layout dimensions while the lazy source reloads.
+    Evicted {
+        width: f32,
+        height: f32,
+    },
     /// Local blob cache missed; the pane must request `media_id` from the chat
     /// program via `Command::LoadMedia`.
     LazyMediaMiss {
@@ -199,39 +206,6 @@ pub(crate) enum Output {
     },
     Thumbnail(thumbnail::Preview),
     Code(Vec<Vec<crate::review::highlight::Span>>),
-}
-
-impl Output {
-    /// Bytes of its texture; code has none.
-    fn texture_bytes(&self) -> usize {
-        match self {
-            Self::Image(drawn) => drawn
-                .texture
-                .as_bytes(0)
-                .map_or(usize::MAX, |bytes| bytes.len()),
-            Self::Thumbnail(preview) => preview
-                .image
-                .as_ref()
-                .as_ref()
-                .ok()
-                .and_then(|drawn| drawn.texture.as_bytes(0))
-                .map_or(0, |bytes| bytes.len()),
-            Self::Code(_) | Self::LazyMediaMiss { .. } => 0,
-        }
-    }
-
-    fn texture(self) -> Option<Arc<RenderImage>> {
-        match self {
-            Self::Image(drawn) => Some(drawn.texture),
-            Self::Thumbnail(preview) => preview
-                .image
-                .as_ref()
-                .as_ref()
-                .ok()
-                .map(|drawn| drawn.texture.clone()),
-            Self::Code(_) | Self::LazyMediaMiss { .. } => None,
-        }
-    }
 }
 
 /// What the view shows for a visual now.
@@ -325,18 +299,36 @@ pub(crate) fn decode(image: &Image) -> Result<Drawn> {
     decode_bytes(bytes, format, true)
 }
 
+/// Decodes a picture file's bytes, in one of the formats a chat shows.
+pub(crate) fn decode_file(bytes: Vec<u8>) -> Result<Drawn> {
+    let format = image::guess_format(&bytes)
+        .ok()
+        .filter(|format| gpui_format(*format).is_some())
+        .ok_or(Error::NotAnImage)?;
+    decode_bytes(bytes, format, true)
+}
+
 /// Decodes `bytes` of `format` within the pixel and memory caps. When
 /// `keep_encoded` is true, retains the validated original bytes for copy/save.
 fn decode_bytes(bytes: Vec<u8>, format: ImageFormat, keep_encoded: bool) -> Result<Drawn> {
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_SIDE);
     limits.max_image_height = Some(MAX_IMAGE_SIDE);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(limits);
-    let pixels = reader.decode().map_err(Error::Decode)?.into_rgba8();
-    let (width, height) = pixels.dimensions();
-    let texture = crate::terminal_painter::texture(crate::terminal_painter::fit_bgra(pixels));
+    let ((width, height), texture) = if format == ImageFormat::Gif
+        && let Some((size, frames)) = gif::frames(&bytes, limits.clone())
+    {
+        (size, RenderImage::new(frames))
+    } else {
+        // An oversized animation or a broken later frame can still have a
+        // usable first frame. Keep the same limits as any other still.
+        let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+        reader.limits(limits);
+        let pixels = reader.decode().map_err(Error::Decode)?.into_rgba8();
+        let size = pixels.dimensions();
+        let pixels = crate::terminal_painter::fit_bgra(pixels);
+        (size, crate::terminal_painter::texture(pixels))
+    };
     let encoded = keep_encoded
         .then(|| gpui_format(format).map(|format| Arc::new(EncodedImage { bytes, format })))
         .flatten();
@@ -380,7 +372,7 @@ struct Item {
     /// What is drawn now; a formula keeps its old texture while it redraws.
     shown: Option<Result<Output>>,
     /// Kept for a formula, which redraws with the theme; an image's bytes
-    /// leave with its job.
+    /// leave with its job, but lazy images keep their small reload key.
     source: Option<Source>,
     /// Bytes of a valid formula the texture budget refused. It is drawn again
     /// once it is on screen and that much room exists, never every frame.
@@ -404,6 +396,7 @@ pub(crate) struct Visuals {
     /// target, whose tickets start over. Survives reconnects, unlike a pane.
     pub(crate) generation: Rc<()>,
     items: HashMap<VisualId, Item>,
+    next_image_sweep: Option<Instant>,
     /// A preparation pass requests new visuals before it knows which old
     /// ones remain. Stage bounded overflow until retain frees those slots.
     deferred: HashMap<VisualId, Source>,
@@ -496,6 +489,14 @@ impl Visuals {
         off_screen.sort();
         on_screen.extend(off_screen);
         on_screen
+    }
+
+    /// Whether the picture `id` has to come from the chat's host.
+    pub(crate) fn awaits_remote(&self, id: VisualId) -> bool {
+        self.needs_remote
+            .values()
+            .flatten()
+            .any(|(waiter, _)| *waiter == id)
     }
 
     /// Delivers a remote `ServerMessage::Media` payload for `media_id`, queuing
@@ -698,7 +699,9 @@ impl Visuals {
                 Ok(drawn) => Shown::Ready(drawn),
                 Err(error) => Shown::Failed(error),
             },
-            Some(Ok(Output::Code(_))) | Some(Ok(Output::LazyMediaMiss { .. })) => Shown::Pending,
+            Some(Ok(Output::Evicted { .. } | Output::Code(_) | Output::LazyMediaMiss { .. })) => {
+                Shown::Pending
+            }
             Some(Err(error)) => Shown::Failed(error),
             None => Shown::Pending,
         }
@@ -707,7 +710,10 @@ impl Visuals {
     pub(crate) fn code(&self, id: VisualId) -> Option<&[Vec<crate::review::highlight::Span>]> {
         match self.items.get(&id)?.shown.as_ref()?.as_ref().ok()? {
             Output::Code(spans) => Some(spans),
-            Output::Image(_) | Output::Thumbnail(_) | Output::LazyMediaMiss { .. } => None,
+            Output::Image(_)
+            | Output::Evicted { .. }
+            | Output::Thumbnail(_)
+            | Output::LazyMediaMiss { .. } => None,
         }
     }
 
@@ -777,14 +783,20 @@ impl Visuals {
                 if jobs.len() >= capacity {
                     return jobs;
                 }
-                let is_on_screen = visible.contains_key(id) || visible_images.contains(id);
-                if is_on_screen != on_screen || !matches!(item.phase, Phase::Queued) {
+                if !matches!(item.phase, Phase::Queued) {
                     continue;
                 }
-                if remote_full
-                    && let Some(Source::LazyImage { ref media_id, .. }) = item.source
-                    && !self.needs_remote.contains_key(media_id)
-                    && !(is_on_screen && can_displace_offscreen)
+                let is_on_screen = visible.contains_key(id) || visible_images.contains(id);
+                if is_on_screen != on_screen {
+                    continue;
+                }
+                // Never walk the history decoding screenshots speculatively.
+                // Already delivered bytes still need verification and caching.
+                if let Some(Source::LazyImage { ref media_id, .. }) = item.source
+                    && (!is_on_screen
+                        || (remote_full
+                            && !can_displace_offscreen
+                            && !self.needs_remote.contains_key(media_id)))
                 {
                     continue;
                 }
@@ -805,9 +817,17 @@ impl Visuals {
                     Some(Source::Code { language, source }) => Work::Code(language, source),
                     Some(Source::Image(image)) => Work::Image(image),
                     Some(Source::LazyImage { media_id, kind }) => {
+                        item.source = Some(Source::LazyImage {
+                            media_id: media_id.clone(),
+                            kind,
+                        });
                         Work::LazyImageLookup(media_id, kind)
                     }
                     Some(Source::LazyImageData { media_id, image }) => {
+                        item.source = Some(Source::LazyImage {
+                            media_id: media_id.clone(),
+                            kind: image.kind,
+                        });
                         Work::LazyImageDecode(media_id, image)
                     }
                     Some(Source::Remote(url)) => Work::Remote(url),
@@ -919,6 +939,11 @@ impl Visuals {
             item.source = Some(Source::LazyImage { kind, media_id });
             return false;
         }
+        if matches!(item.source, Some(Source::LazyImage { .. }))
+            && matches!(drawn, Ok(Output::Image(_)))
+        {
+            self.next_image_sweep.get_or_insert_with(Instant::now);
+        }
         if item.kind == Kind::Thumbnail {
             item.checked_at = Some(Instant::now());
             if let (Some(Ok(Output::Thumbnail(previous))), Ok(Output::Thumbnail(next))) =
@@ -935,6 +960,11 @@ impl Visuals {
     }
 
     /// Textures to drop from the atlas.
+    /// Takes textures drawn for this chat elsewhere, to drop with its own.
+    pub(crate) fn release(&mut self, textures: impl IntoIterator<Item = Arc<RenderImage>>) {
+        self.released.extend(textures);
+    }
+
     pub(crate) fn take_released(&mut self) -> Vec<Arc<RenderImage>> {
         std::mem::take(&mut self.released)
     }

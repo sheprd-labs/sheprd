@@ -2,7 +2,7 @@
 //! environment the demo app runs in, and starting, finding, and stopping
 //! the app that runs in one.
 
-use super::{Error, FLAG};
+use super::Error;
 use sheprd_control_protocol::{
     protocol::{Call, Caller, Request, Response, app::AppOp},
     socket,
@@ -20,8 +20,8 @@ pub(super) const HOME_VARIABLE: &str = "SHEPRD_DEMO_HOME";
 /// The longest Unix socket path the system takes, less its terminator.
 const MAX_SOCKET_PATH: usize = 103;
 /// What follows the demo home in its longest socket path: a profile's name
-/// and a chat's socket (`<profile>/state/herdr/acp/<32 digits>.sock`).
-const LONGEST_SOCKET: usize = "/18f3a2b4c5d-1a2b3/state/herdr/acp/".len() + 32 + ".sock".len();
+/// and a chat's socket (`<profile>/state/sheprd/chats/<32 digits>.sock`).
+const LONGEST_SOCKET: usize = "/18f3a2b4c5d-1a2b3/state/sheprd/chats/".len() + 32 + ".sock".len();
 /// Variables the demo app keeps from the launcher's environment: the
 /// language and log level, and what a Linux desktop needs to show a window
 /// and notifications. No token, socket, or path of the person's.
@@ -75,7 +75,7 @@ impl Profile {
     /// The demo app's state folder, as `local_path::state_dir` finds it
     /// from the `XDG_STATE_HOME` [`Self::environment`] sets.
     fn state_dir(&self) -> PathBuf {
-        self.root.join("state").join("herdr").join("gpui")
+        sheprd_chat_protocol::state_layout::APP.resolve(&self.root.join("state"))
     }
 
     /// The demo app's whole environment, besides [`KEPT`].
@@ -439,7 +439,8 @@ pub(crate) fn launch_with(
         None => profile.clear_phone()?,
     }
     let mut command = sheprd_client::new_command(std::env::current_exe()?);
-    command.arg(FLAG).env_clear();
+    // No arguments: its profile's environment makes it the demo app.
+    command.env_clear();
     for name in KEPT {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);

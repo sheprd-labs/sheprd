@@ -53,6 +53,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,13 +68,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sheprd.model.AgentHighlight
 import org.sheprd.model.RowLines
 import org.sheprd.model.ShortcutSort
 import org.sheprd.model.TextShortcut
 import org.sheprd.model.TextShortcuts
 import org.sheprd.remote.data.FleetController
+import org.sheprd.remote.data.MobileCache
 import org.sheprd.remote.data.UserSettings
 import org.sheprd.remote.system.BiometricGuard
 import org.sheprd.remote.ui.components.AgentHighlightScroll
@@ -90,8 +94,6 @@ import org.sheprd.remote.ui.design.SettingsStatusPill
 import org.sheprd.remote.ui.design.SettingsSwitchRow
 import org.sheprd.remote.ui.design.settingsPositionFor
 import org.sheprd.remote.ui.theme.SheprdColors
-import org.sheprd.terminal.TermKeySpec
-import org.sheprd.terminal.TermKeysLayout
 import org.sheprd.voice.SpeechProvider
 import java.util.UUID
 
@@ -99,6 +101,7 @@ import java.util.UUID
 @Composable
 internal fun ChatsSettingsPage(
     settings: UserSettings,
+    shortcutsOnly: Boolean = false,
     onUpdate: ((UserSettings) -> UserSettings) -> Unit,
 ) {
     var trigger by remember { mutableStateOf("") }
@@ -119,7 +122,7 @@ internal fun ChatsSettingsPage(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        item(key = "density") {
+        if (!shortcutsOnly) item(key = "density") {
             SettingsSectionHeader(title = "Row Density")
             AgentHighlighted(AgentHighlight.CHAT_ROWS) {
                 SettingsExpressiveGroup {
@@ -293,6 +296,48 @@ internal fun ChatsSettingsPage(
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Add Shortcut")
+                    }
+                }
+            }
+        }
+
+        val missingDefaults = settings.shortcuts.missingDefaults()
+        if (missingDefaults.isNotEmpty()) {
+            item(key = "starter_shortcuts") {
+                SettingsSectionHeader(title = "Starter Shortcuts")
+                SettingsCardItem(position = SettingsItemPosition.SINGLE) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Built-in Sheprd prompts",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Add ${missingDefaults.size} built-in prompts without changing your existing shortcuts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FilledTonalButton(
+                            enabled = settings.shortcuts.shortcuts.size < TextShortcuts.MAX_COUNT,
+                            onClick = {
+                                onUpdate { s ->
+                                    s.copy(shortcuts = s.shortcuts.addingDefaults(System.currentTimeMillis()))
+                                }
+                            },
+                        ) {
+                            Text("Add Defaults")
+                        }
                     }
                 }
             }
@@ -513,157 +558,6 @@ internal fun VoiceSettingsPage(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun TerminalKeysSettingsPage(
-    settings: UserSettings,
-    onUpdate: ((UserSettings) -> UserSettings) -> Unit,
-) {
-    val isDefault = settings.termKeys == TermKeysLayout()
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        item(key = "preview") {
-            SettingsSectionHeader(title = "Key Bar Preview")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                color = SheprdColors.TerminalBackground,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TerminalPreviewRow(
-                        label = "TOP ROW",
-                        keys = settings.termKeys.top,
-                        emptyHint = "No keys selected",
-                    )
-                    TerminalPreviewRow(
-                        label = "BOTTOM ROW",
-                        keys = settings.termKeys.bottom,
-                        emptyHint = "Empty",
-                    )
-                }
-            }
-        }
-
-        item(key = "picker") {
-            SettingsSectionHeader(
-                title = "Top Row Keys",
-                trailing = "${settings.termKeys.top.size} active",
-            )
-            SettingsCardItem(position = SettingsItemPosition.SINGLE) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Tap keys below to add or remove them from the top terminal accessory row.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        TermKeysLayout.allAvailable.forEach { spec ->
-                            val selected = settings.termKeys.top.any { it.id == spec.id }
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    onUpdate { s ->
-                                        val nextTop = if (selected) {
-                                            s.termKeys.top.filterNot { it.id == spec.id }
-                                        } else {
-                                            s.termKeys.top + spec
-                                        }
-                                        s.copy(termKeys = s.termKeys.copy(top = nextTop))
-                                    }
-                                },
-                                leadingIcon = if (selected) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else {
-                                    null
-                                },
-                                label = { Text(spec.label, fontFamily = FontFamily.Monospace) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "reset") {
-            Spacer(Modifier.height(14.dp))
-            OutlinedButton(
-                enabled = !isDefault,
-                onClick = { onUpdate { it.copy(termKeys = TermKeysLayout()) } },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Reset to Defaults")
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-    }
-}
-
-@Composable
-private fun TerminalPreviewRow(
-    label: String,
-    keys: List<TermKeySpec>,
-    emptyHint: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = SheprdColors.TerminalForeground.copy(alpha = 0.55f),
-            fontFamily = FontFamily.Monospace,
-        )
-        if (keys.isEmpty()) {
-            Text(
-                text = emptyHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = SheprdColors.TerminalForeground.copy(alpha = 0.45f),
-            )
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                keys.forEach { key ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SheprdColors.TerminalSurface)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = key.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (key.stickyModifier) SheprdColors.StatusWorking else SheprdColors.TerminalForeground,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 internal fun SoundsSettingsPage(
     settings: UserSettings,
@@ -722,7 +616,12 @@ internal fun PrivacySettingsPage(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var cacheBytes by remember { mutableStateOf(fleet.repository.cacheSizeBytes()) }
+    val cache = fleet.repository.cache
+    var size by remember(cache) { mutableStateOf<MobileCache.Size?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(cache) { size = withContext(Dispatchers.IO) { cache.size() } }
+    val bytes = size
+    fun format(value: Long) = Formatter.formatShortFileSize(context, value)
     var authError by remember { mutableStateOf<String?>(null) }
     var clearedJustNow by remember { mutableStateOf(false) }
 
@@ -793,18 +692,22 @@ internal fun PrivacySettingsPage(
                             SettingsIconTile(icon = Icons.Rounded.Storage, tint = SettingsAccents.TerminalKeys)
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "Cached Chats & Lists",
+                                    text = "Local Cache",
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = if (clearedJustNow) "Cache cleared" else "Speeds up launch before computers reconnect.",
+                                    text = when {
+                                        bytes == null -> "Measuring cache…"
+                                        clearedJustNow && bytes.total == 0L -> "Cache cleared"
+                                        else -> "Downloads ${format(bytes.downloads)}\nPreviews ${format(bytes.previews)}\nLists ${format(bytes.lists)}"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (clearedJustNow) SheprdColors.StatusIdle else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (clearedJustNow && bytes?.total == 0L) SheprdColors.StatusIdle else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             SettingsStatusPill(
-                                text = Formatter.formatShortFileSize(context, cacheBytes),
+                                text = bytes?.let { format(it.total) } ?: "…",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 monospace = true,
                             )
@@ -818,11 +721,20 @@ internal fun PrivacySettingsPage(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
                         FilledTonalButton(
-                            enabled = cacheBytes > 0L,
+                            enabled = !clearing && bytes != null && bytes.total > 0L,
                             onClick = {
-                                fleet.clearCache()
-                                cacheBytes = fleet.repository.cacheSizeBytes()
-                                clearedJustNow = true
+                                clearing = true
+                                scope.launch {
+                                    try {
+                                        size = withContext(Dispatchers.IO) {
+                                            fleet.clearCache()
+                                            cache.size()
+                                        }
+                                        clearedJustNow = true
+                                    } finally {
+                                        clearing = false
+                                    }
+                                }
                             },
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -833,7 +745,11 @@ internal fun PrivacySettingsPage(
                         ) {
                             Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (cacheBytes > 0L) "Clear Cached Data" else "Cache is Empty")
+                            Text(when {
+                                clearing -> "Clearing cache…"
+                                bytes?.total == 0L -> "Cache is Empty"
+                                else -> "Clear Cached Data"
+                            })
                         }
                     }
                 }

@@ -6,16 +6,25 @@
 use crate::{
     RouteId,
     bucket::Outcome,
-    hub::{
-        Accepted, DialRefusal, Hub, ListenRefusal, Registration, Session,
-        snapshots::{DeleteOutcome, StaticReservation},
-    },
-    metrics::{Dial, Listen, Offense},
+    hub::{Accepted, DialRefusal, Hub, ListenRefusal, Registration, Session, Waiting},
+    metrics::{AuthFailure, Dial, Fault, Listen, Offense, RateLimited, Refusal, Stage},
     route::prove,
-    wire::{DeleteToken, InvitationId, Key, Message, Status},
+    wire::{Key, Message, Status},
+};
+#[cfg(feature = "quic-server")]
+use crate::{
+    hub::snapshots::{DeleteOutcome, StaticReservation},
+    wire::{DeleteToken, InvitationId},
 };
 use std::{net::IpAddr, sync::Arc, time::Duration};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
+
+fn warn_proof() {
+    static WARN: std::sync::Once = std::sync::Once::new();
+    WARN.call_once(|| {
+        tracing::warn!("proof refused; check --public-host against the name WebSocket clients sign")
+    });
+}
 
 /// Checks a listen request: the address's rate, the token, and the proof
 /// over `signed`; then registers the listener. `token` is empty when none
@@ -41,21 +50,30 @@ pub fn listen(
         return Err(refuse(Status::Limited, Listen::Limited, offense));
     }
     let Some(admitted) = hub.access.admit((!token.is_empty()).then_some(token)) else {
-        let offense = Some(Offense::BadProof);
-        return Err(refuse(Status::Forbidden, Listen::Forbidden, offense));
+        hub.metrics.signals.auth_failed(AuthFailure::ListenToken);
+        return Err(refuse(Status::Forbidden, Listen::Forbidden, None));
     };
     let Ok(route) = prove(key, signature, signed) else {
-        let offense = Some(Offense::BadProof);
-        return Err(refuse(Status::Refused, Listen::BadProof, offense));
+        warn_proof();
+        hub.metrics.signals.auth_failed(AuthFailure::ListenProof);
+        return Err(refuse(Status::Refused, Listen::BadProof, None));
     };
     let registration =
         hub.register_with(route, address, admitted)
             .map_err(|refusal| match refusal {
                 ListenRefusal::Banned | ListenRefusal::Full => {
+                    hub.metrics.signals.refused(match refusal {
+                        ListenRefusal::Banned => Refusal::Banned,
+                        _ => Refusal::ListenersTotal,
+                    });
                     refuse(Status::Full, Listen::Full, None)
                 }
-                ListenRefusal::Revoked => refuse(Status::Forbidden, Listen::Forbidden, None),
+                ListenRefusal::Revoked => {
+                    hub.metrics.signals.auth_failed(AuthFailure::ListenToken);
+                    refuse(Status::Forbidden, Listen::Forbidden, None)
+                }
                 ListenRefusal::TooMany => {
+                    hub.metrics.signals.refused(Refusal::ListenersPerAddress);
                     refuse(Status::TooMany, Listen::Full, Some(Offense::Limited))
                 }
             })?;
@@ -78,6 +96,9 @@ fn limited(outcome: Outcome) -> Option<Option<Offense>> {
 /// asks the relay to hold, unless it says too much too fast.
 pub fn apply(hub: &Arc<Hub>, registration: &Registration, message: Message) -> Status {
     if !registration.allow_message() {
+        hub.metrics
+            .signals
+            .rate_limited(RateLimited::ListenerMessage);
         hub.offend(registration.address, Offense::Limited);
         return Status::Limited;
     }
@@ -93,6 +114,9 @@ pub fn apply(hub: &Arc<Hub>, registration: &Registration, message: Message) -> S
             } else {
                 Status::TooMany
             }
+        }
+        Message::Invitation { .. } | Message::Card { .. } if !hub.share_viewer => {
+            Status::Unsupported
         }
         Message::Invitation {
             id,
@@ -132,8 +156,13 @@ pub async fn dial(
     signature: &[u8],
     signed: &[u8],
 ) -> Result<(Accepted, Session), Status> {
+    let arrived = Instant::now();
+    let signals = &hub.metrics.signals;
     let refuse = |status, outcome, offense: Option<Offense>| {
         hub.metrics.dial(outcome);
+        if outcome == Dial::Limited {
+            signals.rate_limited(RateLimited::Dial);
+        }
         if let Some(offense) = offense {
             hub.offend(address, offense);
         }
@@ -176,8 +205,9 @@ pub async fn dial(
         None => refuse(status, outcome, offense),
     };
     if prove(key, signature, signed).is_err() {
-        let offense = Some(Offense::BadProof);
-        return Err(unproven(Status::Offline, Dial::Unauthorized, offense));
+        warn_proof();
+        signals.auth_failed(AuthFailure::DialProof);
+        return Err(unproven(Status::Offline, Dial::Unauthorized, None));
     }
     let waiting = match hub.dial(route, *key, address) {
         Ok(Ok(waiting)) => {
@@ -195,6 +225,7 @@ pub async fn dial(
             return Err(unproven(Status::Offline, Dial::Offline, None));
         }
         Ok(Err(DialRefusal::Unauthorized)) => {
+            signals.auth_failed(AuthFailure::DialKey);
             return Err(unproven(Status::Offline, Dial::Unauthorized, None));
         }
         Ok(Err(DialRefusal::Busy)) => {
@@ -202,24 +233,82 @@ pub async fn dial(
         }
         Err(error) => {
             tracing::error!(error = ?error, "could not allocate a relay session id");
+            signals.fault(Fault::Random);
             return Err(unproven(Status::Busy, Dial::Busy, None));
         }
     };
+    settle(hub, waiting, arrived).await
+}
+
+/// Dials `route` for a webhook with the key its address stands for
+/// ([`crate::hooks`]), which the relay derived itself, so there is no proof
+/// to check. The session counts against the computer that asked for the
+/// webhook, never against the sender, whose address many computers share.
+/// What it carries is no transfer of the computer's: it did not send it.
+pub async fn deliver(
+    hub: &Arc<Hub>,
+    route: RouteId,
+    key: &Key,
+) -> Result<(Accepted, Session), Status> {
+    let arrived = Instant::now();
+    let refuse = |status, outcome| {
+        hub.metrics.dial(outcome);
+        status
+    };
+    let Some(address) = hub.naming(route, key) else {
+        return Err(refuse(Status::Offline, Dial::Offline));
+    };
+    match hub.dial(route, *key, address) {
+        Ok(Ok(mut waiting)) => {
+            waiting.slot.hook = true;
+            settle(hub, waiting, arrived).await
+        }
+        Ok(Err(DialRefusal::Busy)) => Err(refuse(Status::Busy, Dial::Busy)),
+        Ok(Err(DialRefusal::Offline | DialRefusal::Unauthorized)) => {
+            Err(refuse(Status::Offline, Dial::Offline))
+        }
+        Err(error) => {
+            tracing::error!(error = ?error, "could not allocate a relay session id");
+            hub.metrics.signals.fault(Fault::Random);
+            Err(refuse(Status::Busy, Dial::Busy))
+        }
+    }
+}
+
+/// Waits for the listener to take the dial `waiting`, which came at
+/// `arrived`, and opens its session if the key is still allowed.
+async fn settle(
+    hub: &Arc<Hub>,
+    waiting: Waiting,
+    arrived: Instant,
+) -> Result<(Accepted, Session), Status> {
+    let signals = &hub.metrics.signals;
+    let refuse = |status, outcome| {
+        hub.metrics.dial(outcome);
+        status
+    };
     let accepted = match timeout(hub.limits.accept_timeout, waiting.accepted).await {
         Ok(Ok(accepted)) => accepted,
-        Ok(Err(_)) | Err(_) => return Err(refuse(Status::Timeout, Dial::Timeout, None)),
+        Ok(Err(_)) => return Err(refuse(Status::Busy, Dial::Busy)),
+        Err(_) => {
+            signals.timed_out(Stage::Accept);
+            return Err(refuse(Status::Timeout, Dial::Timeout));
+        }
     };
     drop(waiting.pending);
     let Some(session) = hub.open(waiting.slot) else {
         // Revoked while it waited: the device may not know yet.
-        return Err(refuse(Status::Offline, Dial::Unauthorized, None));
+        signals.auth_failed(AuthFailure::DialKey);
+        return Err(refuse(Status::Offline, Dial::Unauthorized));
     };
     hub.metrics.dial(Dial::Spliced);
+    signals.session_ready(arrived.elapsed());
     Ok((accepted, session))
 }
 
 /// Validates a static snapshot publish header and reserves per-IP, wide-block,
 /// and global snapshot quota before reading the payload bytes.
+#[cfg(feature = "quic-server")]
 #[allow(clippy::too_many_arguments)]
 pub fn check_publish_static(
     hub: &Arc<Hub>,
@@ -242,7 +331,7 @@ pub fn check_publish_static(
         .admit((!token.is_empty()).then_some(token))
         .is_none()
     {
-        hub.offend(address, Offense::BadProof);
+        hub.metrics.signals.auth_failed(AuthFailure::ListenToken);
         return Err(Status::Forbidden);
     }
     let max_secs = hub.static_share_max_secs();
@@ -256,6 +345,7 @@ pub fn check_publish_static(
 
 /// Validates and performs an owner-authenticated early deletion of a static
 /// snapshot (and its card).
+#[cfg(feature = "quic-server")]
 pub fn delete_static(
     hub: &Arc<Hub>,
     address: IpAddr,
@@ -274,13 +364,14 @@ pub fn delete_static(
         .admit((!token.is_empty()).then_some(token))
         .is_none()
     {
-        hub.offend(address, Offense::BadProof);
+        hub.metrics.signals.auth_failed(AuthFailure::ListenToken);
         return Status::Forbidden;
     }
     match hub.delete_static(id, delete_token) {
         DeleteOutcome::Deleted => Status::Ok,
         DeleteOutcome::NotFound => Status::Offline,
         DeleteOutcome::Denied => {
+            hub.metrics.signals.auth_failed(AuthFailure::DeleteToken);
             hub.offend(address, Offense::BadProof);
             Status::Refused
         }

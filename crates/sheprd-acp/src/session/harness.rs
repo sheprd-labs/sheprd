@@ -289,9 +289,35 @@ impl<R: FnMut(Update)> Session<R> {
         self.switch(agent, vec![agent], true);
     }
 
+    pub(super) fn replace_snapshot(&mut self) {
+        // A new epoch: no client's cursor or logged change applies to the
+        // new transcript, so every client replaces what it holds.
+        let cursor = Cursor::new_epoch();
+        self.epoch = cursor.epoch;
+        self.seq = cursor.seq;
+        self.entry_seqs.clear();
+        self.log.clear();
+        self.log_bytes = 0;
+        let snapshot = ServerMessage::Snapshot {
+            cursor,
+            transcript: Box::new(self.transcript.clone()),
+        };
+        let before = self.remote_clients();
+        self.subscribers
+            .retain(|subscriber| subscriber.outbox.try_send(snapshot.clone()).is_ok());
+        if self.remote_clients() != before {
+            self.emit(Change::Clients {
+                count: self.remote_clients(),
+            });
+        }
+    }
+
     /// Hands the conversation to `agent`; `restart` when it is the one
     /// that held it, started again after it exited.
     fn switch(&mut self, agent: Agent, available: Vec<Agent>, restart: bool) {
+        if !restart || self.idle.waking.is_none() {
+            self.idle.switched();
+        }
         self.pending_switch = None;
         self.pending_model = None;
         let leaving = self
@@ -305,8 +331,9 @@ impl<R: FnMut(Update)> Session<R> {
         // An agent that exited before the conversation reached it is
         // started again as it was: with the session it was asked to
         // continue, if any, and as strictly.
+        self.end_agent_text();
         let replay = self.loading.take();
-        if !restart || self.thread.started() {
+        if !restart || (self.thread.started() && self.idle.waking.is_none()) {
             self.keep_switched(agent);
             let resume = self
                 .thread
@@ -318,6 +345,7 @@ impl<R: FnMut(Update)> Session<R> {
         } else if let Some(replay) = replay {
             // The session it was loading replays again from the start.
             self.transcript.entries.retain(|entry| !replay.holds(entry));
+            self.totals = super::totals::Totals::of(&self.transcript.entries);
         }
         // Nothing the old agent opened or asked carries over; its answers
         // still on their way are told apart by the new id.
@@ -336,12 +364,13 @@ impl<R: FnMut(Update)> Session<R> {
         self.hook_steer.reset(false);
         // Prompts sent to the old agent go to the new one afresh, with the
         // conversation it is handed.
-        self.steering.clear();
+        self.keep_prepared(|_| false);
         self.legacy_model_option = false;
         self.cancel_sign_in();
         self.pending.clear();
         self.pictures = super::pictures::Pictures::default();
         self.ready = false;
+        self.recovery.clear();
         self.turn = None;
         self.watchdog.clear();
         // The agent started again keeps its name and launch settings.
@@ -354,11 +383,24 @@ impl<R: FnMut(Update)> Session<R> {
         }
 
         let mut transcript = Transcript::new(self.config.agent.clone());
+        // Guarded delivery belongs to the chat program, not the agent process.
+        transcript.prompt_delivery_v1 = self.transcript.prompt_delivery_v1;
+        transcript.runs_commands = self.transcript.runs_commands;
+        self.inbox = super::inbox::Local::default();
+        transcript.inbox = Some(
+            self.transcript
+                .inbox
+                .unwrap_or_default()
+                .reset(uuid::Uuid::new_v4(), 0),
+        );
         transcript.auto_accept = self.transcript.auto_accept;
         transcript.clients = self.transcript.clients;
         // What the person is typing stays in their composers.
         transcript.draft = self.transcript.draft.take();
         // The conversation stays; what the old agent alone held does not.
+        transcript.creator = self.transcript.creator.take();
+        transcript.creator_thread = self.transcript.creator_thread.take();
+        transcript.briefs = std::mem::take(&mut self.transcript.briefs);
         transcript.entries = std::mem::take(&mut self.transcript.entries);
         transcript.truncated = self.transcript.truncated;
         transcript.thread = self.transcript.thread.take();
@@ -395,26 +437,7 @@ impl<R: FnMut(Update)> Session<R> {
             self.config.settings = None;
         }
 
-        // A new epoch: no client's cursor or logged change applies to the
-        // new transcript, so every client replaces what it holds.
-        let cursor = Cursor::new_epoch();
-        self.epoch = cursor.epoch;
-        self.seq = cursor.seq;
-        self.entry_seqs.clear();
-        self.log.clear();
-        self.log_bytes = 0;
-        let snapshot = ServerMessage::Snapshot {
-            cursor,
-            transcript: Box::new(self.transcript.clone()),
-        };
-        let before = self.remote_clients();
-        self.subscribers
-            .retain(|subscriber| subscriber.outbox.try_send(snapshot.clone()).is_ok());
-        if self.remote_clients() != before {
-            self.emit(Change::Clients {
-                count: self.remote_clients(),
-            });
-        }
+        self.replace_snapshot();
         self.thread_changed();
         if restart {
             let notice = self.projector.notice(

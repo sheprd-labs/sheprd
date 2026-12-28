@@ -6,6 +6,7 @@
 //! auto_accept = false # opt in to allow permission requests in attached chats
 //! auto_convert = false
 //! auto_rename_spaces = false
+//! device_view = "button" # "button", "auto", or "off"
 //! glide = true
 //! launcher = "plus"
 //! layout = "cards"
@@ -14,8 +15,10 @@
 //! pi_program = "pi" # the pi-family program a Pi chat starts: "pi", "pi-bolt", or "pig"
 //! code_line_numbers = false
 //! code_stripes = false
+//! link_previews = true # fetch the social card of links an agent shares, for the rail
 //! component_look = "auto" # or "quiet", "card", "tiles", "instrument" for every agent card
 //! render_html = "always" # "always", "never", or "default" (a card)
+//! usage_suggestions = true
 //! wrap_code = false
 //! wizz_shake = 30 # percent; 0 holds the chat still when an agent asks for attention
 //! long_paste_as_file = true
@@ -80,6 +83,26 @@ pub use look::ComponentLook;
 pub use rail::ChatRailMode;
 pub use sheprd_chat_protocol::PiProgram;
 
+/// How desktop chats offer a live screen after detecting device commands.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceView {
+    #[default]
+    Button,
+    Auto,
+    Off,
+}
+
+impl DeviceView {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Button => "button",
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Variables kept, and the bytes their names and values take together, so
 /// a `tab.create` request stays small.
 pub(crate) const MAX_ENV: usize = 64;
@@ -95,7 +118,10 @@ pub(crate) const MAX_WIZZ_SHAKE: u8 = 100;
 /// A nudge that reads at a glance without throwing the text around.
 pub(crate) const DEFAULT_WIZZ_SHAKE: u8 = 30;
 /// Names the app sets itself, which the table may not replace.
-const RESERVED: [&str; 2] = [
+const RESERVED: [&str; 5] = [
+    sheprd_chat_protocol::EndpointId::CREATOR_ENV,
+    sheprd_chat_protocol::EndpointId::CREATOR_THREAD_ENV,
+    sheprd_chat_protocol::EndpointId::TASK_ENV,
     crate::chat::PROGRAM_ENV,
     sheprd_chat_protocol::PI_PROGRAM_ENV,
 ];
@@ -120,8 +146,12 @@ pub struct ChatConfig {
     pub code_line_numbers: bool,
     /// Code blocks alternate their lines' background.
     pub code_stripes: bool,
+    /// The rail's Shared here fetches the social card (`og:image`) of the
+    /// links a chat shares, from public sites only.
+    pub link_previews: bool,
     /// Which look the cards agents draw in messages take.
     pub component_look: ComponentLook,
+    pub device_view: DeviceView,
     pub env: BTreeMap<String, String>,
     pub glide: bool,
     /// Allow urgent agent alerts (such as YubiKey prompts) to float above all apps and Spaces.
@@ -149,6 +179,8 @@ pub struct ChatConfig {
     pub render_existing: bool,
     /// How an agent's HTML fence starts out.
     pub render_html: HtmlRender,
+    /// Use plan usage to pick a new chat's agent and suggest switches in the composer.
+    pub usage_suggestions: bool,
     /// Code blocks wrap long lines unless a block's own button says otherwise.
     pub wrap_code: bool,
     /// How far a `::wizz` shakes the chat, in percent of the widest shake.
@@ -197,7 +229,9 @@ impl Default for ChatConfig {
             auto_rename_spaces: false,
             code_line_numbers: false,
             code_stripes: false,
+            link_previews: true,
             component_look: ComponentLook::default(),
+            device_view: DeviceView::default(),
             env: BTreeMap::new(),
             glide: false,
             global_modals: true,
@@ -212,6 +246,7 @@ impl Default for ChatConfig {
             rail_starts_open: true,
             render_existing: false,
             render_html: HtmlRender::default(),
+            usage_suggestions: true,
             wrap_code: false,
             wizz_shake: DEFAULT_WIZZ_SHAKE,
             long_paste_as_file: true,

@@ -1,6 +1,12 @@
 use super::*;
 use std::process::Command;
 
+/// The app's snapshot, with time for Git on a busy machine: what it reads is
+/// tested here, not how fast.
+fn snapshot(scope: &str, wanted: &str, directory: &str) -> Value {
+    super::snapshot(scope, wanted, directory, Duration::from_secs(60))
+}
+
 #[test]
 fn numstat_ignores_git_warnings_before_the_first_record() {
     let counts = parse_counts("warning: LF will be replaced by CRLF\n2\t1\tREADME.md\0");
@@ -43,6 +49,8 @@ fn files_show_numstat_for_a_repository_nested_in_the_focused_folder() -> anyhow:
                 "user.name=Sheprd test",
                 "-c",
                 "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
             ]);
         }
         let output = command.args(args).output()?;
@@ -100,6 +108,8 @@ fn files_use_the_browsed_repository_even_when_git_selects_another() -> anyhow::R
                     "user.name=Sheprd test",
                     "-c",
                     "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
                     "commit",
                     "-m",
                     "initial"
@@ -150,6 +160,8 @@ fn files_keep_counts_beyond_the_shortened_change_list() -> anyhow::Result<()> {
                 "user.name=Sheprd test",
                 "-c",
                 "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "-qm",
                 "initial"
@@ -238,6 +250,8 @@ fn files_report_git_status_ignored_flags_and_rolled_up_folder_status() -> anyhow
                 "user.name=Sheprd test",
                 "-c",
                 "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
                 "commit",
                 "-qm",
                 "initial",

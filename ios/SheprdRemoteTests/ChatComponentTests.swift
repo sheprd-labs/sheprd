@@ -7,7 +7,7 @@ import XCTest
 /// `design/components/fixtures`, which the desktop and Android replay too.
 @MainActor
 final class ChatComponentTests: XCTestCase {
-    private static let names = ["merge", "kit", "nothing"]
+    private static let names = ["merge", "kit", "nothing", "shell"]
     private var fixtures: URL {
         URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "design/components/fixtures")
@@ -71,6 +71,17 @@ final class ChatComponentTests: XCTestCase {
         }
     }
 
+    func testAButtonRunsTheCommandItShows() async throws {
+        let components = ChatComponents()
+        let component = components.component("md/1/0", source: try source("shell"))
+        let workspace = try await settled(component)
+        workspace.send(.fields(["shell": .string("just test")]), to: Workspace.shell)
+        try await settled(component)
+        XCTAssertNil(component.problem)
+        XCTAssertEqual(components.takeLines(), ["just test"])
+        XCTAssertEqual(components.results, [])
+    }
+
     func testATapPutsItsResultInTheMessageBox() async throws {
         let components = ChatComponents()
         let component = components.component("md/1/0", source: try source("merge"))
@@ -95,10 +106,10 @@ final class ChatComponentTests: XCTestCase {
     func testOneTapSendsOneResult() async throws {
         let components = ChatComponents()
         let component = components.component("a", source: """
-            return herdr.mod {
+            return sheprd.mod {
               init = function() return {} end,
-              update = function(state, msg) return state, { herdr.send(msg), herdr.send("again") } end,
-              view = function() return require("@herdr/ui").text("x") end,
+              update = function(state, msg) return state, { sheprd.send(msg), sheprd.send("again") } end,
+              view = function() return require("@sheprd/ui").text("x") end,
             }
             """)
         let workspace = try await settled(component)
@@ -109,14 +120,14 @@ final class ChatComponentTests: XCTestCase {
     }
 
     private let ticking = """
-        return herdr.mod {
+        return sheprd.mod {
           init = function() return { n = 0 } end,
           update = function(state, msg)
-            if msg == "go" then return state, { herdr.timer(1, "tick"), herdr.timer(1, "tick") } end
+            if msg == "go" then return state, { sheprd.timer(1, "tick"), sheprd.timer(1, "tick") } end
             state.n += 1
-            return state, { herdr.send("unasked") }
+            return state, { sheprd.send("unasked") }
           end,
-          view = function(state) return require("@herdr/ui").text("n" .. state.n) end,
+          view = function(state) return require("@sheprd/ui").text("n" .. state.n) end,
         }
         """
 
@@ -166,7 +177,7 @@ final class ChatComponentTests: XCTestCase {
     func testTimersCannotKeepItRunning() async throws {
         let components = ChatComponents()
         let component = components.component("a", source: """
-            return herdr.mod {
+            return sheprd.mod {
               init = function() return { n = 0 } end,
               update = function(state, msg)
                 if msg ~= "look" then
@@ -174,9 +185,9 @@ final class ChatComponentTests: XCTestCase {
                   state.n += 1
                   for _ = 1, 1500 do text:upper() end
                 end
-                return state, { herdr.timer(1, "tick") }
+                return state, { sheprd.timer(1, "tick") }
               end,
-              view = function(state) return require("@herdr/ui").text("n" .. state.n) end,
+              view = function(state) return require("@sheprd/ui").text("n" .. state.n) end,
             }
             """)
         let workspace = try await settled(component)
@@ -211,11 +222,11 @@ final class ChatComponentTests: XCTestCase {
     func testWhatItMayNotDoSaysWhy() async throws {
         let components = ChatComponents()
         let refused = [
-            ("return herdr.mod {", "main.luau"),
+            ("return sheprd.mod {", "main.luau"),
             ("while true do end", "endless loop"),
             ("while true do pcall(function() while true do end end) end", "endless loop"),
             ("local t = {} for i = 1, 1e6 do t[i] = string.rep('x', 1000) .. i end", "memory"),
-            ("return herdr.mod { view = function() return { type = 'screen' } end }", "view"),
+            ("return sheprd.mod { view = function() return { type = 'screen' } end }", "view"),
             ("mod.list = nil", "nil"),
         ]
         for (index, (source, says)) in refused.enumerated() {

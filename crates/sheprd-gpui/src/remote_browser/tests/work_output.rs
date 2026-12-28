@@ -153,13 +153,37 @@ fn remote_worktree_creations_decode_as_the_apps_own() {
     use crate::control::protocol::work::{WorkOp, remote};
     use sheprd_backend::WorktreeBackend;
     let create = |branch: Option<&str>, backend, base: Option<&str>, yes| WorkOp::KeptCreate {
+        host: None,
+        agent: None,
+        prompt: None,
         branch: branch.map(str::to_owned),
         backend,
         base: base.map(str::to_owned),
+        cwd: None,
         yes,
     };
     for (args, expected) in [
         (&["worktree", "create"][..], create(None, None, None, false)),
+        (
+            &[
+                "worktree",
+                "create",
+                "--agent=codex",
+                "--prompt",
+                "check tests",
+                "--yes",
+            ],
+            WorkOp::KeptCreate {
+                host: None,
+                agent: Some("codex".into()),
+                prompt: Some("check tests".into()),
+                branch: None,
+                backend: None,
+                base: None,
+                cwd: None,
+                yes: true,
+            },
+        ),
         (
             &["worktree", "create", "feature", "--yes"],
             create(Some("feature"), None, None, true),
@@ -180,18 +204,185 @@ fn remote_worktree_creations_decode_as_the_apps_own() {
         let text = request(args).unwrap();
         let decoded = remote::Request::decode(&text).unwrap();
         assert_eq!(decoded.operation, expected, "{args:?}");
+        let expected_wait = if !args.contains(&"--yes") {
+            0
+        } else if args.contains(&"--agent=codex") {
+            600
+        } else {
+            120
+        };
+        assert_eq!(decoded.operation.wait_seconds(), expected_wait, "{args:?}");
+        let program = format!(
+            "{}\nprint(wait_seconds(json.loads({text:?})['operation']))",
+            include_str!("../../remote_work/shim.py")
+                .replace("if __name__ == \"__main__\":", "if False:")
+        );
+        let shim = Command::new("python3")
+            .args(["-I", "-c", &program])
+            .output()
+            .unwrap();
+        assert!(shim.status.success());
         assert_eq!(
-            decoded.operation.wait_seconds() > 0,
-            args.contains(&"--yes"),
-            "{args:?}"
+            String::from_utf8(shim.stdout).unwrap().trim(),
+            expected_wait.max(30).to_string()
         );
     }
+    let text = request(&[
+        "worktree",
+        "create",
+        "--yes",
+        "--cwd=/src/other",
+        "--base",
+        "origin/main",
+    ])
+    .unwrap();
+    assert_eq!(
+        remote::Request::decode(&text).unwrap().operation,
+        WorkOp::KeptCreate {
+            host: None,
+            agent: None,
+            prompt: None,
+            branch: None,
+            backend: None,
+            base: Some("origin/main".into()),
+            cwd: Some("/src/other".into()),
+            yes: true,
+        }
+    );
     for args in [
-        &["worktree", "create", "--backend", "screen"][..],
+        &["worktree", "create", "--cwd"][..],
+        &["worktree", "create", "--backend", "screen"],
         &["worktree", "create", "--backend"],
         &["worktree", "create", "--force"],
         &["worktree", "create", "a", "b"],
     ] {
         assert!(request(args).is_err(), "{args:?}");
     }
+    // Another host is named only from a terminal on the desktop.
+    let refused = request(&["worktree", "create", "x", "--yes", "--host", "studio"]).unwrap_err();
+    assert!(refused.contains("--host works only"), "{refused}");
+}
+
+/// An SSH host's agent marks and unmarks its own space as a local one does.
+#[test]
+fn remote_space_renames_decode_as_the_apps_own() {
+    use crate::control::protocol::work::{SpaceNaming, WorkOp, remote};
+    for (args, naming) in [
+        (
+            &["space", "rename", "Fix login"][..],
+            SpaceNaming::Label("Fix login".into()),
+        ),
+        (
+            &["space", "rename", "--prefix", "auto: "],
+            SpaceNaming::Prefix("auto: ".into()),
+        ),
+        (
+            &["space", "rename", "--remove-prefix=auto: "],
+            SpaceNaming::RemovePrefix("auto: ".into()),
+        ),
+    ] {
+        let decoded = remote::Request::decode(&request(args).unwrap()).unwrap();
+        assert_eq!(decoded.operation, WorkOp::SpaceRename { naming });
+    }
+    for args in [
+        &["space", "rename"][..],
+        &["space", "rename", " "],
+        &["space", "rename", "a", "b"],
+        &["space", "rename", "a", "--prefix", "b"],
+        &["space", "rename", "--prefix"],
+        &["space", "list"],
+    ] {
+        assert!(request(args).is_err(), "{args:?}");
+    }
+    let (status, text) = output(
+        r#"{"status":"work","reply":{"kind":"space_renamed","space":{"workspace":"space-1","label":"auto: fix","previous":"fix"}}}"#,
+    );
+    assert_eq!((status, text.trim()), (0, "space-1\tauto: fix"));
+}
+
+/// What the shim sends for `arguments`, how long it waits, or its refusal.
+fn sent_for(arguments: &str) -> (i32, String) {
+    let program = format!(
+        "{}\nimport json\ntry:\n    asked = json.loads(parse({arguments:?}.split())[0])['operation']\n    print(json.dumps(asked, sort_keys=True), wait_seconds(asked))\nexcept ValueError as error:\n    print(error)\n    sys.exit(2)\n",
+        include_str!("../../remote_work/shim.py")
+            .replace("if __name__ == \"__main__\":", "if False:")
+    );
+    let result = Command::new("python3")
+        .args(["-I", "-c", &program])
+        .output()
+        .unwrap();
+    (
+        result.status.code().unwrap(),
+        String::from_utf8(result.stdout).unwrap().trim().to_owned(),
+    )
+}
+
+#[test]
+fn remote_teleport_takes_the_forms_of_the_full_cli() {
+    for (arguments, sent) in [
+        (
+            "teleport --to box",
+            r#"{"host": "box", "op": "teleport"} 30"#,
+        ),
+        (
+            "teleport --to auto --when-idle --yes",
+            r#"{"op": "teleport_auto", "when_idle": true, "yes": true} 45"#,
+        ),
+        (
+            "teleport --dry-run --to=box",
+            r#"{"dry_run": true, "host": "box", "op": "teleport_auto"} 45"#,
+        ),
+        ("teleport --to auto", r#"{"op": "teleport_auto"} 45"#),
+        ("teleport status", r#"{"op": "teleport_status"} 30"#),
+        ("teleport cancel", r#"{"op": "teleport_cancel"} 30"#),
+    ] {
+        assert_eq!(sent_for(arguments), (0, sent.to_owned()), "{arguments}");
+        // The app reads exactly that.
+        let (operation, _) = sent.rsplit_once(' ').unwrap();
+        serde_json::from_str::<crate::control::protocol::work::WorkOp>(operation).unwrap();
+    }
+    for refused in [
+        "teleport",
+        "teleport --yes",
+        "teleport --to auto --when-idle",
+        "teleport --to box --to farm",
+        "teleport other --to auto --yes",
+    ] {
+        assert_eq!(sent_for(refused).0, 2, "{refused}");
+    }
+}
+
+#[test]
+fn remote_teleport_replies_read_as_in_the_full_cli() {
+    use crate::control::protocol::{
+        Response,
+        work::{Reply, TeleportDecision, TeleportMove, TeleportState},
+    };
+    let printed = |reply| output(&serde_json::to_string(&Response::Work { reply }).unwrap());
+    let (status, text) = printed(Reply::TeleportDecision {
+        decision: TeleportDecision {
+            from: "laptop".into(),
+            to: Some("box".into()),
+            reason: "it has room".into(),
+        },
+    });
+    assert_eq!(status, 0);
+    assert_eq!(text.trim(), "Would move from laptop to box: it has room");
+    let (status, text) = printed(Reply::TeleportMove {
+        moving: Some(TeleportMove {
+            worktree: "feature".into(),
+            from: "laptop".into(),
+            to: None,
+            state: TeleportState::Queued,
+            detail: None,
+            expires_in_seconds: Some(1799),
+        }),
+    });
+    assert_eq!(status, 0);
+    assert_eq!(
+        text.trim(),
+        "feature: queued to move from laptop to a less busy host (dropped in 30 min)"
+    );
+    let (status, _) = printed(Reply::TeleportMove { moving: None });
+    assert_eq!(status, 4);
 }

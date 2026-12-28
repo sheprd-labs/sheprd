@@ -254,7 +254,12 @@ fn native_fixture(fixture: Fixture) {
             log.contains("native paint probe \"sidebar-child\""),
             "{log}"
         );
-        assert!(log.contains("child label width: actual"), "{log}");
+        // A narrower sidebar also narrows the child's indent, so the label's
+        // left edge can be the first measure off.
+        assert!(
+            log.contains("child label width: actual") || log.contains("child label left: actual"),
+            "{log}"
+        );
         assert!(log.contains("expected"), "{log}");
         assert!(!log.contains("panicked at"), "{log}");
         assert!(!log.contains("SIDEBAR native PASS:"), "{log}");
@@ -293,6 +298,10 @@ fn run_fixture(fixture: &Fixture) -> Option<(ExitStatus, String)> {
     }
     if let Some(path) = std::env::var_os("HERDR_TEST_TRACES_CAPTURE") {
         command.env("HERDR_TEST_TRACES_CAPTURE", path);
+    }
+    // Captures only the Pods section, with its synthetic groups.
+    if let Some(flag) = std::env::var_os("HERDR_TEST_PODS_ONLY") {
+        command.env("HERDR_TEST_PODS_ONLY", flag);
     }
     if let Some(path) = std::env::var_os("HERDR_TEST_MEMORY_CAPTURE") {
         command.env("HERDR_TEST_MEMORY_CAPTURE", path);

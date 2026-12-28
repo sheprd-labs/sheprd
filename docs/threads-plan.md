@@ -139,8 +139,9 @@ field, as revision 2 did for `Change::Harnesses`.
   `EntryKind::Handoff`, which replaced the notice phase 2 pushed; older
   clients get that notice instead. `sheprd-acp --thread ID` continues a
   thread, and both restore paths (Herdr 1's typed line, Herdr 2's recovery
-  relaunch) pass it. The remote control daemon still reads revision 4, so
-  phones keep seeing notices until phase 6.
+  relaunch) pass it. The remote control daemon reads revision 5 so it can
+  identify the saved thread for [a move](chat-continuation.md). It keeps
+  thread metadata on the host and sends phones the same notices as before.
 
 - `thread_read` (`feat/threads-read`): `sheprd-acp thread-mcp --thread ID`
   serves `thread_read` and `thread_search` over `crates/sheprd-mcp`, reading
@@ -187,8 +188,8 @@ Each phase is its own pull request.
 
 ## Not in scope
 
-- Moving a thread between hosts. Teleport already moves the worktree and
-  its agents; carrying thread records with it is a follow-up there.
+- Moving a thread between hosts. Teleport does that, with the worktree
+  ([session continuity](teleport-sessions.md#sheprd-chats)).
 - Picking the model by plan usage (separate from picking the agent).
 - An LLM-written summary as the handoff.
 

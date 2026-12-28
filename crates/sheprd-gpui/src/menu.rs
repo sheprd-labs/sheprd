@@ -22,6 +22,7 @@ pub(crate) mod gitlab;
 pub(crate) mod lock_inspect;
 mod lock_unlock;
 mod mute;
+mod new_space;
 mod open_checkout;
 mod open_link;
 mod overview_reply;
@@ -35,6 +36,7 @@ mod sessions;
 mod settings;
 mod shortcut_editor;
 mod space_automations;
+mod space_group;
 #[cfg(all(feature = "integration-test", target_os = "linux"))]
 pub(crate) use shortcut_editor::verify_native as verify_shortcut_editor;
 mod state;
@@ -45,9 +47,13 @@ mod workspace;
 mod workspace_close;
 pub(crate) mod worktree_backend;
 mod worktree_base;
+mod worktree_draft;
+mod worktree_hosted;
 mod worktree_note;
 mod worktree_open;
+mod worktree_prompt;
 mod worktree_render;
+mod worktree_review;
 mod worktree_shortcut;
 mod worktree_source;
 #[cfg(test)]
@@ -70,15 +76,17 @@ mod worktree_open_tests;
 #[cfg(test)]
 mod worktree_tests;
 
+pub(crate) use github::UnusedSignIn;
 #[cfg(test)]
-pub(crate) use github::AdditionalAccount;
+pub(crate) use github::{AdditionalAccount, SignIn};
 #[cfg(any(not(target_os = "macos"), test, feature = "integration-test"))]
 pub(crate) use state::Cover;
 pub(crate) use {
     colors::{accent, danger, online, teleported, tint},
     page::{Page, WorkspaceAction},
     pr::snapshot_workspace_input,
-    state::{MenuState, Removal},
+    state::{KeptRemoval, MenuState, Removal},
+    teleport::{Checkout, core_tabs},
     version_mismatch::Notice as VersionNotice,
     workspace::{
         Creations, KeptAnswer, KeptCreated, KeptDone, KeptNotMade, SpaceCreationClaim,

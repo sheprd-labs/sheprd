@@ -45,6 +45,15 @@ fn without_the_flag_nothing_happens() {
 }
 
 #[test]
+fn a_plain_launch_outside_a_demo_profile_is_not_the_demo() {
+    // The demo app is started without arguments; only its profile's
+    // environment makes a bare launch the demo.
+    assert!(std::env::var_os(profile::VARIABLE).is_none());
+    let mut args = Vec::new();
+    assert!(enter(&mut args).is_none());
+}
+
+#[test]
 fn a_profile_whose_socket_is_elsewhere_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let profile = Profile::new(dir.path().to_owned());
@@ -148,4 +157,44 @@ fn explicit_profiles_resolve_relative_paths_and_appear_in_profiles_list() {
         listed.iter().any(|p| p.root() == external_root),
         "external profile must be discovered by demo::profiles()"
     );
+}
+
+#[test]
+fn demo_webhooks_change_in_memory() {
+    use sheprd_automation::report::{RepoConnections, RepoWebhooks, WebhookOwner};
+    let status = || -> RepoConnections {
+        serde_json::from_slice(&automations::run(&["hooks", "github", "status", "--json"])).unwrap()
+    };
+    let list = |repo: &str| -> RepoWebhooks {
+        let args = ["hooks", "github", "list", "--repo", repo, "--json"];
+        serde_json::from_slice(&automations::run(&args)).unwrap()
+    };
+    assert_eq!(status().not_connected, ["acme/acme-web"]);
+    assert_eq!(list("acme/acme-api").hooks.len(), 4);
+
+    automations::run(&[
+        "hooks",
+        "github",
+        "connect",
+        "--repo",
+        "acme/acme-web",
+        "--yes",
+        "--json",
+    ]);
+    assert!(status().not_connected.is_empty());
+    let hook = list("acme/acme-web").hooks.remove(0);
+    assert_eq!(hook.owner, WebhookOwner::ThisComputer);
+    let id = hook.id.to_string();
+    automations::run(&[
+        "hooks",
+        "github",
+        "remove",
+        "--repo",
+        "acme/acme-web",
+        &id,
+        "--yes",
+        "--json",
+    ]);
+    assert_eq!(status().not_connected, ["acme/acme-web"]);
+    assert!(list("acme/acme-web").hooks.is_empty());
 }

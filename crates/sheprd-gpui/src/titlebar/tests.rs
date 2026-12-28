@@ -8,6 +8,7 @@ use gpui::{
 /// A signed-in fixture account's picture address, shown without loading it.
 pub(super) const AVATAR_URL: &str = "https://avatars.githubusercontent.com/u/1";
 
+mod in_bar;
 mod rate_limit;
 
 /// The fixture window with Herdr's tab bar at the bottom, so it keeps the
@@ -146,9 +147,25 @@ fn profile_slot_bounds_and_context_menu_do_not_start_auth(cx: &mut TestAppContex
         view.update(cx, |view, cx| {
             view.dismiss_menu(window, cx);
             view.menu.github = crate::github::Auth::connected_fixture();
-            view.open_profile(true, window, cx);
-            assert!(view.menu.github.connected());
-            assert!(!view.menu.github.busy());
+            cx.notify();
         })
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+    // A click opens Settings > Providers on GitHub, not the in-window menu,
+    // and leaves a connected account alone.
+    let bounds = cx.debug_bounds("titlebar-avatar").unwrap();
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.update(|_, cx| {
+        let view = view.read(cx);
+        assert_eq!(
+            view.menu.provider_settings_opened,
+            Some(crate::settings_window::ProviderTab::GitHub)
+        );
+        assert!(view.menu.page.is_none());
+        assert!(view.menu.github.connected());
+        assert!(!view.menu.github.busy());
     });
 }

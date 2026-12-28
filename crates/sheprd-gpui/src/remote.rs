@@ -11,8 +11,10 @@
 // i18n: migrated
 
 pub(crate) mod changes;
+pub(crate) mod continue_share;
 pub(crate) mod dialog;
 pub(crate) use dialog::{Tone as DialogTone, button as dialog_button};
+mod firewall_dialog;
 pub(crate) mod host_presence;
 pub(crate) mod host_pull_requests;
 pub(crate) mod host_push;
@@ -57,13 +59,14 @@ fn host(state_dir: PathBuf) -> crate::Result<service::Host> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    Ok(service::Host {
+    let host = service::Host {
         file: manager.file(&home, &config_home, &state_dir),
         manager,
         state_dir,
         program: crate::bundled::locate(service::PROGRAM),
         release: crate::RELEASE_BUILD.then(|| crate::APP_VERSION.to_owned()),
-    })
+    };
+    Ok(host.newer_install(&home).unwrap_or(host))
 }
 
 /// "Last seen 2 h ago · notifications on".

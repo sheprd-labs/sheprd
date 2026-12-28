@@ -7,17 +7,25 @@
 //! Pairing offers, borrowed GitHub tokens and approved voice accounts are
 //! sensitive. Device keys and session tokens stay in the daemon.
 
+pub use sheprd_chat_protocol::{SlashCommand, inbox};
 use sheprd_chat_protocol::{read_frame, write_frame};
+pub mod agent_rows;
 pub mod app_update;
+pub mod autopilot;
+pub mod browser_live;
 pub mod browser_tabs;
 pub mod changes;
 pub mod desktop;
+pub mod device_live;
+mod devices;
+pub use devices::{Device, DeviceId};
 pub mod displays;
 pub mod edited;
 pub mod favorites;
 pub mod fleet;
 pub mod github;
 pub mod host_relay;
+pub mod host_sharing;
 pub mod hosts;
 pub mod labels;
 pub mod layout;
@@ -28,6 +36,7 @@ pub mod pull_requests;
 pub mod push;
 pub mod read;
 pub mod recent_workspace;
+pub mod recommendations;
 pub mod relays;
 pub mod sharing;
 pub mod shortcuts;
@@ -136,6 +145,10 @@ pub fn request(address: &Path, request: &Request) -> Result<Response, Error> {
     }
 }
 
+/// How long a shared app's install link stays open on a relay after it is
+/// asked for, in seconds.
+pub const INSTALL_LINK_SECS: u64 = 60 * 60;
+
 /// A shared mobile app's install link, open on a relay for an hour: the
 /// page with its Install button, and the direct install URL (`itms-services`
 /// for iOS, `app.apk` for Android).
@@ -145,6 +158,11 @@ pub struct InstallLink {
     pub install: String,
     pub title: String,
     pub version: String,
+    /// When the relay closes the link, in seconds since the Unix epoch:
+    /// [`INSTALL_LINK_SECS`] after the daemon opened it. Older daemons
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<u64>,
 }
 
 /// A pairing in progress, named by the daemon.
@@ -152,16 +170,18 @@ pub struct InstallLink {
 #[serde(transparent)]
 pub struct PairingId(pub String);
 
-/// A paired device, named by the daemon.
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DeviceId(pub String);
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "request")]
 pub enum Request {
+    HostSharing(Box<host_sharing::Poll>),
     /// Whether the daemon runs, where it listens, and who is connected.
     Status,
+    /// Where webhooks stand. Not [`Self::Status`], which says Sheprd is open.
+    HooksAddress,
+    /// Recheck one phone-selected workspace immediately before a queued run.
+    VerifyAutomationSpace {
+        space: Box<sheprd_automation::report::ConfirmedSpace>,
+    },
     /// Starts a pairing, or rotates the token of the open one: the QR the
     /// dialog shows. Each call voids the previous token.
     Pair,
@@ -247,6 +267,18 @@ pub enum Request {
     },
     /// Long-polls up to [`ASK_WAIT`] for phones' on-demand live display frame requests.
     DisplayFrameAsks,
+    BrowserLiveAsk,
+    BrowserLiveAnswer {
+        boot: String,
+        id: changes::AskId,
+        answer: browser_live::Answer,
+    },
+    DeviceLiveAsk,
+    DeviceLiveAnswer {
+        boot: String,
+        id: changes::AskId,
+        answer: device_live::Answer,
+    },
     /// Sheprd's answer to a phone's [`displays::DisplayFrameAsk`].
     DisplayFrameAnswer {
         id: changes::AskId,
@@ -349,6 +381,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<read::Change>,
     },
+    /// This computer's agents as phones list them (`agent_rows`).
+    AgentRows,
     /// This computer's text shortcuts: offers Sheprd's copy, if any, and
     /// answers with the ones that stand (`shortcuts`).
     Shortcuts {
@@ -525,6 +559,9 @@ pub enum Request {
     /// Owner kill switch: stops every active share and closes guest streams
     /// without touching agents or paired phones.
     ShareStopAll,
+    /// The `sheprd modal secret` cards open in Sheprd, for phones to answer
+    /// (`vault::Offer`). An older daemon closes without answering.
+    SecretRequests(vault::Offer),
     /// A commit or tag to sign on a paired device (`signing`). An older
     /// daemon closes without answering.
     Signing(signing::Ask),
@@ -536,7 +573,14 @@ pub enum Request {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "response")]
 pub enum Response {
+    HostSharing {
+        ask: Option<host_sharing::Ask>,
+    },
     Status(Status),
+    /// `None` while webhooks are off.
+    HooksAddress {
+        state: Option<WebShareState>,
+    },
     /// An install link opened for a shared app.
     InstallLink(InstallLink),
     Offer(Offer),
@@ -588,10 +632,15 @@ pub enum Response {
     },
     Favorites(favorites::Favorites),
     Read(read::Unread),
+    AgentRows(agent_rows::AgentRows),
     Shortcuts(shortcuts::TextShortcuts),
     /// The relays the daemon listens on, its own and those shared with it.
     Relays {
         relays: Vec<String>,
+    },
+    /// Which of the offered secret requests phones answered.
+    SecretRequests {
+        answered: Vec<vault::Answered>,
     },
     AppUpdate {
         /// A phone asked to update since the last report. Taken by reading.
@@ -632,6 +681,12 @@ pub enum Response {
     ShareRelayInfo {
         relay: String,
         static_share_max_secs: Option<u32>,
+    },
+    BrowserLiveAsk {
+        ask: Option<Box<browser_live::Ask>>,
+    },
+    DeviceLiveAsk {
+        ask: Option<Box<device_live::Ask>>,
     },
     DisplayFrameAsks {
         asks: Vec<displays::DisplayFrameAsk>,
@@ -756,6 +811,10 @@ pub struct Status {
     /// leaves it out. Boxed, as it is rare and the status is kept by value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<Box<WebShareState>>,
+    /// Webhooks (`[remote] webhooks`), when they are on: the certificate's
+    /// state with the URL deliveries go under. An older daemon leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Box<WebShareState>>,
 }
 
 /// Where the web share stands (`docs/web-share-plan.md`): this computer's
@@ -779,6 +838,9 @@ pub enum WebShareState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
+    /// Webhooks only (`Status::hooks`): they reach this computer at `url`, on
+    /// the relay's own name, and the relay can read them on the way.
+    Relayed { url: String },
     /// The last attempt failed; another follows.
     Failed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +865,10 @@ pub struct RelayStatus {
     /// known from `/v1/info`; absent on older daemons or relays without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_share_max_secs: Option<u32>,
+    /// Whether the daemon listens there over WebSockets because QUIC, which
+    /// needs UDP, does not get through. An older daemon leaves it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub websocket: bool,
 }
 
 impl From<RelayState> for RelayStatus {
@@ -812,6 +878,7 @@ impl From<RelayState> for RelayStatus {
             state,
             token: false,
             static_share_max_secs: None,
+            websocket: false,
         }
     }
 }
@@ -925,49 +992,8 @@ pub enum PairingState {
     Expired,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Device {
-    pub id: DeviceId,
-    pub name: String,
-    /// Milliseconds since the Unix epoch.
-    pub created_ms: u64,
-    pub last_seen_ms: Option<u64>,
-    /// Whether it receives push notifications.
-    pub push: bool,
-    /// Whether it has a stream open now.
-    pub connected: bool,
-    /// Whether it may borrow this computer's GitHub sign-in (`github`).
-    #[serde(default = "yes")]
-    pub share_github: bool,
-    /// The computer that vouched for it, when another computer's user
-    /// allowed it (`hosts`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// The other hosts it was paired with from here, or may be.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub hosts: Vec<hosts::HostLink>,
-}
-
-/// Serde's default for a switch that is on unless said otherwise.
-fn yes() -> bool {
-    true
-}
-
-/// Whether a switch is on, so it is left out; serde passes a reference.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_yes(value: &bool) -> bool {
-    *value
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_no(value: &bool) -> bool {
-    !*value
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_zero(value: &usize) -> bool {
-    *value == 0
-}
+mod defaults;
+use defaults::{is_no, is_yes, is_zero, yes};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

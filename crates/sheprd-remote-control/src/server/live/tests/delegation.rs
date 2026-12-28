@@ -88,6 +88,7 @@ fn completion() -> Change {
         entry: Entry {
             id: EntryId(2),
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 ended_ms: Some(2000),
                 duration_ms: 1000,
                 end: TurnEnd::Done,
@@ -127,6 +128,7 @@ fn a_reserved_worker_and_its_native_calls_outlive_the_coordinator_turn() {
         call_id: "call-1".into(),
         detail: None,
         finished_ms: Some(1300),
+        hidden_steps: Vec::new(),
         kind: ActivityKind::Subagent,
         label: "Parent helper".into(),
         started_ms: 1050,

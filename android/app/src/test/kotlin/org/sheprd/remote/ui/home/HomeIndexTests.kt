@@ -47,6 +47,29 @@ class HomeIndexTests {
     }
 
     @Test
+    fun `recap follows needs you even when folded, or precedes other sections`() {
+        val needs = working.copy(id = "needs_you")
+        val index = HomeIndex(listOf(needs, idle), { true }, leading = 1, recap = true)
+        assertEquals(1, index.itemOf("header:needs_you"))
+        assertEquals(3, index.itemOf("header:idle"))
+        assertEquals(2, HomeIndex(listOf(idle), { false }, 1, true).itemOf("header:idle"))
+    }
+
+    @Test
+    fun `favorites stay above the recap and needs you still precedes it`() {
+        val favorites = AgentSort.Section("starred", "Favorites", listOf(row("fav")))
+        val recent = HomeIndex(listOf(favorites, idle.copy(id = "recent")), { false }, leading = 0, recap = true)
+        assertEquals("starred", recent.recapAfterSection)
+        assertEquals(0, recent.itemOf("header:starred"))
+        assertEquals(3, recent.itemOf("header:recent"))
+
+        val priority = HomeIndex(listOf(favorites, working.copy(id = "needs_you"), idle), { true }, leading = 0, recap = true)
+        assertEquals("needs_you", priority.recapAfterSection)
+        assertEquals(1, priority.itemOf("header:needs_you"))
+        assertEquals(3, priority.itemOf("header:idle"))
+    }
+
+    @Test
     fun `it shows from twelve open rows`() {
         assertTrue(HomeIndex(listOf(working, idle), { false }, leading = 0).isUseful)
         assertFalse(HomeIndex(listOf(working, idle), { it.id == "working" }, leading = 0).isUseful)

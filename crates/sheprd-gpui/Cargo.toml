@@ -31,21 +31,26 @@ gix.workspace                  = true
 # default features off, so no Luau is built here.
 sheprd-announcements.workspace  = true
 sheprd-automation.workspace     = true
+sheprd-bots.workspace           = true
 sheprd-chat-protocol.workspace  = true
 sheprd-backend.workspace        = true
 sheprd-client.workspace         = true
 sheprd-commands.workspace       = true
 sheprd-control-protocol.workspace = true
 sheprd-core-client.workspace    = true
+sheprd-daemon.workspace         = true
 sheprd-session.workspace        = true
+sheprd-t3.workspace             = true
 sheprd-credentials.workspace    = true
 sheprd-demo.workspace           = true
 sheprd-diagnostics.workspace    = true
 sheprd-github.workspace         = true
 sheprd-review = { optional = true, workspace = true }
 sheprd-i18n.workspace           = true
-sheprd-mcp                      = { optional = true, workspace = true }
+sheprd-mcp = { optional = true, features = ["gateway"], workspace = true }
 sheprd-library.workspace        = true
+sheprd-machine-host.workspace = true
+sheprd-machine-protocol.workspace = true
 sheprd-memory.workspace         = true
 sheprd-mods.workspace           = true
 sheprd-notify.workspace         = true
@@ -55,7 +60,7 @@ sheprd-relay.workspace          = true
 # Sheprd's signed relay list, for Settings to offer its relays.
 sheprd-relay-directory.workspace = true
 # Remote control without its server: the control protocol and `app`.
-sheprd-remote-control.workspace         = true
+sheprd-remote-control                   = { features = ["disk"], workspace = true }
 # A plain host's relay agent without its runtime: its `status --json` and
 # the access file the app hands it (Settings > Fleet).
 sheprd-relay-agent.workspace            = true
@@ -85,12 +90,12 @@ serde_json.workspace           = true
 # The `moonframe` feature: Sheprd in a window Moonframe lays out in Luau.
 # Its developer tools ship with it. Not `syntax`: its
 # SQL grammar pins `cc` to a range the workspace can't share.
-async-channel = { optional = true, workspace = true }
+async-channel = { workspace = true }
 futures-lite  = { optional = true, workspace = true }
 moonframe     = { optional = true, workspace = true }
 # The `diagram` feature: Mermaid and DOT fences in chats drawn as diagrams.
-gpui-component    = { optional = true, workspace = true }
-moonframe-diagram = { optional = true, workspace = true }
+gpui-kit          = { optional = true, workspace = true }
+moonframe-diagram = { features = ["view"], optional = true, workspace = true }
 sha2.workspace                 = true
 skrifa.workspace               = true
 sysinfo.workspace              = true
@@ -107,6 +112,7 @@ unicode-segmentation.workspace = true
 unicode-width.workspace        = true
 ureq.workspace                 = true
 uuid.workspace                 = true
+zeroize.workspace              = true
 
 [build-dependencies]
 # Parses the `.ftl` files so `fl!` calls are checked against them.
@@ -129,6 +135,7 @@ test-case.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+sheprd-machine-broker.workspace = true
 
 [features]
 # tmux as a terminal backend beside Herdr 1 and 2. On by default; a build
@@ -139,7 +146,7 @@ tmux = ["dep:sheprd-tmux", "sheprd-commands/tmux", "sheprd-remote/tmux"]
 rex = ["dep:sheprd-rex"]
 # Native Greptile and Greptile Security HTTP API integration (no CLI).
 reviews = ["dep:sheprd-review"]
-default = ["azure", "boat", "boxd", "coder", "container", "daytona", "diagram", "mcp", "moonframe", "opensandbox", "railway", "reviews", "sprites", "tmux"]
+default = ["azure", "boat", "boxd", "coder", "container", "daytona", "diagram", "mcp", "moonframe", "opensandbox", "prometheus", "railway", "reviews", "sprites", "tmux"]
 # Machines from cloud providers as devices: the shared device list, background
 # jobs, and connector. Turned on by each provider below; not useful alone.
 cloud = ["sheprd-client/cloud", "sheprd-remote/cloud", "sheprd-usage/cloud", "sheprd-vcs/cloud"]
@@ -164,7 +171,7 @@ railway = ["cloud", "sheprd-client/railway", "sheprd-remote/railway"]
 sprites = ["cloud", "sheprd-client/sprites", "sheprd-remote/sprites"]
 # Mermaid and Graphviz DOT fences in chat answers drawn as diagrams in the
 # theme, by Moonframe's diagram crate. Without it they stay code blocks.
-diagram = ["dep:gpui-component", "dep:moonframe-diagram"]
+diagram = ["dep:gpui-kit", "dep:moonframe-diagram"]
 # The Mac App Store build (`docs/mac-app-store.md`): no self-update and no
 # private API. Off by default; the Developer ID release never sets it.
 mas = ["sheprd-updater/mas"]
@@ -178,17 +185,23 @@ mcp = ["dep:sheprd-mcp"]
 # provides `Window::render_to_image`, so `--capture` needs no screen-recording
 # permission. GitHub's test support seeds pull requests the rich-chat fixture
 # shows.
-mockup = ["gpui_platform/test-support", "sheprd-github/test-support"]
+mockup = ["gpui_platform/test-support", "sheprd-github/test-support", "sheprd-vcs/test-support"]
+# `http://127.0.0.1:PORT/metrics` for Prometheus, behind the `[features]
+# prometheus` switch, which is off until the user turns it on
+# (`docs/metrics.md`). Without this feature the switch does not exist.
+prometheus = []
 # With `moonframe_window = true` under `[features]`, a plain launch opens
 # the window Moonframe lays out from the Luau in `moonframe/app`.
 # Release builds include the compiled layout, with
 # Moonframe's Developer Mode (Inspect Element, the Developer tools) and the
 # sparkles agent (`acp`), which edits the user's copy of the layout.
-moonframe = ["dep:async-channel", "dep:futures-lite", "dep:moonframe", "moonframe/acp", "moonframe/studio"]
+moonframe = ["dep:futures-lite", "dep:moonframe", "moonframe/acp", "moonframe/studio"]
 # Development only, never in release builds: with `moonframe`, the layout is
 # read from `moonframe/app` in this checkout so saving a file reloads it, and
 # the sparkles' agent edits it there. `just run-moonframe` builds it.
 moonframe-studio = ["moonframe"]
+# Development layout with the Moondata process provider and filtered topics.
+moondata = ["moonframe-studio", "moonframe/moondata"]
 # With `moonframe`: writes the window's rendered frame to `MOONFRAME_CAPTURE`,
 # for checks where the session has no screen recording permission.
 moonframe-capture = ["moonframe", "moonframe/capture"]
@@ -203,6 +216,7 @@ integration-test = [
 ]
 
 [target.'cfg(unix)'.dependencies]
+sheprd-machine-broker-client.workspace = true
 sheprd-terminal.workspace = true
 listeners.workspace = true
 # `system`: nearby pairing host name; `fs`: FICLONE reflinks; `process`: PDEATHSIG.
@@ -211,6 +225,8 @@ rustix = { features = ["fs", "process", "system"], workspace = true }
 # Native web views for embedded browser tabs (macOS WKWebView, Windows WebView2,
 # Linux WebKitGTK on X11/XWayland; Wayland falls back to Phase 1 loopback HTTP).
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+# The system-wide shortcut of the floating inbox (`inbox/shortcut`).
+global-hotkey.workspace = true
 wry.workspace = true
 
 # `windows-sys` sets the window attributes and reads the
@@ -266,8 +282,11 @@ accesskit_macos.workspace       = true
 font-kit.workspace              = true
 block2.workspace                = true
 dispatch2.workspace             = true
-objc2-core-foundation.workspace = true
+objc2-core-foundation           = { features = ["CFArray", "CFDictionary", "CFNumber", "CFString"], workspace = true }
+objc2-io-kit.workspace          = true
 objc2-virtualization.workspace  = true
+objc2-core-graphics.workspace   = true
+sheprd-vm.workspace             = true
 objc2-web-kit.workspace         = true
 objc2-user-notifications.workspace = true
 cocoa                        = { optional = true, workspace = true }
@@ -276,7 +295,7 @@ foreign-types                = { optional = true, workspace = true }
 nix                          = { features = ["signal"], workspace = true }
 objc                         = { optional = true, workspace = true }
 objc2.workspace              = true
-objc2-app-kit.workspace      = true
+objc2-app-kit                = { features = ["NSRunningApplication"], workspace = true }
 objc2-foundation.workspace   = true
 raw-window-handle            = { optional = true, workspace = true }
 

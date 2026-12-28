@@ -3,6 +3,8 @@ use crate::smoke::*;
 
 #[path = "smoke_sidebar/host_routes.rs"]
 mod host_routes;
+#[path = "smoke_sidebar/merged_hosts.rs"]
+mod merged_hosts;
 #[path = "smoke_sidebar/quota.rs"]
 mod quota;
 
@@ -144,6 +146,10 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
         crate::overview::native::start(handle, cx);
         return;
     }
+    if std::env::var_os("HERDR_TEST_INBOX_ONLY").is_some() {
+        crate::inbox::native::start(handle, cx);
+        return;
+    }
     if std::env::var_os("HERDR_TEST_HOST_ROUTES_ONLY").is_some() {
         cx.spawn(async move |cx| match host_routes::run(handle, cx).await {
             Ok(()) => {
@@ -152,6 +158,20 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
             }
             Err(error) => {
                 eprintln!("HOST ROUTES native FAIL: {error:#}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+        return;
+    }
+    if std::env::var_os("HERDR_TEST_MERGED_HOSTS_ONLY").is_some() {
+        cx.spawn(async move |cx| match merged_hosts::run(handle, cx).await {
+            Ok(()) => {
+                eprintln!("MERGED HOSTS native PASS");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                eprintln!("MERGED HOSTS native FAIL: {error:#}");
                 std::process::exit(1);
             }
         })
@@ -479,16 +499,32 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
                 cx.default_global::<sidebar::layout_tests::PaintedProbes>()
                     .0
                     .clear();
+                cx.default_global::<sidebar::layout_tests::SidebarMenuButton>()
+                    .0 = None;
                 window.draw(cx).clear(cx);
-                let label = match step {
-                    0 => "\u{25be}",
-                    1 => "\u{25b8}",
-                    _ => "menu",
+                let point = match step {
+                    0 => cx
+                        .global::<sidebar::layout_tests::PaintedProbes>()
+                        .0
+                        .get("\u{25be}")
+                        .map(|probe| probe.bounds.center()),
+                    1 => cx
+                        .global::<sidebar::layout_tests::PaintedProbes>()
+                        .0
+                        .get("\u{25b8}")
+                        .map(|probe| probe.bounds.center()),
+                    _ => cx
+                        .global::<sidebar::layout_tests::SidebarMenuButton>()
+                        .0
+                        .map(|bounds| bounds.center())
+                        .or_else(|| {
+                            cx.global::<sidebar::layout_tests::PaintedProbes>()
+                                .0
+                                .get("menu")
+                                .map(|probe| probe.bounds.center())
+                        }),
                 };
-                cx.global::<sidebar::layout_tests::PaintedProbes>()
-                    .0
-                    .get(label)
-                    .map(|probe| probe.bounds.center())
+                point
                     .context("missing native click target")
                     .and_then(|point| Ok((sidebar::native_tests::Target::acquire(window)?, point)))
             });
@@ -595,12 +631,18 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
                     cx.notify();
                 });
                 cx.default_global::<sidebar::layout_tests::PaintedProbes>().0.clear();
+                cx.default_global::<sidebar::layout_tests::SidebarMenuButton>().0 = None;
                 window.refresh();
                 window.draw(cx).clear(cx);
                 let probes = &cx.global::<sidebar::layout_tests::PaintedProbes>().0;
+                let has_menu = cx
+                    .global::<sidebar::layout_tests::SidebarMenuButton>()
+                    .0
+                    .is_some()
+                    || probes.contains_key("menu");
                 if probes.contains_key("Claude Code") != show_agents
                     || !probes.contains_key("herdr")
-                    || !probes.contains_key("menu")
+                    || !has_menu
                 {
                     bail!("native Agents visibility did not follow configuration");
                 }
@@ -804,6 +846,7 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
                         }
                     });
                     cx.default_global::<sidebar::layout_tests::PaintedProbes>().0.clear();
+                    cx.default_global::<sidebar::layout_tests::AccountClose>().0 = None;
                     window.draw(cx).clear(cx);
                     if state == 1 {
                         let probe = cx.global::<sidebar::layout_tests::PaintedProbes>().0.get("ABCD-1234").context("GitHub device code not painted")?;
@@ -811,11 +854,11 @@ pub fn start_sidebar(handle: WindowHandle<SheprdWindow>, cx: &mut App) {
                     }
                     let probes = &cx.global::<sidebar::layout_tests::PaintedProbes>().0;
                     if probes.contains_key("Cancel (Esc)") || probes.contains_key("Close (Esc)") { bail!("redundant GitHub footer close"); }
-                    let close = probes.get("Close").context("missing GitHub header close")?;
-                    if close.clipped || close.glyph_text != "Close" || close.bounds.bottom() > window.viewport_size().height { bail!("GitHub header close clipped"); }
+                    let close = cx.global::<sidebar::layout_tests::AccountClose>().0.context("missing, overlapped or clipped GitHub header close")?;
+                    if close.size != size(px(32.), px(32.)) || close.bottom() > window.viewport_size().height || close.right() > window.viewport_size().width { bail!("GitHub header close out of bounds: {close:?}"); }
                     if state == 3 {
                         let signout = probes.get("Sign out (D)").context("missing signout action")?;
-                        if signout.bounds.bottom() - close.bounds.top() > px(230.) { bail!("connected GitHub panel is oversized"); }
+                        if signout.bounds.bottom() - close.top() > px(230.) { bail!("connected GitHub panel is oversized"); }
                     }
                     let before = view.read(cx).input_probe;
                     window.dispatch_keystroke(Keystroke::parse("c")?, cx);

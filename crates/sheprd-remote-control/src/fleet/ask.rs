@@ -274,6 +274,10 @@ pub(crate) fn answer(state: &State, fleet: &Fleet, ask: Ask, now_ms: u64) -> Res
             let pruned = fleet.checkpoint(now_ms)?;
             Ok(Answer::Checkpoint { pruned })
         }
+        Ask::Hooks => {
+            fleet.refresh_hook_labels(super::hook_labels::host(state).as_deref(), now_ms);
+            Ok(Answer::Hooks(fleet.hook_computers()))
+        }
     }
 }
 
@@ -317,31 +321,57 @@ pub(crate) fn view(fleet: &Fleet) -> Option<View> {
     }
     let tunneled = fleet.peers.tunneled(2 * super::spread::REFRESH);
     let online = fleet.peers.online(fleet.me());
-    inner.log.as_ref().map(|log| View {
-        hosted: fleet
-            .host()
-            .filter(|host| log.state().hosts.contains_key(host))
-            .map(|host| host.to_string()),
-        tunneled: tunneled
-            .iter()
-            .filter_map(|member| {
-                log.state()
-                    .members
-                    .get(member)?
-                    .bundle
-                    .host
-                    .as_ref()?
-                    .id()
-                    .ok()
-            })
-            .map(|host| host.to_string())
-            .collect(),
-        online: online
-            .iter()
-            .filter(|member| log.state().members.contains_key(member))
-            .map(ToString::to_string)
-            .collect(),
-        ..View::of(log, &fleet.me(), &suspended)
+    let anchor = fleet.peers.anchor();
+    let follow_parent = fleet.peers.parent();
+    let followers = fleet.peers.follower_ids();
+    let active_relays = fleet.peers.active_relays(2 * super::spread::REFRESH);
+    inner.log.as_ref().map(|log| {
+        let (split, stuck_since_ms) = fleet.split(log, crate::web::now_ms());
+        let host_id = |member: &super::MemberId| {
+            log.state()
+                .members
+                .get(member)?
+                .bundle
+                .host
+                .as_ref()?
+                .id()
+                .ok()
+        };
+        View {
+            hosted: fleet
+                .host()
+                .filter(|host| log.state().hosts.contains_key(host))
+                .map(|host| host.to_string()),
+            tunneled: tunneled
+                .iter()
+                .filter_map(host_id)
+                .map(|host| host.to_string())
+                .collect(),
+            online: online
+                .iter()
+                .filter(|member| log.state().members.contains_key(member))
+                .map(ToString::to_string)
+                .collect(),
+            anchor: anchor
+                .filter(|member| log.state().members.contains_key(member))
+                .map(|member| member.to_string()),
+            follow_parent: follow_parent
+                .filter(|member| log.state().members.contains_key(member))
+                .map(|member| member.to_string()),
+            followers: followers
+                .iter()
+                .filter(|member| log.state().members.contains_key(member))
+                .map(ToString::to_string)
+                .collect(),
+            active_relays: active_relays
+                .iter()
+                .filter_map(|(member, relay)| Some((host_id(member)?.to_string(), relay.clone())))
+                .collect(),
+            full: fleet.full(log.fleet()),
+            split,
+            stuck_since_ms,
+            ..View::of(log, &fleet.me(), &suspended)
+        }
     })
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,28 +47,32 @@ enum class SettingsPage(val title: String) {
     FLEET("Fleet"),
     RELAYS("Relays"),
     GITHUB("GitHub"),
+    MCP("MCP"),
     PROVIDERS("Usage"),
+    MACHINES("Machines"),
     NOTIFICATIONS("Notifications"),
     CHATS("Chats & Shortcuts"),
     PROMPTS("Prompts"),
     VOICE("Voice"),
+    TERMINAL("Terminal"),
     TERMINAL_KEYS("Terminal Keys"),
     SOUNDS("Sounds & Haptics"),
     FONT("Font & Text Size"),
     PRIVACY("Privacy & Storage"),
     VAULT("Vault"),
+    CHANGELOG("Changelog"),
     ;
 
     /** The page as agents name it (`control::phone::SettingsPage`); null for the hub and pages iOS lacks. */
     val agentPage: AgentSettingsPage?
         get() = when (this) {
             // The vault is not an agent-visible page: agents must not browse it.
-            HUB, FONT, VAULT -> null
+            HUB, FONT, TERMINAL, VAULT, MCP, CHANGELOG -> null
             COMPUTERS -> AgentSettingsPage.COMPUTERS
             FLEET -> AgentSettingsPage.FLEET
             RELAYS -> AgentSettingsPage.RELAYS
             GITHUB -> AgentSettingsPage.GITHUB
-            PROVIDERS -> AgentSettingsPage.PROVIDERS
+            PROVIDERS, MACHINES -> AgentSettingsPage.PROVIDERS
             NOTIFICATIONS -> AgentSettingsPage.NOTIFICATIONS
             CHATS, PROMPTS -> AgentSettingsPage.CHATS
             VOICE -> AgentSettingsPage.VOICE
@@ -105,6 +110,7 @@ fun SettingsScreen(
     scrollToTopTrigger: Int = 0,
     onOpenPair: () -> Unit,
     onOpenDeployServer: () -> Unit = {},
+    onOpenSshInstall: () -> Unit = {},
     onOpenComputer: (String) -> Unit,
     onPageChange: (SettingsPage) -> Unit = {},
     onBack: (() -> Unit)? = null,
@@ -117,8 +123,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val vault = remember(context) { SheprdApp.from(context).vault }
     val vaultState by vault.state.collectAsState()
-    var page by remember(initialPage) { mutableStateOf(initialPage) }
+    var page by androidx.compose.runtime.saveable.rememberSaveable(initialPage) { mutableStateOf(initialPage) }
     val pageStates = rememberSaveableStateHolder()
+    var mcpPath by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("home") }
     // The root view follows the page, for agents asking which is in front.
     LaunchedEffect(page) { onPageChange(page) }
     var hubScrollTrigger by remember { mutableIntStateOf(0) }
@@ -142,13 +149,23 @@ fun SettingsScreen(
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    // Shared by the Usage page and its top bar's Share on X action.
+    val usageShare = rememberUsageShareSelection()
 
+    val stack = buildList {
+        add(rootPage)
+        if (page == SettingsPage.MACHINES && rootPage == SettingsPage.HUB) add(SettingsPage.PROVIDERS)
+        if (page != rootPage) add(page)
+    }
+    val previous = stack.getOrNull(stack.lastIndex - 1) ?: rootPage
     Column(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection),
     ) {
-        val leave: (() -> Unit)? = if (page != rootPage) ({ page = rootPage }) else onBack
+        val leave: (() -> Unit)? = if (page == SettingsPage.MCP && mcpPath != "home") {
+            { mcpPath = mcpPath.substringBeforeLast('/') }
+        } else if (page != rootPage) ({ page = previous }) else onBack
         if (leave != null) {
             TopAppBar(
                 title = {
@@ -162,6 +179,14 @@ fun SettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
+                actions = {
+                    if (page == SettingsPage.PROVIDERS) {
+                        IconButton(onClick = { page = SettingsPage.MACHINES }) {
+                            Icon(Icons.Rounded.Computer, contentDescription = "Machines")
+                        }
+                        UsageShareAction(fleet, usageShare)
+                    }
+                },
                 scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
@@ -173,8 +198,8 @@ fun SettingsScreen(
         // A page pushes over the hub like any stacked screen, and Back (or its
         // predictive gesture) returns to the hub, or to what opened it.
         PushStackHost(
-            stack = if (page == rootPage) listOf(rootPage) else listOf(rootPage, page),
-            onPop = { page = rootPage },
+            stack = stack,
+            onPop = { page = previous },
             stateHolder = pageStates,
             stateKey = { it.name },
             label = "settings_page",
@@ -198,6 +223,7 @@ fun SettingsScreen(
                     machines = state.machines,
                     onOpenPair = onOpenPair,
                     onOpenDeployServer = onOpenDeployServer,
+                    onOpenSshInstall = onOpenSshInstall,
                     onOpenComputer = onOpenComputer,
                 )
 
@@ -218,6 +244,8 @@ fun SettingsScreen(
                     onOpenDeployServer = onOpenDeployServer,
                 )
 
+                SettingsPage.MCP -> McpSettingsPage(fleet, state.machines, mcpPath) { mcpPath = it }
+
                 SettingsPage.GITHUB -> GitHubSettingsPage(
                     fleet = fleet,
                     machines = state.machines,
@@ -225,8 +253,11 @@ fun SettingsScreen(
                     onUpdate = ::update,
                 )
 
+                SettingsPage.MACHINES -> MachinesPage(fleet)
+
                 SettingsPage.PROVIDERS -> UsagePage(
                     fleet = fleet,
+                    share = usageShare,
                 )
 
                 SettingsPage.NOTIFICATIONS -> NotificationsSettingsPage(
@@ -253,6 +284,11 @@ fun SettingsScreen(
                     onUpdate = ::update,
                 )
 
+                SettingsPage.TERMINAL -> TerminalSettingsPage(
+                    settings = settings,
+                    onUpdate = ::update,
+                )
+
                 SettingsPage.TERMINAL_KEYS -> TerminalKeysSettingsPage(
                     settings = settings,
                     onUpdate = ::update,
@@ -274,6 +310,8 @@ fun SettingsScreen(
                     settings = settings,
                     onUpdate = ::update,
                 )
+
+                SettingsPage.CHANGELOG -> ChangelogPage()
 
                 SettingsPage.VAULT -> VaultSettingsPage(
                     controller = vault,

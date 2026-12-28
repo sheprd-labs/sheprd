@@ -47,6 +47,7 @@ fn fleet_view() -> View {
         grants: vec!["me-id".into()],
         relays: Vec::new(),
         target: target.map(str::to_owned),
+        direct_target: None,
         ssh_host_keys: Vec::new(),
         rev: 1,
         held: false,
@@ -55,6 +56,13 @@ fn fleet_view() -> View {
     View {
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
         fleet: "f".repeat(64),
         me: "me-id".into(),
         members: vec![

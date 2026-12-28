@@ -157,3 +157,86 @@ pub(super) fn describe_duration(duration: Duration) -> String {
         format!("{secs} seconds")
     }
 }
+
+impl<R: FnMut(super::Update)> super::Session<R> {
+    /// Whether an Antigravity turn has already streamed a reply and has no
+    /// pending permission or in-progress foreground tool call.
+    pub(super) fn antigravity_quiet_after_reply(&self) -> bool {
+        if self.config.harness != Some(sheprd_chat_protocol::Agent::Antigravity)
+            || self.turn.is_none()
+            || !self.asked.is_empty()
+        {
+            return false;
+        }
+        let mut last_reply = false;
+        for entry in self.transcript.entries.iter().rev() {
+            match &entry.kind {
+                sheprd_chat_protocol::EntryKind::User { .. }
+                | sheprd_chat_protocol::EntryKind::Turn(_) => break,
+                sheprd_chat_protocol::EntryKind::Notice { .. } => continue,
+                sheprd_chat_protocol::EntryKind::Tool(tool)
+                    if matches!(
+                        tool.status,
+                        sheprd_chat_protocol::ToolStatus::Pending
+                            | sheprd_chat_protocol::ToolStatus::InProgress
+                    ) =>
+                {
+                    return false;
+                }
+                sheprd_chat_protocol::EntryKind::Agent { .. } if !last_reply => {
+                    last_reply = true;
+                }
+                _ => {
+                    if !last_reply {
+                        return false;
+                    }
+                }
+            }
+        }
+        last_reply
+    }
+
+    /// Warns of, then cancels, an Antigravity turn that stays quiet after
+    /// its reply.
+    pub(super) fn poll_watchdog(&mut self, now: Instant) {
+        let eligible = self.antigravity_quiet_after_reply();
+        match self.watchdog.poll(now, eligible) {
+            Some(Action::Warn(after)) => {
+                let after = describe_duration(after);
+                let notice = self.projector.notice(
+                    sheprd_chat_protocol::NoticeLevel::Info,
+                    format!(
+                        "{} has been quiet for {after} since its last reply; a background task \
+                         may be holding this turn open. Press Esc or Stop to cancel it, or wait \
+                         for it to finish.",
+                        self.config.agent
+                    ),
+                );
+                self.emit(notice);
+            }
+            Some(Action::Cancel(after)) => {
+                let after = describe_duration(after);
+                let notice = self.projector.notice(
+                    sheprd_chat_protocol::NoticeLevel::Warning,
+                    format!(
+                        "{} sent no updates for {after} after its last reply; cancelling the turn \
+                         to release any lingering background task.",
+                        self.config.agent
+                    ),
+                );
+                self.emit(notice);
+                self.recovery.clear();
+                // Cancel the stuck turn without dropping any follow-up prompts
+                // the person queued behind it.
+                if let Some(session) = self.acp_session.clone()
+                    && let Err(error) = self
+                        .outbox
+                        .notify("session/cancel", &acp::v1::CancelNotification::new(session))
+                {
+                    self.fail(&error.to_string());
+                }
+            }
+            None => {}
+        }
+    }
+}

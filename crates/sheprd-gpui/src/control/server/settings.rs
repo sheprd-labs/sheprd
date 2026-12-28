@@ -61,8 +61,18 @@ pub(super) fn serve(
         })),
         SettingsOp::Update => incoming.respond(services::update(cx)),
         SettingsOp::CheckUpdate => services::check_update(wait, incoming, watches, cx),
-        SettingsOp::InstallUpdate { confirmed } => {
-            incoming.respond(services::install_update(&caller, confirmed, cx));
+        SettingsOp::InstallUpdate {
+            confirmed,
+            password,
+            remember,
+        } => {
+            incoming.respond(services::install_update(
+                &caller, confirmed, password, remember, cx,
+            ));
+        }
+        SettingsOp::CliUpdates => incoming.respond(services::cli_updates(cx)),
+        SettingsOp::RunCliUpdates { agent } => {
+            incoming.respond(services::run_cli_updates(&caller, agent.as_deref(), cx));
         }
         SettingsOp::Integrations => services::integrations(&caller, wait, incoming, watches, cx),
         SettingsOp::Language => incoming.respond(language(cx)),

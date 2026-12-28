@@ -7,7 +7,8 @@
 use super::{Effect, Spec, integer, string};
 use crate::cli::control::{
     BrowserCommand, ChatCommand, CheckpointCommand, CodeCommand, ControlCommand, FanOut, FileAt,
-    MemoryAdd, MemoryCommand, NotesCommand, Placement, PortsCommand, WorktreeCommand,
+    MemoryAdd, MemoryCommand, NotesCommand, Placement, PortsCommand, TeleportCommand,
+    WorktreeCommand,
 };
 use serde_json::json;
 use sheprd_chat_protocol::Agent;
@@ -76,6 +77,28 @@ pub(super) const TOOLS: &[Spec] = &[
         properties: super::none,
         required: &[],
         build: |_| Ok(ControlCommand::Browser(BrowserCommand::Reload)),
+    },
+    Spec {
+        name: "chat_push",
+        title: "Manage agent push alerts",
+        description: "Read or set push notifications for one live agent chat on all paired devices. Set enabled to false for an orchestrated worker, including questions and errors. Changes require desktop confirmation. Omit enabled to read inbox.push_enabled.",
+        effect: Effect::Changes,
+        properties: || {
+            json!({
+                "pane": string("The target chat pane ID from chat_status.", SHORT_TEXT),
+                "enabled": { "type": "boolean", "description": "True to enable push alerts, false to mute." },
+            })
+        },
+        required: &["pane"],
+        build: |arguments| {
+            Ok(ControlCommand::Chat(ChatCommand::Inbox {
+                pane: Some(arguments.required_text("pane", SHORT_TEXT)?),
+                action: arguments
+                    .optional_flag("enabled")?
+                    .map(sheprd_chat_protocol::inbox::Action::push),
+                until_ms: None,
+            }))
+        },
     },
     Spec {
         name: "chat_switch",
@@ -306,10 +329,10 @@ pub(super) const TOOLS: &[Spec] = &[
         },
         required: &["host"],
         build: |arguments| {
-            Ok(ControlCommand::Teleport {
+            Ok(ControlCommand::Teleport(TeleportCommand::Dialog {
                 host: arguments.required_text("host", SHORT_TEXT)?,
                 worktree: None,
-            })
+            }))
         },
     },
     Spec {
@@ -321,6 +344,8 @@ pub(super) const TOOLS: &[Spec] = &[
         required: &[],
         build: |arguments| {
             Ok(ControlCommand::Worktree(WorktreeCommand::Create {
+                agent: None,
+                prompt: None,
                 backend: arguments.choice(
                     "backend",
                     "herdr, herdr-core, tmux, t3code",
@@ -328,6 +353,8 @@ pub(super) const TOOLS: &[Spec] = &[
                 )?,
                 base: arguments.text("base", SHORT_TEXT)?,
                 branch: arguments.text("branch", SHORT_TEXT)?,
+                cwd: None,
+                host: None,
                 // Tools here only open dialogs; the user confirms there.
                 yes: false,
             }))

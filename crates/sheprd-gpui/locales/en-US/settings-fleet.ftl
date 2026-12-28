@@ -17,6 +17,21 @@ settings-fleet-reading = Reading the fleet…
 settings-fleet-create = Create a fleet
 settings-fleet-failed = The fleet did not do that
 
+# The title of the notice on the fleet page after sharing a plain host
+# whose account has a systemd-homed home: its relay agent runs only while
+# that person is logged in.
+settings-fleet-homed-notice = The relay agent stops at logout
+
+# The notice's detail after sharing plain hosts: $count is how many
+# machines were shared with such an account and $hosts names them (names
+# users chose, never a message). Their homes stay encrypted until those
+# people log in, so linger is not enabled (systemd/systemd#34151) and the
+# relay agents run only while those people are logged in.
+settings-fleet-homed-notice-detail = { $count ->
+    [one] The account on { $hosts } has a systemd-homed home: it stays encrypted until that person logs in, so linger is not enabled (systemd/systemd#34151) and the relay agent runs only while they are logged in.
+   *[other] The { $count } accounts on { $hosts } have systemd-homed homes: they stay encrypted until those people log in, so linger is not enabled (systemd/systemd#34151) and the relay agents run only while those people are logged in.
+}
+
 settings-fleet-members = Members
 settings-fleet-hosts = Hosts
 settings-fleet-machines = Connected machines
@@ -178,3 +193,34 @@ settings-fleet-update-row-description = { $count ->
 settings-fleet-update-row-ask = Check and update { $machines }? Each downloads the signed release, installs it, and restarts (this computer last). Terminals and agents keep running.
 settings-fleet-update-row-none = No fleet computers can update right now.
 settings-fleet-update-button = Update all…
+settings-fleet-stuck-title = { $count ->
+    [one] A computer stopped syncing the fleet
+   *[other] { $count } computers stopped syncing the fleet
+}
+settings-fleet-stuck-full-here = This computer's fleet log is full.
+settings-fleet-stuck-full = { $machine }'s fleet log is full.
+settings-fleet-stuck-behind = { $machine } has not taken the fleet's changes for { $duration }.
+settings-fleet-stuck-split-here = The fleet has split: this computer and others trimmed their fleet logs separately, and each refuses the other's changes.
+settings-fleet-stuck-split-description = Computers on the other side may refuse this one's connections, and access changes or removals made there do not reach this computer. Run “sheprd fleet status” on each computer to see which logs differ.
+settings-fleet-stuck-waiting-here = { $count ->
+    [one] A fleet change waits
+   *[other] { $count } fleet changes wait
+} on this computer for earlier ones that never arrived.
+settings-fleet-stuck-description = Until they catch up, they miss new computers and refuse their connections. Restarting a daemon loads its current build, which trims a full log; terminals and agents keep running.
+settings-fleet-stuck-restart = { $count ->
+    [1] Restart
+    [2] Restart both
+   *[other] Restart all { $count }
+}
+settings-fleet-stuck-minutes = { $count ->
+    [one] a minute
+   *[other] { $count } minutes
+}
+settings-fleet-stuck-hours = { $count ->
+    [one] an hour
+   *[other] { $count } hours
+}
+settings-fleet-stuck-days = { $count ->
+    [one] a day
+   *[other] { $count } days
+}

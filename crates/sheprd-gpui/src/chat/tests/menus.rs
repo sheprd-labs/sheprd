@@ -106,6 +106,7 @@ fn older_two_way_modes_are_a_switch(cx: &mut TestAppContext) {
     let program = Program::new();
     let mut transcript = Transcript::new("Claude");
     transcript.status = Status::Idle;
+    transcript.entries = vec![agent(1, "Hi.")];
     transcript.modes = Some(Modes {
         available: ["default", "plan"]
             .into_iter()
@@ -193,5 +194,35 @@ fn the_shield_turns_auto_accepting_on(cx: &mut TestAppContext) {
     assert_eq!(
         next_command(&mut stream),
         Command::SetAutoAccept { on: true }
+    );
+}
+
+#[gpui::test]
+fn chat_push_setting_targets_the_live_session(cx: &mut TestAppContext) {
+    use sheprd_chat_protocol::inbox::{Action, Edit, State};
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let state = State::new();
+    let mut snapshot = settings();
+    let ServerMessage::Snapshot { transcript, .. } = &mut snapshot else {
+        unreachable!()
+    };
+    transcript.inbox = Some(state);
+    let mut stream = attach_with(&view, &program, snapshot, cx);
+    for selector in ["chat-more-settings", "chat-push-setting"] {
+        let button = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(button.center(), Modifiers::default());
+        poll(&view, &program, cx);
+    }
+    assert_eq!(
+        next_command(&mut stream),
+        Command::Inbox {
+            edit: Edit {
+                session: state.session,
+                revision: state.revision,
+                action: Action::MutePush,
+                until_ms: None,
+            }
+        }
     );
 }

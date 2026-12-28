@@ -1,6 +1,8 @@
 //! The library, open: the schema, recording, and what other computers send.
 mod copies;
+mod pages;
 mod query;
+mod videos;
 
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -113,6 +115,7 @@ impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         sheprd_client::private_file::prepare(path)?;
         let mut connection = Connection::open(path)?;
+        sheprd_client::profile_sql!(connection, "library", false);
         connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         let found = user_version(&connection)?;
@@ -147,10 +150,11 @@ impl Library {
         if !sheprd_client::private_file::check_existing(path)? {
             return Ok(None);
         }
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        sheprd_client::profile_sql!(connection, "library", true);
         connection.busy_timeout(BUSY_TIMEOUT)?;
         let found = user_version(&connection)?;
         if found > SCHEMA_VERSION {
@@ -216,7 +220,9 @@ impl Library {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        videos::remember(&transaction, id, &new, content.path.as_deref())?;
         if known.is_some_and(|(at, _)| at >= new.at) {
+            transaction.commit()?;
             return Ok(id);
         }
         // By the clock, so a library made again still counts as newer.
@@ -399,6 +405,8 @@ impl Library {
                 )
                 .optional()?;
             if known.is_some_and(|(version, own)| own || version >= sent.item.version) {
+                // A preview another computer took still fills a gap.
+                pages::fill_thumb(&transaction, sent.item.id, sync::thumb(sent).as_deref())?;
                 continue;
             }
             let seq = next(&transaction)?;

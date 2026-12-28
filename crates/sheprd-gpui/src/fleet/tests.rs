@@ -11,6 +11,7 @@ mod pairing_error;
 mod restart;
 mod scrub;
 mod settle;
+mod stuck;
 
 mod plain;
 
@@ -27,6 +28,8 @@ fn link(standing: Standing, ago: Duration, synced: &[&str]) -> (Link, Instant) {
         standing,
         offer: None,
         failures: 0,
+        full: false,
+        behind_since: None,
     };
     (link, now)
 }
@@ -152,6 +155,13 @@ fn fleet_view(heads: &[&str]) -> View {
     View {
         tunneled: Vec::new(),
         online: Vec::new(),
+        anchor: None,
+        follow_parent: None,
+        followers: Vec::new(),
+        active_relays: Default::default(),
+        full: None,
+        split: None,
+        stuck_since_ms: None,
         fleet: "f".repeat(64),
         me: "a".into(),
         members: Vec::new(),
@@ -372,6 +382,7 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
             grants: Vec::new(),
             relays: Vec::new(),
             target: None,
+            direct_target: None,
             ssh_host_keys: Vec::new(),
             rev: 1,
             held: false,
@@ -389,6 +400,28 @@ fn a_removed_host_shared_again_or_another_fleet_is_synced_again() {
     fleet.answered(3, Ok(Some(other)));
     assert_eq!(fleet.links["m2"].standing, Standing::Unknown);
     assert!(Link::default().due("m", &[], Instant::now()).is_some());
+}
+
+#[test]
+fn fleet_refresh_only_redraws_for_visible_changes() {
+    let mut fleet = Fleet::default();
+    let status = || Ok((None, Some("local".into())));
+    assert_eq!(fleet.status_update(0, status()), (true, true));
+    assert_eq!(fleet.status_update(0, status()), (false, false));
+    assert_eq!(
+        fleet.status_update(0, Err(Some("offline".into()))),
+        (false, true)
+    );
+    assert_eq!(
+        fleet.status_update(0, Err(Some("offline".into()))),
+        (false, false)
+    );
+    assert_eq!(fleet.status_update(0, status()), (false, true));
+    assert_eq!(
+        fleet.status_update(0, Ok((None, Some("other".into())))),
+        (false, true)
+    );
+    assert_eq!(fleet.status_update(1, status()), (false, false));
 }
 
 #[test]
@@ -440,6 +473,44 @@ fn fleet_plan_drops_already_missing_saved_profiles_without_forgetting_them() {
         plan.forget
     );
     assert_eq!(plan.kept, BTreeSet::from(["still-here".to_owned()]));
+    // The host a person's own device stands for is named, so relay sharing
+    // offers it once, under that device.
+    assert_eq!(
+        plan.covered,
+        BTreeMap::from([("covered-gone".to_owned(), "ts-1".to_owned())])
+    );
+}
+
+#[test]
+fn a_held_host_a_person_saved_is_matched_by_user_and_host_key() {
+    let saved_identities = HashMap::from([
+        (
+            "studio".to_owned(),
+            saved_identity(Some("penso"), &["ssh-ed25519 AAAAkey1"]),
+        ),
+        (
+            "other".to_owned(),
+            saved_identity(Some("root"), &["ssh-ed25519 AAAAkey2"]),
+        ),
+    ]);
+    let held = |id: &str, user: &str, key: &str| saved::HeldHost {
+        id: id.to_owned(),
+        user: Some(user.to_owned()),
+        ssh_host_keys: vec![key.to_owned()],
+    };
+    let covers = saved::held_covers(
+        &saved_identities,
+        &[
+            held("a", "penso", "ssh-ed25519 AAAAkey1"),
+            // Same keys, another account: not the same device.
+            held("b", "penso", "ssh-ed25519 AAAAkey2"),
+            held("c", "penso", "ssh-ed25519 AAAAkey3"),
+        ],
+    );
+    assert_eq!(
+        covers,
+        BTreeMap::from([("a".to_owned(), "studio".to_owned())])
+    );
 }
 
 #[test]

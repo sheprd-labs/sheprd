@@ -6,13 +6,13 @@
 
 use sheprd_remote_control::{
     app::{
-        enroll, favorites, presence, pull_requests, push_status, read, relay_enroll, relay_info,
-        share, shortcuts, tags,
+        agent_rows, enroll, favorites, presence, pull_requests, push_status, read, relay_enroll,
+        relay_info, share, shortcuts, tags,
     },
     control::{self, DeviceId},
     desktop, fleet,
     server::{self, FleetAction, Invocation},
-    shared_relays, signing,
+    shared_relays, sharing, signing,
 };
 use std::{io::Read, path::PathBuf, process::ExitCode, time::Duration};
 
@@ -24,9 +24,13 @@ const MAX_INPUT: u64 = 64 * 1024;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
+    // Before anything opens a file in the state directory.
+    let migration = sheprd_client::state_migration::migrate_state();
     let options = match server::parse(std::env::args_os()) {
         Ok(Invocation::Serve(options)) => *options,
+        Ok(Invocation::Secret(command)) => return command.run(),
         Ok(Invocation::Enroll { state_dir }) => return host(state_dir, run_enroll),
+        Ok(Invocation::Call { name }) => return call(&name),
         Ok(Invocation::RelayEnroll { state_dir }) => {
             return host(state_dir, |state_dir| {
                 let mut text = String::new();
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
                 }
             });
         }
+        Ok(Invocation::ShareOpen) => return share_open(),
         Ok(Invocation::Presence {
             state_dir,
             device,
@@ -122,6 +127,12 @@ fn main() -> ExitCode {
                     Some(unread) => print_json(&unread),
                     None => Ok(()),
                 }
+            });
+        }
+        Ok(Invocation::Rows { state_dir }) => {
+            return host(state_dir, |state_dir| match agent_rows::read(state_dir)? {
+                Some(rows) => print_json(&rows),
+                None => Ok(()),
             });
         }
         Ok(Invocation::Shortcuts { state_dir, offer }) => {
@@ -222,6 +233,7 @@ fn main() -> ExitCode {
         .with_max_level(tracing::Level::INFO)
         .with_writer(std::io::stderr)
         .init();
+    sheprd_client::state_migration::log(&migration);
     server::raise_nofile();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -319,6 +331,23 @@ fn print_json(value: &impl serde::Serialize) -> sheprd_remote_control::Result<()
     Ok(())
 }
 
+/// `share-open`: the link comes on stdin, as its fragment is the secret.
+/// Failures print one line without the link or its causes, which could
+/// quote it, and exit with the code the error names.
+fn share_open() -> ExitCode {
+    let opened = sharing::open::read_link(std::io::stdin().lock())
+        .and_then(|link| sharing::open::run(&link));
+    let error = match opened {
+        Ok(opened) => match print_json(&opened) {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(error) => return fail(&error),
+        },
+        Err(error) => error,
+    };
+    eprintln!("herdr-remote: share-open: {error}");
+    ExitCode::from(error.exit_code())
+}
+
 /// Prints `error` with its causes and fails.
 fn fail(error: &dyn std::error::Error) -> ExitCode {
     let mut message = error.to_string();
@@ -329,4 +358,22 @@ fn fail(error: &dyn std::error::Error) -> ExitCode {
     }
     eprintln!("herdr-remote: {message}");
     ExitCode::FAILURE
+}
+
+/// `call NAME`: one operation for a client's `Link`. The reply, an answer or
+/// a refusal, is always printed; only a broken pipe fails the command.
+fn call(name: &str) -> ExitCode {
+    let mut request = Vec::new();
+    if std::io::stdin()
+        .take(sheprd_remote_control::ops::MAX_REQUEST)
+        .read_to_end(&mut request)
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    let reply = sheprd_remote_control::ops::call(name, &request);
+    match std::io::Write::write_all(&mut std::io::stdout().lock(), &reply) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }

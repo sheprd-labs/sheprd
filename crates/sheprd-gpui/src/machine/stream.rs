@@ -10,6 +10,7 @@
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use super::metadata::GuestOs;
 #[cfg(target_os = "macos")]
 use super::picture;
 use gpui::{App, Global, RenderImage};
@@ -26,7 +27,7 @@ pub(crate) use sheprd_chat_protocol::screen::{
     MAX_SCREEN_DIMENSION, StreamSpec, validate_jpeg_dimensions,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -37,6 +38,7 @@ use std::{
 /// Most recent decoded frame published by a guest push stream.
 #[derive(Clone)]
 pub(crate) struct StreamFrame {
+    pub(crate) feed: crate::display::recording::Feed,
     pub(crate) hash: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -70,12 +72,41 @@ pub(crate) struct StreamSnapshot {
     pub(crate) frame: Option<Arc<StreamFrame>>,
 }
 
-struct ViewerLease {
-    spec: StreamSpec,
-    expires_at: Instant,
+/// A phone consumes the stream without a desktop surface. Desktop viewers
+/// keep only a weak handle so a stream never keeps a window alive.
+pub(crate) struct ViewerLease {
+    pub(crate) spec: StreamSpec,
+    pub(crate) expires_at: Instant,
+    pub(crate) surface: Option<gpui::WeakEntity<crate::window::SurfaceSignal>>,
+}
+
+pub(crate) fn redraw_viewers(
+    cx: &mut App,
+    source: &'static str,
+    viewers: impl FnOnce(&App) -> Option<&HashMap<String, ViewerLease>>,
+) {
+    let Some(viewers) = viewers(cx) else { return };
+    let now = Instant::now();
+    let mut targets = Vec::new();
+    for lease in viewers.values() {
+        if lease.expires_at > now
+            && let Some(surface) = lease.surface.as_ref().and_then(|weak| weak.upgrade())
+            && !targets.contains(&surface.entity_id())
+        {
+            targets.push(surface.entity_id());
+        }
+    }
+    if targets.is_empty() {
+        crate::redraw::count(cx, "skip.stream");
+    }
+    for id in targets {
+        crate::redraw::count(cx, source);
+        cx.notify(id);
+    }
 }
 
 struct SharedState {
+    feed: crate::display::recording::Feed,
     latest: Mutex<Option<Arc<StreamFrame>>>,
     status: Mutex<StreamStatus>,
     desired: Mutex<StreamSpec>,
@@ -97,6 +128,7 @@ impl SharedState {
             .try_into()
             .unwrap_or(u64::MAX);
         Self {
+            feed: Default::default(),
             latest: Mutex::new(None),
             status: Mutex::new(StreamStatus::Connecting),
             desired: Mutex::new(spec),
@@ -129,6 +161,7 @@ impl SharedState {
     }
 
     fn shutdown(&self) {
+        self.feed.end();
         self.stop.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
         if let Some(stream) = self
@@ -185,10 +218,28 @@ struct MachineStream {
 #[derive(Default)]
 pub(crate) struct StreamHub {
     streams: HashMap<String, MachineStream>,
-    unsupported: HashSet<String>,
+    unsupported: HashMap<String, Option<Instant>>,
+    /// Machines tests treat as running; opening their stream fails.
+    #[cfg(test)]
+    running: Vec<String>,
 }
 
 impl Global for StreamHub {}
+
+impl StreamHub {
+    fn use_polling(&self, name: &str, now: Instant) -> bool {
+        self.unsupported
+            .get(name)
+            .is_some_and(|retry| retry.is_none_or(|at| now < at))
+    }
+
+    fn remember_fallback(&mut self, name: &str, guest: Option<GuestOs>, now: Instant) {
+        // Linux can also reach this path on a slow first frame. Give the
+        // stream another chance without reopening it for every poll.
+        let retry = (guest == Some(GuestOs::Linux)).then(|| now + Duration::from_secs(60));
+        self.unsupported.insert(name.to_owned(), retry);
+    }
+}
 
 /// Clears cached `stream`-op fallback for `name`, e.g. when a VM restarts.
 pub(crate) fn reset_capability(name: &str, cx: &mut App) {
@@ -201,6 +252,18 @@ pub(crate) fn reset_capability(name: &str, cx: &mut App) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn running(name: &super::Name, _cx: &App) -> bool {
+    #[cfg(test)]
+    if _cx
+        .try_global::<StreamHub>()
+        .is_some_and(|hub| hub.running.iter().any(|running| running == name.as_str()))
+    {
+        return true;
+    }
+    super::status(name) == super::Status::Running
+}
+
 /// Registers or refreshes a viewer lease on local VM `name`, starting or
 /// reconfiguring the shared guest push stream as needed, and returns the
 /// latest stream snapshot.
@@ -209,6 +272,7 @@ pub(crate) fn subscribe(
     name: &str,
     spec: StreamSpec,
     ttl: Duration,
+    surface: Option<gpui::WeakEntity<crate::window::SurfaceSignal>>,
     cx: &mut App,
 ) -> StreamSnapshot {
     let spec = StreamSpec::new(spec.width, spec.quality, spec.max_fps);
@@ -217,7 +281,7 @@ pub(crate) fn subscribe(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (viewer_id, name, spec, expires_at, cx);
+        let _ = (viewer_id, name, spec, expires_at, surface, cx);
         StreamSnapshot {
             status: StreamStatus::Unsupported,
             frame: None,
@@ -228,7 +292,7 @@ pub(crate) fn subscribe(
     {
         let unsupported = cx
             .try_global::<StreamHub>()
-            .is_some_and(|hub| hub.unsupported.contains(name));
+            .is_some_and(|hub| hub.use_polling(name, now));
         if unsupported {
             return StreamSnapshot {
                 status: StreamStatus::Unsupported,
@@ -242,7 +306,7 @@ pub(crate) fn subscribe(
                 frame: None,
             };
         };
-        if super::status(&parsed_name) != super::Status::Running {
+        if !running(&parsed_name, cx) {
             return StreamSnapshot {
                 status: StreamStatus::Stopped,
                 frame: None,
@@ -254,9 +318,14 @@ pub(crate) fn subscribe(
         let mut need_spawn: Option<(Arc<SharedState>, StreamSpec)> = None;
         let snapshot = if let Some(entry) = hub.streams.get_mut(name) {
             entry.viewers.retain(|_, lease| lease.expires_at > now);
-            entry
-                .viewers
-                .insert(viewer_id.to_owned(), ViewerLease { spec, expires_at });
+            entry.viewers.insert(
+                viewer_id.to_owned(),
+                ViewerLease {
+                    spec,
+                    expires_at,
+                    surface,
+                },
+            );
             let max_expiry = entry
                 .viewers
                 .values()
@@ -268,9 +337,9 @@ pub(crate) fn subscribe(
             let snap = entry.shared.snapshot();
             match snap.status {
                 StreamStatus::Unsupported => {
-                    hub.unsupported.insert(name.to_owned());
                     entry.shared.shutdown();
                     hub.streams.remove(name);
+                    hub.remember_fallback(name, super::guest_os(&parsed_name), now);
                     return StreamSnapshot {
                         status: StreamStatus::Unsupported,
                         frame: None,
@@ -303,7 +372,14 @@ pub(crate) fn subscribe(
         } else {
             let shared = Arc::new(SharedState::new(spec, expires_at));
             let mut viewers = HashMap::new();
-            viewers.insert(viewer_id.to_owned(), ViewerLease { spec, expires_at });
+            viewers.insert(
+                viewer_id.to_owned(),
+                ViewerLease {
+                    spec,
+                    expires_at,
+                    surface,
+                },
+            );
             let snap = shared.snapshot();
             hub.streams.insert(
                 name.to_owned(),
@@ -368,6 +444,7 @@ pub(crate) fn touch_remote_frame(
         name,
         StreamSpec::new(width, quality, 6),
         Duration::from_secs(10),
+        None,
         cx,
     );
     if snap.status == StreamStatus::Streaming {
@@ -384,19 +461,28 @@ fn spawn_macos_stream(
     shared: Arc<SharedState>,
     cx: &mut App,
 ) {
-    use super::agent::wire;
     use gpui::AsyncApp;
+    use sheprd_machine_protocol as wire;
     use std::{os::unix::net::UnixStream, sync::mpsc};
 
+    let guest = super::guest_os(&name);
     let connecting = super::vm::connect_agent(&name, wire::PORT, cx);
     let background = cx.background_executor().clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
+        let source = Arc::downgrade(&shared);
+        let wake_viewers = |cx: &mut App| {
+            redraw_viewers(cx, "request.vm_stream", |cx| {
+                let stream = cx.try_global::<StreamHub>()?.streams.get(name.as_str())?;
+                std::sync::Weak::ptr_eq(&source, &Arc::downgrade(&stream.shared))
+                    .then_some(&stream.viewers)
+            });
+        };
         let fd = match connecting.await {
             Ok(fd) => fd,
             Err(error) => {
                 *shared.status.lock().unwrap_or_else(PoisonError::into_inner) =
                     StreamStatus::Failed(error.to_string());
-                cx.update(|cx| cx.refresh_windows());
+                cx.update(wake_viewers);
                 return;
             }
         };
@@ -407,7 +493,7 @@ fn spawn_macos_stream(
         let stream = UnixStream::from(fd);
         if std::thread::Builder::new()
             .name(format!("sheprd-vm-stream-{name}"))
-            .spawn(move || run_reader(stream, initial_spec, shared, wake_tx))
+            .spawn(move || run_reader(stream, guest, initial_spec, shared, wake_tx))
             .is_err()
         {
             return;
@@ -417,20 +503,28 @@ fn spawn_macos_stream(
             .await
         {
             wake_rx = rx;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(wake_viewers);
         }
     })
     .detach();
 }
 
+// Some Linux agents acknowledge the stream before running grim, then retry
+// silently forever without JPEG support. Only fall back on a first-frame
+// timeout. A static desktop after the first frame is normal.
+fn poll_after_timeout(guest: Option<GuestOs>, initial_seq: u64, seq: u64) -> bool {
+    guest == Some(GuestOs::Linux) && seq == initial_seq
+}
+
 #[cfg(target_os = "macos")]
 fn run_reader(
     mut stream: std::os::unix::net::UnixStream,
+    guest: Option<GuestOs>,
     initial_spec: StreamSpec,
     shared: Arc<SharedState>,
     wake: std::sync::mpsc::SyncSender<()>,
 ) {
-    use super::agent::{self, wire};
+    use sheprd_machine_protocol as wire;
     use std::io::{ErrorKind, Read as _, Write as _};
 
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
@@ -454,8 +548,8 @@ fn run_reader(
             set_status(&shared, StreamStatus::Unsupported, &wake);
             return;
         }
-        Err(agent::Error::Refused {
-            refusal: agent::Refusal::Invalid,
+        Err(wire::Error::Refused {
+            refusal: wire::Refusal::Invalid,
             ..
         }) => {
             set_status(&shared, StreamStatus::Unsupported, &wake);
@@ -492,6 +586,7 @@ fn run_reader(
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .map_or(0, |f| f.seq);
+    let initial_seq = seq;
     let stream_origin = Instant::now();
     let mut limiter = StreamRateLimiter::new(Duration::ZERO, current_desired.max_fps);
     // Single-slot buffer holding the newest frame deferred by `max_fps` pacing
@@ -538,6 +633,11 @@ fn run_reader(
             }
             Ok(_) => {}
             Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if deferred.is_none() && poll_after_timeout(guest, initial_seq, seq) {
+                    shared.shutdown();
+                    set_status(&shared, StreamStatus::Unsupported, &wake);
+                    return;
+                }
                 continue;
             }
             Err(err) => {
@@ -653,6 +753,7 @@ fn publish_stream_frame(
     };
     *seq = seq.wrapping_add(1);
     let frame = Arc::new(StreamFrame {
+        feed: shared.feed.clone(),
         hash: format!("{:016x}", header.hash),
         width: header.screen_w,
         height: header.screen_h,
@@ -663,6 +764,9 @@ fn publish_stream_frame(
         seq: *seq,
         received_at: Instant::now(),
     });
+    shared
+        .feed
+        .jpeg(frame.jpeg.clone(), (frame.width, frame.height));
     *shared.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
     let _ = wake.try_send(());
     true
@@ -674,9 +778,12 @@ fn set_status(
     status: StreamStatus,
     wake: &std::sync::mpsc::SyncSender<()>,
 ) {
+    if !matches!(status, StreamStatus::Connecting | StreamStatus::Streaming) {
+        shared.feed.end();
+    }
     *shared.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
     let _ = wake.try_send(());
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

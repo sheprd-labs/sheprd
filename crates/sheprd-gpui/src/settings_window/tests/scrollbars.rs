@@ -35,14 +35,17 @@ fn overflowing_panes_show_a_thumb_that_drags_them(cx: &mut TestAppContext) {
         );
         let expected_right = if pane == "settings-sections-thumb" {
             // The navigation list is padded, but its thumb belongs at the
-            // panel edge rather than beside the padded row content.
+            // panel's border, where the band that resizes the panel begins,
+            // rather than beside the padded row content.
             cx.debug_bounds("settings-navigation-resize")
                 .unwrap()
-                .right()
-                - px(4.)
+                .left()
+                - px(1.)
         } else {
-            area.right() - px(3.)
+            area.right()
         };
+        // Grabbable across the whole band, though it draws slimmer.
+        assert_eq!(thumb.size.width, px(16.), "{pane}");
         assert!(
             (thumb.right() - expected_right).abs() <= px(1.),
             "{pane} is aligned: thumb={thumb:?}, area={area:?}, expected_right={expected_right:?}"
@@ -53,9 +56,7 @@ fn overflowing_panes_show_a_thumb_that_drags_them(cx: &mut TestAppContext) {
     // it still owns the navigation scroll gesture rather than only painting
     // in the expected place.
     let thumb = cx.debug_bounds("settings-sections-thumb").unwrap();
-    // The resize grip owns the few pixels where the panel edge and the thumb
-    // meet; begin on the thumb's scrollable side.
-    let from = point(thumb.left() + px(1.), thumb.center().y);
+    let from = thumb.center();
     let to = from + point(px(0.), px(120.));
     cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Default::default());

@@ -62,6 +62,20 @@ class RowTextTests {
     )
 
     @Test
+    fun recentCountsOnlyDistinctHostsOfListedChatsAndTerminalAgents() {
+        val chat = chatItem()
+        val terminal = terminalItem()
+        val other = terminal.copy(computer = DemoData.laptop.copy(name = computer.name))
+        val third = chat.copy(computer = computer.copy(device = "third"))
+        fun label(sort: AgentSort, chats: List<ChatItem>, agents: List<TerminalItem>) =
+            AgentSort.organize(sort, chats, agents).single().countLabel
+
+        assertEquals("4 on 3 hosts", label(AgentSort.RECENT, listOf(chat, third), listOf(terminal, other)))
+        assertEquals("2", label(AgentSort.RECENT, listOf(chat), listOf(terminal)))
+        assertEquals("2", label(AgentSort.PRIORITY, listOf(chat), listOf(other)))
+    }
+
+    @Test
     fun railStatusShowsOnlyActiveStatusesAndAskingOverridesToBlocked() {
         assertEquals(Home.AgentStatus.BLOCKED, RowText.railStatus(Home.AgentStatus.BLOCKED))
         assertEquals(Home.AgentStatus.WORKING, RowText.railStatus(Home.AgentStatus.WORKING))
@@ -72,6 +86,18 @@ class RowTextTests {
         assertEquals(Home.AgentStatus.BLOCKED, RowText.railStatus(Home.AgentStatus.IDLE, asking = true))
         assertEquals(Home.AgentStatus.BLOCKED, RowText.railStatus(Home.AgentStatus.WORKING, asking = true))
         assertEquals(Home.AgentStatus.BLOCKED, RowText.railStatus(Home.AgentStatus.UNKNOWN, asking = true))
+    }
+
+    @Test
+    fun unreadRailFollowsReadStateAcrossStatuses() {
+        for (status in Home.AgentStatus.entries) {
+            assertNull(RowText.unreadRail(status, unread = false))
+            val expected = when (status) {
+                Home.AgentStatus.IDLE, Home.AgentStatus.UNKNOWN -> Home.AgentStatus.DONE
+                else -> status
+            }
+            assertEquals(expected, RowText.unreadRail(status, unread = true))
+        }
     }
 
     @Test

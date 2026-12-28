@@ -19,7 +19,7 @@ use crate::{
     config::{FontConfig, Theme},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Theme as KitTheme, ThemeColor, ThemeMode};
+use gpui_kit::component::{Theme as KitTheme, ThemeColor, ThemeMode};
 use moonframe_diagram::Layout;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -136,14 +136,6 @@ pub(crate) struct Picture {
     chart: Rc<Chart>,
     palette: Palette,
     most_height: f32,
-}
-
-impl IntoElement for Picture {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for Picture {

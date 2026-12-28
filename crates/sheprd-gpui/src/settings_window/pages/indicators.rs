@@ -4,8 +4,9 @@
 // i18n: migrated
 use super::{SettingsWindow, on_value, ui};
 use crate::direction::Logical;
+use crate::motion::Still;
 use crate::{
-    config::{StatusIcons, corners, preferences::Preference},
+    config::{StatusIcons, StillMotion, corners, preferences::Preference},
     i18n::{self, fl},
     settings_window::{
         controls::indicators::set_messages, inputs::NumberField, sidebar::HexTarget,
@@ -45,23 +46,52 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .child(self.render_mini_preview())
+            .when_some(still_note(theme, cx), Div::child)
             .child(
-                ui::card(theme).child(
-                    ui::row(
-                        theme,
-                        "indicators-edge-rail",
-                        fl!("settings-indicators-edge-rail"),
+                ui::card(theme)
+                    .child(
+                        ui::row(
+                            theme,
+                            "indicators-still-motion",
+                            fl!("settings-indicators-motion"),
+                        )
+                        .tag(ui::Source::Sheprd)
+                        .description(fl!("settings-indicators-motion-description"))
+                        .stacked()
+                        .control(ui::segmented(
+                            theme,
+                            "indicators-still-motion-control",
+                            &[
+                                (StillMotion::Auto, fl!("settings-indicators-motion-auto")),
+                                (
+                                    StillMotion::Always,
+                                    fl!("settings-indicators-motion-always"),
+                                ),
+                                (StillMotion::Never, fl!("settings-indicators-motion-never")),
+                            ],
+                            Some(self.config.power.still_motion),
+                            !self.busy() && self.closing.is_none(),
+                            on_value(cx, |this, value, _, cx| {
+                                this.save_preference(Preference::StillMotion(value), cx)
+                            }),
+                        )),
                     )
-                    .tag(ui::Source::Sheprd)
-                    .description(fl!("settings-indicators-edge-rail-description"))
-                    .last()
-                    .switch(self.preference_toggle(
-                        "indicators-edge-rail-toggle",
-                        rail,
-                        Preference::EdgeRail(!rail),
-                        cx,
-                    )),
-                ),
+                    .child(
+                        ui::row(
+                            theme,
+                            "indicators-edge-rail",
+                            fl!("settings-indicators-edge-rail"),
+                        )
+                        .tag(ui::Source::Sheprd)
+                        .description(fl!("settings-indicators-edge-rail-description"))
+                        .last()
+                        .switch(self.preference_toggle(
+                            "indicators-edge-rail-toggle",
+                            rail,
+                            Preference::EdgeRail(!rail),
+                            cx,
+                        )),
+                    ),
             )
             .child(self.edge_light_controls(cx))
             .child(ui::section(
@@ -314,6 +344,32 @@ impl SettingsWindow {
                     .child(i18n::message(description, &[])),
             )
     }
+}
+
+/// Says why the marks stand still, while motion is held: a moving set looks
+/// broken otherwise. GPUI redraws the window when that changes.
+fn still_note(theme: &crate::config::Theme, cx: &App) -> Option<Div> {
+    let reason = crate::motion::still_reason(cx)?;
+    let description = match reason {
+        Still::System => fl!("settings-indicators-still-system"),
+        Still::Always => fl!("settings-indicators-still-always"),
+        Still::LowPower => fl!("settings-indicators-still-low-power"),
+        Still::Battery => fl!("settings-indicators-still-battery"),
+    };
+    Some(
+        ui::card(theme)
+            .debug_selector(|| "indicators-still".into())
+            // Names the reason shown, so a check can tell a stale note.
+            .child(
+                div().debug_selector(move || format!("indicators-still-{reason:?}").to_lowercase()),
+            )
+            .child(
+                ui::row(theme, "indicators-still", fl!("settings-indicators-still"))
+                    .dot(theme.ink(theme.palette[3]))
+                    .description(description)
+                    .last(),
+            ),
+    )
 }
 
 fn radio(theme: &crate::config::Theme, on: bool) -> Div {

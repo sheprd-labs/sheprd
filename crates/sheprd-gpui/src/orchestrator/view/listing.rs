@@ -59,6 +59,12 @@ impl OrchestratorView {
         self.repos.iter().any(Repo::has_beads)
     }
 
+    /// Whether any project's remote is on a forge, so the bar draws Pull
+    /// requests and Issues.
+    pub(crate) fn has_forge(&self) -> bool {
+        self.repos.iter().any(Repo::has_forge)
+    }
+
     /// Tells every repository's worker whether the view is on screen; a
     /// hidden one syncs less often. Cheap, so the tick calls it each time.
     pub(crate) fn set_visible(&self, visible: bool) {
@@ -271,6 +277,13 @@ impl OrchestratorView {
                 Arc::new(repo.recorded_runs.iter().cloned().chain(found).collect())
             };
             repo.stand_ins = stand_ins(&repo.snapshot);
+            repo.review_request = repo.reading_login().and_then(|login| {
+                repo.snapshot.items.iter().position(|item| {
+                    item.state == "open"
+                        && rows::status_of(item, &repo.snapshot.pr_status)
+                            .is_some_and(|status| status.requests(login))
+                })
+            });
             let items = &repo.snapshot.items;
             let runs = Runs::new(&repo.snapshot.runs, &repo.snapshot.sessions, &self.live);
             let mut issues = rows::issue_rows(

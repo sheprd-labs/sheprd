@@ -12,8 +12,11 @@ struct AgentMessageView: View {
     /// Pre-parsed message from `ChatRowCache` when available, avoiding a
     /// second `AgentMessage.parse` pass.
     var parsed: AgentMessage?
+    var epoch: UUID?
     @Environment(\.chatEffects) private var effects
     @Environment(\.interactionReplies) private var replies
+
+    @Environment(\.chatPane) private var pane
 
     var body: some View {
         let message = parsed ?? AgentMessage.parse(text)
@@ -22,7 +25,13 @@ struct AgentMessageView: View {
             ForEach(Array(message.parts.enumerated()), id: \.offset) { index, part in
                 switch part {
                 case let .markdown(blocks):
-                    MarkdownView(blocks: blocks)
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                        if let video = ChatVideo(block), let pane {
+                            ChatVideoCard(key: ChatVideoKey(pane: pane, entry: id, video: video), epoch: epoch)
+                        } else {
+                            BlockView(block: block)
+                        }
+                    }
                 case let .bubble(effect, blocks):
                     let key = ChatEffects.BubbleKey(entry: id, order: bubbles[index] ?? 0)
                     BubbleEffectView(

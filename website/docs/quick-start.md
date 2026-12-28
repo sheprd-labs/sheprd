@@ -24,7 +24,9 @@ The first launch also opens a short welcome tour, as does the first launch after
 
 Each repository or folder you work in is a workspace in the sidebar.
 
-- Click **+ New Workspace** in the sidebar, or use **File > New Workspace**.
+- Click **new** in the sidebar or use **File > New Workspace** to use your default terminal.
+- To choose a backend for one workspace, click the arrow next to **new** (or right-click **+** in the collapsed sidebar). Choose Herdr 1, Herdr 2, Sheprd, T3 Code or tmux where supported. T3 Code needs a paired host. This leaves your terminal setting unchanged.
+- Pick an installed agent under **New Chat** in the same menu to open a workspace with just that ACP chat. To add a chat to an existing workspace, use its tab strip. The chat follows the selected terminal’s backend.
 - Or open the [command palette](#the-command-palette) on **Projects** and pick a folder.
 - From a terminal, run `sheprd open DIR`. It focuses the workspace already rooted in that folder or starts one, and starts the app first when it is not running.
 
@@ -61,6 +63,8 @@ The icon column at the window's left edge picks what the window shows:
 - **Overview** lists what needs you on every connected host: agents waiting on you and failed runs first, then finished agents to review, working agents, and idle ones.
 - **Pull requests** and **Issues** list every repository your workspaces hold. See [Orchestrator](orchestrator.md).
 - **Usage** shows each host's plan limits. See [Usage](usage.md).
+
+A new install shows **Workspaces** alone; each other icon appears once its section has something to show, such as Overview with your first agent.
 
 **Settings** sits at the foot of the bar. To hide the bar, turn off **Settings > Sidebar > Show activity bar**.
 

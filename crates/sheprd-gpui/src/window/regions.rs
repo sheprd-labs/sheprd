@@ -28,6 +28,7 @@ pub(super) struct Look {
     pub(super) font_size: f32,
     pub(super) cell_width: f32,
     pub(super) cell_height: f32,
+    pub(super) scrollbar_width: crate::config::ScrollbarWidth,
     pub(super) theme: Theme,
     pub(super) ground: terminal_painter::Ground,
 }
@@ -38,6 +39,7 @@ struct Region {
     surface: Arc<PaneSurfaceFrame>,
     area: Vec<Span>,
     highlights: Vec<Highlight>,
+    hot_scrollbar: Option<SurfaceRect>,
     look: Look,
     slide: Option<Sliding>,
 }
@@ -80,6 +82,7 @@ impl Region {
             _ => false,
         };
         slide
+            && self.hot_scrollbar == next.hot_scrollbar
             && self.area == next.area
             && self.highlights == next.highlights
             && self.look == next.look
@@ -204,7 +207,12 @@ pub(crate) struct RegionView {
 pub(crate) type RegionLayers = [Entity<RegionView>; 3];
 
 impl Render for RegionView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        crate::redraw::count(_cx, "render.terminal_layer");
+        #[cfg(test)]
+        if let Some(counts) = _cx.try_global::<tests::Paints>() {
+            counts.0.set(counts.0.get() + 1);
+        }
         let painter = self.painter.clone();
         let region = self.region.clone();
         let layer = self.layer;
@@ -372,6 +380,7 @@ impl SheprdWindow {
             return Vec::new();
         };
         let mut previous = std::mem::take(&mut self.regions);
+        let hot_scrollbar = self.painter.borrow().hot_scrollbar;
         // A chat view covers its pane's cells and paints its own background,
         // so they are not painted under it: on macOS a page in the chat
         // shows from beneath the window's drawing, and cells would cover it.
@@ -403,6 +412,9 @@ impl SheprdWindow {
                 owner,
                 surface: surface.clone(),
                 highlights: terminal_painter::clip(highlights, &area),
+                // Only the region owning the track's first cell paints the thumb.
+                hot_scrollbar: hot_scrollbar
+                    .filter(|rect| terminal_painter::covers(&area, rect.x, rect.y)),
                 area,
                 look: look.clone(),
                 slide,

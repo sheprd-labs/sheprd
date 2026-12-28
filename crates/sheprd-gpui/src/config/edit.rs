@@ -1,4 +1,4 @@
-//! One setting at a time, by its dotted key, for the command line: read the
+//! Settings by dotted key for the command line: read the
 //! effective value, or change the local overrides file. A change is checked
 //! the way loading checks the file before it is written, so a value the app
 //! would refuse never reaches the disk.
@@ -32,6 +32,44 @@ fn lookup<'a>(mut value: &'a toml::Value, key: &str) -> Option<&'a toml::Value> 
     Some(value)
 }
 
+impl Layer {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Default => "default",
+        }
+    }
+}
+
+/// A single read of the same files for both single-key and bulk lookups.
+pub(super) struct Effective {
+    local: toml::Value,
+    pub(super) merged: toml::Value,
+}
+
+impl Effective {
+    pub(super) fn read(path: &Path) -> Result<Self> {
+        let (text, source) = Config::overrides_text(path)?;
+        let local = text
+            .parse::<toml::Table>()
+            .map(toml::Value::Table)
+            .map_err(|error| crate::Error::from(error).at_path(&source))?;
+        let merged =
+            Config::merged([DEFAULT_CONFIG, &text]).map_err(|error| error.at_path(&source))?;
+        Ok(Self { local, merged })
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<(&toml::Value, Layer)> {
+        let value = lookup(&self.merged, key)?;
+        let layer = if lookup(&self.local, key).is_some() {
+            Layer::Local
+        } else {
+            Layer::Default
+        };
+        Some((value, layer))
+    }
+}
+
 impl Config {
     /// The effective value of `key`, overrides over defaults, read without
     /// writing anything. `None` when neither file sets it.
@@ -43,19 +81,9 @@ impl Config {
         path: &Path,
         key: &str,
     ) -> Result<Option<(toml::Value, Layer)>> {
-        let (text, source) = Self::overrides_text(path)?;
-        let local: toml::Value = text
-            .parse::<toml::Table>()
-            .map(toml::Value::Table)
-            .map_err(|error| crate::Error::from(error).at_path(&source))?;
-        let merged =
-            Self::merged([DEFAULT_CONFIG, &text]).map_err(|error| error.at_path(&source))?;
-        let layer = if lookup(&local, key).is_some() {
-            Layer::Local
-        } else {
-            Layer::Default
-        };
-        Ok(lookup(&merged, key).map(|value| (value.clone(), layer)))
+        Ok(Effective::read(path)?
+            .get(key)
+            .map(|(value, layer)| (value.clone(), layer)))
     }
 
     /// The settings as the app would load them now, checked as loading checks
@@ -93,13 +121,15 @@ impl Config {
 
     /// Edits the overrides file at `local`. The edited text must load, and
     /// must not name a key the file did not already get wrong, or the file
-    /// is left as it was. Returns whether anything changed.
+    /// is left as it was. Refuses what only the person may grant. Returns
+    /// whether anything changed.
     pub(super) fn edit_key_at(
         local: &Path,
         daemon: &Path,
         key: &str,
         value: Option<toml_edit::Value>,
     ) -> Result<bool> {
+        super::teleport::check_editable(key)?;
         let parts: Vec<&str> = key.split('.').collect();
         let text = std::fs::read_to_string(local)
             .map_err(|error| crate::Error::from(error).at_path(local))?;

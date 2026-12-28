@@ -32,13 +32,40 @@ public enum ChatTurns {
 
     /// One-line duration summary of how a turn ended.
     public static func turnLine(_ summary: TurnSummary) -> String {
-        let seconds = Int(summary.durationMs / 1000)
-        let time = switch seconds {
+        let time = duration(summary)
+        return summary.end == .done ? "Done in \(time)" : "Ended (\(summary.end.rawValue)) after \(time)"
+    }
+
+    public static func completionLine(_ summary: TurnSummary) -> String {
+        let time = duration(summary)
+        switch summary.end {
+        case .done: return "Finished in \(time)"
+        case .cancelled: return "Cancelled after \(time)"
+        case .limit: return "Limit reached after \(time)"
+        case .refused: return "Refused after \(time)"
+        case .failed: return "Failed after \(time)"
+        case .other: return "Ended after \(time)"
+        }
+    }
+
+    /// Steering can add another prompt mid-turn. Only a footer closes the step list.
+    public static func steps(endingAt id: EntryId, in entries: [Entry]) -> [Tool] {
+        guard let end = entries.lastIndex(where: { $0.id == id }), case .turn = entries[end].kind else { return [] }
+        var tools: [Tool] = []
+        for entry in entries[..<end].reversed() {
+            if case .turn = entry.kind { break }
+            if case let .tool(tool) = entry.kind { tools.append(tool) }
+        }
+        return tools.reversed()
+    }
+
+    private static func duration(_ summary: TurnSummary) -> String {
+        let seconds = summary.durationMs / 1000
+        return switch seconds {
         case 3600...: "\(seconds / 3600)h \(seconds / 60 % 60)m"
         case 60...: "\(seconds / 60)m \(seconds % 60)s"
         default: "\(seconds)s"
         }
-        return summary.end == .done ? "Done in \(time)" : "Ended (\(summary.end.rawValue)) after \(time)"
     }
 
     /// When a turn's prompt was sent and its reply ended, as
@@ -133,6 +160,12 @@ public struct TurnFilterState: Equatable, Sendable {
         }
     }
 
+    /// Whether opening or closing the update that woke turn `id` shows or
+    /// hides the turn too: its line takes the tap a prompt peeks with.
+    public func peekChanges(_ id: EntryId, open: Bool) -> Bool {
+        promptsOnly && open != isPeeked(id)
+    }
+
     /// Whether a turn is currently peeked inline during prompts-only mode.
     public func isPeeked(_ id: EntryId?) -> Bool {
         guard promptsOnly, let id else { return false }
@@ -161,14 +194,13 @@ public struct TurnFilterState: Equatable, Sendable {
         return (Array(turns.dropFirst(hidden)), hidden)
     }
 
-    /// Ensures `shownTurns` includes `id` when jumping from a peeked earlier
-    /// turn back to the full conversation.
+    /// Reveal just enough earlier turns to include a prompt or its reply.
     public static func expandedShownTurns(
         current: Int,
         allTurns: [ArraySlice<Entry>],
         jumpingTo id: EntryId
     ) -> Int {
-        guard let index = allTurns.firstIndex(where: { $0.first?.id == id }) else {
+        guard let index = allTurns.lastIndex(where: { turn in turn.contains { $0.id == id } }) else {
             return current
         }
         return max(current, allTurns.count - index)
@@ -194,6 +226,8 @@ public struct ChatTurnRow: Identifiable, Sendable {
         case divider
         /// `spoken`: the person said it aloud, and heard the answer.
         case prompt(turnId: EntryId, text: String, isLatest: Bool, collapsedMeta: String?, spoken: Bool = false)
+        /// A turn an update woke: its line stands for the divider too.
+        case update(turnId: EntryId, text: String, line: UpdateLine)
         case steps(tools: [Tool])
         case entry(Entry)
         case agentMessage(id: EntryId, text: String, message: AgentMessage)
@@ -223,13 +257,15 @@ extension ChatTurns {
         from turns: [ArraySlice<Entry>],
         latestTurnId: EntryId?,
         filter: TurnFilterState,
+        updates: UpdateTurns? = nil,
         parse: (EntryId, String) -> AgentMessage = { _, text in AgentMessage.parse(text) },
         count: (EditKey, ChangedText) -> LineCounts = { $1.lineCounts }
     ) -> [ChatTurnRow] {
         var rows: [ChatTurnRow] = []
         for (offset, turn) in turns.enumerated() {
             guard let turnId = turn.first?.id else { continue }
-            if offset > 0 {
+            let update = updates?.lines[turnId]
+            if offset > 0, update == nil {
                 rows.append(ChatTurnRow(id: .divider(turnId), kind: .divider))
             }
             let prompt: (text: String, rest: ArraySlice<Entry>)? = if case let .user(text, _) = turn.first?.kind {
@@ -238,7 +274,9 @@ extension ChatTurns {
                 nil
             }
             let showBody = filter.isBodyVisible(for: turnId)
-            if let prompt {
+            if let prompt, let update {
+                rows.append(ChatTurnRow(id: .prompt(turnId), kind: .update(turnId: turnId, text: prompt.text, line: update)))
+            } else if let prompt {
                 let collapsedMeta = filter.promptsOnly && !showBody ? collapsedSummary(for: turn) : nil
                 rows.append(ChatTurnRow(
                     id: .prompt(turnId),
@@ -260,6 +298,8 @@ extension ChatTurns {
                 switch entry.kind {
                 case .tool:
                     continue
+                case .turn where updates?.plain.contains(turnId) == true:
+                    continue
                 case let .agent(text):
                     let message = parse(entry.id, text)
                     let plainMarkdown = message.screen == nil && message.parts.allSatisfy {
@@ -270,10 +310,17 @@ extension ChatTurns {
                         for part in message.parts {
                             if case let .markdown(blocks) = part {
                                 for block in blocks {
-                                    rows.append(ChatTurnRow(
-                                        id: .markdownBlock(entry.id, blockIndex),
-                                        kind: .markdownBlock(block)
-                                    ))
+                                    // Only a video's card needs a hosted row. Keep adjacent
+                                    // text, code and interactive fences in their usual cells.
+                                    let kind: ChatTurnRow.Kind
+                                    if case let .paragraph(line) = block, ChatVideo(block) != nil {
+                                        kind = .agentMessage(
+                                            id: entry.id, text: line, message: AgentMessage(parts: [.markdown([block])])
+                                        )
+                                    } else {
+                                        kind = .markdownBlock(block)
+                                    }
+                                    rows.append(ChatTurnRow(id: .markdownBlock(entry.id, blockIndex), kind: kind))
                                     blockIndex += 1
                                 }
                             }
@@ -352,6 +399,12 @@ public final class ChatRowCache {
         public let turns: [ArraySlice<Entry>]
         public let hidden: Int
         public let latestTurnId: EntryId?
+        /// The latest prompt no update stands for: what the chat pins.
+        public let latestPrompt: Entry?
+        /// Entries folded into an update's line, to that line's prompt.
+        public let folded: [EntryId: EntryId]
+        /// Ends with no row of their own, to the entry that stands for them.
+        public let ends: [EntryId: EntryId]
         public let rows: [ChatTurnRow]
         /// Confirmed replies from `entries` for visible agent messages that
         /// hold an interaction block.
@@ -394,6 +447,7 @@ public final class ChatRowCache {
     private var lastEntries: [Entry]?
     private var lastShownTurns = -1
     private var lastFilter = TurnFilterState()
+    private var lastOpened: Set<EntryId> = []
     private var lastSnapshot: Snapshot?
 
     public init(parse: @escaping (String) -> AgentMessage = AgentMessage.parse) {
@@ -406,16 +460,20 @@ public final class ChatRowCache {
     public func snapshot(
         entries: [Entry],
         shownTurns: Int,
-        filter: TurnFilterState
+        filter: TurnFilterState,
+        opened: Set<EntryId> = [],
+        digest: (Entry) -> UpdateDigest? = { _ in nil }
     ) -> Snapshot {
         if let lastSnapshot,
            lastShownTurns == shownTurns,
            lastFilter == filter,
+           lastOpened == opened,
            lastEntries == entries {
             return lastSnapshot
         }
         let turns = ChatTurns.split(entries)
-        let visible = filter.visibleTurns(from: turns, shownTurns: shownTurns)
+        let updates = UpdateTurns(turns, opened: opened, folds: !filter.promptsOnly, digest: digest)
+        let visible = filter.visibleTurns(from: updates.turns, shownTurns: shownTurns)
         let latestTurnId = turns.last?.first?.id
         var seen: Set<EntryId> = []
         var liveEdits: [EditKey: CachedCounts] = [:]
@@ -423,6 +481,7 @@ public final class ChatRowCache {
             from: visible.turns,
             latestTurnId: latestTurnId,
             filter: filter,
+            updates: updates,
             parse: { id, text in
                 seen.insert(id)
                 if let cached = parsed[id], cached.text == text {
@@ -473,6 +532,12 @@ public final class ChatRowCache {
             turns: turns,
             hidden: visible.hidden,
             latestTurnId: latestTurnId,
+            latestPrompt: turns.last { turn in
+                guard let first = turn.first, case .user = first.kind else { return false }
+                return updates.lines[first.id] == nil && updates.folded[first.id] == nil
+            }?.first,
+            folded: updates.folded,
+            ends: updates.ends,
             rows: rows,
             interactionReplies: interactionReplies,
             unansweredInteractions: unansweredInteractions
@@ -480,6 +545,7 @@ public final class ChatRowCache {
         lastEntries = entries
         lastShownTurns = shownTurns
         lastFilter = filter
+        lastOpened = opened
         lastSnapshot = snapshot
         return snapshot
     }

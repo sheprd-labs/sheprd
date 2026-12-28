@@ -15,7 +15,9 @@
 //! be reached shows its terminal cells as before.
 // i18n: migrated
 
+pub(crate) mod audio;
 mod auto_convert;
+mod autopilot;
 mod background;
 pub(crate) mod brief;
 pub(crate) mod cache;
@@ -26,6 +28,7 @@ mod code_choices;
 mod convert;
 pub(crate) mod core_pane;
 pub(crate) mod diagram;
+mod dictation;
 mod discovery;
 pub(crate) mod drafts;
 mod earlier;
@@ -33,9 +36,12 @@ pub(crate) mod effects;
 mod existing;
 mod glide;
 mod harnesses;
+mod home;
 mod link;
 mod list;
+mod long_form;
 pub(crate) mod main_ci;
+pub(crate) mod message;
 pub(crate) mod modes;
 pub(crate) mod next_steps;
 #[cfg(feature = "mockup")]
@@ -43,6 +49,7 @@ pub(crate) mod notes;
 mod outline;
 pub(crate) mod page;
 pub(crate) mod pasted;
+pub(crate) mod pending_draft;
 mod pick;
 pub(crate) mod prepared;
 #[cfg(feature = "integration-test")]
@@ -52,10 +59,13 @@ pub(crate) mod rail_cli;
 pub(crate) mod rail_folds;
 pub(crate) mod rail_merge;
 pub(crate) mod rail_pulls;
+pub(crate) mod rail_reviewers;
 pub(crate) mod rail_run;
 pub(crate) mod rail_state;
+pub(crate) mod rail_tabs;
 pub(crate) mod rail_target;
 mod reader;
+mod recommendations;
 pub(crate) mod remote_route;
 mod restore;
 mod results;
@@ -69,11 +79,13 @@ pub(crate) mod start;
 mod summary;
 pub(crate) mod switch;
 mod talk;
+pub(crate) mod team;
 mod terminal;
 mod text;
 mod tool_pane;
 mod tool_state;
 pub(crate) mod turns;
+mod updates;
 mod upload;
 mod user_text_file;
 pub(crate) mod view;
@@ -86,7 +98,9 @@ pub(crate) use auto_convert::Typed;
 pub(crate) use chats::{ChatInput, Chats, LauncherDeck, RowPreview, Toward};
 #[cfg(feature = "diagram")]
 pub(crate) use diagram::Chart;
+pub(crate) use discovery::{endpoint as endpoint_of, holds_chat};
 pub(crate) use text::duration as format_duration;
+pub(crate) use view::autopilot::status as autopilot_status;
 #[cfg(feature = "diagram")]
 pub(crate) use view::diagram::picture::{Palette as DiagramPalette, picture as diagram_picture};
 
@@ -262,8 +276,9 @@ impl Target {
     }
 
     /// Where a prompt typed here comes from, as the chat's program sees it:
-    /// this app, on its machine or reaching it from another.
-    pub(crate) fn origin(&self) -> sheprd_chat_protocol::Origin {
+    /// this app, on its machine or reaching it from another, with the
+    /// person's text shortcuts its chips show a suggestion of.
+    pub(crate) fn origin(&self, cx: &gpui::App) -> sheprd_chat_protocol::Origin {
         use sheprd_chat_protocol::{Device, Origin, Via};
         let via = if self.is_local() {
             Via::Local
@@ -273,6 +288,7 @@ impl Target {
         // The chat offers the agent's `::next` suggestions as chips.
         Origin {
             suggests: true,
+            shortcuts: crate::text_shortcuts::Store::current(cx).hints(),
             ..Origin::new(Device::Desktop, via)
         }
     }
@@ -349,22 +365,27 @@ impl Route {
     }
 }
 
+fn remote_program_dirs(program: &str) -> String {
+    REMOTE_PROGRAM_DIRS
+        .iter()
+        .map(|dir| format!("\"{dir}/{program}\" "))
+        .collect()
+}
+
+/// Every folder and `args` appear once: a chat's launch types this script into
+/// a shell, and a line past [`start::MAX_TYPED_LINE`] can lose its end. The
+/// empty folder stands for `PATH`, looked up after the others.
 fn remote_program_script_with(args: &str, missing: &str) -> String {
-    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
-    let dirs = |program: &str| -> String {
-        REMOTE_PROGRAM_DIRS
-            .iter()
-            .map(|dir| format!("\"{dir}/{program}\" "))
-            .collect()
-    };
-    let sheprd_dirs = dirs("sheprd-acp");
-    let herdr_dirs = dirs("herdr-acp");
+    let installed = crate::remote::links::install::chat_dir(crate::APP_VERSION);
+    let dirs: String = REMOTE_PROGRAM_DIRS
+        .iter()
+        .map(|dir| format!("\"{dir}\" "))
+        .collect();
     format!(
         // i18n: data
-        "for p in {installed} {sheprd_dirs}; do [ -x \"$p\" ] && exec \"$p\" {args}; done; \
-         p=\"$(command -v sheprd-acp)\" && [ -x \"$p\" ] && exec \"$p\" {args}; \
-         for p in {herdr_dirs}; do [ -x \"$p\" ] && exec \"$p\" {args}; done; \
-         p=\"$(command -v herdr-acp)\" && [ -x \"$p\" ] && exec \"$p\" {args}; \
+        "for n in sheprd-acp herdr-acp; do for d in {installed} {dirs}\"\"; do \
+         [ \"$d\" ] && p=\"$d/$n\" || p=\"$(command -v $n)\"; \
+         [ -x \"$p\" ] && exec \"$p\" {args}; done; done; \
          echo \"sheprd-acp is not installed here: install it in ~/.herdr/bin\" >&2; {missing}"
     )
 }
@@ -376,6 +397,47 @@ fn remote_program_script_with(args: &str, missing: &str) -> String {
 /// subshells.
 pub(crate) fn remote_program_script(args: &str) -> String {
     remote_program_script_with(args, "exit 127")
+}
+
+/// Read-only `/bin/sh` snippet that sets `sheprd_acp` to the first executable
+/// `sheprd-acp` found in the managed install path, standard user/bundle paths,
+/// or `PATH`, without executing it or starting any daemon.
+pub(crate) fn remote_sheprd_acp_locate_script() -> String {
+    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
+    let sheprd_dirs = remote_program_dirs("sheprd-acp");
+    format!(
+        // i18n: data
+        "sheprd_acp=\"\"; \
+         for p in {installed} {sheprd_dirs}; do \
+           if [ -x \"$p\" ]; then sheprd_acp=\"$p\"; break; fi; \
+         done; \
+         if [ -z \"$sheprd_acp\" ]; then \
+           p=\"$(command -v sheprd-acp 2>/dev/null)\" && [ -x \"$p\" ] && sheprd_acp=\"$p\"; \
+         fi"
+    )
+}
+
+/// For host setup and native terminal launches only. Chat-only releases
+/// report the same --version as daemon builds. An old user install must
+/// not shadow a compatible bundle or PATH entry. Keep the first candidate
+/// for the real handshake if none advertises the command in its help.
+pub(crate) fn remote_daemon_probe_script() -> String {
+    let installed = crate::remote::links::install::chat_path(crate::APP_VERSION);
+    let sheprd_dirs = remote_program_dirs("sheprd-acp");
+    let herdr_dirs = remote_program_dirs("herdr-acp");
+    format!(
+        // i18n: data
+        r#"daemon_acp=
+first_acp=
+for p in {installed} {sheprd_dirs}"$(command -v sheprd-acp 2>/dev/null || :)" {herdr_dirs}"$(command -v herdr-acp 2>/dev/null || :)"; do
+  [ -x "$p" ] || continue
+  [ -n "$first_acp" ] || first_acp="$p"
+  if "$p" --help </dev/null 2>/dev/null | grep -Fq 'sheprd-acp daemon '; then
+    daemon_acp="$p"
+    break
+  fi
+done"#
+    )
 }
 
 /// [`remote_program_script`] for an interactive terminal tab (Herdr 2 or tmux)

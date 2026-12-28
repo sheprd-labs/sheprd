@@ -3,14 +3,15 @@
 //! pull requests, open issues, and open beads, the open critical and high Dependabot
 //! alerts, the automation scripts waiting for approval or after a failed
 //! run, and the servers this computer's user runs (`[sidebar]
-//! ports_count`). An item two views list, such as one repository open in two
-//! workspaces, counts once. Each count keeps when its newest item last
-//! changed, which the bar compares with when the section was last open.
+//! ports_count`). `[sidebar] pull_requests_count = false` and `issues_count =
+//! false` hide their bubble. An item two views list, such as one repository
+//! open in two workspaces, counts once. Each count keeps when its newest item
+//! last changed, which the bar compares with when the section was last open.
 
 use super::ActivityPanel;
 use crate::{
     SheprdWindow,
-    orchestrator::{Item, Provider},
+    orchestrator::{Item, ItemKey, Provider},
 };
 use chrono::{DateTime, Utc};
 use gpui::App;
@@ -38,7 +39,7 @@ impl Counts {
     /// One view's items added to the counts, skipping what `seen` holds.
     /// A copy already counted still offers its time, since views sync on
     /// their own and a later one may hold the newer copy.
-    pub(super) fn add(&mut self, seen: &mut HashSet<String>, items: &[Item]) {
+    pub(super) fn add<'a>(&mut self, seen: &mut HashSet<&'a ItemKey>, items: &'a [Item]) {
         for item in items {
             if !open(item) {
                 continue;
@@ -48,7 +49,7 @@ impl Counts {
             } else {
                 &mut self.issues
             };
-            let new = seen.insert(item.key.canonical());
+            let new = seen.insert(&item.key);
             let changed = item.updated_at.or(item.created_at);
             count.items += usize::from(new);
             count.latest = count.latest.max(changed);
@@ -65,7 +66,10 @@ impl Counts {
             ActivityPanel::Workspaces
             | ActivityPanel::Usage
             | ActivityPanel::Traces
+            | ActivityPanel::Pods
             | ActivityPanel::Memory
+            | ActivityPanel::Bots
+            | ActivityPanel::Webhooks
             | ActivityPanel::Library => None,
             ActivityPanel::Ports => Some(self.ports),
             ActivityPanel::PullRequests => Some(self.pull_requests),
@@ -127,6 +131,13 @@ impl SheprdWindow {
             for (_, items, _) in view.read(cx).listed() {
                 counts.add(&mut seen, items);
             }
+        }
+        let style = &self.config.sidebar_style;
+        if !style.pull_requests_count {
+            counts.pull_requests = Count::default();
+        }
+        if !style.issues_count {
+            counts.issues = Count::default();
         }
         counts
     }

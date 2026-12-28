@@ -33,6 +33,7 @@ mod remote;
 mod repo;
 mod rows;
 mod scope;
+mod sign_in;
 mod stack;
 mod status;
 mod tasks;
@@ -274,6 +275,7 @@ pub(crate) struct OrchestratorView {
     message: Entity<SearchInput>,
     /// The open pull request's conversation, comment, and merge.
     pr: crate::pr_actions::Actions,
+    merge_revision: u64,
     comment: Entity<SearchInput>,
     /// Conversation rows, the list drawing them, and the threads unfolded.
     conversation: conversation::Rows,
@@ -370,6 +372,7 @@ impl OrchestratorView {
             notice: None,
             message,
             pr: crate::pr_actions::Actions::default(),
+            merge_revision: 0,
             comment,
             conversation: conversation::Rows::default(),
             avatars: conversation::Avatars::default(),
@@ -455,24 +458,21 @@ impl OrchestratorView {
                 read = true;
             }
         }
+        changed |= self.poll_pr_actions(cx);
+        let merged = self.apply_confirmed_merges(read, cx);
         if read {
             self.discard_non_projects();
             self.note_healthy();
             self.sync_remotes();
             self.reconcile_agents();
+            self.close_removed_core_runs(cx);
+        }
+        if read || merged {
             self.refresh_rows();
             self.follow_pull_request();
-            self.close_removed_core_runs(cx);
             changed = true;
         }
-        if self.pr.poll() {
-            // A comment or merge landed: read the pull request and list again.
-            if self.pr.take_settled() {
-                self.refresh();
-            }
-            self.fetch_avatars(cx);
-            changed = true;
-        }
+
         if changed {
             cx.notify();
         }
@@ -662,47 +662,6 @@ impl OrchestratorView {
         self.live = live;
         self.live_branches = branches;
         self.refresh_rows();
-        cx.notify();
-    }
-
-    /// The account GitHub is read as on `target`; a change syncs that host's
-    /// repositories again at once and reads the open pull request again.
-    pub(crate) fn set_github(
-        &mut self,
-        target: &sheprd_client::ConnectTarget,
-        token: Option<crate::github::Tokens>,
-        login: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut changed = false;
-        for repo in self
-            .repos
-            .iter_mut()
-            .filter(|repo| repo.remote.is_none() && repo.request.target == *target)
-        {
-            repo.login = login.clone();
-            let same = match (&token, &repo.request.token) {
-                (Some(new), Some(old)) => new.same(old),
-                (None, None) => true,
-                _ => false,
-            };
-            if same {
-                continue;
-            }
-            repo.request.token = token.clone();
-            if let Some(service) = &repo.service {
-                service.refresh(token.clone());
-            }
-            changed = true;
-        }
-        if !changed {
-            return;
-        }
-        // What the old account read goes, and the open pull request is read
-        // again as the new one: a lookup made signed out was dropped.
-        self.pr.track(None);
-        self.reload_pull_request();
-        self.follow_pull_request();
         cx.notify();
     }
 

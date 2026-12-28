@@ -14,6 +14,8 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.sheprd.model.TextFile
+import org.sheprd.model.VideoSource
 
 internal fun mimeFor(filename: String): String {
     val ext = filename.substringAfterLast('.', "").lowercase()
@@ -25,6 +27,7 @@ internal fun mimeFor(filename: String): String {
 
 /** Opens a downloaded file in the app the person picks; false when none can be asked. */
 internal fun openLocalFile(context: Context, file: File, displayName: String): Boolean {
+    if (VideoSource.isFile(displayName)) return runCatching { VideoActivity.open(context, file) }.isSuccess
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uriFor(context, file), mimeFor(displayName))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -51,12 +54,17 @@ internal fun shareText(context: Context, text: String) {
 
 /** Puts a downloaded file, such as a picture, on the clipboard. */
 internal fun copyLocalFile(context: Context, file: File, displayName: String) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: throw IOException("Clipboard unavailable")
     clipboard.setPrimaryClip(ClipData.newUri(context.contentResolver, displayName, uriFor(context, file)))
 }
 
-internal fun copyText(context: Context, label: String, text: String) {
-    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(label, text))
+/** Copies [text] to the system clipboard, returning false when too large or rejected by Binder. */
+internal fun copyText(context: Context, label: String, text: String): Boolean {
+    if (!TextFile.fitsClipboard(text)) return false
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+    return runCatching {
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }.isSuccess
 }
 
 /**

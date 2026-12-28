@@ -313,7 +313,7 @@ pub(super) fn owed(fleet: &Fleet) -> Vec<Owed> {
 }
 
 /// The record to dial host `host` at, from its signed self-record.
-pub(super) fn record(
+pub(crate) fn record(
     state: &State,
     host: &crate::control::fleet::HostId,
     name: &str,
@@ -329,6 +329,7 @@ pub(super) fn record(
         // Members and plain hosts' agents both read the purpose byte and
         // proof first.
         opening: true,
+        direct: Vec::new(),
     })
 }
 

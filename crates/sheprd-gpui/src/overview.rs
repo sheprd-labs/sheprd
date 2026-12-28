@@ -1,6 +1,7 @@
 //! The activity bar's Overview: one page across the window's body for what
-//! needs the user on every host this window connects to. Agents waiting on
-//! the user and failed orchestrator runs lead, in a card of their own; then
+//! needs the user on every host this window connects to. Recent failed
+//! orchestrator runs show in a notice above the list (`runs`); agents waiting
+//! on the user lead the list, then
 //! finished ones ready for review, working agents by host, and idle ones.
 //! Rows can be pinned, snoozed until a time, or settled as finished
 //! (`marks`); agents that closed wait under Closed to be started again
@@ -24,6 +25,7 @@
 // i18n: migrated
 
 mod alerts;
+mod answers;
 mod batch;
 mod board;
 mod closed;
@@ -43,24 +45,27 @@ mod presets;
 mod reopen;
 mod replies;
 mod row;
+mod runs;
 mod selection;
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use marks::Marks;
 pub(crate) use model::{Key, Open, Row, Sections, State};
 pub(crate) use replies::MAX_TEXT as MAX_REPLY;
 // What the app badge, built where it is shown, reads of the user's marks.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
-pub(crate) use {core::core_agent_key, marks::Hold, model::agent_key};
+pub(crate) use {
+    core::core_agent_key, marks::Hold, model::agent_key, presets::elapsed, selection::Pick,
+};
 
-use crate::{SheprdWindow, i18n::fl, orchestrator::RunState, sidebar::ActivityPanel};
+use crate::{SheprdWindow, i18n::fl, sidebar::ActivityPanel};
 use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, HashSet},
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -91,12 +96,12 @@ pub enum Error {
 /// twin agents sharing a checkout and name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum InlineReplyOwner {
-    Row(selection::Pick),
-    Drawer(selection::Pick),
+    Row(Pick),
+    Drawer(Pick),
 }
 
 impl InlineReplyOwner {
-    pub(super) fn pick(&self) -> &selection::Pick {
+    pub(super) fn pick(&self) -> &Pick {
         match self {
             Self::Row(pick) | Self::Drawer(pick) => pick,
         }
@@ -139,13 +144,15 @@ pub(crate) struct Page {
     /// When the latest row needing the user entered its state, on the last
     /// tick, so the bar's count can tell new from already seen.
     needing_since: Option<SystemTime>,
-    /// Whether agents idle for over an hour are unfolded.
+    /// Whether agents idle for over half an hour are unfolded.
     idle_open: bool,
     alerts_open: bool,
     /// How many alerts the page last drew from, across its hosts.
     alerts_drawn: u64,
     /// The end of each blocked agent's pane, while the page is shown.
     excerpts: Vec<excerpt::Excerpt>,
+    /// What waiting chats ask, and the answers on their way to them.
+    answers: answers::Answers,
     selection: selection::Selection,
     /// Whether the batch bar's snooze menu is open.
     batch_menu: bool,
@@ -159,7 +166,7 @@ pub(crate) struct Page {
     /// The host whose rows alone the page shows, by endpoint id.
     host_filter: Option<String>,
     /// The row the bottom peek drawer shows, kept while it slides away.
-    inspected: Option<selection::Pick>,
+    inspected: Option<Pick>,
     inspector: crate::motion::Toggle,
     /// Whether the peek drawer's snooze menu is open.
     inspector_menu: bool,
@@ -167,6 +174,11 @@ pub(crate) struct Page {
     output: Option<excerpt::Excerpt>,
     /// The second `output` was last read in.
     output_read: u64,
+    /// Failed runs the user dismissed this session, by run id.
+    dismissed_runs: HashSet<String>,
+    /// Whether hosts out of reach are listed in the Fleet Strip rather than
+    /// folded into one pill.
+    offline_open: bool,
 }
 
 impl Page {
@@ -187,7 +199,7 @@ impl Page {
         );
         let inline_reply = cx.new(|cx| {
             let mut input = crate::search_input::SearchInput::new(cx);
-            input.set_placeholder_with(|| fl!("overview-inline-reply-placeholder"), cx);
+            input.set_placeholder_with(|| fl!("overview-inline-when-free"), cx);
             input.set_frameless(cx);
             input
         });
@@ -221,6 +233,7 @@ impl Page {
             alerts_open: false,
             alerts_drawn: 0,
             excerpts: Vec::new(),
+            answers: Default::default(),
             selection: Default::default(),
             batch_menu: false,
             replies: Default::default(),
@@ -233,13 +246,16 @@ impl Page {
             inspector_menu: false,
             output: None,
             output_read: 0,
+            dismissed_runs: HashSet::new(),
+            offline_open: false,
         }
     }
 }
 
 impl SheprdWindow {
     /// Every row the page could list: each reachable host's agents, in
-    /// sidebar order, then the open orchestrators' failed runs.
+    /// sidebar order. Failed orchestrator runs are not agents; they show in
+    /// a notice of their own (`runs`).
     pub(crate) fn overview_rows(&self, cx: &App) -> Vec<Row> {
         let mut rows = Vec::new();
         for (index, endpoint) in self.endpoints.iter().enumerate() {
@@ -278,63 +294,6 @@ impl SheprdWindow {
             .any(|endpoint| self.is_core_overview_host(&endpoint.id))
         {
             rows.extend(self.core_overview_rows(&self.overview.since));
-        }
-        let mut runs = HashSet::new();
-        for (tab, view) in self.orchestrator_views() {
-            for (target, items, listed) in view.read(cx).listed() {
-                let host = self
-                    .endpoints
-                    .iter()
-                    .find(|endpoint| endpoint.connection.target == *target)
-                    .map(|endpoint| (endpoint.label.clone(), endpoint.id.clone()))
-                    .unwrap_or_default();
-                for run in listed {
-                    if run.state != RunState::Failed || !runs.insert(run.id.clone()) {
-                        continue;
-                    }
-                    let item = items
-                        .iter()
-                        .find(|item| item.key.canonical() == run.item_key);
-                    let title = item.map_or_else(
-                        || crate::orchestrator::key_label(&run.item_key),
-                        |item| format!("{} {}", item.identifier, item.title),
-                    );
-                    rows.push(Row {
-                        key: Key::Run { id: run.id.clone() },
-                        state: State::Failed,
-                        title: fl!("overview-run-failed", title = title),
-                        detail: run
-                            .message
-                            .as_deref()
-                            .map(|message| crate::notifications::safe_text(message, 200))
-                            .unwrap_or_else(|| run.agent.clone()),
-                        identity: None,
-                        workspace: run
-                            .workspace
-                            .as_ref()
-                            .and_then(|workspace| workspace.path.as_deref())
-                            .and_then(|path| path.file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                        branch: run
-                            .workspace
-                            .as_ref()
-                            .map(|workspace| workspace.branch.clone()),
-                        place: place::Place::of_folder(
-                            run.workspace
-                                .as_ref()
-                                .and_then(|workspace| workspace.path.as_deref()),
-                        ),
-                        doing: None,
-                        host: host.0.clone(),
-                        endpoint: host.1.clone(),
-                        since: Some(run.updated_at.into()),
-                        pr: None,
-                        open: Open::Run(tab),
-                        muted: false,
-                    });
-                }
-            }
         }
         rows
     }
@@ -380,6 +339,8 @@ impl SheprdWindow {
             self.overview.output_read = second;
             self.refresh_overview_output(cx);
         }
+        // Chats move between snapshots too.
+        self.refresh_overview_answers(Instant::now(), cx);
         if self.overview_inputs(now, cx) == self.overview.inputs {
             self.poll_overview_reopen(cx);
             return;
@@ -575,9 +536,14 @@ impl SheprdWindow {
         self.activity_section() == Some(ActivityPanel::Overview)
     }
 
-    /// Shows what a row stands for: an agent's pane among the terminals, or
-    /// a run's item in the Issues section.
-    fn open_overview_row(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows a row's agent: its pane among the terminals, or its herdr-core
+    /// terminal.
+    pub(crate) fn open_overview_row(
+        &mut self,
+        row: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.overview.menu = None;
         self.overview.selection.clear();
         self.overview.batch_menu = false;
@@ -604,7 +570,6 @@ impl SheprdWindow {
                 }
                 window.focus(&self.focus, cx);
             }
-            Open::Run(_) => self.show_activity_panel(ActivityPanel::Issues, window, cx),
             Open::Core { tab, terminal } => {
                 self.show_activity_panel(ActivityPanel::Workspaces, window, cx);
                 self.activity.return_to = Some(ActivityPanel::Overview);
@@ -627,7 +592,6 @@ impl SheprdWindow {
                 ..
             } => (endpoint, workspace),
             Open::Core { .. } => return self.open_closed_core_agent(&agent, window, cx),
-            Open::Run(_) => return,
         };
         let current = self.endpoints.iter().enumerate().any(|(index, host)| {
             let live = if index == self.selected_endpoint {

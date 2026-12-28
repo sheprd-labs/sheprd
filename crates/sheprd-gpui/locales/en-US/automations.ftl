@@ -24,10 +24,17 @@ automations-missing-here = sheprd-automate is not installed here, and this app d
 automations-missing-host = sheprd-automate is not installed on this host.
 automations-no-scripts = No scripts yet. Put one in .herdr/automations/ of a repository, check it with `sheprd-automate check`, then approve it here.
 automations-browse-samples = Browse samples
-automations-samples-intro = Ready-to-use scripts showing what Sheprd automations can do. Adding a sample copies it into the repository's .herdr/automations folder for you to review and approve before it runs.
-automations-samples-repo = Target repository
-automations-samples-no-repo = Open a Git repository workspace or register one with `sheprd-automate repo add` to add a sample.
-automations-sample-add = Add to repository
+automations-samples-intro = Ready-to-use scripts showing what Sheprd automations can do. Adding a sample makes it one of your personal scripts, which runs on every repository chosen under Runs on once you review and approve it.
+automations-samples-no-repo = Automations run on no repository yet. Choose the repositories with Runs on, above, before adding a sample.
+# The header button naming the repositories automations run on, and its list.
+automations-repos-runs-on = Runs on
+automations-repos-none = no repository
+# $names are the first repositories' names, joined with ", "; $more is how many
+# others there are.
+automations-repos-more = { $names } +{ $more }
+automations-repos-hint = Automations run only on the ticked repositories: their own scripts load, and your personal scripts and samples go through them.
+automations-repos-empty = No Git repository is open or known on a connected host.
+automations-sample-add = Add
 automations-sample-added = Added
 automations-sample-show-script = Show script
 automations-sample-hide-script = Hide script
@@ -35,7 +42,11 @@ automations-doing-install-sample = Adding sample…
 automations-sample-pr-gate-name = PR gate
 automations-sample-pr-gate-category = Pull requests
 automations-sample-pr-gate-schedule = every 30m, or from a chat
-automations-sample-pr-gate-description = Goes through every open pull request that has an opened agent, or only the chat's own when started from a chat's automations button. Checks for merge conflicts, waits for CI to finish and for Greptile's review, and prompts that PR's agent with what failed. A green pull request costs no agent turn.
+automations-sample-pr-gate-description = Goes through every open pull request that has an opened agent, or only the chat's own when started from Automations under + in a chat. Checks for merge conflicts, waits for CI to finish and for Greptile's review, and prompts that PR's agent with what failed. A green pull request costs no agent turn.
+automations-sample-approve-and-merge-name = Approve & merge
+automations-sample-approve-and-merge-category = Pull requests
+automations-sample-approve-and-merge-schedule = from a chat
+automations-sample-approve-and-merge-description = Run it from Automations under + in a chat to approve that chat's pull request as it is now. It watches CI, Greptile and merge conflicts itself, runs jobs that failed on their network again, asks Greptile for reviews, resolves settled conversations, and merges once everything passed on the same commit. The PR's agent is prompted only when there is something to fix, with the failing logs and findings already in the prompt. It stops and tells you when a person's review is open, someone else pushes, or the agent needs you.
 automations-sample-review-spaces-name = Review selected spaces
 automations-sample-review-spaces-category = Review
 automations-sample-review-spaces-schedule = from the sidebar
@@ -48,6 +59,10 @@ automations-sample-pr-fix-ci-name = Fix PR CI failures
 automations-sample-pr-fix-ci-category = Pull requests
 automations-sample-pr-fix-ci-schedule = when CI fails on a PR
 automations-sample-pr-fix-ci-description = Prompts a pull request's opened agent as soon as GitHub reports that CI failed on it: once the checks of a commit have finished and at least one failed, it sends the failing check names to that agent so it can inspect the logs, fix the failure, and push. Each commit prompts once, and an agent that is busy gets the prompt after its current turn.
+automations-sample-main-ci-name = Main CI failure alert
+automations-sample-main-ci-category = Webhooks
+automations-sample-main-ci-schedule = when GitHub reports a failed run on main
+automations-sample-main-ci-description = Receives GitHub's workflow_run webhook through remote control, signed with the hook's secret. When a run on main completes as failed or timed out, it opens an agent chat in the repository to find the cause, say whether it is a flake, and propose a fix without pushing. Every value from the delivery reaches the prompt marked as untrusted data. Needs webhooks = true under [remote], and the URL and secret from `sheprd-automate hooks show` given to the repository's webhook settings.
 automations-sample-triage-issues-name = Triage issues to PRs
 automations-sample-triage-issues-category = Issues
 automations-sample-triage-issues-schedule = weekdays at 09:00
@@ -104,6 +119,7 @@ automations-failed = Failed: { $why }
 automations-failed-unfinished = Failed: the run did not finish
 # $when is a time or a date, such as 03:00 or Wed 03:00.
 automations-next = Next { $when }
+automations-runs-on-webhook = Runs when a webhook comes
 automations-runs-when-started = Runs when started
 # $elapsed is how long the run has run, such as 12m04s.
 automations-progress-step = Step { $step }/{ $steps } · { $elapsed }
@@ -133,6 +149,9 @@ automations-doing-resume = Resuming…
 automations-doing-run = Starting…
 automations-doing-start = Starting the daemon…
 automations-doing-stop = Stopping…
+automations-doing-hook-add = Adding webhook…
+automations-doing-hook-remove = Removing…
+automations-doing-hook-rotate = Replacing…
 # A command that failed on a host. $error says why.
 automations-action-failed = { $host }: { $error }
 
@@ -197,6 +216,7 @@ automations-run-started = Started { $when } { $why ->
     [late] late, after the daemon was down
     [commit] on a new commit
     [pull-request] when a pull request changed state
+    [webhook] by a webhook
    *[manual] by hand
 }
 automations-run-trigger = trigger { $name }

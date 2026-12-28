@@ -14,10 +14,16 @@
 //!
 //! Only the first relay the daemon listens on serves the share: a second
 //! would be another origin, and so another installed app.
+//!
+//! The same certificate serves webhooks (`[remote] webhooks`,
+//! `docs/webhooks-plan.md`) at a second random label, `HOOKS.HOST.ZONE`,
+//! whether or not the web app is on the web (`hooks`). A relay with no zone
+//! may take them at its own name instead, which needs no certificate.
 
 mod acme;
 mod ct;
 mod error;
+pub(crate) mod hooks;
 pub(crate) mod serve;
 mod store;
 
@@ -31,7 +37,7 @@ use rustls::{
 };
 use sheprd_relay::web_share::{AcmeValue, HostLabel, Zone};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -52,7 +58,7 @@ const LEAST_CHECK: Duration = Duration::from_secs(60 * 60);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Directory {
     pub(crate) url: String,
-    pub(crate) root: Option<std::path::PathBuf>,
+    pub(crate) root: Option<PathBuf>,
 }
 
 impl Directory {
@@ -169,12 +175,31 @@ impl TlsCertificate {
     }
 }
 
-/// What browsers are served now: the certificate and the share's name.
+/// What browsers are served now: the certificate and the share's names.
 #[derive(Clone, Debug)]
 struct Current {
     certificate: TlsCertificate,
     /// `SHARE.HOST.ZONE`, lowercase.
     name: String,
+    /// `HOOKS.HOST.ZONE`, lowercase, when webhooks are on.
+    hooks_name: Option<String>,
+}
+
+/// What the share's names serve: the web app, webhooks, or both.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Serves {
+    /// The web app at the share label (`[remote] web_share`).
+    pub(crate) ui: bool,
+    /// Webhooks at the hooks label (`[remote] webhooks`), handed to the
+    /// automation daemon at this socket.
+    pub(crate) hooks: Option<PathBuf>,
+}
+
+/// What a name under the host reached.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Target {
+    Ui,
+    Hooks,
 }
 
 /// What the share serves and says now, and which listener owns it, under
@@ -188,6 +213,13 @@ struct Active {
     status: WebShareState,
     /// Active Certificate Transparency warning for this generation, if any.
     ct_warning: Option<String>,
+    /// Where webhooks are sent, once a relay with a zone named the host.
+    hooks_url: Option<String>,
+    /// Where they are sent instead on a relay that takes them at its own
+    /// name, whatever the certificate's state.
+    relayed: Option<hooks::Address>,
+    /// That relay has no dial key left for them.
+    relay_full: bool,
 }
 
 /// This computer's web share.
@@ -200,14 +232,47 @@ pub(crate) struct WebShare {
     /// production so unexpected certificates for this host get surfaced.
     ct_url: Option<String>,
     label: String,
+    /// The hooks label, when webhooks are on.
+    hooks_label: Option<String>,
+    /// What this computer's addresses on relays come from, when webhooks are
+    /// on.
+    hooks_secret: Option<[u8; 32]>,
+    serves: Serves,
+    /// Deliveries in the current minute, for every hook together.
+    hooks_window: std::sync::Mutex<hooks::Window>,
     store: Store,
 }
 
 impl WebShare {
     /// Loads the kept share label, making one if there is none, from
-    /// `state_dir`, getting certificates from `directory`. Blocking.
+    /// `state_dir`, getting certificates from `directory`, to serve the
+    /// web app alone. Blocking.
+    #[cfg(test)]
     pub(crate) fn load(state_dir: &Path, directory: Directory) -> Result<Self> {
+        Self::serving(
+            state_dir,
+            directory,
+            Serves {
+                ui: true,
+                hooks: None,
+            },
+        )
+    }
+
+    /// As [`Self::load`], serving what `serves` names, and loading or
+    /// making the hooks label when webhooks are on. Blocking.
+    pub(crate) fn serving(state_dir: &Path, directory: Directory, serves: Serves) -> Result<Self> {
         let store = Store::new(state_dir);
+        let hooks_label = serves
+            .hooks
+            .is_some()
+            .then(|| store.hooks_label())
+            .transpose()?;
+        let hooks_secret = serves
+            .hooks
+            .is_some()
+            .then(|| store.hooks_secret())
+            .transpose()?;
         let ct_url = (directory.url == LETS_ENCRYPT).then(|| ct::DEFAULT_URL.to_owned());
         Ok(Self {
             active: RwLock::new(Active {
@@ -215,10 +280,17 @@ impl WebShare {
                 current: None,
                 status: WebShareState::Waiting,
                 ct_warning: None,
+                hooks_url: None,
+                relayed: None,
+                relay_full: false,
             }),
             directory,
             ct_url,
             label: store.label()?,
+            hooks_label,
+            hooks_secret,
+            serves,
+            hooks_window: std::sync::Mutex::new(hooks::Window::default()),
             store,
         })
     }
@@ -245,26 +317,136 @@ impl WebShare {
             .map(|current| Arc::clone(&current.certificate.config))
     }
 
-    /// Whether a browser that asked for `asked` reached this share: the
-    /// share's own name, not another under the same wildcard.
-    pub(crate) fn serves_name(&self, asked: Option<&str>) -> bool {
-        match (self.read().current.as_ref(), asked) {
-            (Some(current), Some(asked)) => current.name.eq_ignore_ascii_case(asked),
-            _ => false,
+    /// What a client that asked for `asked` reached: the share's own name
+    /// or the hooks name, each only while it is on, and nothing for another
+    /// name under the same wildcard.
+    pub(crate) fn target(&self, asked: Option<&str>) -> Option<Target> {
+        let active = self.read();
+        let (current, asked) = (active.current.as_ref()?, asked?);
+        if self.serves.ui && current.name.eq_ignore_ascii_case(asked) {
+            return Some(Target::Ui);
         }
+        current
+            .hooks_name
+            .as_deref()
+            .filter(|name| name.eq_ignore_ascii_case(asked))
+            .map(|_| Target::Hooks)
     }
 
-    /// The share's origin, as browsers send it, while it serves.
+    /// The share's origin, as browsers send it, while it serves the web app.
     pub(crate) fn origin(&self) -> Option<String> {
         self.read()
             .current
             .as_ref()
+            .filter(|_| self.serves.ui)
             .map(|current| format!("https://{}", current.name))
     }
 
-    /// Where it stands, for `sheprd remote status`.
+    /// Where the share and its certificate stand.
     pub(crate) fn status(&self) -> WebShareState {
         self.read().status.clone()
+    }
+
+    /// Where the web app's share stands, for `sheprd remote status`; none
+    /// when only webhooks are on.
+    pub(crate) fn ui_status(&self) -> Option<WebShareState> {
+        self.serves.ui.then(|| self.status())
+    }
+
+    /// Where webhooks stand, for `sheprd remote status`: the certificate's
+    /// state, with the URL deliveries are sent under; none when they are off.
+    pub(crate) fn hooks_status(&self) -> Option<WebShareState> {
+        self.serves.hooks.as_ref()?;
+        let active = self.read();
+        if active.relayed.is_some() && active.relay_full {
+            return Some(WebShareState::Failed {
+                url: None,
+                error: format!(
+                    "the relay takes at most {} paired devices and computers here, which leaves \
+                     no room for webhooks; remove one",
+                    sheprd_relay::wire::MAX_DIAL_KEYS
+                ),
+            });
+        }
+        if let Some(address) = &active.relayed {
+            return Some(WebShareState::Relayed {
+                url: address.url.clone(),
+            });
+        }
+        let url = active.hooks_url.clone();
+        Some(match active.status.clone() {
+            WebShareState::Issuing { .. } => match url {
+                Some(url) => WebShareState::Issuing { url },
+                None => WebShareState::Waiting,
+            },
+            WebShareState::Ready {
+                expires, warning, ..
+            } => match url {
+                Some(url) => WebShareState::Ready {
+                    url,
+                    expires,
+                    warning,
+                },
+                None => WebShareState::Waiting,
+            },
+            WebShareState::Failed { error, .. } => WebShareState::Failed { url, error },
+            other => other,
+        })
+    }
+
+    /// Takes webhooks at `address`, on the relay of the listener that began
+    /// `generation`, until it stops.
+    pub(crate) fn relay_hooks(&self, generation: u64, address: hooks::Address) {
+        let mut active = self.write();
+        if active.generation == generation {
+            active.relayed = Some(address);
+        }
+    }
+
+    /// Whether the relay of the listener that began `generation` has a dial
+    /// key left for webhooks.
+    pub(crate) fn hooks_fit(&self, generation: u64, fit: bool) {
+        let mut active = self.write();
+        if active.generation == generation {
+            active.relay_full = !fit;
+        }
+    }
+
+    /// Whether webhooks are on.
+    pub(crate) fn takes_hooks(&self) -> bool {
+        self.serves.hooks.is_some()
+    }
+
+    /// This computer's webhooks address on `endpoint`, where it listens on
+    /// `route`, when webhooks are on.
+    pub(crate) fn hooks_address(
+        &self,
+        endpoint: &sheprd_relay::Endpoint,
+        route: &sheprd_relay::RouteId,
+    ) -> Option<hooks::Address> {
+        self.hooks_secret
+            .as_ref()
+            .map(|secret| hooks::Address::new(secret, endpoint, route))
+    }
+
+    /// Whether a dial with `key` is a relay handing over a webhook.
+    pub(crate) fn takes_hooks_from(&self, key: &sheprd_relay::wire::Key) -> bool {
+        self.read()
+            .relayed
+            .as_ref()
+            .is_some_and(|address| address.key == *key)
+    }
+
+    /// The automation daemon's socket for webhooks, when they are on.
+    fn hooks_socket(&self) -> Option<&Path> {
+        self.serves.hooks.as_deref()
+    }
+
+    /// The hooks name under `zone` for `host`, when webhooks are on.
+    fn hooks_name(&self, zone: &Zone, host: &HostLabel) -> Option<String> {
+        self.hooks_label
+            .as_deref()
+            .map(|label| zone.share_name(label, host))
     }
 
     /// A listener takes the share, which serves nothing until it installs
@@ -275,6 +457,9 @@ impl WebShare {
         active.generation = active.generation.wrapping_add(1);
         active.current = None;
         active.ct_warning = None;
+        active.hooks_url = None;
+        active.relayed = None;
+        active.relay_full = false;
         active.status = status;
         active.generation
     }
@@ -312,7 +497,13 @@ impl WebShare {
         }
     }
 
-    fn install(&self, generation: u64, certificate: TlsCertificate, name: String) {
+    fn install(
+        &self,
+        generation: u64,
+        certificate: TlsCertificate,
+        name: String,
+        hooks_name: Option<String>,
+    ) {
         let url = format!("https://{name}/");
         let expires = certificate
             .not_after
@@ -323,7 +514,11 @@ impl WebShare {
             return;
         }
         let warning = active.ct_warning.clone();
-        active.current = Some(Current { certificate, name });
+        active.current = Some(Current {
+            certificate,
+            name,
+            hooks_name,
+        });
         active.status = WebShareState::Ready {
             url,
             expires,
@@ -352,7 +547,17 @@ impl WebShare {
         }
         active.current = None;
         active.ct_warning = None;
+        active.hooks_url = None;
+        active.relayed = None;
+        active.relay_full = false;
         active.status = WebShareState::Waiting;
+    }
+
+    fn set_hooks_url(&self, generation: u64, url: Option<String>) {
+        let mut active = self.write();
+        if active.generation == generation {
+            active.hooks_url = url;
+        }
     }
 
     /// The share's name under `zone` for `host`.
@@ -372,6 +577,13 @@ impl WebShare {
     ) {
         let wildcard = zone.wildcard(&host);
         let name = self.name(&zone, &host);
+        let hooks_name = self.hooks_name(&zone, &host);
+        self.set_hooks_url(
+            generation,
+            hooks_name
+                .as_ref()
+                .map(|name| format!("https://{name}{}", crate::hooks::PATH_PREFIX)),
+        );
         let url = format!("https://{name}/");
         let mut retry = FIRST_RETRY;
         loop {
@@ -390,7 +602,7 @@ impl WebShare {
                 let _ = tokio::task::spawn_blocking(move || store.record_serial(&serial)).await;
                 let renew_at = certificate.renew_at();
                 if now < renew_at {
-                    self.install(generation, certificate, name.clone());
+                    self.install(generation, certificate, name.clone(), hooks_name.clone());
                     retry = FIRST_RETRY;
                     self.check_ct(generation, &zone, &host).await;
                     let mut remaining = renew_at
@@ -408,7 +620,7 @@ impl WebShare {
                     continue;
                 }
                 // Due for renewal: keep serving it while a new one comes.
-                self.install(generation, certificate, name.clone());
+                self.install(generation, certificate, name.clone(), hooks_name.clone());
             } else {
                 self.clear_with_status(generation, WebShareState::Issuing { url: url.clone() });
             }
@@ -531,6 +743,11 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+/// Where this computer's webhooks stand; `None` while they are off.
+pub(crate) fn hooks_status(state: &crate::web::State) -> Option<WebShareState> {
+    state.relay.as_ref()?.web_share()?.hooks_status()
 }
 
 #[cfg(test)]

@@ -27,8 +27,8 @@ const MARKED: usize = 64;
 /// already kept of it.
 #[derive(Debug)]
 pub(crate) struct Start {
-    dir: PathBuf,
-    id: ThreadId,
+    pub(super) dir: PathBuf,
+    pub(super) id: ThreadId,
     /// The newest entry id the thread's file knows, kept or trimmed.
     last: Option<EntryId>,
     saved: Vec<Entry>,
@@ -73,13 +73,12 @@ pub(super) struct Keep {
     /// kept.
     created_ms: Option<u64>,
     cwd: PathBuf,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     marked: BTreeSet<EntryId>,
     /// Saved entries still available to match during initial recovery.
     recovery: Vec<Entry>,
     /// Display IDs stay in replay order; writes retain the saved identity.
     recovered: BTreeMap<EntryId, Entry>,
-    _lock: thread::Lock,
     title: String,
     /// Whether the record is on disk.
     written: bool,
@@ -88,6 +87,7 @@ pub(super) struct Keep {
 
 /// The thread a chat continues or starts, with what is kept of it.
 pub(super) struct Opened {
+    pub lock: thread::Lock,
     pub has_earlier: bool,
     pub keep: Keep,
     /// The newest entry id the thread's file knows, which new entries
@@ -159,7 +159,6 @@ impl Keep {
             marked: entries.iter().map(|entry| entry.id).collect(),
             recovered,
             recovery: if load.is_some() { recovery } else { Vec::new() },
-            _lock: lock,
             title: String::new(),
             written: record.is_some(),
             writer,
@@ -190,6 +189,7 @@ impl Keep {
             }
         };
         Opened {
+            lock,
             has_earlier,
             keep,
             last,
@@ -198,7 +198,7 @@ impl Keep {
     }
 
     /// Whether the record is on disk, or will be from now on.
-    fn kept(&self) -> bool {
+    pub(super) fn kept(&self) -> bool {
         self.created_ms.is_some()
     }
 
@@ -626,6 +626,22 @@ impl<R: FnMut(Update)> Session<R> {
         );
     }
 
+    /// Drop only the acknowledged move after flushing the completed turn.
+    pub(super) fn finish_arrival(&mut self, job: uuid::Uuid) {
+        use sheprd_chat_protocol::continuation::{self, Fence};
+        if let (Some(keep), Some(thread)) = (&self.keep, &self.transcript.thread)
+            && let Err(error) = continuation::read(&keep.dir, thread.id).and_then(|fence| {
+                if matches!(fence, Some(Fence::Arrived { job: pending, .. }) if pending == job) {
+                    continuation::store(&keep.dir, thread.id, None)?;
+                }
+                Ok(())
+            })
+        {
+            self.keep_failed(&error);
+            self.say_keep_failure();
+        }
+    }
+
     /// The first prompt, `shown`, reached the agent: the thread is kept from
     /// now on, titled by it.
     pub(super) fn keep_started(&mut self, shown: &str) {
@@ -640,8 +656,19 @@ impl<R: FnMut(Update)> Session<R> {
         self.thread_changed();
     }
 
+    /// Called after keep_opened flushes the last entries of the replay.
+    pub(super) fn restored_entries(&self) -> BTreeMap<EntryId, EntryId> {
+        self.keep
+            .iter()
+            .flat_map(|keep| &keep.recovered)
+            .filter(|(display, saved)| **display != saved.id)
+            .map(|(display, saved)| (saved.id, *display))
+            .collect()
+    }
+
     /// The session continued or opened: entries from now on are new.
     pub(super) fn keep_opened(&mut self, session: &str) {
+        self.save_creator(session);
         self.keep_entries();
         if let Some(keep) = &mut self.keep {
             keep.recovery.clear();
@@ -677,7 +704,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.emit(Change::Thread { thread });
     }
 
-    /// Keeping failed: nothing more is kept, and the chat says so once.
+    /// Transcript writes stop independently of the turn journal.
     fn keep_failed(&mut self, error: &thread::Error) {
         if self.keep.take().is_some() {
             self.keep_failure = Some(format!(

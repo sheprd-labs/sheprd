@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use sheprd_chat_protocol::{Entry, EntryId, Turn, TurnEnd, TurnSummary};
+use sheprd_chat_protocol::{Entry, EntryId, ToolContent, Turn, TurnEnd, TurnSummary};
 
 fn working(entries: Vec<EntryKind>) -> Transcript {
     let mut transcript = Transcript::new("Claude");
@@ -202,6 +202,7 @@ fn an_earlier_turns_unfinished_step_does_not_count() {
     let stale = step("stale", ToolStatus::InProgress);
     assert_eq!(doing(&working(vec![stale.clone(), prompt()])), "Thinking");
     let ended = EntryKind::Turn(TurnSummary {
+        patch: None,
         duration_ms: 1,
         ended_ms: None,
         end: TurnEnd::Cancelled,
@@ -374,7 +375,7 @@ fn a_wait_below_the_first_line_is_read_from_the_whole_command() {
         ToolStatus::InProgress,
     );
     wait.content = vec![ToolContent::Text { text: whole.into() }];
-    assert_eq!(command(&wait), whole);
+    assert_eq!(wait.command(), whole);
     let transcript = working(vec![prompt(), EntryKind::Tool(wait.clone())]);
     assert_eq!(Working::of(&transcript, 0).unwrap().phase, Phase::Polling);
 
@@ -382,16 +383,12 @@ fn a_wait_below_the_first_line_is_read_from_the_whole_command() {
     wait.content = vec![ToolContent::Text {
         text: "sleep 60\nok".into(),
     }];
-    assert_eq!(command(&wait), "export GH_TOKEN=\"$(gh auth token)\"");
+    assert_eq!(wait.command(), "export GH_TOKEN=\"$(gh auth token)\"");
     wait.content.clear();
-    assert_eq!(command(&wait), "export GH_TOKEN=\"$(gh auth token)\"");
+    assert_eq!(wait.command(), "export GH_TOKEN=\"$(gh auth token)\"");
     // A one-line command keeps its ticks off.
     assert_eq!(
-        command(&tool(
-            ToolKind::Execute,
-            "`sleep 60`",
-            ToolStatus::InProgress
-        )),
+        tool(ToolKind::Execute, "`sleep 60`", ToolStatus::InProgress).command(),
         "sleep 60"
     );
 }

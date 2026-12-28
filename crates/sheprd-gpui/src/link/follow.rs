@@ -1,5 +1,5 @@
-//! Following a parsed link in a window: switching to a device, or showing a
-//! local checkout. A checkout already open in a workspace is focused; any
+//! Following a parsed link in a window: switching to a device, showing a
+//! local checkout, or opening the sheet that continues a shared session. A checkout already open in a workspace is focused; any
 //! other is only opened after the user agrees in the window, since a link can
 //! come from any web page and opening one starts a shell in that directory.
 // i18n: migrated
@@ -133,7 +133,9 @@ pub(crate) fn poll(view: &SheprdWindow, window: &Window, cx: &mut Context<Sheprd
             view.catalog.loaded() || view.endpoints.iter().any(|endpoint| &endpoint.id == id)
         }
         Some(Link::Open { .. }) => local_snapshot(view).is_some(),
-        Some(Link::Relay { .. }) => true,
+        Some(Link::Relay { .. } | Link::Share { .. }) => true,
+        #[cfg(feature = "mcp")]
+        Some(Link::Mcp { .. }) => true,
     };
     let Some(handle) = MainWindow::of(window, cx) else {
         return;
@@ -195,6 +197,26 @@ fn follow_link(link: Link, handle: MainWindow, cx: &mut App) -> Result<Response,
             crate::settings_window::offer_linked_relay(source, relay, token, cx);
             Ok(Response::done(message))
         }
+        #[cfg(feature = "mcp")]
+        Link::Mcp { server } => {
+            let Ok(source) = handle.update(cx, |_, _, cx| cx.entity().downgrade()) else {
+                return Err(Refusal::Closed);
+            };
+            crate::settings_window::show_mcp_server(source, server, cx);
+            // i18n: data
+            Ok(Response::done("Showing Settings > MCP"))
+        }
+        // The sheet only reads the session; it asks before starting a chat.
+        Link::Share { link } => handle
+            .update(cx, |view, window, cx| {
+                if !view.open_continue_share(link, window, cx) {
+                    return Err(Refusal::DialogOpen);
+                }
+                bring_forward(window, cx);
+                // i18n: data
+                Ok(Response::done("Opening the shared session"))
+            })
+            .unwrap_or(Err(Refusal::Closed)),
         Link::Open { path } => {
             let Ok(snapshot) = handle.read_with(cx, |view, _| local_snapshot(view)) else {
                 return Err(Refusal::Closed);

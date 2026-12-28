@@ -1,7 +1,7 @@
 # Self-hosted runners
 
 GitHub Team runs at most five hosted macOS jobs at once across the account,
-and a pull request or merge queue entry asks for up to four (`checks` with
+and a pull request asks for up to four (`checks` with
 default and all features, and the two `build-macos` release builds). Runs
 waited one to three hours for a macOS runner while Linux and Windows
 finished in about 35 minutes. Our own Macs take those jobs instead.
@@ -19,19 +19,24 @@ When it is set, `.github/workflows/ci.yml` sends the `checks` macOS legs,
 `relay-agent` on macOS, and `build-macos` to runners with every label in it.
 `CI_LINUX_ARM_RUNNER` does the same for the `checks` and `relay-agent` legs on
 `ubuntu-24.04-arm`, for example with
-`["self-hosted", "Linux", "ARM64", "tart-linux"]`, on Ubuntu 24.04 VMs. The
-x86_64 `ubuntu-24.04` legs stay hosted. Lightweight metadata and gate jobs
+`["self-hosted", "Linux", "ARM64"]`, on any of our ARM64 Ubuntu 24.04 VMs, and
+`CI_LINUX_RUNNER` for the x86_64 `ubuntu-24.04` legs, for example with
+`["self-hosted", "Linux", "X64", "mf-linux"]`: Ubuntu 24.04 libvirt VMs with
+8 vCPU and 16 GB each, on two Linux hosts, shared with moonframehq/moonframe.
+Each host suspends its idle VMs to disk and resumes them when a job asks for
+their labels, so a job may wait a few seconds for one to wake (see
+[Sharing the x86_64 VMs](#sharing-the-x86_64-vms)). Lightweight metadata and gate jobs
 (`zizmor`, `commits`, `source-checks`, `website`, and `checks-passed`) stay on
 GitHub-hosted `ubuntu-24.04` runners: they take seconds to a few minutes, need no warm `target/`
 directory, and previously queued for 6–16 minutes behind 14-minute Rust builds
 on the small self-hosted Linux VM pool (stalling every downstream job on
-`commits` and delaying mergeability on `checks-passed`). Both runner variables
-follow one rule, members' code only:
+`commits` and delaying mergeability on `checks-passed`). All these runner
+variables follow one rule, members' code only:
 
 | Run | macOS runner |
 |---|---|
 | Pull request from a branch here, by the owner, a member, or a collaborator | Our Macs |
-| `main`, the merge queue | Our Macs |
+| `main` | Our Macs |
 | Pull request from a fork | Hosted `macos-15` |
 | Pull request a bot opened (Dependabot) | Hosted `macos-15` |
 
@@ -40,22 +45,54 @@ on the pull request, so a fork's code never reaches our machines, nor does a
 bot's: Dependabot's branches live here too, but bring in new dependencies'
 build scripts. A member whose organization membership is private may be
 listed otherwise, and then runs hosted. The iOS workflow's Swift tests and
-simulator build run here too, on the macOS 27 VMs with Xcode 27; its
-TestFlight upload stays hosted, since it imports signing keys. Windows, Nix,
-and the release workflow stay hosted, as does x86_64 Linux.
+simulator build run here only when `CI_IOS_RUNNER` names the labels of Macs
+with Xcode 27, as not every Mac `CI_MACOS_RUNNER` names has it; without it
+they run on GitHub's `xcode-27` image. Its TestFlight upload stays hosted,
+since it imports signing keys. Windows, Nix, and the release workflow, its
+x86_64 Linux builds included, stay hosted.
 
-A members' pull request runs its Linux checks on ARM64 rather than x86_64,
-so they land on our VMs too; x86_64 Linux runs on main and in the merge
-queue. Windows, hosted and the slowest platform, runs on a pull request only
+Android's JVM tests and debug APK builds share one macOS slot under the
+same `CI_MACOS_RUNNER` rule. The first build on each guest installs the
+Android SDK, NDK, CMake and cargo-ndk. The guest keeps them, Gradle's local
+dependency and build caches, and Cargo's `target/` between jobs. The
+self-hosted job skips GitHub's Gradle cache transfers.
+
+To check cache persistence, compare the **first** Gradle step on successive
+runs on the same guest. The Android job summary reports whether the pinned
+Kotlin plugin JAR and (for unit tests) Robolectric SDK JAR were present in
+Gradle's dependency cache before the step. A miss after a version bump or on a
+new guest is expected. `FROM-CACHE` means a task reused its output, not that
+its Maven dependencies were cached.
+
+CI tries Google's Maven Central mirror before Central for plugins and libraries.
+The summary lists repositories that returned HTTP 429 in Gradle failure reports
+and the number of wrapper retries. A warning remains even if a retry succeeds.
+If limits recur, check for repeated cache misses before rerunning jobs:
+[Sonatype warns that repeated overuse can extend blocks](https://central.sonatype.org/faq/429-error/#how-long-do-blocks-last).
+
+[Tart supports nested virtualization only in Linux guests](https://tart.run/faq/).
+After the build, a GitHub-hosted Ubuntu runner downloads the Play debug and
+instrumentation APKs and runs them on an accelerated x86_64 emulator. It
+doesn't need Gradle or Maven Central. Release builds, signing and Google
+Play uploads stay on GitHub-hosted Ubuntu.
+
+A members' pull request runs one pair of Linux checks, on our VMs too, while
+`main` runs a pair on each architecture. `CI_LINUX_PR_RUNNER`, set to
+`["self-hosted", "Linux"]`, lets a pull request's pair take whichever Linux
+VM is free, ARM64 or x86_64, so it holds up `main`'s ARM64 legs less. The checks
+keep `ubuntu-24.04-arm` in their names wherever they run. Without the
+variable they follow `CI_LINUX_ARM_RUNNER`. The scaler wakes an x86_64 VM for
+such a job, as it has every label the job asks for.
+Windows, hosted and the slowest platform, runs on a pull request only
 for what a Windows build reads (`scripts/ci-scope.py`).
 
 Every pull request runs the macOS default-features leg. The all-features leg
-runs on `main`, in the merge queue, and on a member's pull request labeled
+runs on `main` and on a member's pull request labeled
 `full-ci`; a fork's never runs it, as its jobs use the account's few hosted
 macOS runners.
 
-Unset or empty, every job uses hosted runners, so deleting the variable is
-the way back.
+With a variable unset or empty, the jobs it moves use hosted runners, so
+deleting it is the way back.
 
 ## Trust
 
@@ -71,8 +108,8 @@ of the workflows, so a fork can name these runners' labels in it. Each
 runner therefore has a job-started hook, `~/actions-runner/job-started.sh`
 (`scripts/ci-runners/guest-job-started.sh`, set as
 `ACTIONS_RUNNER_HOOK_JOB_STARTED` in the runner's `.env` by `setup`), which
-fails a job before its first step unless it comes from a push, the merge
-queue, a manual or scheduled run, or a pull request from a branch here by
+fails a job before its first step unless it comes from a push,
+a manual or scheduled run, or a pull request from a branch here by
 the owner, a member, or a collaborator, not a bot. A pull request cannot
 change a file on the runner. The hook reads the event the runner wrote into
 its own work folder rather than trusting the job's `GITHUB_*` variables,
@@ -84,12 +121,8 @@ that the installed hook refuses a fork's pull request and lets a member's
 run; `status` shows whether each runner has loaded the hook and when it
 last ran it.
 
-The merge queue is the one way an outside contributor's code still reaches
-these runners: a merge group's event does not say whose pull requests it
-carries, and its workflow files include their changes. Only someone with
-write access can queue a pull request, and queueing it is merging it: the
-push to `main` that follows runs the same code here anyway. So review an
-outsider's pull request before it enters the queue, as before merging it. Behind it, the repository asks for approval
+Merging an outside contributor's pull request runs its code on these runners,
+in the push to `main`, so review it first. The repository also asks for approval
 before running any outside contributor's workflows (Settings > Actions >
 General > Approval for running fork pull request workflows > Require
 approval for all external contributors).
@@ -103,10 +136,11 @@ without it its jobs wait for a runner forever.
 
 ## Preparing a Mac
 
-1. In the image or user the runner works as, install the Xcode command line
-   tools, Homebrew, and `brew install rustup python@3.12 jq openssl@3`,
-   then `rustup-init -y`. The jobs need Python 3.11 or later first on
-   `PATH`, `jq`, and `brew --prefix openssl@3`.
+1. In the image or user the runner works as, install Xcode 27 or later with
+   its iOS platform (`xcodebuild -downloadPlatform iOS`), which the iOS
+   workflow needs, Homebrew, and `brew install rustup python@3.12 jq
+   openssl@3 just xcodegen swiftlint`, then `rustup-init -y`. The jobs need
+   Python 3.11 or later first on `PATH`, `jq`, and `brew --prefix openssl@3`.
 2. Install Rosetta (`softwareupdate --install-rosetta --agree-to-license`):
    the x86_64 release build runs its CLI tests under it.
 3. Register the runner with the labels `CI_MACOS_RUNNER` names, and run it
@@ -140,10 +174,17 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
   the hosts compressing memory.
 - `setup` installs what the Cirrus Labs base images lack
   (`guest-setup.sh`): Rust through `rustup`, `openssl@3` and a recent
-  Python on macOS, build tools and an 8 GB swap file on Ubuntu, the
-  runner's `.path` and `.env`, and the job-started hook (see Trust). A
+  Python on macOS, with `just`, XcodeGen and SwiftLint, build tools and an
+  8 GB swap file on Ubuntu, the runner's `.path` and `.env`, and the job-started hook (see Trust). A
   runner busy with a job is not restarted, so it picks the hook up only at
-  the next `setup`. The Ubuntu image has no swap, and one
+  the next `setup`. On a busy Mac, setup reports that Xcode preparation
+  was deferred. Rerun it when idle. After verifying the hook, setup stops
+  the Mac runner, keeps a selected Xcode 27 or later or finds one in
+  `/Applications`, accepts its license and downloads the iOS platform if
+  missing. If preparation fails, the runner stays disabled. Install Xcode
+  if necessary and rerun `setup`. A failed setup skips subsequent changes
+  to that VM and returns a nonzero status.
+  The Ubuntu image has no swap, and one
   compiler process of the app takes over 5 GB: without swap the kernel kills
   compilers, and the Tart guest agent with them.
 - `warm` builds `main` once in the runner's own checkout with the commands
@@ -151,12 +192,106 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
   only what changed. The runner stays stopped until the build ends, and the
   build refuses to start if it cannot stop it. Keep those commands in step
   with `ci.yml`. The build runs detached inside the VM, logging to `~/sheprd-ci-warm.log` there, and skips a runner that is running a job.
+  On macOS, it also skips offline runners.
 - `status` prints each VM's size, whether its runner runs, and how its last
   warm build ended; `wait` waits for warm builds to end first.
 
 Actions skip a VM whose warm build is still running, and restart a VM whose
 Tart guest agent does not answer within a minute, as `tart exec` needs it. Run `setup` and `warm`
 again after recreating a VM from its base image.
+
+## Sharing a Mac between repositories
+
+On each shared Mac or Tart guest, keep both Actions listeners online. Unloading
+one while it accepts a job can cancel that job. Instead, after checking the
+event, each job's start hook waits for the same local build slot. GitHub can
+show both runners as busy while only one job runs steps. Time spent waiting
+counts toward the job timeout.
+
+Run these commands as the account that owns both runner LaunchAgents, inside
+the guest for Tart. Both runners must already have their start hooks configured.
+
+```sh
+scripts/ci-runners/macos/install-job-slot.sh
+scripts/ci-runners/macos/test-job-slot.sh
+```
+
+The installer backs up the hooks in `~/.local/state/mf-job-slot/backup.*`,
+registers existing workers, disables `com.moonframe.runner-exclusive` and loads
+any missing listener. It leaves running jobs alone. Run it again after
+replacing a runner or its hook, especially when updating Moonframe. Sheprd's
+setup preserves slot enforcement via the runner's `.shared-mac-slot` marker.
+
+On a shared Mac, `setup` locks the queue before checking for active workers.
+If either repository is building, rerun setup when idle. A job arriving on
+the other listener during Xcode preparation waits until setup returns.
+
+The queue in `~/.local/state/mf-job-slot/workers.json` records worker PIDs and
+start times in arrival order. Waiters sleep until earlier workers exit, including
+post-job cleanup. The next arrival drops stale entries left by cancellations
+or restarts. The test uses an isolated queue and local processes.
+
+## Sharing the x86_64 VMs
+
+Every libvirt VM has a runner for Moonframe and one for Sheprd, and none is
+reserved for either. `scripts/ci-runners/libvirt/` holds what runs them:
+
+- `mf-runner-scaler`, on each host, wakes VMs for queued jobs, suspends idle
+  ones, and tells each awake one which repositories to serve.
+- `mf-runner-exclusive`, in each VM, puts one runner online at a time, and
+  only for a repository with jobs waiting. When a job ends, the other
+  repository goes first if it has jobs, so neither waits behind the other's
+  whole backlog. A job starts once the scaler has seen it, within its
+  `interval` and the time its GitHub requests take.
+- `mf-runner-once`, in each VM, runs a runner for a single job. GitHub's own
+  service would ask for the next job at once.
+
+A runner with a job is never stopped, so a job a runner accepted runs to its
+end. One stops only without a job: when its repository
+has had none waiting for 90 seconds and the other has, or before its idle VM
+is suspended. GitHub shows runners as offline the rest of the time: that
+alone is no fault.
+
+GitHub can still assign a job to a runner in the moment it goes offline, or
+to one whose host crashed. It cancels the job after a few minutes with "The
+job was not acquired by Runner of type self-hosted" and does not try again.
+`.github/workflows/rerun-lost-jobs.yml` looks for those when a run ends and
+reruns the run's failed jobs, up to three attempts in all, unless a newer run
+replaced it or its pull request closed. It also looks through the last hours'
+runs on a schedule, which GitHub may start hours late.
+
+The scaler asks GitHub for queued jobs every 20 seconds or so, and an account's
+API limit (5,000 requests an hour) is shared by every tool that uses its
+tokens. With the limit spent, the scaler sees no jobs, and after five
+minutes the VMs start no more of them. So it reads each organization as a
+GitHub App, whose installation has a limit of its own. Once per organization:
+
+1. Create the App at
+   `https://github.com/organizations/ORG/settings/apps/new`: no webhook, the
+   repository permission **Actions: Read-only**, and installable only on
+   that account (so each organization needs its own).
+2. Generate a private key, and install the App on the organization for the
+   repository alone.
+3. On each host, save the key as `~/.config/mf-runner-scaler/app-ID.pem`
+   (mode 600), ID being the App's, and name the App in `config.json`:
+   `"apps": {"moonframehq": 123, "sheprd-labs": 456}`.
+4. Restart it: `systemctl --user restart mf-runner-scaler`.
+
+The scaler refuses keys with any group or other permissions. Set the
+key's mode to 600 before restarting the scaler.
+
+For organizations missing from `apps`, the scaler uses `token`, a user's
+token that can read Actions. If signing or token creation fails, or GitHub
+denies or rate-limits an App read, the scaler logs the failure and retries
+with `token` for that organization for five minutes. Without a user token,
+the scaler reports the error and tries the App again on the next poll.
+
+Install or update them with `scripts/ci-runners/libvirt/install.sh HOST...`.
+It leaves the host's `~/.config/mf-runner-scaler/` (`config.json`, the Apps'
+keys and `token`) as it is. Running jobs go on: a VM gets its
+files at the scaler's next round, or when it wakes, and a runner uses them
+from its next start. The previous scaler is kept as
+`~/.local/share/mf-runners/mf-runner-scaler.previous`.
 
 ## The build directory
 
@@ -187,3 +322,44 @@ three quarters of `SHEPRD_CI_TARGET_LIMIT_GB`, or the disk has less than
 Set them in the runner's `.env` (`~/actions-runner/.env`) and restart it.
 In a fresh VM per job there is no `target/` to keep and the step is
 harmless.
+
+## A host kept for overflow
+
+A host that should help only when the others fall behind, such as a laptop,
+sets `"min_queued"` in its `config.json`: it wakes a VM only while at least
+that many jobs wait, across the repositories (1 by default). A VM it already
+has awake still takes jobs. The XPS 14 runs with 4.
+
+## The compile cache on a Mac
+
+The runners build through `sccache` on a cache on the LAN, which
+`SCCACHE_ENDPOINT` names. On a Mac, Local Network privacy gets in the way:
+
+- A tool a login agent starts, unsigned like `sccache` or Homebrew's
+  binaries, cannot reach a LAN address. Apple's own `python3`, `ssh` and
+  `curl` can, and `127.0.0.1` is never blocked.
+- On some hosts it also blocks Tart's NAT: the VMs reach the internet but no
+  private address, not even their gateway or the host.
+
+`scripts/ci-runners/macos/install.sh`, run on the Mac, puts the cache at
+`127.0.0.1:3900` either way, and the runners' `SCCACHE_ENDPOINT` names that:
+
+- `install.sh forward` for runners on the Mac itself: a login agent runs
+  `sccache-lan-forward` under Apple's Python, which forwards the port to
+  the cache.
+- `install.sh tunnel VM...` for runners in Tart VMs: a login agent per VM
+  runs `tart-cache-tunnel`, which holds a reverse SSH tunnel from the host
+  into the VM, with Apple's `ssh` and the key `~/.ssh/tart_tunnel` that the
+  VM's `admin` user must accept. Start each VM with Remote Login and its
+  Tart guest agent enabled before installing. Use VM names starting with a
+  letter or digit and containing only letters, digits, dots, underscores and
+  hyphens. The installer reads each VM's Ed25519 host key via `tart exec`
+  and pins it in `~/.ssh/tart-host-VM` so IP changes are safe. Ensure cloned
+  VMs have distinct host keys. After replacing a VM or rotating its host key,
+  rerun the installer for that VM. Add the printed public key to the guest's
+  `~admin/.ssh/authorized_keys` if needed.
+
+Both name the cache by host name (`garage.localdomain:3900` unless given),
+so a new address on the LAN needs no change. A Mac mini whose VMs reach the
+LAN directly needs neither. Should the cache not answer at all, the runners
+compile without it (`SCCACHE_IGNORE_SERVER_IO_ERROR=1`).

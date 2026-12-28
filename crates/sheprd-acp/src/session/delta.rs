@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use sheprd_chat_protocol::{
-    Change, Cursor, DeltaSnapshot, EntryId, ServerMessage, Transcript, VERSION,
+    Change, Cursor, DeltaSnapshot, EntryId, EntryKind, ServerMessage, Transcript, VERSION,
+    directive::{self, Directive},
 };
 
 use super::{
@@ -40,6 +41,23 @@ impl EntrySeqs {
     pub(super) fn clear(&mut self) {
         self.updated.clear();
         self.truncated = None;
+    }
+
+    /// Replaying individual changes looks like live output to the client.
+    /// Check the assembled reply since a directive can span several chunks.
+    fn replays_interactions(&self, transcript: &Transcript, since: u64) -> bool {
+        transcript.entries.iter().any(|entry| {
+            let EntryKind::Agent { text } = &entry.kind else {
+                return false;
+            };
+            self.updated.get(&entry.id).is_some_and(|seq| *seq > since)
+                && text.lines().any(|line| {
+                    matches!(
+                        directive::line(line),
+                        Some(Directive::Interaction { .. } | Directive::Cue(_))
+                    )
+                })
+        })
     }
 
     /// Builds an entry-level [`DeltaSnapshot`] containing only entries created
@@ -92,7 +110,14 @@ impl<R: FnMut(Update)> Session<R> {
         let sent = match since {
             Some(since) if since.epoch == self.epoch && since.seq <= self.seq => {
                 let first = self.log.front().map_or(self.seq + 1, |(seq, _)| *seq);
-                if since.seq + 1 >= first && self.seq - since.seq <= CATCH_UP {
+                let in_log = since.seq + 1 >= first && self.seq - since.seq <= CATCH_UP;
+                let replay = in_log
+                    && (!delta
+                        || since.seq == self.seq
+                        || !self
+                            .entry_seqs
+                            .replays_interactions(&self.transcript, since.seq));
+                if replay {
                     let mut ok = true;
                     for (seq, change) in self.log.iter().filter(|(seq, _)| *seq > since.seq) {
                         let mut change = change.clone();
@@ -165,9 +190,48 @@ impl<R: FnMut(Update)> Session<R> {
             floor,
             local,
             media_budget: MediaBudget::default(),
+            shares: super::sharing::Shares::default(),
+            virtual_pods: false,
             outbox,
         });
         if !local {
+            self.emit(Change::Clients {
+                count: self.remote_clients(),
+            });
+        }
+    }
+
+    /// Sends every client the whole transcript, after an edit that no change
+    /// describes. The epoch stays, so clients keep the history they loaded,
+    /// and the log goes, so none catches up past the edit without it.
+    pub(super) fn resend_snapshot(&mut self) {
+        self.seq += 1;
+        self.log.clear();
+        self.log_bytes = 0;
+        let cursor = self.cursor();
+        let full = ServerMessage::Snapshot {
+            cursor,
+            transcript: Box::new(self.transcript.clone()),
+        };
+        let stripped = self.subscribers.iter().any(|s| s.caps.lazy_media).then(|| {
+            let mut transcript = self.transcript.clone();
+            self.media.strip_transcript(&mut transcript);
+            ServerMessage::Snapshot {
+                cursor,
+                transcript: Box::new(transcript),
+            }
+        });
+        let before = self.remote_clients();
+        self.subscribers.retain_mut(|subscriber| {
+            // It now holds every live entry.
+            subscriber.floor = None;
+            let message = match &stripped {
+                Some(stripped) if subscriber.caps.lazy_media => stripped,
+                _ => &full,
+            };
+            subscriber.outbox.try_send(message.clone()).is_ok()
+        });
+        if self.remote_clients() != before {
             self.emit(Change::Clients {
                 count: self.remote_clients(),
             });

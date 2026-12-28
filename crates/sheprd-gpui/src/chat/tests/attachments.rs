@@ -82,6 +82,14 @@ fn files_show_as_chips_and_go_with_the_prompt(cx: &mut TestAppContext) {
     );
     poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-attachments").is_none());
+    let [undo, redo] = crate::actions::HISTORY_KEYS;
+    cx.simulate_keystrokes(undo);
+    assert_eq!(attachments(&view, cx), files[1..]);
+    cx.simulate_keystrokes(undo);
+    assert_eq!(attachments(&view, cx), files);
+    cx.simulate_keystrokes(redo);
+    cx.simulate_keystrokes(redo);
+    assert!(attachments(&view, cx).is_empty());
 }
 
 #[gpui::test]
@@ -136,7 +144,7 @@ fn an_agent_with_its_own_bypass_mode_has_no_shield(cx: &mut TestAppContext) {
         transcript: Box::new(transcript),
     };
     let _stream = attach_with(&view, &program, snapshot, cx);
-    assert!(cx.debug_bounds("chat-setting-mode").is_some());
+    assert!(cx.debug_bounds("chat-home-mode").is_some());
     assert!(cx.debug_bounds("chat-auto-accept").is_none());
 }
 

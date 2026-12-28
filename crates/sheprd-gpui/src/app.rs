@@ -12,6 +12,7 @@ use crate::{
 };
 #[cfg(feature = "integration-test")]
 use crate::{performance, smoke};
+#[cfg(feature = "integration-test")]
 use anyhow::Result;
 use gpui::{prelude::*, *};
 use sheprd_client::ConnectTarget;
@@ -88,33 +89,23 @@ impl StartupAppearance {
 
 /// Opens one main window onto `target`. Every window is an independent client
 /// of that daemon: its own connection, surface lease, and workspace focus.
+/// Dropping the task before it ends cancels the window.
+#[cfg(feature = "integration-test")]
 pub(crate) fn open_window(
     target: ConnectTarget,
     updater: updater::Updater,
     cx: &mut App,
-    #[cfg(feature = "integration-test")] fixture: bool,
-) -> Result<WindowHandle<SheprdWindow>> {
-    open_window_placed(
-        target,
-        updater,
-        None,
-        cx,
-        #[cfg(feature = "integration-test")]
-        fixture,
-    )
+    fixture: bool,
+) -> Task<Result<WindowHandle<SheprdWindow>>> {
+    let options = window_options(None, cx);
+    cx.open_window(options, build_window(target, updater, fixture))
 }
 
 /// Where a window opens and the display its bounds refer to.
 pub(crate) type Placement = (Bounds<Pixels>, Option<DisplayId>);
 
-/// Opens a main window at `placement`, or where the next one goes.
-fn open_window_placed(
-    target: ConnectTarget,
-    updater: updater::Updater,
-    placement: Option<Placement>,
-    cx: &mut App,
-    #[cfg(feature = "integration-test")] fixture: bool,
-) -> Result<WindowHandle<SheprdWindow>> {
+/// A main window's options at `placement`, or where the next one goes.
+fn window_options(placement: Option<Placement>, cx: &mut App) -> WindowOptions {
     let (bounds, display_id) = placement.unwrap_or_else(|| {
         // Cascade rather than stack windows exactly, so a new one is visible at once.
         let existing = cx
@@ -127,32 +118,38 @@ fn open_window_placed(
         bounds.origin += point(step, step);
         crate::window_state::WindowState::placement(bounds, cx)
     });
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            display_id,
-            window_min_size: Some(size(px(640.), px(400.))),
-            titlebar: Some(titlebar::options(WINDOW_TITLE)),
-            app_owns_titlebar_drag: cfg!(target_os = "macos"),
-            app_id: Some(crate::constants::LINUX_APP_ID.into()),
-            ..Default::default()
-        },
-        |window, cx| {
-            crate::taskbar::mark(window, cx);
-            cx.new(|cx| {
-                let mut view = SheprdWindow::new(
-                    target,
-                    window,
-                    cx,
-                    #[cfg(feature = "integration-test")]
-                    fixture,
-                );
-                view.updater = updater;
-                crate::window_state::WindowState::observe(window, cx);
-                view
-            })
-        },
-    )
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        window_min_size: Some(size(px(640.), px(400.))),
+        titlebar: Some(titlebar::options(WINDOW_TITLE)),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        app_id: Some(crate::constants::LINUX_APP_ID.into()),
+        ..Default::default()
+    }
+}
+
+/// Builds a main window's view onto `target`.
+fn build_window(
+    target: ConnectTarget,
+    updater: updater::Updater,
+    #[cfg(feature = "integration-test")] fixture: bool,
+) -> impl FnOnce(&mut Window, &mut App) -> Entity<SheprdWindow> + 'static {
+    move |window, cx| {
+        crate::taskbar::mark(window, cx);
+        cx.new(|cx| {
+            let mut view = SheprdWindow::new(
+                target,
+                window,
+                cx,
+                #[cfg(feature = "integration-test")]
+                fixture,
+            );
+            view.updater = updater;
+            crate::window_state::WindowState::observe(window, cx);
+            view
+        })
+    }
 }
 
 /// What every run of the app sets up once its stores and first-frame
@@ -163,19 +160,28 @@ fn open_window_placed(
 pub(crate) fn install_services(personal: bool, cx: &mut App) {
     // Only the user's own app answers agents; native test modes stay private.
     if personal {
+        crate::redraw::Counters::install(cx);
         crate::control::install(cx);
+        // Nor do they read the user's voice accounts, which can unlock a
+        // keyring: their composers offer no microphone.
+        crate::voice::setup::refresh(cx);
         crate::window::system_notifications::install(cx);
         // Nor do they start VS Code.
         crate::code_server::Launcher::install(cx);
         crate::code_server::Hosts::install(cx);
         crate::px0::Launcher::install(cx);
         // Nor do they, or the demo, install or ask the remote control
-        // service, or reach other machines.
+        // service, or reach other machines. A secondary app leaves what acts
+        // for the whole machine to the primary (`instance.rs`).
         let demo = crate::demo::active();
-        if !demo {
+        let primary = !crate::instance::is_secondary();
+        if !demo && primary {
             crate::remote::Supervisor::install(cx);
-            // Machines added over Bluetooth are reached through their relays.
-            crate::remote::nearby::desktop::install(cx);
+        }
+        // Machines added over Bluetooth are reached through their relays, from
+        // either app; only the primary keeps the relay broker warm.
+        if !demo {
+            crate::remote::nearby::desktop::install(cx, primary);
         }
         crate::device_tags::DeviceTags::install(cx);
         // Sheprd's announcements; the demo shows a fixed one offline.
@@ -183,20 +189,32 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
         crate::remote::host_pull_requests::HostPullRequests::install(cx);
         crate::agent_favorites::AgentFavorites::install(cx);
         crate::agent_read::AgentRead::install(cx);
+        crate::agent_rows::AgentRowSets::install(cx);
         if !demo {
+            crate::changelog::Changelog::install(cx);
+        }
+        if !demo && primary {
             crate::relay_sharing::RelaySharing::install(cx);
             crate::fleet::Fleet::install(cx);
+            crate::inbox::shortcut::install(cx);
+            crate::cli_updater::CliUpdater::install(cx);
+            crate::pods::install(cx);
+            #[cfg(feature = "prometheus")]
+            crate::prometheus::install(cx);
         }
         // Nor do they read the user's agent sessions.
-        crate::traces::service::Service::install(cx);
+        crate::traces::service::Service::follow_settings(cx);
         // Nor do they, or the demo, count the person's clicks and keys.
         if !demo {
             crate::habits::install(cx);
         }
         crate::library::service::Service::install(cx);
         crate::text_shortcuts::Store::install(cx);
+        if !demo && primary {
+            crate::text_shortcuts::ensure_prompt_files(cx);
+        }
         #[cfg(feature = "cloud")]
-        if !demo {
+        if !demo && primary {
             crate::cloud::install_idle_checks(cx);
         }
         // Nor do they follow the user's saved SSH host choices.
@@ -206,6 +224,11 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
         {
             let machine = cx.global::<InitialAppearance>().config.machine.clone();
             crate::machine::install_config(&machine, cx);
+        }
+        #[cfg(target_os = "macos")]
+        if !demo && primary {
+            let vm_menubar = cx.global::<InitialAppearance>().config.machine.vm_menubar;
+            crate::machine::broker::ensure_menubar_at_startup(vm_menubar, cx);
         }
     }
     let language = cx.global::<InitialAppearance>().config.language.clone();
@@ -220,6 +243,7 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
     crate::config::follow_system_accent(cx);
     crate::caffeine::install(cx);
     let start_keep_awake = personal
+        && !crate::instance::is_secondary()
         && cx
             .global::<InitialAppearance>()
             .config
@@ -233,6 +257,10 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
     crate::endpoint::watch_network();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     crate::app_badge::install(cx);
+    // A Dock quit can arrive before any virtual machine has started.
+    #[cfg(target_os = "macos")]
+    crate::machine::install_quit(cx);
+    install_signal_quit(cx);
     cx.on_action(|_: &Quit, cx| crate::machine::request_quit(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -262,6 +290,50 @@ pub(crate) fn install_services(personal: bool, cx: &mut App) {
     });
     bind_keys(cx);
     menus::install(cx);
+}
+
+/// Catches `SIGINT`, `SIGTERM`, and non-`nohup` `SIGHUP` on a background OS
+/// thread and dispatches a graceful GPUI quit so `on_app_quit` hooks flush
+/// state, release the control socket, and drain Linux KVM guests cleanly.
+/// Dropping the watcher once the first signal arrives restores default signal
+/// dispositions so a second Ctrl-C terminates immediately if shutdown stalls.
+fn install_signal_quit(cx: &mut App) {
+    #[cfg(test)]
+    {
+        let _ = cx;
+    }
+    #[cfg(not(test))]
+    {
+        let watcher = match sheprd_client::signals::ShutdownWatcher::install() {
+            Ok(watcher) => watcher,
+            Err(error) => {
+                tracing::debug!(%error, "Process shutdown signal watcher not installed");
+                return;
+            }
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("sheprd-signals".to_owned())
+            .spawn(move || {
+                if let Some(signal) = watcher.wait() {
+                    // Drop the watcher before notifying the UI so default
+                    // dispositions are restored if a second signal arrives.
+                    drop(watcher);
+                    let _ = tx.send_blocking(signal);
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Could not start shutdown signal watcher thread");
+            return;
+        }
+        cx.spawn(async move |cx| {
+            if let Ok(signal) = rx.recv().await {
+                tracing::info!(%signal, "Received shutdown signal; quitting");
+                cx.update(crate::machine::request_signal_quit);
+            }
+        })
+        .detach();
+    }
 }
 
 /// The app's one sound worker. Each window holds its own connection and the
@@ -296,29 +368,48 @@ pub(crate) fn open_additional_window_then(
     cx: &mut App,
 ) {
     cx.defer(move |cx| {
-        let opened = open_window_placed(
+        // After any window still opening, which the next one's place counts.
+        crate::opening::settled(
+            move |cx| open_additional_window_now(target, placement, then, failed, cx),
+            cx,
+        );
+    });
+}
+
+fn open_additional_window_now(
+    target: ConnectTarget,
+    placement: Option<Placement>,
+    then: impl FnOnce(&mut SheprdWindow, &mut Window, &mut Context<SheprdWindow>) + 'static,
+    failed: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) {
+    let options = window_options(placement, cx);
+    crate::opening::window(
+        options,
+        build_window(
             target,
             updater::Updater::secondary(),
-            placement,
-            cx,
             #[cfg(feature = "integration-test")]
             false,
-        );
-        let sound = shared_sound(cx);
-        match opened {
-            Ok(handle) => {
-                let _ = handle.update(cx, |view, window, cx| {
-                    view.use_sound(sound);
-                    then(view, window, cx);
-                    window.activate_window();
-                });
+        ),
+        move |opened, cx| {
+            let sound = shared_sound(cx);
+            match opened {
+                Ok(handle) => {
+                    let _ = handle.update(cx, |view, window, cx| {
+                        view.use_sound(sound);
+                        then(view, window, cx);
+                        window.activate_window();
+                    });
+                }
+                Err(_) => {
+                    tracing::error!("Unable to open an additional Sheprd window");
+                    failed(cx);
+                }
             }
-            Err(_) => {
-                tracing::error!("Unable to open an additional Sheprd window");
-                failed(cx);
-            }
-        }
-    });
+        },
+        cx,
+    );
 }
 
 /// The private entry points the app starts itself as (the clipboard reader,
@@ -378,14 +469,20 @@ pub(crate) fn run() -> std::process::ExitCode {
     if let Some(exit) = crate::demo::enter(&mut args) {
         return exit;
     }
+    // Before anything opens a file in the state directory.
+    let migration = sheprd_client::state_migration::migrate_state();
     // A build with the `moonframe` feature opens the Luau window on a plain
     // launch, when the user chose Moonframe; everything else stays
     // the app's own.
     #[cfg(feature = "moonframe")]
     if crate::luau_window::wanted(&args, crate::luau_window::chosen) {
+        if let Some(exit) = crate::instance::relaunch_for_moonframe(&args) {
+            return exit;
+        }
         // Windows reopens it after an update or a restart, as the app's
-        // own window; a `--check` of the layout is no launch.
-        if args.is_empty() {
+        // own window; a `--check` of the layout and a second app beside
+        // the running one are no such launch.
+        if args.is_empty() && !crate::instance::relaunched() {
             crate::restart_manager::register();
         }
         #[cfg(target_os = "macos")]
@@ -406,7 +503,7 @@ pub(crate) fn run() -> std::process::ExitCode {
         Err(error) => {
             eprintln!(
                 // i18n: data
-                "{error}\nUsage: sheprd [--classic] [--socket CLIENT_SOCKET | --session NAME [--dev]]\n       sheprd browser open URL [--workspace ID] [--no-focus]\n       sheprd COMMAND ... (see sheprd --help)"
+                "{error}\nUsage: sheprd [--classic] [--new-instance] [--socket CLIENT_SOCKET | --session NAME [--dev]]\n       sheprd browser open URL [--workspace ID] [--no-focus]\n       sheprd COMMAND ... (see sheprd --help)"
             );
             return std::process::ExitCode::from(2);
         }
@@ -420,6 +517,14 @@ pub(crate) fn run() -> std::process::ExitCode {
         match crate::control::send_link(&link) {
             Ok(_) => return std::process::ExitCode::SUCCESS,
             Err(crate::Error::Control(crate::control::Error::Unavailable { .. })) => {
+                // A shared session's secret must not stay in this
+                // process's arguments for as long as the app runs.
+                #[cfg(any(windows, target_os = "linux"))]
+                if crate::link::handoff::wanted(&link)
+                    && let Some(exit) = crate::link::handoff::through_new_app(&link)
+                {
+                    return exit;
+                }
                 pending_link = Some(link);
                 mode = LaunchMode::Normal;
             }
@@ -435,8 +540,10 @@ pub(crate) fn run() -> std::process::ExitCode {
     // another beside it that could not take the control socket or saved-tab
     // lock. A link it could not hand over starts the app with that link
     // instead.
+    // `--new-instance` asks for a secondary app beside it instead.
     #[cfg(any(windows, target_os = "linux"))]
     if pending_link.is_none()
+        && !crate::instance::wants_new(&args)
         && let Some(exit) = focus_running(&mode, &target, crate::control::send_focus)
     {
         return exit;
@@ -453,7 +560,7 @@ pub(crate) fn run() -> std::process::ExitCode {
     if mode == LaunchMode::Help {
         println!(
             // i18n: data
-            "sheprd [--classic] [--socket CLIENT_SOCKET | --session NAME [--dev]]\nConnects to Local and saved SSH hosts; never installs remote software.\nStarts the local Herdr daemon if needed; never stops it.\nExplicit --socket and --dev targets are attach-only; --socket isolates the GUI to one existing daemon."
+            "sheprd [--classic] [--new-instance] [--socket CLIENT_SOCKET | --session NAME [--dev]]\nConnects to Local and saved SSH hosts; never installs remote software.\nStarts the local Herdr daemon if needed; never stops it.\nExplicit --socket and --dev targets are attach-only; --socket isolates the GUI to one existing daemon."
         );
         println!(
             // i18n: data
@@ -462,6 +569,10 @@ pub(crate) fn run() -> std::process::ExitCode {
         println!(
             // i18n: data
             "  --classic           Open the classic window rather than the Moonframe one"
+        );
+        println!(
+            // i18n: data
+            "  --new-instance      Open another app beside the running one; it saves no app state"
         );
         println!(
             // i18n: data
@@ -506,6 +617,7 @@ pub(crate) fn run() -> std::process::ExitCode {
     }
     // After the log, which a panic's record goes to.
     crate::crash::install(APP_VERSION);
+    sheprd_client::state_migration::log(&migration);
     // SSH children use the login shell's `ssh` and agent, as the daemon does:
     // launchd's would miss keys such as a security key held by another agent.
     sheprd_client::set_command_environment(crate::login_env::apply);
@@ -548,9 +660,7 @@ pub(crate) fn run() -> std::process::ExitCode {
     };
     #[cfg(target_os = "macos")]
     crate::metal_latency::install();
-    #[cfg(target_os = "linux")]
-    crate::browser::linux::init();
-    crate::composition::application(appearance.dark.config.backdrop.translucent())
+    crate::composition::application(&appearance.dark.config)
         .with_assets(icons::Icons)
         .run(move |cx| {
             let window_count = stores.window_count();
@@ -572,7 +682,10 @@ pub(crate) fn run() -> std::process::ExitCode {
             .detach();
             // Native test modes, CLI invocations, and the demo never start
             // an updater worker.
-            let updater = if mode == LaunchMode::Normal && !crate::demo::active() {
+            let updater = if mode == LaunchMode::Normal
+                && !crate::demo::active()
+                && !crate::instance::is_secondary()
+            {
                 let updates = cx.global::<InitialAppearance>().config.updates;
                 let mut updater = updater::Updater::start(updates.channel);
                 updater.set_auto_update(updates.auto_update);
@@ -580,52 +693,60 @@ pub(crate) fn run() -> std::process::ExitCode {
             } else {
                 updater::Updater::default()
             };
-            let opened = open_window(
+            let options = window_options(None, cx);
+            let build = build_window(
                 target.clone(),
                 updater,
-                cx,
                 #[cfg(feature = "integration-test")]
                 {
                     sidebar_test || performance_test
                 },
             );
-            match opened {
-                Ok(_window) => {
-                    if mode == LaunchMode::Normal {
-                        let sound = shared_sound(cx);
-                        let _ = _window.update(cx, |view, _, _| {
-                            view.use_sound(sound);
-                        });
-                        for _ in 1..window_count {
-                            open_additional_window(target.clone(), cx);
+            crate::opening::window(
+                options,
+                build,
+                move |opened, cx| {
+                    match opened {
+                        Ok(_window) => {
+                            if mode == LaunchMode::Normal {
+                                let sound = shared_sound(cx);
+                                let _ = _window.update(cx, |view, _, cx| {
+                                    view.use_sound(sound);
+                                    view.note_secondary(cx);
+                                });
+                                for _ in 1..window_count {
+                                    open_additional_window(target.clone(), cx);
+                                }
+                            }
+                            #[cfg(feature = "integration-test")]
+                            if performance_test {
+                                performance::start(_window, cx);
+                            }
+                            #[cfg(feature = "integration-test")]
+                            if integration_test {
+                                smoke::start(_window, cx);
+                            }
+                            #[cfg(feature = "integration-test")]
+                            if sidebar_test {
+                                smoke::start_sidebar(_window, cx);
+                            }
+                        }
+                        Err(error) => {
+                            tracing::error!("Unable to open main window");
+                            // i18n: data
+                            eprintln!("Unable to open Sheprd window: {error}");
+                            failed.set(true);
+                            #[cfg(feature = "integration-test")]
+                            if performance_test {
+                                std::process::exit(1);
+                            }
+                            cx.quit();
                         }
                     }
-                    #[cfg(feature = "integration-test")]
-                    if performance_test {
-                        performance::start(_window, cx);
-                    }
-                    #[cfg(feature = "integration-test")]
-                    if integration_test {
-                        smoke::start(_window, cx);
-                    }
-                    #[cfg(feature = "integration-test")]
-                    if sidebar_test {
-                        smoke::start_sidebar(_window, cx);
-                    }
-                }
-                Err(error) => {
-                    tracing::error!("Unable to open main window");
-                    // i18n: data
-                    eprintln!("Unable to open Sheprd window: {error}");
-                    failed.set(true);
-                    #[cfg(feature = "integration-test")]
-                    if performance_test {
-                        std::process::exit(1);
-                    }
-                    cx.quit();
-                }
-            }
-            cx.activate(true);
+                    cx.activate(true);
+                },
+                cx,
+            );
         });
     if startup_failed.get() {
         std::process::ExitCode::FAILURE

@@ -115,18 +115,12 @@ impl VoicePage {
 /// down what is said.
 pub(crate) fn open(source: WeakEntity<crate::SheprdWindow>, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(|cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        |view, window, cx| {
             view.select_section(crate::settings_window::Section::Voice, window, cx);
-        });
-    });
+        },
+        cx,
+    );
 }
 
 impl SettingsWindow {
@@ -213,6 +207,9 @@ impl SettingsWindow {
         self.voice.verifier = None;
         self.voice.key.update(cx, |field, cx| field.clear(cx));
         self.voice.transcription.clear(cx);
+        if self.voice.previewing {
+            voice::Session::stop_preview();
+        }
         self.dropdown = None;
         cx.notify();
     }
@@ -244,6 +241,50 @@ impl SettingsWindow {
                     }
                     Err(e) => this.voice.transcription.notice = e.to_string(),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Previews the saved speaking voice directly from the Voice page without
+    /// opening the provider sheet. Refuses to start while a microphone test is
+    /// active so speaker playback cannot leak into the recording.
+    pub(super) fn preview_saved_voice(&mut self, cx: &mut Context<Self>) {
+        if self.voice.busy || !matches!(self.voice.transcription.probe, transcription::Probe::Idle)
+        {
+            return;
+        }
+        let Some(account) = self.voice.saved.clone() else {
+            return;
+        };
+        if !account.valid() {
+            self.voice.notice = voice::Error::Invalid.to_string();
+            cx.notify();
+            return;
+        }
+        self.voice.busy = true;
+        self.voice.previewing = true;
+        self.voice.notice.clear();
+        cx.notify();
+        let session = voice::Session::begin(voice::Kind::Preview);
+        let job = cx.background_executor().spawn(async move {
+            let session = session.as_ref().ok_or(voice::Error::Invalid)?;
+            let result = voice::speak(&account, voice::SAMPLE, session);
+            if session.cancelled() {
+                return Err(voice::Error::Stopped);
+            }
+            result
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice.busy = false;
+                this.voice.previewing = false;
+                this.voice.notice = match result {
+                    Ok(()) => fl!("settings-voice-previewed"),
+                    Err(error) => error.to_string(),
+                };
                 cx.notify();
             });
         })
@@ -301,6 +342,12 @@ impl SettingsWindow {
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
+            // The speaking voice's key may also transcribe: the chat
+            // composer's microphone follows what is saved, even when
+            // Settings closed meanwhile.
+            if result.is_ok() && matches!(action, ActionKind::Save | ActionKind::Disconnect) {
+                cx.update(voice::setup::refresh);
+            }
             let _ = this.update(cx, |this, cx| {
                 this.voice.busy = false;
                 this.voice.previewing = false;

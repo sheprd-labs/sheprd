@@ -1,10 +1,13 @@
 //! The behaviour pages: one module per Settings page, each rebuilt from the
 //! shared row and control builders in `ui`.
+mod auto_moves;
+mod browser;
 pub(in crate::settings_window) mod chat;
 mod configuration;
 pub(in crate::settings_window) mod fleet;
 mod fonts;
 mod general;
+mod inbox;
 mod indicators;
 mod labs;
 mod language;
@@ -14,11 +17,13 @@ pub(in crate::settings_window) mod notifications;
 pub(in crate::settings_window) mod remote_control;
 pub(in crate::settings_window) mod server_deploy;
 mod sidebar;
+mod sound;
 mod status_bar;
 mod suggestions;
 mod tabs;
 pub(in crate::settings_window) mod text_shortcuts;
 mod theme;
+pub(in crate::settings_window) mod vault;
 pub(in crate::settings_window) mod voice;
 mod window;
 
@@ -27,9 +32,12 @@ use crate::i18n::{self, fl};
 pub(super) use fonts::size_control;
 use gpui::{prelude::*, *};
 pub(super) use language::language_choices;
-pub(super) use notifications::quiet_hours_choices;
-pub(super) use sidebar::Spacing;
+pub(super) use sidebar::{SizeBand, Spacing};
 pub(super) use window::padding_ids;
+pub(super) use {
+    inbox::{inbox_shortcuts, inbox_undos},
+    notifications::quiet_hours_choices,
+};
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(in crate::settings_window) use configuration::open_path;

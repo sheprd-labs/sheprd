@@ -19,8 +19,10 @@ use sheprd_chat_protocol::{
 use sheprd_client::private_endpoint::Connection;
 use sheprd_mcp::{Annotations, Call, Handler, ServerInfo, Tool, ToolResult, UnknownTool};
 
+mod merge;
 mod schema;
 mod show;
+mod tab;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +35,7 @@ const UPSERT: &str = "rail_upsert";
 const REMOVE: &str = "rail_remove";
 const LIST: &str = "rail_list";
 
-const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
 const MAX_MESSAGES: usize = 4096;
 
 /// Arguments that start the server for chat endpoint `id`.
@@ -44,7 +46,8 @@ pub(crate) fn args(id: &EndpointId) -> Vec<String> {
 /// Serves right-sidebar panel tools for chat endpoint `id` on stdio.
 pub(crate) fn run(id: EndpointId) -> anyhow::Result<()> {
     let address = endpoint_address(&id).ok_or_else(|| anyhow::anyhow!("no chat endpoint dir"))?;
-    let handler = RailHandler { address };
+    let tabs = sheprd_chat_protocol::rail_tab::dir(&id);
+    let handler = RailHandler { address, tabs };
     let info = ServerInfo {
         name: NAME.to_owned(),
         title: Some("Sheprd chat views and right sidebar".to_owned()),
@@ -56,13 +59,18 @@ pub(crate) fn run(id: EndpointId) -> anyhow::Result<()> {
 
 pub(crate) struct RailHandler {
     pub(crate) address: PathBuf,
+    /// The chat's tab folder (`rail_tab::dir`).
+    pub(crate) tabs: Option<PathBuf>,
 }
 
 impl Handler for RailHandler {
     fn instructions(&mut self) -> Option<String> {
         Some(
             "Use `show` to show the person an interactive view in the chat itself: a table to \
-             pick from, a chart, a comparison, a diagram, or a form, drawn natively. The other \
+             pick from, a chart, a comparison, a diagram, or a form, drawn natively. Use \
+             `rail_tab_write` to keep such a view open in a tab of the right pane instead, when \
+             the person asks for a tab, or asks for a view after pressing + there. For a requested GitHub PR merge, use \
+             `request_pull_request_merge` for confirmation in Sheprd. The other \
              tools manage structured panels in the chat right sidebar, which the user \
              may call the context pane or right pane (beside Pull requests, TODO, Shells, and \
              Changed files). Use `rail_upsert` with a stable `id` to create or update a live \
@@ -92,6 +100,8 @@ impl Handler for RailHandler {
         });
         vec![
             show::tool(),
+            tab::tool(self.tabs.as_deref()),
+            merge::tool(),
             Tool {
                 name: UPSERT.to_owned(),
                 title: Some("Add or update a right-sidebar panel".to_owned()),
@@ -150,7 +160,9 @@ impl Handler for RailHandler {
 
     fn call(&mut self, call: Call) -> Result<ToolResult, UnknownTool> {
         match call.name.as_str() {
+            merge::NAME => Ok(self.request_merge(&call.arguments)),
             show::NAME => Ok(self.show(&call.arguments)),
+            tab::NAME => Ok(self.write_tab(&call.arguments)),
             UPSERT => Ok(self.upsert(&call.arguments)),
             REMOVE => Ok(self.remove(&call.arguments)),
             LIST => Ok(self.list(&call.arguments)),
@@ -276,7 +288,7 @@ impl RailHandler {
     }
 }
 
-fn connect(address: &Path) -> Result<(impl Read, impl Write), String> {
+pub(crate) fn connect(address: &Path) -> Result<(impl Read, impl Write), String> {
     let connection = Connection::connect(address, WAIT)
         .map_err(|error| format!("Cannot reach chat: {error}"))?;
     let (mut reader, writer, _closer) = connection
@@ -304,7 +316,10 @@ fn connect(address: &Path) -> Result<(impl Read, impl Write), String> {
     Ok((BufReader::new(reader), writer))
 }
 
-fn next_message(reader: &mut impl Read, deadline: Instant) -> Result<ServerMessage, String> {
+pub(crate) fn next_message(
+    reader: &mut impl Read,
+    deadline: Instant,
+) -> Result<ServerMessage, String> {
     if Instant::now() >= deadline {
         return Err("Timed out waiting for chat response.".to_owned());
     }

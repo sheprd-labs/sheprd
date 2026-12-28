@@ -1,7 +1,7 @@
 //! In-window persistent modals, runbooks, mini-diffs, secret-safe vault cards,
 //! spotlights, drop-zones, and inline chat interaction status chips.
 
-use super::{ActiveInteraction, InteractionStore, ParsedInteraction, Payload, vault};
+use super::{ActiveInteraction, InteractionStore, ParsedInteraction, Payload};
 use crate::SheprdWindow;
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::EntryId;
@@ -215,7 +215,7 @@ impl SheprdWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let store = InteractionStore::global(cx);
                         let now = Instant::now();
-                        let volume = this.config.sound.volume;
+                        let volume = this.sound.cue_volume();
                         let win_id = window.window_handle().window_id();
                         let (workspace_label, workspace_root) =
                             this.workspace_info_for_pane(&pane_owned);
@@ -622,108 +622,7 @@ impl SheprdWindow {
                         .into_any_element(),
                 )
             }
-            Payload::Secret { key, dest, .. } => {
-                let key_owned = key.clone();
-                let dest_owned = dest.clone();
-                let item_id = item.id.clone();
-                let pane = item.source.pane_id.clone();
-                let item_workspace_root = item.workspace_root.clone();
-                let store_paste = store.clone();
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .px(px(9.))
-                                .py(px(6.))
-                                .rounded(px(6.))
-                                .bg(rgb(theme.active))
-                                .text_size(px(11.5))
-                                .child(format!(
-                                    "🔒 {key} → {dest} (never enters chat history or LLM context)"
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("secret-paste-inject")
-                                    .map(card_button)
-                                .self_start()
-                                .px(px(11.))
-                                .py(px(6.))
-                                .rounded(px(7.))
-                                .bg(rgb(0x8b6cf6))
-                                .text_color(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .child("Inject from clipboard securely")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let Some(raw) = cx.read_from_clipboard().and_then(|c| c.text())
-                                    else {
-                                        store_paste.update(cx, |s, cx| {
-                                            s.set_feedback(
-                                                &item_id,
-                                                "Clipboard is empty — copy the secret first".into(),
-                                            );
-                                            cx.notify();
-                                        });
-                                        return;
-                                    };
-                                    let root = item_workspace_root.clone().or_else(|| {
-                                        pane.as_deref()
-                                            .and_then(|p| this.workspace_path_for_pane(p))
-                                    });
-                                    let key = key_owned.clone();
-                                    let dest = dest_owned.clone();
-                                    let item_id = item_id.clone();
-                                    let pane = pane.clone();
-                                    let store = store_paste.clone();
-                                    cx.spawn(async move |this, cx| {
-                                        let result = cx
-                                            .background_executor()
-                                            .spawn(async move {
-                                                let secret = vault::SecretValue::new(raw)?;
-                                                let parsed_dest = vault::parse_destination(&dest)?;
-                                                vault::inject(
-                                                    root.as_deref(),
-                                                    &key,
-                                                    &parsed_dest,
-                                                    &secret,
-                                                )
-                                            })
-                                            .await;
-                                        cx.update(|cx| match result {
-                                            Ok(receipt) => {
-                                                if let Some(pane) = pane.as_deref() {
-                                                    let _ = this.update(cx, |win, cx| {
-                                                        win.send_interaction_reply(
-                                                            pane,
-                                                            &receipt.summary,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                                store.update(cx, |s, cx| {
-                                                    s.set_feedback(&item_id, receipt.summary);
-                                                    cx.notify();
-                                                });
-                                            }
-                                            Err(err) => {
-                                                store.update(cx, |s, cx| {
-                                                    s.set_feedback(&item_id, err.to_string());
-                                                    cx.notify();
-                                                });
-                                            }
-                                        });
-                                    })
-                                    .detach();
-                                })),
-                        )
-                        .into_any_element(),
-                )
-            }
+            Payload::Secret { .. } => self.render_secret_body(store, item, cx),
             Payload::Runbook { steps } => {
                 let item_id = item.id.clone();
                 let pane = item.source.pane_id.clone();

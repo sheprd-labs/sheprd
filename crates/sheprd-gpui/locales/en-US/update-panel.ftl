@@ -2,6 +2,7 @@
 # and showing its release notes. Versions and the notes are data.
 
 update-panel-title = App Updates
+update-panel-open-failed = Could not open the App Updates window.
 update-panel-subtitle = Updates from GitHub
 update-panel-close = Close
 update-panel-current-version = Current version
@@ -27,6 +28,8 @@ update-panel-cancelling = Cancelling update... Waiting for current I/O to finish
 update-panel-failed = Update failed: { $error }
 # While a system package or Homebrew installs the update.
 update-panel-step-approve = Approve the system authentication prompt to install the package...
+update-panel-step-rejected = The password was not accepted. Send it again to install the package...
+update-panel-step-authorized = Authorized to install the package...
 update-panel-step-asking = Asking Homebrew to upgrade the cask...
 update-panel-step-checking = Checking the installed Homebrew cask version...
 # $line is a line Homebrew printed, shown as it came.

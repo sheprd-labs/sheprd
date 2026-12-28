@@ -45,8 +45,6 @@ workspace-dialog-name = Name
 workspace-dialog-branch = Branch
 # Caption of the dropdown choosing the commit the new branch starts from.
 workspace-dialog-base = Base
-# Caption of the row choosing what the new worktree's first pane shows.
-workspace-dialog-lands-in = Opens in
 workspace-dialog-creates-on = Creates a worktree from { $base } on { $host }, without granting repository trust:
 workspace-dialog-creates-on-clone = Creates a worktree from { $base } on { $host }, cloning the repository there first, without granting repository trust:
 workspace-dialog-creates-in = Makes { $machine } and creates a worktree from { $base } there, cloning the repository first, without granting repository trust:
@@ -60,11 +58,14 @@ workspace-dialog-its-daemon-chooses = Its daemon chooses the checkout.
 # Delete worktree checkout.
 workspace-dialog-merged = Pull request #{ $number } was merged.
 workspace-dialog-force-removes = This force removes the checkout folder:
+workspace-dialog-shared-worktree = “{ $workspace }” also uses this worktree. Deleting it removes the files for both spaces.
+workspace-dialog-shared-worktrees = { $count } other spaces use this worktree. Deleting it removes the files for all of them.
 workspace-dialog-removes = This removes the checkout folder:
 workspace-dialog-path-pending = Waiting for the daemon to name the checkout...
 workspace-dialog-force-note = Modified and untracked files, including submodule contents, are discarded. The branch is not deleted. The Herdr workspace will close.
 workspace-dialog-delete-note = The branch is not deleted. The Herdr workspace will close.
 workspace-dialog-archive-checking = Checking for an archive script...
+workspace-dialog-archive-none = Checked: no archive script found.
 workspace-dialog-archive-failed = The archive script cannot run: { $error }
 workspace-dialog-archive-trusted = The repository's archive script runs first, in a new tab. The checkout is removed only if it succeeds.
 workspace-dialog-archive-untrusted = The repository has an archive script. You can review it before anything runs.
@@ -81,5 +82,9 @@ workspace-dialog-removing = Removing the checkout…
 workspace-dialog-removing-elapsed = { $seconds }s
 workspace-dialog-removing-note = Other workspace actions wait until Git finishes. Dismissing does not cancel it.
 workspace-dialog-backend = Backend
+workspace-dialog-backend-herdr = Herdr
 workspace-dialog-backend-t3 = T3 Code
+workspace-dialog-backend-checking = Checking available backends…
+workspace-dialog-herdr-fallback = Using Herdr 1 because Herdr 2 is unavailable on this computer.
+workspace-dialog-no-backend = No backend is available on the selected host.
 workspace-dialog-t3-pair = T3 Code opens a thread in this checkout. Pair on the selected host with sheprd-t3 pair --token-file ~/.sheprd-t3-token.

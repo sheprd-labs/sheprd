@@ -1,12 +1,14 @@
 //! Pictures in the entry list, drawn from textures the background
 //! prepared, and the agent message that holds diagrams and pictures.
 
+use super::loading::{arrival_bar, arrival_quiet, arrival_size, spinner};
 use super::{
     super::{
         prepared::{Part, Picture},
-        selection::Region,
+        selection::{Cell, Region},
         visual::{Shown, Visuals},
     },
+    activity,
     layout::Voice,
 };
 use crate::i18n::{Localize, fl};
@@ -105,6 +107,30 @@ impl SheprdWindow {
                     Part::Screen(effect) => self
                         .render_chat_screen_replay(pane_id, entry, *effect, cx)
                         .into_any_element(),
+                    Part::BrowserComplete(title) => div()
+                        .debug_selector(|| "chat-browser-complete".into())
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(self.chat_tool_text())
+                        .text_color(rgb(self.theme.muted))
+                        .child(
+                            svg()
+                                .flex_none()
+                                .path("icons/globe.svg")
+                                .size(px(14.))
+                                .text_color(rgb(self.theme.subtext())),
+                        )
+                        .child(self.render_chat_text(
+                            pane_id,
+                            entry,
+                            Region::Body(index),
+                            Cell::default(),
+                            title.clone(),
+                            cx,
+                        ))
+                        .child(activity::State::Completed.mark(&self.theme))
+                        .into_any_element(),
                     Part::Buttons(row) => self.render_chat_buttons(pane_id, entry, index, row, cx),
                     Part::Interaction(parsed) => self
                         .render_chat_interaction_chip(pane_id, entry, parsed, cx)
@@ -121,8 +147,8 @@ impl SheprdWindow {
                         visuals,
                         cx,
                     ),
-                    Part::Html { code } => {
-                        self.render_chat_html(pane_id, entry, index, code, visuals, cx)
+                    Part::Html { code, writing } => {
+                        self.render_chat_html(pane_id, (entry, index), code, *writing, visuals, cx)
                     }
                     Part::Luau { code } => {
                         self.render_chat_luau(pane_id, entry, index, code, visuals, cx)
@@ -204,6 +230,43 @@ impl SheprdWindow {
             Frame::Image => IMAGE_WIDTH,
             Frame::ToolImage => TOOL_IMAGE_WIDTH,
         };
+        let fit = |width: f32, height: f32| {
+            let scale = (widest / width).min(1.);
+            (width * scale, height * scale)
+        };
+        let header = |width| {
+            caption
+                .and_then(super::viewer::assets::split_caption)
+                .map(|(title, detail)| {
+                    div()
+                        .debug_selector(|| "chat-visual-caption".into())
+                        .w(px(width))
+                        .max_w_full()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .bg(rgb(theme.surface))
+                        .border_b_1()
+                        .border_color(rgb(theme.active))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(self.chat_small_text())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.foreground))
+                                .child(title.to_owned()),
+                        )
+                        .when_some(detail, |bar, detail| {
+                            bar.child(
+                                div()
+                                    .text_size(px((self.chat_text_size() - 2.5).max(10.)))
+                                    .text_color(rgb(theme.subtext()))
+                                    .child(detail.to_owned()),
+                            )
+                        })
+                })
+        };
         let boxed = div()
             .debug_selector(|| "chat-visual".into())
             .flex_none()
@@ -214,12 +277,12 @@ impl SheprdWindow {
             .border_color(rgb(theme.active));
         match visuals.shown(picture.id) {
             Shown::Ready(drawn) => {
-                let scale = (widest / drawn.width).min(1.);
-                let (width, height) = (drawn.width * scale, drawn.height * scale);
-                let caption_parts = caption.and_then(super::viewer::assets::split_caption);
+                let (width, height) = fit(drawn.width, drawn.height);
                 let group =
                     SharedString::from(format!("chat-visual-{}-{}", picture.entry.0, picture.part));
+                // GPUI keeps the current GIF frame in the image's element state.
                 let image = img(drawn.texture.clone())
+                    .id(group.clone())
                     .w(px(width))
                     .h(px(height))
                     .max_w_full()
@@ -288,35 +351,6 @@ impl SheprdWindow {
                                 )),
                             )
                     });
-                let header = caption_parts.map(|(title, detail)| {
-                    div()
-                        .debug_selector(|| "chat-visual-caption".into())
-                        .w(px(width))
-                        .max_w_full()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .bg(rgb(theme.surface))
-                        .border_b_1()
-                        .border_color(rgb(theme.active))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(self.chat_small_text())
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.foreground))
-                                .child(title.to_owned()),
-                        )
-                        .when_some(detail, |bar, detail| {
-                            bar.child(
-                                div()
-                                    .text_size(px((self.chat_text_size() - 2.5).max(10.)))
-                                    .text_color(rgb(theme.subtext()))
-                                    .child(detail.to_owned()),
-                            )
-                        })
-                });
                 let pane_id = pane_id.to_owned();
                 boxed
                     .group(group)
@@ -331,7 +365,7 @@ impl SheprdWindow {
                             this.open_chat_viewer(&pane_id, picture, window, cx);
                         }),
                     )
-                    .children(header)
+                    .children(header(width))
                     .child(
                         div()
                             .relative()
@@ -342,16 +376,55 @@ impl SheprdWindow {
                             .children(actions),
                     )
             }
-            Shown::Pending => boxed
-                .w(px(widest.min(240.)))
-                .h(px(PENDING_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(theme.surface))
-                .text_size(self.chat_small_text())
-                .text_color(rgb(theme.muted))
-                .child(fl!("chat-visual-loading")),
+            Shown::Pending => {
+                let stage = self.picture_stage(pane_id, picture, visuals);
+                let loading = |slot: Div, width: f32, height: f32| {
+                    let slot = slot
+                        .w(px(width))
+                        .h(px(height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(theme.surface))
+                        .text_size(self.chat_small_text());
+                    if let Some(stage) = stage {
+                        let quiet = arrival_quiet(stage);
+                        let label = match arrival_size(stage) {
+                            Some(size) if quiet.is_none() => {
+                                fl!("chat-visual-loading-size", size = size)
+                            }
+                            _ => fl!("chat-visual-loading"),
+                        };
+                        slot.flex_col()
+                            .gap(px(5.))
+                            .text_color(rgb(theme.subtext()))
+                            .child(
+                                div()
+                                    .debug_selector(|| "chat-visual-arriving".into())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(spinner(12., theme.subtext()))
+                                    .child(quiet.unwrap_or(label)),
+                            )
+                            .children(arrival_bar(stage, (width - 48.).max(0.), theme))
+                    } else {
+                        slot.text_color(rgb(theme.muted))
+                            .child(fl!("chat-visual-loading"))
+                    }
+                };
+                if let Some((w, h)) = visuals.evicted_size(picture.id) {
+                    let (width, height) = fit(w, h);
+                    boxed
+                        .flex()
+                        .flex_col()
+                        .children(header(width))
+                        .child(loading(div().max_w_full().overflow_hidden(), width, height))
+                } else {
+                    let width = widest.min(if stage.is_some() { 280. } else { 240. });
+                    loading(boxed, width, PENDING_HEIGHT)
+                }
+            }
             Shown::Failed(error) => boxed
                 .px(px(8.))
                 .py(px(4.))
@@ -359,6 +432,20 @@ impl SheprdWindow {
                 .text_color(rgb(theme.muted))
                 .child(fl!("chat-visual-image-failed", error = error.localize())),
         }
+    }
+
+    /// How a picture still on the chat's host is coming along; `None` for
+    /// one already here, being decoded.
+    fn picture_stage(
+        &self,
+        pane_id: &str,
+        picture: Picture,
+        visuals: &Visuals,
+    ) -> Option<crate::chat::chats::Stage> {
+        visuals
+            .awaits_remote(picture.id)
+            .then(|| self.chats.pane(pane_id)?.arrival.stage())
+            .flatten()
     }
 
     fn inline_visual_action(

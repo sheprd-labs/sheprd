@@ -55,6 +55,8 @@ mod dormant_rows;
 #[cfg(test)]
 mod drafted_agents;
 #[cfg(test)]
+mod elastic_indent;
+#[cfg(test)]
 mod favorite_agents;
 #[cfg(test)]
 mod fixture_window;
@@ -77,6 +79,8 @@ mod hub_worktree_depth;
 #[cfg(test)]
 mod layouts;
 #[cfg(test)]
+mod linked_spaces;
+#[cfg(test)]
 mod listening_ports;
 #[cfg(test)]
 mod local_counts_chip;
@@ -98,6 +102,8 @@ mod nested_agent_tab_names;
 mod nested_agents;
 #[cfg(test)]
 mod nested_tab_reorder;
+#[cfg(test)]
+mod older_rows;
 #[cfg(test)]
 mod other_device_prs;
 #[cfg(test)]
@@ -149,6 +155,8 @@ mod status_bar;
 #[cfg(test)]
 mod status_icons;
 #[cfg(test)]
+mod step_skips_closed;
+#[cfg(test)]
 mod sticky_hosts;
 #[cfg(test)]
 mod superset_badges;
@@ -197,6 +205,16 @@ struct TextColors(std::collections::BTreeMap<String, gpui::Hsla>);
 #[cfg(test)]
 impl Global for TextColors {}
 
+/// The native driver has no VisualTestContext to look up the icon button.
+#[derive(Default)]
+pub(crate) struct AccountClose(pub Option<Bounds<Pixels>>);
+impl Global for AccountClose {}
+
+/// The native driver has no VisualTestContext to look up the menu icon button.
+#[derive(Default)]
+pub(crate) struct SidebarMenuButton(pub Option<Bounds<Pixels>>);
+impl Global for SidebarMenuButton {}
+
 #[derive(Default)]
 pub(crate) struct PaintedProbes(
     pub std::collections::BTreeMap<String, PaintedText>,
@@ -244,13 +262,6 @@ pub(crate) struct PaintedText {
 // Delegate every phase to the production SharedString element. Native checks
 // inspect the glyph stream used by paint, not just the cached backing string.
 pub(crate) struct ProbeText(pub SharedString);
-
-impl IntoElement for ProbeText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
 
 impl Element for ProbeText {
     type RequestLayoutState = TextLayout;
@@ -456,7 +467,7 @@ impl PaintedText {
         scale: f32,
     ) -> Result<()> {
         let near = |actual, expected| within_device_pixel(actual, expected, scale);
-        let look = super::layout::for_mode(mode);
+        let look = super::layout::for_mode(mode).fit(super::SIDEBAR_WIDTH);
         let layout = look.density;
         // Menu labels share text keys, and retained paint probes can still
         // describe the previous layout. Compute the sidebar column directly.
@@ -587,6 +598,9 @@ pub(crate) const REPO_KEY: &str = if cfg!(windows) {
     "/fixture/agent-launcher/.git"
 };
 
+pub(crate) const CHILD_CWD: &str = "/trees/sidebar-child";
+pub(crate) const LONG_BRANCH_CWD: &str = "/trees/long";
+
 pub(crate) fn snapshot(workspace_count: usize) -> ClientShellSnapshot {
     snapshot_with_repo_key(workspace_count, REPO_KEY)
 }
@@ -628,7 +642,7 @@ fn snapshot_with_repo_key(workspace_count: usize, repo_key: &str) -> ClientShell
         "workspaces": (0..workspace_count).map(|i| serde_json::json!({
             "workspace_id": format!("w{i}"), "active_tab_id": "t0",
             // The main checkout's shell stands in its repository, as Herdr opens it.
-            "new_workspace_cwd": if i == 3 { repo_key.trim_end_matches("/.git") } else { "/tmp" },
+            "new_workspace_cwd": match i { 3 => repo_key.trim_end_matches("/.git"), 4 => CHILD_CWD, 5 => LONG_BRANCH_CWD, _ => "/tmp" },
             "number": i + 1,
             "label": match i { 0 => "herdr", 1 => "herdr-gpui-sidebar-rendering-regression-investigation", 3..=5 => "agent-launcher", _ => "another workspace" },
             "custom_label": false,
@@ -657,8 +671,7 @@ pub(crate) fn draw_update_state(
 ) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.open_app_update(false, window, cx);
-            view.update_preview = Some(state.clone());
+            view.update_window.present(Some(state.clone()));
             cx.notify();
         });
         full_draw(window, cx).clear(cx);
@@ -674,6 +687,31 @@ pub(crate) fn draw_update_state(
 pub(crate) fn full_draw(window: &mut Window, cx: &mut App) -> ArenaClearNeeded {
     window.refresh();
     window.draw(cx)
+}
+
+/// Center the target where the scroll range allows. Menu and search heights
+/// vary by desktop, so scrolling to either end can leave it outside the list.
+#[cfg(test)]
+pub(in crate::sidebar) fn reveal_in_spaces(
+    view: &Entity<SheprdWindow>,
+    cx: &mut gpui::VisualTestContext,
+    selector: &'static str,
+) -> Bounds<Pixels> {
+    let list = cx.debug_bounds("spaces-scroll").unwrap();
+    let target = cx.debug_bounds(selector).unwrap();
+    let scroll = view.read_with(cx, |view, _| view.sidebar_scroll[0].clone());
+    let offset = scroll.offset().y + list.center().y - target.center().y;
+    scroll.set_offset(point(px(0.), offset));
+    // The pinned header uses the previous frame's measurements.
+    for _ in 0..2 {
+        cx.update(|window, cx| full_draw(window, cx).clear(cx));
+    }
+    let visible = cx.debug_bounds(selector).unwrap();
+    assert!(
+        visible.top() >= list.top() && visible.bottom() <= list.bottom(),
+        "{selector} outside the list: {visible:?} in {list:?}"
+    );
+    visible
 }
 
 /// Send both halves of Enter. GPUI activates a focused button on release,
@@ -706,6 +744,34 @@ pub(crate) fn run_frames(
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
     }
+}
+
+/// How often the view around the mark `draw` gives renders again over 50
+/// display frames, 4 ms apart, when only the mark can ask for it.
+#[cfg(test)]
+pub(crate) fn mark_renders(draw: fn() -> gpui::AnyElement, cx: &mut gpui::TestAppContext) -> usize {
+    use gpui::{AnyView, Context, Entity, IntoElement, Render, StyleRefinement, Styled, Window};
+
+    struct Marked(fn() -> gpui::AnyElement, usize);
+    impl Render for Marked {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.1 += 1;
+            (self.0)()
+        }
+    }
+    struct Shell(Entity<Marked>);
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            AnyView::from(self.0.clone()).cached(StyleRefinement::default().size_full())
+        }
+    }
+    let (shell, cx) =
+        cx.add_window_view(|_, cx| Shell(gpui::AppContext::new(cx, |_| Marked(draw, 0))));
+    let marked = shell.read_with(cx, |shell, _| shell.0.clone());
+    let before = marked.read_with(cx, |marked, _| marked.1);
+    assert!(before > 0);
+    run_frames(cx, 50, std::time::Duration::from_millis(4));
+    marked.read_with(cx, |marked, _| marked.1) - before
 }
 
 #[cfg(test)]

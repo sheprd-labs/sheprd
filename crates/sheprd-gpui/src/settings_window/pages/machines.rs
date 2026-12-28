@@ -15,6 +15,7 @@ use std::collections::HashMap;
 mod create;
 #[cfg(target_os = "linux")]
 mod custom;
+mod external;
 mod images;
 
 /// What waits for a second press before it is deleted.
@@ -27,38 +28,27 @@ pub(crate) enum Deletion {
 /// Opens Settings on this page, asking to delete `delete` if one is named.
 pub(crate) fn open(source: WeakEntity<SheprdWindow>, delete: Option<Deletion>, cx: &mut App) {
     crate::settings_window::open(source, cx);
-    // Queued after `open`'s own deferred work, so the window exists by now.
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, window, cx| {
+    crate::settings_window::open::once_open(
+        move |view, window, cx| {
             view.select_section(Section::Machines, window, cx);
             view.machines.confirming = delete;
             window.activate_window();
-        });
-    });
+        },
+        cx,
+    );
 }
 
 /// Opens Settings on this page, offering to make a machine from Apple's
 /// macOS, as `name` if one is given.
 pub(crate) fn offer_new(source: WeakEntity<SheprdWindow>, name: Option<Name>, cx: &mut App) {
     open(source, None, cx);
-    cx.defer(move |cx| {
-        let Some(handle) = cx
-            .default_global::<crate::settings_window::SettingsWindowHandle>()
-            .window
-        else {
-            return;
-        };
-        let _ = handle.update(cx, |view, _, cx| {
+    crate::settings_window::open::once_open(
+        move |view, _, cx| {
             view.machines.create_name = name;
             cx.notify();
-        });
-    });
+        },
+        cx,
+    );
 }
 
 #[derive(Default)]
@@ -85,6 +75,8 @@ pub(in crate::settings_window) struct MachinesPage {
     /// What the next machine made from Apple's macOS is called, when the
     /// command line named it.
     create_name: Option<Name>,
+    /// External MCP broker & macOS menu bar UI state.
+    pub(super) external: external::ExternalMcpState,
 }
 
 /// `bytes` as the Finder counts them.
@@ -95,6 +87,7 @@ pub(in crate::settings_window) fn gigabytes(bytes: u64) -> String {
 impl SettingsWindow {
     /// Reads the machines' folders again, off the UI thread.
     pub(in crate::settings_window) fn open_machines(&mut self, cx: &mut Context<Self>) {
+        self.refresh_external_mcp(cx);
         self.machines.reads += 1;
         let read_number = self.machines.reads;
         let read = cx
@@ -408,7 +401,7 @@ impl SettingsWindow {
             "shut-down",
             fl!("settings-machines-shut-down"),
             |this, name, cx| {
-                this.machines.failure = machine::shut_down(name).err().map(|e| e.localize());
+                this.machines.failure = machine::shut_down(name, cx).err().map(|e| e.localize());
                 cx.notify();
             },
         );
@@ -429,7 +422,10 @@ impl SettingsWindow {
             Self::save_machine_image,
         );
         let capabilities = listing.capabilities();
-        let has_guide = listing.guest.os == machine::metadata::GuestOs::Macos;
+        let has_guide = matches!(
+            listing.guest.os,
+            machine::metadata::GuestOs::Macos | machine::metadata::GuestOs::Linux
+        );
         let row = div().flex().flex_row().gap(px(6.));
         match (status, listing.saved) {
             (Status::Running, _) => row
@@ -552,6 +548,7 @@ impl SettingsWindow {
         page.when(!images.is_empty(), |page| {
             page.child(self.render_images(&images, cx))
         })
+        .child(self.render_external_mcp(cx))
         .when_some(self.machines.failure.clone(), |page, failure| {
             page.child(self.control_note(failure))
         })

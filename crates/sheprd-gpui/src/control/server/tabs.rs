@@ -20,6 +20,48 @@ use crate::{
 };
 use gpui::App;
 
+/// Whether `caller` currently holds an unexpired reservation on `name`.
+#[cfg(feature = "mcp")]
+pub(super) fn holds_machine_reservation(caller: &Caller, name: &str, cx: &App) -> bool {
+    machine_claims::holds(caller, name, cx)
+}
+
+/// Whether `caller` currently holds an unexpired remote MCP reservation on
+/// `name` at `host` (or `resolved_endpoint`).
+#[cfg(feature = "mcp")]
+pub(super) fn holds_remote_machine_reservation(
+    caller: &Caller,
+    host: &str,
+    resolved_endpoint: Option<&str>,
+    name: &str,
+    cx: &App,
+) -> bool {
+    machine_claims::holds_remote(caller, host, resolved_endpoint, name, cx)
+}
+
+#[cfg(all(test, feature = "mcp"))]
+pub(super) fn seed_machine_reservation_for_test(caller: &Caller, name: &str, cx: &mut App) {
+    machine_claims::seed_for_test(caller, name, cx);
+}
+
+#[cfg(all(test, feature = "mcp"))]
+pub(super) fn seed_remote_machine_reservation_for_test(
+    caller: &Caller,
+    endpoint_id: &str,
+    requested_host: &str,
+    name: &str,
+    cx: &mut App,
+) {
+    machine_claims::record_remote(
+        caller,
+        endpoint_id,
+        requested_host,
+        name,
+        std::time::Instant::now(),
+        cx,
+    );
+}
+
 pub(super) fn serve(
     call: Call<TabOp>,
     incoming: socket::Incoming,
@@ -31,6 +73,17 @@ pub(super) fn serve(
         incoming.respond(Response::error(
             ErrorCode::InvalidRequest,
             "Invalid workspace, pane, or daemon",
+        ));
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if let TabOp::Focus { id } | TabOp::Close { id } = &call.op
+        && let Ok(tab) = find(*id, cx)
+        && crate::browser::live::controlled(tab.id, cx)
+    {
+        incoming.respond(Response::error(
+            ErrorCode::Busy,
+            "A phone is controlling this tab",
         ));
         return;
     }
@@ -61,11 +114,15 @@ pub(super) fn serve(
         TabOp::MachineSetup { name } => arrive::machine(&caller, name, true, incoming, watches, cx),
         op @ (TabOp::MachineAgent { .. }
         | TabOp::MachineClick { .. }
+        | TabOp::MachineDrag { .. }
         | TabOp::MachineExec { .. }
         | TabOp::MachineKey { .. }
+        | TabOp::MachineMove { .. }
         | TabOp::MachinePeek { .. }
         | TabOp::MachineScreenshot { .. }
-        | TabOp::MachineType { .. }) => machine_agent::serve(&caller, op, incoming, cx),
+        | TabOp::MachineScroll { .. }
+        | TabOp::MachineType { .. }
+        | TabOp::MachineWait { .. }) => machine_agent::serve(&caller, op, incoming, cx),
         TabOp::MachineDelete { name } => {
             machine_claims::guarded(caller, name, incoming, cx, machines::delete)
         }
@@ -183,9 +240,15 @@ fn info(tab: &Tab) -> TabInfo {
         opened_by: tab.origin.clone(),
         caller: false,
         mirror: false,
+        phone_controlled: false,
         panes: Vec::new(),
         close_finished: None,
     }
+}
+
+fn with_phone(mut info: TabInfo, tab: &Tab, cx: &App) -> TabInfo {
+    info.phone_controlled = crate::browser::phone_controlled(tab.id, cx);
+    info
 }
 
 fn list(pages: bool, cx: &App) -> Response {
@@ -194,7 +257,7 @@ fn list(pages: bool, cx: &App) -> Response {
         .map(|store| {
             store
                 .tabs()
-                .map(info)
+                .map(|tab| with_phone(info(tab), tab, cx))
                 .filter(|tab| !pages || tab.kind.is_page())
                 .collect()
         })

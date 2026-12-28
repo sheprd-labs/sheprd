@@ -20,8 +20,24 @@ impl SheprdWindow {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (folded, quiet) = self
+            .chats
+            .pane(pane_id)
+            .and_then(|chat| {
+                let id = chat.session.transcript().entries.get(index)?.id;
+                Some((chat.updates.folded(id).is_some(), chat.updates.quiet(id)))
+            })
+            .unwrap_or_default();
         let shown = |cx: &mut Context<Self>| {
-            let entry = self.render_chat_entry_shown(pane_id, index, cx);
+            if folded {
+                return div().into_any_element();
+            }
+            // The calls of a turn stay in reach where its end is not drawn.
+            let entry = if quiet {
+                div().into_any_element()
+            } else {
+                self.render_chat_entry_shown(pane_id, index, cx)
+            };
             let Some(chat) = self.chats.pane(pane_id) else {
                 return entry;
             };
@@ -59,8 +75,25 @@ impl SheprdWindow {
                 .child(row)
                 .into_any_element();
         }
-        // A device the chat used shows under the call that used it.
-        if let Some(viewer) = self.render_chat_display_inline(pane_id, index, cx) {
+        if !folded && let Some(source) = self.render_chat_webhook(pane_id, index, cx) {
+            row = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(source)
+                .child(row)
+                .into_any_element();
+        }
+        // A device or virtual machine the chat used shows under the call that
+        // used it, also while that call is folded into an update's line: an
+        // open viewer never disappears.
+        for viewer in [
+            self.render_chat_machine_inline(pane_id, index, cx),
+            self.render_chat_display_inline(pane_id, index, cx),
+        ]
+        .into_iter()
+        .flatten()
+        {
             row = div()
                 .w_full()
                 .flex()
@@ -127,6 +160,7 @@ impl SheprdWindow {
         let rule = Entry {
             id,
             kind: EntryKind::Turn(TurnSummary {
+                patch: None,
                 duration_ms: 0,
                 ended_ms: None,
                 end: TurnEnd::Done,
@@ -142,8 +176,10 @@ impl SheprdWindow {
             Row {
                 entry: &rule,
                 previous: None,
-                previous_guest: None,
+                previous_sender: None,
                 next: Some(Side::User),
+                last: false,
+                update: None,
                 agent: &agent,
                 live: false,
                 current: false,

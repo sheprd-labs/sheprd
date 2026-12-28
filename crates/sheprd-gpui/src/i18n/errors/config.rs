@@ -37,10 +37,12 @@ impl Localize for Error {
                 host = format!("{host:?}"),
                 value = format!("{value:?}")
             ),
+            Self::InvalidInboxUndo => fl!("error-config-invalid-inbox-undo"),
             Self::InvalidLineHeight(table) => {
                 fl!("error-config-invalid-line-height", table = *table)
             }
             Self::InvalidLongText => fl!("error-config-invalid-long-text"),
+            Self::InvalidProjectSizeTable => fl!("error-config-invalid-project-size-table"),
             Self::InvalidSidebarGap => fl!("error-config-invalid-sidebar-gap"),
             // `max` as Rust writes the `f32`, as the `Display` does.
             Self::InvalidSidebarMetric { key, max } => fl!(
@@ -65,6 +67,7 @@ impl Localize for Error {
                 original = original.display().to_string(),
                 local = local.display().to_string()
             ),
+            Self::PersonOnly { key } => fl!("error-config-person-only", key = key.as_str()),
             Self::PreferencesNotObject => fl!("error-config-preferences-not-object"),
             Self::ThemeLine { line, key, source } => fl!(
                 "error-config-theme-line",

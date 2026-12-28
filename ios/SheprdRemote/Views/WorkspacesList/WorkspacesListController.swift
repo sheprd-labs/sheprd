@@ -24,11 +24,15 @@ private final class IndexedWorkspacesDataSource: UITableViewDiffableDataSource<S
 final class WorkspacesListController: UIViewController, UITableViewDelegate {
     struct Actions {
         var openWorkspace: (WorkspaceKey) -> Void = { _ in }
+        var openHostSharing: (String) -> Void = { _ in }
+        var openAutomations: (String) -> Void = { _ in }
         var openDetails: (String) -> Void = { _ in }
         var forget: (Computer) -> Void = { _ in }
         var pairAgain: () -> Void = {}
         var openServerDeploy: () -> Void = {}
         var dismissFailedDeploy: () -> Void = {}
+        var openSshInstall: () -> Void = {}
+        var dismissFailedSshInstall: () -> Void = {}
     }
 
     var actions = Actions()
@@ -133,7 +137,7 @@ final class WorkspacesListController: UIViewController, UITableViewDelegate {
         let shown = model.shownComputers
         let showsTagFilter = !ComputerTags.all(in: shown).isEmpty || shown.count > 1
         let hasMachines = !model.fleet.machines.isEmpty
-        let isEmpty = shown.isEmpty && !model.serverDeploy.hasWorkspaceEntry
+        let isEmpty = shown.isEmpty && !model.serverDeploy.hasWorkspaceEntry && !model.sshInstall.hasWorkspaceEntry
 
         apply(next)
         summary?.update(
@@ -310,11 +314,16 @@ final class WorkspacesListController: UIViewController, UITableViewDelegate {
     }
 
     private func configureDeployingHeader(_ header: WorkspacesDeployingHeaderView, data: DeployingHeaderData) {
+        let isSsh = data.id.hasPrefix("ssh-section/")
         header.show(
             data,
             style: style,
-            onTap: { [weak self] in self?.actions.openServerDeploy() },
-            onDismiss: { [weak self] in self?.actions.dismissFailedDeploy() }
+            onTap: { [weak self] in
+                if isSsh { self?.actions.openSshInstall() } else { self?.actions.openServerDeploy() }
+            },
+            onDismiss: { [weak self] in
+                if isSsh { self?.actions.dismissFailedSshInstall() } else { self?.actions.dismissFailedDeploy() }
+            }
         )
     }
 
@@ -344,6 +353,9 @@ final class WorkspacesListController: UIViewController, UITableViewDelegate {
 
     private func machineMenu(for data: MachineHeaderData) -> UIMenu {
         var topItems: [UIAction] = []
+        topItems.append(UIAction(title: "Bots", image: UIImage(systemName: "person.2")) { [weak self] _ in
+            self?.model.creating = .bots(device: data.device)
+        })
         if case .online = data.status {
             topItems.append(UIAction(
                 title: "New Chat…",
@@ -358,6 +370,14 @@ final class WorkspacesListController: UIViewController, UITableViewDelegate {
                 self?.model.creating = .project(device: data.device)
             })
         }
+        if case .online = data.status {
+            topItems.append(UIAction(title: "Host Sharing", image: UIImage(systemName: "macwindow.on.rectangle")) { [weak self] _ in
+                self?.actions.openHostSharing(data.device)
+            })
+        }
+        topItems.append(UIAction(title: "Automations", image: UIImage(systemName: "bolt")) { [weak self] _ in
+            self?.actions.openAutomations(data.device)
+        })
         let presenceState: UIMenuElement.State = data.computer.presence ? .on : .off
         topItems.append(UIAction(
             title: "Hold Alerts at the Desk",
@@ -493,8 +513,12 @@ final class WorkspacesListController: UIViewController, UITableViewDelegate {
         switch item {
         case let .workspace(row):
             actions.openWorkspace(row.key)
-        case .deploying:
-            actions.openServerDeploy()
+        case let .deploying(row):
+            if row.id.hasPrefix("ssh-row/") {
+                actions.openSshInstall()
+            } else {
+                actions.openServerDeploy()
+            }
         case let .emptyMachine(row):
             switch row.action {
             case let .newWorkspace(device):

@@ -17,9 +17,11 @@ use std::time::Instant;
 fn waiting_requests(live: &crate::state::LiveState) -> impl Iterator<Item = &str> {
     [
         &live.dialog_response,
+        &live.worktree_response,
         &live.script_response,
         &live.editor_response,
         &live.cleanup_response,
+        &live.removal_response,
         &live.creation_response,
     ]
     .into_iter()
@@ -100,12 +102,12 @@ impl SheprdWindow {
     }
 
     pub(crate) fn poll_endpoints(&mut self, cx: &mut Context<Self>) {
-        if self.recover_connections(
+        if let Some(trigger) = self.recover_connections(
             Instant::now(),
             std::time::SystemTime::now(),
             super::wake::network_changes(),
         ) {
-            self.refresh_routes_after_network_change(Instant::now());
+            self.refresh_routes_after_network_change(trigger, Instant::now());
         }
         // Record the focused target the user last saw before a newer snapshot
         // can replace it; input held across a gap may only go there.
@@ -272,6 +274,7 @@ impl SheprdWindow {
                 ));
             }
         }
+        self.follow_route_switches(cx);
         crate::palette::LastSeen::trim(
             self.endpoints
                 .iter_mut()
@@ -393,6 +396,7 @@ impl SheprdWindow {
                     // take_update already moved this response out of the inbox.
                     // Installing an activation fence must not discard that delivery.
                     self.live.dialog_response = endpoint.live.dialog_response.clone();
+                    self.live.worktree_response = endpoint.live.worktree_response.clone();
                     self.activation_deadline = Some(Instant::now() + ACTIVATION_TIMEOUT);
                     self.last_queued_options = Some(self.options);
                     self.sent_focus = None;

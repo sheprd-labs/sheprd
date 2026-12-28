@@ -21,14 +21,19 @@ struct RouteLink<Label: View>: View {
     @Environment(\.supportsMultipleWindows) private var multipleWindows
     let route: Route
     let label: Label
+    let manageLabels: (@MainActor @Sendable () -> Void)?
 
-    init(_ route: Route, @ViewBuilder label: () -> Label) {
+    init(_ route: Route, manageLabels: (@MainActor @Sendable () -> Void)? = nil, @ViewBuilder label: () -> Label) {
+        self.manageLabels = manageLabels
         self.route = route
         self.label = label()
     }
 
     var body: some View {
         link.contextMenu {
+            if let manageLabels {
+                Button("Manage labels", systemImage: "tag", action: manageLabels)
+            }
             // As the sidebar's own rows offer, for a tab found by search.
             if multipleWindows, opener != nil {
                 Button("Open in New Window", systemImage: "macwindow.badge.plus") { openWindow(value: route) }
@@ -89,7 +94,16 @@ struct StackPush: Sendable {
     let push: @MainActor @Sendable (Route) -> Void
 }
 
+/// Puts a value a list declares a `navigationDestination(for:)` for, such as
+/// a pull request, on the path of the stack the list is in. A screen on the
+/// path hides what a tab shows only on its first screen, the Ask bar.
+struct ValuePush: Sendable {
+    let push: @MainActor @Sendable (any Hashable) -> Void
+}
+
 extension EnvironmentValues {
+    /// Set by a stack whose `NavigationPath` holds values other than routes.
+    @Entry var valuePush: ValuePush?
     /// Set by a tab's stack that keeps its path; `nil` where a screen
     /// still opens its own destination, as in the iPad's sidebar, whose
     /// tabs open beside it.
@@ -122,7 +136,7 @@ extension View {
     /// too, in its own destinations, rather than going on the path beneath
     /// it, where it would never show.
     func offStackPath() -> some View {
-        environment(\.stackPush, nil)
+        environment(\.stackPush, nil).environment(\.valuePush, nil)
     }
 }
 
@@ -144,6 +158,7 @@ private struct PushesRoutesOntoMixedPath: ViewModifier {
             .environment(\.stackPush, StackPush { [$path, $routes] route in
                 $routes.wrappedValue.push(route, onto: &$path.wrappedValue)
             })
+            .environment(\.valuePush, ValuePush { [$path] value in $path.wrappedValue.append(value) })
             // Back, or a tab's root, pops what was pushed.
             .onChange(of: path.count) { _, count in routes.trim(to: count) }
     }

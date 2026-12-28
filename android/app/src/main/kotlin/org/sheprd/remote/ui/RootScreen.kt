@@ -22,12 +22,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -40,6 +43,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -50,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -72,6 +77,7 @@ import kotlinx.coroutines.launch
 import org.sheprd.model.AgentScreen
 import org.sheprd.model.Created
 import org.sheprd.model.PaneKey
+import org.sheprd.model.WorkspaceKey
 import org.sheprd.remote.R
 import org.sheprd.remote.data.AgentDriver
 import org.sheprd.remote.data.CreationOutcome
@@ -85,6 +91,7 @@ import org.sheprd.remote.ui.account.LocalTabChrome
 import org.sheprd.remote.ui.account.TabChrome
 import org.sheprd.remote.ui.account.accountLink
 import org.sheprd.remote.ui.account.accountPerson
+import org.sheprd.remote.ui.chat.restoreFirstPrompt
 import org.sheprd.remote.ui.components.AgentBannerCard
 import org.sheprd.remote.ui.components.AgentGuideBar
 import org.sheprd.remote.ui.components.EmptyStateView
@@ -92,6 +99,7 @@ import org.sheprd.remote.ui.components.LocalAgentHighlight
 import org.sheprd.remote.ui.navigation.PushStackHost
 import org.sheprd.remote.SheprdApp
 import org.sheprd.remote.ui.deploy.ServerDeploySheet
+import org.sheprd.remote.ui.ssh.SshInstallSheet
 import org.sheprd.remote.ui.design.FloatingTab
 import org.sheprd.remote.ui.design.FloatingTabBar
 import org.sheprd.remote.ui.design.FloatingTabBarInset
@@ -151,6 +159,8 @@ private fun RootTabGlyph(tab: RootTab) {
 data class PendingDeepLink(
     val openVoice: Boolean = false,
     val openNewWorkspace: Boolean = false,
+    val openPair: Boolean = false,
+    val openSshInstall: Boolean = false,
     val openChat: PaneKey? = null,
 )
 
@@ -171,8 +181,10 @@ fun RootScreen(
     val settings by fleet.settings.collectAsState()
     val deployController = SheprdApp.from(LocalContext.current).serverDeploy
     val deployUi by deployController.ui.collectAsState()
-    // A server being deployed is listed in Workspaces, so the tabs show for it too.
-    val showsTabs = state.hasComputers || deployUi.showsInWorkspaces
+    val sshController = SheprdApp.from(LocalContext.current).sshInstall
+    val sshUi by sshController.ui.collectAsState()
+    // A server being deployed or installed over SSH is listed in Workspaces, so the tabs show for it too.
+    val showsTabs = state.hasComputers || deployUi.showsInWorkspaces || sshUi.showsInWorkspaces
     val githubLease by fleet.githubAuth.activeLease.collectAsState()
     val person = remember(settings.githubToken, settings.githubLogin, settings.githubHost, state.machines, githubLease) {
         accountPerson(settings, state.machines, githubLease)
@@ -184,6 +196,7 @@ fun RootScreen(
 
     // Saved, so a rotation or an appearance change keeps the open screens.
     val nav = rememberRootNavigation()
+    var agentLabel by rememberSaveable { mutableStateOf<String?>(null) }
     // Each tab root and pushed screen keeps its own saved state (search, filters, scroll).
     val screenStates = rememberSaveableStateHolder()
     var tabRetapTick by remember { mutableIntStateOf(0) }
@@ -234,11 +247,15 @@ fun RootScreen(
     // person is still where they asked for it, else its toast offers it.
     val creations by fleet.creations.items.collectAsState()
     // A sheet over the screen: a workspace opened now would land behind it.
-    fun sheetShown(): Boolean = nav.showPair || nav.showDeployServer || nav.showVoice || nav.showAccount ||
+    fun sheetShown(): Boolean = nav.showPair || nav.showDeployServer || nav.showSshInstall || nav.showVoice || nav.showAccount ||
         nav.newWorkspaceTarget != null || nav.newProjectDevice != null
     fun openCreation(item: PendingCreation, created: Created) {
         fleet.creations.dismiss(item.id)
-        val pane = created.pane ?: return
+        val pane = created.pane
+        if (pane == null) {
+            created.workspace?.let { nav.push(DetailRoute.Workspace(WorkspaceKey(item.device, it))) }
+            return
+        }
         val key = PaneKey(item.device, pane)
         nav.push(if (item.request.opens == "shell") DetailRoute.Term(key, item.name) else DetailRoute.Chat(key, item.name))
     }
@@ -246,7 +263,22 @@ fun RootScreen(
         creations.forEach { item ->
             val ready = item.outcome as? CreationOutcome.Ready ?: return@forEach
             if (item.offered) return@forEach
-            if (item.origin == nav.place && !sheetShown()) {
+            if (item.request.terminal != null && item.request.prompt.isNotBlank() && !ready.created.prompted) {
+                scope.launch { snackbar.showSnackbar("Terminal opened. Check the agent before sending your prompt again.") }
+            }
+            val workspace = ready.created.workspace
+            val task = item.issue
+            fleet.creations.restoreFirstPrompt(item, ready.created)?.let { message ->
+                scope.launch { snackbar.showSnackbar(message) }
+            }
+            if (task != null && workspace != null) {
+                val links = fleet.issueLinks
+                if (links.size >= 256) links.remove(links.keys.first())
+                links[WorkspaceKey(item.device, workspace)] = task
+            }
+            if (item.hidden) {
+                fleet.creations.dismiss(item.id)
+            } else if (item.shouldOpen(nav.place, sheetShown())) {
                 openCreation(item, ready.created)
             } else {
                 fleet.creations.offer(item.id, ready.created)
@@ -255,10 +287,10 @@ fun RootScreen(
     }
     @Composable
     fun Creations(modifier: Modifier) = CreationToasts(
-        items = creations,
+        items = creations.filterNot { it.hidden },
         onOpen = { item -> (item.outcome as? CreationOutcome.Ready)?.let { openCreation(item, it.created) } },
         onRetry = { item -> fleet.creations.retry(item.id, nav.place) },
-        onDismiss = { item -> fleet.creations.dismiss(item.id) },
+        onDismiss = { item -> fleet.creations.closeNotice(item.id) },
         modifier = modifier,
     )
 
@@ -306,6 +338,8 @@ fun RootScreen(
         if (deepLink == null) return@LaunchedEffect
         if (deepLink.openVoice) nav.showVoice = true
         if (deepLink.openNewWorkspace) nav.newWorkspaceTarget = null to null
+        if (deepLink.openPair) nav.showPair = true
+        if (deepLink.openSshInstall) nav.showSshInstall = true
         deepLink.openChat?.let { key -> nav.push(DetailRoute.Chat(key, "Chat")) }
         onDeepLinkConsumed()
     }
@@ -360,6 +394,33 @@ fun RootScreen(
         return
     }
 
+    val unsent by fleet.creations.unsent.collectAsState()
+    unsent.firstOrNull()?.let { prompt ->
+        val context = LocalContext.current
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("First prompt not sent") },
+            text = {
+                Text(buildString {
+                    prompt.warning?.let { appendLine(it) }
+                    append("Open a chat in ${prompt.name} and check before sending.")
+                    if (prompt.hasPictures) append(" Reattach your pictures.")
+                    if (prompt.text.isNotEmpty()) append("\n\n${prompt.text}")
+                }, Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                if (prompt.text.isNotEmpty()) TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("First prompt", prompt.text))
+                    if (clipboard != null) fleet.creations.dismissPrompt(prompt.id)
+                }) { Text("Copy prompt") }
+            },
+            dismissButton = {
+                TextButton(onClick = { fleet.creations.dismissPrompt(prompt.id) }) { Text("Dismiss") }
+            },
+        )
+    }
+
     // Lowest priority: the stack and the screens' own handlers come first. A tab
     // other than Home goes to Home before Back leaves the app.
     BackHandler(enabled = nav.entries.isEmpty() && nav.tab != RootTab.HOME) { nav.back() }
@@ -388,16 +449,21 @@ fun RootScreen(
         // The split layout replaces its detail pane; the phone pushes over the tab.
         val open: (DetailRoute) -> Unit = if (isWide) nav::replace else nav::push
         val actions = TabRootActions(
+            onLabelChange = { agentLabel = it },
             onOpenChat = { k, t -> open(DetailRoute.Chat(k, t)) },
             onOpenTerm = { k, t -> open(DetailRoute.Term(k, t)) },
             onOpenWorkspace = { k -> open(DetailRoute.Workspace(k)) },
+            onOpenAutomations = { open(DetailRoute.Automations(it)) },
             onOpenComputer = { d -> open(DetailRoute.Computer(d)) },
             onOpenPullRequest = { pr -> open(DetailRoute.PullRequest(pr)) },
+            onOpenProjects = { open(DetailRoute.Projects) },
             onOpenIssue = { issue -> open(DetailRoute.Issue(issue)) },
             onOpenLibrary = { query -> open(DetailRoute.Library(query)) },
             onOpenPair = { nav.showPair = true },
             onOpenDeployServer = { nav.showDeployServer = true },
             onDismissFailedDeploy = deployController::dismissFailedDeploy,
+            onOpenSshInstall = { nav.showSshInstall = true },
+            onDismissFailedSshInstall = sshController::dismissFailedInstall,
             onOpenVoice = { nav.showVoice = true },
             onNewWorkspace = { d, f -> nav.newWorkspaceTarget = d to f },
             onSearch = { nav.homeSearch = it },
@@ -415,10 +481,12 @@ fun RootScreen(
             onLeaveSettings = if (isWide) null else ({ nav.back() }),
         )
         val deploying = DeployingServerRow.from(deployUi)
+        val sshInstalling = DeployingServerRow.fromSsh(sshUi)
 
         @Composable
         fun TabRoot(tab: RootTab) {
             TabRootContent(
+                agentLabel = agentLabel,
                 tab = tab,
                 scrollToTopTrigger = tabRetapTick,
                 settingsPage = nav.settingsPage,
@@ -426,6 +494,7 @@ fun RootScreen(
                 fleet = fleet,
                 activity = activity,
                 deploying = deploying,
+                sshInstalling = sshInstalling,
                 actions = actions,
             )
         }
@@ -433,12 +502,20 @@ fun RootScreen(
         @Composable
         fun Detail(entry: DetailEntry, showBack: Boolean) {
             DetailContent(
-                route = entry.route,
+                onFilterLabel = { label ->
+                    agentLabel = label
+                    nav.showTab(RootTab.HOME)
+                },
+                entry = entry,
                 fleet = fleet,
                 activity = activity,
                 showBack = showBack,
+                onGitHubSettings = actions.onOpenGitHubSettings,
+                onNewWorkspace = actions.onNewWorkspace,
+                place = { nav.place },
                 onBack = { nav.pop() },
                 onPush = nav::push,
+                onSwap = { nav.swap(entry.id, it) },
             )
         }
 
@@ -577,6 +654,7 @@ fun RootScreen(
             fleet = fleet,
             onDismiss = { nav.showPair = false },
             onOpenDeployServer = { nav.showDeployServer = true },
+            onOpenSshInstall = { nav.showSshInstall = true },
         )
     }
 
@@ -586,6 +664,18 @@ fun RootScreen(
             onDismiss = { nav.showDeployServer = false },
             onOpenWorkspaces = {
                 nav.showDeployServer = false
+                nav.showPair = false
+                selectTab(RootTab.WORKSPACES)
+            },
+        )
+    }
+
+    if (nav.showSshInstall) {
+        SshInstallSheet(
+            controller = sshController,
+            onDismiss = { nav.showSshInstall = false },
+            onOpenWorkspaces = {
+                nav.showSshInstall = false
                 nav.showPair = false
                 selectTab(RootTab.WORKSPACES)
             },
@@ -622,7 +712,6 @@ fun RootScreen(
             initialFolder = folder,
             origin = nav.place,
             onDismiss = { nav.newWorkspaceTarget = null },
-            onCreated = { pane -> if (pane != null) nav.push(DetailRoute.Chat(pane, "New Chat")) },
         )
     }
 

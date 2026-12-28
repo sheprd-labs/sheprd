@@ -26,6 +26,7 @@ use std::{
 
 mod error;
 mod landing;
+pub mod reviewers;
 #[cfg(test)]
 mod tests;
 
@@ -81,9 +82,9 @@ pub struct Target {
     /// Whether comments and merges may be sent: only an open pull request's
     /// target allows them. A closed one's is for reading its conversation.
     writable: bool,
-    /// Whether it is a layer of a GitHub stack, which only the asynchronous
-    /// merge API merges.
-    stacked: bool,
+    /// Open layers below the confirmed target, bottom first. Even the
+    /// bottom layer (Some(empty)) must use the asynchronous stack API.
+    stack_below: Option<Vec<u64>>,
 }
 
 impl Target {
@@ -151,7 +152,13 @@ impl Target {
             id: pr.id.clone(),
             head: pr.head_ref_oid.clone(),
             writable,
-            stacked: pr.stack().is_some(),
+            stack_below: pr.stack().map(|(stack, position)| {
+                stack
+                    .landing(position)
+                    .filter(|layer| layer.position < position && layer.state == State::Open)
+                    .map(|layer| layer.number)
+                    .collect()
+            }),
         })
     }
 }
@@ -165,6 +172,8 @@ pub enum Action {
     Land(Landing),
     /// Take it out of the merge queue.
     Dequeue,
+    /// Ask the person with this node ID for a review, again or anew.
+    RequestReview(String),
 }
 
 impl Action {
@@ -175,6 +184,7 @@ impl Action {
             Self::Land(Landing::Stack(_)) => "Merging the stack...",
             Self::Land(Landing::Queue) => "Adding to the merge queue...",
             Self::Dequeue => "Removing from the merge queue...",
+            Self::RequestReview(_) => "Asking for a review...",
         }
     }
 }
@@ -182,6 +192,9 @@ impl Action {
 /// What an action achieved. `url` is offered as a link, never opened here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
+    /// Canonical URLs of completed merges, bottom first. Empty for a
+    /// pending landing or an accepted queue request.
+    pub merged_urls: Vec<String>,
     pub message: String,
     pub url: Option<String>,
 }
@@ -285,7 +298,7 @@ pub struct Actions {
     loading: bool,
     comments_error: Option<String>,
     running: Option<Action>,
-    error: Option<String>,
+    error: Option<crate::Error>,
     outcome: Option<Outcome>,
     /// Set when a mutation finished, so the owner can refresh the PR lookup.
     settled: bool,
@@ -324,8 +337,15 @@ impl Actions {
         self.running.as_ref()
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn error(&self) -> Option<&crate::Error> {
+        self.error.as_ref()
+    }
+
+    /// An App merge refusal for views' tests, without a live mutation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_denied_merge(&mut self, target: Target) {
+        self.track(Some(target));
+        self.error = Some(Error::AppMergeDenied.into());
     }
 
     pub fn outcome(&self) -> Option<&Outcome> {
@@ -409,7 +429,10 @@ impl Actions {
             {
                 return Err(Error::MergeMethod.into());
             }
-            action @ (Action::Merge(_) | Action::Land(_) | Action::Dequeue) => action,
+            action @ (Action::Merge(_)
+            | Action::Land(_)
+            | Action::Dequeue
+            | Action::RequestReview(_)) => action,
         };
         // A queued read yields to the user's action; it can be reopened.
         if matches!(self.waiting, Some((_, Job::Conversation, _))) {
@@ -452,7 +475,7 @@ impl Actions {
                             self.settled = true;
                             match result {
                                 Ok(outcome) => self.outcome = Some(outcome),
-                                Err(error) => self.error = Some(error.to_string()),
+                                Err(error) => self.error = Some(error),
                             }
                         }
                     }
@@ -503,7 +526,7 @@ impl Actions {
         if self.running.take().is_some() {
             self.settled = true;
         }
-        self.error = Some(error.to_string());
+        self.error = Some(error);
     }
 }
 
@@ -585,7 +608,7 @@ pub(super) fn perform(
         }
         // GitHub merges a layer with the open ones below it, and only
         // through the asynchronous API.
-        Action::Merge(method) if target.stacked => {
+        Action::Merge(method) if target.stack_below.is_some() => {
             landing::land(target, Landing::Stack(method), land)
         }
         Action::Merge(method) => {
@@ -604,7 +627,20 @@ pub(super) fn perform(
                 serde_json::json!({"id": target.id}),
             )?;
             Ok(Outcome {
+                merged_urls: Vec::new(),
                 message: format!("Removed #{} from the merge queue", target.number),
+                url: Some(target.url.clone()),
+            })
+        }
+        Action::RequestReview(user) => {
+            send(
+                "pr_request_review",
+                reviewers::REQUEST_MUTATION,
+                serde_json::json!({"id": target.id, "user": user}),
+            )?;
+            Ok(Outcome {
+                merged_urls: Vec::new(),
+                message: format!("Asked for another review of #{}", target.number),
                 url: Some(target.url.clone()),
             })
         }
@@ -624,6 +660,7 @@ pub(super) fn commented(response: &Value, target: &Target) -> Outcome {
         })
         .map(str::to_owned);
     Outcome {
+        merged_urls: Vec::new(),
         message: format!("Commented on pull request #{}", target.number),
         url,
     }
@@ -634,8 +671,14 @@ pub(super) fn merged(response: &Value, target: &Target) -> crate::Result<Outcome
     if pr["url"].as_str() != Some(target.url.as_str()) {
         return Err(pull_request::Error::Identity.into());
     }
+    let confirmed = pr["state"] == "MERGED";
     Ok(Outcome {
-        message: if pr["state"] == "MERGED" {
+        merged_urls: if confirmed {
+            vec![target.url.clone()]
+        } else {
+            Vec::new()
+        },
+        message: if confirmed {
             format!("Merged pull request #{}", target.number)
         } else {
             // Accepted without error but not merged yet, as a merge queue does.
@@ -705,14 +748,6 @@ fn entry(node: &Value, time: &str, kind: CommentKind) -> Option<Comment> {
         return None;
     }
     let author = bounded(&text(&node["author"]["login"]), AUTHOR_LIMIT);
-    let avatar = node["author"]["avatarUrl"]
-        .as_str()
-        .filter(|url| {
-            url.len() <= 512
-                && url.starts_with("https://avatars.githubusercontent.com/")
-                && url.bytes().all(|byte| byte.is_ascii_graphic())
-        })
-        .map(str::to_owned);
     Some(Comment {
         // A deleted account is GitHub's "ghost".
         author: if author.is_empty() {
@@ -724,9 +759,21 @@ fn entry(node: &Value, time: &str, kind: CommentKind) -> Option<Comment> {
         body: text(&node["body"]),
         created_at: bounded(&text(&node[time]), 32),
         source: bounded(node["body"].as_str().unwrap_or_default(), SOURCE_LIMIT),
-        avatar,
+        avatar: avatar(&node["author"]),
         bot: node["author"]["__typename"] == "Bot",
     })
+}
+
+/// The picture of the account `node` describes, only from GitHub's avatar host.
+fn avatar(node: &Value) -> Option<String> {
+    node["avatarUrl"]
+        .as_str()
+        .filter(|url| {
+            url.len() <= 512
+                && url.starts_with("https://avatars.githubusercontent.com/")
+                && url.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .map(str::to_owned)
 }
 
 /// Untrusted remote text, cleaned and bounded, with whitespace collapsed so a

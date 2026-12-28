@@ -4,7 +4,7 @@
 //! once it answers, and a refusal is shown in the window's language, with
 //! what the program said kept as it worded it.
 
-use super::{Error, HostState, Machine, fetch};
+use super::{Error, HostState, Machine, fetch, webhooks};
 use crate::{
     SheprdWindow,
     i18n::{Localize, fl},
@@ -20,15 +20,57 @@ pub(crate) enum Action {
         path: String,
         hash: String,
     },
-    /// Copy a built-in sample into `repo/.herdr/automations` and register it.
+    /// Register a trigger's webhook on GitHub, or bring the one it has in
+    /// line with its URL and secret.
+    HookAdd {
+        script: String,
+        trigger: String,
+        /// The repository the person was shown, `owner/name`.
+        repo: String,
+    },
+    /// Make the repository `owner/name` tell this host what changes.
+    HookConnect {
+        repo: String,
+    },
+    /// Delete a trigger's webhook from GitHub.
+    HookDrop {
+        script: String,
+        trigger: String,
+    },
+    /// Delete one of a repository's webhooks, whichever computer it reaches.
+    HookRemove {
+        repo: String,
+        id: u64,
+    },
+    /// Give a trigger a new URL and secret, on GitHub too.
+    HookRotate {
+        script: String,
+        trigger: String,
+    },
+    /// Install a built-in sample as a personal script, which runs on every
+    /// repository automations run on, or, with `repo`, copy it into
+    /// `repo/.herdr/automations`.
     InstallSample {
         id: String,
-        repo: String,
+        repo: Option<String>,
     },
     Pause {
         path: String,
     },
     PauseAll,
+    /// Cap the tokens all scripts on the host use per day.
+    SetTokensPerDay {
+        tokens: u64,
+    },
+    /// Let automations run on the repository at `path`.
+    RepoAdd {
+        path: String,
+    },
+    /// Stop automations from running on a repository: every path it is
+    /// registered through, its own and its worktrees'.
+    RepoRemove {
+        paths: Vec<String>,
+    },
     Resume {
         path: String,
     },
@@ -55,9 +97,71 @@ impl Action {
             Self::Approve { path, hash } => {
                 owned.extend(["approve", path.as_str(), "--hash", hash.as_str()].map(str::to_owned))
             }
-            Self::InstallSample { id, repo } => owned.extend(
-                ["install-sample", id.as_str(), "--repo", repo.as_str()].map(str::to_owned),
+            Self::HookAdd {
+                script,
+                trigger,
+                repo,
+            } => owned.extend(
+                [
+                    "hooks",
+                    "github",
+                    "add",
+                    script,
+                    "--trigger",
+                    trigger,
+                    "--repo",
+                    repo,
+                    "--yes",
+                ]
+                .map(str::to_owned),
             ),
+            Self::HookConnect { repo } => owned
+                .extend(["hooks", "github", "connect", "--repo", repo, "--yes"].map(str::to_owned)),
+            Self::HookDrop { script, trigger } => owned.extend(
+                [
+                    "hooks",
+                    "github",
+                    "remove",
+                    script,
+                    "--trigger",
+                    trigger,
+                    "--yes",
+                ]
+                .map(str::to_owned),
+            ),
+            Self::HookRemove { repo, id } => owned.extend(
+                [
+                    "hooks",
+                    "github",
+                    "remove",
+                    "--repo",
+                    repo,
+                    &id.to_string(),
+                    "--yes",
+                ]
+                .map(str::to_owned),
+            ),
+            Self::HookRotate { script, trigger } => owned.extend(
+                ["hooks", "rotate", script, "--trigger", trigger, "--secret"].map(str::to_owned),
+            ),
+            Self::InstallSample { id, repo } => {
+                owned.extend(["install-sample", id.as_str()].map(str::to_owned));
+                if let Some(repo) = repo {
+                    owned.extend(["--repo", repo.as_str()].map(str::to_owned));
+                }
+            }
+            Self::SetTokensPerDay { tokens } => owned.extend([
+                "caps".to_owned(),
+                "tokens-per-day".to_owned(),
+                tokens.to_string(),
+            ]),
+            Self::RepoAdd { path } => {
+                owned.extend(["repo", "add", path.as_str()].map(str::to_owned))
+            }
+            Self::RepoRemove { paths } => {
+                owned.extend(["repo", "remove"].map(str::to_owned));
+                owned.extend(paths.iter().cloned());
+            }
             Self::Pause { path } => owned.extend(["pause", path.as_str()].map(str::to_owned)),
             Self::PauseAll => owned.extend(["pause", "--all"].map(str::to_owned)),
             Self::Resume { path } => owned.extend(["resume", path.as_str()].map(str::to_owned)),
@@ -134,12 +238,38 @@ impl Action {
         owned
     }
 
+    /// Whether what changed shows by itself, so success needs no message.
+    fn quiet(&self) -> bool {
+        matches!(
+            self,
+            Self::RepoAdd { .. } | Self::RepoRemove { .. } | Self::SetTokensPerDay { .. }
+        ) || self.asks_github()
+    }
+
+    /// Whether it changes a webhook, which waits on GitHub.
+    fn asks_github(&self) -> bool {
+        matches!(
+            self,
+            Self::HookAdd { .. }
+                | Self::HookConnect { .. }
+                | Self::HookDrop { .. }
+                | Self::HookRemove { .. }
+                | Self::HookRotate { .. }
+        )
+    }
+
     /// What the button says while the host works on it.
     pub(crate) fn doing(&self) -> String {
         match self {
             Self::Approve { .. } => fl!("automations-doing-approve"),
+            Self::HookAdd { .. } | Self::HookConnect { .. } => fl!("automations-doing-hook-add"),
+            Self::HookDrop { .. } | Self::HookRemove { .. } => fl!("automations-doing-hook-remove"),
+            Self::HookRotate { .. } => fl!("automations-doing-hook-rotate"),
             Self::InstallSample { .. } => fl!("automations-doing-install-sample"),
             Self::Pause { .. } | Self::PauseAll => fl!("automations-doing-pause"),
+            Self::RepoAdd { .. } | Self::RepoRemove { .. } | Self::SetTokensPerDay { .. } => {
+                fl!("automations-updating")
+            }
             Self::Resume { .. } | Self::ResumeAll => fl!("automations-doing-resume"),
             Self::RunNow { .. } => fl!("automations-doing-run"),
             Self::Start => fl!("automations-doing-start"),
@@ -172,16 +302,22 @@ impl SheprdWindow {
         }
         let script_host = host.host.clone();
         let args = action.args();
+        let idle = if action.asks_github() {
+            webhooks::GITHUB_IDLE
+        } else {
+            fetch::IDLE
+        };
         let work = cx.background_executor().spawn(async move {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            fetch::act(&script_host, &args, &cancelled)
+            fetch::act_within(&script_host, &args, idle, &cancelled)
         });
         let machine = machine.clone();
         let label = host.label.clone();
+        let asked = action.clone();
         let task = cx.spawn(async move |this, cx| {
             let done = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.automation_acted(&machine, &label, done, cx);
+                this.automation_acted(&machine, &label, &asked, done, cx);
             });
         });
         host.busy = Some((action, task));
@@ -192,20 +328,39 @@ impl SheprdWindow {
         &mut self,
         machine: &Machine,
         label: &str,
+        action: &Action,
         done: Result<sheprd_automation::report::Done, Error>,
         cx: &mut Context<Self>,
     ) {
+        let cap = match action {
+            Action::SetTokensPerDay { tokens } => Some(*tokens),
+            _ => None,
+        };
         if let Some(host) = self.automations.host_mut(machine) {
             host.busy = None;
             // What changed shows at once rather than at the next tick.
             host.last = None;
         }
+        if done.is_ok() {
+            let automations = &mut self.automations;
+            automations
+                .webhooks
+                .changed(&automations.hosts, machine, action);
+        }
+        self.automations.webhooks.refresh();
         match done {
-            Ok(done) if !done.message.trim().is_empty() => {
+            Ok(done) if !action.quiet() && !done.message.trim().is_empty() => {
                 self.show_flash(Flash::success(format!("{label}: {}", done.message)), cx);
             }
             Ok(_) => {}
-            Err(error) => self.automation_failed(label, &error, cx),
+            Err(error) => {
+                // A cap the host refused goes back to the one it reports; a
+                // cap moved since, or while another command ran, still saves.
+                if cap.is_some() && self.automations.cap_pending.get(machine) == cap.as_ref() {
+                    self.automations.cap_pending.remove(machine);
+                }
+                self.automation_failed(label, &error, cx);
+            }
         }
         self.poll_automations(cx);
         cx.notify();

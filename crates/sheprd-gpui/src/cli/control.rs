@@ -23,11 +23,13 @@ mod phone;
 mod rail;
 mod remote;
 mod reviews;
+mod secret;
 mod settings;
 mod share;
 mod spaces;
 mod suggest;
 mod tabs;
+mod traces;
 mod work;
 
 use super::CliError;
@@ -39,7 +41,7 @@ pub use crate::control::{
 pub use app::{AppCommand, UiCommand, WindowCommand};
 pub use batch::BatchCommand;
 pub use browser::{BrowserCommand, Placement};
-pub use chat::{BriefSource, ChatCommand, ChatPrCommand};
+pub use chat::{BriefSource, ChatCommand, ChatPrCommand, ChatWatchCommand};
 pub use demo::DemoCommand;
 #[cfg(test)]
 pub use demo::DemoResetOverrides;
@@ -51,6 +53,8 @@ pub use hosts::{
 };
 pub use library::LibraryCommand;
 pub use locks::{LockCommand, LockHookCommand, LockHooksCommand};
+#[cfg(feature = "mcp")]
+pub(crate) use machine_agent::combination as key_combination;
 #[cfg(feature = "mcp")]
 pub use mcp::{McpClient, McpCommand};
 pub use memory::{MemoryAdd, MemoryCommand};
@@ -69,8 +73,10 @@ pub use spaces::SpaceCommand;
 use std::ffi::OsString;
 pub use suggest::SuggestCommand;
 pub use tabs::{CodeCommand, FileAt, Items, MachineCommand, OrchestratorCommand, TabCommand};
+pub use traces::TracesCommand;
 pub use work::{
-    CheckpointCommand, FanOut, NotesCommand, ProgressCommand, WaitFor, WorktreeCommand,
+    CheckpointCommand, FanOut, NotesCommand, ProgressCommand, TeleportCommand, WaitFor,
+    WorktreeCommand,
 };
 
 /// What to do, and how the answer is printed.
@@ -114,6 +120,8 @@ pub enum ControlCommand {
     Notes(NotesCommand),
     Library(LibraryCommand),
     Memory(MemoryCommand),
+    /// Indexed agent session traces and worktree file-edit attribution.
+    Traces(TracesCommand),
     Demo(DemoCommand),
     /// `sheprd notifications [status]`: the daemon that posts while Sheprd
     /// is closed.
@@ -135,10 +143,7 @@ pub enum ControlCommand {
     Scripts {
         kind: Option<Script>,
     },
-    Teleport {
-        worktree: Option<String>,
-        host: String,
-    },
+    Teleport(TeleportCommand),
     FanOut(FanOut),
     Pr(PrCommand),
     Host(HostCommand),
@@ -162,6 +167,7 @@ pub enum ControlCommand {
     Remote(RemoteCommand),
     /// The fleet: what the daemon keeps, and Settings > Fleet's questions.
     Fleet(FleetCommand),
+    Secret(crate::control::protocol::secret::SecretOp),
     /// The mods the window runs; `check` runs here.
     Mod(ModCommand),
     /// Review services; `check` runs here.
@@ -277,6 +283,10 @@ pub const FAMILIES: &[(&str, &str)] = &[
         "What agents learned about a repository, shared by its worktrees",
     ),
     (
+        "traces",
+        "Indexed agent session traces and which agents edited files in this worktree",
+    ),
+    (
         "demo",
         "A demo of made-up projects and agents: start, stop, status, journal",
     ),
@@ -303,7 +313,7 @@ pub const FAMILIES: &[(&str, &str)] = &[
     ),
     (
         "checkpoint",
-        "Agent checkpoints of a checkout: list, take, diff, restore",
+        "Worktree history (list --json includes chat turn links), create, diff, restore",
     ),
     (
         "scripts",
@@ -348,6 +358,10 @@ pub const FAMILIES: &[(&str, &str)] = &[
         "Remote control from a phone: status, pairing, and paired devices",
     ),
     (
+        "secret",
+        "List held secrets, inspect vault metadata and audit history, or open Settings",
+    ),
+    (
         "fleet",
         "Your computers and phones as one fleet: members, hosts, removing",
     ),
@@ -376,7 +390,10 @@ pub const FAMILIES: &[(&str, &str)] = &[
         "Persistent window/global modals, secret vault, progress pill, runbooks, and cues",
     ),
     ("search", "Find a symbol or a file in the focused checkout"),
-    ("config", "Sheprd settings: path, get, set, reload, check"),
+    (
+        "config",
+        "Sheprd settings: path, list, search, get, set, unset, reload, check",
+    ),
     ("theme", "List or choose a color theme"),
     ("font", "List or choose the terminal font"),
     ("language", "The language Sheprd shows, or choose one"),
@@ -515,6 +532,7 @@ fn command(family: &'static str, args: &mut Args) -> Result<ControlCommand, CliE
         "notes" => ControlCommand::Notes(work::notes(args)?),
         "library" => ControlCommand::Library(library::library(args)?),
         "memory" => ControlCommand::Memory(memory::memory(args)?),
+        "traces" => ControlCommand::Traces(traces::command(args)?),
         "demo" => ControlCommand::Demo(demo::demo(args)?),
         "display" => ControlCommand::Display(display::display(args)?),
         #[cfg(feature = "mcp")]
@@ -529,12 +547,7 @@ fn command(family: &'static str, args: &mut Args) -> Result<ControlCommand, CliE
         "scripts" => ControlCommand::Scripts {
             kind: work::script_kind(args)?,
         },
-        "teleport" => ControlCommand::Teleport {
-            host: args
-                .text_option("--to")?
-                .ok_or(CliError::MissingValue("--to"))?,
-            worktree: args.optional_text()?,
-        },
+        "teleport" => ControlCommand::Teleport(work::teleport(args)?),
         "fan-out" => ControlCommand::FanOut(work::fan_out(args)?),
         "pr" => ControlCommand::Pr(hosts::pr(args)?),
         "host" => ControlCommand::Host(hosts::host(args)?),
@@ -568,6 +581,7 @@ fn command(family: &'static str, args: &mut Args) -> Result<ControlCommand, CliE
         "automation" => ControlCommand::Automation(hosts::automation(args)?),
         "remote" => ControlCommand::Remote(remote::remote(args)?),
         "fleet" => ControlCommand::Fleet(fleet::fleet(args)?),
+        "secret" => ControlCommand::Secret(secret::parse(args)?),
         "phone" => ControlCommand::Phone(phone::phone(args)?),
         "share" => ControlCommand::Share(share::share(args)?),
         "mod" => ControlCommand::Mod(mods::command(args)?),

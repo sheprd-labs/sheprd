@@ -10,9 +10,10 @@
 //! Every function runs host scripts and blocks: call them from a background
 //! worker, never the UI thread.
 
-mod deadline;
+mod base;
 mod error;
 pub mod fanout;
+mod identities;
 mod inspect;
 mod output;
 pub mod owned_agent;
@@ -22,7 +23,8 @@ mod reuse;
 /// marker format is shared with fan-out so saved receipts remain readable.
 pub use fanout::checkouts as owned_checkout;
 
-pub use deadline::identity_before;
+pub use base::{Base, head_commit, resolve_base};
+pub use identities::{Found, Identities, MAX_IDENTITIES, identities, until};
 pub use inspect::{git, identity, open};
 pub use output::{Output, recent_output};
 
@@ -32,6 +34,7 @@ pub use reuse::pull_existing;
 /// The host of an app-kept Herdr 2 workspace. A custom Herdr 1 socket does
 /// not relocate the app's local core or files. This is deliberately
 /// separate from `Host::new`: a socket still cannot route Herdr 1 commands.
+#[track_caller]
 pub fn host_for_kept(
     target: &sheprd_client::ConnectTarget,
 ) -> Result<Host, crate::teleport::Error> {
@@ -217,6 +220,25 @@ pub fn create_in_herdr1(
     label: Option<&str>,
     cancelled: &AtomicBool,
 ) -> Result<Worktree> {
+    let created = create_in_herdr1_reply(host, workspace_id, branch, base, label, cancelled)?;
+    Ok(Worktree {
+        path: created.worktree.path,
+        opened: Opened::Herdr1 {
+            workspace_id: created.workspace.workspace_id,
+            pane_id: created.root_pane.pane_id,
+        },
+    })
+}
+
+/// Dispatch needs the root terminal identity to retry a busy shell safely.
+pub(crate) fn create_in_herdr1_reply(
+    host: &Host,
+    workspace_id: &str,
+    branch: Option<&str>,
+    base: &str,
+    label: Option<&str>,
+    cancelled: &AtomicBool,
+) -> Result<WorktreeCreated> {
     let mut args = vec!["worktree", "create", "--workspace", workspace_id];
     if let Some(branch) = branch {
         args.extend(["--branch", branch]);
@@ -234,13 +256,7 @@ pub fn create_in_herdr1(
             source,
         })?
         .result;
-    Ok(Worktree {
-        path: created.worktree.path,
-        opened: Opened::Herdr1 {
-            workspace_id: created.workspace.workspace_id,
-            pane_id: created.root_pane.pane_id,
-        },
-    })
+    Ok(created)
 }
 
 /// Starts `agent` in `worktree`'s first pane, or a new herdr-core shell in

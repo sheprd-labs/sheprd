@@ -52,8 +52,10 @@ Every option is optional, and each can also be set as a RELAY_* variable
                                  own HTTPS at SHARE.HOST.ZONE, which this relay
                                  answers DNS for. Delegate ZONE here with an NS
                                  record. Off without it.
-  --web-zone-isolated            Confirm that *.ZONE is on the Public Suffix
-                                 List so browsers keep shares' cookies apart.
+  --web-zone-isolated            Confirm that the Public Suffix List makes each
+                                 HOST.ZONE its own site, so browsers keep shares'
+                                 cookies apart: ZONE matches a rule there, such as
+                                 *.PARENT, and the change has reached browsers.
                                  Required with --web-zone.
   --web-listen ADDRESS           TCP for web shares, routed by TLS server name
                                  (default 127.0.0.1:8444; clients reach it on 443)
@@ -64,6 +66,9 @@ Every option is optional, and each can also be set as a RELAY_* variable
                                  clients reach it on 53)
   --web-address IPS              The addresses names in the zone resolve to,
                                  comma-separated: this relay's public IPv4 and IPv6
+  --web-block-file FILE          Turn off the web shares of the hosts in this file:
+                                 one host label, share name or URL per line, #
+                                 comments allowed; re-read every 30 s
   --max-web-hosts N              Listeners with web shares enabled at once
                                  (default 32)
   --max-acme-hosts-per-week N    Distinct hosts allowed to publish a DNS-01
@@ -81,7 +86,10 @@ Every option is optional, and each can also be set as a RELAY_* variable
   --install-links on|off         Serve install links at /install/, which install
                                  an iOS app a computer shares over the air; the
                                  app crosses the relay readable (default off;
-                                 requires --public-host)
+                                 requires --public-host and a listen token)
+  --webhooks on|off              Take webhooks at /hooks/ for listeners that ask;
+                                 they cross the relay readable, and it keeps
+                                 none (default off; requires --public-host)
   --behind-proxy                 Take the caller's address from the last entry
                                  of the last X-Forwarded-For line. Only when
                                  nothing reaches the relay but that proxy, and
@@ -128,9 +136,17 @@ Every option is optional, and each can also be set as a RELAY_* variable
                                  taken out closes its listeners. Or one token
                                  in RELAY_LISTEN_TOKEN. Dialers never need it.
   --metrics-token-file FILE      Require `Authorization: Bearer TOKEN` on
-                                 /metrics; or RELAY_METRICS_TOKEN.
-  --auto-ban on|off              Ban addresses that misbehave: limits hit,
-                                 forged proofs, malformed messages, probing
+                                 /metrics, at least 16 characters, re-read
+                                 every 30 s; or RELAY_METRICS_TOKEN. With one,
+                                 /metrics is also served beside the relay's
+                                 own routes, for a collector coming over HTTPS.
+  --metrics-unauthenticated      Without a token, answer anyone who reaches a
+                                 --metrics address that is not loopback. Only
+                                 where nothing but your collector does, such as
+                                 a container's port published on 127.0.0.1;
+                                 otherwise such an address refuses every scrape.
+  --auto-ban on|off              Ban addresses for malformed messages,
+                                 bad deletion proofs or excessive transfer
                                  (default on). Private and loopback addresses
                                  are never auto-banned. Off is for tests and
                                  private relays.
@@ -195,6 +211,7 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("max-web-sessions-per-route", Kind::Count),
     ("metrics", Kind::Address),
     ("metrics-token-file", Kind::File),
+    ("metrics-unauthenticated", Kind::Flag),
     ("public-host", Kind::Text),
     ("quic", Kind::Address),
     ("quic-identity-dir", Kind::Text),
@@ -203,12 +220,14 @@ pub const SETTINGS: &[(&str, Kind)] = &[
     ("share-viewer", Kind::Text),
     ("total-bandwidth", Kind::Bytes),
     ("web-address", Kind::Text),
+    ("web-block-file", Kind::File),
     ("web-dns", Kind::Address),
     ("web-fallback", Kind::Text),
     ("web-listen", Kind::Address),
     ("web-visits-per-minute", Kind::Count),
     ("web-zone", Kind::Text),
     ("web-zone-isolated", Kind::Flag),
+    ("webhooks", Kind::Text),
     // keep-sorted end
 ];
 
@@ -234,6 +253,8 @@ pub struct Options {
     pub share_viewer: bool,
     /// Serve install links ([`crate::install`]).
     pub install_links: bool,
+    /// Take webhooks for listeners ([`crate::hooks`]).
+    pub webhooks: bool,
     /// Explicit override for static session snapshot lifetime: `None` uses the
     /// default (1h public, 24h when listen tokens are set); `Some(None)` turns
     /// static shares off; `Some(Some(d))` sets the cap explicitly.
@@ -250,6 +271,11 @@ pub struct Options {
     /// Where `/metrics` is served, or `None` when it is off.
     pub metrics: Option<SocketAddr>,
     pub metrics_token: Option<SecretString>,
+    /// Where the metrics token came from, re-read while the relay runs.
+    pub metrics_token_file: Option<PathBuf>,
+    /// Answer scrapes without a token on a `metrics` address that is not
+    /// loopback, which otherwise refuses them.
+    pub metrics_unauthenticated: bool,
     /// The relay's own name, `HOST[:PORT][/PREFIX]` as clients' endpoints give it.
     /// WebSocket proofs are checked against it; without it, the WebSocket
     /// fallback is off.
@@ -262,6 +288,9 @@ pub struct Options {
     pub quic_port: Option<u16>,
     /// The addresses names in the web zone resolve to.
     pub web_addresses: Vec<std::net::IpAddr>,
+    /// A file of hosts whose web shares are turned off, re-read every 30
+    /// seconds.
+    pub web_block_file: Option<PathBuf>,
     /// Where the web zone's DNS answers, or `None` when it is off.
     pub web_dns: Option<SocketAddr>,
     /// Where TLS for names outside the web zone goes: `HOST:PORT`,
@@ -271,8 +300,9 @@ pub struct Options {
     pub web_listen: SocketAddr,
     /// The zone web shares are reached under; without it, they are off.
     pub web_zone: Option<crate::web_share::Zone>,
-    /// Operator confirms `*.ZONE` is on the Public Suffix List so browsers
-    /// keep shares' cookies apart; required with `web_zone`.
+    /// Operator confirms the zone is a public suffix (a `*.PARENT` rule, for
+    /// Sheprd's relays) so browsers keep hosts' cookies apart; required with
+    /// `web_zone`.
     pub web_zone_isolated: bool,
 }
 
@@ -284,6 +314,7 @@ impl Default for Options {
             behind_proxy: false,
             share_viewer: false,
             install_links: false,
+            webhooks: false,
             max_static_share_duration: None,
             client_ip_header: None,
             dashboard_token: None,
@@ -293,11 +324,14 @@ impl Default for Options {
             listen_token_file: None,
             metrics: Some(SocketAddr::from(([127, 0, 0, 1], 9090))),
             metrics_token: None,
+            metrics_token_file: None,
+            metrics_unauthenticated: false,
             public_host: None,
             quic: Some(SocketAddr::from(([127, 0, 0, 1], 8443))),
             quic_identity: None,
             quic_port: None,
             web_addresses: Vec::new(),
+            web_block_file: None,
             web_dns: Some(SocketAddr::from(([127, 0, 0, 1], 5353))),
             web_fallback: None,
             web_listen: SocketAddr::from(([127, 0, 0, 1], 8444)),
@@ -372,13 +406,19 @@ impl Options {
         let text = value
             .into_string()
             .map_err(|value| Error::Invalid { name, value })?;
-        let text = Some(text.trim())
-            .filter(|text| !text.is_empty())
-            .map(SecretString::from);
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let text = Some(SecretString::from(text.trim()));
         match name {
             "RELAY_DASHBOARD_TOKEN" => self.dashboard_token = text,
             "RELAY_LISTEN_TOKEN" => self.listen_token = text,
-            _ => self.metrics_token = text,
+            _ => {
+                self.metrics_token = text;
+                // The variable wins over the file, so the file is not read
+                // again over it.
+                self.metrics_token_file = None;
+            }
         }
         Ok(())
     }
@@ -395,10 +435,15 @@ impl Options {
         };
         let text = value.and_then(OsStr::to_str);
         if kind == Kind::Flag {
-            // As a variable, a flag is on unless it says otherwise.
-            let on = text.is_none_or(|text| !matches!(text, "0" | "false" | "no" | ""));
+            let on = match text.map(str::trim) {
+                None if value.is_none() => true,
+                Some("1" | "true" | "on") => true,
+                Some("0" | "false" | "off") => false,
+                _ => return Err(invalid()),
+            };
             match name {
                 "behind-proxy" => self.behind_proxy = on,
+                "metrics-unauthenticated" => self.metrics_unauthenticated = on,
                 "web-zone-isolated" => self.web_zone_isolated = on,
                 _ => return Err(invalid()),
             }
@@ -434,6 +479,7 @@ impl Options {
             "auto-ban" => limits.auto_ban = toggle()?,
             "share-viewer" => self.share_viewer = toggle()?,
             "install-links" => self.install_links = toggle()?,
+            "webhooks" => self.webhooks = toggle()?,
             "ban" => {
                 let (ranges, bad) = crate::guard::parse_list(text);
                 if !bad.is_empty() {
@@ -502,7 +548,10 @@ impl Options {
             "max-web-sessions-per-route" => limits.max_web_sessions_per_route = count()?,
             "metrics" if text == "off" => self.metrics = None,
             "metrics" => self.metrics = Some(text.parse().map_err(|_| invalid())?),
-            "metrics-token-file" => self.metrics_token = Some(read(name, text)?),
+            "metrics-token-file" => {
+                self.metrics_token = Some(read(name, text)?);
+                self.metrics_token_file = Some(PathBuf::from(text));
+            }
             "public-host" => self.public_host = Some(public_host(text).ok_or_else(invalid)?),
             "quic" if text == "off" => self.quic = None,
             "quic" => self.quic = Some(text.parse().map_err(|_| invalid())?),
@@ -524,6 +573,7 @@ impl Options {
                     .collect::<std::result::Result<_, _>>()
                     .map_err(|_| invalid())?;
             }
+            "web-block-file" => self.web_block_file = Some(PathBuf::from(text)),
             "web-dns" if text == "off" => self.web_dns = None,
             "web-dns" => self.web_dns = Some(text.parse().map_err(|_| invalid())?),
             "web-fallback" => {

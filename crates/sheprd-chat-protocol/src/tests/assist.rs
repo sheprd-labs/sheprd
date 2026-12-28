@@ -87,6 +87,7 @@ fn history_recalls_prompts_from_every_client_and_the_queue() {
         with_files(3, "\u{1f4ce} only.png", 1),
     ];
     transcript.queued = vec![Queued {
+        edit_token: None,
         guest: None,
         attachments: Vec::new(),
         id: CommandId::random(),
@@ -102,6 +103,34 @@ fn history_recalls_prompts_from_every_client_and_the_queue() {
         "files are not text"
     );
     assert_eq!(history.older(&transcript), Some("replayed"));
+}
+
+#[test]
+fn history_skips_what_the_person_did_not_send() {
+    let bob = Guest::new("Bob", "tma");
+    let update = format!(
+        "{}\n\nWorker \"Docs\" finished.",
+        Automatic::PullRequests.header()
+    );
+    let queued = |guest, text: &str| Queued {
+        edit_token: None,
+        guest,
+        attachments: Vec::new(),
+        id: CommandId::random(),
+        held: false,
+        steered: false,
+        text: text.to_owned(),
+    };
+    let mut transcript = Transcript::new("Claude");
+    let mut asked = user(3, "Bob's");
+    if let EntryKind::User { guest, .. } = &mut asked.kind {
+        *guest = Some(bob.clone());
+    }
+    transcript.entries = vec![user(1, "mine"), user(2, &update), asked];
+    transcript.queued = vec![queued(None, &update), queued(Some(bob), "Bob's next")];
+    let mut history = History::default();
+    assert_eq!(history.older(&transcript), Some("mine"));
+    assert_eq!(history.older(&transcript), Some("mine"));
 }
 
 #[test]
@@ -173,6 +202,7 @@ fn history_knows_a_sent_prompts_echo_after_the_transcript_trims() {
 #[test]
 fn history_knows_a_sent_prompt_that_waits_in_the_queue() {
     let waiting = |text: &str| Queued {
+        edit_token: None,
         guest: None,
         attachments: Vec::new(),
         id: CommandId::random(),

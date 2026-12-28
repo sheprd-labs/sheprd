@@ -15,6 +15,7 @@ fn round_trip(op: WorkOp) -> String {
 fn space_create_requests_have_a_stable_wire_form() {
     assert!(
         round_trip(WorkOp::SpaceCreate {
+            host: None,
             cwd: None,
             label: None,
             backend: None,
@@ -23,6 +24,7 @@ fn space_create_requests_have_a_stable_wire_form() {
         .ends_with(r#""op":{"op":"space_create"}}"#)
     );
     let text = round_trip(WorkOp::SpaceCreate {
+        host: None,
         cwd: Some("/work/app".into()),
         label: Some("api".into()),
         backend: Some(TerminalBackend::Tmux),
@@ -35,14 +37,26 @@ fn space_create_requests_have_a_stable_wire_form() {
         TerminalBackend::Herdr,
         TerminalBackend::Core,
         TerminalBackend::Tmux,
+        TerminalBackend::Sheprd,
     ] {
         round_trip(WorkOp::SpaceCreate {
+            host: None,
             cwd: None,
             label: None,
             backend: Some(backend),
             focus: false,
         });
     }
+    let sheprd_text = round_trip(WorkOp::SpaceCreate {
+        host: None,
+        cwd: Some("/work/app".into()),
+        label: Some("daemon".into()),
+        backend: Some(TerminalBackend::Sheprd),
+        focus: false,
+    });
+    assert!(sheprd_text.ends_with(
+        r#""op":{"op":"space_create","cwd":"/work/app","label":"daemon","backend":"sheprd"}}"#
+    ));
 }
 
 #[test]

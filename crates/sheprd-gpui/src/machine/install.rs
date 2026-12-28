@@ -9,45 +9,32 @@
 //! it is deleted once a machine is made, as it is tens of gigabytes.
 
 #[cfg(target_os = "macos")]
-mod apple;
-#[cfg(target_os = "linux")]
-pub(crate) mod custom;
-mod download;
-mod error;
-pub(crate) mod linux;
-mod qcow2;
-pub(crate) mod seed;
-#[cfg(target_os = "linux")]
-pub(crate) mod windows;
-
-pub use error::Error;
-
+use sheprd_machine_host::install::apple;
 #[cfg(target_os = "macos")]
-use super::Settings;
-use super::{
-    Limits, Name, Result, backend,
-    configuration::new_identity_for,
-    metadata::BootMetadata,
-    store::{self, DISK},
-};
+use sheprd_machine_host::install::forget_other_downloads;
+pub(crate) use sheprd_machine_host::install::linux;
+#[cfg(target_os = "linux")]
+pub(crate) use sheprd_machine_host::install::{custom, windows};
+use sheprd_machine_host::install::{download, downloads};
 #[cfg(target_os = "macos")]
-use super::{
-    configuration::{Bundle, new_identity},
-    store::{AUXILIARY, GUIDE, HARDWARE, IDENTITY},
-};
+use sheprd_machine_host::install::{finish, lock_macos, prepare};
+
+pub use sheprd_machine_host::install::Error;
+
+use super::{Name, Result};
+#[cfg(target_os = "macos")]
+use super::{configuration::Bundle, store::AUXILIARY};
 use crate::window::SheprdWindow;
 #[cfg(target_os = "macos")]
-use apple::{Installing, Release};
+use apple::Installing;
 use download::Counter;
 use gpui::{App, AsyncApp, WeakEntity};
-#[cfg(target_os = "macos")]
-use std::io::ErrorKind;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::{
     cell::RefCell,
-    fs,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
@@ -60,14 +47,6 @@ fn take_slot<T>(slot: &Slot<T>) -> Option<T> {
 
 /// How often progress is read and drawn.
 const TICK: Duration = Duration::from_secs(1);
-/// What a new machine's disk can grow to on macOS. The file is sparse: it takes
-/// only what macOS and its files fill.
-#[cfg(target_os = "macos")]
-const DISK_BYTES: u64 = 64 << 30;
-/// A staging folder this old was left by an install that never finished,
-/// as when the app quit during one.
-const ABANDONED: Duration = Duration::from_secs(60 * 60);
-pub(super) const STAGING: &str = ".install-";
 
 /// Where an install has got to.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +71,8 @@ pub(crate) enum Progress {
 
 struct Current {
     name: Name,
+    /// What it makes, so Try again makes the same kind of machine.
+    target: Target,
     progress: Progress,
     counter: Arc<Counter>,
     #[cfg(target_os = "macos")]
@@ -136,10 +117,10 @@ pub(crate) fn making(name: &Name) -> bool {
     })
 }
 
+#[derive(Clone, Debug, PartialEq)]
 enum Target {
     #[cfg(target_os = "macos")]
     Macos,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Linux(String),
     #[cfg(target_os = "linux")]
     #[allow(dead_code)]
@@ -148,24 +129,17 @@ enum Target {
     Custom(Option<PathBuf>),
 }
 
-/// Starts making machine `name` with the platform's default guest OS (macOS on
-/// Apple silicon, Ubuntu Wayland on Linux KVM), and opens it in window `source`
-/// once made. Returns `false` while another install runs.
+/// Starts making macOS machine `name` from Apple's newest release for this
+/// Mac, and opens it in window `source` once made. Returns `false` while
+/// another install runs.
+#[cfg(target_os = "macos")]
 pub(crate) fn begin(name: Name, source: WeakEntity<SheprdWindow>, cx: &mut App) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        begin_target(name, Target::Macos, source, cx)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        begin_linux(name, linux::DEFAULT_IMAGE_ID.to_owned(), source, cx)
-    }
+    begin_target(name, Target::Macos, source, cx)
 }
 
 /// Starts making a Linux Wayland desktop machine `name` from pinned catalog
 /// image `image_id`, and opens it in window `source` once staged and published.
 /// Returns `false` while another install runs.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn begin_linux(
     name: Name,
     image_id: String,
@@ -173,6 +147,21 @@ pub(crate) fn begin_linux(
     cx: &mut App,
 ) -> bool {
     begin_target(name, Target::Linux(image_id), source, cx)
+}
+
+/// Makes the failed install again: the same machine, and the same kind of
+/// it. Returns `false` when nothing failed or another install runs.
+pub(crate) fn retry(source: WeakEntity<SheprdWindow>, cx: &mut App) -> bool {
+    let failed = CURRENT.with_borrow(|current| {
+        current
+            .as_ref()
+            .filter(|current| matches!(current.progress, Progress::Failed(_)))
+            .map(|current| (current.name.clone(), current.target.clone()))
+    });
+    match failed {
+        Some((name, target)) => begin_target(name, target, source, cx),
+        None => false,
+    }
 }
 
 /// Starts making a Windows 11 machine `name` on Linux KVM from user-supplied
@@ -217,6 +206,7 @@ fn begin_target(
     let counter = Arc::new(Counter::default());
     CURRENT.set(Some(Current {
         name: name.clone(),
+        target: target.clone(),
         progress: Progress::Fetching,
         counter: counter.clone(),
         #[cfg(target_os = "macos")]
@@ -297,6 +287,7 @@ pub(crate) fn dismiss(cx: &mut App) {
 pub(crate) fn pretend(name: Name, progress: Progress) {
     CURRENT.set(Some(Current {
         name,
+        target: Target::Linux(linux::DEFAULT_IMAGE_ID.to_owned()),
         progress,
         counter: Arc::default(),
         #[cfg(target_os = "macos")]
@@ -312,6 +303,7 @@ fn set(change: impl FnOnce(&mut Current)) {
     });
 }
 
+#[cfg(target_os = "macos")]
 fn cancelled(counter: &Counter) -> Result<()> {
     if counter.cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled.into());
@@ -336,12 +328,17 @@ async fn run(name: &Name, counter: &Arc<Counter>, cx: &mut AsyncApp) -> Result<(
     let asked = apple::latest();
     let release = loop {
         if let Some(answer) = apple::take(&asked) {
-            break answer?;
+            break answer.map_err(Error::from)?;
         }
         cancelled(counter)?;
         cx.background_executor().timer(TICK).await;
     };
     cancelled(counter)?;
+    // The VM app's broker shares the download.
+    let _lock = cx
+        .background_executor()
+        .spawn(async { lock_macos() })
+        .await?;
     let image = downloads()?.join(format!("{}.ipsw", release.build)); // i18n: data
     let fetched: Slot<std::result::Result<(), Error>> = Arc::default();
     {
@@ -407,8 +404,10 @@ async fn run(name: &Name, counter: &Arc<Counter>, cx: &mut AsyncApp) -> Result<(
     let done = cx.update(|cx| -> Result<_> {
         cancelled(counter)?;
         crate::machine::check_capacity(name)?;
-        let installing =
-            Installing::start(&*backend::apple::build_configuration(&bundle)?, &image)?;
+        let installing = Installing::start(
+            &*sheprd_vm::configuration::build(&super::backend::apple::spec(name, &bundle)?)?,
+            &image,
+        )?;
         let done = installing.done.clone();
         set(|current| current.installing = Some(installing));
         cx.refresh_windows();
@@ -432,7 +431,7 @@ async fn run(name: &Name, counter: &Arc<Counter>, cx: &mut AsyncApp) -> Result<(
     .await
     .map_err(|error| match counter.cancel.load(Ordering::Relaxed) {
         true => Error::Cancelled,
-        false => error,
+        false => error.into(),
     })?;
     cx.update(|_| set(|current| current.installing = None));
     let name = name.clone();
@@ -441,7 +440,6 @@ async fn run(name: &Name, counter: &Arc<Counter>, cx: &mut AsyncApp) -> Result<(
         .await
 }
 
-#[allow(dead_code)] // Invoked by `begin_linux` (wired in Phase 5).
 async fn run_linux(
     name: &Name,
     image_id: &str,
@@ -449,127 +447,57 @@ async fn run_linux(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     let entry = linux::find(image_id)?;
-    cancelled(counter)?;
-    let image = downloads()?.join(linux::download_filename(entry));
     let version = format!("{} {}", entry.name, entry.version); // i18n: data
-    let fetched: Slot<std::result::Result<(), Error>> = Arc::default();
+    let stage = Arc::new(Mutex::new(linux::Stage::Downloading));
+    let made: Slot<Result<()>> = Arc::default();
+    let folder = downloads()?;
     {
-        let (url, path, counter, fetched) = (
-            entry.url.to_owned(),
-            image.clone(),
+        let (name, image_id, counter, stage, made) = (
+            name.clone(),
+            image_id.to_owned(),
             counter.clone(),
-            fetched.clone(),
+            stage.clone(),
+            made.clone(),
         );
         std::thread::Builder::new()
-            .name("machine-linux-download".into())
+            .name("machine-linux-install".into())
             .spawn(move || {
-                forget_other_downloads(&path);
-                let result = download::fetch(
-                    &download::agent(),
-                    &url,
-                    &path,
-                    download::LINUX_INSTALL_ROOM,
-                    &counter,
-                );
-                *fetched
+                let result = linux::provision(&name, &image_id, &counter, |now| {
+                    *stage
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+                })
+                .map(|_| ());
+                *made
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
             })
-            .map_err(|source| download::file_error(&image, source))?;
+            .map_err(|source| download::file_error(&folder, source))?;
     }
-    settle(&fetched, cx, |cx| {
+    settle(&made, cx, |cx| {
+        let now = *stage
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         set(|current| {
-            current.progress = Progress::Downloading {
-                version: version.clone(),
-                done: counter.done.load(Ordering::Relaxed),
-                total: counter.total.load(Ordering::Relaxed),
-            };
+            current.progress = linux_progress(now, &version, counter);
         });
         cx.refresh_windows();
     })
-    .await?;
-    cancelled(counter)?;
+    .await
+}
 
-    cx.update(|cx| {
-        set(|current| {
-            current.progress = Progress::Verifying {
-                version: version.clone(),
-            };
-        });
-        cx.refresh_windows();
-    });
-    {
-        let (path, expected, counter) = (image.clone(), entry.sha256, counter.clone());
-        cx.background_executor()
-            .spawn(async move { download::verify_sha256(&path, expected, &counter.cancel) })
-            .await?;
+/// What a Linux install at stage `now` shows.
+fn linux_progress(now: linux::Stage, version: &str, counter: &Counter) -> Progress {
+    let version = version.to_owned();
+    match now {
+        linux::Stage::Downloading => Progress::Downloading {
+            version,
+            done: counter.done.load(Ordering::Relaxed),
+            total: counter.total.load(Ordering::Relaxed),
+        },
+        linux::Stage::Verifying => Progress::Verifying { version },
+        linux::Stage::Preparing => Progress::Preparing { version },
     }
-    cancelled(counter)?;
-
-    cx.update(|cx| {
-        set(|current| {
-            current.progress = Progress::Preparing {
-                version: version.clone(),
-            };
-        });
-        cx.refresh_windows();
-    });
-    #[cfg(target_os = "macos")]
-    let boot = BootMetadata::AppleLinuxEfi {
-        serial_console: false,
-    };
-    #[cfg(target_os = "linux")]
-    let boot = BootMetadata::LinuxKvm {
-        profile: super::metadata::KvmProfile::LinuxDesktop,
-        serial_console: false,
-        tpm: false,
-        secure_boot: false,
-        agent_transport: super::metadata::AgentTransport::VirtioSerial,
-    };
-    let identity = new_identity_for(&boot);
-    let limits = Limits::host_for_guest(super::metadata::GuestOs::Linux);
-    let staging = {
-        let (name, qcow2_path, counter) = (name.clone(), image.clone(), counter.clone());
-        cx.background_executor()
-            .spawn(async move {
-                let root = store::root()?;
-                let request = linux::StageRequest {
-                    root: &root,
-                    name: &name,
-                    entry,
-                    qcow2_path: &qcow2_path,
-                    identity: &identity,
-                    limits: &limits,
-                };
-                #[cfg(target_os = "macos")]
-                {
-                    linux::prepare_in(
-                        &request,
-                        backend::apple::create_efi_variable_store,
-                        &counter.cancel,
-                    )
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    linux::prepare_in(
-                        &request,
-                        |efi| backend::kvm::create_efi_vars(efi, false),
-                        &counter.cancel,
-                    )
-                }
-            })
-            .await?
-    };
-    cancelled(counter)?;
-
-    let name = name.clone();
-    cx.background_executor()
-        .spawn(async move {
-            let root = store::root()?;
-            linux::publish_in(staging, &root, &name)?;
-            Ok(())
-        })
-        .await
 }
 
 #[cfg(target_os = "linux")]
@@ -602,128 +530,6 @@ async fn run_custom(name: &Name, iso_path: Option<PathBuf>, cx: &mut AsyncApp) -
     cx.background_executor()
         .spawn(async move { custom::create(&name, iso_path).map(|_| ()) })
         .await
-}
-
-/// The folder downloads wait in, beside the machines.
-fn downloads() -> Result<PathBuf> {
-    let state = crate::preferences::state_dir().ok_or(super::Error::NoStateDir)?;
-    Ok(state.join("machine-downloads"))
-}
-
-/// Deletes downloads of other builds sharing `image`'s format (`.ipsw` vs
-/// `.img`), so macOS and Linux downloads do not delete each other.
-fn forget_other_downloads(image: &Path) {
-    let (Some(folder), Some(keep)) = (image.parent(), image.file_name()) else {
-        return;
-    };
-    let ext = image.extension().and_then(|e| e.to_str());
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let partial = download::partial(image);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.file_name() == Some(keep) || path == partial {
-            continue;
-        }
-        let same_kind = ext.is_none_or(|ext| {
-            let name = entry.file_name();
-            let text = name.to_string_lossy();
-            text.ends_with(&format!(".{ext}")) || text.ends_with(&format!(".{ext}.part"))
-        });
-        if same_kind {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-/// The settings a new machine starts with: the defaults, within what this
-/// Mac allows and above what macOS needs.
-#[cfg(target_os = "macos")]
-fn first_settings(release: &Release, limits: &Limits) -> Settings {
-    let defaults = Settings::default();
-    let min_memory_gib =
-        u16::try_from(release.min_memory_bytes.div_ceil(1 << 30)).unwrap_or(u16::MAX);
-    Settings {
-        cpus: defaults
-            .cpus
-            .clamp(*limits.cpus.start(), *limits.cpus.end())
-            .max(release.min_cpus),
-        memory_gib: defaults
-            .memory_gib
-            .clamp(*limits.memory_gib.start(), *limits.memory_gib.end())
-            .max(min_memory_gib),
-        display: defaults.display,
-    }
-}
-
-/// Lays out machine `name`'s files, but for its firmware storage, in a folder
-/// no listing reads. It is deleted if the install does not finish.
-#[cfg(target_os = "macos")]
-fn prepare(name: &Name, release: &Release) -> Result<tempfile::TempDir> {
-    let root = store::root()?;
-    if root.join(name.as_str()).exists() {
-        return Err(super::Error::Exists(name.clone()));
-    }
-    fs::create_dir_all(&root).map_err(|source| store::write_error(&root, source))?;
-    forget_abandoned(&root);
-    let staging = tempfile::Builder::new()
-        .prefix(STAGING)
-        .tempdir_in(&root)
-        .map_err(|source| store::write_error(&root, source))?;
-    let folder = staging.path();
-    let write = |file: &str, bytes: &[u8]| {
-        let path = folder.join(file);
-        fs::write(&path, bytes).map_err(|source| store::write_error(&path, source))
-    };
-    write(HARDWARE, &release.hardware)?;
-    write(IDENTITY, &new_identity())?;
-    write(GUIDE, b"")?;
-    store::write_settings(folder, &first_settings(release, &Limits::host()))?;
-    let disk = folder.join(DISK);
-    fs::File::create(&disk)
-        .and_then(|file| file.set_len(DISK_BYTES))
-        .map_err(|source| store::write_error(&disk, source))?;
-    Ok(staging)
-}
-
-/// Deletes staging folders an install left when the app quit during it.
-pub(super) fn forget_abandoned(root: &Path) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let staged = entry.file_name().to_string_lossy().starts_with(STAGING);
-        let idle = fs::metadata(path.join(DISK))
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_none_or(|idle| idle > ABANDONED);
-        if staged && idle {
-            let _ = fs::remove_dir_all(path);
-        }
-    }
-}
-
-/// Puts the installed machine where listings find it, and deletes the
-/// download it came from.
-#[cfg(target_os = "macos")]
-fn finish(staging: tempfile::TempDir, name: &Name, image: &Path) -> Result<()> {
-    let target = store::folder(name)?;
-    let source = staging.path().to_owned();
-    fs::rename(&source, &target).map_err(|error| match error.kind() {
-        ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty => {
-            super::Error::Exists(name.clone())
-        }
-        _ => store::write_error(&target, error),
-    })?;
-    // Moved, so there is nothing left for it to delete.
-    let _ = staging.keep();
-    if let Err(error) = fs::remove_file(image) {
-        tracing::warn!(path = %image.display(), %error, "Cannot delete the macOS download");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

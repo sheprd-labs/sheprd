@@ -12,6 +12,9 @@ use sheprd_remote_control::control::{
 use std::path::Path;
 use uuid::Uuid;
 
+/// When fixture shares are made: far enough ahead that none has expired.
+const LATER: u64 = 4_000_000_000_000;
+
 const PUBLIC_RELAY: &str = "https://public.relay.test";
 const PRIVATE_RELAY: &str = "https://private.relay.test";
 const UNSUPPORTED_RELAY: &str = "https://old.relay.test";
@@ -50,6 +53,7 @@ fn multi_relay_status() -> Status {
         shares: Default::default(),
         relays,
         web: None,
+        hooks: None,
     }
 }
 
@@ -128,8 +132,8 @@ fn mock_static_daemon(_: &Path, request: &Request) -> Result<Response, control::
                         *history
                     },
                     include_tools: *include_tools,
-                    created_ms: 1_000,
-                    expires_ms: 1_000 + lifetime_secs * 1_000,
+                    created_ms: LATER + 1_000,
+                    expires_ms: LATER + 1_000 + lifetime_secs * 1_000,
                     grants: usize::from(*mode == ShareMode::Live),
                     relay,
                     card: ShareCard::None,
@@ -248,10 +252,10 @@ fn static_snapshot_mode_respects_relay_limits_allows_shorter_times_and_deletes(
     });
 
     // Owner picks a shorter duration (15 min) and creates the static snapshot.
-    view.update(cx, |view, cx| {
-        view.pick_share_lifetime(Some(15 * 60), cx);
-        view.create_share_link(cx);
-    });
+    view.update(cx, |view, cx| view.pick_share_lifetime(Some(15 * 60), cx));
+    // The card shows the new expiry, so Create waits for its redraw.
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.create_share_link(cx));
     cx.run_until_parked();
     let share_id = view.read_with(cx, |view, cx| {
         let dialog = view.menu.remote_share.as_ref().unwrap();

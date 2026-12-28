@@ -24,8 +24,14 @@ use crate::{
     words,
 };
 
+mod files;
 mod handler;
+mod history;
 mod keys;
+mod names;
+
+pub(crate) use history::{DropId, MAX_HISTORY_BYTES};
+pub(crate) use names::{FileKey, Names};
 
 pub struct MultilineInput {
     pub focus: FocusHandle,
@@ -38,13 +44,16 @@ pub struct MultilineInput {
     /// name it, as when a caption beside the field does.
     label: Option<SharedString>,
     edit: Editing,
+    history: Option<Box<history::History>>,
     font: FontConfig,
     theme: Theme,
     /// The width the last paint wrapped at, for sizing the next frame.
     wrap_width: Option<Pixels>,
-    /// What the last paint shaped: one entry per logical line, for clicks,
-    /// the input method, and scrolling.
+    /// What was last shaped, by a paint or for the input method: one entry
+    /// per logical line, for clicks, the input method, and scrolling.
     lines: Option<Vec<LineShape>>,
+    /// The text or font changed since `lines` was shaped.
+    lines_stale: bool,
     bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     /// Edits and caret moves reveal the caret; wheel scrolling must not.
@@ -59,6 +68,14 @@ pub struct MultilineInput {
     /// What Ctrl-K last cut, which Ctrl-Y puts back, kept apart from the
     /// clipboard as in a native macOS field.
     killed: String,
+    /// The field fills the height its owner gives it instead of growing
+    /// with its rows, as the chat's long-form editor does.
+    fill: bool,
+    /// Where files dragged over the text would land.
+    landing: Option<usize>,
+    /// The names of the prompt's files, for the text to take once the input
+    /// method is done composing.
+    waiting: Option<Names>,
 }
 
 /// Rows of text the field shows at once; past this it scrolls.
@@ -66,8 +83,7 @@ const MAX_VISIBLE: usize = 8;
 /// The wrapping width assumed before the first paint reports the real one.
 const FALLBACK_WRAP_WIDTH: f32 = 640.;
 
-/// Observer of `Changed`, for owners that want to react to edits. The chat
-/// reads the field live; nothing subscribes to this yet.
+/// Owners use this to persist edits, including undo and redo.
 pub struct Changed;
 
 /// One logical line's shaping: the wrapped rows, and the carets of the
@@ -212,12 +228,14 @@ fn marked_runs(text: &str, marked: Range<usize>, base: &TextRun) -> Vec<TextRun>
     .collect()
 }
 
-/// Shape the whole text wrapped at `wrap_width`; one entry per logical line.
+/// Shape the whole text in `font`, wrapped at `wrap_width`; one entry per
+/// logical line. Callers pass the field's own face, not the window's
+/// default, so measured glyph widths match what the field draws.
 fn shape_lines(
     text: &str,
     text_color: u32,
     marked: Option<Range<usize>>,
-    font_size: f32,
+    font: &FontConfig,
     wrap_width: Pixels,
     window: &Window,
 ) -> Option<Vec<LineShape>> {
@@ -226,7 +244,7 @@ fn shape_lines(
     }
     let base = TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font: font.font(),
         color: rgb(text_color).into(),
         background_color: None,
         underline: None,
@@ -239,7 +257,7 @@ fn shape_lines(
     let wrapped =
         window
             .text_system()
-            .shape_text(text.into(), px(font_size), &runs, Some(wrap_width), None);
+            .shape_text(text.into(), px(font.size), &runs, Some(wrap_width), None);
     let Ok(wrapped) = wrapped else {
         tracing::warn!("the chat composer's text failed to shape");
         return None;
@@ -267,13 +285,19 @@ fn shape_lines(
 
 /// How many visual rows the text wraps to at `wrap_width`, for sizing the
 /// canvas before its laid-out bounds come back.
-fn visual_rows(text: &str, font_size: f32, wrap_width: Pixels, window: &Window) -> usize {
+fn visual_rows(
+    text: &str,
+    font: gpui::Font,
+    font_size: f32,
+    wrap_width: Pixels,
+    window: &Window,
+) -> usize {
     if text.is_empty() {
         return 1;
     }
     let run = TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        font,
         color: rgb(0xffffff).into(),
         background_color: None,
         underline: None,
@@ -321,10 +345,12 @@ impl MultilineInput {
             }),
             label: None,
             edit: Editing::default(),
+            history: None,
             font: Config::default().ui,
             theme: Theme::default(),
             wrap_width: None,
             lines: None,
+            lines_stale: false,
             bounds: None,
             scroll: px(0.),
             reveal_caret: true,
@@ -332,11 +358,107 @@ impl MultilineInput {
             completion: None,
             goal_x: None,
             killed: String::new(),
+            fill: false,
+            landing: None,
+            waiting: None,
         }
+    }
+
+    /// Whether the field fills its owner's height rather than growing with
+    /// its rows up to [`MAX_VISIBLE`].
+    pub(crate) fn set_fill(&mut self, fill: bool, cx: &mut Context<Self>) {
+        if self.fill != fill {
+            self.fill = fill;
+            self.reveal_caret = true;
+            cx.notify();
+        }
+    }
+
+    /// Height of one visual row in this field.
+    pub(crate) fn single_line_height(&self) -> f32 {
+        self.font.line_height()
+    }
+
+    /// Natural height of the field when not filling its container: its wrapped
+    /// rows at the current width, clamped to `[1, MAX_VISIBLE]`.
+    pub(crate) fn natural_height(&self, window: &Window) -> f32 {
+        let rows = visual_rows(
+            &self.edit.text,
+            self.font.font(),
+            self.font.size,
+            self.wrap_width.unwrap_or(px(FALLBACK_WRAP_WIDTH)),
+            window,
+        );
+        self.font.line_height() * rows.clamp(1, MAX_VISIBLE) as f32
+    }
+
+    /// The scroll for `lines` in a field `height` tall: where it was, moved
+    /// to show the caret after an edit or caret move, within the text.
+    /// Respects wheel scrolling between edits. Takes the actual viewport,
+    /// as a width change's height may still be settling.
+    fn scroll_for(&self, lines: &[LineShape], height: Pixels) -> Pixels {
+        let line_height = self.font.line_height();
+        let visible = f32::from(height);
+        let mut scroll = f32::from(self.scroll);
+        if self.reveal_caret
+            && let Some(spot) = caret_position(lines, px(line_height), self.edit.cursor)
+        {
+            let y = f32::from(spot.y);
+            if y < scroll {
+                scroll = y;
+            } else if y + line_height > scroll + visible {
+                scroll = y + line_height - visible;
+            }
+        }
+        let max_scroll = (rows_total(lines) as f32 * line_height - visible).max(0.);
+        px(scroll.clamp(0., max_scroll))
+    }
+
+    /// The selected byte range, empty at the caret.
+    pub(crate) fn selection(&self) -> Range<usize> {
+        self.edit.selection()
+    }
+
+    /// Replaces the whole text and selects `selected` in it, as an edit the
+    /// person made: owners that rewrite the text around the selection, such
+    /// as Markdown formatting, use it. Offsets snap to character boundaries.
+    pub(crate) fn rewrite(&mut self, text: &str, selected: Range<usize>, cx: &mut Context<Self>) {
+        if self.is_composing() {
+            return;
+        }
+        let text = normalize(text, Newlines::Keep);
+        let snap = |mut offset: usize| {
+            offset = offset.min(text.len());
+            while !text.is_char_boundary(offset) {
+                offset -= 1;
+            }
+            offset
+        };
+        let (anchor, cursor) = (snap(selected.start), snap(selected.end));
+        let changed = self.edit.text != text;
+        if changed {
+            self.checkpoint(None);
+        }
+        self.edit = Editing {
+            anchor,
+            cursor,
+            text,
+            ..Editing::default()
+        };
+        self.selecting = false;
+        self.did_edit(changed, cx);
     }
 
     pub fn text(&self) -> &str {
         &self.edit.text
+    }
+
+    pub(crate) fn line_height(&self) -> f32 {
+        self.font.line_height()
+    }
+
+    pub(crate) fn rendered_height(&self) -> Option<Pixels> {
+        self.bounds.map(|bounds| bounds.size.height)
     }
 
     /// `text` with `cursor` at its byte offset, for restoring a draft. The
@@ -358,6 +480,13 @@ impl MultilineInput {
             cursor -= 1;
         }
         let changed = emit && self.edit.text != text;
+        if changed {
+            self.checkpoint(None);
+        }
+        // The new text is written with the names the prompt has now.
+        if let Some((history, names)) = self.history.as_mut().zip(self.waiting.take()) {
+            history.names = names;
+        }
         self.edit = Editing {
             anchor: cursor,
             cursor,
@@ -370,7 +499,18 @@ impl MultilineInput {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.clear_with_files(Vec::new(), cx);
+    }
+
+    pub(crate) fn clear_with_files(
+        &mut self,
+        files: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let changed = !self.edit.text.is_empty();
+        if changed || !files.is_empty() {
+            self.checkpoint((!files.is_empty()).then_some(files));
+        }
         self.edit = Editing::default();
         self.scroll = px(0.);
         self.selecting = false;
@@ -419,19 +559,32 @@ impl MultilineInput {
             .flatten()
     }
 
+    /// Lets the chat poll skip an entity update and cloning the palette on idle ticks.
+    pub(crate) fn presentation_matches(
+        &self,
+        font: &FontConfig,
+        theme: &Theme,
+        completion: Option<&str>,
+    ) -> bool {
+        &self.font == font && &self.theme == theme && self.completion.as_deref() == completion
+    }
+
     pub fn set_appearance(&mut self, font: FontConfig, theme: Theme, cx: &mut Context<Self>) {
         if self.font == font && self.theme == theme {
             return;
         }
         self.reveal_caret |= self.font != font;
+        self.lines_stale |= self.font != font;
         self.font = font;
         self.theme = theme;
         cx.notify();
     }
 
     fn did_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        let changed = self.settle_names(true) || changed;
         self.goal_x = None;
         self.reveal_caret = true;
+        self.lines_stale = true;
         if changed {
             cx.emit(Changed);
         }
@@ -490,6 +643,7 @@ impl MultilineInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.break_typing();
         window.focus(&self.focus, cx);
         cx.stop_propagation();
         if self.is_composing() {
@@ -545,25 +699,8 @@ impl Render for MultilineInput {
         let font_size = self.font.size;
         // The height follows the wrapped rows; until the first paint reports
         // the real width, assume a reasonable one.
-        // Measure with the same face the field applies below, rather than
-        // inheriting the surrounding layout's (possibly monospace) font.
-        let font = self.font.font();
-        let rows = window.with_text_style(
-            Some(gpui::TextStyleRefinement {
-                font_family: Some(font.family),
-                font_fallbacks: font.fallbacks,
-                ..Default::default()
-            }),
-            |window| {
-                visual_rows(
-                    &self.edit.text,
-                    font_size,
-                    self.wrap_width.unwrap_or(px(FALLBACK_WRAP_WIDTH)),
-                    window,
-                )
-            },
-        );
-        let height = px(line_height_f * rows.clamp(1, MAX_VISIBLE) as f32);
+        let height = px(self.natural_height(window));
+        let fills = self.fill;
         div()
             .id("multiline-input")
             .debug_selector(|| "chat-field".into())
@@ -574,6 +711,7 @@ impl Render for MultilineInput {
                 field.aria_placeholder(SharedString::from(self.placeholder.clone()))
             })
             .w_full()
+            .when(fills, |field| field.h_full())
             .text_color(rgb(self.theme.foreground))
             .text_font(&self.font)
             .text_size(px(font_size))
@@ -595,6 +733,7 @@ impl Render for MultilineInput {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_drag_move(cx.listener(Self::files_dragged))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(
                 MouseButton::Left,
@@ -624,7 +763,13 @@ impl Render for MultilineInput {
                     },
                 )
                 .w_full()
-                .h(height),
+                .map(|canvas| {
+                    if fills {
+                        canvas.h_full()
+                    } else {
+                        canvas.h(height)
+                    }
+                }),
             )
     }
 }
@@ -649,7 +794,7 @@ fn paint_field(
         &input.edit.text,
         input.theme.foreground,
         input.edit.marked.clone(),
-        font_size,
+        &input.font,
         bounds.size.width,
         window,
     )
@@ -665,23 +810,8 @@ fn paint_field(
         cx.defer_in(window, |_, _, cx| cx.notify());
     }
 
-    // Respect wheel scrolling between edits. Use the actual viewport while
-    // a width change's height is settling, rather than assuming eight rows.
-    let total_rows = rows_total(&shape);
-    let visible = f32::from(bounds.size.height);
-    let max_scroll = (total_rows as f32 * line_height_f - visible).max(0.);
-    if std::mem::take(&mut input.reveal_caret)
-        && let Some(spot) = caret_position(&shape, line_height, input.edit.cursor)
-    {
-        let y = f32::from(spot.y);
-        let current = f32::from(input.scroll);
-        if y < current {
-            input.scroll = px(y);
-        } else if y + line_height_f > current + visible {
-            input.scroll = px(y + line_height_f - visible);
-        }
-    }
-    input.scroll = px(f32::from(input.scroll).clamp(0., max_scroll));
+    input.scroll = input.scroll_for(&shape, bounds.size.height);
+    input.reveal_caret = false;
     let scroll = input.scroll;
 
     // Registering with the window before painting lets the input method
@@ -697,37 +827,12 @@ fn paint_field(
         // Each row sets against the leading edge, which is the right one in RTL.
         let align_width = Some(bounds);
 
+        input.paint_markers(&shape, bounds, window);
         // Selection backgrounds, per visual row.
         let selection = input.edit.selection();
         if focused && selection.start != selection.end {
-            let mut y = bounds.top() - scroll;
-            for line in &shape {
-                if selection.end > line.range.start && selection.start < line.range.end {
-                    let start = selection.start.max(line.range.start);
-                    let end = selection.end.min(line.range.end);
-                    let spans = line
-                        .carets
-                        .spans(start - line.range.start..end - line.range.start);
-                    for (k, row) in line.rows.iter().enumerate() {
-                        let top = y + px(line_height_f * k as f32);
-                        let origin = row_left(bounds, row);
-                        for span in &spans {
-                            let s = f32::from(span.start).max(row.start_x).min(row.end_x);
-                            let e = f32::from(span.end).min(row.end_x).max(row.start_x);
-                            if s < e {
-                                window.paint_quad(fill(
-                                    Bounds::from_corners(
-                                        point(origin + px(s - row.start_x), top),
-                                        point(origin + px(e - row.start_x), top + line_height),
-                                    ),
-                                    rgb(input.theme.active),
-                                ));
-                            }
-                        }
-                    }
-                }
-                y += px(line_height_f * line.rows.len() as f32);
-            }
+            let active = rgb(input.theme.active);
+            input.paint_range(selection, active, &shape, bounds, window);
         }
 
         if input.edit.text.is_empty() {
@@ -735,7 +840,7 @@ fn paint_field(
             if !placeholder.is_empty() {
                 let run = TextRun {
                     len: placeholder.len(),
-                    font: window.text_style().font(),
+                    font: input.font.font(),
                     color: rgb(input.theme.muted).into(),
                     background_color: None,
                     underline: None,
@@ -785,7 +890,7 @@ fn paint_field(
                 let top = bounds.top() + spot.y - scroll;
                 let run = TextRun {
                     len: completion.len(),
-                    font: window.text_style().font(),
+                    font: input.font.font(),
                     color: rgb(input.theme.muted).into(),
                     background_color: None,
                     underline: None,
@@ -832,10 +937,12 @@ fn paint_field(
                 ));
             }
         }
+        input.paint_landing(&shape, bounds, window, cx);
     });
 
     input.bounds = Some(bounds);
     input.lines = Some(shape);
+    input.lines_stale = false;
 }
 
 #[cfg(test)]

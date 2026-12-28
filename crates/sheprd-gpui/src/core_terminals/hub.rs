@@ -119,6 +119,15 @@ impl Hub {
         }
     }
 
+    /// A Herdr 1-only host for tests of the daemon's worktree requests.
+    #[cfg(test)]
+    pub(crate) fn without_core_for_test() -> Self {
+        Self {
+            state: State::Unavailable(Arc::new(Error::NotBundled)),
+            ..Self::with_join(|_| Err(Error::NotBundled))
+        }
+    }
+
     /// How many attempts it made, for tests on every platform.
     #[cfg(test)]
     pub(crate) fn dials(&self) -> usize {
@@ -213,6 +222,18 @@ impl Hub {
         self.failed = None;
         self.state = State::Ready(backend);
         self.wants_start = false;
+    }
+
+    /// Drops this link and any attempt in flight, and dials as `next` does
+    /// from now on. A test's stand-in keeps its own dial, so no test reaches a
+    /// real host.
+    pub(super) fn redial(&mut self, next: Self) {
+        #[cfg(not(test))]
+        {
+            self.join = next.join;
+        }
+        self.retry = next.retry;
+        self.forget();
     }
 
     /// Forgets the last attempt and its outcome, so the next ask dials anew,

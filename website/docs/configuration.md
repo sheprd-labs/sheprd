@@ -50,6 +50,8 @@ A search box above them finds any row. **General** lists every optional `[featur
 
 Each row is tagged with the app that reads it. **Sheprd** rows are saved in `config-gpui.local.toml`. **Herdr** rows are saved in Herdr's shared `config.toml`, so Herdr's terminal client follows them too. Saves happen automatically, keep your comments and unrelated keys, and never block the window. Theme and sidebar layout choices are the exception: you can browse them live, and only the final choice is saved when Settings closes.
 
+A few settings are yours alone to grant. The `[teleport]` keys, which let agents [move worktrees by themselves](teleport.md#automatic-moves), change only here or in the file: `sheprd config set` and `unset` refuse them.
+
 ## Live reload
 
 Saving `config-gpui.local.toml` reloads every open Sheprd window, usually within half a second. Font, size, theme and layout changes apply together. Changes to Herdr's shared `config.toml` are picked up as well.
@@ -57,12 +59,16 @@ Saving `config-gpui.local.toml` reloads every open Sheprd window, usually within
 You can also change settings from a terminal. `sheprd config` edits `config-gpui.local.toml` while keeping its comments, refuses a value that would not load, and works whether or not the app is running:
 
 ```sh
+sheprd config list
+sheprd config search terminal font
 sheprd config get focus_follows_mouse
 sheprd config set focus_follows_mouse false
 sheprd config unset focus_follows_mouse
 sheprd config check
 sheprd config reload
 ```
+
+`config list` shows each setting’s description and current file value. `config search` matches all your words against names and descriptions, ignoring case. Both accept `--json`. An unset setting can still have a built-in default. Credential fields are masked.
 
 `config check` reports invalid settings, and `config reload` rereads both Herdr's config and Sheprd's. See [Command line](cli.md).
 

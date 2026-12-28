@@ -15,6 +15,7 @@
 // i18n: migrated
 
 mod actions;
+pub(super) mod cap;
 mod chat_runs;
 mod clean;
 mod dialog;
@@ -22,7 +23,7 @@ pub(crate) mod dispatch;
 pub(crate) mod droplets;
 mod error;
 mod fetch;
-mod format;
+pub(crate) mod format;
 mod hosts;
 mod install;
 mod list;
@@ -30,10 +31,12 @@ mod logs;
 mod model;
 mod notify;
 mod page;
+mod repos;
 mod samples;
 mod section;
 mod sync;
 mod timeline;
+mod webhooks;
 
 #[cfg(test)]
 mod tests;
@@ -53,6 +56,7 @@ pub(crate) use format::{bytes, now as unix_now, until as format_until};
 pub(crate) use hosts::{Machine, Wanted};
 pub(crate) use logs::{LogSource, LogSources};
 pub(crate) use model::{Look, find_run, run_look};
+pub(crate) use webhooks::{Link as WebhookLink, ago};
 
 use crate::{SheprdWindow, sidebar::ActivityPanel, teleport::Host};
 use gpui::{prelude::*, *};
@@ -147,15 +151,15 @@ impl HostState {
         self.task.is_some()
     }
 
-    /// Whether to start the host's daemon now: it lists scripts but none is
-    /// running, nothing else is under way, and no automatic start was tried
+    /// Whether to start the host's daemon now: it lists scripts, or
+    /// repositories whose webhooks it receives, but none is running, nothing else is under way, and no automatic start was tried
     /// in the last [`AUTOSTART_EVERY`].
     pub(crate) fn wants_daemon(&self, now: Instant) -> bool {
         let Some(status) = self.status() else {
             return false;
         };
         !status.daemon.running
-            && !status.scripts.is_empty()
+            && !(status.scripts.is_empty() && status.connected.is_empty())
             && self.busy.is_none()
             && self
                 .autostarted
@@ -257,8 +261,16 @@ pub(crate) struct Automations {
     pub(crate) list_hidden: bool,
     /// The one machine the timeline shows, or all.
     pub(crate) filter: Option<Machine>,
-    /// Selected target `(machine, repo)` in the Samples view.
-    pub(crate) sample_repo: Option<(Machine, String)>,
+    /// Whether the header's list of repositories automations run on is open.
+    pub(crate) repos_open: bool,
+    /// Daily token caps moved on the header's slider that the host has not
+    /// reported back yet.
+    pub(crate) cap_pending: HashMap<Machine, u64>,
+    /// Writes each host's moved cap once its slider rests.
+    cap_commit: HashMap<Machine, Task<()>>,
+    /// Set when a press on the button closed the open list, so the click
+    /// that follows does not open it again.
+    repos_closing: bool,
     /// Which built-in sample has its Luau script preview expanded.
     pub(crate) sample_expanded: Option<&'static str>,
     pub(crate) runs: HashMap<(Machine, i64), Loaded<RunDetail>>,
@@ -269,6 +281,8 @@ pub(crate) struct Automations {
     pub(crate) dialog: Option<Dialog>,
     /// What each chat's automations button chose and started.
     pub(crate) chats: chat_runs::ChatRuns,
+    /// What the Webhooks section read, and clicks on a webhook.
+    webhooks: webhooks::Webhooks,
     /// Active drag state for the Activity-Bar Pop-Out Droplet Drawer.
     pub(crate) droplet_drag: Option<DropletDrag>,
     /// `(machine, filename, hash)` triples already auto-synced this session.
@@ -353,6 +367,7 @@ impl Automations {
         for host in &mut self.hosts {
             host.last = None;
         }
+        self.webhooks.refresh();
     }
 
     /// Keeps the machines the window reaches now, in its order, keeping
@@ -407,6 +422,12 @@ impl Automations {
         result: Result<Status, Error>,
         at: SystemTime,
     ) -> Vec<notify::Notice> {
+        // A moved cap shows until the host reports it back.
+        if let Ok(status) = &result
+            && self.cap_pending.get(machine) == Some(&status.caps.max_tokens_per_day)
+        {
+            self.cap_pending.remove(machine);
+        }
         let Some(host) = self.host_mut(machine) else {
             return Vec::new();
         };
@@ -502,7 +523,10 @@ impl SheprdWindow {
             cx.notify();
         }
         self.read_local_automate_version(cx);
-        let shown = self.activity_section() == Some(ActivityPanel::Automations);
+        let section = self.activity_section();
+        let webhooks = section == Some(ActivityPanel::Webhooks);
+        // Webhooks draws the same reads.
+        let shown = webhooks || section == Some(ActivityPanel::Automations);
         if shown && !self.automations.shown {
             self.automations.recheck_missing();
         }
@@ -518,6 +542,9 @@ impl SheprdWindow {
             .collect();
         for machine in due {
             self.read_automation_host(&machine, cx);
+        }
+        if webhooks {
+            self.read_automation_webhooks(cx);
         }
         self.maybe_auto_sync_personal(cx);
         self.poll_chat_automation_runs(cx);
@@ -651,6 +678,7 @@ impl SheprdWindow {
                 self.read_automation_run(machine, *run, cx);
             }
         }
+        self.automations.webhooks.asking = None;
         self.automations.opened = Some(opened);
         self.automations.page_scroll.set_offset(Point::default());
         cx.notify();

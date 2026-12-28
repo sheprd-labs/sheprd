@@ -41,7 +41,12 @@ data class Transcript(
     val plan: List<PlanEntry> = emptyList(),
     @SerialName("pull_requests") val pullRequests: List<ChatPullRequest> = emptyList(),
     val queued: List<Queued> = emptyList(),
+    @SerialName("prompt_delivery_v1") val promptDelivery: Boolean = false,
+    /** Runs the person's commands without the agent ([ChatCommand.RunCommand]). */
+    @SerialName("runs_commands") val runsCommands: Boolean = false,
     @SerialName("read_only") val readOnly: Boolean = false,
+    /** The service that owns the conversation, such as `t3_code`, when it runs apart from the chat's agent. */
+    val service: String? = null,
     val session: SessionInfo? = null,
     val status: TranscriptStatus = TranscriptStatus.Starting,
     val truncated: Boolean = false,
@@ -50,6 +55,22 @@ data class Transcript(
 ) {
     val answering: Boolean get() = status == TranscriptStatus.Working || turn != null
     val runningActivities: Int get() = activities.count { it.isRunning }
+
+    /**
+     * What the chat runs on, as its session sheet says it: the service owning
+     * the conversation on the terminal [backend] its pane runs on, such as
+     * `T3 Code on Herdr 2`, either alone, or null when neither is known.
+     */
+    fun runsOn(backend: String?): String? {
+        val service = when (service) {
+            "t3_code" -> "T3 Code"
+            else -> null
+        }
+        return when {
+            service != null && backend != null -> "$service on $backend"
+            else -> service ?: backend
+        }
+    }
 
     val changedFiles: List<ChangedText>
         get() {
@@ -246,7 +267,14 @@ data class Queued(
     val attachments: List<Attachment> = emptyList(),
     val held: Boolean = false,
     val steered: Boolean = false,
+    @SerialName("edit_token") val editToken: String? = null,
+    /** Who wrote it, for a guest's prompt the person allowed. */
+    val guest: Guest? = null,
 )
+
+/** Someone else whose prompt the person allowed, and the tool that relayed it. */
+@Serializable
+data class Guest(val name: String, val tool: String)
 
 @Serializable
 data class Attachment(val path: String)
@@ -301,7 +329,7 @@ data class Entry(
 @Serializable(with = EntryKind.Serializer::class)
 sealed class EntryKind {
     @Serializable
-    data class User(val text: String, val files: Int = 0) : EntryKind()
+    data class User(val text: String, val files: Int = 0, val guest: Guest? = null) : EntryKind()
 
     @Serializable
     data class Agent(val text: String) : EntryKind()
@@ -333,6 +361,8 @@ sealed class EntryKind {
         @SerialName("duration_ms") val durationMs: Long,
         val end: TurnEnd,
         val tokens: Tokens? = null,
+        @SerialName("ended_ms") val endedMs: Long? = null,
+        val patch: String? = null,
     ) : EntryKind()
 
     @Serializable
@@ -520,6 +550,7 @@ data class AskedQuestion(
     val multiple: Boolean = false,
     val options: List<Option> = emptyList(),
     val text: String,
+    @SerialName("file_token") val fileToken: String? = null,
 ) {
     @Serializable
     data class Option(

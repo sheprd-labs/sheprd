@@ -9,8 +9,7 @@ use {
     crate::browser::{TabId, Zoom},
     gpui::{
         App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-        InspectorElementId, IntoElement, LayoutId, MouseDownEvent, Pixels, Size, Style, Window,
-        point, px,
+        InspectorElementId, LayoutId, MouseDownEvent, Pixels, Size, Style, Window, point, px,
     },
     std::{
         cell::{Cell, RefCell},
@@ -29,7 +28,7 @@ enum Surface {
     #[cfg(target_os = "linux")]
     Closed,
     #[cfg(target_os = "macos")]
-    Machine(objc2::rc::Retained<objc2_virtualization::VZVirtualMachineView>),
+    Machine(crate::machine::View),
 }
 
 /// One tab's native page.
@@ -94,10 +93,7 @@ impl Page {
 
     /// Takes over a machine's display, as [`Self::new`] does a web view.
     #[cfg(target_os = "macos")]
-    pub(crate) fn machine(
-        view: objc2::rc::Retained<objc2_virtualization::VZVirtualMachineView>,
-        window: &Window,
-    ) -> crate::Result<Self> {
+    pub(crate) fn machine(view: crate::machine::View, window: &Window) -> crate::Result<Self> {
         let native = objc2::rc::Retained::into_super(view.clone());
         native.setHidden(true);
         let router = crate::browser::stacking::stack(native, window)?;
@@ -141,6 +137,11 @@ impl Page {
             #[cfg(target_os = "macos")]
             Surface::Machine(view) => view.setHidden(!visible),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_phone_control(&self, active: bool) {
+        self.router.set_phone_control(active);
     }
 
     pub(crate) fn show(&self) {
@@ -336,14 +337,6 @@ pub(crate) struct PageElement {
 impl PageElement {
     pub(crate) fn new(id: TabId, page: Rc<Page>, drawn: Drawn) -> Self {
         Self { id, page, drawn }
-    }
-}
-
-impl IntoElement for PageElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

@@ -145,6 +145,8 @@ pub struct ChatReviews {
     pub findings: Vec<ChatReviewFinding>,
     pub review_findings: Vec<ChatReviewFinding>,
     pub security_findings: Vec<ChatReviewFinding>,
+    /// Resolved on the chat's own pull requests, shown folded.
+    pub resolved_findings: Vec<ChatReviewFinding>,
 }
 
 /// One review service in a chat's review.
@@ -210,10 +212,13 @@ pub struct ChatLabels {
     pub review_issues: String,
     pub review_open_count: String,
     pub review_footer: String,
+    pub review_fix_all: String,
     pub review_refresh: String,
     pub review_trigger: String,
     pub review_triggering: String,
     pub review_more: String,
+    /// `N resolved`, the fold over `resolved_findings`.
+    pub review_resolved: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,6 +497,10 @@ fn chat_table(lua: &Lua, chat: &Chat) -> mlua::Result<Table> {
             "security_findings",
             list(lua, &reviews.security_findings, chat_review_finding)?,
         )?;
+        g.raw_set(
+            "resolved_findings",
+            list(lua, &reviews.resolved_findings, chat_review_finding)?,
+        )?;
         let g = frozen(g);
         table.raw_set("reviews", g.clone())?;
         // The name mods knew before review services.
@@ -582,6 +591,7 @@ fn chat_labels(lua: &Lua, labels: &ChatLabels) -> mlua::Result<Table> {
     table.raw_set("monitors_more", labels.monitors_more.as_str())?;
     table.raw_set("tasks_more", labels.tasks_more.as_str())?;
     table.raw_set("changed_more", labels.changed_more.as_str())?;
+    table.raw_set("review_fix_all", labels.review_fix_all.as_str())?;
     // Each review label also under its name from before review services.
     for (key, value) in [
         ("issues", &labels.review_issues),
@@ -591,6 +601,7 @@ fn chat_labels(lua: &Lua, labels: &ChatLabels) -> mlua::Result<Table> {
         ("trigger", &labels.review_trigger),
         ("triggering", &labels.review_triggering),
         ("more", &labels.review_more),
+        ("resolved", &labels.review_resolved),
     ] {
         table.raw_set(format!("review_{key}"), value.as_str())?;
         table.raw_set(format!("greptile_{key}"), value.as_str())?;

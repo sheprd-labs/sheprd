@@ -10,6 +10,15 @@ use sheprd_chat_protocol::EntryId;
 use std::time::Instant;
 
 impl ChatPane {
+    /// Takes an observed chat's status from its daemon. The list keys follow
+    /// the status (an agent message still being written is prepared apart),
+    /// so a change refreshes the view on its next shown poll.
+    pub(crate) fn set_observed_status(&mut self, status: sheprd_chat_protocol::Status) -> bool {
+        let changed = self.session.set_observed_status(status);
+        self.view_stale |= changed;
+        changed
+    }
+
     /// Brings the list and the prepared bodies up to the transcript.
     pub(super) fn sync_view(&mut self) {
         let started = Instant::now();
@@ -70,6 +79,14 @@ impl ChatPane {
         let entries = &self.session.transcript().entries;
         self.expanded
             .retain(|id| entries.binary_search_by_key(id, |entry| entry.id).is_ok());
+        let entries = &self.session.transcript().entries;
+        let redrawn = self
+            .updates
+            .sync(entries, &self.list_keys, &mut self.expanded);
+        // A list started over has measured no row yet.
+        if !history {
+            redrawn.into_iter().for_each(|id| self.remeasure(id));
+        }
         let text_started = Instant::now();
         self.refresh_text();
         let text_ms = crate::chat::millis_since(text_started);
@@ -114,6 +131,13 @@ impl ChatPane {
         }
     }
 
+    /// Only pair directives with the revisions their bodies were prepared for.
+    /// A hidden pane can be several snapshots ahead of its view.
+    pub(crate) fn interaction_keys(&self) -> Option<&[(EntryId, u64)]> {
+        (!self.view_stale && self.list_snapshots == self.session.snapshots())
+            .then_some(&self.list_keys)
+    }
+
     /// How many rows the list has, and the last one's version: what changes
     /// as entries come and grow.
     pub(crate) fn revision(&self) -> (usize, Option<(EntryId, u64)>) {
@@ -122,7 +146,10 @@ impl ChatPane {
 
     /// Redraws one entry, such as a thought folding open.
     pub(crate) fn remeasure(&self, id: EntryId) {
-        if let Some(index) = self.list_keys.iter().position(|(entry, _)| *entry == id) {
+        if let Ok(index) = self
+            .list_keys
+            .binary_search_by_key(&id, |(entry, _)| *entry)
+        {
             glide::splice_in_place(&self.list, index..index + 1, 1);
         }
     }
@@ -161,12 +188,37 @@ impl ChatPane {
     /// folding a card changes what can be selected without changing it. Only
     /// entries whose visible content changed are reprojected.
     pub(crate) fn refresh_text(&mut self) {
-        self.prepared.set_inspected_tool(self.tool_pane.inspected);
+        self.prepared
+            .set_folds(self.tool_pane.inspected, self.updates.hidden());
         self.prepared.set_expanded(&self.expanded);
         self.prepared
             .set_diagram_sources(self.code.diagram_sources());
         self.prepared
             .update(self.session.transcript(), &self.list_keys);
         self.selection.validate(self.prepared.text());
+    }
+}
+
+impl super::Chats {
+    /// Moves each visible list a frame's step toward its end while it follows a
+    /// reply, or with `smooth` off all the way there, and says whether to
+    /// draw another frame.
+    pub(crate) fn glide(&mut self, now: Instant, smooth: bool) -> bool {
+        let mut more = false;
+        for pane in &mut self.panes {
+            // Hidden lists get no layout to settle a scroll. They must not
+            // schedule another window frame or consume a burst of new rows.
+            if pane.stream_priority != sheprd_chat_protocol::mux::Priority::High
+                || self.raw.contains(&pane.target)
+            {
+                continue;
+            }
+            if pane.selection.is_selecting() {
+                more |= pane.tick_text_drag(now);
+            } else if pane.selection.is_empty() {
+                more |= pane.glide.tick(&pane.list, now, smooth);
+            }
+        }
+        more
     }
 }

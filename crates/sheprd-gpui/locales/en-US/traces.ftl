@@ -5,6 +5,7 @@
 traces-title = Traces
 traces-subtitle = Agent sessions across your connected computers, kept here for offline access
 traces-search = Search sessions, folders, branches, models
+traces-disabled = Traces is off. Set traces.enabled to true to index agent sessions.
 traces-starting = Reading agent sessions…
 traces-failed = Traces could not read agent sessions: { $error }
 traces-none = No sessions match. Widen the range or clear the search.
@@ -96,3 +97,24 @@ traces-overlap-rule = Daily peak. Each session counts for 15 minutes after a rep
 traces-overlap-selection = Sessions active at { $time }
 traces-overlap-clear = Show all sessions
 traces-overlap-agent = { $count } { $agent }
+
+# Live virtual pods
+traces-pods-title = Virtual pods
+traces-pods-short = Pods
+traces-pods-open = View all pods
+traces-pods-subtitle = Sheprd groups recent work across connected hosts. Each agent keeps its own branch.
+traces-pods-all = All
+traces-pods-overlap = Overlap
+traces-pods-checkouts = Worktrees
+traces-pods-empty = No active pods yet. When two chats share a checkout or work on the same file, their activity will appear here.
+traces-pods-filter-empty = No pods match this filter.
+traces-pods-footnote = From attached chats and their peers over the last 15 minutes. Remote updates can lag. Check the diff before committing.
+traces-pods-symbol = Same symbol
+traces-pods-worktree = Shared checkout
+traces-pods-file = Shared file
+traces-pods-members = { $count } agents
+traces-pods-expand = Show
+traces-pods-collapse = Hide
+traces-pods-open-chat = Open chat
+traces-pods-peer = Peer report
+traces-pods-chat-gone = This chat disconnected. Its pod will refresh automatically.

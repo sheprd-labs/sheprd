@@ -6,11 +6,13 @@
 mod about;
 mod accessibility;
 mod actions;
+mod agent_answers;
 mod agent_favorites;
 mod agent_guidance;
 mod agent_interactions;
 mod agent_notes;
 mod agent_read;
+mod agent_rows;
 mod agent_skill;
 mod ago;
 mod announcements;
@@ -25,15 +27,18 @@ mod aux_window;
 mod avatars;
 mod backdrop;
 mod bell;
+mod bots;
 mod browser;
 mod bundled;
 mod caffeine;
 mod capacity;
 mod caption;
 mod caret;
+mod changelog;
 mod changes_panel;
 mod chat;
 mod cli;
+mod cli_updater;
 mod close_modal;
 // `cloud` is the machinery every provider shares; alone it offers nothing to add.
 #[cfg(all(
@@ -100,7 +105,9 @@ mod host_setup;
 mod i18n;
 mod icon_font_notice;
 mod icons;
+mod inbox;
 mod input;
+mod instance;
 mod integrations;
 #[cfg(windows)]
 mod jump_list;
@@ -140,6 +147,8 @@ mod navigation;
 mod network_quality;
 mod notification_mutes;
 mod notifications;
+mod nudges;
+mod opening;
 mod orchestrator;
 mod osc52;
 mod overview;
@@ -148,15 +157,22 @@ mod palette;
 mod pane_menu;
 mod pane_move;
 mod panel_resize;
+#[cfg(test)]
+mod path_extent;
 mod plugin_values;
+mod pods;
 mod port_forward;
 mod preferences;
 mod presentation;
 mod processes;
 mod progress;
 mod project_activity;
+mod project_size;
+#[cfg(feature = "prometheus")]
+mod prometheus;
 mod pull_request;
 mod px0;
+mod redraw;
 mod relay_sharing;
 mod release_notes;
 mod remote;
@@ -170,6 +186,7 @@ mod review;
 #[cfg(feature = "reviews")]
 mod reviews;
 mod scrollback;
+mod scrollbar;
 mod search_input;
 mod security;
 mod session_model;
@@ -207,9 +224,11 @@ mod toggles;
 mod tour;
 mod traces;
 mod truncate;
+mod uncommitted;
 mod update_panel;
 mod upload_chips;
 mod usage;
+mod vault;
 mod voice;
 mod wake;
 mod window;
@@ -234,6 +253,9 @@ mod test_executable;
 #[allow(unsafe_code)]
 #[path = "../../test-support/process.rs"]
 mod test_process;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/system_path.rs"]
+mod test_system_path;
 
 pub use error::{Error, Result};
 

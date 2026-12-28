@@ -5,21 +5,14 @@
 //! `sheprd_remote::work` without force, so a checkout that gained changes
 //! after the check stays. A removed checkout's kept workspace closes.
 
-use super::{ASK_DEFER, Action, Candidate, Ledger, Probe, RETRY, SCAN, decide_status, probe_on};
+use super::{ASK_DEFER, Action, Candidate, Ledger, Probe, RETRY, SCAN};
 use crate::{
     SheprdWindow,
     pull_request::{Input, PullRequest, State},
 };
 use gpui::{Context, Window};
 use sheprd_session::{Keeper, Workspace};
-use std::{
-    sync::{
-        Arc,
-        atomic::AtomicBool,
-        mpsc::{self, TryRecvError},
-    },
-    time::Instant,
-};
+use std::time::Instant;
 
 /// The cleanup's state for kept workspaces, which outlives Herdr 1's
 /// connection: their IDs are the app's own.
@@ -66,19 +59,29 @@ pub(crate) fn kept_candidates<'a, R: std::ops::Deref<Target = PullRequest>>(
     workspaces: &'a [Workspace],
     pull_request: impl Fn(&Input) -> Option<R> + 'a,
 ) -> impl Iterator<Item = Candidate> + 'a {
-    kept_candidates_on(workspaces, false, pull_request)
+    kept_candidates_on(workspaces, false, pull_request, |_, _| false)
 }
 
+/// Like [`super::candidates`], a checkout `protected` names by repository
+/// key and branch never qualifies.
 pub(super) fn kept_candidates_on<'a, R: std::ops::Deref<Target = PullRequest>>(
     workspaces: &'a [Workspace],
     remote: bool,
     pull_request: impl Fn(&Input) -> Option<R> + 'a,
+    protected: impl Fn(&str, &str) -> bool + 'a,
 ) -> impl Iterator<Item = Candidate> + 'a {
     workspaces.iter().filter_map(move |workspace| {
-        workspace
+        let tree = workspace
             .worktree
             .as_ref()
             .filter(|tree| tree.linked && workspace.keeper == Keeper::App)?;
+        if workspace
+            .branch
+            .as_deref()
+            .is_some_and(|branch| protected(&tree.key, branch))
+        {
+            return None;
+        }
         let mut input = crate::pull_request::kept_input(workspace, remote)?;
         let pr = pull_request(&input).filter(|pr| pr.state == State::Merged)?;
         // The PR cache is keyed by repository and branch, but the probe
@@ -149,9 +152,13 @@ impl SheprdWindow {
         };
         let cache = &self.menu.pr_cache;
         let cleanup = &self.merged_cleanup;
-        let found = kept_candidates_on(&workspaces, self.selected_is_remote(), |input| {
-            cache.peek_input(&view, input)
-        })
+        let protected = self.cleanup_protection(self.selected_endpoint, cx);
+        let found = kept_candidates_on(
+            &workspaces,
+            self.selected_is_remote(),
+            |input| cache.peek_input(&view, input),
+            protected,
+        )
         .find(|candidate| {
             !cleanup.kept.ledger.waiting(candidate, now) && !cleanup.handled(candidate)
         });
@@ -159,32 +166,18 @@ impl SheprdWindow {
         let Some(candidate) = found else {
             return;
         };
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let (input, cancellation) = (candidate.input.clone(), cancelled.clone());
-        cx.background_executor()
-            .spawn(async move {
-                let _ = sender.send(probe_on(&target, &input, &cancellation));
-            })
-            .detach();
-        self.merged_cleanup.kept.probe = Some(Probe {
-            candidate,
-            receiver,
-            cancelled,
-        });
+        self.merged_cleanup.kept.probe = Some(self.start_removal_probe(candidate, target, cx));
     }
 
     fn finish_kept_merged_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = match self
+        let Some(result) = self
             .merged_cleanup
             .kept
             .probe
             .as_ref()
-            .map(|probe| probe.receiver.try_recv())
-        {
-            Some(Ok(result)) => result,
-            Some(Err(TryRecvError::Empty)) | None => return,
-            Some(Err(TryRecvError::Disconnected)) => Err(crate::Error::StaleWorkspace),
+            .and_then(Probe::poll)
+        else {
+            return;
         };
         let Some(probe) = self.merged_cleanup.kept.probe.take() else {
             return;
@@ -199,9 +192,13 @@ impl SheprdWindow {
             return;
         };
         let cache = &self.menu.pr_cache;
-        let current = kept_candidates_on(&workspaces, self.selected_is_remote(), |input| {
-            cache.peek_input(&view, input)
-        })
+        let protected = self.cleanup_protection(self.selected_endpoint, cx);
+        let current = kept_candidates_on(
+            &workspaces,
+            self.selected_is_remote(),
+            |input| cache.peek_input(&view, input),
+            protected,
+        )
         .any(|c| c == candidate);
         let workspace = workspaces
             .iter()
@@ -223,7 +220,7 @@ impl SheprdWindow {
         // A sweep was confirmed already, so even the one in front goes.
         let focused = self.kept_in_front() == Some(candidate.workspace.as_str())
             && self.merged_cleanup.sweep.is_none();
-        match decide_status(&candidate, &report, workspace.status, focused) {
+        match self.merged_decision(&candidate, &report, workspace.status, focused, cx) {
             Err(skip) => {
                 tracing::debug!(?skip, "Merged kept worktree kept");
                 self.merged_cleanup.skipped(&candidate);
@@ -235,11 +232,11 @@ impl SheprdWindow {
                     self.merged_cleanup.kept.next_scan = Some(now + ASK_DEFER);
                     return;
                 }
-                self.ask_merged_removal(&candidate.workspace, candidate.number, window, cx);
+                self.ask_merged_removal(&candidate, window, cx);
                 self.merged_cleanup.kept.ledger.settle(candidate, None);
             }
             Ok(Action::Remove) => {
-                let (id, path) = (workspace.id.clone(), workspace.cwd.clone());
+                let (id, path) = (workspace.id.clone(), report.checkout);
                 // A removal that is refused, such as for files that appeared
                 // after the check, is tried again later, never with force.
                 self.merged_cleanup

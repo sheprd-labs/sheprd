@@ -10,7 +10,16 @@
 //! - `sheprd://notification?tag=TAG`: the notification that was clicked;
 //! - `sheprd://relay?endpoint=ENDPOINT&token=TOKEN`: a private relay and its
 //!   listen token, from sheprd.org/relay once it deployed one, offered in
-//!   Settings for the user to add.
+//!   Settings for the user to add;
+//! - `sheprd://mcp?server=ID`: an MCP server to show in Settings, from the
+//!   page a browser sign-in ends on. It claims no result and starts nothing:
+//!   the app already knows how the sign-in went;
+//! - `sheprd://share?link=LINK`: a session someone shared, from its page's
+//!   Continue in Sheprd button. `LINK` is the page's `https://…/share/#…`
+//!   link, whose fragment is the secret that admits a guest, so it is never
+//!   logged or shown. Following it opens a sheet that reads the session and
+//!   asks before starting a chat; nothing is sent to an agent until the user
+//!   sends the draft the chat opens with.
 //!
 //! Nothing else: no other parts, no unknown or repeated parameters, bounded
 //! lengths, and no control characters. A link names something to show; it
@@ -18,8 +27,13 @@
 //! relay is only added once the user clicks Add.
 
 pub(crate) mod follow;
+#[cfg(any(test, windows, target_os = "linux"))]
+pub(crate) mod handoff;
+mod share;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use share::ShareLink;
 
 use crate::remote::relay_token::ListenToken;
 use std::path::{Path, PathBuf};
@@ -29,6 +43,11 @@ pub(crate) const SCHEME: &str = "sheprd";
 const SCHEMES: &[&str] = &[SCHEME, "herdr-gpui"];
 /// Bytes in a whole link. Browsers allow far more; nothing here needs it.
 const MAX_LINK: usize = 4096;
+/// Bytes in a whole `share` link: a share link of up to
+/// [`MAX_LINK_BYTES`](sheprd_chat_protocol::sharing::admission::MAX_LINK_BYTES)
+/// carries its sealed envelope in the fragment, and percent-encoding can
+/// triple it.
+const MAX_SHARE: usize = 3 * sheprd_chat_protocol::sharing::admission::MAX_LINK_BYTES + 64;
 const MAX_PATH: usize = 1024;
 const MAX_DEVICE: usize = 256;
 const MAX_TAG: usize = 512;
@@ -49,6 +68,15 @@ pub(crate) enum Link {
     Relay {
         relay: String,
         token: ListenToken,
+    },
+    /// The record of an MCP server to show in Settings.
+    #[cfg(feature = "mcp")]
+    Mcp {
+        server: uuid::Uuid,
+    },
+    /// A shared session's page, to continue it in a new chat.
+    Share {
+        link: ShareLink,
     },
 }
 
@@ -80,6 +108,11 @@ pub(crate) enum Error {
     Relay,
     #[error("the link's listen token is not one")]
     Token,
+    #[cfg(feature = "mcp")]
+    #[error("the link's server is not a server ID")]
+    Server,
+    #[error("the link's shared session link is not one")]
+    Share,
 }
 
 /// Whether a command-line argument is a link rather than an option, so a
@@ -95,12 +128,16 @@ pub(crate) fn is_link(argument: &std::ffi::OsStr) -> bool {
 
 impl Link {
     pub(crate) fn parse(text: &str) -> Result<Self, Error> {
-        if text.len() > MAX_LINK {
+        if text.len() > MAX_SHARE {
             return Err(Error::TooLong);
         }
         let url = Url::parse(text).map_err(Error::Malformed)?;
         if !SCHEMES.contains(&url.scheme()) {
             return Err(Error::Scheme);
+        }
+        // Only a share link carries a sealed envelope; the others stay short.
+        if text.len() > MAX_LINK && url.host_str() != Some("share") {
+            return Err(Error::TooLong);
         }
         if !url.username().is_empty()
             || url.password().is_some()
@@ -111,7 +148,11 @@ impl Link {
             return Err(Error::UnexpectedPart);
         }
         let action = url.host_str().unwrap_or_default();
-        if !matches!(action, "open" | "device" | "notification" | "relay") {
+        if !matches!(
+            action,
+            "open" | "device" | "notification" | "relay" | "share"
+        ) && !(cfg!(feature = "mcp") && action == "mcp")
+        {
             return Err(Error::UnknownAction(crate::notifications::safe_text(
                 action, 64,
             )));
@@ -159,6 +200,22 @@ impl Link {
                     ListenToken::parse(&parameters.take("token")?).map_err(|_| Error::Token)?;
                 Ok(Self::Relay { relay, token })
             }
+            #[cfg(feature = "mcp")]
+            "mcp" => {
+                parameters.only(&["server"])?;
+                let text = parameters.take("server")?;
+                let server = uuid::Uuid::parse_str(&text).map_err(|_| Error::Server)?;
+                // Only the form the app itself writes.
+                if server.to_string() != text {
+                    return Err(Error::Server);
+                }
+                Ok(Self::Mcp { server })
+            }
+            "share" => {
+                parameters.only(&["link"])?;
+                let link = ShareLink::parse(&parameters.take("link")?).ok_or(Error::Share)?;
+                Ok(Self::Share { link })
+            }
             other => Err(Error::UnknownAction(crate::notifications::safe_text(
                 other, 64,
             ))),
@@ -186,6 +243,15 @@ impl Link {
                 query.append_pair("token", token.expose());
                 "relay"
             }
+            #[cfg(feature = "mcp")]
+            Self::Mcp { server } => {
+                query.append_pair("server", &server.to_string());
+                "mcp"
+            }
+            Self::Share { link } => {
+                query.append_pair("link", link.expose());
+                "share"
+            }
         };
         let query = query.finish();
         format!("{SCHEME}://{action}?{query}")
@@ -196,7 +262,7 @@ impl Link {
 #[derive(Default)]
 struct Parameters(Vec<(&'static str, String)>);
 
-const KEYS: &[&str] = &["endpoint", "id", "path", "tag", "token"];
+const KEYS: &[&str] = &["endpoint", "id", "link", "path", "server", "tag", "token"];
 
 impl Parameters {
     fn add(&mut self, key: &str, value: String) -> Result<(), Error> {

@@ -6,6 +6,9 @@ use super::{Args, CliError, Sound, Switch, duration, switch, unknown};
 pub enum ConfigCommand {
     /// Where the settings files are.
     Path,
+    /// Settings with descriptions and their current file values.
+    List,
+    Search(String),
     /// A setting's value, by its dotted key.
     Get(String),
     /// Change a setting in the local overrides file; the app picks it up.
@@ -57,12 +60,21 @@ pub enum SoundCommand {
     Play(Sound),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateCommand {
     Check,
-    /// `confirmed` only from another Sheprd that asked its user first.
+    /// Local coding agent CLI auto-updater status or immediate run.
+    Clis {
+        run: bool,
+        agent: Option<String>,
+    },
+    /// `confirmed` only from another Sheprd that asked its user first;
+    /// `password_stdin` when that user also typed this computer's password,
+    /// and `remember` when they asked it not to be needed again.
     Install {
         confirmed: bool,
+        password_stdin: bool,
+        remember: bool,
     },
     Status,
 }
@@ -92,6 +104,17 @@ pub(super) fn config(args: &mut Args) -> Result<ConfigCommand, CliError> {
     };
     Ok(match verb.to_str() {
         Some("path") => ConfigCommand::Path,
+        Some("list") => ConfigCommand::List,
+        Some("search") => {
+            let query = args.words()?.ok_or(CliError::MissingArgument {
+                command: "config search",
+                what: "QUERY",
+            })?;
+            if query.trim().is_empty() {
+                return Err(CliError::InvalidValue("QUERY"));
+            }
+            ConfigCommand::Search(query)
+        }
         Some("get") => ConfigCommand::Get(key(args.required_text("KEY")?)?),
         Some("set") => ConfigCommand::Set {
             key: key(args.required_text("KEY")?)?,
@@ -177,8 +200,49 @@ pub(super) fn update(args: &mut Args) -> Result<UpdateCommand, CliError> {
     Ok(match verb.to_str() {
         Some("status") => UpdateCommand::Status,
         Some("check") => UpdateCommand::Check,
-        Some("install") => UpdateCommand::Install {
-            confirmed: args.flag("--confirmed"),
+        Some("install") => {
+            let confirmed = args.flag("--confirmed");
+            let password_stdin = args.flag("--password-stdin");
+            let remember = args.flag("--remember-password");
+            // A password only ever comes with a confirmation from another
+            // Sheprd, and is only remembered when one comes.
+            if password_stdin && !confirmed {
+                return Err(CliError::MissingArgument {
+                    command: "--password-stdin",
+                    what: "--confirmed",
+                });
+            }
+            if remember && !password_stdin {
+                return Err(CliError::MissingArgument {
+                    command: "--remember-password",
+                    what: "--password-stdin",
+                });
+            }
+            UpdateCommand::Install {
+                confirmed,
+                password_stdin,
+                remember,
+            }
+        }
+        Some("clis") => match args.verb() {
+            None => UpdateCommand::Clis {
+                run: false,
+                agent: None,
+            },
+            Some(sub) if sub == "status" => UpdateCommand::Clis {
+                run: false,
+                agent: None,
+            },
+            Some(sub) if sub == "run" => {
+                let agent = args.optional_text()?;
+                if let Some(ref name) = agent
+                    && name.parse::<sheprd_chat_protocol::Agent>().is_err()
+                {
+                    return Err(CliError::InvalidValue("AGENT"));
+                }
+                UpdateCommand::Clis { run: true, agent }
+            }
+            Some(other) => return Err(unknown("update clis", other)),
         },
         _ => return Err(unknown("update", verb)),
     })
