@@ -103,6 +103,16 @@ fn read_pull(number: u64, title: &str, state: State) -> crate::pull_request::Pul
     read
 }
 
+/// Ends a read of `number` that found it open.
+fn read_open(view: &Entity<SheprdWindow>, number: u64, cx: &mut VisualTestContext) {
+    let found = read_pull(number, &format!("Change {number}"), State::Open);
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.finish_read(Reader::Sidebar, &url(number), Some(found));
+        })
+    });
+}
+
 /// A window whose workspace `w0` is in front, with a chat in `w0` listing
 /// `first`, another in `w0` listing `second`, and one in `w1` listing #999.
 fn open(
@@ -166,8 +176,34 @@ fn window_of(
     view
 }
 
-/// [`open_with`], with the chats to attach given as they are.
+/// [`open_with`], with the chats to attach given as they are, and each
+/// pull request they list read as open.
 fn open_listing(
+    cx: &mut TestAppContext,
+    mode: LayoutMode,
+    size_px: (f32, f32),
+    listing: Vec<(Target, Vec<PullRequest>)>,
+    activity_bar: bool,
+) -> (
+    Entity<SheprdWindow>,
+    &mut VisualTestContext,
+    Vec<AttachedGuard>,
+) {
+    let listed: Vec<u64> = listing
+        .iter()
+        .flat_map(|(_, pulls)| pulls.iter().map(|pull| pull.number))
+        .collect();
+    let (view, cx, guards) = open_unread(cx, mode, size_px, listing, activity_bar);
+    for number in listed {
+        read_open(&view, number, cx);
+    }
+    draw(cx);
+    (view, cx, guards)
+}
+
+/// [`open_listing`] before any read: nothing knows the state of what the
+/// chats list.
+fn open_unread(
     cx: &mut TestAppContext,
     mode: LayoutMode,
     size_px: (f32, f32),
@@ -386,8 +422,8 @@ fn a_row_with_no_status_opens_the_pull_request_page(cx: &mut TestAppContext) {
         vec![101],
         Vec::new(),
     );
-    // Nothing lists it in the app: the row, like the rail's, shows only the
-    // number and the repository, with no check mark and no reviewer line.
+    // The Pull requests page does not list it: the row, from a read, shows
+    // the number and the title, with no check mark and no reviewer line.
     assert!(cx.debug_bounds("pull-request-checks-0").is_none());
     assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
     let row = cx.debug_bounds("pull-request-0").unwrap();
@@ -520,6 +556,7 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
     assert_eq!(rows(cx), 1);
     let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
     let before = cx.update(|_, cx| sidebar.read(cx).renders);
+    read_open(&view, 102, cx);
     guards[0].add_pull_request(pull(102));
     // The chat's update, the window's hook for it, then the frame that
     // follows: a plain draw, which reuses the cached sidebar unless it was
@@ -733,3 +770,4 @@ fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext)
 }
 
 mod follow;
+mod unknown;

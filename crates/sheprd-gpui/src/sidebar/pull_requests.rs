@@ -3,7 +3,8 @@
 //! with its number, title and where it stands. This file reads what the
 //! window already holds and prepares rows; `render` draws them, in the look
 //! every layout shares. What no page or lookup knows of a pull request, the
-//! section reads from GitHub itself.
+//! section reads from GitHub itself; until something knows its state, such
+//! as in a repository the account cannot read, it has no row.
 
 mod render;
 #[cfg(test)]
@@ -53,8 +54,8 @@ pub(super) enum Standing {
     Merged,
     Draft,
     Closed,
-    /// Sheprd has no status for it; the tone is what a lookup of its
-    /// branch gave, as the chat rail colors it.
+    /// Open, with no review status listed for it; the tone is what a lookup
+    /// of its branch or a read of it gave, as the chat rail colors it.
     Plain(Option<Tone>),
 }
 
@@ -65,7 +66,7 @@ pub(super) struct Row {
     pub(super) repo: String,
     pub(super) url: String,
     /// What a page, a lookup or a read knows as its title; the row shows
-    /// the repository until one of them does.
+    /// the repository when that is empty.
     pub(super) title: Option<String>,
     pub(super) standing: Standing,
     /// The Pull requests page's key for it, when that page lists it.
@@ -73,7 +74,7 @@ pub(super) struct Row {
 }
 
 impl Row {
-    /// Whether the section lists it: open or a draft, or not known yet.
+    /// Whether the section lists it: open or a draft.
     pub(super) fn open(&self) -> bool {
         !matches!(self.standing, Standing::Merged | Standing::Closed)
     }
@@ -129,50 +130,44 @@ fn standing(state: &str, status: Option<&PrStatus>) -> Standing {
 }
 
 /// Where a pull request read from GitHub stands: its lifecycle, else the
-/// tone its checks and reviews give.
-fn read_standing(read: &Read) -> Standing {
-    match read.state {
+/// tone its checks and reviews give. `None` when the read does not say.
+fn read_standing(read: &Read) -> Option<Standing> {
+    Some(match read.state {
         State::Merged => Standing::Merged,
         State::Closed => Standing::Closed,
         State::Open if read.is_draft => Standing::Draft,
         State::Open => Standing::Plain(Some(read.tone())),
-        State::Unknown => Standing::Plain(None),
-    }
+        State::Unknown => return None,
+    })
 }
 
 /// The row for `pull`: what the Pull requests page lists of it, else what
-/// a lookup of its branch or a read of it knows, else only its number and
-/// repository.
+/// a lookup of its branch or a read of it knows. `None` while nothing knows
+/// its state, so a pull request the account cannot read never counts as open.
 pub(super) fn row(
     pull: &PullRequest,
     listed: Option<(&Item, Option<&PrStatus>)>,
     read: Option<&Read>,
-) -> Row {
-    let base = Row {
+) -> Option<Row> {
+    let (title, standing, item) = match listed {
+        Some((item, status)) => (
+            &item.title,
+            standing(&item.state, status),
+            Some(item.key.canonical()),
+        ),
+        None => {
+            let read = read?;
+            (&read.title, read_standing(read)?, None)
+        }
+    };
+    Some(Row {
         number: pull.number,
         repo: safe_text(&pull.repo, MAX_TITLE),
         url: pull.url.clone(),
-        title: None,
-        standing: Standing::Plain(None),
-        item: None,
-    };
-    let title = |title: &str| Some(safe_text(title, MAX_TITLE)).filter(|title| !title.is_empty());
-    if let Some((item, status)) = listed {
-        return Row {
-            title: title(&item.title),
-            standing: standing(&item.state, status),
-            item: Some(item.key.canonical()),
-            ..base
-        };
-    }
-    match read {
-        Some(read) => Row {
-            title: title(&read.title),
-            standing: read_standing(read),
-            ..base
-        },
-        None => base,
-    }
+        title: Some(safe_text(title, MAX_TITLE)).filter(|title| !title.is_empty()),
+        standing,
+        item,
+    })
 }
 
 /// The section's pull requests in order, kept until what they come from
@@ -300,23 +295,29 @@ impl SheprdWindow {
         Rc::clone(&self.sidebar_pull_requests_list.borrow().pulls)
     }
 
-    /// Whether the section has pull requests to show for the workspace in
-    /// front, even while the activity bar is off.
+    /// Whether the workspace in front has pull requests for the section,
+    /// even while the activity bar is off. They may all lack a row, such as
+    /// before their first read.
     pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
         !self.sidebar_pull_requests_list.borrow().pulls.is_empty()
     }
 
-    /// Whether the section is on screen with rows showing: the native
-    /// expanded sidebar, not replaced by another page, and the section not
-    /// folded. What keeps the statuses it reads on the fast refresh.
+    /// Whether the section is unfolded and its list has a place on screen.
+    /// What keeps the statuses it reads on the fast refresh. Goes by the
+    /// list, not the rows: a pull request gets its row from those reads.
     pub(crate) fn sidebar_shows_pull_requests(&self) -> bool {
+        !self.sidebar_pull_requests_folded && self.sidebar_places_pull_requests()
+    }
+
+    /// Whether the section's list has a place on screen, folded or not: the
+    /// native expanded sidebar, not replaced by another page.
+    fn sidebar_places_pull_requests(&self) -> bool {
         // `!self.hosted` repeats the list's own gate: a hosted window has no
-        // rows, so `sidebar_wants_pull_requests` is already false for it.
+        // list, so `sidebar_wants_pull_requests` is already false for it.
         !self.hosted
             && matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
             && self.activity_section().is_none()
             && self.mod_app().is_none()
-            && !self.sidebar_pull_requests_folded
             && self.sidebar_wants_pull_requests()
     }
 
@@ -344,13 +345,23 @@ impl SheprdWindow {
         hasher.finish()
     }
 
-    /// Starts reading, newest first, the pull requests the section lists
-    /// that neither the Pull requests page nor a lookup knows, while the
-    /// section shows rows. Called once in each window tick.
+    /// Starts reading the pull requests [`Self::sidebar_pulls_to_read`]
+    /// names that are due. Called once in each window tick.
     pub(crate) fn poll_sidebar_pulls(&mut self, cx: &mut Context<Self>) {
-        if !self.sidebar_shows_pull_requests() {
-            return;
+        let urls = self.sidebar_pulls_to_read(cx);
+        self.read_pulls(Reader::Sidebar, urls, cx);
+    }
+
+    /// The addresses, newest first, of the pull requests the section reads
+    /// from GitHub itself: those the Pull requests page does not list, with
+    /// a row or not. Folded, only those nothing knows yet: the heading needs
+    /// their state to count them, and with no row at all there is no heading
+    /// to unfold.
+    pub(in crate::sidebar) fn sidebar_pulls_to_read(&self, cx: &App) -> Vec<String> {
+        if !self.sidebar_places_pull_requests() {
+            return Vec::new();
         }
+        let folded = self.sidebar_pull_requests_folded;
         let pulls = self.pull_request_list();
         let wanted: HashSet<String> = pulls
             .iter()
@@ -368,10 +379,10 @@ impl SheprdWindow {
         let mut unknown: Vec<&PullRequest> = pulls
             .iter()
             .filter(|pull| !listed.contains(&pull.url.to_ascii_lowercase()))
+            .filter(|pull| !folded || self.rail_pull_request(&pull.url).is_none())
             .collect();
         unknown.sort_by_key(|pull| std::cmp::Reverse(pull.number));
-        let urls: Vec<String> = unknown.into_iter().map(|pull| pull.url.clone()).collect();
-        self.read_pulls(Reader::Sidebar, urls, cx);
+        unknown.into_iter().map(|pull| pull.url.clone()).collect()
     }
 
     /// Refreshes the cached list, then redraws the cached sidebar when its
@@ -391,7 +402,8 @@ impl SheprdWindow {
     }
 
     /// The section's rows, drawn at most [`MAX_ROWS`], and how many open
-    /// and draft pull requests there are. A merged or closed one has no row.
+    /// and draft pull requests there are. A merged or closed one has no row,
+    /// nor has one whose state nothing knows.
     /// Reads only what the window holds.
     pub(in crate::sidebar) fn pull_request_rows(&self, cx: &App) -> (Vec<Row>, usize) {
         let pulls = self.pull_request_list();
@@ -407,7 +419,7 @@ impl SheprdWindow {
         let listed = view.map(|view| view.pull_requests_in(&wanted));
         let mut rows: Vec<Row> = pulls
             .iter()
-            .map(|pull| {
+            .filter_map(|pull| {
                 let found = listed
                     .as_ref()
                     .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))

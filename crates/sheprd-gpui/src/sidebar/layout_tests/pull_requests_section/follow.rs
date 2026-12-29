@@ -69,6 +69,7 @@ fn a_51st_pull_request_that_sorts_last_updates_the_count_without_a_forced_redraw
     assert_eq!(rows(cx), 50);
     assert!(cx.debug_bounds("pull-requests-more").is_none());
     // The 51st sorts last, beyond the rows drawn: only the total changes.
+    read_open(&view, 51, cx);
     guards[0].add_pull_request(pull(51));
     for _ in 0..400 {
         follow_step(cx);
@@ -323,6 +324,7 @@ fn the_window_tick_redraws_the_cached_sidebar_when_a_chat_lists_a_pull_request(
     // The chat lists another pull request. Only the window's tick, which
     // polls the chats, follows the section: the tick that takes the new
     // pull request in must tell the sidebar.
+    read_open(&view, 102, cx);
     guards[0].add_pull_request(pull(102));
     let mut told_by_that_tick = false;
     for _ in 0..400 {
