@@ -532,6 +532,7 @@ impl SheprdWindow {
             // `contended` while agents work in both, with the other's name.
             "shared_checkout": place.shared.as_ref().map(|shared| shared.sharing.name()),
             "shared_with": place.shared.as_ref().map(|shared| shared.partner.as_str()),
+            "tokens": reported_tokens(workspace),
         });
         if let (Some(meta), Some(map)) = (merged, row.as_object_mut()) {
             map.insert("host".into(), json!(place.endpoint.label));
@@ -550,6 +551,17 @@ impl SheprdWindow {
         }
         row
     }
+}
+
+/// The values plugins and scripts reported for a workspace, by name, without
+/// the ones that carry a browser request to the app.
+fn reported_tokens(workspace: &Workspace) -> Value {
+    let tokens = workspace.tokens.iter();
+    tokens
+        .filter(|(name, _)| !crate::remote_browser::is_request_token(name))
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// Every workspace of a device, folded or not, with what the sidebar's search

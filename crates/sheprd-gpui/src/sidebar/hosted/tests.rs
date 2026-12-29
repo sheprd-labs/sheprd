@@ -17,6 +17,7 @@ mod nest;
 mod placed_group;
 mod sidebar_size;
 mod status_buttons;
+mod tokens;
 mod unread;
 
 #[gpui::test]
