@@ -13,6 +13,7 @@ use sheprd_chat_protocol::{
 use sheprd_client::ConnectTarget;
 
 mod cli;
+mod left;
 mod rows;
 
 const URL: &str = "https://github.com/sheprd-labs/herdr-gpui/pull/1446";
@@ -364,7 +365,9 @@ fn only_the_branchs_pull_request_leads_and_the_rest_are_mentioned(cx: &mut TestA
         cx.opened_url()
     };
     // Until a lookup answers, none is known to be the branch's.
-    let heading = cx.debug_bounds("chat-rail-mentioned").expect("heading");
+    let heading = cx
+        .debug_bounds("chat-rail-pull-request-mentioned")
+        .expect("heading");
     let first = cx.debug_bounds("chat-rail-pull-request-0").expect("row");
     assert!(heading.top() < first.top());
     assert_eq!(opens("chat-rail-pull-request-0", cx).as_deref(), Some(URL));
@@ -386,7 +389,9 @@ fn only_the_branchs_pull_request_leads_and_the_rest_are_mentioned(cx: &mut TestA
     });
     poll(&view, &program, cx);
     let own = cx.debug_bounds("chat-rail-pull-request-0").expect("row");
-    let heading = cx.debug_bounds("chat-rail-mentioned").expect("heading");
+    let heading = cx
+        .debug_bounds("chat-rail-pull-request-mentioned")
+        .expect("heading");
     let other = cx.debug_bounds("chat-rail-pull-request-1").expect("row");
     assert!(own.top() < heading.top() && heading.top() < other.top());
     assert_eq!(opens("chat-rail-pull-request-0", cx).as_deref(), Some(OWN));

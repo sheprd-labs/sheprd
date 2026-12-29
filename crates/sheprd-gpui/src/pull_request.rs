@@ -2,6 +2,7 @@
 //! worker; the app shares one store across its windows and colors badges.
 // i18n: migrated
 
+pub(crate) mod list;
 pub(crate) mod row;
 
 pub(crate) use sheprd_github::pull_request::*;

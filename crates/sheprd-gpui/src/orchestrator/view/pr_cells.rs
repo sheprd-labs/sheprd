@@ -22,7 +22,7 @@ pub(crate) fn check_slot(state: CheckState) -> Option<usize> {
 
 /// The palette slot a review's verdict takes, shared by this page's dot and
 /// the sidebar's pull request rows.
-pub(crate) fn review_slot(review: Review) -> usize {
+pub(super) fn review_slot(review: Review) -> usize {
     match review {
         Review::Approved | Review::ApprovedWithSuggestions => GREEN,
         Review::ChangesRequested | Review::Rejected => RED,

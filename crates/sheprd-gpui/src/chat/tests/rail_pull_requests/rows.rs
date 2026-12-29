@@ -12,7 +12,7 @@ const ROW: &str = "chat-rail-pull-request-0";
 const MARK: &str = "chat-rail-pull-request-checks-0";
 
 /// A chat that names `urls`, the newest last.
-fn chat(
+pub(super) fn chat(
     view: &Entity<SheprdWindow>,
     program: &Program,
     urls: &[&str],
@@ -91,11 +91,11 @@ fn a_row_names_the_repository_without_its_owner(cx: &mut TestAppContext) {
     }
     // The owner, which tells the two apart, is in the row's label.
     let rows = view.read_with(cx, |view, cx| {
-        let pulls = [URL, OTHER].map(|url| PullRequest::parse(url).unwrap());
-        view.rows_of_pull_requests(pulls.iter(), cx)
+        let chat = view.chats.pane("w1:p1").unwrap();
+        view.pull_request_list(chat, cx).rows
     });
-    assert!(rows[0].spoken().contains("sheprd-labs/herdr-gpui #1446"));
-    assert!(rows[1].spoken().contains("other/herdr-gpui #7"));
+    assert_eq!(rows[0].full(), "sheprd-labs/herdr-gpui #1446");
+    assert_eq!(rows[1].full(), "other/herdr-gpui #7");
 }
 
 #[gpui::test]

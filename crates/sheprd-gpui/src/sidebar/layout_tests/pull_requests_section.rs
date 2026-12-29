@@ -13,8 +13,7 @@ use crate::{
     orchestrator::{
         DetailTab, Item, ItemKey, PrStatus, Provider, PullRequest as ListedPull, SourceKey,
     },
-    pull_request::State,
-    sidebar::ActivityPanel,
+    pull_request::{State, row::Row},
 };
 use gpui::{TestAppContext, VisualTestContext};
 use sheprd_chat_protocol::{EndpointId, PullRequest};
@@ -282,10 +281,16 @@ fn focus_pane(
     draw(cx);
 }
 
+/// The section's rows, and how many pull requests it counts.
+fn listed(view: &SheprdWindow, cx: &App) -> (Vec<Row>, usize) {
+    view.front_pull_request_list(cx)
+        .map_or_else(Default::default, |list| (list.rows, list.total))
+}
+
 /// The numbers of the rows, in order, and the heading's count.
 fn numbers(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> (Vec<u64>, usize) {
     cx.update(|_, cx| {
-        let (rows, total) = view.read(cx).pull_request_rows(cx);
+        let (rows, total) = listed(view.read(cx), cx);
         (rows.iter().map(|row| row.number).collect(), total)
     })
 }
@@ -412,7 +417,7 @@ fn a_long_list_scrolls_inside_the_section_and_leaves_the_agents_in_view(cx: &mut
     // More rows than fit: a late row lies below the list's edge until the
     // wheel scrolls the list, and the first row leaves it.
     let list = cx.debug_bounds("pull-requests-scroll").unwrap();
-    let before = cx.debug_bounds("pull-request-29").unwrap();
+    let before = cx.debug_bounds("pull-request-23").unwrap();
     assert!(before.top() >= list.bottom(), "the late row starts hidden");
     let first = cx.debug_bounds("pull-request-0").unwrap();
     cx.simulate_event(gpui::ScrollEvent {
@@ -421,7 +426,7 @@ fn a_long_list_scrolls_inside_the_section_and_leaves_the_agents_in_view(cx: &mut
         ..Default::default()
     });
     draw(cx);
-    let after = cx.debug_bounds("pull-request-29").unwrap();
+    let after = cx.debug_bounds("pull-request-23").unwrap();
     assert!(
         after.bottom() <= list.bottom() + px(1.),
         "the late row scrolled in"
@@ -499,12 +504,14 @@ fn status() -> PrStatus {
 }
 
 #[gpui::test]
-fn merged_and_closed_ones_come_last_and_a_click_opens_the_detail_view(cx: &mut TestAppContext) {
+fn the_order_is_the_chats_own_whatever_the_state_and_a_click_opens_the_page(
+    cx: &mut TestAppContext,
+) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (1000., 900.),
-        vec![99, 100, 101, 102],
+        vec![101, 99, 102, 100],
         Vec::new(),
     );
     seed_listed(
@@ -518,24 +525,16 @@ fn merged_and_closed_ones_come_last_and_a_click_opens_the_detail_view(cx: &mut T
         HashMap::from([((REPO.to_owned(), 101), status())]),
         cx,
     );
-    // Only the text and the marks: no second line.
+    // The newest first, as the right pane lists them.
     assert_eq!(rows(cx), 4);
-    assert_eq!(numbers(&view, cx), (vec![101, 102, 99, 100], 4));
+    assert_eq!(numbers(&view, cx), (vec![100, 102, 99, 101], 4));
+    assert!(cx.debug_bounds("pull-request-mentioned").is_some());
     assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
+    // As in the right pane, the pull request's page, though the app lists it.
     let row = cx.debug_bounds("pull-request-1").unwrap();
     cx.simulate_click(row.origin + point(px(30.), px(6.)), Modifiers::default());
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        let window = view.read(cx);
-        assert_eq!(window.activity_panel(), ActivityPanel::PullRequests);
-        let orchestrator = window.section_view().unwrap();
-        let key = listed_item(102, "", "open").key.canonical();
-        assert_eq!(orchestrator.read(cx).open_detail_key(), Some(key.as_str()));
-        assert_eq!(
-            orchestrator.read(cx).open_detail_tab(),
-            Some(DetailTab::Conversation)
-        );
-    });
+    assert_eq!(cx.opened_url().as_deref(), Some(url(102).as_str()));
 }
 
 #[gpui::test]
@@ -627,12 +626,12 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
             });
             window.draw(cx).clear(cx);
         });
-        if cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1) == 2 {
+        if cx.update(|_, cx| listed(view.read(cx), cx).1) == 2 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1), 2);
+    assert_eq!(cx.update(|_, cx| listed(view.read(cx), cx).1), 2);
     let after = cx.update(|_, cx| sidebar.read(cx).renders);
     assert!(after > before, "the cached sidebar was not redrawn");
     draw(cx);
@@ -640,7 +639,7 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_merge_moves_the_row_down_in_the_cached_sidebar(cx: &mut TestAppContext) {
+fn a_merge_redraws_the_cached_sidebar_and_keeps_the_order(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
@@ -683,7 +682,7 @@ fn a_merge_moves_the_row_down_in_the_cached_sidebar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_read_gives_a_row_its_title_and_moves_a_merged_one_down(cx: &mut TestAppContext) {
+fn a_read_gives_a_row_its_title(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
@@ -710,7 +709,7 @@ fn a_read_gives_a_row_its_title_and_moves_a_merged_one_down(cx: &mut TestAppCont
     });
     assert_eq!(rows(cx), 2);
     cx.update(|_, cx| {
-        let (rows, total) = view.read(cx).pull_request_rows(cx);
+        let (rows, total) = listed(view.read(cx), cx);
         assert_eq!(total, 2);
         let titles: Vec<_> = rows
             .iter()
@@ -798,7 +797,7 @@ fn a_chat_set_aside_for_room_keeps_its_rows(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(rows(cx), 1, "its rows and the count stay");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.pull_request_rows(cx).1, 1);
+        assert_eq!(listed(view, cx).1, 1);
     });
 }
 
@@ -833,5 +832,6 @@ fn the_branchs_pull_request_shows_for_a_chat_that_names_none(cx: &mut TestAppCon
 
 mod checks;
 mod follow;
+mod sign_in;
 mod text;
 mod unknown;

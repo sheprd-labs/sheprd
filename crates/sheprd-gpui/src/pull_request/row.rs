@@ -1,18 +1,17 @@
-//! One pull request as a row of a list. The sidebar's pull requests section
-//! and a chat's right pane prepare it, name it and mark its checks here, so
-//! both say the same. `render` draws the parts they share.
+//! One pull request as a row of a chat's list: what it says, and in `render`
+//! its text and its check mark. `list` puts the rows together.
 
 mod render;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use render::{slot_color, text, tooltip};
+pub(super) use render::{text, tooltip};
 
 use super::{Outcome, PullRequest as Read, State, Tone};
 use crate::{
     SheprdWindow,
     notifications::safe_text,
-    orchestrator::{CheckState, Item, PrStatus, Review, ReviewerState},
+    orchestrator::{CheckState, Item, PrStatus},
 };
 use gpui::App;
 use sheprd_chat_protocol::PullRequest;
@@ -21,19 +20,12 @@ use std::collections::HashSet;
 /// Characters kept of a title: display text.
 const MAX_TITLE: usize = 200;
 
-/// Where a pull request stands, as its one status icon shows it.
+/// A lifecycle a screen reader says; an open one says none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Standing {
-    Approved,
-    ChangesRequested,
-    /// A review is still to come.
-    Pending,
-    Merged,
-    Draft,
+pub(crate) enum Lifecycle {
     Closed,
-    /// Open, with no review status listed for it; the tone is what a lookup
-    /// of its branch or a read of it gave, as the chat rail colors it.
-    Plain(Option<Tone>),
+    Draft,
+    Merged,
 }
 
 /// What the checks of a pull request add up to.
@@ -54,7 +46,10 @@ pub(crate) struct Row {
     /// What a page, a lookup or a read knows as its title; the row has no
     /// title text without one.
     pub(crate) title: Option<String>,
-    pub(crate) standing: Standing,
+    pub(crate) lifecycle: Option<Lifecycle>,
+    /// What its icon, name and number are colored by; `None` while nothing
+    /// knows how it stands.
+    pub(crate) tone: Option<Tone>,
     /// `None` when its checks are not known, or it has none.
     pub(crate) checks: Option<Checks>,
     /// The Pull requests page's key for it, when that page lists it.
@@ -62,12 +57,6 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// Whether it leads the list: not merged or closed, as far as anything
-    /// knows.
-    pub(crate) fn open(&self) -> bool {
-        !matches!(self.standing, Standing::Merged | Standing::Closed)
-    }
-
     /// The repository without its owner, and the number: `acme-api #142`.
     pub(crate) fn reference(&self) -> String {
         let name = self.repo.rsplit('/').next().unwrap_or(&self.repo);
@@ -85,49 +74,23 @@ impl Row {
     }
 }
 
-/// Where the pull request stands: its lifecycle when it is over or a draft,
-/// else the forge's verdict on its reviews. With no verdict, any request for
-/// changes counts, then approval nobody still waits on, else a review is due.
-fn standing(state: &str, status: Option<&PrStatus>) -> Standing {
+/// The lifecycle a listed item's state word names.
+fn listed_lifecycle(state: &str) -> Option<Lifecycle> {
     match state {
-        "merged" => return Standing::Merged,
-        "closed" => return Standing::Closed,
-        "draft" => return Standing::Draft,
-        _ => {}
-    }
-    let Some(status) = status else {
-        return Standing::Plain(None);
-    };
-    match status.review {
-        Some(Review::Approved | Review::ApprovedWithSuggestions) => Standing::Approved,
-        Some(Review::ChangesRequested | Review::Rejected | Review::WaitingForAuthor) => {
-            Standing::ChangesRequested
-        }
-        Some(Review::Required) => Standing::Pending,
-        None => {
-            let reviewers = status.reviewers();
-            let any = |wanted| reviewers.iter().any(|who| who.state == wanted);
-            if any(ReviewerState::ChangesRequested) {
-                Standing::ChangesRequested
-            } else if any(ReviewerState::Approved) && !any(ReviewerState::Pending) {
-                Standing::Approved
-            } else {
-                Standing::Pending
-            }
-        }
+        "merged" => Some(Lifecycle::Merged),
+        "closed" => Some(Lifecycle::Closed),
+        "draft" => Some(Lifecycle::Draft),
+        _ => None,
     }
 }
 
-/// Where a pull request read from GitHub stands: its lifecycle, else the
-/// tone its checks and reviews give. `None` when the read does not say.
-fn read_standing(read: &Read) -> Option<Standing> {
-    Some(match read.state {
-        State::Merged => Standing::Merged,
-        State::Closed => Standing::Closed,
-        State::Open if read.is_draft => Standing::Draft,
-        State::Open => Standing::Plain(Some(read.tone())),
-        State::Unknown => return None,
-    })
+fn read_lifecycle(read: &Read) -> Option<Lifecycle> {
+    match read.state {
+        State::Merged => Some(Lifecycle::Merged),
+        State::Closed => Some(Lifecycle::Closed),
+        State::Open if read.is_draft => Some(Lifecycle::Draft),
+        State::Open | State::Unknown => None,
+    }
 }
 
 /// The checks the Pull requests page lists, else, before that page has read
@@ -165,41 +128,48 @@ pub(crate) fn read_checks(read: &Read) -> Option<Checks> {
 }
 
 /// The row for `pull`: what the Pull requests page lists of it, else what
-/// a lookup of its branch or a read of it knows. With nothing known, as for
-/// one the account cannot read, it has the plain status and no title.
-fn row(pull: &PullRequest, listed: Option<(&Item, Option<&PrStatus>)>, read: Option<&Read>) -> Row {
-    let (title, standing, item) = match listed {
-        Some((item, status)) => (
-            item.title.as_str(),
-            standing(&item.state, status),
-            Some(item.key.canonical()),
-        ),
-        None => (
-            read.map_or("", |read| read.title.as_str()),
-            read.and_then(read_standing)
-                .unwrap_or(Standing::Plain(None)),
-            None,
-        ),
+/// a lookup of its branch or a read of it knows. `tone` is what those say of
+/// it already; without one, the page's status gives it. With nothing known,
+/// as for one the account cannot read, it has no title and no color.
+fn row(
+    pull: &PullRequest,
+    listed: Option<(&Item, Option<&PrStatus>)>,
+    read: Option<&Read>,
+    tone: Option<Tone>,
+) -> Row {
+    let status = listed.and_then(|(_, status)| status);
+    let title = match (listed, read) {
+        (Some((item, _)), _) => item.title.as_str(),
+        (None, Some(read)) => read.title.as_str(),
+        (None, None) => "",
     };
     Row {
         number: pull.number,
         repo: safe_text(&pull.repo, MAX_TITLE),
         url: pull.url.clone(),
         title: Some(safe_text(title, MAX_TITLE)).filter(|title| !title.is_empty()),
-        standing,
-        checks: checks(listed.and_then(|(_, status)| status), read),
-        item,
+        lifecycle: match listed {
+            Some((item, _)) => listed_lifecycle(&item.state),
+            None => read.and_then(read_lifecycle),
+        },
+        tone: tone.or_else(|| status.map(PrStatus::tone)),
+        checks: checks(status, read),
+        item: listed.map(|(item, _)| item.key.canonical()),
     }
 }
 
 impl SheprdWindow {
     /// A row for each of `pulls`, in their order. Reads only what the window
-    /// holds.
-    pub(crate) fn rows_of_pull_requests<'a>(
+    /// holds, and after a sign-out nothing GitHub said before it: a chat
+    /// still names its pull requests then, so each keeps a plain row.
+    pub(super) fn rows_of_pull_requests<'a>(
         &self,
         pulls: impl Iterator<Item = &'a PullRequest> + Clone,
         cx: &App,
     ) -> Vec<Row> {
+        if self.github_signed_out() {
+            return pulls.map(|pull| row(pull, None, None, None)).collect();
+        }
         let wanted: HashSet<String> = pulls
             .clone()
             .map(|pull| pull.url.to_ascii_lowercase())
@@ -214,7 +184,8 @@ impl SheprdWindow {
                     .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))
                     .copied();
                 let read = self.rail_pull_request(&pull.url);
-                row(pull, found, read.as_deref())
+                let tone = self.chat_pull_request_known(pull, cx).tone;
+                row(pull, found, read.as_deref(), tone)
             })
             .collect()
     }

@@ -42,14 +42,12 @@ fn a_resting_chat_of_another_host_gives_no_row_under_this_host(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_51st_pull_request_that_sorts_last_updates_the_count_without_a_forced_redraw(
-    cx: &mut TestAppContext,
-) {
+fn a_25th_pull_request_adds_the_more_line_without_a_forced_redraw(cx: &mut TestAppContext) {
     let (view, cx, mut guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (800., 900.),
-        (1..=50).collect(),
+        (1..=24).collect(),
         Vec::new(),
     );
     // What the chat poll and the tick do: apply the chats' updates, then
@@ -62,25 +60,25 @@ fn a_51st_pull_request_that_sorts_last_updates_the_count_without_a_forced_redraw
             });
         });
     };
-    // With 50 the section lists them all and has no "more" line.
+    // With 24 the section lists them all and has no "more" line.
     follow_step(cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert_eq!(rows(cx), 50);
-    assert!(cx.debug_bounds("pull-requests-more").is_none());
-    // The 51st sorts last, beyond the rows drawn: only the total changes.
-    read_open(&view, 51, cx);
-    guards[0].add_pull_request(pull(51));
+    assert_eq!(rows(cx), 24);
+    assert!(cx.debug_bounds("pull-request-more").is_none());
+    // The 25th leads, and the oldest goes behind the "more" line.
+    read_open(&view, 25, cx);
+    guards[0].add_pull_request(pull(25));
     for _ in 0..400 {
         follow_step(cx);
         // A plain frame: the cached sidebar is rebuilt only if it was told.
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        if cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1) == 51 {
+        if cx.update(|_, cx| listed(view.read(cx), cx).1) == 25 {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(
-        cx.debug_bounds("pull-requests-more").is_some(),
+        cx.debug_bounds("pull-request-more").is_some(),
         "the drawn section does not say 1 more"
     );
 }
@@ -159,7 +157,7 @@ fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
     assert_eq!(rebuilds(cx), settled, "unchanged ticks rebuilt the list");
     // A new selection changes its sources.
     focus(&view, "w2", cx);
-    view.read_with(cx, |view, cx| view.pull_request_rows(cx));
+    view.read_with(cx, listed);
     assert!(rebuilds(cx) > settled);
 }
 
@@ -269,8 +267,7 @@ fn the_window_tick_redraws_the_cached_sidebar_when_a_chat_lists_a_pull_request(
             window.draw(cx).clear(cx);
         });
     };
-    let total =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| view.read(cx).pull_request_rows(cx).1);
+    let total = |cx: &mut VisualTestContext| cx.update(|_, cx| listed(view.read(cx), cx).1);
     for _ in 0..3 {
         tick(cx);
     }

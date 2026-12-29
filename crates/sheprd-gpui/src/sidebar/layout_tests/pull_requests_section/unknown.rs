@@ -37,7 +37,7 @@ fn one_the_account_cannot_read_has_a_plain_row_and_counts(cx: &mut TestAppContex
         assert!(cx.debug_bounds("pull-request-checks-0").is_none());
         cx.update(|_, cx| {
             view.update(cx, |view, cx| {
-                let (rows, total) = view.pull_request_rows(cx);
+                let (rows, total) = listed(view, cx);
                 assert_eq!((rows[0].number, rows[0].title.as_deref()), (4, None));
                 assert_eq!(total, 1);
                 view.finish_read(Reader::Sidebar, &private(4).url, None);
@@ -45,20 +45,6 @@ fn one_the_account_cannot_read_has_a_plain_row_and_counts(cx: &mut TestAppContex
         });
         draw(cx);
     }
-}
-
-#[gpui::test]
-fn unknown_ones_come_before_merged_ones(cx: &mut TestAppContext) {
-    let (view, cx, _guards) = unread(cx, vec![pull(101), private(4)]);
-    assert_eq!(numbers(&view, cx), (vec![101, 4], 2));
-    let merged = read_pull(101, "Old", State::Merged);
-    cx.update(|_, cx| {
-        view.update(cx, |view, _| {
-            view.finish_read(Reader::Sidebar, &url(101), Some(merged));
-        })
-    });
-    draw(cx);
-    assert_eq!(numbers(&view, cx), (vec![4, 101], 2));
 }
 
 #[gpui::test]
@@ -74,7 +60,7 @@ fn a_new_one_gets_its_title_from_the_first_read(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.update(|_, cx| sidebar.read(cx).renders) > before);
     cx.update(|_, cx| {
-        let (rows, _) = view.read(cx).pull_request_rows(cx);
+        let (rows, _) = listed(view.read(cx), cx);
         assert_eq!(rows[0].title.as_deref(), Some("Change 101"));
     });
 }

@@ -27,16 +27,17 @@ With several hosts listed, workspaces are grouped under a row per host, and that
 
 ### The pull requests section
 
-When the chat in front names a pull request, a **pull requests** section appears between the spaces and the agents. It lists the same pull requests as that chat's right pane: the one of the checkout's branch and those the chat worked on or read. Open pull requests and drafts come first, then merged and closed ones, each group sorted by repository and then number.
+When the chat in front names a pull request, a **pull requests** section appears between the spaces and the agents. It is the list of that chat's [right pane](chat.md): the same rows in the same order. The one of the checkout's branch comes first. The others the chat worked on or read follow under **Mentioned**, the newest first.
 
 The chat in front is the one in the pane you use. Go to another chat and the list changes. While you use a pane with no chat, the list of the last chat in that workspace stays. With no such chat, or one that names no pull request, the section is hidden.
 
-- Each row shows a status icon (approved, changes requested, review pending, draft, merged, or closed), the repository and number such as `acme-api #142`, the title, and a mark for the checks (passed, failing, or running). The title takes the width that is left: a wider sidebar shows more of it. Hover a row for the owner and the whole title. A pull request with no checks, or whose checks Sheprd does not know, has no such mark.
-- Sheprd reads the title, state, and checks of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, the row has a plain icon and no title.
-- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks instead.
+- Each row shows a pull request icon, the repository and number such as `acme-api #142`, the title, and a mark for the checks (passed, failing, or running). The color of the icon and the number says how the pull request stands, such as ready, failing, or merged. The checkout's own one also shows a pencil while work waits for a commit. The title takes the width that is left: a wider sidebar shows more of it. Hover a row for the owner and the whole title. A pull request with no checks, or whose checks Sheprd does not know, has no such mark.
+- Sheprd reads the title, state, and checks of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, the row has no color and no title.
+- Click a row to open the pull request in your browser. Click the check mark to open its checks instead.
+- The list shows 24 pull requests, and a line under them counts the rest.
 - The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count; the heading stays where it is, and the agents below take the room. The fold lasts until you quit, as a host's fold does.
 
-Titles and states come from the GitHub sign-in, so a pull request of a repository it cannot read keeps the plain icon and has no title.
+Titles, colors, and checks come from the GitHub sign-in, so a pull request of a repository it cannot read shows only its name and number. With no GitHub account signed in, one line under the list says **Sign in to GitHub to see titles and checks**. Click it to open the GitHub account menu.
 
 ## Selecting several spaces
 

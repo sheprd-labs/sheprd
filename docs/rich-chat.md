@@ -803,7 +803,9 @@ or change OpenCode configuration automatically.
 **Pull requests** shows the pull request of the branch the chat's workspace has
 out and, muted under **Mentioned**, every other one the agent worked on or read
 in this chat, newest first; a click opens it on GitHub. A row reads
-`acme-api #142` and the title, with a mark for its checks when they are known.
+`acme-api #142` and the title, with a mark for its checks when they are known. The sidebar draws
+the same list for the chat in front. With no GitHub account signed in, one line
+under the rows opens the GitHub account menu.
 See [Pull requests in a chat's rail](cli.md#pull-requests-in-a-chats-rail)
 for what is picked up and `sheprd chat pr add` for the rest.
 

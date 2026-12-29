@@ -150,6 +150,20 @@ impl SheprdWindow {
         self.pr_profile().is_some() || self.github_accounts_signed_in()
     }
 
+    /// Whether it is certain that no account reads pull requests on the
+    /// selected device: the main sign-in, the device's own, and every
+    /// additional or Enterprise one were looked for and hold none.
+    pub(crate) fn pr_signed_out(&self) -> bool {
+        let menu = &self.menu;
+        let host = self
+            .endpoint_github_host(self.selected_endpoint)
+            .and_then(|id| menu.github_hosts.get(id));
+        std::iter::once(&menu.github)
+            .chain(host)
+            .chain(menu.github_accounts.iter().map(|account| &account.auth))
+            .all(Auth::has_no_account)
+    }
+
     /// Whether it is certain that no account reads GitHub on any device:
     /// the main sign-in, each device's own, and every additional or
     /// Enterprise one were looked for and hold none.

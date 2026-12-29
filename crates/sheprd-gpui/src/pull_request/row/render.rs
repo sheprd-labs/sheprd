@@ -1,7 +1,6 @@
-//! The parts every list draws of a row: its text, its tooltip and its check
-//! mark.
+//! The parts of a row: its text, its tooltip and its check mark.
 
-use super::{Checks, Row, Standing};
+use super::{Checks, Lifecycle, Row};
 use crate::{
     SheprdWindow,
     config::Theme,
@@ -12,20 +11,16 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-pub(crate) fn slot_color(theme: &Theme, slot: usize) -> u32 {
+fn slot_color(theme: &Theme, slot: usize) -> u32 {
     theme.ink(theme.palette[slot])
 }
 
-fn standing_word(standing: Standing) -> Option<String> {
-    Some(match standing {
-        Standing::Approved => fl!("orchestrator-review-approved"),
-        Standing::ChangesRequested => fl!("orchestrator-review-changes"),
-        Standing::Pending => fl!("sidebar-pull-request-pending"),
-        Standing::Merged => fl!("orchestrator-standing-merged"),
-        Standing::Draft => fl!("orchestrator-badge-draft"),
-        Standing::Closed => fl!("orchestrator-standing-closed"),
-        Standing::Plain(_) => return None,
-    })
+fn lifecycle_word(lifecycle: Lifecycle) -> String {
+    match lifecycle {
+        Lifecycle::Closed => fl!("orchestrator-standing-closed"),
+        Lifecycle::Draft => fl!("orchestrator-badge-draft"),
+        Lifecycle::Merged => fl!("orchestrator-standing-merged"),
+    }
 }
 
 /// The icon, color and words of a row's checks.
@@ -61,9 +56,9 @@ pub(super) fn checks_label(number: u64, checks: Checks, theme: &Theme) -> String
 
 impl Row {
     /// What a screen reader says for the row.
-    pub(crate) fn spoken(&self) -> String {
+    pub(in crate::pull_request) fn spoken(&self) -> String {
         let name = self.full();
-        match standing_word(self.standing) {
+        match self.lifecycle.map(lifecycle_word) {
             Some(state) => fl!("sidebar-pull-request-spoken", name = name, state = state),
             None => fl!("sidebar-pull-request-spoken-plain", name = name),
         }
@@ -74,7 +69,7 @@ impl Row {
 /// keep their width, then the title on one line in the width that is left,
 /// cut at its end. The title's box stays with no title, so what follows it
 /// keeps to the end of the row.
-pub(crate) fn text(row: &Row, key: &str, reference: u32, title: u32) -> [Div; 2] {
+pub(in crate::pull_request) fn text(row: &Row, key: &str, reference: u32, title: u32) -> [Div; 2] {
     let (reference_key, title_key) = (format!("{key}-reference"), format!("{key}-title"));
     [
         div()
@@ -94,7 +89,7 @@ pub(crate) fn text(row: &Row, key: &str, reference: u32, title: u32) -> [Div; 2]
 }
 
 /// A tooltip that says `words`.
-pub(crate) fn tooltip(
+pub(in crate::pull_request) fn tooltip(
     words: String,
     theme: &Theme,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
@@ -114,7 +109,7 @@ pub(crate) fn tooltip(
 impl SheprdWindow {
     /// The check mark at the end of a row, which `key` names. It has its own
     /// click: the checks, not the pull request's page.
-    pub(crate) fn pull_request_checks(
+    pub(in crate::pull_request) fn pull_request_checks(
         &self,
         key: String,
         row: &Row,

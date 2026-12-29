@@ -85,7 +85,7 @@ fn one_with_no_checks_has_no_mark(cx: &mut TestAppContext) {
 fn changed_checks_redraw_the_cached_sidebar(cx: &mut TestAppContext) {
     let (view, cx, _guards) = one(cx);
     let failed = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| view.read(cx).pull_request_rows(cx).0[0].checks)
+        cx.update(|_, cx| listed(view.read(cx), cx).0[0].checks)
             .map(|checks| (checks.failed, checks.total))
     };
     follow(cx);

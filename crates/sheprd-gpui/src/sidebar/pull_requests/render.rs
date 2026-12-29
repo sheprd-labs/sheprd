@@ -1,60 +1,20 @@
-//! Drawing the pull requests section. Every sidebar layout draws it the
-//! same way, from the look its metrics give: its heading case, row padding,
-//! and highlight. Nothing here reads anything but the prepared rows.
+//! Drawing the pull requests section: the sidebar's heading, over the very
+//! list the right pane of the chat in front draws (`pull_request::list`).
+//! Every sidebar layout draws it the same way, with the text size and row
+//! padding its metrics give.
 
 use crate::{
     SheprdWindow,
-    config::Theme,
     direction::Logical,
     i18n::fl,
-    orchestrator::review_slot,
-    pull_request::{
-        Tone,
-        row::{self, Row, Standing, slot_color},
-        tone_color,
-    },
-    sidebar::{
-        cell::RowState,
-        label_text,
-        layout::{self, SidebarLook},
-        line_height,
-        render::header,
-    },
-    space_origin::OriginTarget,
+    pull_request::list::Look,
+    sidebar::{label_text, layout, render::header},
 };
 use gpui::{prelude::*, *};
 
 /// The most of the sidebar's height the section takes. The agents list keeps
 /// the rest, and the section's own list scrolls past it.
 const SHARE: f32 = 0.3;
-
-/// The icon and color of a row's status.
-fn standing_mark(standing: Standing, theme: &Theme) -> (&'static str, u32) {
-    match standing {
-        Standing::Approved => (
-            "icons/pass.svg",
-            slot_color(theme, review_slot(crate::orchestrator::Review::Approved)),
-        ),
-        Standing::ChangesRequested => (
-            "icons/error.svg",
-            slot_color(
-                theme,
-                review_slot(crate::orchestrator::Review::ChangesRequested),
-            ),
-        ),
-        Standing::Pending => (
-            "icons/pull-request.svg",
-            slot_color(theme, review_slot(crate::orchestrator::Review::Required)),
-        ),
-        Standing::Merged => ("icons/git-branch.svg", tone_color(Tone::Merged, theme)),
-        Standing::Draft => ("icons/pencil.svg", tone_color(Tone::Muted, theme)),
-        Standing::Closed => ("icons/close.svg", tone_color(Tone::Attention, theme)),
-        Standing::Plain(tone) => (
-            "icons/pull-request.svg",
-            tone.map_or_else(|| theme.subtext(), |tone| tone_color(tone, theme)),
-        ),
-    }
-}
 
 fn glyph(folded: bool) -> &'static str {
     if folded {
@@ -71,12 +31,11 @@ impl SheprdWindow {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let (rows, total) = self.pull_request_rows(cx);
-        if total == 0 {
+        let Some(pulls) = self.front_pull_request_list(cx) else {
             self.sidebar_pull_requests_height.set(0.);
             self.sidebar_pull_requests_open.set(0.);
             return None;
-        }
+        };
         // Measured as laid out, for the split's drag; see `follow_sidebar_edge`.
         let height = self.sidebar_pull_requests_height.clone();
         let open = self.sidebar_pull_requests_open.clone();
@@ -84,6 +43,7 @@ impl SheprdWindow {
         let font = &self.config.sidebar;
         let theme = &self.theme;
         let look = layout::for_config(&self.config, self.fill());
+        let content_x = look.content_x();
         let folded = self.sidebar_pull_requests_folded;
         let label = if folded {
             fl!("sidebar-pull-requests-unfold")
@@ -111,7 +71,7 @@ impl SheprdWindow {
                 .children(folded.then(|| {
                     div()
                         .debug_selector(|| "pull-requests-count".into())
-                        .child(label_text(&total.to_string()))
+                        .child(label_text(&pulls.total.to_string()))
                 }))
                 .child(label_text(glyph(folded))),
         )
@@ -128,34 +88,29 @@ impl SheprdWindow {
             .absolute()
             .size_full(),
         );
-        let mut list = div()
-            .id("pull-requests-scroll")
-            .debug_selector(|| "pull-requests-scroll".into())
-            .role(Role::List)
-            .aria_label(fl!("sidebar-pull-requests-label"))
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
-        if !folded {
-            for (index, row) in rows.iter().enumerate() {
-                list = list.child(self.pull_request_row(index, row, look, cx));
-            }
-            if total > rows.len() {
-                list = list.child(
-                    div()
-                        .debug_selector(|| "pull-requests-more".into())
-                        .px(px(look.content_x()))
-                        .text_color(rgb(theme.muted))
-                        .truncate()
-                        .child(label_text(&fl!(
-                            "sidebar-pull-requests-more",
-                            count = total - rows.len()
-                        ))),
-                );
-            }
-        }
+        let list = (!folded).then(|| {
+            let look = Look {
+                name: "pull-request",
+                text: px(font.size),
+                row_padding: px(look.row_padding()),
+                gap: px(0.),
+            };
+            div()
+                .id("pull-requests-scroll")
+                .debug_selector(|| "pull-requests-scroll".into())
+                .role(Role::List)
+                .aria_label(fl!("sidebar-pull-requests-label"))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(content_x))
+                .child(
+                    self.render_pull_request_list(&pulls, look, None, cx)
+                        .flex_none(),
+                )
+        });
         Some(
             div()
                 .debug_selector(|| "pull-requests-section".into())
@@ -169,7 +124,7 @@ impl SheprdWindow {
                 .max_h(relative(SHARE))
                 .overflow_hidden()
                 .child(heading)
-                .when(!folded, |section| section.child(list))
+                .children(list)
                 .child(
                     canvas(
                         move |bounds, _, _| {
@@ -195,63 +150,5 @@ impl SheprdWindow {
             return 0.;
         }
         (self.sidebar_pull_requests_open.get() - self.sidebar_pull_requests_heading.get()).max(0.)
-    }
-
-    fn pull_request_row(
-        &self,
-        index: usize,
-        row: &Row,
-        look: SidebarLook,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let font = &self.config.sidebar;
-        let theme = &self.theme;
-        let key = format!("pull-request-{index}");
-        let (icon, tint) = standing_mark(row.standing, theme);
-        let url = row.url.clone();
-        let line = line_height(font);
-        let mark_size = px(font.size * 0.9);
-        let first = div()
-            .row()
-            .items_center()
-            .gap(px(look.density.gap().max(4.)))
-            .h(px(line))
-            .child(
-                svg()
-                    .flex_none()
-                    .path(icon)
-                    .size(mark_size)
-                    .text_color(rgb(tint)),
-            )
-            .children(row::text(row, &key, theme.muted, theme.foreground))
-            .children(row.checks.map(|checks| {
-                let key = format!("pull-request-checks-{index}");
-                self.pull_request_checks(key, row, checks, mark_size, cx)
-            }));
-        let target = OriginTarget::ExternalItem { url };
-        look.hover_group(
-            div()
-                .id(("sidebar-pull-request", index))
-                .debug_selector({
-                    let key = key.clone();
-                    move || key.clone()
-                })
-                .role(Role::Button)
-                .aria_label(row.spoken())
-                .tooltip(row::tooltip(row.full(), theme)),
-        )
-        .relative()
-        .w_full()
-        .flex_none()
-        .flex_col()
-        .px(px(look.content_x()))
-        .py(px(look.row_padding()))
-        .cursor_pointer()
-        .active(|style| style.opacity(0.7))
-        .child(look.highlight(&key, RowState::default(), theme))
-        .child(first)
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.open_origin_target(&target, None, window, cx);
-        }))
     }
 }

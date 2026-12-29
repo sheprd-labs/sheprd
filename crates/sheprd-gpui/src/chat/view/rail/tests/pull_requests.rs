@@ -11,7 +11,7 @@ fn a_listed_item_settles_only_merged_and_closed() {
 
 #[core::prelude::v1::test]
 fn a_mentioned_pull_requests_number_shows_its_state_and_its_title_stays_muted() {
-    use crate::{chat::view::rail::pull_requests::row_colors, pull_request::tone_color};
+    use crate::pull_request::{list::row_colors, tone_color};
     let theme = crate::config::Theme::default();
     let merged = tone_color(Tone::Merged, &theme);
     let failing = tone_color(Tone::Attention, &theme);

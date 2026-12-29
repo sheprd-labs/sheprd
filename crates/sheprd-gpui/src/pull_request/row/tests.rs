@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::orchestrator::{ItemKey, Provider, ReviewerStatus, SourceKey};
+use crate::orchestrator::{ItemKey, Provider, SourceKey};
 
 fn pull(repo: &str, number: u64) -> PullRequest {
     PullRequest::new(repo, number, Vec::new()).unwrap()
@@ -38,11 +38,9 @@ fn item(state: &str, title: &str) -> Item {
     }
 }
 
-fn asked(name: &str, state: ReviewerState) -> ReviewerStatus {
-    ReviewerStatus {
-        name: name.into(),
-        state,
-    }
+/// [`super::row`] with the tone the window's lookups give.
+fn row(pull: &PullRequest, listed: Option<(&Item, Option<&PrStatus>)>, read: Option<&Read>) -> Row {
+    super::row(pull, listed, read, read.map(Read::tone))
 }
 
 #[test]
@@ -72,124 +70,49 @@ fn a_screen_reader_hears_the_owner_the_title_and_the_state() {
 }
 
 #[test]
-fn a_pull_request_whose_state_nothing_knows_has_a_plain_row() {
-    let private = pull("acme/private-repo", 4);
-    let bare = row(&private, None, None);
-    assert_eq!(bare.standing, Standing::Plain(None));
+fn one_nothing_knows_has_a_plain_row() {
+    let bare = row(&pull("acme/private-repo", 4), None, None);
+    assert_eq!((bare.lifecycle, bare.tone), (None, None));
     assert_eq!((bare.title.as_deref(), bare.checks), (None, None));
-    assert!(bare.open(), "it leads with the open ones");
-    // A read that does not say how it stands still gives the title.
-    let mut read = crate::pull_request::fixture().unwrap();
-    read.state = State::Unknown;
-    let unsaid = row(&private, None, Some(&read));
-    assert_eq!(unsaid.standing, Standing::Plain(None));
-    assert_eq!(unsaid.title.as_deref(), Some(read.title.as_str()));
+    assert_eq!(bare.item, None);
 }
 
 #[test]
-fn an_open_one_with_no_title_keeps_its_row_and_shows_the_repository() {
-    let mut read = crate::pull_request::fixture().unwrap();
-    read.title = String::new();
-    let row = row(&pull("acme/app", 7), None, Some(&read));
-    assert_eq!(row.title, None);
-    assert_eq!(row.repo, "acme/app");
-    assert!(row.item.is_none() && row.open());
-}
-
-#[test]
-fn a_read_gives_the_title_and_the_lifecycle() {
+fn a_read_gives_the_title_the_color_and_the_lifecycle() {
     let mut read = crate::pull_request::fixture().unwrap();
     read.title = "Paging".into();
     let open = row(&pull("acme/app", 7), None, Some(&read));
     assert_eq!(open.title.as_deref(), Some("Paging"));
-    assert_eq!(open.standing, Standing::Plain(Some(read.tone())));
-    assert!(open.open());
+    assert_eq!((open.lifecycle, open.tone), (None, Some(read.tone())));
     read.is_draft = true;
     let draft = row(&pull("acme/app", 7), None, Some(&read));
-    assert_eq!(draft.standing, Standing::Draft);
-    assert!(draft.open());
+    assert_eq!(draft.lifecycle, Some(Lifecycle::Draft));
     for (state, want) in [
-        (State::Merged, Standing::Merged),
-        (State::Closed, Standing::Closed),
+        (State::Merged, Lifecycle::Merged),
+        (State::Closed, Lifecycle::Closed),
     ] {
         read.state = state;
         let over = row(&pull("acme/app", 7), None, Some(&read));
-        assert_eq!(over.standing, want);
-        assert!(!over.open(), "{want:?} comes after the open ones");
+        assert_eq!(over.lifecycle, Some(want));
     }
 }
 
 #[test]
-fn the_pull_requests_page_wins_over_a_read() {
+fn the_pull_requests_page_wins_over_a_read_and_colors_one_nothing_read() {
     let mut read = crate::pull_request::fixture().unwrap();
-    read.state = State::Merged;
+    read.title = "Old title".into();
     let item = item("open", "Paging");
-    let row = row(&pull("acme/app", 102), Some((&item, None)), Some(&read));
-    assert_eq!(row.title.as_deref(), Some("Paging"));
-    assert_eq!(row.standing, Standing::Plain(None));
-    assert!(row.item.is_some() && row.open());
-}
-
-#[test]
-fn a_changes_request_shows_as_the_status() {
     let status: PrStatus = serde_json::from_value(serde_json::json!({
         "review": "ChangesRequested",
-        "requested": ["team/ui"],
-        "reviewed": [
-            {"name": "iam", "state": "Approved"},
-            {"name": "sam", "state": "ChangesRequested"},
-        ],
-        "checks": [
-            {"name": "build", "state": "Passed"},
-            {"name": "test", "state": "Failed"},
-        ],
+        "requested": [],
+        "checks": [{"name": "test", "state": "Failed"}],
     }))
     .unwrap();
-    let item = item("open", "Paging");
-    let row = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
-    assert_eq!(row.title.as_deref(), Some("Paging"));
-    assert_eq!(row.standing, Standing::ChangesRequested);
-    assert!(row.item.is_some());
-}
-
-#[test]
-fn the_lifecycle_beats_the_review() {
-    let approved = PrStatus {
-        review: Some(Review::Approved),
-        ..PrStatus::default()
-    };
-    for (state, want) in [
-        ("merged", Standing::Merged),
-        ("closed", Standing::Closed),
-        ("draft", Standing::Draft),
-        ("open", Standing::Approved),
-    ] {
-        assert_eq!(standing(state, Some(&approved)), want, "{state}");
-    }
-    assert_eq!(standing("open", None), Standing::Plain(None));
-    assert_eq!(standing("merged", None), Standing::Merged);
-}
-
-#[test]
-fn with_no_verdict_the_reviewers_decide() {
-    let with = |reviewed: Vec<ReviewerStatus>, requested: Vec<String>| PrStatus {
-        reviewed,
-        requested,
-        ..PrStatus::default()
-    };
-    let approved = with(vec![asked("a", ReviewerState::Approved)], Vec::new());
-    assert_eq!(standing("open", Some(&approved)), Standing::Approved);
-    let waiting = with(vec![asked("a", ReviewerState::Approved)], vec!["b".into()]);
-    assert_eq!(standing("open", Some(&waiting)), Standing::Pending);
-    let changes = with(
-        vec![asked("a", ReviewerState::ChangesRequested)],
-        Vec::new(),
-    );
-    assert_eq!(standing("open", Some(&changes)), Standing::ChangesRequested);
-    assert_eq!(
-        standing("open", Some(&PrStatus::default())),
-        Standing::Pending
-    );
+    let both = row(&pull("acme/app", 102), Some((&item, None)), Some(&read));
+    assert_eq!(both.title.as_deref(), Some("Paging"));
+    assert!(both.item.is_some());
+    let listed = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
+    assert_eq!(listed.tone, Some(Tone::Attention));
 }
 
 #[test]

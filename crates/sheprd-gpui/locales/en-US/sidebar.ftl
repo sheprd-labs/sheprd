@@ -179,16 +179,11 @@ sidebar-monitors-running = { $count ->
 # its tooltip.
 sidebar-pull-requests-fold = Fold pull requests
 sidebar-pull-requests-unfold = Show pull requests
-# The line after the rows when the section keeps more than it shows.
-sidebar-pull-requests-more = { $count } more
-# A pull request that waits for a review: its icon's tooltip and spoken state.
-sidebar-pull-request-pending = review pending
 # What a screen reader says for a row, here and in a chat's right pane. $name
 # is the repository, the number and, when known, the title, such as
-# acme/app #12: Add paging; $state is one of the words above or the
-# orchestrator's, such as approved.
+# acme/app #12: Add paging; $state is merged, closed or draft.
 sidebar-pull-request-spoken = Pull request { $name }, { $state }
-# The same for a pull request Sheprd has no status for.
+# The same for an open pull request, or one Sheprd knows no state of.
 sidebar-pull-request-spoken-plain = Pull request { $name }
 # The row's check mark, which opens the pull request's checks: its spoken
 # name. $state is what the checks add up to, such as Checks passed.
