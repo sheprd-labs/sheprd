@@ -18,9 +18,7 @@ use crate::chat::{
 use crate::{
     SheprdWindow,
     browser::{self, Shown},
-    notifications::safe_text,
-    orchestrator::{CheckState, Item, PrStatus, Review, ReviewerState},
-    pull_request::{Outcome, PullRequest as Read, State, Tone},
+    pull_request::row::{Row, read_checks},
 };
 use gpui::App;
 use gpui::Context;
@@ -34,8 +32,6 @@ use std::{
 
 /// Rows drawn; the count in the heading still says how many there are.
 pub(super) const MAX_ROWS: usize = 50;
-/// Characters kept of a title: display text.
-const MAX_TITLE: usize = 200;
 /// How often the section reads an open pull request again. Slower than a
 /// chat rail's reads: a row shows only the title, the lifecycle and what the
 /// checks add up to.
@@ -47,53 +43,6 @@ const MAX_FRONTS: usize = 128;
 /// The section's reader of pull requests.
 pub(crate) fn reads() -> RailPulls {
     RailPulls::section(READ_EVERY)
-}
-
-/// Where a pull request stands, as its one status icon shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Standing {
-    Approved,
-    ChangesRequested,
-    /// A review is still to come.
-    Pending,
-    Merged,
-    Draft,
-    Closed,
-    /// Open, with no review status listed for it; the tone is what a lookup
-    /// of its branch or a read of it gave, as the chat rail colors it.
-    Plain(Option<Tone>),
-}
-
-/// What the checks of a pull request add up to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Checks {
-    pub(super) state: CheckState,
-    pub(super) failed: usize,
-    pub(super) total: usize,
-}
-
-/// One row of the section, ready to draw.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Row {
-    pub(super) number: u64,
-    pub(super) repo: String,
-    pub(super) url: String,
-    /// What a page, a lookup or a read knows as its title; the row shows
-    /// the repository when that is empty.
-    pub(super) title: Option<String>,
-    pub(super) standing: Standing,
-    /// `None` when its checks are not known, or it has none.
-    pub(super) checks: Option<Checks>,
-    /// The Pull requests page's key for it, when that page lists it.
-    pub(super) item: Option<String>,
-}
-
-impl Row {
-    /// Whether it leads the list: not merged or closed, as far as anything
-    /// knows.
-    pub(super) fn open(&self) -> bool {
-        !matches!(self.standing, Standing::Merged | Standing::Closed)
-    }
 }
 
 /// The pull requests, once each, by repository then number.
@@ -110,117 +59,6 @@ pub(super) fn ordered(pulls: impl IntoIterator<Item = PullRequest>) -> Vec<PullR
             .then(left.number.cmp(&right.number))
     });
     all
-}
-
-/// Where the pull request stands: its lifecycle when it is over or a draft,
-/// else the forge's verdict on its reviews. With no verdict, any request for
-/// changes counts, then approval nobody still waits on, else a review is due.
-fn standing(state: &str, status: Option<&PrStatus>) -> Standing {
-    match state {
-        "merged" => return Standing::Merged,
-        "closed" => return Standing::Closed,
-        "draft" => return Standing::Draft,
-        _ => {}
-    }
-    let Some(status) = status else {
-        return Standing::Plain(None);
-    };
-    match status.review {
-        Some(Review::Approved | Review::ApprovedWithSuggestions) => Standing::Approved,
-        Some(Review::ChangesRequested | Review::Rejected | Review::WaitingForAuthor) => {
-            Standing::ChangesRequested
-        }
-        Some(Review::Required) => Standing::Pending,
-        None => {
-            let reviewers = status.reviewers();
-            let any = |wanted| reviewers.iter().any(|who| who.state == wanted);
-            if any(ReviewerState::ChangesRequested) {
-                Standing::ChangesRequested
-            } else if any(ReviewerState::Approved) && !any(ReviewerState::Pending) {
-                Standing::Approved
-            } else {
-                Standing::Pending
-            }
-        }
-    }
-}
-
-/// Where a pull request read from GitHub stands: its lifecycle, else the
-/// tone its checks and reviews give. `None` when the read does not say.
-fn read_standing(read: &Read) -> Option<Standing> {
-    Some(match read.state {
-        State::Merged => Standing::Merged,
-        State::Closed => Standing::Closed,
-        State::Open if read.is_draft => Standing::Draft,
-        State::Open => Standing::Plain(Some(read.tone())),
-        State::Unknown => return None,
-    })
-}
-
-/// The checks the Pull requests page lists, else, before that page has read
-/// them, those a lookup or a read of the pull request found.
-fn checks(status: Option<&PrStatus>, read: Option<&Read>) -> Option<Checks> {
-    match (status, read) {
-        (Some(status), _) => Some(Checks {
-            state: status.checks_state()?,
-            failed: status
-                .checks
-                .iter()
-                .filter(|check| check.state == CheckState::Failed)
-                .count(),
-            total: status.checks.len(),
-        }),
-        (None, Some(read)) => read_checks(read),
-        (None, None) => None,
-    }
-}
-
-fn read_checks(read: &Read) -> Option<Checks> {
-    Some(Checks {
-        state: match read.checks_outcome()? {
-            Outcome::Failed => CheckState::Failed,
-            Outcome::Pending => CheckState::Pending,
-            Outcome::Passed => CheckState::Passed,
-            Outcome::Skipped => CheckState::Skipped,
-        },
-        failed: read
-            .check_list()
-            .filter(|(_, outcome)| *outcome == Outcome::Failed)
-            .count(),
-        total: read.check_list().count(),
-    })
-}
-
-/// The row for `pull`: what the Pull requests page lists of it, else what
-/// a lookup of its branch or a read of it knows. With nothing known, as for
-/// one the account cannot read, it has the plain status and no title.
-pub(super) fn row(
-    pull: &PullRequest,
-    listed: Option<(&Item, Option<&PrStatus>)>,
-    read: Option<&Read>,
-) -> Row {
-    let (title, standing, item) = match listed {
-        Some((item, status)) => (
-            item.title.as_str(),
-            standing(&item.state, status),
-            Some(item.key.canonical()),
-        ),
-        None => (
-            read.map_or("", |read| read.title.as_str()),
-            read.and_then(read_standing)
-                .unwrap_or(Standing::Plain(None)),
-            None,
-        ),
-    };
-    Row {
-        number: pull.number,
-        repo: safe_text(&pull.repo, MAX_TITLE),
-        url: pull.url.clone(),
-        title: Some(safe_text(title, MAX_TITLE)).filter(|title| !title.is_empty()),
-        standing,
-        checks: checks(listed.and_then(|(_, status)| status), read),
-        item,
-    }
 }
 
 /// The section's pull requests in order, kept until what they come from
@@ -487,24 +325,7 @@ impl SheprdWindow {
         if pulls.is_empty() {
             return (Vec::new(), 0);
         }
-        let wanted: HashSet<String> = pulls
-            .iter()
-            .map(|pull| pull.url.to_ascii_lowercase())
-            .collect();
-        let view = self.section_view();
-        let view = view.as_ref().map(|view| view.read(cx));
-        let listed = view.map(|view| view.pull_requests_in(&wanted));
-        let mut rows: Vec<Row> = pulls
-            .iter()
-            .map(|pull| {
-                let found = listed
-                    .as_ref()
-                    .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))
-                    .copied();
-                let read = self.rail_pull_request(&pull.url);
-                row(pull, found, read.as_deref())
-            })
-            .collect();
+        let mut rows = self.rows_of_pull_requests(pulls.iter(), cx);
         rows.sort_by_key(|row| !row.open());
         let total = rows.len();
         rows.truncate(MAX_ROWS);

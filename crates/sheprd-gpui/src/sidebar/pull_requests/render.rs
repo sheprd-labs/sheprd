@@ -2,14 +2,17 @@
 //! same way, from the look its metrics give: its heading case, row padding,
 //! and highlight. Nothing here reads anything but the prepared rows.
 
-use super::{Checks, Row, Standing};
 use crate::{
     SheprdWindow,
     config::Theme,
     direction::Logical,
     i18n::fl,
-    orchestrator::{CheckState, DetailTab, check_slot, review_slot},
-    pull_request::{Tone, tone_color},
+    orchestrator::review_slot,
+    pull_request::{
+        Tone,
+        row::{self, Row, Standing, slot_color},
+        tone_color,
+    },
     sidebar::{
         cell::RowState,
         label_text,
@@ -24,10 +27,6 @@ use gpui::{prelude::*, *};
 /// The most of the sidebar's height the section takes. The agents list keeps
 /// the rest, and the section's own list scrolls past it.
 const SHARE: f32 = 0.3;
-
-fn slot_color(theme: &Theme, slot: usize) -> u32 {
-    theme.ink(theme.palette[slot])
-}
 
 /// The icon and color of a row's status.
 fn standing_mark(standing: Standing, theme: &Theme) -> (&'static str, u32) {
@@ -55,49 +54,6 @@ fn standing_mark(standing: Standing, theme: &Theme) -> (&'static str, u32) {
             tone.map_or_else(|| theme.subtext(), |tone| tone_color(tone, theme)),
         ),
     }
-}
-
-fn standing_word(standing: Standing) -> Option<String> {
-    Some(match standing {
-        Standing::Approved => fl!("orchestrator-review-approved"),
-        Standing::ChangesRequested => fl!("orchestrator-review-changes"),
-        Standing::Pending => fl!("sidebar-pull-request-pending"),
-        Standing::Merged => fl!("orchestrator-standing-merged"),
-        Standing::Draft => fl!("orchestrator-badge-draft"),
-        Standing::Closed => fl!("orchestrator-standing-closed"),
-        Standing::Plain(_) => return None,
-    })
-}
-
-/// The icon, color and words of a row's checks.
-fn checks_mark(checks: Checks, theme: &Theme) -> (&'static str, u32, String) {
-    let color = check_slot(checks.state).map_or(theme.muted, |slot| slot_color(theme, slot));
-    let (icon, words) = match checks.state {
-        CheckState::Failed => (
-            "icons/error.svg",
-            fl!(
-                "orchestrator-checks-failing",
-                failing = checks.failed,
-                total = checks.total
-            ),
-        ),
-        CheckState::Pending => ("icons/refresh.svg", fl!("orchestrator-checks-running")),
-        CheckState::Passed | CheckState::Skipped => {
-            ("icons/check.svg", fl!("orchestrator-checks-passed"))
-        }
-    };
-    (icon, color, words)
-}
-
-/// What a screen reader says for the check mark: what its click does, and
-/// the checks' result.
-pub(super) fn checks_label(number: u64, checks: Checks, theme: &Theme) -> String {
-    let (_, _, words) = checks_mark(checks, theme);
-    fl!(
-        "sidebar-pull-request-checks",
-        number = number,
-        state = words
-    )
 }
 
 fn glyph(folded: bool) -> &'static str {
@@ -252,20 +208,6 @@ impl SheprdWindow {
         let theme = &self.theme;
         let key = format!("pull-request-{index}");
         let (icon, tint) = standing_mark(row.standing, theme);
-        let title = row.title.clone().unwrap_or_else(|| row.repo.clone());
-        let spoken = match standing_word(row.standing) {
-            Some(state) => fl!(
-                "sidebar-pull-request-spoken",
-                number = row.number,
-                title = title.as_str(),
-                state = state
-            ),
-            None => fl!(
-                "sidebar-pull-request-spoken-plain",
-                number = row.number,
-                title = title.as_str()
-            ),
-        };
         let url = row.url.clone();
         let line = line_height(font);
         let mark_size = px(font.size * 0.9);
@@ -281,23 +223,11 @@ impl SheprdWindow {
                     .size(mark_size)
                     .text_color(rgb(tint)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(theme.muted))
-                    .child(label_text(&format!("#{}", row.number))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(label_text(&title)),
-            )
-            .children(
-                row.checks
-                    .map(|checks| self.pull_request_checks(index, row, checks, cx)),
-            );
+            .children(row::text(row, &key, theme.muted, theme.foreground))
+            .children(row.checks.map(|checks| {
+                let key = format!("pull-request-checks-{index}");
+                self.pull_request_checks(key, row, checks, mark_size, cx)
+            }));
         let target = OriginTarget::ExternalItem { url };
         look.hover_group(
             div()
@@ -307,7 +237,8 @@ impl SheprdWindow {
                     move || key.clone()
                 })
                 .role(Role::Button)
-                .aria_label(spoken),
+                .aria_label(row.spoken())
+                .tooltip(row::tooltip(row.full(), theme)),
         )
         .relative()
         .w_full()
@@ -322,57 +253,5 @@ impl SheprdWindow {
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_origin_target(&target, None, window, cx);
         }))
-    }
-
-    /// The check mark at the end of a row. It has its own click: the checks,
-    /// not the pull request's page.
-    fn pull_request_checks(
-        &self,
-        index: usize,
-        row: &Row,
-        checks: Checks,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let theme = &self.theme;
-        let (icon, color, words) = checks_mark(checks, theme);
-        let (foreground, surface) = (theme.foreground, theme.surface);
-        let url = format!("{}/checks", row.url);
-        let target = match &row.item {
-            Some(key) => OriginTarget::OrchestratorItem {
-                key: key.clone(),
-                url: Some(url),
-            },
-            None => OriginTarget::ExternalItem { url },
-        };
-        div()
-            .id(("pull-request-checks", index))
-            .debug_selector(move || format!("pull-request-checks-{index}"))
-            .role(Role::Button)
-            .aria_label(checks_label(row.number, checks, theme))
-            .tooltip(move |_, cx| {
-                cx.new(|_| crate::usage::Hint {
-                    text: words.clone().into(),
-                    foreground,
-                    surface,
-                })
-                .into()
-            })
-            .flex_none()
-            .p(px(2.))
-            .rounded(px(3.))
-            .cursor_pointer()
-            .hover(|style| style.bg(rgb(theme.active)))
-            .active(|style| style.opacity(0.6))
-            .child(
-                svg()
-                    .path(icon)
-                    .size(px(self.config.sidebar.size * 0.9))
-                    .text_color(rgb(color)),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.open_origin_target(&target, Some(DetailTab::Checks), window, cx);
-            }))
     }
 }

@@ -833,4 +833,5 @@ fn the_branchs_pull_request_shows_for_a_chat_that_names_none(cx: &mut TestAppCon
 
 mod checks;
 mod follow;
+mod text;
 mod unknown;

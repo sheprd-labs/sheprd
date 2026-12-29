@@ -13,6 +13,7 @@ use sheprd_chat_protocol::{
 use sheprd_client::ConnectTarget;
 
 mod cli;
+mod rows;
 
 const URL: &str = "https://github.com/sheprd-labs/herdr-gpui/pull/1446";
 

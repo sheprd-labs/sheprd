@@ -31,7 +31,7 @@ When the chat in front names a pull request, a **pull requests** section appears
 
 The chat in front is the one in the pane you use. Go to another chat and the list changes. While you use a pane with no chat, the list of the last chat in that workspace stays. With no such chat, or one that names no pull request, the section is hidden.
 
-- Each row shows a status icon (approved, changes requested, review pending, draft, merged, or closed), the number, the title, and a mark for the checks (passed, failing, or running). A pull request with no checks, or whose checks Sheprd does not know, has no such mark.
+- Each row shows a status icon (approved, changes requested, review pending, draft, merged, or closed), the repository and number such as `acme-api #142`, the title, and a mark for the checks (passed, failing, or running). The title takes the width that is left: a wider sidebar shows more of it. Hover a row for the owner and the whole title. A pull request with no checks, or whose checks Sheprd does not know, has no such mark.
 - Sheprd reads the title, state, and checks of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, the row has a plain icon and no title.
 - Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks instead.
 - The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count; the heading stays where it is, and the agents below take the room. The fold lasts until you quit, as a host's fold does.

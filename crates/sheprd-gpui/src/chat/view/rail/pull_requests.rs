@@ -3,17 +3,21 @@
 //! stands (see `status`) when known. Every other one the agent worked on or
 //! read follows under Mentioned, newest first, without it: its title muted,
 //! its icon and number colored by where it stands, as its sidebar badge
-//! is, and in the text color, never gray, until that is known.
+//! is, and in the text color, never gray, until that is known. A row's text
+//! and check mark are those of the sidebar's section (`pull_request::row`).
 
-use super::{Heading, LINE, ROWS, chat_rail_badge, chat_section_rows};
+use super::{Heading, LINE, ROWS, chat_section_rows};
 use crate::{
     SheprdWindow,
     automations::{WebhookLink, ago, unix_now},
     chat::{Surface, chats::ChatPane, rail_folds::RailSection},
     config::corners,
     i18n::fl,
-    notifications::safe_text,
-    pull_request::{Tone, tone_color},
+    pull_request::{
+        Tone,
+        row::{text, tooltip},
+        tone_color,
+    },
 };
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::PullRequest;
@@ -255,24 +259,31 @@ impl SheprdWindow {
         }
         let theme = &self.theme;
         let small = self.chat_small_text();
-        let mut rows = own
+        let listed = own
             .iter()
             .map(|pull| (pull, true))
             .chain(mentioned.iter().map(|pull| (*pull, false)))
-            .take(ROWS)
+            .take(ROWS);
+        let prepared = self.rows_of_pull_requests(listed.clone().map(|(pull, _)| pull), cx);
+        let mut rows = listed
+            .zip(&prepared)
             .enumerate()
-            .map(|(index, (pull, own))| {
+            .map(|(index, ((pull, own), row))| {
                 let cached = own.then(|| self.rail_pull_request(&pull.url)).flatten();
                 let known = self.chat_pull_request_known(pull, cx);
                 let (color, title_color) = row_colors(own, known.tone, theme);
-                let standing = known.tone.is_some();
                 let url = pull.url.clone();
-                let label = known.title.unwrap_or_else(|| pull.repo.clone());
+                let key = format!("chat-rail-pull-request-{index}");
+                let [reference, title] = text(row, &key, color, title_color);
+                let mark = px(f32::from(small) * 0.9);
                 let title_row = div()
                     .id(("chat-rail-pull-request", index))
-                    .debug_selector(move || format!("chat-rail-pull-request-{index}"))
+                    .debug_selector(move || key)
+                    .role(Role::Button)
+                    .aria_label(row.spoken())
+                    .tooltip(tooltip(row.full(), theme))
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap(px(6.))
                     .mx(px(-4.))
                     .px(px(4.))
@@ -284,42 +295,26 @@ impl SheprdWindow {
                     .child(
                         svg()
                             .flex_none()
-                            .mt(px(3.))
                             .path("icons/pull-request.svg")
                             .size(px(11.))
                             .text_color(rgb(color)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            // The branch's own one leads the section: it
-                            // gets a second line before it cuts off.
-                            .map(|label| match own {
-                                true => label
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                                false => label.truncate().text_color(rgb(title_color)),
-                            })
-                            .child(safe_text(&label, 200)),
-                    )
-                    // Only a known standing gets the tinted chip: a tint of
-                    // the text color would read as a gray status.
+                    .child(reference.font_weight(FontWeight::SEMIBOLD))
+                    .child(title.when(own, |title| title.font_weight(FontWeight::SEMIBOLD)))
                     // The branch's own one says when work still waits for a
                     // commit, with the sidebar row's pencil.
                     .when(own && uncommitted, |row| {
                         row.child(
-                            div().mt(px(1.)).child(
+                            div().flex_none().child(
                                 crate::icons::uncommitted(theme, f32::from(small) * 1.1)
                                     .debug_selector(|| "chat-rail-pull-request-dirty".into()),
                             ),
                         )
                     })
-                    .child(
-                        chat_rail_badge(format!("#{}", pull.number), rgb(color), small)
-                            .when(!standing, |badge| badge.bg(transparent_black())),
-                    )
+                    .children(row.checks.map(|checks| {
+                        let key = format!("chat-rail-pull-request-checks-{index}");
+                        self.pull_request_checks(key, row, checks, mark, cx)
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_: &ClickEvent, _, cx| {
                         cx.stop_propagation();

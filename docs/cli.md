@@ -1821,11 +1821,14 @@ as the started chat's program runs.
 
 The pull request of the branch the chat's workspace has out leads, colored as
 its sidebar badge is, whether or not the agent touched it. Every other one is
-under **Mentioned**, newest first, muted and without its checks, whatever the
-agent did to it. Which is the branch's comes from Sheprd's own lookup, so all
+under **Mentioned**, newest first and muted, whatever the agent did to it. Which is the branch's comes from Sheprd's own lookup, so all
 are under Mentioned until that finds one: when not signed in to GitHub, or for
-a moment after the pull request is opened. Each row shows the number, and the
-title when Sheprd knows it; a click opens it there, else its page on GitHub.
+a moment after the pull request is opened. Each row shows the repository
+without its owner and the number (`acme-api #142`), the title when Sheprd knows
+it, cut to the pane's width, and a mark for its checks (passed, failing, or
+running) when Sheprd knows them. A click opens its page on GitHub; a click on
+the mark opens its checks. The tooltip has the owner and the whole title. The
+sidebar's **pull requests** section lists the same ones for the chat in front.
 
 While the branch's pull request is open, one line under it says where it
 stands, such as **3 things to fix**, **Checks are running**, or **Ready to
