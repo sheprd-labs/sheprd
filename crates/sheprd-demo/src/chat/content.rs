@@ -6,6 +6,7 @@ use super::{
     Step,
     tasks::{TASKS, Task},
 };
+use crate::repos::OWNER;
 use sheprd_chat_protocol::{
     ActivityKind, Change, PlanStatus, PullRequest, PullRequestAction, RailBadge, RailComponent,
     RailListItem, RailPanel, RailProgress, RailTone, ToolContent, ToolKind,
@@ -24,6 +25,7 @@ pub(crate) enum Story {
     Custom {
         agent: String,
         app: String,
+        project: String,
         title: String,
     },
 }
@@ -70,6 +72,24 @@ impl Story {
                             "src/auth/login.rs:42: let ok = verify_password(&user.hash, &form.password)?;",
                         ),
                     },
+                    // Named before the demo opens, so the side rail and the
+                    // sidebar list pull requests at once: a merged one, one
+                    // whose checks fail, and the branch's own.
+                    Step::Show(Box::new(pull_request(
+                        "acme-api",
+                        128,
+                        PullRequestAction::Viewed,
+                    ))),
+                    Step::Show(Box::new(pull_request(
+                        "acme-api",
+                        139,
+                        PullRequestAction::Viewed,
+                    ))),
+                    Step::Show(Box::new(pull_request(
+                        "acme-api",
+                        142,
+                        PullRequestAction::Created,
+                    ))),
                     Step::Say(
                         "Passwords are checked in `src/auth/login.rs`, in `login()`:\n\n```rust\nlet user = users::by_email(&db, &form.email).await?;\nlet ok = verify_password(&user.hash, &form.password)?;\nif !ok {\n    return Err(AuthError::BadCredentials);\n}\n```\n\nNothing limits how often it runs, so a client can try passwords as fast as it likes.",
                     ),
@@ -95,7 +115,7 @@ impl Story {
                 .into_iter()
                 .map(|(prompt, steps)| (prompt.to_owned(), steps))
                 .collect(),
-            Self::Custom { title, .. } => vec![(
+            Self::Custom { project, title, .. } => vec![(
                 format!("Review context before starting: {title}"),
                 vec![
                     Step::Tool {
@@ -103,6 +123,16 @@ impl Story {
                         title: "Inspect repository files",
                         content: text("Located entry point and unit tests in src/."),
                     },
+                    Step::Show(Box::new(pull_request(
+                        project,
+                        139,
+                        PullRequestAction::Viewed,
+                    ))),
+                    Step::Show(Box::new(pull_request(
+                        project,
+                        142,
+                        PullRequestAction::Created,
+                    ))),
                     Step::Say(
                         "I reviewed the repository structure and existing tests; ready to implement the requested changes.",
                     ),
@@ -237,7 +267,11 @@ fn rate_limits() -> Vec<Step> {
             label: "cargo watch -x 'test auth'",
             detail: None,
         },
-        Step::Show(Box::new(pull_request())),
+        Step::Show(Box::new(pull_request(
+            "acme-api",
+            142,
+            PullRequestAction::Pushed,
+        ))),
         Step::Show(Box::new(tests_panel(false))),
         Step::Say(
             "The limiter is in, and `login()` checks it before it looks at the password:\n\n| Key | Limit | On the sixth try |\n| --- | --- | --- |\n| Client IP | 5 a minute | `429` with `Retry-After` |\n| Account email | 5 a minute | `429` with `Retry-After` |\n\nTwo sub-agents are checking the other callers and the Redis keys while the tests run.",
@@ -267,14 +301,16 @@ fn rate_limits() -> Vec<Step> {
     ]
 }
 
-/// The branch's pull request, the same one the Pull requests board lists.
-fn pull_request() -> Change {
+/// One of `project`'s pull requests that the made-up GitHub knows, the same
+/// ones the Pull requests board lists. The branch's own is #142.
+fn pull_request(project: &str, number: u64, action: PullRequestAction) -> Change {
+    let repo = format!("{OWNER}/{project}");
     Change::PullRequest {
         pull_request: PullRequest {
-            actions: vec![PullRequestAction::Created, PullRequestAction::Pushed],
-            number: 142,
-            repo: "acme/acme-api".to_owned(),
-            url: PullRequest::url_of("acme/acme-api", 142),
+            actions: vec![action],
+            number,
+            url: PullRequest::url_of(&repo, number),
+            repo,
         },
     }
 }

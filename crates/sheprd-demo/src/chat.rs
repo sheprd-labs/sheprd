@@ -898,8 +898,47 @@ mod tests {
         assert_eq!(play(&mut chat), 3, "two sub-agents and a shell run at once");
         assert_nothing_runs(&chat);
         assert_eq!(chat.transcript.activities.len(), 3);
-        assert_eq!(chat.transcript.pull_requests.len(), 1);
+        assert_eq!(chat.transcript.pull_requests.len(), 3);
         assert_eq!(chat.transcript.rail_panels.len(), 1);
+    }
+
+    #[test]
+    fn a_chat_opens_naming_pull_requests_whose_checks_github_knows() {
+        let custom = Story::Custom {
+            agent: "Claude".into(),
+            app: "claude".into(),
+            project: "acme-api".into(),
+            title: "Diagnose the failing check".into(),
+        };
+        let github = crate::github::DemoGitHub::new("demo-studio", Journal::default(), false);
+        for story in [Story::RateLimits, custom] {
+            let chat = Chat::new("demo-studio", "t1", Journal::default(), story, false);
+            let states: Vec<_> = chat
+                .transcript
+                .pull_requests
+                .iter()
+                .map(|pull| {
+                    let (owner, repo) = pull.repo.split_once('/').unwrap_or_default();
+                    let body = serde_json::json!({
+                        "query": "query { repository { pullRequest(number: $number) } }",
+                        "variables": {"owner": owner, "repo": repo, "number": pull.number},
+                    });
+                    let crate::github::Reply::Json(200, answer) =
+                        github.handle("POST", "/graphql", Some(&body))
+                    else {
+                        panic!("GitHub did not answer");
+                    };
+                    let found = &answer["data"]["repository"]["pullRequest"];
+                    let commit = &found["commits"]["nodes"][0]["commit"];
+                    let checks = commit["statusCheckRollup"]["state"].as_str();
+                    (pull.number, checks.unwrap_or_default().to_owned())
+                })
+                .collect();
+            for expected in [(139, "FAILURE"), (142, "SUCCESS")] {
+                let expected = (expected.0, expected.1.to_owned());
+                assert!(states.contains(&expected), "{states:?}");
+            }
+        }
     }
 
     #[test]

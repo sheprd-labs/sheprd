@@ -186,6 +186,7 @@ pub(super) fn custom(b: &mut Builder<'_>, spec: &crate::spec::HostSpec) -> Resul
                 let story = Story::Custom {
                     agent: custom_agent,
                     app: custom_app,
+                    project: project.name.clone(),
                     title: agent_spec.task.clone(),
                 };
                 let id = b.chat(
