@@ -109,8 +109,8 @@ fn glyph(folded: bool) -> &'static str {
 }
 
 impl SheprdWindow {
-    /// The section between the spaces and the agents, or none while the
-    /// selected workspace's chats work on no pull request.
+    /// The section between the spaces and the agents, or none while the chat
+    /// in front names no pull request.
     pub(in crate::sidebar) fn render_pull_requests_section(
         &self,
         cx: &mut Context<Self>,

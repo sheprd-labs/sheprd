@@ -1,10 +1,10 @@
-//! The sidebar's pull requests section: the open and draft pull requests
-//! the chats of the selected workspace work on, lowest number first, each
-//! with its number, title, where it stands and its checks. This file reads
-//! what the window already holds and prepares rows; `render` draws them, in
-//! the look every layout shares. What no page or lookup knows of a pull
-//! request, the section reads from GitHub itself; until something knows its
-//! state, such as in a repository the account cannot read, it has no row.
+//! The sidebar's pull requests section: the pull requests of the chat in
+//! front, the same ones its right pane lists, open ones and drafts before
+//! merged and closed ones. This file reads what the window already holds and
+//! prepares rows; `render` draws them, in the look every layout shares. What
+//! no page or lookup knows of a pull request, the section reads from GitHub
+//! itself; one whose state nothing knows, such as in a repository the
+//! account cannot read, has a row all the same.
 
 mod render;
 #[cfg(test)]
@@ -16,7 +16,8 @@ use crate::chat::{
     rail_pulls::{RailPulls, Reader},
 };
 use crate::{
-    SheprdWindow, browser,
+    SheprdWindow,
+    browser::{self, Shown},
     notifications::safe_text,
     orchestrator::{CheckState, Item, PrStatus, Review, ReviewerState},
     pull_request::{Outcome, PullRequest as Read, State, Tone},
@@ -25,7 +26,7 @@ use gpui::App;
 use gpui::Context;
 use sheprd_chat_protocol::PullRequest;
 use std::{
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -39,6 +40,9 @@ const MAX_TITLE: usize = 200;
 /// chat rail's reads: a row shows only the title, the lifecycle and what the
 /// checks add up to.
 const READ_EVERY: Duration = Duration::from_secs(300);
+/// Workspaces whose last chat in front is remembered before those whose
+/// chat is gone are forgotten.
+const MAX_FRONTS: usize = 128;
 
 /// The section's reader of pull requests.
 pub(crate) fn reads() -> RailPulls {
@@ -85,13 +89,14 @@ pub(super) struct Row {
 }
 
 impl Row {
-    /// Whether the section lists it: open or a draft.
+    /// Whether it leads the list: not merged or closed, as far as anything
+    /// knows.
     pub(super) fn open(&self) -> bool {
         !matches!(self.standing, Standing::Merged | Standing::Closed)
     }
 }
 
-/// The pull requests of every chat, once each, by repository then number.
+/// The pull requests, once each, by repository then number.
 pub(super) fn ordered(pulls: impl IntoIterator<Item = PullRequest>) -> Vec<PullRequest> {
     let mut seen = HashSet::new();
     let mut all: Vec<PullRequest> = pulls
@@ -187,25 +192,27 @@ fn read_checks(read: &Read) -> Option<Checks> {
 }
 
 /// The row for `pull`: what the Pull requests page lists of it, else what
-/// a lookup of its branch or a read of it knows. `None` while nothing knows
-/// its state, so a pull request the account cannot read never counts as open.
+/// a lookup of its branch or a read of it knows. With nothing known, as for
+/// one the account cannot read, it has the plain status and no title.
 pub(super) fn row(
     pull: &PullRequest,
     listed: Option<(&Item, Option<&PrStatus>)>,
     read: Option<&Read>,
-) -> Option<Row> {
+) -> Row {
     let (title, standing, item) = match listed {
         Some((item, status)) => (
-            &item.title,
+            item.title.as_str(),
             standing(&item.state, status),
             Some(item.key.canonical()),
         ),
-        None => {
-            let read = read?;
-            (&read.title, read_standing(read)?, None)
-        }
+        None => (
+            read.map_or("", |read| read.title.as_str()),
+            read.and_then(read_standing)
+                .unwrap_or(Standing::Plain(None)),
+            None,
+        ),
     };
-    Some(Row {
+    Row {
         number: pull.number,
         repo: safe_text(&pull.repo, MAX_TITLE),
         url: pull.url.clone(),
@@ -213,13 +220,16 @@ pub(super) fn row(
         standing,
         checks: checks(listed.and_then(|(_, status)| status), read),
         item,
-    })
+    }
 }
 
 /// The section's pull requests in order, kept until what they come from
 /// changes, so a tick does not copy, dedupe and sort them again.
 #[derive(Default)]
 pub(crate) struct List {
+    /// The chat last in front in each workspace, by its pane, for while the
+    /// pane in use there runs none.
+    fronts: HashMap<(browser::Scope, String), String>,
     key: Option<u64>,
     pulls: Rc<Vec<PullRequest>>,
     /// How many times the list was rebuilt, and how many times its key was
@@ -269,15 +279,30 @@ impl SheprdWindow {
         self.workspace_own_pull_request(index, workspace)
     }
 
+    /// The key of the pane in use in the workspace in front, whether or not
+    /// it runs a chat. This is the pane its tab types into, not the one that
+    /// holds the keyboard, so a click in the sidebar does not change it.
+    /// `None` while a page, such as a browser tab, is in front.
+    fn pane_in_front(&self, cx: &App) -> Option<String> {
+        match self.active_group().map(|group| self.group_shown(group, cx)) {
+            Some(Shown::Page(tab)) => {
+                let terminal = self.core_terminals.active_terminal(tab)?;
+                Some(self.core_chat_key(tab, terminal))
+            }
+            Some(Shown::Terminal) | None => self.live.snapshot.as_ref()?.focused_pane_id.clone(),
+            Some(_) => None,
+        }
+    }
+
     /// Brings the cached list up to date with what the window holds, and
     /// rebuilds it only when what it comes from changed. This is the one
     /// place the list's key is worked out, once for each call.
     ///
     /// The key hashes in place, with no copy and no sort: the workspace in
-    /// front, its branch's pull request, and for each of its chats the pane,
-    /// the length of its list, and every field of its pull requests that a
-    /// row reads.
-    fn refresh_pull_request_list(&self) {
+    /// front, its chat in front, its branch's pull request, the length of
+    /// the chat's list, and every field of its pull requests that a row
+    /// reads.
+    fn refresh_pull_request_list(&self, cx: &App) {
         // No selected workspace, so no pull requests, where the section has
         // no place:
         // - The Devices layout lists devices and their agents, with no
@@ -289,30 +314,47 @@ impl SheprdWindow {
             .then(|| self.browser_key())
             .flatten();
         let route = self.selected_chat_route();
+        let mut list = self.sidebar_pull_requests_list.borrow_mut();
+        let chat = selected.as_ref().and_then(|key| {
+            let (scope, workspace) = key;
+            let find = |pane: &str| {
+                self.workspace_chats(route.as_ref(), scope, workspace)
+                    .find(|chat| chat.target.pane_id == pane)
+            };
+            if let Some(chat) = self.pane_in_front(cx).and_then(|pane| find(&pane)) {
+                let pane = &chat.target.pane_id;
+                if list.fronts.get(key) != Some(pane) {
+                    if list.fronts.len() >= MAX_FRONTS {
+                        list.fronts.retain(|_, pane| {
+                            self.chats
+                                .panes_and_resting()
+                                .any(|chat| chat.target.pane_id == *pane)
+                        });
+                    }
+                    list.fronts.insert(key.clone(), pane.clone());
+                }
+                return Some(chat);
+            }
+            // Another kind of pane is in use: the chat last in front stays.
+            list.fronts.get(key).and_then(|pane| find(pane))
+        });
+        // What the chat's right pane lists: its branch's, then its own.
         let branch = selected
             .as_ref()
+            .filter(|_| chat.is_some())
             .and_then(|(scope, workspace)| self.branch_pull_request(scope, workspace));
-        let chats = || {
-            selected.iter().flat_map(|(scope, workspace)| {
-                self.workspace_chats(route.as_ref(), scope, workspace)
-            })
-        };
+        let named = chat
+            .map(|chat| chat.session.transcript().pull_requests.as_slice())
+            .unwrap_or_default();
         let mut hasher = DefaultHasher::new();
         selected.hash(&mut hasher);
+        chat.map(|chat| &chat.target.pane_id).hash(&mut hasher);
         branch.is_some().hash(&mut hasher);
-        if let Some(pull) = &branch {
+        named.len().hash(&mut hasher);
+        for pull in branch.iter().chain(named) {
             hash_pull(pull, &mut hasher);
         }
-        for chat in chats() {
-            chat.target.pane_id.hash(&mut hasher);
-            let pulls = &chat.session.transcript().pull_requests;
-            pulls.len().hash(&mut hasher);
-            for pull in pulls {
-                hash_pull(pull, &mut hasher);
-            }
-        }
         let key = hasher.finish();
-        let mut list = self.sidebar_pull_requests_list.borrow_mut();
         #[cfg(test)]
         {
             list.keys += 1;
@@ -320,13 +362,7 @@ impl SheprdWindow {
         if list.key == Some(key) {
             return;
         }
-        // The pull request of the branch, then each chat's own list, which
-        // the rail shows.
-        let mut pulls: Vec<PullRequest> = branch.into_iter().collect();
-        for chat in chats() {
-            pulls.extend(chat.session.transcript().pull_requests.iter().cloned());
-        }
-        list.pulls = Rc::new(ordered(pulls));
+        list.pulls = Rc::new(ordered(branch.into_iter().chain(named.iter().cloned())));
         list.key = Some(key);
         #[cfg(test)]
         {
@@ -334,33 +370,27 @@ impl SheprdWindow {
         }
     }
 
-    /// The cached list: the pull requests the chats of the workspace in
-    /// front work on, once each, in order, as of the last
-    /// [`Self::follow_pull_requests`]. Reads the cache as it is.
+    /// The cached list: the pull requests of the chat in front, once each, in
+    /// order, as of the last [`Self::follow_pull_requests`]. Reads the cache
+    /// as it is.
     fn pull_request_list(&self) -> Rc<Vec<PullRequest>> {
         Rc::clone(&self.sidebar_pull_requests_list.borrow().pulls)
     }
 
-    /// Whether the workspace in front has pull requests for the section,
-    /// even while the activity bar is off. They may all lack a row, such as
-    /// before their first read.
+    /// Whether the chat in front has pull requests for the section, even
+    /// while the activity bar is off.
     pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
         !self.sidebar_pull_requests_list.borrow().pulls.is_empty()
     }
 
-    /// Whether the section is unfolded and its list has a place on screen.
-    /// What keeps the statuses it reads on the fast refresh. Goes by the
-    /// list, not the rows: a pull request gets its row from those reads.
+    /// Whether the section is unfolded and its list has a place on screen:
+    /// the native expanded sidebar, not replaced by another page. What keeps
+    /// the statuses it reads on the fast refresh.
     pub(crate) fn sidebar_shows_pull_requests(&self) -> bool {
-        !self.sidebar_pull_requests_folded && self.sidebar_places_pull_requests()
-    }
-
-    /// Whether the section's list has a place on screen, folded or not: the
-    /// native expanded sidebar, not replaced by another page.
-    fn sidebar_places_pull_requests(&self) -> bool {
         // `!self.hosted` repeats the list's own gate: a hosted window has no
         // list, so `sidebar_wants_pull_requests` is already false for it.
         !self.hosted
+            && !self.sidebar_pull_requests_folded
             && matches!(self.sidebar_mode(), super::SidebarMode::Expanded)
             && self.activity_section().is_none()
             && self.mod_app().is_none()
@@ -377,7 +407,7 @@ impl SheprdWindow {
         pulls.len().hash(&mut hasher);
         for pull in pulls.iter() {
             pull.url.hash(&mut hasher);
-            // A title, whether it is still open, and its checks.
+            // A title, how it stands, and its checks.
             if let Some(read) = self.rail_pull_request(&pull.url) {
                 read.title.hash(&mut hasher);
                 std::mem::discriminant(&read.state).hash(&mut hasher);
@@ -405,15 +435,12 @@ impl SheprdWindow {
     }
 
     /// The addresses, newest first, of the pull requests the section reads
-    /// from GitHub itself: those the Pull requests page does not list, with
-    /// a row or not. Folded, only those nothing knows yet: the heading needs
-    /// their state to count them, and with no row at all there is no heading
-    /// to unfold.
+    /// from GitHub itself while it shows its rows: those the Pull requests
+    /// page does not list.
     pub(in crate::sidebar) fn sidebar_pulls_to_read(&self, cx: &App) -> Vec<String> {
-        if !self.sidebar_places_pull_requests() {
+        if !self.sidebar_shows_pull_requests() {
             return Vec::new();
         }
-        let folded = self.sidebar_pull_requests_folded;
         let pulls = self.pull_request_list();
         let wanted: HashSet<String> = pulls
             .iter()
@@ -431,7 +458,6 @@ impl SheprdWindow {
         let mut unknown: Vec<&PullRequest> = pulls
             .iter()
             .filter(|pull| !listed.contains(&pull.url.to_ascii_lowercase()))
-            .filter(|pull| !folded || self.rail_pull_request(&pull.url).is_none())
             .collect();
         unknown.sort_by_key(|pull| std::cmp::Reverse(pull.number));
         unknown.into_iter().map(|pull| pull.url.clone()).collect()
@@ -447,16 +473,15 @@ impl SheprdWindow {
     /// once. A reader that runs earlier in the tick, such as the
     /// Orchestrator poll, sees the list of the tick before.
     pub(crate) fn follow_pull_requests(&self, cx: &mut Context<Self>) {
-        self.refresh_pull_request_list();
+        self.refresh_pull_request_list(cx);
         let signature = self.pull_requests_signature(cx);
         self.sidebar_view
             .update(cx, |view, cx| view.follow_pull_requests(signature, cx));
     }
 
-    /// The section's rows, drawn at most [`MAX_ROWS`], and how many open
-    /// and draft pull requests there are. A merged or closed one has no row,
-    /// nor has one whose state nothing knows.
-    /// Reads only what the window holds.
+    /// The section's rows, drawn at most [`MAX_ROWS`], and how many pull
+    /// requests there are. Merged and closed ones follow the others, each
+    /// group in the list's order. Reads only what the window holds.
     pub(in crate::sidebar) fn pull_request_rows(&self, cx: &App) -> (Vec<Row>, usize) {
         let pulls = self.pull_request_list();
         if pulls.is_empty() {
@@ -471,7 +496,7 @@ impl SheprdWindow {
         let listed = view.map(|view| view.pull_requests_in(&wanted));
         let mut rows: Vec<Row> = pulls
             .iter()
-            .filter_map(|pull| {
+            .map(|pull| {
                 let found = listed
                     .as_ref()
                     .and_then(|listed| listed.get(&pull.url.to_ascii_lowercase()))
@@ -479,8 +504,8 @@ impl SheprdWindow {
                 let read = self.rail_pull_request(&pull.url);
                 row(pull, found, read.as_deref())
             })
-            .filter(Row::open)
             .collect();
+        rows.sort_by_key(|row| !row.open());
         let total = rows.len();
         rows.truncate(MAX_ROWS);
         (rows, total)

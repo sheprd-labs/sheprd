@@ -24,7 +24,9 @@ fn a_resting_chat_of_another_host_gives_no_row_under_this_host(cx: &mut TestAppC
     let style = LayoutMode::new(Density::Normal, Style::Flat);
     let (view, cx, _guards) = open_listing(cx, style, (800., 900.), listing, true);
     draw(cx);
-    assert_eq!(rows(cx), 1, "only this host's chat counts");
+    assert_eq!(rows(cx), 0, "host A's chat is not the pane in use here");
+    focus_pane(&view, "w0", Some("p11"), cx);
+    assert_eq!(rows(cx), 1, "this host's chat");
     cx.update(|_, cx| {
         view.update(cx, |view, _| {
             reconcile_for_test(
@@ -35,11 +37,8 @@ fn a_resting_chat_of_another_host_gives_no_row_under_this_host(cx: &mut TestAppC
             assert!(view.chats.has_resting("p10"), "host A's chat rests");
         })
     });
-    draw(cx);
-    assert_eq!(rows(cx), 1, "a resting chat of host A adds no row");
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.pull_request_rows(cx).1, 1);
-    });
+    focus_pane(&view, "w0", Some("p10"), cx);
+    assert_eq!(numbers(&view, cx), (vec![102], 1), "nor a resting one");
 }
 
 #[gpui::test]
@@ -86,34 +85,6 @@ fn a_51st_pull_request_that_sorts_last_updates_the_count_without_a_forced_redraw
     );
 }
 
-/// Puts the repository's branch pull request #8 on workspace `w3`, where no
-/// chat runs, and brings `w3` to the front.
-fn show_branch_pull_request(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
-    cx.update(|_, cx| {
-        view.update(cx, |view, cx| {
-            let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
-            snap.focused_workspace_id = Some("w3".into());
-            snap.panes.push(shell_pane("p30", "w3"));
-            view.live.snapshot = Some(Arc::new(snap));
-            // The tick reads the host's state back from its endpoint, and
-            // takes the connection's inbox if it holds news.
-            view.endpoints[0].live = view.live.clone();
-            {
-                let mut inbox = view.endpoints[0].connection.inbox.lock().unwrap();
-                *inbox = view.live.clone();
-                inbox.dirty = false;
-            }
-            view.endpoints[0].never_connect();
-            // With no chat program to find, the tick's agent probe does not
-            // redraw the window each time, as a window with one does not.
-            view.chats.program = crate::chat::Program::Missing;
-            let pr = crate::pull_request::fixture().unwrap();
-            view.seed_chat_own_pull_request("p30", pr);
-            cx.notify();
-        })
-    });
-}
-
 /// Makes the window safe to tick: the tick reads the host's state back from
 /// its endpoint, so that state is what the window holds now; no chat
 /// program is looked for; and the daemon names a chat program in each pane
@@ -158,13 +129,10 @@ fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (800., 900.),
-        Vec::new(),
+        vec![101],
         Vec::new(),
     );
-    // With chats off, the tick lets every fixture chat go once and then
-    // leaves the window as it is.
-    view.update(cx, |view, _| view.config.features.acp_chats = false);
-    show_branch_pull_request(&view, cx);
+    settle_for_tick(&view, &[("p10", "w0"), ("p11", "w0"), ("p20", "w1")], cx);
     let rebuilds = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| view.read(cx).sidebar_pull_requests_list.borrow().rebuilds)
     };
@@ -175,7 +143,7 @@ fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
         run(cx);
     }
     draw(cx);
-    assert_eq!(rows(cx), 1, "the branch's pull request");
+    assert_eq!(rows(cx), 1, "the tick kept the chat");
     let settled = rebuilds(cx);
     assert!(settled > 0);
     let keys = |cx: &mut VisualTestContext| {
@@ -254,12 +222,7 @@ fn a_corrected_number_for_the_same_url_shows_in_the_row(cx: &mut TestAppContext)
         vec![101],
         Vec::new(),
     );
-    let numbers = |cx: &mut VisualTestContext| -> Vec<u64> {
-        cx.update(|_, cx| {
-            let (drawn, _) = view.read(cx).pull_request_rows(cx);
-            drawn.iter().map(|row| row.number).collect()
-        })
-    };
+    let numbers = |cx: &mut VisualTestContext| numbers(&view, cx).0;
     assert_eq!(numbers(cx), [101]);
     // A later snapshot of the chat names the same address with another number.
     let mut corrected = pull(101);

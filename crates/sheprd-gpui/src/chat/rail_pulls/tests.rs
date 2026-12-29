@@ -42,14 +42,15 @@ fn the_sections_reader_waits_its_own_while_and_never_reads_a_merged_one_again() 
     merged.state = State::Merged;
     pulls.finish(URL, Some(&merged), now);
     assert!(!pulls.due(URL, true, now + every * 10));
-    // The shared store dropping it is no reason either, nor is a list
-    // longer than what the rails remember.
-    assert!(!pulls.due(URL, false, now + every * 10));
+    // Its row still needs its title, so one the shared store dropped is read
+    // once more. A list longer than what the rails remember is no reason.
+    assert!(!pulls.due(URL, false, now));
+    assert!(pulls.due(URL, false, now + DROPPED));
     for number in 100..100 + MAX_KEPT {
         let url = format!("https://github.com/o/r/pull/{number}");
         pulls.finish(&url, None, now + EVERY);
     }
-    assert!(!pulls.due(URL, false, now + every * 10));
+    assert!(!pulls.due(URL, true, now + every * 10));
 }
 
 #[test]

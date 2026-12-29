@@ -88,7 +88,7 @@ struct Read {
 
 impl RailPulls {
     /// The sidebar section's reads: again every `every` while a pull request
-    /// is open, and never once it merged.
+    /// is open, and never once it merged, unless the shared store dropped it.
     pub(crate) fn section(every: Duration) -> Self {
         Self {
             every,
@@ -108,8 +108,8 @@ impl RailPulls {
         }
         self.read.get(&key).is_none_or(|read| {
             let wait = match read.found {
-                Some(State::Merged) if self.merged.is_none() => return false,
                 Some(_) if !answered => DROPPED,
+                Some(State::Merged) if self.merged.is_none() => return false,
                 None => RETRY,
                 Some(_) if read.nudged => nudge::FLOOR,
                 Some(State::Merged) => self.merged.unwrap_or(SETTLED),

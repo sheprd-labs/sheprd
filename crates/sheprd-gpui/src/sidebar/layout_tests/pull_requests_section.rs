@@ -1,5 +1,5 @@
 //! The pull requests section of the sidebar: which pull requests it lists
-//! for the selected workspace, that every layout draws it, that it never
+//! for the chat in front, that every layout draws it, that it never
 //! pushes the agents list out of view, and what its clicks do.
 
 use super::*;
@@ -113,8 +113,9 @@ fn read_open(view: &Entity<SheprdWindow>, number: u64, cx: &mut VisualTestContex
     });
 }
 
-/// A window whose workspace `w0` is in front, with a chat in `w0` listing
-/// `first`, another in `w0` listing `second`, and one in `w1` listing #999.
+/// A window whose workspace `w0` is in front, with the chat in front there
+/// listing `first`, another in `w0` listing `second`, and one in `w1` listing
+/// #999.
 fn open(
     cx: &mut TestAppContext,
     mode: LayoutMode,
@@ -163,6 +164,7 @@ fn window_of(
     view.endpoints[0].connection.target = ConnectTarget::Local;
     let mut snap = snapshot(4);
     snap.focused_workspace_id = Some("w0".into());
+    snap.focused_pane_id = Some("p10".into());
     snap.panes = vec![
         shell_pane("p10", "w0"),
         shell_pane("p11", "w0"),
@@ -249,16 +251,43 @@ fn rows(cx: &mut VisualTestContext) -> usize {
         .count()
 }
 
+/// Brings `workspace` to the front, with its first pane in use.
 fn focus(view: &Entity<SheprdWindow>, workspace: &str, cx: &mut VisualTestContext) {
+    let pane = view.read_with(cx, |view, _| {
+        let snap = view.live.snapshot.as_deref().unwrap();
+        let mut panes = snap.panes.iter();
+        panes
+            .find(|pane| pane.workspace_id == workspace)
+            .map(|pane| pane.pane_id.clone())
+    });
+    focus_pane(view, workspace, pane.as_deref(), cx);
+}
+
+/// Brings `workspace` to the front with `pane` in use.
+fn focus_pane(
+    view: &Entity<SheprdWindow>,
+    workspace: &str,
+    pane: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
             let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
             snap.focused_workspace_id = Some(workspace.into());
+            snap.focused_pane_id = pane.map(str::to_owned);
             view.live.snapshot = Some(Arc::new(snap));
             cx.notify();
         })
     });
     draw(cx);
+}
+
+/// The numbers of the rows, in order, and the heading's count.
+fn numbers(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) -> (Vec<u64>, usize) {
+    cx.update(|_, cx| {
+        let (rows, total) = view.read(cx).pull_request_rows(cx);
+        (rows.iter().map(|row| row.number).collect(), total)
+    })
 }
 
 fn seed_listed(
@@ -285,9 +314,7 @@ fn seed_listed(
 }
 
 #[gpui::test]
-fn the_section_lists_the_selected_workspaces_chats_and_follows_the_selection(
-    cx: &mut TestAppContext,
-) {
+fn the_section_lists_the_chat_in_front_and_follows_the_selection(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
@@ -295,11 +322,40 @@ fn the_section_lists_the_selected_workspaces_chats_and_follows_the_selection(
         vec![103, 101],
         vec![102, 101],
     );
-    // Three pull requests of two chats, the shared one once; #999 is in w1.
-    assert_eq!(rows(cx), 3);
-    assert!(cx.debug_bounds("pull-requests-section").is_some());
+    // Not the other chat of the workspace, nor that of another workspace.
+    assert_eq!(rows(cx), 2);
+    assert_eq!(numbers(&view, cx), (vec![101, 103], 2));
+    focus_pane(&view, "w0", Some("p11"), cx);
+    assert_eq!(numbers(&view, cx), (vec![101, 102], 2));
     focus(&view, "w1", cx);
     assert_eq!(rows(cx), 1);
+    assert_eq!(numbers(&view, cx), (vec![999], 1));
+}
+
+#[gpui::test]
+fn a_pane_with_no_chat_keeps_the_list_of_the_chat_last_in_front(cx: &mut TestAppContext) {
+    let (view, cx, _guards) = open(
+        cx,
+        LayoutMode::new(Density::Normal, Style::Flat),
+        (800., 900.),
+        vec![101],
+        vec![102],
+    );
+    view.update(cx, |view, _| {
+        let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
+        snap.panes.push(shell_pane("p12", "w0"));
+        snap.panes.push(shell_pane("p21", "w1"));
+        view.live.snapshot = Some(Arc::new(snap));
+    });
+    focus_pane(&view, "w0", Some("p11"), cx);
+    focus_pane(&view, "w0", Some("p12"), cx);
+    assert_eq!(numbers(&view, cx), (vec![102], 1), "p11 was last in front");
+    // No chat was in front in w1 yet, so its shell shows no section.
+    focus_pane(&view, "w1", Some("p21"), cx);
+    assert!(cx.debug_bounds("pull-requests-section").is_none());
+    // Each workspace remembers its own.
+    focus_pane(&view, "w0", Some("p12"), cx);
+    assert_eq!(numbers(&view, cx), (vec![102], 1));
 }
 
 #[gpui::test]
@@ -443,17 +499,18 @@ fn status() -> PrStatus {
 }
 
 #[gpui::test]
-fn a_merged_one_has_no_row_and_a_click_opens_the_detail_view(cx: &mut TestAppContext) {
+fn merged_and_closed_ones_come_last_and_a_click_opens_the_detail_view(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (1000., 900.),
-        vec![100, 101, 102],
+        vec![99, 100, 101, 102],
         Vec::new(),
     );
     seed_listed(
         &view,
         vec![
+            listed_item(99, "Dropped", "closed"),
             listed_item(100, "Old", "merged"),
             listed_item(101, "Base", "open"),
             listed_item(102, "Paging", "draft"),
@@ -461,8 +518,9 @@ fn a_merged_one_has_no_row_and_a_click_opens_the_detail_view(cx: &mut TestAppCon
         HashMap::from([((REPO.to_owned(), 101), status())]),
         cx,
     );
-    // Only the number, the title and the marks: no second line.
-    assert_eq!(rows(cx), 2);
+    // Only the text and the marks: no second line.
+    assert_eq!(rows(cx), 4);
+    assert_eq!(numbers(&view, cx), (vec![101, 102, 99, 100], 4));
     assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
     let row = cx.debug_bounds("pull-request-1").unwrap();
     cx.simulate_click(row.origin + point(px(30.), px(6.)), Modifiers::default());
@@ -582,7 +640,7 @@ fn a_new_pull_request_shows_without_a_forced_redraw(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_merge_takes_the_row_out_of_the_cached_sidebar(cx: &mut TestAppContext) {
+fn a_merge_moves_the_row_down_in_the_cached_sidebar(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
@@ -600,6 +658,8 @@ fn a_merge_takes_the_row_out_of_the_cached_sidebar(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(rows(cx), 2);
+    let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
+    let before = cx.update(|_, cx| sidebar.read(cx).renders);
     cx.update(|window, cx| {
         let orchestrator = view.read(cx).section_view().unwrap();
         orchestrator.update(cx, |orchestrator, cx| {
@@ -616,11 +676,14 @@ fn a_merge_takes_the_row_out_of_the_cached_sidebar(cx: &mut TestAppContext) {
         view.update(cx, |view, cx| view.follow_pull_requests(cx));
         window.draw(cx).clear(cx);
     });
-    assert_eq!(rows(cx), 1);
+    let after = cx.update(|_, cx| sidebar.read(cx).renders);
+    assert!(after > before, "the cached sidebar was not redrawn");
+    assert_eq!(numbers(&view, cx), (vec![102, 101], 2));
+    assert_eq!(rows(cx), 2);
 }
 
 #[gpui::test]
-fn a_read_gives_a_row_its_title_and_takes_out_a_merged_one(cx: &mut TestAppContext) {
+fn a_read_gives_a_row_its_title_and_moves_a_merged_one_down(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
@@ -645,14 +708,15 @@ fn a_read_gives_a_row_its_title_and_takes_out_a_merged_one(cx: &mut TestAppConte
         });
         window.draw(cx).clear(cx);
     });
-    assert_eq!(rows(cx), 1);
+    assert_eq!(rows(cx), 2);
     cx.update(|_, cx| {
         let (rows, total) = view.read(cx).pull_request_rows(cx);
-        assert_eq!(total, 1);
-        assert_eq!(
-            (rows[0].number, rows[0].title.as_deref()),
-            (102, Some("Paging"))
-        );
+        assert_eq!(total, 2);
+        let titles: Vec<_> = rows
+            .iter()
+            .map(|row| (row.number, row.title.as_deref()))
+            .collect();
+        assert_eq!(titles, [(102, Some("Paging")), (101, Some("Old"))]);
     });
 }
 
@@ -719,7 +783,7 @@ fn a_chat_set_aside_for_room_keeps_its_rows(cx: &mut TestAppContext) {
         vec![101],
         vec![102],
     );
-    assert_eq!(rows(cx), 2);
+    assert_eq!(rows(cx), 1);
     cx.update(|_, cx| {
         view.update(cx, |view, _| {
             reconcile_for_test(
@@ -732,40 +796,39 @@ fn a_chat_set_aside_for_room_keeps_its_rows(cx: &mut TestAppContext) {
         })
     });
     draw(cx);
-    assert_eq!(rows(cx), 2, "its rows and the count stay");
+    assert_eq!(rows(cx), 1, "its rows and the count stay");
     view.read_with(cx, |view, cx| {
-        assert_eq!(view.pull_request_rows(cx).1, 2);
+        assert_eq!(view.pull_request_rows(cx).1, 1);
     });
 }
 
 #[gpui::test]
-fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext) {
+fn the_branchs_pull_request_shows_for_a_chat_that_names_none(cx: &mut TestAppContext) {
     let (view, cx, _guards) = open(
         cx,
         LayoutMode::new(Density::Normal, Style::Flat),
         (800., 900.),
-        vec![101],
+        Vec::new(),
         vec![102],
     );
+    assert_eq!(rows(cx), 0);
     cx.update(|_, cx| {
-        view.update(cx, |view, cx| {
-            // No chat runs in w3, which holds the repository's main checkout.
-            reconcile_for_test(&mut view.chats, vec![target("p20")], all_targets());
+        view.update(cx, |view, _| {
+            // w3 holds the repository's main checkout: the chat runs there,
+            // beside a shell.
             let mut snap = (*view.live.snapshot.clone().unwrap()).clone();
-            snap.focused_workspace_id = Some("w3".into());
-            snap.panes.push(shell_pane("p30", "w3"));
+            snap.panes = vec![shell_pane("p30", "w3"), shell_pane("p10", "w3")];
             view.live.snapshot = Some(Arc::new(snap));
             let mut pr = crate::pull_request::fixture().unwrap();
             pr.number = 8;
-            view.seed_chat_own_pull_request("p30", pr);
-            cx.notify();
+            view.seed_chat_own_pull_request("p10", pr);
         })
     });
-    draw(cx);
-    assert_eq!(rows(cx), 1, "the branch's pull request alone");
-    // Without a branch pull request the same workspace shows nothing.
-    focus(&view, "w2", cx);
+    // With no chat in front, the branch's alone gives no section.
+    focus_pane(&view, "w3", Some("p30"), cx);
     assert_eq!(rows(cx), 0);
+    focus_pane(&view, "w3", Some("p10"), cx);
+    assert_eq!(rows(cx), 1, "as the chat's right pane lists it");
 }
 
 mod checks;

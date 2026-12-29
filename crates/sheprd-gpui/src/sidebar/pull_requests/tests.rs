@@ -80,23 +80,25 @@ fn two_repositories_sort_by_repository_name_first() {
 }
 
 #[test]
-fn a_pull_request_whose_state_nothing_knows_has_no_row() {
+fn a_pull_request_whose_state_nothing_knows_has_a_plain_row() {
     let private = pull("acme/private-repo", 4);
-    assert_eq!(row(&private, None, None), None);
-    // A read that does not say how it stands is no better.
+    let bare = row(&private, None, None);
+    assert_eq!(bare.standing, Standing::Plain(None));
+    assert_eq!((bare.title.as_deref(), bare.checks), (None, None));
+    assert!(bare.open(), "it leads with the open ones");
+    // A read that does not say how it stands still gives the title.
     let mut read = crate::pull_request::fixture().unwrap();
     read.state = State::Unknown;
-    assert_eq!(row(&private, None, Some(&read)), None);
-    // Once a read says it is open, it has its row.
-    read.state = State::Open;
-    assert!(row(&private, None, Some(&read)).unwrap().open());
+    let unsaid = row(&private, None, Some(&read));
+    assert_eq!(unsaid.standing, Standing::Plain(None));
+    assert_eq!(unsaid.title.as_deref(), Some(read.title.as_str()));
 }
 
 #[test]
 fn an_open_one_with_no_title_keeps_its_row_and_shows_the_repository() {
     let mut read = crate::pull_request::fixture().unwrap();
     read.title = String::new();
-    let row = row(&pull("acme/app", 7), None, Some(&read)).unwrap();
+    let row = row(&pull("acme/app", 7), None, Some(&read));
     assert_eq!(row.title, None);
     assert_eq!(row.repo, "acme/app");
     assert!(row.item.is_none() && row.open());
@@ -106,12 +108,12 @@ fn an_open_one_with_no_title_keeps_its_row_and_shows_the_repository() {
 fn a_read_gives_the_title_and_the_lifecycle() {
     let mut read = crate::pull_request::fixture().unwrap();
     read.title = "Paging".into();
-    let open = row(&pull("acme/app", 7), None, Some(&read)).unwrap();
+    let open = row(&pull("acme/app", 7), None, Some(&read));
     assert_eq!(open.title.as_deref(), Some("Paging"));
     assert_eq!(open.standing, Standing::Plain(Some(read.tone())));
     assert!(open.open());
     read.is_draft = true;
-    let draft = row(&pull("acme/app", 7), None, Some(&read)).unwrap();
+    let draft = row(&pull("acme/app", 7), None, Some(&read));
     assert_eq!(draft.standing, Standing::Draft);
     assert!(draft.open());
     for (state, want) in [
@@ -119,9 +121,9 @@ fn a_read_gives_the_title_and_the_lifecycle() {
         (State::Closed, Standing::Closed),
     ] {
         read.state = state;
-        let over = row(&pull("acme/app", 7), None, Some(&read)).unwrap();
+        let over = row(&pull("acme/app", 7), None, Some(&read));
         assert_eq!(over.standing, want);
-        assert!(!over.open(), "{want:?} has no row");
+        assert!(!over.open(), "{want:?} comes after the open ones");
     }
 }
 
@@ -130,7 +132,7 @@ fn the_pull_requests_page_wins_over_a_read() {
     let mut read = crate::pull_request::fixture().unwrap();
     read.state = State::Merged;
     let item = item("open", "Paging");
-    let row = row(&pull("acme/app", 102), Some((&item, None)), Some(&read)).unwrap();
+    let row = row(&pull("acme/app", 102), Some((&item, None)), Some(&read));
     assert_eq!(row.title.as_deref(), Some("Paging"));
     assert_eq!(row.standing, Standing::Plain(None));
     assert!(row.item.is_some() && row.open());
@@ -152,7 +154,7 @@ fn a_changes_request_shows_as_the_status() {
     }))
     .unwrap();
     let item = item("open", "Paging");
-    let row = row(&pull("acme/app", 102), Some((&item, Some(&status))), None).unwrap();
+    let row = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
     assert_eq!(row.title.as_deref(), Some("Paging"));
     assert_eq!(row.standing, Standing::ChangesRequested);
     assert!(row.item.is_some());
@@ -202,7 +204,7 @@ fn with_no_verdict_the_reviewers_decide() {
 fn titles_are_cut_and_cleaned() {
     let long = "x".repeat(1000);
     let item = item("open", &format!("a\u{1b}[31mb{long}"));
-    let row = row(&pull("acme/app", 102), Some((&item, None)), None).unwrap();
+    let row = row(&pull("acme/app", 102), Some((&item, None)), None);
     let title = row.title.unwrap();
     assert!(title.chars().count() <= MAX_TITLE + 1);
     assert!(!title.contains('\u{1b}'));
@@ -222,9 +224,7 @@ fn listed_checks(states: &[&str]) -> Option<Checks> {
     let read = crate::pull_request::fixture().unwrap();
     let item = item("open", "Paging");
     let listed = Some((&item, Some(&status)));
-    row(&pull("acme/app", 102), listed, Some(&read))
-        .unwrap()
-        .checks
+    row(&pull("acme/app", 102), listed, Some(&read)).checks
 }
 
 #[test]
@@ -262,11 +262,11 @@ fn a_read_gives_the_checks_until_the_page_has_its_own() {
         total: 3,
     });
     let pull = pull("acme/app", 102);
-    assert_eq!(row(&pull, None, Some(&read)).unwrap().checks, failing);
+    assert_eq!(row(&pull, None, Some(&read)).checks, failing);
     let item = item("open", "Paging");
     let listed = Some((&item, None));
-    assert_eq!(row(&pull, listed, Some(&read)).unwrap().checks, failing);
-    assert_eq!(row(&pull, listed, None).unwrap().checks, None);
+    assert_eq!(row(&pull, listed, Some(&read)).checks, failing);
+    assert_eq!(row(&pull, listed, None).checks, None);
     // Another device's report says how it stands, but carries no checks.
     let report = Read::reported(&crate::pull_request::Reported {
         number: 102,
@@ -278,7 +278,7 @@ fn a_read_gives_the_checks_until_the_page_has_its_own() {
         head_oid: "",
         details: None,
     });
-    assert_eq!(row(&pull, None, Some(&report)).unwrap().checks, None);
+    assert_eq!(row(&pull, None, Some(&report)).checks, None);
 }
 
 #[test]
