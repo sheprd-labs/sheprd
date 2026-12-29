@@ -1,10 +1,10 @@
 //! The sidebar's pull requests section: the open and draft pull requests
 //! the chats of the selected workspace work on, lowest number first, each
-//! with its number, title and where it stands. This file reads what the
-//! window already holds and prepares rows; `render` draws them, in the look
-//! every layout shares. What no page or lookup knows of a pull request, the
-//! section reads from GitHub itself; until something knows its state, such
-//! as in a repository the account cannot read, it has no row.
+//! with its number, title, where it stands and its checks. This file reads
+//! what the window already holds and prepares rows; `render` draws them, in
+//! the look every layout shares. What no page or lookup knows of a pull
+//! request, the section reads from GitHub itself; until something knows its
+//! state, such as in a repository the account cannot read, it has no row.
 
 mod render;
 #[cfg(test)]
@@ -18,8 +18,8 @@ use crate::chat::{
 use crate::{
     SheprdWindow, browser,
     notifications::safe_text,
-    orchestrator::{Item, PrStatus, Review, ReviewerState},
-    pull_request::{PullRequest as Read, State, Tone},
+    orchestrator::{CheckState, Item, PrStatus, Review, ReviewerState},
+    pull_request::{Outcome, PullRequest as Read, State, Tone},
 };
 use gpui::App;
 use gpui::Context;
@@ -36,7 +36,8 @@ pub(super) const MAX_ROWS: usize = 50;
 /// Characters kept of a title: display text.
 const MAX_TITLE: usize = 200;
 /// How often the section reads an open pull request again. Slower than a
-/// chat rail's reads, since only the title and the lifecycle show.
+/// chat rail's reads: a row shows only the title, the lifecycle and what the
+/// checks add up to.
 const READ_EVERY: Duration = Duration::from_secs(300);
 
 /// The section's reader of pull requests.
@@ -59,6 +60,14 @@ pub(super) enum Standing {
     Plain(Option<Tone>),
 }
 
+/// What the checks of a pull request add up to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Checks {
+    pub(super) state: CheckState,
+    pub(super) failed: usize,
+    pub(super) total: usize,
+}
+
 /// One row of the section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
@@ -69,6 +78,8 @@ pub(super) struct Row {
     /// the repository when that is empty.
     pub(super) title: Option<String>,
     pub(super) standing: Standing,
+    /// `None` when its checks are not known, or it has none.
+    pub(super) checks: Option<Checks>,
     /// The Pull requests page's key for it, when that page lists it.
     pub(super) item: Option<String>,
 }
@@ -141,6 +152,40 @@ fn read_standing(read: &Read) -> Option<Standing> {
     })
 }
 
+/// The checks the Pull requests page lists, else, before that page has read
+/// them, those a lookup or a read of the pull request found.
+fn checks(status: Option<&PrStatus>, read: Option<&Read>) -> Option<Checks> {
+    match (status, read) {
+        (Some(status), _) => Some(Checks {
+            state: status.checks_state()?,
+            failed: status
+                .checks
+                .iter()
+                .filter(|check| check.state == CheckState::Failed)
+                .count(),
+            total: status.checks.len(),
+        }),
+        (None, Some(read)) => read_checks(read),
+        (None, None) => None,
+    }
+}
+
+fn read_checks(read: &Read) -> Option<Checks> {
+    Some(Checks {
+        state: match read.checks_outcome()? {
+            Outcome::Failed => CheckState::Failed,
+            Outcome::Pending => CheckState::Pending,
+            Outcome::Passed => CheckState::Passed,
+            Outcome::Skipped => CheckState::Skipped,
+        },
+        failed: read
+            .check_list()
+            .filter(|(_, outcome)| *outcome == Outcome::Failed)
+            .count(),
+        total: read.check_list().count(),
+    })
+}
+
 /// The row for `pull`: what the Pull requests page lists of it, else what
 /// a lookup of its branch or a read of it knows. `None` while nothing knows
 /// its state, so a pull request the account cannot read never counts as open.
@@ -166,6 +211,7 @@ pub(super) fn row(
         url: pull.url.clone(),
         title: Some(safe_text(title, MAX_TITLE)).filter(|title| !title.is_empty()),
         standing,
+        checks: checks(listed.and_then(|(_, status)| status), read),
         item,
     })
 }
@@ -331,12 +377,18 @@ impl SheprdWindow {
         pulls.len().hash(&mut hasher);
         for pull in pulls.iter() {
             pull.url.hash(&mut hasher);
-            // A title, and whether it is still open.
+            // A title, whether it is still open, and its checks.
             if let Some(read) = self.rail_pull_request(&pull.url) {
                 read.title.hash(&mut hasher);
                 std::mem::discriminant(&read.state).hash(&mut hasher);
                 read.is_draft.hash(&mut hasher);
                 std::mem::discriminant(&read.tone()).hash(&mut hasher);
+                read_checks(&read)
+                    .map(|checks| {
+                        let state = std::mem::discriminant(&checks.state);
+                        (state, checks.failed, checks.total)
+                    })
+                    .hash(&mut hasher);
             }
         }
         for (id, view) in self.orchestrator_views() {

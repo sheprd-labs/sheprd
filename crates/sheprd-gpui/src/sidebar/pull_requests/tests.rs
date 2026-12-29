@@ -207,3 +207,102 @@ fn titles_are_cut_and_cleaned() {
     assert!(title.chars().count() <= MAX_TITLE + 1);
     assert!(!title.contains('\u{1b}'));
 }
+
+/// The checks of a row whose page status or read reports `states`.
+fn listed_checks(states: &[&str]) -> Option<Checks> {
+    let checks: Vec<_> = states
+        .iter()
+        .map(|state| serde_json::json!({"name": "test", "state": state}))
+        .collect();
+    let status: PrStatus = serde_json::from_value(serde_json::json!({
+        "review": null, "requested": [], "checks": checks,
+    }))
+    .unwrap();
+    // The page's own status wins over a read, whose checks fail here.
+    let read = crate::pull_request::fixture().unwrap();
+    let item = item("open", "Paging");
+    let listed = Some((&item, Some(&status)));
+    row(&pull("acme/app", 102), listed, Some(&read))
+        .unwrap()
+        .checks
+}
+
+#[test]
+fn the_checks_add_up_to_one_state_and_none_without_checks() {
+    let checks = |state, failed, total| {
+        Some(Checks {
+            state,
+            failed,
+            total,
+        })
+    };
+    assert_eq!(
+        listed_checks(&["Failed", "Pending", "Passed"]),
+        checks(CheckState::Failed, 1, 3)
+    );
+    assert_eq!(
+        listed_checks(&["Pending", "Passed"]),
+        checks(CheckState::Pending, 0, 2)
+    );
+    assert_eq!(
+        listed_checks(&["Passed", "Skipped"]),
+        checks(CheckState::Passed, 0, 2)
+    );
+    assert_eq!(listed_checks(&["Skipped"]), None);
+    assert_eq!(listed_checks(&[]), None);
+}
+
+#[test]
+fn a_read_gives_the_checks_until_the_page_has_its_own() {
+    // One passed, one failed and one running.
+    let read = crate::pull_request::fixture().unwrap();
+    let failing = Some(Checks {
+        state: CheckState::Failed,
+        failed: 1,
+        total: 3,
+    });
+    let pull = pull("acme/app", 102);
+    assert_eq!(row(&pull, None, Some(&read)).unwrap().checks, failing);
+    let item = item("open", "Paging");
+    let listed = Some((&item, None));
+    assert_eq!(row(&pull, listed, Some(&read)).unwrap().checks, failing);
+    assert_eq!(row(&pull, listed, None).unwrap().checks, None);
+    // Another device's report says how it stands, but carries no checks.
+    let report = Read::reported(&crate::pull_request::Reported {
+        number: 102,
+        url: &pull.url,
+        title: "Paging",
+        state: State::Open,
+        tone: Tone::Attention,
+        branch: "paging",
+        head_oid: "",
+        details: None,
+    });
+    assert_eq!(row(&pull, None, Some(&report)).unwrap().checks, None);
+}
+
+#[test]
+fn the_check_mark_is_named_by_its_result() {
+    let theme = crate::config::Theme::default();
+    let label = |state, failed| {
+        let checks = Checks {
+            state,
+            failed,
+            total: 4,
+        };
+        // Fluent wraps each number in marks that isolate its direction.
+        render::checks_label(102, checks, &theme).replace(['\u{2068}', '\u{2069}'], "")
+    };
+    let failing = label(CheckState::Failed, 1);
+    assert!(
+        failing.contains("102") && failing.contains("1 of 4 checks failing"),
+        "{failing}"
+    );
+    let passed = label(CheckState::Passed, 0);
+    assert!(
+        passed.contains("102") && passed.contains("passed"),
+        "{passed}"
+    );
+    let running = label(CheckState::Pending, 0);
+    assert!(running.contains("running"), "{running}");
+}

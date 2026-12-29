@@ -2,13 +2,13 @@
 //! same way, from the look its metrics give: its heading case, row padding,
 //! and highlight. Nothing here reads anything but the prepared rows.
 
-use super::{Row, Standing};
+use super::{Checks, Row, Standing};
 use crate::{
     SheprdWindow,
     config::Theme,
     direction::Logical,
     i18n::fl,
-    orchestrator::review_slot,
+    orchestrator::{CheckState, DetailTab, check_slot, review_slot},
     pull_request::{Tone, tone_color},
     sidebar::{
         cell::RowState,
@@ -67,6 +67,37 @@ fn standing_word(standing: Standing) -> Option<String> {
         Standing::Closed => fl!("orchestrator-standing-closed"),
         Standing::Plain(_) => return None,
     })
+}
+
+/// The icon, color and words of a row's checks.
+fn checks_mark(checks: Checks, theme: &Theme) -> (&'static str, u32, String) {
+    let color = check_slot(checks.state).map_or(theme.muted, |slot| slot_color(theme, slot));
+    let (icon, words) = match checks.state {
+        CheckState::Failed => (
+            "icons/error.svg",
+            fl!(
+                "orchestrator-checks-failing",
+                failing = checks.failed,
+                total = checks.total
+            ),
+        ),
+        CheckState::Pending => ("icons/refresh.svg", fl!("orchestrator-checks-running")),
+        CheckState::Passed | CheckState::Skipped => {
+            ("icons/check.svg", fl!("orchestrator-checks-passed"))
+        }
+    };
+    (icon, color, words)
+}
+
+/// What a screen reader says for the check mark: what its click does, and
+/// the checks' result.
+pub(super) fn checks_label(number: u64, checks: Checks, theme: &Theme) -> String {
+    let (_, _, words) = checks_mark(checks, theme);
+    fl!(
+        "sidebar-pull-request-checks",
+        number = number,
+        state = words
+    )
 }
 
 fn glyph(folded: bool) -> &'static str {
@@ -262,6 +293,10 @@ impl SheprdWindow {
                     .min_w_0()
                     .truncate()
                     .child(label_text(&title)),
+            )
+            .children(
+                row.checks
+                    .map(|checks| self.pull_request_checks(index, row, checks, cx)),
             );
         let target = OriginTarget::ExternalItem { url };
         look.hover_group(
@@ -287,5 +322,57 @@ impl SheprdWindow {
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_origin_target(&target, None, window, cx);
         }))
+    }
+
+    /// The check mark at the end of a row. It has its own click: the checks,
+    /// not the pull request's page.
+    fn pull_request_checks(
+        &self,
+        index: usize,
+        row: &Row,
+        checks: Checks,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let (icon, color, words) = checks_mark(checks, theme);
+        let (foreground, surface) = (theme.foreground, theme.surface);
+        let url = format!("{}/checks", row.url);
+        let target = match &row.item {
+            Some(key) => OriginTarget::OrchestratorItem {
+                key: key.clone(),
+                url: Some(url),
+            },
+            None => OriginTarget::ExternalItem { url },
+        };
+        div()
+            .id(("pull-request-checks", index))
+            .debug_selector(move || format!("pull-request-checks-{index}"))
+            .role(Role::Button)
+            .aria_label(checks_label(row.number, checks, theme))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::usage::Hint {
+                    text: words.clone().into(),
+                    foreground,
+                    surface,
+                })
+                .into()
+            })
+            .flex_none()
+            .p(px(2.))
+            .rounded(px(3.))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme.active)))
+            .active(|style| style.opacity(0.6))
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(self.config.sidebar.size * 0.9))
+                    .text_color(rgb(color)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_origin_target(&target, Some(DetailTab::Checks), window, cx);
+            }))
     }
 }

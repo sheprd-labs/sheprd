@@ -29,9 +29,9 @@ With several hosts listed, workspaces are grouped under a row per host, and that
 
 When the chats of the workspace in front work on open or draft pull requests, a **pull requests** section appears between the spaces and the agents. It lists the open and draft pull requests those chats list in their right rail, plus the one for the checkout's branch, once each, sorted by repository and then number. Merged and closed pull requests have no row. Select another workspace and the list changes. With no open or draft pull request, the section is hidden.
 
-- Each row shows a status icon (approved, changes requested, review pending, or draft), the number, and the title.
-- Sheprd reads the title and state of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, the pull request has no row.
-- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it.
+- Each row shows a status icon (approved, changes requested, review pending, or draft), the number, the title, and a mark for the checks (passed, failing, or running). A pull request with no checks, or whose checks Sheprd does not know, has no such mark.
+- Sheprd reads the title, state, and checks of a pull request that the Pull requests page does not list from GitHub, again every five minutes while it is open. Until that read is done, the pull request has no row.
+- Click a row to open the pull request in the Pull requests page, or in your browser when that page does not list it. Click the check mark to open its checks instead.
 - The section only uses spare room, up to a third of the sidebar. A long list scrolls inside it. Click the heading to fold it to the heading and a count; the heading stays where it is, and the agents below take the room. The fold lasts until you quit, as a host's fold does.
 
 Titles and states come from the GitHub sign-in, so pull requests of a repository it cannot read have no row and do not count.

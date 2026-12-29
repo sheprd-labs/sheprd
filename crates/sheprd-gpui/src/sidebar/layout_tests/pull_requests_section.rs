@@ -423,8 +423,8 @@ fn a_row_with_no_status_opens_the_pull_request_page(cx: &mut TestAppContext) {
         Vec::new(),
     );
     // The Pull requests page does not list it: the row, from a read, shows
-    // the number and the title, with no check mark and no reviewer line.
-    assert!(cx.debug_bounds("pull-request-checks-0").is_none());
+    // the number, the title and the check mark, with no reviewer line.
+    assert!(cx.debug_bounds("pull-request-checks-0").is_some());
     assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
     let row = cx.debug_bounds("pull-request-0").unwrap();
     cx.simulate_click(row.center(), Modifiers::default());
@@ -461,9 +461,8 @@ fn a_merged_one_has_no_row_and_a_click_opens_the_detail_view(cx: &mut TestAppCon
         HashMap::from([((REPO.to_owned(), 101), status())]),
         cx,
     );
-    // Only the number, the title and one status mark: no second line.
+    // Only the number, the title and the marks: no second line.
     assert_eq!(rows(cx), 2);
-    assert!(cx.debug_bounds("pull-request-checks-0").is_none());
     assert!(cx.debug_bounds("pull-request-reviewers-0").is_none());
     let row = cx.debug_bounds("pull-request-1").unwrap();
     cx.simulate_click(row.origin + point(px(30.), px(6.)), Modifiers::default());
@@ -769,5 +768,6 @@ fn a_branch_pull_request_shows_the_section_with_no_chat(cx: &mut TestAppContext)
     assert_eq!(rows(cx), 0);
 }
 
+mod checks;
 mod follow;
 mod unknown;
