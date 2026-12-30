@@ -588,6 +588,7 @@ impl Store {
             self.pauses.len(),
             self.asking.len(),
             self.read.len(),
+            self.recent.len(),
         );
         if !login.is_empty() && !self.confirmed.is_empty() {
             self.confirmed.clear();
@@ -612,6 +613,7 @@ impl Store {
             self.pauses.len(),
             self.asking.len(),
             self.read.len(),
+            self.recent.len(),
         );
         if after != before {
             self.changed();

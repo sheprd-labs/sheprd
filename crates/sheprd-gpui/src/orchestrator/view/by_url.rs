@@ -7,7 +7,14 @@ use super::{
 };
 use crate::orchestrator::{Item, PrStatus, Provider};
 use gpui::{Context, ScrollStrategy};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
+
+/// The items and statuses of one repository.
+type Listing = (Arc<Vec<Item>>, Arc<HashMap<(String, u64), PrStatus>>);
+
+/// What [`OrchestratorView::pull_requests_in`] looked through. It holds the
+/// very lists, so any change to one, which makes a new list, tells.
+pub(crate) struct Listings(Vec<Listing>);
 
 impl OrchestratorView {
     /// The listed GitHub pull request at `url`, from any repository.
@@ -22,6 +29,24 @@ impl OrchestratorView {
             })
     }
 
+    pub(crate) fn listings(&self) -> Listings {
+        let snapshots = self.repos.iter().map(|repo| &repo.snapshot);
+        Listings(
+            snapshots
+                .map(|shown| (shown.items.clone(), shown.pr_status.clone()))
+                .collect(),
+        )
+    }
+
+    /// Whether what is listed is still what `known` holds.
+    pub(crate) fn still_lists(&self, known: &Listings) -> bool {
+        self.repos.len() == known.0.len()
+            && self.repos.iter().zip(&known.0).all(|(repo, known)| {
+                Arc::ptr_eq(&repo.snapshot.items, &known.0)
+                    && Arc::ptr_eq(&repo.snapshot.pr_status, &known.1)
+            })
+    }
+
     /// Each listed GitHub pull request whose lowercased URL is in `urls`,
     /// with the status GitHub last gave it, in one pass over the listed
     /// items. Keyed by that lowercased URL.
@@ -29,6 +54,8 @@ impl OrchestratorView {
         &self,
         urls: &std::collections::HashSet<String>,
     ) -> HashMap<String, (&Item, Option<&PrStatus>)> {
+        #[cfg(test)]
+        self.scans.set(self.scans.get() + 1);
         let mut found = HashMap::new();
         for repo in &self.repos {
             let statuses = &repo.snapshot.pr_status;

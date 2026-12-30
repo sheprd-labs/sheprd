@@ -161,6 +161,57 @@ fn an_unchanged_tick_does_not_rebuild_the_list(cx: &mut TestAppContext) {
     assert!(rebuilds(cx) > settled);
 }
 
+#[gpui::test]
+fn the_page_is_looked_through_only_when_something_changed(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let first = vec![101];
+    let (view, cx, _guards) = open(cx, style, (800., 900.), first, Vec::new());
+    let paging = |state: &str| vec![listed_item(101, "Paging", state)];
+    seed_listed(&view, paging("open"), HashMap::new(), cx);
+    let page = view.read_with(cx, |view, _| view.section_view().unwrap());
+    let scans = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.scans.get());
+    // The step of some ticks, then a frame that redraws the sidebar. (A whole
+    // tick would let the page's own worker replace what is listed here.)
+    let sidebar = view.read_with(cx, |view, _| view.sidebar_view.clone());
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..5 {
+            follow(cx);
+        }
+        let before = sidebar.read_with(cx, |sidebar, _| sidebar.renders);
+        sidebar.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(sidebar.read_with(cx, |sidebar, _| sidebar.renders) > before);
+    };
+    settle(cx);
+    let (settled, title) = (scans(cx), |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| listed(view.read(cx), cx).0[0].title.clone())
+    });
+    assert!(settled > 0);
+    assert_eq!(title(cx).as_deref(), Some("Paging"));
+    settle(cx);
+    assert_eq!(scans(cx), settled, "nothing changed");
+
+    // The page lists it anew: one look, then none.
+    page.update(cx, |page, cx| {
+        page.seed_test_snapshot(paging("merged"), Vec::new(), Vec::new(), cx);
+    });
+    settle(cx);
+    assert_eq!(scans(cx), settled + 1);
+    let lifecycle = cx.update(|_, cx| listed(view.read(cx), cx).0[0].lifecycle);
+    assert_eq!(lifecycle, Some(crate::pull_request::row::Lifecycle::Merged));
+
+    // A chat that names none: no look at all, whatever the page lists.
+    focus_pane(&view, "w0", Some("p11"), cx);
+    settle(cx);
+    assert_eq!(rows(cx), 0);
+    let none = scans(cx);
+    page.update(cx, |page, cx| {
+        page.seed_test_snapshot(paging("open"), Vec::new(), Vec::new(), cx);
+    });
+    settle(cx);
+    assert_eq!((none, scans(cx)), (settled + 1, settled + 1));
+}
+
 /// What a Moonframe host draws for `Region::Sidebar`, beside the window.
 struct SidebarRegionShell {
     view: Entity<SheprdWindow>,

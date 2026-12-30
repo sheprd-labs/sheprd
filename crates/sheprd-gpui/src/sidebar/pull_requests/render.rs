@@ -31,7 +31,7 @@ impl SheprdWindow {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let Some(pulls) = self.front_pull_request_list(cx) else {
+        let Some(pulls) = self.followed_pull_requests() else {
             self.sidebar_pull_requests_height.set(0.);
             self.sidebar_pull_requests_open.set(0.);
             return None;

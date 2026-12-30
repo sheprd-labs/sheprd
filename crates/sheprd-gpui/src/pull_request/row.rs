@@ -216,7 +216,7 @@ impl SheprdWindow {
             .clone()
             .map(|pull| pull.url.to_ascii_lowercase())
             .collect();
-        let view = self.section_view();
+        let view = self.section_view().filter(|_| !wanted.is_empty());
         let view = view.as_ref().map(|view| view.read(cx));
         let listed = view.map(|view| view.pull_requests_in(&wanted));
         pulls

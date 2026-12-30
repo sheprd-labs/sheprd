@@ -19,13 +19,14 @@ use gpui::{
     AnyView, Context, Empty, Entity, IntoElement, Render, StyleRefinement, Styled, ViewElement,
     WeakEntity, Window, px,
 };
+use std::rc::Rc;
 
 pub(crate) struct SidebarView {
     window: WeakEntity<SheprdWindow>,
     indicators: Indicators,
     /// What the pull requests section lists, `None` while it is hidden; see
     /// `SheprdWindow::follow_pull_requests`.
-    pub(super) pull_requests: Option<List>,
+    pub(super) pull_requests: Option<Rc<List>>,
     #[cfg(test)]
     pub(crate) renders: usize,
 }
@@ -47,7 +48,7 @@ impl SidebarView {
 
     /// Redraws the cached sidebar when its pull requests section lists
     /// anything else than it did.
-    pub(super) fn follow_pull_requests(&mut self, list: Option<List>, cx: &mut Context<Self>) {
+    pub(super) fn follow_pull_requests(&mut self, list: Option<Rc<List>>, cx: &mut Context<Self>) {
         if self.pull_requests != list {
             self.pull_requests = list;
             cx.notify();

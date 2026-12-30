@@ -14,6 +14,7 @@ use crate::chat::{
 use crate::{
     SheprdWindow,
     browser::{self, Shown},
+    orchestrator::Listings,
     pull_request::list,
     shared_reads::Shared,
 };
@@ -24,7 +25,7 @@ use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How often the section reads an open pull request again. Slower than a
@@ -34,6 +35,11 @@ const READ_EVERY: Duration = Duration::from_secs(300);
 /// Workspaces whose last chat in front is remembered before those whose
 /// chat is gone are forgotten.
 const MAX_FRONTS: usize = 128;
+
+/// How long the section's rows stand while nothing they come from changed.
+/// The store of what lookups and reads found counts its changes, but also
+/// stops giving an answer some minutes after it came, which it does not count.
+const ROWS_STAND: Duration = Duration::from_secs(30);
 
 /// The section's reader of pull requests.
 pub(crate) fn reads() -> Shared<RailPulls> {
@@ -54,12 +60,26 @@ pub(crate) struct List {
     key: Option<u64>,
     /// In the list's order.
     pulls: Rc<Vec<PullRequest>>,
+    drawn: Option<Drawn>,
     /// How many times the list was rebuilt, and how many times its key was
     /// worked out.
     #[cfg(test)]
     pub(crate) rebuilds: usize,
     #[cfg(test)]
     pub(crate) keys: usize,
+}
+
+/// The list the section draws, and what it was made from beyond what it says
+/// of itself, so a tick makes it again only when some of that changed.
+struct Drawn {
+    list: Rc<list::List>,
+    /// The key of the pull requests it names.
+    key: Option<u64>,
+    /// What the Pull requests page listed; `None` before there is one.
+    page: Option<Listings>,
+    /// The revision of what lookups and reads found.
+    found: u64,
+    at: Instant,
 }
 
 /// Hashes every field of a pull request that a row reads.
@@ -191,11 +211,55 @@ impl SheprdWindow {
         chats.find(|chat| chat.target.pane_id == *pane)
     }
 
+    /// The section's list, as of the last [`Self::follow_pull_requests`].
+    /// The sidebar's view holds it too, but cannot be read while it draws.
+    fn followed_pull_requests(&self) -> Option<Rc<list::List>> {
+        let list = self.sidebar_pull_requests_list.borrow();
+        list.drawn.as_ref().map(|drawn| drawn.list.clone())
+    }
+
     /// The section's list, the one the right pane of the chat in front
-    /// draws; `None` when there is nothing to list.
+    /// draws, as the sidebar was last told; `None` when there is nothing to
+    /// list.
+    #[cfg(test)]
     pub(crate) fn front_pull_request_list(&self, cx: &App) -> Option<list::List> {
-        let list = self.pull_request_list(self.front_chat()?, cx);
-        (list.total > 0).then_some(list)
+        self.sidebar_view.read(cx).pull_requests.as_deref().cloned()
+    }
+
+    /// Whether `drawn` still says of `chat` what [`Self::pull_request_list`]
+    /// would, by what that reads.
+    fn still_drawn(&self, drawn: &Drawn, chat: &ChatPane, cx: &App) -> bool {
+        let list = &drawn.list;
+        drawn.key == self.sidebar_pull_requests_list.borrow().key
+            && drawn.found == self.menu.pr_cache.revision()
+            && drawn.at.elapsed() < ROWS_STAND
+            && list.signed_out == self.github_signed_out()
+            && list.uncommitted == (list.own && self.chat_uncommitted(chat, cx))
+            && match (self.section_view(), &drawn.page) {
+                (Some(view), Some(page)) => view.read(cx).still_lists(page),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            }
+    }
+
+    /// Makes the section's list again when something it comes from changed.
+    fn refresh_drawn_pull_requests(&self, cx: &App) {
+        // Out of the cell while it is made: making it reads the cell.
+        let drawn = self.sidebar_pull_requests_list.borrow_mut().drawn.take();
+        let chat = self
+            .front_chat()
+            .filter(|_| self.sidebar_wants_pull_requests());
+        let drawn = chat.map(|chat| match drawn {
+            Some(drawn) if self.still_drawn(&drawn, chat, cx) => drawn,
+            _ => Drawn {
+                list: Rc::new(self.pull_request_list(chat, cx)),
+                key: self.sidebar_pull_requests_list.borrow().key,
+                page: self.section_view().map(|view| view.read(cx).listings()),
+                found: self.menu.pr_cache.revision(),
+                at: Instant::now(),
+            },
+        });
+        self.sidebar_pull_requests_list.borrow_mut().drawn = drawn;
     }
 
     /// Whether the chat in front has pull requests for the section, even
@@ -248,8 +312,8 @@ impl SheprdWindow {
     ///
     /// What is compared is the very list the section draws, so nothing it
     /// draws can change without a redraw. Making it is one pass over what the
-    /// Pull requests page lists, and none while the chat in front names no
-    /// pull request.
+    /// Pull requests page lists, so it is made only when something it comes
+    /// from changed, and never while the chat in front names no pull request.
     ///
     /// Called once in each window tick, after the chats are polled. Every
     /// reader takes the list as this left it, so one tick works out the key
@@ -257,7 +321,8 @@ impl SheprdWindow {
     /// Orchestrator poll, sees the list of the tick before.
     pub(crate) fn follow_pull_requests(&self, cx: &mut Context<Self>) {
         self.refresh_pull_request_list(cx);
-        let list = self.front_pull_request_list(cx);
+        self.refresh_drawn_pull_requests(cx);
+        let list = self.followed_pull_requests();
         self.sidebar_view
             .update(cx, |view, cx| view.follow_pull_requests(list, cx));
     }

@@ -42,6 +42,7 @@ mod tasks;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
+pub(crate) use by_url::Listings;
 pub(crate) use dispatch::Chats;
 pub(crate) use look::Look;
 pub(crate) use markdown::without_html;
@@ -200,6 +201,9 @@ pub(crate) struct OrchestratorView {
     repos: Vec<Repo>,
     /// Non-project folders already checked; retried on Refresh or after removal.
     skipped_repos: HashSet<String>,
+    /// How many times [`Self::pull_requests_in`] looked through the items.
+    #[cfg(test)]
+    pub(crate) scans: Cell<usize>,
     active: usize,
     /// What a view without a repository reads.
     blank: Snapshot,
@@ -331,6 +335,8 @@ impl OrchestratorView {
         Self {
             repos: Vec::new(),
             skipped_repos: HashSet::new(),
+            #[cfg(test)]
+            scans: Default::default(),
             active: 0,
             blank: Snapshot::default(),
             backends: HashSet::new(),
