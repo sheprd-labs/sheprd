@@ -156,7 +156,9 @@ window's size, screen position, and whether it was in full screen or maximized,
 using the current launch's connection options.
 Each window also comes back on the device it was on: one that is offline is
 waited for, with the window on Local meanwhile, and one that was removed leaves
-the window on Local. A new window starts on the device chosen last in any window.
+the window on Local. A new window starts on the SSH host or WSL
+distribution chosen last in any window. It starts on Local when the last choice
+was Local, a cloud device or a demo host.
 A `--dev` launch has its own saved devices, so it keeps its own device for each
 window and leaves the one of a normal launch alone.
 Closing an individual window removes it from the saved set; closing the final

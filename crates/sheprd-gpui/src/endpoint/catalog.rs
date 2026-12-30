@@ -355,7 +355,8 @@ impl SheprdWindow {
     }
 
     /// Makes `id` the device this window comes back to, and the one a new
-    /// window starts on.
+    /// window starts on when the shared choice can name it ([`store`]): an
+    /// SSH host or a WSL distribution, else Local.
     pub(super) fn choose_endpoint(&mut self, id: &str, cx: &mut Context<Self>) {
         self.catalog.choose(id);
         self.record_device(cx);

@@ -113,7 +113,7 @@ pub(crate) struct Record {
 
 /// The endpoint ID of the device a window was last put on, `local` for this
 /// computer. `None` until the window has one, as in a file of an older
-/// version: it then starts on the device chosen last in any window.
+/// version: it then starts where a new window does.
 ///
 /// A `--dev` launch opens the same windows but has its own saved devices, so
 /// each kind of launch keeps its own and never moves the windows of the other.
