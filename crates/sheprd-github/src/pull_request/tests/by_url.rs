@@ -235,3 +235,74 @@ fn confirmed_merge_survives_stale_reads_and_branch_reuse() {
         State::Open
     );
 }
+
+/// One open pull request as this computer's own lookup found it at `local`
+/// and as a device reported it at `report`, with the lookup's view in use.
+fn two_answers(local: Instant, report: Instant) -> (Cache, Input) {
+    let mut cache = Cache::default();
+    let input = Input {
+        checkout: None,
+        repo_key: Some("/repo/.git".into()),
+        branch: "feature".into(),
+    };
+    let titled = |title: &str| {
+        let mut pr = fixture().unwrap();
+        pr.title = title.into();
+        pr
+    };
+    let device = View {
+        origin: Origin::Ssh("box".into()),
+        login: "user".into(),
+    };
+    let answers = vec![(input.clone(), Some(titled("report")))];
+    cache.report(&device, answers, report);
+    cache.scope(
+        (0, 1, "local".into()),
+        Arc::new("token".into()),
+        "user",
+        Origin::Local,
+    );
+    cache.seed(input.clone(), titled("local"), local);
+    (cache, input)
+}
+
+fn title(cache: &Cache) -> Option<String> {
+    let found = cache.by_url("https://github.com/example/project/pull/8");
+    found.map(|pr| pr.title.clone())
+}
+
+#[test]
+fn dropping_a_checkout_moves_the_revision_and_dropping_none_does_not() {
+    let now = Instant::now();
+    let (mut cache, _) = two_answers(now + Duration::from_secs(60), now);
+    assert_eq!(title(&cache).as_deref(), Some("local"));
+    let before = cache.revision();
+    cache.retain(|_| true);
+    assert_eq!(cache.revision(), before);
+    cache.retain(|_| false);
+    assert_eq!(title(&cache).as_deref(), Some("report"));
+    assert_ne!(cache.revision(), before);
+    // Its device's own entry is not this view's to drop.
+    let before = cache.revision();
+    cache.retain(|_| false);
+    assert_eq!(cache.revision(), before);
+}
+
+#[test]
+fn asking_again_for_a_lookup_that_stopped_counting_moves_the_revision() {
+    let now = Instant::now();
+    let Some(long_ago) = now.checked_sub(Duration::from_secs(60 * 60)) else {
+        return;
+    };
+    let (mut cache, input) = two_answers(long_ago, now);
+    // Overdue, the lookup gives way to the device's report.
+    assert_eq!(title(&cache).as_deref(), Some("report"));
+    let before = cache.revision();
+    cache.refresh(input.clone(), now);
+    assert_eq!(title(&cache).as_deref(), Some("local"));
+    assert_ne!(cache.revision(), before);
+    // It counts already, so asking once more changes no answer.
+    let before = cache.revision();
+    cache.refresh(input, now);
+    assert_eq!(cache.revision(), before);
+}

@@ -212,6 +212,43 @@ fn the_page_is_looked_through_only_when_something_changed(cx: &mut TestAppContex
     assert_eq!((none, scans(cx)), (settled + 1, settled + 1));
 }
 
+#[gpui::test]
+fn a_checkout_that_goes_leaves_the_other_ones_answer_in_the_row(cx: &mut TestAppContext) {
+    use crate::pull_request::{Input, Origin};
+    use std::time::{Duration, Instant};
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let listing = vec![(target("p10"), vec![pull(101)])];
+    let (view, cx, _guards) = open_unread(cx, style, (800., 900.), listing, true);
+    // One pull request, looked up for a checkout on a device, then for one here.
+    let now = Instant::now();
+    view.update(cx, |view, _| {
+        let places = [
+            (Origin::Ssh("box".into()), "Old", now),
+            (Origin::Local, "New", now + Duration::from_secs(60)),
+        ];
+        for (epoch, (origin, title, at)) in (0..).zip(places) {
+            let cache = &mut view.menu.pr_cache;
+            let token = Arc::new("token".into());
+            cache.scope((epoch, 1, "boot".into()), token, "mona", origin);
+            let input = Input {
+                checkout: None,
+                repo_key: Some("/repo/.git".into()),
+                branch: "paging".into(),
+            };
+            cache.seed(input, read_pull(101, title, State::Open), at);
+        }
+    });
+    let title = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| listed(view.read(cx), cx).0[0].title.clone())
+    };
+    follow(cx);
+    assert_eq!(title(cx).as_deref(), Some("New"));
+    // The checkout here is gone: the very next step shows what is left.
+    view.update(cx, |view, _| view.menu.pr_cache.retain(|_| false));
+    follow(cx);
+    assert_eq!(title(cx).as_deref(), Some("Old"));
+}
+
 /// What a Moonframe host draws for `Region::Sidebar`, beside the window.
 struct SidebarRegionShell {
     view: Entity<SheprdWindow>,

@@ -300,10 +300,16 @@ impl Cache {
         };
         store.release(&self.view, &gone);
         let view = &self.view;
+        let before = store.entries.len();
         store
             .entries
             .retain(|entry| &entry.view != view || current(&entry.input));
-        store.prune_pull_requests();
+        // Often called with nothing gone, which must not redraw the windows.
+        if store.entries.len() != before {
+            store.prune_pull_requests();
+            // Another checkout's answer may now be the one an address gives.
+            store.changed();
+        }
     }
 
     pub fn scan_due(&self, now: Instant) -> bool {
@@ -429,10 +435,7 @@ impl Cache {
             return;
         }
         if let Ok(mut store) = self.store.try_borrow_mut() {
-            if let Some(entry) = store.entry_mut(&self.view, &input) {
-                entry.due = now;
-                entry.urgent = true;
-            }
+            store.ask_again(&self.view, &input, now);
             // Asking explicitly is how a newly installed App is noticed.
             if let Some(key) = &input.repo_key {
                 store.unhide(&self.view, key);
