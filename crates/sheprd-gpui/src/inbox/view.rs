@@ -41,7 +41,7 @@ impl Item {
     /// The command choice `index` runs, in place of prompting the agent.
     fn runs(&self, index: usize) -> Option<&str> {
         match &self.kind {
-            Kind::Finished(Some(steps)) => steps.chips.get(index)?.run.as_deref(),
+            Kind::Finished(Some(steps)) => steps.runs.get(index)?.as_deref(),
             _ => None,
         }
     }
@@ -392,19 +392,27 @@ impl Panel {
                     }))
                     .child(keycap(style, index + 1, sent))
                     // Whole: two long answers may differ only at their end.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(label)
-                            .children(runs.map(|line| {
-                                // Word for word, as choosing it runs it at once.
-                                small(style)
-                                    .debug_selector(move || format!("inbox-choice-runs-{index}"))
-                                    .text_font(&style.mono)
-                                    .child(line)
-                            })),
-                    )
+                    .child(div().flex_1().min_w_0().child(label))
+                    // Choosing it runs a command at once: hovering shows
+                    // it, word for word.
+                    .when_some(runs, |row, line| {
+                        let text = SharedString::from(line);
+                        let (foreground, surface) = (theme.foreground, theme.surface);
+                        row.tooltip(move |_, cx| {
+                            cx.new(|_| crate::menu::SettingsHint {
+                                text: text.clone(),
+                                foreground,
+                                surface,
+                            })
+                            .into()
+                        })
+                        .child(
+                            div()
+                                .debug_selector(move || format!("inbox-choice-runs-{index}"))
+                                .flex_none()
+                                .child(icon("icons/terminal.svg", 12., theme.subtext())),
+                        )
+                    })
                     .when(sent && held, |row| {
                         row.child(small(style).flex_none().child(fl!("inbox-sending")))
                             .child(undo_button(style).on_click(cx.listener(

@@ -94,6 +94,8 @@ struct Size {
 
 pub(super) struct Machine {
     spec: Spec,
+    pub(super) offline_owner: Option<u64>,
+    pub(super) viewer: RefCell<Option<crate::daemon::viewer::Grant>>,
     vm: Retained<VZVirtualMachine>,
     /// The machine holds its delegate weakly.
     watcher: RefCell<Option<Retained<Watcher>>>,
@@ -107,13 +109,13 @@ pub(super) struct Machine {
 
 impl Machine {
     /// Makes the machine `spec` describes, on its way up but not started.
-    pub(super) fn new(spec: Spec) -> Result<Rc<Self>> {
+    pub(super) fn new(spec: Spec, devices: protocol::Devices, client: u64) -> Result<Rc<Self>> {
         let mtm = MainThreadMarker::new().ok_or(Error::Unsupported)?;
         // SAFETY: a class property.
         if !unsafe { VZVirtualMachine::isSupported() } {
             return Err(Error::Unsupported);
         }
-        let configuration = configuration::build(&spec)?;
+        let configuration = configuration::build_with_devices(&spec, &devices)?;
         // SAFETY: on the main thread, so the machine's queue is the main
         // queue, which Apple's view requires. The configuration was validated.
         let vm = unsafe {
@@ -121,6 +123,8 @@ impl Machine {
         };
         let this = Rc::new(Self {
             spec,
+            offline_owner: (devices != protocol::Devices::Nat).then_some(client),
+            viewer: RefCell::default(),
             vm,
             watcher: RefCell::default(),
             state: RefCell::new(State::Starting),
@@ -138,12 +142,20 @@ impl Machine {
         Ok(this)
     }
 
+    pub(super) fn offline(&self) -> bool {
+        self.offline_owner.is_some()
+    }
+
     pub(super) fn name(&self) -> &str {
         &self.spec.name
     }
 
     pub(super) fn state(&self) -> State {
         self.state.borrow().clone()
+    }
+
+    pub(super) fn is_sandbox(&self) -> bool {
+        self.spec.is_sandbox()
     }
 
     pub(super) fn saves(&self) -> bool {
@@ -336,6 +348,9 @@ impl Machine {
 
     /// Opens a stream to `port` in the guest.
     pub(super) fn connect(&self, port: u32, done: impl FnOnce(Result<OwnedFd, String>) + 'static) {
+        if !self.spec.allows_port(port) {
+            return done(Err("A sandbox exposes only its agent port".to_owned()));
+        }
         // SAFETY: on the machine's queue.
         let device = unsafe { self.vm.socketDevices() }
             .firstObject()

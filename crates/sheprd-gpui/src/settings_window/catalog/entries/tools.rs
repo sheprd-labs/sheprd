@@ -65,6 +65,12 @@ pub(super) const TOOLS: &[Entry] = &[
     ),
     entry(
         Section::Chat,
+        "chat-sleep-after",
+        "settings-chat-sleep-after",
+        "settings-chat-sleep-after-description",
+    ),
+    entry(
+        Section::Chat,
         "chat-device-view",
         "settings-chat-device-view",
         "settings-chat-device-view-description",
@@ -353,6 +359,18 @@ pub(super) const TOOLS: &[Entry] = &[
         "settings-voice-transcription-lead",
     ),
     entry(
+        Section::Roles,
+        "roles-add",
+        "settings-roles-add",
+        "settings-roles-add-description",
+    ),
+    entry(
+        Section::Roles,
+        "roles-folder",
+        "settings-roles-folder",
+        "settings-roles-folder-description",
+    ),
+    entry(
         Section::TextShortcuts,
         "text-shortcuts-add",
         "settings-text-shortcuts-add",
@@ -397,6 +415,13 @@ pub(super) const TOOLS: &[Entry] = &[
         "machine-external-menubar",
         "settings-machines-external-menubar",
         "settings-machines-external-menubar-description",
+    ),
+    #[cfg(target_os = "macos")]
+    entry(
+        Section::Machines,
+        "machine-host-sharing",
+        "settings-machines-host-sharing",
+        "settings-machines-host-sharing-description",
     ),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     entry(
@@ -493,6 +518,12 @@ pub(super) const TOOLS: &[Entry] = &[
     ),
     entry(
         Section::RemoteControl,
+        "remote-mobile-apps",
+        "settings-remote-mobile-apps",
+        "settings-remote-mobile-apps-description",
+    ),
+    entry(
+        Section::RemoteControl,
         "remote-devices",
         "settings-remote-devices",
         "settings-remote-devices-description",
@@ -514,6 +545,12 @@ pub(super) const TOOLS: &[Entry] = &[
         "vault-entries",
         "settings-vault-entries",
         "settings-vault-entries-search",
+    ),
+    entry(
+        Section::Vault,
+        "vault-commit-key",
+        "settings-vault-commit",
+        "settings-vault-commit-description",
     ),
     entry(
         Section::Vault,

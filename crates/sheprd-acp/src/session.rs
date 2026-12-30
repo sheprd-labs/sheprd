@@ -10,12 +10,14 @@ mod briefs;
 pub(crate) mod budget;
 mod carry;
 mod checkpoint;
+mod clock;
 mod commands;
 mod compact;
 mod component;
 mod delta;
 pub(crate) mod durable;
 mod guests;
+mod handover;
 mod harness;
 mod idle;
 mod inbox;
@@ -24,16 +26,20 @@ mod known;
 mod library;
 pub(crate) mod media;
 pub(crate) mod network;
+mod outbox;
 mod picks;
 mod pictures;
 mod pod;
+mod prs_ready;
 mod pull_requests;
 mod rail_panels;
 mod rail_tabs;
 mod repositories;
 mod reset;
+mod role;
 mod runs;
 mod sharing;
+mod shelf;
 mod sign_in;
 mod steer;
 mod temporary;
@@ -44,9 +50,12 @@ mod watchdog;
 mod woken;
 mod worktree_rail;
 
+pub(crate) use clock::now_ms;
 pub(crate) use compact::entry_size;
 use compact::{change_size, entry_media};
+pub(crate) use outbox::Outbox;
 pub(crate) use pull_requests::ask;
+pub(crate) use steer::SteerLease;
 pub(crate) use totals::keep_from;
 
 use std::{
@@ -64,6 +73,7 @@ use uuid::Uuid;
 
 use crate::{context::Context, project::Projector, rpc};
 
+pub(crate) use handover::Handover;
 pub(crate) use keep::Start as ThreadStart;
 pub(crate) use media::ClientCaps;
 
@@ -143,15 +153,6 @@ pub(crate) enum Input {
     },
 }
 
-/// Pending hook-steered prompts leased to one `steer-pop` socket exchange
-/// until delivery is confirmed.
-#[derive(Debug, Default)]
-pub(crate) struct SteerLease {
-    pub epoch: u64,
-    pub ids: Vec<CommandId>,
-    pub messages: Vec<String>,
-}
-
 #[derive(Debug)]
 pub(crate) struct Attach {
     pub caps: ClientCaps,
@@ -160,7 +161,7 @@ pub(crate) struct Attach {
     pub delta: bool,
     /// The program's own view, which does not count as an attached client.
     pub local: bool,
-    pub outbox: Sender<ServerMessage>,
+    pub outbox: Outbox,
     pub since: Option<Cursor>,
 }
 
@@ -275,7 +276,7 @@ struct Subscriber {
     media_budget: media::MediaBudget,
     shares: sharing::Shares,
     virtual_pods: bool,
-    outbox: Sender<ServerMessage>,
+    outbox: Outbox,
 }
 
 struct Asked {
@@ -329,6 +330,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     harness: HarnessId,
     /// Hook-based mid-turn steering state for ACP agents without native steering.
     hook_steer: steer::HookSteer,
+    shelf: shelf::Shelf,
     idle: idle::Idle,
     journal: durable::Journal,
     /// Both stores need exclusivity, even if transcript writes stop.
@@ -396,6 +398,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     components: component::Shown,
     worktree_rail: worktree_rail::Watcher,
     watches: crate::watch::Watches,
+    prs_ready: Option<prs_ready::PrsReady>,
 }
 
 impl<R: FnMut(Update)> Session<R> {
@@ -473,6 +476,7 @@ impl<R: FnMut(Update)> Session<R> {
                     config.cwd.clone(),
                 )
             });
+        role::seed(&mut transcript, &mut told);
         let mut last = transcript.last_entry_id();
         let (keep, thread_lock) = opened
             .map(|opened| {
@@ -505,7 +509,8 @@ impl<R: FnMut(Update)> Session<R> {
         let mut context = Context::new(std::mem::take(&mut config.prompts), facts, told)
             .with_memory(config.sheprd.as_deref(), recall)
             .with_starts(starts)
-            .with_signing(crate::signing::Signing::find().is_some())
+            .with_space(&config.cwd)
+            .with_signing(crate::signing::guide(config.sheprd.as_deref()))
             .with_pull_requests(config.sheprd.as_deref().filter(|_| config.listens))
             .with_launch(
                 config
@@ -514,6 +519,8 @@ impl<R: FnMut(Update)> Session<R> {
                     .filter(|_| config.harness.is_some()),
             );
         context.set_direct(direct);
+        transcript.named_model = picks::take_named(&mut config);
+        picks::show_named(&mut transcript);
         let worktree_rail = worktree_rail::Watcher::disabled(&config.cwd);
         let mut session = Self {
             accepts: crate::files::Accepts::default(),
@@ -543,6 +550,7 @@ impl<R: FnMut(Update)> Session<R> {
             harness: HarnessId::default(),
             hook_steer: steer::HookSteer::default(),
             idle: idle::Idle::default(),
+            shelf: shelf::Shelf::default(),
             journal: durable::Journal::default(),
             thread_lock,
             keep,
@@ -558,7 +566,7 @@ impl<R: FnMut(Update)> Session<R> {
             next_request: 0,
             outbox,
             pending: HashMap::new(),
-            pending_model: None,
+            pending_model: transcript.named_model.clone(),
             pending_switch: None,
             picks: picks::Picks::default(),
             pictures: pictures::Pictures::default(),
@@ -588,21 +596,10 @@ impl<R: FnMut(Update)> Session<R> {
             components: component::Shown::new(),
             worktree_rail,
             watches: crate::watch::Watches::default(),
+            prs_ready: None,
         };
         session.restore_turns();
         session
-    }
-
-    /// Loads and watches worktree-scoped right-sidebar panels stored under `dir`.
-    pub(crate) fn keep_worktree_rail(&mut self, dir: PathBuf) {
-        self.watches
-            .follow_nudges(&sheprd_chat_protocol::nudge::dir_beside(&dir));
-        let panels = self
-            .worktree_rail
-            .enable(dir, &self.config.cwd, std::time::Instant::now());
-        if panels != self.transcript.worktree_rail_panels {
-            self.emit(Change::WorktreeRailPanels { panels });
-        }
     }
 
     #[cfg(test)]
@@ -657,11 +654,12 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     pub(crate) fn handle(&mut self, input: Input) -> Flow {
+        self.unshelve();
         let turning = self.turn.is_some();
         if turning || matches!(input, Input::Command { .. }) {
             self.temporary.used(std::time::Instant::now());
         }
-        if matches!(&input, Input::Command { .. })
+        if matches!(&input, Input::Command { command, .. } if idle::uses(command))
             || matches!(&input, Input::Agent(id, _) if *id == self.harness)
         {
             self.idle.used(std::time::Instant::now());
@@ -707,26 +705,37 @@ impl<R: FnMut(Update)> Session<R> {
         // Detach and a full subscriber outbox can both revoke the last opt-in.
         self.release_unused_pod();
         self.save_history(turning != self.turn.is_some());
+        self.shelve_later(std::time::Instant::now());
         self.take_launch().unwrap_or(Flow::Continue)
     }
 
     /// The next time the session thread should call [`Self::tick`], if any.
     pub(crate) fn next_tick(&self) -> Option<std::time::Instant> {
+        self.reading_deadline()
+            .into_iter()
+            .chain(self.idle.deadline())
+            .chain(self.shelf.deadline())
+            .chain(self.next_pod)
+            .chain(self.worktree_rail.next_tick())
+            .chain(self.watches.deadline())
+            .chain(self.briefs.children.deadline())
+            .chain(self.inbox.next)
+            .min()
+    }
+
+    /// The next timer whose work may read the conversation. The others leave
+    /// it alone, or bring it back themselves once they have news.
+    fn reading_deadline(&self) -> Option<std::time::Instant> {
         let watchdog = self
             .watchdog
             .next_deadline(self.antigravity_quiet_after_reply());
         watchdog
             .into_iter()
             .chain(self.recovery.deadline())
-            .chain(self.idle.deadline())
             .chain(self.sign_in.next_tick())
             .chain(self.auth_poll_deadline())
-            .chain(self.next_pod)
-            .chain(self.worktree_rail.next_tick())
-            .chain(self.inbox.next)
             .chain(self.temporary.deadline())
             .chain(self.briefs.worker_deadline())
-            .chain(self.watches.deadline())
             .chain(self.pictures.deadline())
             .chain(self.budget.deadline())
             .chain(self.runs.deadline())
@@ -736,12 +745,15 @@ impl<R: FnMut(Update)> Session<R> {
     /// Runs periodic session checks (such as the Antigravity silent-turn
     /// watchdog and worktree rail panel sync) as of `now`.
     pub(crate) fn tick(&mut self, now: std::time::Instant) {
+        if self.shelf.holds() && self.reading_deadline().is_some_and(|due| due <= now) {
+            self.unshelve();
+        }
         self.release_unused_pod();
         self.retry_network(now);
         self.poll_pod(now, false);
         self.poll_inbox(now);
         self.poll_auth_runner();
-        self.report_to_creator(now);
+        self.poll_briefs(now);
         self.explain_sign_in(now);
         if let Some(panels) = self.worktree_rail.poll(now)
             && panels != self.transcript.worktree_rail_panels
@@ -764,9 +776,15 @@ impl<R: FnMut(Update)> Session<R> {
 
     /// Applies a change and sends it to every client.
     fn emit(&mut self, change: Change) {
+        self.unshelve_for(&change);
         let change = self.pictures_before(change);
         if let Change::Truncate { before } = &change {
             self.keep_before_truncate(*before);
+            if let Some(checkpoint) = &mut self.checkpoint {
+                let entries = &self.transcript.entries;
+                let end = entries.partition_point(|entry| entry.id < *before);
+                checkpoint.before_truncate(&entries[..end]);
+            }
         }
         // Clipped output is only the transcript's copy: the kept thread
         // holds the whole entry, written before it was clipped.
@@ -894,6 +912,7 @@ impl<R: FnMut(Update)> Session<R> {
 
     fn detach(&mut self, conn: ConnId) {
         self.guests.detached(conn);
+        self.briefs.children.detached(conn);
         let before = self.remote_clients();
         self.subscribers
             .retain(|subscriber| subscriber.conn != conn);
@@ -960,16 +979,6 @@ impl<R: FnMut(Update)> Session<R> {
         self.clear_queue();
         self.drop_guests(Rejection::NotReady);
     }
-}
-
-/// The wall clock in milliseconds since the Unix epoch, which clients on the
-/// same machine count a running turn from.
-pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
 }
 
 #[cfg(test)]

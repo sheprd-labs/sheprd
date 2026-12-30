@@ -58,6 +58,7 @@ fn chat_replies_round_trip() {
                 pane_id: "w1:p1".into(),
                 agent: "Claude".into(),
                 status: "working".into(),
+                asleep: true,
                 attached: true,
                 shown: true,
                 permissions: 1,
@@ -88,6 +89,7 @@ fn chat_new_has_a_stable_wire_form() {
     let request = Request::Chat(Call {
         caller: Caller::default(),
         op: ChatOp::New {
+            model: None,
             no_push: false,
             agent: Some("claude".into()),
             pane: None,
@@ -105,6 +107,7 @@ fn chat_new_has_a_stable_wire_form() {
     assert_eq!(
         like,
         ChatOp::New {
+            model: None,
             no_push: false,
             agent: None,
             pane: Some("w1:p2".into()),

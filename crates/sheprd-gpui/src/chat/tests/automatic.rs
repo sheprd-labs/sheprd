@@ -254,7 +254,11 @@ fn a_steered_update_opens_above_the_composer_and_folds_again(cx: &mut TestAppCon
     let program = Program::new();
     let mut transcript = Transcript::new("Claude");
     transcript.status = Status::Working;
-    transcript.turn = Some(sheprd_chat_protocol::Turn { started_ms: 1 });
+    transcript.turn = Some(sheprd_chat_protocol::Turn {
+        started_ms: 1,
+        automated: false,
+        answered: false,
+    });
     transcript.queued = vec![sheprd_chat_protocol::Queued {
         edit_token: None,
         guest: None,
@@ -317,4 +321,57 @@ fn what_the_chat_that_started_this_one_adds_is_not_the_persons(cx: &mut TestAppC
         assert!(named(3, cx), "{mode:?}");
         assert!(!named(1, cx), "{mode:?}");
     }
+}
+
+/// Each layout tells the time under the last row, unless that row does.
+#[gpui::test]
+fn the_last_message_and_a_running_update_tell_their_time(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let ServerMessage::Snapshot { mut transcript, .. } = passing(1) else {
+        unreachable!("passing is a snapshot");
+    };
+    // The update's turn still runs, its reply being the last thing said.
+    transcript.entries.pop();
+    transcript.status = Status::Working;
+    transcript.turn = Some(sheprd_chat_protocol::Turn {
+        started_ms: 600_000,
+        automated: false,
+        answered: false,
+    });
+    let running = ServerMessage::Snapshot {
+        cursor: cursor(1, 0),
+        transcript: transcript.clone(),
+    };
+    let mut stream = attach_with(&view, &program, running, cx);
+    for mode in ChatLayoutMode::ALL {
+        view.update(cx, |view, cx| {
+            view.set_chat_layout_with(*mode, |_| Ok(()), cx)
+        });
+        poll(&view, &program, cx);
+        assert!(cx.debug_bounds("chat-latest-time").is_some(), "{mode:?}");
+    }
+    view.read_with(cx, |view, _| {
+        let pane = view.chats.pane("w1:p1").unwrap();
+        let line = pane.updates.line(EntryId(10)).unwrap();
+        assert_eq!(line.to_ms, Some(600_000), "when its turn began");
+    });
+
+    // A turn's own line tells when it ended.
+    transcript.entries.truncate(3);
+    transcript.status = Status::Idle;
+    transcript.turn = None;
+    let ended = ServerMessage::Snapshot {
+        cursor: cursor(1, 1),
+        transcript,
+    };
+    send(&mut stream, &ended);
+    wait_until(|| {
+        poll(&view, &program, cx);
+        view.read_with(cx, |view, _| {
+            let pane = view.chats.pane("w1:p1").unwrap();
+            pane.session.transcript().entries.len() == 3
+        })
+    });
+    assert!(cx.debug_bounds("chat-latest-time").is_none());
 }

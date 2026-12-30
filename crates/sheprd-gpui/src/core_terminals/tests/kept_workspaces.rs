@@ -9,6 +9,7 @@ use crate::{
 };
 use gpui::{Entity, TestAppContext, VisualTestContext, prelude::*};
 use sheprd_backend::TerminalId;
+use sheprd_client::protocol::AgentStatus;
 use std::{path::Path, sync::Arc};
 
 pub(super) fn window(
@@ -106,10 +107,11 @@ fn without_herdr_1_the_window_keeps_its_workspaces(cx: &mut TestAppContext) {
 #[gpui::test]
 fn with_herdr_1_kept_workspaces_list_after_its_own(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, true);
+    view.update(cx, |view, _| view.choose_herdr_1_for_test());
     assert_eq!(listed(&view, cx), ["w0", "w1"], "none kept until asked");
     view.read_with(cx, |view, _| {
         assert!(view.kept_in_front().is_none());
-        assert!(!view.new_workspaces_use_core(), "the setting is off");
+        assert!(!view.new_workspaces_use_core(), "Herdr 1 is chosen");
     });
     let id = cx.update(|window, cx| {
         view.update(cx, |view, cx| {
@@ -296,4 +298,38 @@ fn tmux_uses_the_kept_workspace_without_a_herdr_daemon(cx: &mut TestAppContext) 
                 .is_none()
         );
     });
+}
+
+/// `sheprd space create` waits for its terminal's tab: with no room for one,
+/// it is told which limit is reached.
+#[gpui::test]
+fn a_new_space_without_room_for_its_tab_says_which_limit_is_reached(cx: &mut TestAppContext) {
+    use crate::{
+        browser::MAX_HOST_TABS,
+        core_terminals::{Host, Purpose},
+    };
+    let (view, cx) = window(cx, false);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let scope = crate::browser::scope(&view.endpoints[0]);
+            let workspace = view
+                .keep_workspace_in(&scope, Some("api"), Some(Path::new("/src/api")), cx)
+                .unwrap();
+            Store::update(cx, |store| store.crowd_for_test(&scope, MAX_HOST_TABS));
+            let purpose = Purpose::Tab {
+                focus: false,
+                scope,
+                workspace,
+                group: None,
+            };
+            let info = super::tab_status::info("t1", AgentStatus::Idle);
+            view.core_terminals
+                .start_with_fallback_for_test(purpose, Host::Local, None, Ok(info));
+            view.core_terminals.starting.as_mut().unwrap().notify = Some(tx);
+            view.place_started_core_terminal(window, cx);
+        });
+    });
+    let refused = rx.try_recv().unwrap().unwrap_err();
+    assert!(refused.contains("256 on this host"), "{refused}");
 }

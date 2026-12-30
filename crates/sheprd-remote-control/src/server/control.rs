@@ -154,7 +154,11 @@ pub(crate) fn answer(state: &Shared, stop: &watch::Sender<bool>, request: Reques
         }
         Request::PushStatus => return Response::PushStatus(state.pushes.status(&state.apns)),
         Request::ShownPullRequests => {
-            return Response::ShownPullRequests(state.github.report(&state.pull_requests.borrow()));
+            return Response::ShownPullRequests(
+                state
+                    .github
+                    .report(&state.pull_requests.borrow(), &state.hub.layout()),
+            );
         }
         Request::RelayInfo => {
             let Some(info) = state
@@ -469,9 +473,7 @@ pub(crate) fn answer(state: &Shared, stop: &watch::Sender<bool>, request: Reques
         }
         Request::Read { change } => {
             return match change {
-                None => Response::Read(control::read::Unread {
-                    panes: state.seen().unread,
-                }),
+                None => Response::Read(state.seen().into_read_reply()),
                 Some(change) if change.valid() => Response::Read(state.mark_read(&change)),
                 Some(_) => Response::Error {
                     code: ErrorCode::Other,

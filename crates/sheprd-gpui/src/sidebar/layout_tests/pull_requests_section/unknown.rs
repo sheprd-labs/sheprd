@@ -40,7 +40,7 @@ fn one_the_account_cannot_read_has_a_plain_row_and_counts(cx: &mut TestAppContex
                 let (rows, total) = listed(view, cx);
                 assert_eq!((rows[0].number, rows[0].title.as_deref()), (4, None));
                 assert_eq!(total, 1);
-                view.finish_read(Reader::Sidebar, &private(4).url, None);
+                view.finish_read(Reader::Sidebar, Key::new(&private(4).url, "mona"), None);
             })
         });
         draw(cx);

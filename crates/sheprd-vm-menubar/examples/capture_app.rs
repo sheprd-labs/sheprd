@@ -3,17 +3,17 @@
 //!
 //! `cargo run -p sheprd-vm-menubar --example capture_app -- /tmp/shots`
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {
     eprintln!("capture_app is only supported on macOS");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(dead_code)]
 #[path = "../src/app/mod.rs"]
 mod app;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() -> gpui::Result<()> {
     let out = std::env::args_os()
         .nth(1)
@@ -21,7 +21,7 @@ fn main() -> gpui::Result<()> {
     capture::run(&out)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod capture {
     use crate::app::{
         assets::Assets,
@@ -65,7 +65,7 @@ mod capture {
             gpui_platform::current_headless_renderer()
         });
         cx.update(gpui_kit::init);
-        let shots: [Shot; 21] = [
+        let shots: &[Shot] = &[
             ("overview", WindowAppearance::Light, |_, _, _| {}),
             ("overview-dark", WindowAppearance::Dark, |view, _, _| {
                 view.selected_bar = Some(2);
@@ -74,9 +74,53 @@ mod capture {
                 view.group_by = GroupBy::Project;
                 view.selected_bar = Some(7);
             }),
+            ("sandbox-narrow", WindowAppearance::Light, |view, _, _| {
+                view.data.snapshot.machines.push(MachineInfo {
+                    sandbox: true,
+                    state: MachineState::Running,
+                    source_image: Some("ci-tools".into()),
+                    ..machine("build", GuestOs::Linux, 2)
+                });
+                view.data.snapshot.socket_display =
+                    "/Users/person/Library/Application Support/Sheprd/machine-broker.sock".into();
+                view.page = Page::Machine("build".into());
+            }),
+            ("new-sandbox", WindowAppearance::Dark, |view, window, cx| {
+                view.ask_new_machine(Some(Source::Sandbox), window, cx);
+            }),
             ("machine", WindowAppearance::Light, |view, _, _| {
                 view.page = Page::Machine("checkout-7f2a".into());
             }),
+            ("machine-dark", WindowAppearance::Dark, |view, _, _| {
+                view.page = Page::Machine("checkout-7f2a".into());
+            }),
+            (
+                "machine-expanded",
+                WindowAppearance::Light,
+                |view, _, cx| {
+                    view.page = Page::Machine("checkout-7f2a".into());
+                    view.toggle_expanded(cx);
+                },
+            ),
+            (
+                "machine-expanded-dark",
+                WindowAppearance::Dark,
+                |view, _, cx| {
+                    view.page = Page::Machine("checkout-7f2a".into());
+                    view.toggle_expanded(cx);
+                },
+            ),
+            ("machine-narrow", WindowAppearance::Light, |view, _, _| {
+                view.page = Page::Machine("checkout-7f2a".into());
+            }),
+            (
+                "machine-expanded-narrow",
+                WindowAppearance::Light,
+                |view, _, cx| {
+                    view.page = Page::Machine("checkout-7f2a".into());
+                    view.toggle_expanded(cx);
+                },
+            ),
             ("images", WindowAppearance::Light, |view, _, _| {
                 view.page = Page::Images;
             }),
@@ -159,11 +203,13 @@ mod capture {
                 view.page = Page::Panel;
             }),
         ];
-        for (name, appearance, arrange) in shots {
+        for &(name, appearance, arrange) in shots {
             let area = if name.starts_with("settings") {
                 size(px(760.), px(560.))
             } else if name.starts_with("panel") {
                 size(px(416.), px(560.))
+            } else if name.ends_with("-narrow") {
+                size(px(860.), px(520.))
             } else {
                 size(px(1180.), px(740.))
             };
@@ -229,8 +275,10 @@ mod capture {
 
     fn machine(name: &str, os: GuestOs, disk_gb: u64) -> MachineInfo {
         MachineInfo {
+            network: Default::default(),
             name: name.into(),
             guest_os: os,
+            sandbox: false,
             state: MachineState::Stopped,
             saved: false,
             ready: false,
@@ -391,14 +439,22 @@ mod capture {
             ],
             images: vec![
                 ImageInfo {
+                    sandbox: false,
                     name: "xcode-27".into(),
                     guest_os: GuestOs::Macos,
                     disk_bytes: 64 * GB,
                 },
                 ImageInfo {
+                    sandbox: false,
                     name: "clean-macos".into(),
                     guest_os: GuestOs::Macos,
                     disk_bytes: 31 * GB,
+                },
+                ImageInfo {
+                    sandbox: true,
+                    name: "ci-tools".into(),
+                    guest_os: GuestOs::Linux,
+                    disk_bytes: 2 * GB,
                 },
             ],
             capacity: Some(CapacityInfo::new(2, 0, 2)),

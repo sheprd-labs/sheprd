@@ -1,6 +1,7 @@
 //! Native `sheprd-acp daemon` terminals, chats, and shared `Spaces` for
 //! paired phones and web clients (`TerminalBackend::Sheprd`).
 
+mod landing;
 mod screen;
 
 use std::{
@@ -17,7 +18,7 @@ use std::{
 
 use serde_json::{Value, json};
 use sheprd_backend::{AgentStatus, Backend, Role, Size, SurfaceUpdate, Terminal, TerminalId};
-use sheprd_chat_protocol::{Agent, ClientKind, ENDPOINT_ENV, EndpointId, TOKEN, thread::ThreadId};
+use sheprd_chat_protocol::{Agent, ClientKind, EndpointId, PiProgram, TOKEN, thread::ThreadId};
 use sheprd_client::herdr::worktree;
 use sheprd_daemon::{
     client::{
@@ -40,7 +41,7 @@ use super::{
 
 const DRAIN: Duration = Duration::from_millis(250);
 const PENDING_SIZES: usize = 4;
-const PANE_PREFIX: &str = "sheprd:";
+const PANE_PREFIX: &str = crate::control::favorites::SHEPRD_PREFIX;
 const CHAT_PANE_PREFIX: &str = "sheprd:chat:";
 const CHAT_TAB_PREFIX: &str = "sheprd-tab:chat:";
 const TAB_PREFIX: &str = "sheprd-tab:";
@@ -213,14 +214,21 @@ pub(super) fn project_state_snapshot(snapshot: &StateSnapshot) -> Layout {
     let boot = snapshot.boot_id.as_str().to_owned();
     let mut endpoints: HashSet<EndpointId> = HashSet::new();
     let mut working = 0usize;
+    let mut waiting = 0usize;
 
     for chat in snapshot.chats.iter().filter(|c| !c.archived) {
-        if endpoints.len() >= MAX_CHATS || !endpoints.insert(chat.endpoint_id.clone()) {
+        if !endpoints.insert(chat.endpoint_id.clone()) {
             continue;
         }
         let status = chat_run_state_to_agent_status(chat.run_state);
-        if status == AgentStatus::Working {
-            working += 1;
+        match status {
+            AgentStatus::Working => working += 1,
+            AgentStatus::Blocked => waiting += 1,
+            _ => {}
+        }
+        // Past what is listed, a chat still counts.
+        if endpoints.len() > MAX_CHATS {
+            continue;
         }
         let idx = ensure_workspace(
             &mut workspaces,
@@ -262,11 +270,16 @@ pub(super) fn project_state_snapshot(snapshot: &StateSnapshot) -> Layout {
     for rec in snapshot.terminals.iter().filter(|t| !t.closed) {
         let info = record_to_terminal_info(rec);
         if let Some(endpoint) = terminal_chat_endpoint(rec, &info) {
-            if endpoints.len() >= MAX_CHATS || !endpoints.insert(endpoint.clone()) {
+            if !endpoints.insert(endpoint.clone()) {
                 continue;
             }
-            if info.agent == AgentStatus::Working {
-                working += 1;
+            match info.agent {
+                AgentStatus::Working => working += 1,
+                AgentStatus::Blocked => waiting += 1,
+                _ => {}
+            }
+            if endpoints.len() > MAX_CHATS {
+                continue;
             }
             let placed = tab_placements.get(&rec.id).copied();
             let ws_id = placed.map(|(ws, _)| ws).or(rec.workspace_id.as_deref());
@@ -292,8 +305,10 @@ pub(super) fn project_state_snapshot(snapshot: &StateSnapshot) -> Layout {
             });
             continue;
         }
-        if info.agent == AgentStatus::Working {
-            working += 1;
+        match info.agent {
+            AgentStatus::Working => working += 1,
+            AgentStatus::Blocked => waiting += 1,
+            _ => {}
         }
         shell_terms.insert(&rec.id, (rec, info));
     }
@@ -411,7 +426,10 @@ pub(super) fn project_state_snapshot(snapshot: &StateSnapshot) -> Layout {
         connected: true,
         boot,
         working,
+        waiting,
+        in_wsl: (0, 0),
         workspaces,
+        ..Layout::default()
     }
 }
 
@@ -595,6 +613,7 @@ pub(super) fn open_chat(
     workspace: &str,
     cwd: &str,
     continuation: Option<Continuation>,
+    pi_program: Option<PiProgram>,
 ) -> Result<String> {
     let client = connect_client(true)?;
     let (resume_session_id, continue_from) = match continuation {
@@ -614,6 +633,7 @@ pub(super) fn open_chat(
         resume_session_id,
         continue_from,
         find_file: None,
+        pi_program,
     })?;
     Ok(format!("{CHAT_PANE_PREFIX}{}", record.thread_id))
 }
@@ -695,11 +715,12 @@ pub(super) fn create_workspace_sync(
                 resume_session_id,
                 continue_from,
                 find_file: launcher.find.clone(),
+                pi_program: launcher.pi_program,
             })?;
             format!("{CHAT_PANE_PREFIX}{}", chat.thread_id)
         }
-        Landing::Shell | Landing::Agent(_) | Landing::T3 { .. } => {
-            let spawn = landing_spawn_args(landing)?;
+        Landing::Shell | Landing::Agent(..) | Landing::T3 { .. } => {
+            let spawn = landing::spawn_args(landing)?;
             let term = client.spawn_terminal(SpawnTerminalRequest {
                 workspace_id: Some(ws_id.clone()),
                 cwd: target_cwd,
@@ -718,38 +739,6 @@ pub(super) fn create_workspace_sync(
         workspace: format!("{WORKSPACE_PREFIX}{ws_id}"),
         pane,
     })
-}
-
-#[derive(Default)]
-struct LandingSpawn {
-    argv: Vec<String>,
-    env: Vec<(String, String)>,
-    labels: BTreeMap<String, String>,
-}
-
-fn landing_spawn_args(landing: &Landing) -> Result<LandingSpawn> {
-    match landing {
-        Landing::Agent(kind) => Ok(LandingSpawn {
-            argv: kind.start_argv(None),
-            ..Default::default()
-        }),
-        Landing::T3 { .. } => {
-            let endpoint = EndpointId::random().to_string();
-            let argv = landing
-                .chat_argv(&endpoint)
-                .ok_or(Error::BackendUnavailable(
-                    sheprd_backend::WorktreeBackend::T3,
-                ))?;
-            let mut labels = BTreeMap::new();
-            labels.insert(TOKEN.to_owned(), endpoint.clone());
-            Ok(LandingSpawn {
-                argv,
-                env: vec![(ENDPOINT_ENV.to_owned(), endpoint)],
-                labels,
-            })
-        }
-        Landing::Shell | Landing::Chat(_, _) => Ok(LandingSpawn::default()),
-    }
 }
 
 impl Hub {

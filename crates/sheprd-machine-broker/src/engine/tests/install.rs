@@ -1,9 +1,9 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
-use super::suite::FakeBackend;
+use crate::engine::tests::FakeBackend;
 use crate::{BrokerEngine, Error};
 use sheprd_machine_broker_client::protocol::{
-    InstallInfo, InstallPhase, MachineState, Owner, OwnerKind, Reply, Request,
+    InstallInfo, InstallPhase, MachineState, Owner, OwnerKind, Reply, Request, SANDBOX_IMAGE,
 };
 use sheprd_machine_host::progress::Stage;
 use std::sync::atomic::Ordering;
@@ -82,6 +82,8 @@ fn one_install_at_a_time_and_taken_names_are_refused() {
         Err(Error::AlreadyExists(_))
     ));
     create(&engine, Some("linux")).expect("first install");
+    #[cfg(unix)]
+    assert!(matches!(engine.prepare_restart(), Err(Error::Busy(_))));
     assert!(matches!(create(&engine, None), Err(Error::Busy(_))));
 
     // A failed install no longer blocks the next one.
@@ -93,6 +95,8 @@ fn one_install_at_a_time_and_taken_names_are_refused() {
             message: "disk full".into()
         })
     );
+    #[cfg(unix)]
+    assert!(engine.prepare_restart().is_ok());
     create(&engine, Some("linux")).expect("retry after failure");
 }
 
@@ -249,4 +253,25 @@ fn macos_is_no_linux_image() {
         }),
         Err(Error::InvalidRequest(_))
     ));
+}
+
+#[test]
+fn a_sandbox_gets_a_name_of_its_own_kind() {
+    let backend = FakeBackend::default().with_machine("sandbox", MachineState::Stopped);
+    let engine = BrokerEngine::new(backend.clone());
+    let reply = engine
+        .handle(Request::CreateLinux {
+            owner: human(),
+            name: None,
+            image: Some(SANDBOX_IMAGE.into()),
+        })
+        .expect("create");
+    let Reply::Install {
+        install: Some(started),
+    } = reply
+    else {
+        panic!("expected install reply");
+    };
+    assert_eq!(started.machine, "sandbox-2");
+    assert_eq!(started.image, "sandbox");
 }

@@ -42,7 +42,7 @@ fn the_title_takes_the_width_left_and_nothing_else_shrinks(cx: &mut TestAppConte
     let (view, cx, _guards) = open(cx, style, (1200., 900.), vec![102], Vec::new());
     let read = read_pull(102, TITLE, State::Open);
     view.update(cx, |view, _| {
-        view.finish_read(Reader::Sidebar, &url(102), Some(read));
+        view.finish_read(Reader::Sidebar, Key::new(&url(102), "mona"), Some(read));
     });
     let (narrow, narrow_at) = at(&view, 240., cx);
     let (wide, wide_at) = at(&view, 400., cx);
@@ -86,7 +86,7 @@ fn a_long_repository_name_is_cut_before_the_number_and_the_mark(cx: &mut TestApp
     let listing = vec![(target("p10"), vec![long.clone()])];
     let (view, cx, _guards) = open_unread(cx, style, (1200., 900.), listing, true);
     view.update(cx, |view, cx| {
-        view.finish_read(Reader::Sidebar, &long.url, Some(read));
+        view.finish_read(Reader::Sidebar, Key::new(&long.url, "mona"), Some(read));
         view.sidebar_width = Some(crate::sidebar::metrics::SIDEBAR_LEAST);
         cx.notify();
     });

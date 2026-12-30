@@ -396,11 +396,15 @@ pub(crate) fn tail_snapshot(
     let mut slim = Transcript {
         activities: transcript.activities.clone(),
         agent: transcript.agent.clone(),
+        asleep: transcript.asleep,
+        idle_sleep: transcript.idle_sleep,
         prompt_delivery_v1: transcript.prompt_delivery_v1,
         runs_commands: transcript.runs_commands,
+        named_model: transcript.named_model.clone(),
         auth: transcript.auth.clone(),
         auto_accept: transcript.auto_accept,
         briefs: transcript.briefs.clone(),
+        agent_prompts_through: transcript.agent_prompt_history(start),
         clients: transcript.clients,
         commands: transcript.commands.clone(),
         creator: transcript.creator.clone(),
@@ -418,6 +422,7 @@ pub(crate) fn tail_snapshot(
         queued: transcript.queued.clone(),
         rail_panels: transcript.rail_panels.clone(),
         read_only: transcript.read_only,
+        reports_to: transcript.reports_to.clone(),
         service: transcript.service,
         session: transcript.session.clone(),
         status: transcript.status.clone(),
@@ -427,6 +432,7 @@ pub(crate) fn tail_snapshot(
         usage: transcript.usage.clone(),
         worktree_rail_panels: transcript.worktree_rail_panels.clone(),
         rail_tabs: transcript.rail_tabs.clone(),
+        roles: transcript.roles.clone(),
     };
     let floor = slim.entries.first().map(|entry| entry.id);
     slim.truncated = true;

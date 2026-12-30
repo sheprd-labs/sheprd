@@ -131,9 +131,26 @@ pub enum Change {
     RailTabReopen {
         id: String,
     },
+    /// The person picked another role for the agent, or none (revision 22).
+    Roles {
+        roles: crate::Roles,
+    },
     /// The person turned the tabs on or off (revision 19).
     RailTabsOn {
         on: bool,
+    },
+    /// The idle agent went to sleep, or is starting again (revision 20).
+    Asleep {
+        on: bool,
+    },
+    /// A client changed the idle minutes before the agent sleeps (revision 20).
+    IdleSleep {
+        minutes: u32,
+    },
+    /// Another chat now waits for this one's report, or no longer does
+    /// (revision 21).
+    ReportsTo {
+        target: Option<String>,
     },
 }
 
@@ -161,6 +178,14 @@ impl Transcript {
                 {
                     self.delegation = None;
                 }
+                // Whoever wrote in an automation's turn waits for it. Kept
+                // on the turn, as a long transcript drops its entries.
+                if let EntryKind::User { text, guest, .. } = &entry.kind
+                    && let Some(turn) = self.turn.as_mut()
+                    && (guest.is_some() || crate::Automatic::of(text).is_none())
+                {
+                    turn.automated = false;
+                }
                 self.entries.push(entry.clone());
             }
             Change::Append { id, text } => {
@@ -180,12 +205,16 @@ impl Transcript {
             Change::Truncate { before } => {
                 let keep = self.entries.partition_point(|entry| entry.id < *before);
                 if keep > 0 {
+                    self.agent_prompts_through = self.agent_prompt_history(keep);
                     self.entries.drain(..keep);
                     self.truncated = true;
                 }
                 self.drop_briefs_before(*before);
             }
-            Change::Status { status } => self.status = status.clone(),
+            Change::Status { status } => {
+                self.status = status.clone();
+                self.settle_named_model();
+            }
             Change::PermissionAsked { permission } => {
                 if self
                     .permissions
@@ -213,7 +242,10 @@ impl Transcript {
                     .current
                     .clone_from(id);
             }
-            Change::Options { options } => self.options.clone_from(options),
+            Change::Options { options } => {
+                self.options.clone_from(options);
+                self.settle_named_model();
+            }
             Change::Turn { turn } => self.turn = *turn,
             Change::Queue { queued } => self.queued.clone_from(queued),
             Change::Clients { count } => self.clients = *count,
@@ -247,7 +279,16 @@ impl Transcript {
             Change::RailTabWrite { tab } => self.rail_tabs.write(tab)?,
             Change::RailTabClose { id } => self.rail_tabs.close(id),
             Change::RailTabReopen { id } => self.rail_tabs.reopen(id)?,
+            Change::Roles { roles } => {
+                if !roles.is_valid() {
+                    return Err(Error::Roles);
+                }
+                self.roles = Some(roles.clone());
+            }
             Change::RailTabsOn { on } => self.rail_tabs.on = *on,
+            Change::Asleep { on } => self.asleep = *on,
+            Change::IdleSleep { minutes } => self.idle_sleep = Some(*minutes),
+            Change::ReportsTo { target } => self.reports_to.clone_from(target),
         }
         Ok(())
     }

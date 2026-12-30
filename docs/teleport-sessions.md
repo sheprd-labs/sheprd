@@ -75,6 +75,13 @@ than choosing the first file. Pi/Omp ID lookup is limited to the session tree
 and matches the whole ID suffix, not a substring. Transfer rejects references
 whose agent, reference kind, or provenance is not accepted for that agent.
 
+A Pi session resumes under the pi-family build the source ran: Pi-Bolt and
+pig resume by their own names, detected from the pane's command line even
+past a wrapper such as `npx`. The destination must have that build installed;
+a session-only move refuses without it. Handoffs and afresh starts run the
+same build when installed, else the stock `pi` or a fallback agent takes
+over.
+
 Other `AgentKind` variants already lack confirmed cross-host storage support
 for H1. Preserving H1's *same-host* resume commands does not establish that
 their history is available on a different host. Each requires a documented
@@ -87,7 +94,9 @@ A chat's terminal reports no agent session: `sheprd-acp` runs the agent itself.
 (Herdr 2), pane token (Herdr 1), or saved report (tmux). It moves the agent's
 session as above, for Claude, Codex, Copilot, OpenCode and Pi, and the thread
 with `sheprd-acp chat-export` and `chat-import`. The destination chat must
-report the same session and thread, idle, before the source stops.
+report the same session and thread, idle, before the source stops. The source
+chat is then told that it moved (`sheprd-acp chat-moved`), so a chat that
+started it hears that instead of a closing.
 
 - The chat's newest entry is compared after the copy, before commit, and before
   retirement, so a turn that started and ended meanwhile refuses the move.
@@ -133,6 +142,20 @@ read the review.
   save is tried again each second for 10 seconds; then the move is given up
   and its record taken back. A move that started keeps counting, also when
   its review refuses it.
+- Moves are on by default and no host is allowed: `decide` prefers a host the
+  person allowed, and only when none will do answers `Stay::NotAnswered` for the
+  best one they have not answered for. `consent.rs` then asks on the move's
+  card. The answer goes to every window at once and to `auto_move_allowed_hosts` or
+  `auto_move_refused_hosts`, and the decision is made again with the load of
+  that moment. Without an answer the worktree stays after 5 minutes. The
+  question stays on the card, and later moves do not wait for it again. A
+  command that waits for its answer never waits for the person's.
+- Small ignored files go along (`Files::small`), within the dialog's limits: 64
+  files, 1 MiB each, 8 MiB in all, no ignored folders. The dialog's copy fails
+  the move when a chosen file cannot go. Nobody chose these, so one that changes
+  while it is read, exists on the destination, or is not ignored there is left
+  out, and a host without Python 3 only adds a warning to the card. The card
+  counts the files; the chat hears that some went along, not their names.
 - `unattended::check` refuses what a person decides: a chat whose agent has
   extra arguments, which only the dialog shows, an agent that would resume from
   a terminal, since a process can hide or change the arguments it shows, a

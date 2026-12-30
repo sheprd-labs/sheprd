@@ -99,8 +99,8 @@ With Moonframe tools on, click a tick to the left of the conversation to jump
 to its prompt. The accent follows your reading position. Hover over the timeline
 to spread nearby ticks and see green dots on turns with linked worktree changes.
 Ticks sit closer together as a conversation grows, so the timeline never takes
-more than about 60% of the height; past that, scroll over it to browse the rest. Hover over a tick to
-preview the prompt and reply, then use
+more than about 60% of the height; past that, scroll over it to browse the rest. Only prompts you
+sent get a tick. Hover over one to read what you typed, then use
 **View diff** to compare the snapshots or **Restore before turn** to open
 confirmation. The preview shows up to 256 lines. For the full patch, use
 [`sheprd checkpoint diff`](cli.md).
@@ -182,6 +182,71 @@ to the other installed programs when the picked one is missing:
 ```sh
 sheprd config set chat.pi_program pi-bolt
 ```
+
+## Roles
+
+A role is what you have an agent act as: a name, a badge, and instructions.
+Roles are off by default: turn on **Agent roles** in **Settings > Roles** (also
+under Labs, or `agent_roles = true` under `[features]`). While they are off no
+role is offered, and a chat already in one keeps its badge and a button to end
+it.
+
+Pick one with the role button at the start of the composer's settings. The
+button, the composer's edge, the agent's tab, its row in the sidebar, and its
+replies then carry the role's badge, and a line in the conversation marks each
+switch.
+
+Sheprd ships Builder, Reviewer, Security auditor, Planner, and Debugger. Chats
+start with no role. **Settings > Roles** edits, duplicates, adds, and resets
+them. A role you add or change is a Markdown file in `~/.config/sheprd/roles/`
+on the computer the app runs on, named after its id:
+
+```markdown
+---
+name: Release manager
+icon: star
+color: purple
+model: fable
+modes: plan, read-only
+---
+You are the release manager. Check the changelog before anything else.
+```
+
+- `icon` is one of `hammer`, `eye`, `shield`, `map`, `bug`, `pencil`, `search`,
+  `lightbulb`, `chart`, and `star`. `color` is one of `orange`, `blue`, `teal`,
+  `purple`, `pink`, and `slate`.
+- `model` is optional: a model's id or name, or part of its name. The chat
+  switches to it when the agent offers it, without changing the model your next
+  chat starts with.
+- `modes` is optional: permission modes in order of preference. The chat
+  switches to the first one the agent offers. Ending the role does not switch
+  back.
+
+The instructions go with your next prompt, inside the note Sheprd adds ahead of
+it. Guest prompts and agent slash commands leave a pending switch for your
+next ordinary prompt. Sheprd sends the instructions again when you switch
+roles, edit the role in Settings, change agents, or when Claude or Pi
+summarizes the conversation. Sheprd does not notice when Codex does.
+
+Saving a role in Settings updates its badge and instructions in chats using it
+across desktop windows. Your current model and permission mode stay in place.
+To apply new defaults, select the role again.
+A disconnected chat gets the edit when it reconnects if it still has that
+role. The role travels with the chat to SSH hosts, whose `sheprd-acp` must be recent
+enough; the button is missing otherwise.
+
+Instructions guide an agent and do not restrict it. What it may do is up to its
+permission mode.
+
+`sheprd chat role` lists the roles or switches a chat to one.
+
+The iPhone and Android apps have their own switch, **Agent Roles**, off by
+default: **Settings > Chats** on iPhone, **Settings > Chats & Shortcuts** on
+Android. With it on, tap a chat's title to open its session settings, then
+**Role**, to pick from the roles of the computer the chat runs on. In a role, the
+chat's title starts with its badge, which opens the same list. The apps pick roles but do not edit them. A chat
+already in a role shows its badge with the switch off too. Update Sheprd on the
+computer first: an older one has no roles to offer.
 
 ## Chats in Herdr 2 panes
 
@@ -297,9 +362,11 @@ and sizes in its place.
 
 On Linux, a native Claude or Codex agent can sleep after 30 idle minutes
 following a successful turn. The pane, worktree, transcript, and attach
-socket stay open. Reading history leaves the agent asleep. Sending a prompt
-or changing its model or mode starts the agent again with the same session
-ID. Sheprd waits for the old process to exit and restores the settings
+socket stay open, and the chat shows as **Frozen**. Coming back to the chat
+(focusing it, clicking in it, or typing), sending a prompt, or changing its
+model or mode starts the agent again with the same session ID. A chat that
+only stays open on screen, or a client that only attaches, leaves the agent
+asleep. An agent woken and not used sleeps again after the same time. Sheprd waits for the old process to exit and restores the settings
 before sending. A failed resume or a missing setting leaves the prompt held
 for you to review.
 
@@ -311,13 +378,50 @@ stays awake. A helper's in-memory state, such as a REPL variable, does not
 survive sleep. Custom commands, ACP adapters, headless sessions, and
 temporary search chats do not hibernate.
 
-Set `SHEPRD_CHAT_HIBERNATE_MINUTES` in the environment of `sheprd-acp`
-or in Settings → General under the chat environment for new chats.
-Use whole minutes, or `0` to disable automatic sleep.
+Set the time in Settings → Chat → **Freeze idle agents after**, or with
+`sheprd config set chat.sleep_after 60`: whole minutes up to a week, `0` for
+never. It applies at once to every attached chat whose `sheprd-acp` knows it,
+counted from the chat's last use; when several desktops attach, the last one
+to connect or change it decides. `SHEPRD_CHAT_HIBERNATE_MINUTES` in the
+environment of `sheprd-acp` fixes the time for that chat instead.
+`sheprd chat list` shows such chats as `frozen`, and `--json` as `asleep`.
 
-On all hosts, an idle chat releases the replay log and cached image copies
-after five minutes. Reconnecting clients can request a snapshot or delta.
-The live transcript and image locations remain available.
+The agent and its helpers stop. The chat's own `sheprd-acp` keeps running, so
+the pane, draft, watches, and side panels stay.
+
+On all hosts and with every agent, an idle chat also lets go of its own
+memory, whether or not its agent sleeps. After five minutes without use it
+releases the replay log and cached image copies, and moves the conversation
+from memory to a private, already deleted file in the thread folder. A frozen
+chat does this ten seconds after it freezes. The next request, prompt, agent
+message, or watch update reads the conversation back first, and it goes away
+again ten seconds after a client only looked, with the image copies made for
+that client. If the file cannot be written, or
+the chat keeps no thread, the conversation stays in memory. The view in the
+chat's own terminal drops its copy after a minute without activity and asks
+for a new one on the next key press or change. Reconnecting clients can
+request a snapshot or delta.
+
+### Moving to an installed update
+
+A chat runs the `sheprd-acp` it was started with. When a Sheprd update on
+Linux replaces that file, a native Claude or Codex chat moves to the new
+program once it is idle: it rests for two to four minutes, its agent goes to
+sleep as above, and the new program takes the chat over in the same pane. The
+conversation, pictures, panels, pull requests and settings stay, clients
+reconnect by themselves, and the agent starts with the next prompt.
+
+A chat waits on the old program while it could lose something: everything that
+keeps an agent awake, and also a watched pull request, a wait for the CPU,
+memory, or disk space, unsent text in a composer, a snoozed or rate-limited chat, an open pod, and a worker that
+has not reported to the chat that started it. Chats that never sleep stay on
+the program they were started with until they are closed: those with
+`SHEPRD_CHAT_HIBERNATE_MINUTES=0`, with extra agent arguments or MCP servers,
+and chats on macOS and Windows. So does one started from a folder named after
+its version, where an update replaces no file. Local builds never move, so
+rebuilding a working copy restarts nothing. The new program must first answer
+`--version`; if it cannot read what the chat left, it continues the agent's
+session as a restored chat does.
 
 ## Resuming an earlier session
 
@@ -471,9 +575,10 @@ context. It is off by default.
   chat (no shell, no user configuration or MCP servers, falling back to Claude
   when it cannot answer), Claude otherwise. Nothing is sent to the ACP agent or
   its conversation.
-- A new worktree's space is named from its first prompt as it is sent. That
-  name stands in until the agent answers, so the space is still renamed then;
-  a name the person gives it, in any window, is never replaced.
+- A new worktree's space is named from its first prompt as it is sent, and
+  then by [its own agent](#space-titles). The first prompt's name stands in
+  until an agent answers, so the space is still renamed then; a name the
+  person gives it, in any window, is never replaced.
 - If the first round trip does not yet have enough context (for example, a brief
   greeting or setup message), the background agent replies `NONE` and Sheprd
   waits for the next completed round trip to try again, up to 3 attempts total.
@@ -802,12 +907,43 @@ or change OpenCode configuration automatically.
 
 **Pull requests** shows the pull request of the branch the chat's workspace has
 out and, muted under **Mentioned**, every other one the agent worked on or read
-in this chat, newest first; a click opens it on GitHub. A row reads
-`acme-api #142` and the title, with a mark for its checks when they are known. The sidebar draws
-the same list for the chat in front. With no GitHub account signed in, one line
-under the rows opens the GitHub account menu.
+in this chat, newest first. A row reads `acme-api #142` and the title, with a
+mark for its checks when they are known. The sidebar draws the same list for
+the chat in front; a click there opens the pull request on GitHub. With no
+GitHub account signed in, one line under the rows opens the GitHub account
+menu.
+
+Under the branch's own pull request are the first lines of its description.
+Click them, **Read more**, or its title to read all of it over the chat, with
+its tables and screenshots; Escape closes it. The tab with its number beside
+**Context** shows the same text in the pane, to read next to the conversation,
+and **Expand** opens it over the chat. To go to GitHub, click the number,
+Cmd-click (Ctrl-click) the title, or use **Open on GitHub**. A mentioned one's
+row opens its description too once Sheprd has read it, else its page.
+
+Opening a description never waits for the network. Sheprd reads it in the
+background when a pull request is opened or changes, and keeps it, with its
+GitHub-hosted pictures, in the app's private data folder
+(`pr-descriptions.json` and `pr-media-v1`), never in your checkout. A picture
+hosted anywhere but GitHub shows as a link, because fetching one would tell
+that site your address.
+
 See [Pull requests in a chat's rail](cli.md#pull-requests-in-a-chats-rail)
 for what is picked up and `sheprd chat pr add` for the rest.
+
+While the branch's pull request has failed or running checks, conflicts, or
+review feedback, **Get ready** beside its status asks the agent to fix them,
+commit, and push until it is ready to merge. The agent never merges it.
+Starting it turns [Auto](#auto) off in that chat. The card then says
+**Getting ready** and follows GitHub, and lists the other pull requests the
+agent gets ready in the chat. **Stop** ends it, cancels the running turn unless
+you asked for something else in it, and tells the agent to ask before it pushes
+again. If the agent can't take that message right away, including during a
+network retry, the message stays queued so your other work can continue.
+After you stop, the panel shows how each pull request stood. With the section
+folded, **Stop** is in its header. While a chat is read-only during a move,
+you can still see progress in the panel. Phones show the same work as
+[the Get PRs ready panel](cli.md#the-get-prs-ready-panel).
 
 When you ask an agent to merge a GitHub pull request, Sheprd directs it
 to the shared `sheprd-rail` tool `request_pull_request_merge`. The agent gives
@@ -842,6 +978,9 @@ workspace follows itself, and shows the button only while one holds, so
 **Merge PR** waits for green checks and **Fix this** appears on a conflict,
 even after the agent stopped.
 An app from before these buttons (chat protocol revision 15) leaves them out.
+On iPhone, iPad, and Android these sections open from the chat's **Activity**
+sheet, which starts with what needs you, such as failed checks. There a merge
+button opens the pull request, and buttons with conditions do not show.
 Scripts and other programs add the same sections with `sheprd chat rail add`;
 see [Panels in a chat's right sidebar](cli.md#panels-in-a-chats-right-sidebar).
 
@@ -1035,6 +1174,8 @@ and a choice from slash completion replaces the query. Next chips send in one
 click. Cmd-click (Ctrl-click elsewhere) stages shortcuts on separate lines and
 keeps the **+** menu open. Cmd/Ctrl-Enter does the same for a selected shortcut
 above **Attach files** or in the **Text shortcuts** submenu.
+While the agent works, commands stay in the list, marked **Queued until this
+turn finishes**: send one and it waits in the queue, then runs in a turn of its own.
 When the agent offers a model picker and no `/model` command, that row
 opens the native picker while idle.
 
@@ -1048,15 +1189,60 @@ ready to merge), and **Add defaults**
 in Settings merges any missing built-in shortcuts without changing your custom
 ones. Longer reusable Markdown prompts live in `~/.config/sheprd/prompts/`
 (seeded with `review.md` and `security-review.md` without overwriting your
-edits); the default **Review agent** and **Security review** shortcuts point
-agents to those files, and Settings > Text Shortcuts lets you open the folder,
+edits); the default **Review agent** and **Security review** shortcuts start a chat
+that reads those files, and Settings > Text Shortcuts lets you open the folder,
 edit any file, or draft a shortcut for any `.md` prompt you add there. They are one list: each
 computer's `sheprd-remote-control` keeps a copy for its phones, and Sheprd
 reads this computer's and every connected SSH host's that has the program,
 keeps the latest edit, and offers it to the others, so an edit made anywhere
 reaches all of them. A host without the program is skipped.
 
-On iOS and Android, tap **+** to browse Commands, Shortcuts and Skills.
+#### Shortcuts that run something
+
+A shortcut can act on its own instead of prompting the agent, which takes no
+turn and no tokens. Choose what it does under **When picked** in
+Settings > Text Shortcuts:
+
+- **Start a new chat** opens a background tab beside the chat, in its
+  workspace and folder, on whichever host that is. Name an agent and a model,
+  or leave them to start one like the chat. They are for that chat alone: the
+  agent and model your other new chats start with stay as they were.
+- **Run a command** runs one line with `sh` in the chat's folder, like a
+  [suggestion that ends in a command](#suggested-next-message), and shows its
+  output in the chat.
+
+Picking one leaves your draft alone; Cmd-click (Ctrl-click elsewhere) puts its
+text in the draft instead. It is kept as text, `$ ` and then the command, so
+a phone can write one too. **Send to chat** refuses text that starts that way:
+
+```text
+$ just test
+$ sheprd chat new claude --model sonnet --prompt 'Review the code in this worktree'
+```
+
+A suggestion that names such a shortcut has a terminal icon, and hovering it
+shows the command. If its chat cannot start, the suggestion stays.
+
+The list of shortcuts is shared by every computer you connect to, so one that
+runs something asks before its first run on this computer and shows all of its
+text. Sheprd asks again whenever that text changes. It does not ask about one
+you saved in this computer's Settings, or about a starter shortcut as it came.
+One too long for the question has to be opened and saved in Settings, and one
+with hidden characters neither runs nor reaches the agent.
+
+Sheprd starts a plain `sheprd chat new` itself. One with `--pane`,
+`--new-space`, `--prompt-file`, or anything a shell must read, such as a
+variable or `&&`, runs as a command. Phones, computers with an older Sheprd,
+and, for commands, chats on Windows send the text to the agent. Auto never
+runs one.
+
+The starter **Review agent** and **Security review** shortcuts work this way.
+If yours still have their original wording, which asked the agent to start the
+chat, Sheprd upgrades them and keeps their titles, pins, and use counts. It
+leaves one whose text you changed as it is.
+
+On iOS and Android, tap **+** to browse Commands, Shortcuts, Skills and,
+in a chat, [Suggestions](#suggested-next-message).
 The sheet remembers the last tab. Search matches names and descriptions.
 In a chat, tap a shortcut to send it immediately when the composer is empty.
 If you already have text, photos or context, the shortcut joins the draft.
@@ -1323,6 +1509,12 @@ digits (or more) of a paired computer's certificate fingerprint. One that
 names a computer not known there opens nothing. A Herdr 2 pane goes by the id the desktop and `sheprd chat
 list` give it, `core:t7`; the phone matches it to its own `core:TAG-HEX`
 (`ScreenLink.pane(_:isNamed:)`), and the desktop opens its herdr-core tab.
+For tmux, the phone matches the desktop's `core:tmux-UUID` to its own
+`tmux:tmux-UUID`. Agents should copy the full pane ID, including `core:`.
+Desktop, iOS and Android also resolve older chat and terminal links with a
+bare address like `t7` on the target host. A missing pane or workspace leaves
+the current space in front. A bare address cannot distinguish two sessions
+that reuse that ID.
 On an iPad, a link in a chat shown in a window of its own pushes onto that
 window's stack. It only shows a screen, as `sheprd phone open` does, without the
 banner or **Let agents open screens**, since the person tapped it. Every
@@ -1362,6 +1554,11 @@ first merge method the repository allows (or its merge queue), and
 agent's own suggestion to merge the same pull request is left out. A stacked
 pull request, one outside github.com, and a chat that runs no commands still
 prompt the agent.
+
+**Clean up worktree** does not prompt the agent either: one click runs
+`sheprd worktree delete` where the chat runs, which opens the desktop's own
+deletion dialog. Nothing is removed until you confirm there, also when the
+click came from a phone. A chat that runs no commands still prompts the agent.
 
 A matching **Fix CI**, **Merge main** or **Commit** shortcut supplies its
 usual prompt. Up to three suggestions appear, with agent suggestions filling
@@ -1416,9 +1613,9 @@ A suggestion that ends in a command as a shell shows it, in backticks after
 ::next Merge PR #830 `$ gh pr merge 830 --repo acme/api --merge`
 ```
 
-The button shows the whole command under its label, in a chat, the desktop
-inbox, and on a phone, and has a terminal icon in a chat. One click
-runs it with `sh` in the chat's folder, without asking again, without a
+The button shows only the label and a terminal icon, in a chat, the desktop
+inbox, and on a phone. On desktop, hovering it shows the whole command. One
+click runs it with `sh` in the chat's folder, without asking again, without a
 prompt, and without tokens. It shows in the chat as a tool call with its output, which fails with its exit code. The
 command cannot ask questions, stops after 30 minutes or when the chat
 closes, and four run at once. The agent is not told. Holding the button
@@ -1452,6 +1649,16 @@ prompt matched the suggestion exactly. Search by label, then click a row or
 press Enter for the first match to put it in the composer. You can edit it
 before sending. Escape closes the picker. The [command line](cli.md) lists
 the same suggestions with `sheprd chat suggestions`.
+
+On iPhone, iPad and Android, the **+** sheet of a chat has a **Suggestions**
+tab with up to 100 suggestions from the loaded messages, also after ✕ or a
+tap put them away. **Suggested now** holds what the chat offers at the moment,
+the computer's live suggestions and any the card had no room for included.
+With an empty composer, a tap sends one, or runs its command, as a tap on the
+card does. **Earlier in this chat** lists older ones, newest reply first. A
+tap puts one in the composer to check, as it may no longer apply. With a
+draft, any of them goes on a new line after it. While a turn runs, every
+suggestion counts as earlier.
 
 A client that shows the suggestions sets `suggests` in each prompt's origin,
 and only then does the agent's note ask for the lines ([What the agent is
@@ -1527,6 +1734,47 @@ suggestions rise in the list the agent hears next.
 - A finished turn's push replaces a shortcut suggestion with the
   shortcut's text from the daemon's copy, and drops it when the daemon holds
   no such shortcut or its text is longer than a suggestion may be.
+
+### Space titles
+
+In a worktree, the note sent with a prompt asks the agent to title the
+chat's space with a hidden line of its reply, 4 words at most:
+
+```markdown
+::title Fix login timeout
+```
+
+Once the space has a title, the note quotes it and asks for another only
+when the work has become so different that the title would mislead. This
+works with `[chat] auto_rename_spaces` on or off and starts no other agent.
+
+- `sheprd-acp` cuts the line out as the reply streams
+  (`pictures::stream`), so no client is ever sent it. It reads like a
+  `::next` line, outside code fences and `:::` blocks. Reading an agent's
+  own log cuts it too.
+- The title is kept in the chat's thread (`Thread::space_title`), with the
+  title the agent was asked to replace. It outlives restarts and switches of
+  agents.
+- The desktop app renames the space (`naming/agent_title.rs`), and only a
+  linked worktree's. It replaces a name made up for the worktree, taken from
+  the first prompt, or given by an agent, and only the title the agent was
+  asked to replace. It remembers the names agents gave across restarts
+  (`naming/known.rs`), whether or not the chat that gave one is still open.
+  A chat's title that matches the name does not make it an agent's, since
+  the agent is told the name. A computer that did not see the agent name the
+  space therefore offers its titles, as for a name the person gave.
+- A name the person gave, before or after, is never replaced on its own. The
+  title is offered over the message box instead (`chat/view/space_offer.rs`).
+  **Rename** takes it, and the space then has an agent's title like any
+  other. **Keep name** ends the offers for that space, whatever it is called
+  later and after a restart (`naming/known.rs`), and the agent is no longer
+  asked. Phones do not show the offer.
+- Each prompt typed on the desktop says what the space is called
+  (`Origin::space`). A phone cannot tell, so the chat goes by what the
+  desktop last said, or else by the title its own agent last gave. A prompt
+  that waited in the queue goes by a title its agent gave since.
+- An answer to a guest's prompt never names the space; the line is still
+  hidden.
 
 ### Action buttons
 
@@ -1750,6 +1998,30 @@ label names it by its first prompt and opens nothing. A link saved by an older
 version has no thread, so it cannot follow a creator resumed before the worker
 next starts.
 Sheprd never infers a parent from the brief text or the focused tab.
+
+On iOS and Android, Home lists a chat another chat's agent started with a
+brief as a line under that chat, with a connector, its title, and a short
+status. **Reported** means it finished and its caller has the answer. These
+lines have no unread mark and count for nothing in the unread badge or the
+section's count, nor on the app's badge unless they need an answer. Mark All
+Read skips nested replies. Account groups chats within each inbox folder, so
+an active worker still counts when its caller is snoozed or settled.
+Past three they fold into **2 more**. A chat at rest while
+its agents work says **Waiting on 2 agents**. An agent's question still shows
+in full under its caller, which moves to Needs you with it and stays listed
+under Unread Only. Tap a line to open that chat. On Android, long-press it
+for the chat menu, including Select and Summarize. A new line slides out
+from under its caller, and a closed one
+goes back, unless motion is reduced.
+
+A chat gets a row of its own once you or a guest prompt it, when it is
+starred, and while its caller is closed or filtered out of the list. The
+computer decides who wrote the prompts (`managed` in a chat's home row), so
+one running an older Sheprd lists every chat on its own. Sheprd remembers
+when only agents and automatic updates wrote the earlier prompts, even
+after the chat drops old messages or brief markers. If that history was
+already missing on upgrade, the chat can keep a separate row. An agent started
+with `worktree create --agent --prompt` also keeps its own row.
 
 On iOS, a chat and its delegated workers share a progress count. By default
 all concurrent work on a computer shares one Live Activity. In Settings >

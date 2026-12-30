@@ -7,8 +7,10 @@
 
 pub mod agent_choice;
 pub mod agent_manage;
+pub mod app_host;
 mod catalog;
 pub mod clipboard;
+pub mod commit_key;
 mod compat;
 pub mod config_migration;
 mod connect;
@@ -25,6 +27,7 @@ pub mod filesystem;
 mod forward;
 mod frame;
 pub mod gh;
+pub use sheprd_chat_protocol::{github_calls, nudge};
 mod handle;
 pub mod herdr;
 mod host_theme;
@@ -46,6 +49,7 @@ pub mod prompts;
 mod queue;
 pub mod relay_host;
 mod remote_host;
+pub mod roles;
 mod script;
 pub mod scrollback;
 mod session;

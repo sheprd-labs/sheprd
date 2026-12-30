@@ -4,6 +4,7 @@ use sheprd_control_protocol::protocol::app::TraceFilter;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppCommand {
+    Start,
     Focus,
     Hide,
     Quit,
@@ -28,7 +29,10 @@ pub enum WindowCommand {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiCommand {
-    Settings(Option<String>),
+    Settings {
+        page: Option<String>,
+        host: Option<String>,
+    },
     Guide {
         text: Option<String>,
         highlight: Option<String>,
@@ -52,9 +56,10 @@ pub enum UiCommand {
 pub(super) fn app(args: &mut Args) -> Result<AppCommand, CliError> {
     let verb = args.verb().ok_or(CliError::MissingArgument {
         command: "app",
-        what: "focus|hide|quit",
+        what: "start|focus|hide|quit",
     })?;
     Ok(match verb.to_str() {
+        Some("start") => AppCommand::Start,
         Some("focus") => AppCommand::Focus,
         Some("hide") => AppCommand::Hide,
         Some("quit") => AppCommand::Quit,
@@ -109,7 +114,10 @@ pub(super) fn ui(args: &mut Args) -> Result<UiCommand, CliError> {
         what: "sidebar|statusbar|menubar|font-size|panel|agent-group|traces|tour",
     })?;
     Ok(match verb.to_str() {
-        Some("settings") => UiCommand::Settings(args.optional_text()?),
+        Some("settings") => UiCommand::Settings {
+            host: args.text_option("--host")?,
+            page: args.optional_text()?,
+        },
         Some("highlight") => UiCommand::Guide {
             text: None,
             highlight: Some(args.required_text("ROW_ID")?),

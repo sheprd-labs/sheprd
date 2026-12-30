@@ -78,6 +78,15 @@ import org.sheprd.remote.ui.chat.NextStepSuggestions
 import org.sheprd.model.NextSuggestion
 import org.sheprd.remote.ui.chat.PinnedPromptCard
 import org.sheprd.remote.ui.chat.PromptPanel
+import org.sheprd.model.AgentRole
+import org.sheprd.model.PromptRole
+import org.sheprd.remote.ui.chat.ChatTitleRibbon
+import org.sheprd.remote.ui.chat.RibbonRole
+import org.sheprd.remote.ui.chat.RoleSheetContent
+import org.sheprd.remote.ui.chat.RolesOffered
+import org.sheprd.remote.ui.design.RoleBadge
+import org.sheprd.remote.ui.design.RoleByline
+import org.sheprd.remote.ui.design.RoleSwitchLine
 import org.sheprd.remote.ui.chat.PromptTitle
 import org.sheprd.remote.ui.design.AccountButton
 import org.sheprd.remote.ui.design.AccountLink
@@ -132,6 +141,8 @@ import org.sheprd.remote.ui.design.WorkingOrbit
 import org.sheprd.remote.ui.design.WorkspaceMark
 import org.sheprd.remote.ui.design.current
 import org.sheprd.remote.ui.design.settingsItemShape
+import org.sheprd.remote.ui.design.WorkerFoldRow
+import org.sheprd.remote.ui.design.WorkerRow
 import org.sheprd.remote.ui.design.settingsPositionFor
 import org.sheprd.remote.ui.home.HomeIndex
 import org.sheprd.remote.ui.home.sectionHeaderKey
@@ -203,6 +214,19 @@ internal fun StatusPage() {
             Home.PullRequest.Tone.entries.forEach { PullRequestPill(Home.PullRequest(400L + it.ordinal, "", it)) }
         }
     }
+    CatalogSection("Role badges") {
+        Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.l), verticalAlignment = Alignment.CenterVertically) {
+            CatalogSamples.roles.forEach { RoleBadge(it.role) }
+            RoleBadge(CatalogSamples.auditor, size = Tokens.Size.agentIconLarge)
+        }
+        RoleSwitchLine(PromptRole(CatalogSamples.auditor, null, switched = true))
+        RoleByline(CatalogSamples.auditor, "Claude")
+    }
+    CatalogSection("Role sheet") {
+        var picked by remember { mutableStateOf<AgentRole?>(CatalogSamples.auditor) }
+        ChatTitleRibbon("Rate limits for login", subtitle = "Claude · Opus 5.6", role = picked?.let { RibbonRole(it, onPick = {}) }, onToggleFavorite = {})
+        RoleSheetContent(RolesOffered.Listed(CatalogSamples.roles), picked, enabled = true, onRetry = {}) { picked = it?.role }
+    }
     CatalogSection("Marks") {
         Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xl), verticalAlignment = Alignment.CenterVertically) {
             UncommittedMark()
@@ -231,6 +255,14 @@ internal fun ListsPage() {
         }
         CatalogCaption("Long press opens the action menu. Swiping right toggles read, left closes (phase 2).")
     }
+    CatalogSection("Agent rows · in a role") {
+        val acting = remember { CatalogSamples.roleRows() }
+        Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+            acting.forEachIndexed { i, item ->
+                ChatAgentRow(item, titleLines = 1, detailLines = 1, onClick = {}, shape = settingsItemShape(settingsPositionFor(i, acting.size)))
+            }
+        }
+    }
     CatalogSection("Agent rows · every status line") {
         val chats = remember { CatalogSamples.statusRows() }
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
@@ -248,6 +280,15 @@ internal fun ListsPage() {
                 )
             }
         }
+    }
+    CatalogSection("Managed agents") {
+        val caller = rows.last()
+        val workers = remember { CatalogSamples.statusRows() }
+        Column {
+            workers.forEachIndexed { i, item -> WorkerRow(item, caller.chat.title, continues = true, onClick = {}, arrives = i == 0) }
+            WorkerFoldRow(hidden = 2, onClick = {})
+        }
+        CatalogCaption("Lines under the row of the chat whose agent runs them. The connector draws itself in when one is started.")
     }
     CatalogSection("Section headers") {
         var folded by remember { mutableStateOf(false) }
@@ -579,16 +620,18 @@ internal fun SurfacesPage() {
             onReveal = {},
         )
         PromptTitle(
-            "Fix the widget refresh and open a pull request once…",
+            "The weather widget shows yesterday's forecast after a night in the background",
             open,
             onToggle = { open = !open },
-            subtitle = "Claude · Opus 5.5 · Default",
+            subtitle = "First prompt · Claude · Opus 5.5 · Default",
         )
         if (open) {
             PromptPanel(
                 prompt = "Fix the widget refresh and open a pull request once the tests pass. Keep the timeline when the app is in the background.",
                 session = "Claude · Opus 5.5 · Default",
                 favorite = favorite,
+                first = "The weather widget shows yesterday's forecast after a night in the background. Find out why.",
+                onRevealFirst = { open = false },
                 onReveal = { open = false },
                 onSession = {},
                 onFavorite = { favorite = !favorite },

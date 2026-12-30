@@ -55,6 +55,7 @@ mod selection;
 mod session;
 mod sheprd_hub;
 mod sidebar;
+mod space_left;
 mod spaces;
 mod split;
 mod start;
@@ -440,6 +441,7 @@ pub(crate) struct CoreTerminals {
     /// A shown tab whose active pane should take the keyboard once its view
     /// exists.
     focus_wanted: Option<TabId>,
+    pending_link: Option<sidebar::PendingLink>,
     pub(crate) hub: Hub,
     /// Local `sheprd-acp daemon` backend connection (`TerminalBackend::Sheprd`).
     sheprd_hub: sheprd_hub::SheprdHub,
@@ -668,7 +670,7 @@ impl SheprdWindow {
             return true;
         }
         if !self.selected_is_remote() {
-            return self.config.herdr_2_terminals || self.live.missing_installation;
+            return self.local_workspaces_use_core();
         }
         let host = Host::of(&crate::browser::scope(
             &self.endpoints[self.selected_endpoint],
@@ -864,6 +866,7 @@ impl SheprdWindow {
         // The next terminal waiting starts once the last one answered.
         self.start_core_shell();
         self.sync_core_tabs(window, cx);
+        self.reveal_linked_pane(window, cx);
         self.flush_core_focus(window, cx);
         self.poll_core_fallback(cx);
         self.open_demo_once(window, cx);

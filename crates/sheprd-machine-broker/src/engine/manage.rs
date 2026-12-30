@@ -3,7 +3,7 @@
 
 use super::{BrokerEngine, Clock, OWNERSHIP_WAIT_TIMEOUT, parse_name};
 use crate::{Error, Result, backend::Backend, history::RENAMED_FROM};
-use sheprd_machine_broker_client::protocol::{Owner, OwnerKind, Reply};
+use sheprd_machine_broker_client::protocol::{NetworkPolicy, Owner, OwnerKind, Reply};
 use sheprd_machine_host::Name;
 
 /// Keeps a machine's names away from every claim while its folder changes.
@@ -95,15 +95,22 @@ impl<B: Backend> BrokerEngine<B> {
     pub(super) fn keep_machine(&self, owner: Owner, machine: &str, clock: Clock) -> Result<Reply> {
         only_a_person(&owner, "keep a temporary machine")?;
         let name = parse_name(machine)?;
+        let _gate = self.acquire_machine_gate(name.as_str(), Some(OWNERSHIP_WAIT_TIMEOUT))?;
         let name = name.as_str();
         let info = self.machine_info(name, clock.now())?;
+        if info.network == NetworkPolicy::Offline {
+            return Err(Error::Unsupported("offline clones cannot be kept".into()));
+        }
         {
             let mut guard = self.lock_state();
             let state = &mut *guard;
-            if state.pending_deletes.contains(name) {
+            if state.is_reserved_or_deleting(name) {
                 return Err(Error::NotFound(format!("machine {name}")));
             }
             let kept = state.disposable_machines.remove(name).is_some();
+            if kept {
+                state.pool.deleted(name);
+            }
             let watchers = state.watchers.get_mut(name).into_iter().flatten();
             for lease in state
                 .drivers
@@ -129,6 +136,7 @@ impl<B: Backend> BrokerEngine<B> {
     pub(super) fn delete_image(&self, owner: Owner, image: &str) -> Result<Reply> {
         only_a_person(&owner, "delete an image")?;
         let image = self.find_image(image)?;
+        self.invalidate_pool(&image);
         self.backend.delete_image(&image)?;
         self.lock_state()
             .audit
@@ -143,6 +151,7 @@ impl<B: Backend> BrokerEngine<B> {
         let image = self.find_image(image)?;
         let new_name = parse_name(new_name)?;
         if image != new_name {
+            self.invalidate_pool(&image);
             self.backend.rename_image(&image, &new_name)?;
             self.lock_state().audit.record(
                 "rename_image",
@@ -221,6 +230,11 @@ impl<B: Backend> BrokerEngine<B> {
             .ok_or_else(|| Error::NotFound(format!("machine {machine}")))?;
         if current.state.is_live() {
             return Err(Error::MachineRunning(machine.to_owned()));
+        }
+        // After a broker restart an absent cache entry cannot authorize
+        // removal or renaming of an offline disk.
+        if current.network == NetworkPolicy::Offline {
+            self.backend.confirm_stopped(name)?;
         }
         Ok(reserved)
     }

@@ -2,6 +2,7 @@ use super::{Action, HostMenu, SSH_ACTIONS, Saved};
 use crate::{config::KeybindingSource, menu::Page, sidebar::layout_tests::fixture_window};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
+mod app;
 #[cfg(feature = "azure")]
 mod azure_destroy;
 #[cfg(feature = "cloud")]
@@ -13,6 +14,7 @@ mod menu_width;
 mod mute;
 mod pause_others;
 mod routes;
+mod settings;
 mod tags;
 #[cfg(feature = "azure")]
 mod unsynced;
@@ -47,9 +49,7 @@ fn host(view: &crate::SheprdWindow) -> &HostMenu {
 }
 
 #[gpui::test]
-fn right_clicking_a_saved_host_offers_removal_but_local_only_grouping_and_mute(
-    cx: &mut TestAppContext,
-) {
+fn right_clicking_a_saved_host_offers_removal_but_local_does_not(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         crate::bind_keys(cx);
         let mut view = fixture_window(window, cx);

@@ -22,8 +22,10 @@ fn unused<T>() -> Answer<T> {
 impl Backend for OneMachine {
     fn list_machines(&self) -> Answer<Vec<BackendMachine>> {
         Ok(vec![BackendMachine {
+            network: Default::default(),
             name: "dev".into(),
             guest_os: GuestOs::Macos,
+            sandbox: false,
             state: MachineState::Running,
             saved: false,
             ready: true,

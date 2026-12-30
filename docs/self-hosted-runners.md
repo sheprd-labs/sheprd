@@ -161,7 +161,7 @@ access to the hosts, Mac minis whose CI VMs are Tart VMs kept running by
 LaunchAgents named `com.sheprd.tartvm.<vm>`:
 
 ```sh
-scripts/ci-runners/runners.sh resize setup warm m4-pro-1.local m4-pro-2.local
+scripts/ci-runners/runners.sh resize setup cache warm m4-pro-1.local m4-pro-2.local
 scripts/ci-runners/runners.sh wait m4-pro-1.local m4-pro-2.local
 scripts/ci-runners/runners.sh status m4-pro-1.local
 ```
@@ -187,14 +187,16 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
   The Ubuntu image has no swap, and one
   compiler process of the app takes over 5 GB: without swap the kernel kills
   compilers, and the Tart guest agent with them.
+- `cache` gives every runner in the VM the shared compile cache (The compile
+  cache, below). Without an action, `runners.sh` does `setup cache warm`.
 - `warm` builds `main` once in the runner's own checkout with the commands
   `ci.yml` runs on that platform (`guest-warm.sh`), so the next job compiles
   only what changed. The runner stays stopped until the build ends, and the
   build refuses to start if it cannot stop it. Keep those commands in step
   with `ci.yml`. The build runs detached inside the VM, logging to `~/sheprd-ci-warm.log` there, and skips a runner that is running a job.
   On macOS, it also skips offline runners.
-- `status` prints each VM's size, whether its runner runs, and how its last
-  warm build ended; `wait` waits for warm builds to end first.
+- `status` prints each VM's size, whether its runner runs, whether it has the
+  compile cache, and how its last warm build ended; `wait` waits for warm builds to end first.
 
 Actions skip a VM whose warm build is still running, and restart a VM whose
 Tart guest agent does not answer within a minute, as `tart exec` needs it. Run `setup` and `warm`
@@ -236,21 +238,43 @@ or restarts. The test uses an isolated queue and local processes.
 Every libvirt VM has a runner for Moonframe and one for Sheprd, and none is
 reserved for either. `scripts/ci-runners/libvirt/` holds what runs them:
 
-- `mf-runner-scaler`, on each host, wakes VMs for queued jobs, suspends idle
-  ones, and tells each awake one which repositories to serve.
-- `mf-runner-exclusive`, in each VM, puts one runner online at a time, and
-  only for a repository with jobs waiting. When a job ends, the other
-  repository goes first if it has jobs, so neither waits behind the other's
-  whole backlog. A job starts once the scaler has seen it, within its
-  `interval` and the time its GitHub requests take.
-- `mf-runner-once`, in each VM, runs a runner for a single job. GitHub's own
-  service would ask for the next job at once.
+- `mf-runner-scaler`, on each host, wakes VMs for queued jobs and suspends idle
+  ones.
+- `mf-runner-exclusive`, in each VM, keeps both runners online while the VM is
+  awake, and stops those without a job when the host wants the VM back.
+- `job-slot.py`, the Macs' queue, lets one job build at a time. Each runner's
+  start hook ends by waiting for it (see
+  [Sharing a Mac between repositories](#sharing-a-mac-between-repositories)).
 
-A runner with a job is never stopped, so a job a runner accepted runs to its
-end. One stops only without a job: when its repository
-has had none waiting for 90 seconds and the other has, or before its idle VM
-is suspended. GitHub shows runners as offline the rest of the time: that
-alone is no fault.
+A runner used to take a single job and go offline so the other repository had
+its turn. GitHub hands out the next job the moment one ends, so it kept giving
+jobs to runners that were just leaving: in six hours on 2026-12-29 the two
+repositories lost 22 jobs, 21 of them timed to a runner's last job ending.
+
+A VM can now accept a job of each repository. The second shows as running but
+waits at "Set up runner" for the first to end, which counts toward its timeout,
+even if another VM is free. Leave room in `timeout-minutes` for the longest job
+on these VMs, about half an hour.
+
+On a workstation, set `max_awake`, `reserve_gb`, `vm_gb` and `idle_minutes` in
+`~/.config/mf-runner-scaler/config.json`, then restart the user service.
+The scaler reserves the full `vm_gb` for each wake in the same poll. If
+`MemAvailable` falls below the reserve or the awake cap drops, it drains the
+excess VMs, idle ones first: their runners stop as their jobs end, and the VM
+is then saved, even with jobs queued. A drain lasts until the scaler lifts it.
+While jobs are queued it may lose one per runner, already handed out as the
+last one ended: taking that job instead, and the one after, would never free
+the VM.
+Unreachable VMs count toward the cap but cannot be saved
+until they answer. Running jobs can still consume memory until they finish.
+
+Other unassigned VMs sleep after the idle timeout. If the GitHub queue poll
+fails, the scaler still enforces both host limits. It leaves other runners
+alone and skips wakes and idle timeouts until polling succeeds.
+
+A runner with a job is not stopped: one stops only without a job, when its VM
+drains or is suspended. GitHub shows the runners of a sleeping VM as offline:
+that alone is no fault.
 
 GitHub can still assign a job to a runner in the moment it goes offline, or
 to one whose host crashed. It cancels the job after a few minutes with "The
@@ -262,8 +286,8 @@ runs on a schedule, which GitHub may start hours late.
 
 The scaler asks GitHub for queued jobs every 20 seconds or so, and an account's
 API limit (5,000 requests an hour) is shared by every tool that uses its
-tokens. With the limit spent, the scaler sees no jobs, and after five
-minutes the VMs start no more of them. So it reads each organization as a
+tokens. With the limit spent, the scaler sees no jobs and wakes no VM
+for them. So it reads each organization as a
 GitHub App, whose installation has a limit of its own. Once per organization:
 
 1. Create the App at
@@ -289,8 +313,10 @@ the scaler reports the error and tries the App again on the next poll.
 Install or update them with `scripts/ci-runners/libvirt/install.sh HOST...`.
 It leaves the host's `~/.config/mf-runner-scaler/` (`config.json`, the Apps'
 keys and `token`) as it is. Running jobs go on: a VM gets its
-files at the scaler's next round, or when it wakes, and a runner uses them
-from its next start. The previous scaler is kept as
+files at the scaler's next round, or when it wakes. That also adds the wait to
+both runners' start hooks, and fails, to be tried again, while one has no hook.
+After replacing a hook, restart the scaler to add the wait again. The previous
+scaler is kept as
 `~/.local/share/mf-runners/mf-runner-scaler.previous`.
 
 ## The build directory
@@ -330,10 +356,48 @@ sets `"min_queued"` in its `config.json`: it wakes a VM only while at least
 that many jobs wait, across the repositories (1 by default). A VM it already
 has awake still takes jobs. The XPS 14 runs with 4.
 
+## The compile cache
+
+The runners build through `sccache` on a cache on the LAN. A runner without
+it still works, only slower, so nothing fails when a new VM lacks it:
+`status` says `NO cache` and names the runners. `runners.sh cache` (`guest-cache.sh` in the VM) sets
+up each of the VM's runners, Sheprd's and Moonframe's:
+
+- `sccache` itself: a release with a pinned checksum on Ubuntu, Homebrew's on
+  macOS.
+- `~/.config/sccache-aws.env` (mode 600): the cache's `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and `SCCACHE_ENDPOINT`. The keys stay out of the
+  runner's `.env`, which every job inherits. A file already there is kept:
+  delete it first to replace the keys.
+- `~/.local/lib/sccache-wrap/sccache`, a copy of `sccache-wrap.sh`: it loads
+  the keys and runs `sccache`, or the compiler itself while the cache does not
+  answer. It must be named `sccache`: the `cc` crate sends C and C++ through
+  `RUSTC_WRAPPER` only under that name, and caches Rust alone otherwise.
+- `RUSTC_WRAPPER`, `CARGO_INCREMENTAL=0` and the cache's `SCCACHE_*` options
+  in the runner's `.env`, each repository under its own
+  `SCCACHE_S3_KEY_PREFIX`. An organization's runner is taken to serve the one
+  repository in its `job-started.repositories`. `warm` builds with these too.
+
+A runner is switched only after C compiled twice through the wrapper came
+back from the cache, and restarted only while no job runs: run `cache` again
+for one that was busy. One that is already set up is not restarted. Keys that
+worked for no runner are not kept, so correct the settings and run it again.
+
+The settings come from the first VM on the host that has them, so the keys
+never leave it. On a host with none `cache` fails, though `warm` still runs:
+put them in the host's `~/.config/sccache-runners.env` (mode 600) as
+`NAME=value` lines, the three above, `SCCACHE_BUCKET`, `SCCACHE_REGION` and
+`SCCACHE_S3_USE_SSL`. A runner outside Tart (a libvirt VM, or a Mac itself) takes the same lines by hand,
+from a checkout on it:
+
+```sh
+scripts/ci-runners/guest-cache.sh apply < ~/.config/sccache-runners.env
+```
+
 ## The compile cache on a Mac
 
-The runners build through `sccache` on a cache on the LAN, which
-`SCCACHE_ENDPOINT` names. On a Mac, Local Network privacy gets in the way:
+`SCCACHE_ENDPOINT` names the cache. On a Mac, Local Network privacy gets in
+the way:
 
 - A tool a login agent starts, unsigned like `sccache` or Homebrew's
   binaries, cannot reach a LAN address. Apple's own `python3`, `ssh` and

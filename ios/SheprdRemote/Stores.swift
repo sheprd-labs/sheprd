@@ -19,11 +19,30 @@ final class ChatStore {
     var draftPreview = ""
     private(set) var transcript: Transcript?
     private(set) var history = ChatHistory()
+    /// The desktop's right pane, from a computer that sends it.
+    private(set) var rail = ChatRail()
 
     var displayedTranscript: Transcript? {
         guard var live = transcript, !history.entries.isEmpty else { return transcript }
         live.entries = history.entries + live.entries
         return live
+    }
+
+    /// The first prompt as the computer told it, for one session.
+    private var toldFirstPrompt: (epoch: UUID, prompt: FirstPrompt?)?
+
+    /// What the chat was started with, once known.
+    var firstPrompt: FirstPrompt? {
+        if let held = transcript.flatMap(FirstPrompt.init(of:)) { return held }
+        guard let told = toldFirstPrompt, told.epoch == cursor?.epoch else { return nil }
+        return told.prompt
+    }
+
+    /// The session whose first prompt only the computer still has.
+    var missingFirstPrompt: UUID? {
+        guard !stale, transcript?.truncated == true, let epoch = cursor?.epoch,
+              toldFirstPrompt?.epoch != epoch else { return nil }
+        return epoch
     }
 
     private(set) var cursor: Cursor?
@@ -64,8 +83,9 @@ final class ChatStore {
 
     /// A chat no computer sends, current as it is: the demo's chats and
     /// the simulator loop's `-sampleChat YES`.
-    init(key: PaneKey, sample: Transcript) {
+    init(key: PaneKey, sample: Transcript, rail: ChatRail = ChatRail()) {
         self.key = key
+        self.rail = rail
         transcript = sample
         connected = true
         stale = false
@@ -117,6 +137,20 @@ final class ChatStore {
                     return
                 }
             }
+        }
+    }
+
+    /// Asks the computer what the chat was started with. The title stays as
+    /// it was when that fails, as on a computer too old to say.
+    func loadFirstPrompt(of epoch: UUID, using fleet: Fleet) async {
+        let path = "/api/v2/chat/\(RemoteClient.segment(key.pane))/first-prompt?epoch=\(epoch.uuidString)"
+        do {
+            let prompt: FirstPrompt? = try await fleet.call(key.device) { client, token in
+                try await client.send("GET", path, bearer: token, timeout: 30)
+            }
+            toldFirstPrompt = (epoch, prompt)
+        } catch {
+            // Asked again when the chat next opens or reconnects.
         }
     }
 
@@ -193,6 +227,8 @@ final class ChatStore {
             effects.live(current, changed: changes.compactMap(\.change.entry))
         case let .chatConnection(_, connected):
             self.connected = connected
+        case let .chatRail(_, rail):
+            self.rail = rail
         default:
             break
         }

@@ -74,6 +74,7 @@ if-addrs.workspace             = true
 image                          = { features = ["bmp", "tiff"], workspace = true }
 keepawake.workspace            = true
 mdns-sd.workspace              = true
+moonkit-voice.workspace        = true
 nucleo-matcher.workspace       = true
 percent-encoding.workspace     = true
 pulldown-cmark.workspace       = true
@@ -190,7 +191,7 @@ mockup = ["gpui_platform/test-support", "sheprd-github/test-support", "sheprd-vc
 # prometheus` switch, which is off until the user turns it on
 # (`docs/metrics.md`). Without this feature the switch does not exist.
 prometheus = []
-# With `moonframe_window = true` under `[features]`, a plain launch opens
+# Unless `[features]` sets `moonframe_window = false`, a plain launch opens
 # the window Moonframe lays out from the Luau in `moonframe/app`.
 # Release builds include the compiled layout, with
 # Moonframe's Developer Mode (Inspect Element, the Developer tools) and the
@@ -274,6 +275,8 @@ gdk.workspace          = true
 gtk.workspace          = true
 nix                    = { features = ["signal"], workspace = true }
 oo7.workspace          = true
+# The screens of virtual machines.
+sheprd-machine-screen.workspace = true
 webkit2gtk.workspace   = true
 x11rb.workspace        = true
 
@@ -295,8 +298,8 @@ foreign-types                = { optional = true, workspace = true }
 nix                          = { features = ["signal"], workspace = true }
 objc                         = { optional = true, workspace = true }
 objc2.workspace              = true
-objc2-app-kit                = { features = ["NSRunningApplication"], workspace = true }
-objc2-foundation.workspace   = true
+objc2-app-kit                = { features = ["NSRunningApplication", "libc"], workspace = true }
+objc2-foundation             = { features = ["NSDate"], workspace = true }
 raw-window-handle            = { optional = true, workspace = true }
 
 [[test]]

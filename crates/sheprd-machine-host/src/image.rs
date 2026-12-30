@@ -91,11 +91,18 @@ pub fn save(machine: &Name, image: &Name) -> Result<()> {
     save_in(&store::folder(machine)?, machine, &root()?, image)
 }
 
-fn save_in(source: &Path, machine: &Name, root: &Path, image: &Name) -> Result<()> {
+pub(crate) fn save_in(source: &Path, machine: &Name, root: &Path, image: &Name) -> Result<()> {
     if !source.join(DISK).is_file() {
         return Err(Error::NotInstalled(source.to_owned()));
     }
+    store::ensure_stopped(machine, source)?;
     let guest = metadata::read_in(source)?;
+    if guest.offline {
+        return Err(Error::UnsupportedCapability {
+            name: machine.clone(),
+            capability: "saving an offline clone as an image",
+        });
+    }
     // Its disk only makes sense with the memory saved beside it.
     if guest.capabilities().save_restore && source.join(STATE).is_file() {
         return Err(Error::Suspended(machine.clone()));
@@ -108,22 +115,68 @@ fn save_in(source: &Path, machine: &Name, root: &Path, image: &Name) -> Result<(
 /// one saved before Sheprd kept that note opens its guide once the agent
 /// says it is needed ([`crate::guide::Opening::Quiet`]).
 pub fn create(name: &Name, image: &Name) -> Result<()> {
+    create_with_network(name, image, false)
+}
+
+/// Set the network restriction before the atomic rename publishes the clone.
+pub fn create_with_network(name: &Name, image: &Name, offline: bool) -> Result<()> {
     let source = root()?.join(image.as_str());
     if !source.join(DISK).is_file() {
         return Err(Error::ImageNotFound(image.clone()));
     }
     let guest = metadata::read_in(&source)?;
     let identity = new_identity_for(&guest.boot);
-    create_in(&source, image, &store::root()?, name, &identity)
+    create_configured(&source, image, &store::root()?, name, &identity, offline)
 }
 
 fn create_in(source: &Path, image: &Name, root: &Path, name: &Name, identity: &[u8]) -> Result<()> {
+    create_configured(source, image, root, name, identity, false)
+}
+
+fn create_configured(
+    source: &Path,
+    image: &Name,
+    root: &Path,
+    name: &Name,
+    identity: &[u8],
+    offline: bool,
+) -> Result<()> {
     if !source.join(DISK).is_file() {
         return Err(Error::ImageNotFound(image.clone()));
     }
     let guest = metadata::read_in(source)?;
+    if guest.offline {
+        return Err(Error::UnsupportedCapability {
+            name: image.clone(),
+            capability: "cloning an offline machine",
+        });
+    }
+    if offline {
+        let native = match guest.boot {
+            BootMetadata::AppleLinuxEfi { .. } => {
+                cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            }
+            BootMetadata::LinuxKvm {
+                profile: KvmProfile::LinuxDesktop,
+                agent_transport: metadata::AgentTransport::VirtioSerial,
+                ..
+            } => cfg!(target_os = "linux"),
+            _ => false,
+        };
+        if !native {
+            return Err(Error::Framework(
+                "offline needs a native Linux image with vsock (Apple silicon) or virtio serial (KVM)".into(),
+            ));
+        }
+    }
     let ready = source.join(READY).is_file();
     clone_as(source, &guest, root, name, |staging| {
+        if offline {
+            let mut restricted = guest.clone();
+            restricted.version = metadata::OFFLINE_VERSION;
+            restricted.offline = true;
+            metadata::write_in(staging, &restricted)?;
+        }
         let path = staging.join(IDENTITY);
         fs::write(&path, identity).map_err(|source| store::write_error(&path, source))?;
         if matches!(
@@ -135,7 +188,7 @@ fn create_in(source: &Path, image: &Name, root: &Path, name: &Name, identity: &[
                 }
         ) {
             let seed_path = staging.join(SEED_ISO);
-            seed::write_clone_iso(&seed_path, name, identity)
+            seed::write_clone_iso(&seed_path, name, identity, offline)
                 .map_err(|source| store::write_error(&seed_path, source))?;
         }
         if ready || guest.os != GuestOs::Macos {
@@ -163,6 +216,7 @@ pub fn fork(source: &Name, name: &Name) -> Result<()> {
     if !source_folder.join(DISK).is_file() {
         return Err(Error::NotInstalled(source_folder));
     }
+    store::ensure_stopped(source, &source_folder)?;
     let guest = metadata::read_in(&source_folder)?;
     if guest.capabilities().save_restore && source_folder.join(STATE).is_file() {
         return Err(Error::Suspended(source.clone()));
@@ -195,7 +249,8 @@ fn clone_as(
         BootMetadata::LinuxKvm {
             profile: KvmProfile::Custom,
             ..
-        } => &[DISK],
+        }
+        | BootMetadata::LinuxFirecracker => &[DISK],
         BootMetadata::LinuxKvm { .. } => &[DISK, EFI_VARS],
     };
     for file in required {
@@ -343,30 +398,55 @@ fn try_reflink_linux(from: &Path, to: &Path) -> Result<bool> {
     }
 }
 
+/// Where `file`, `len` bytes long, next holds data at or after `offset`, and
+/// where that ends. A filesystem that cannot tell, as some network and FUSE
+/// ones cannot, has the rest read as data; one that keeps no holes calls it all data.
+#[cfg(target_os = "linux")]
+fn next_data(file: &fs::File, offset: u64, len: u64) -> rustix::io::Result<Option<(u64, u64)>> {
+    use rustix::{
+        fs::{SeekFrom as Find, seek},
+        io::Errno,
+    };
+    let found = seek(file, Find::Data(offset))
+        .and_then(|start| Ok((start, seek(file, Find::Hole(start))?)));
+    match found {
+        Ok(data) => Ok(Some(data)),
+        Err(Errno::NXIO) => Ok(None),
+        Err(Errno::INVAL | Errno::OPNOTSUPP | Errno::NOSYS) => Ok(Some((offset, len))),
+        Err(errno) => Err(errno),
+    }
+}
+
+/// Copies what `from` holds, asking the filesystem where that is rather than
+/// reading its holes: a disk of many gigabytes may hold a few megabytes.
 #[cfg(target_os = "linux")]
 fn copy_sparse_linux(from: &Path, to: &Path, len: u64) -> Result<()> {
-    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-    let mut src = fs::File::open(from).map_err(|source| store::read_error(from, source))?;
-    let mut dst = fs::File::create(to).map_err(|source| store::write_error(to, source))?;
-    dst.set_len(len)
-        .map_err(|source| store::write_error(to, source))?;
+    use std::os::unix::fs::FileExt as _;
+    let read_error = |source| store::read_error(from, source);
+    let write_error = |source| store::write_error(to, source);
+    let src = fs::File::open(from).map_err(read_error)?;
+    let dst = fs::File::create(to).map_err(write_error)?;
+    dst.set_len(len).map_err(write_error)?;
     let mut buf = vec![0u8; 256 * 1024];
     let mut offset: u64 = 0;
-    loop {
-        let n = src
-            .read(&mut buf)
-            .map_err(|source| store::read_error(from, source))?;
-        if n == 0 {
-            break;
+    while offset < len {
+        let (start, end) = match next_data(&src, offset, len) {
+            Ok(Some(data)) => data,
+            Ok(None) => break,
+            Err(errno) => return Err(read_error(errno.into())),
+        };
+        offset = start;
+        while offset < end {
+            let want = usize::try_from(end - offset).map_or(buf.len(), |left| left.min(buf.len()));
+            let n = src.read_at(&mut buf[..want], offset).map_err(read_error)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if buf[..n].iter().any(|&b| b != 0) {
+                dst.write_all_at(&buf[..n], offset).map_err(write_error)?;
+            }
+            offset += n as u64;
         }
-        let chunk = &buf[..n];
-        if chunk.iter().any(|&b| b != 0) {
-            dst.seek(SeekFrom::Start(offset))
-                .map_err(|source| store::write_error(to, source))?;
-            dst.write_all(chunk)
-                .map_err(|source| store::write_error(to, source))?;
-        }
-        offset = offset.saturating_add(n as u64);
     }
     Ok(())
 }

@@ -17,7 +17,7 @@ use std::{
 
 #[cfg(unix)]
 use sheprd_machine_broker_client::protocol::{
-    ErrorCode, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Request, WireResponse, read_frame,
+    ErrorCode, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Reply, Request, WireResponse, read_frame,
     write_frame,
 };
 #[cfg(unix)]
@@ -252,6 +252,10 @@ fn serve_connection<B: Backend>(
             }
         };
 
+        if matches!(request, Request::PrepareRestart) {
+            hold_for_restart(&stream, engine);
+            break;
+        }
         if let Request::Hello {
             knows_paused: known,
             ..
@@ -259,6 +263,9 @@ fn serve_connection<B: Backend>(
         {
             knows_paused = *known;
         }
+        // Takeover and handoff also return Claimed, but their machines
+        // already belonged to someone before this request.
+        let new_claim = matches!(request, Request::Claim { .. });
         let response = match engine.handle(request) {
             Ok(reply) => WireResponse::ok(reply),
             Err(error) => {
@@ -266,13 +273,66 @@ fn serve_connection<B: Backend>(
                 WireResponse::error(code, message)
             }
         };
-        let mut writer = UnixWriter {
-            stream: &stream,
-            timeout: IO_TIMEOUT,
-        };
-        if write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).is_err() {
+        if !send_response(&stream, engine, new_claim, response) {
             break;
         }
+    }
+}
+
+#[cfg(unix)]
+fn send_response<B: Backend>(
+    stream: &UnixStream,
+    engine: &BrokerEngine<B>,
+    new_claim: bool,
+    response: WireResponse,
+) -> bool {
+    let mut writer = UnixWriter {
+        stream,
+        timeout: IO_TIMEOUT,
+    };
+    if write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).is_ok() {
+        return true;
+    }
+    // A slow clone can outlive the socket caller. Without the lease ID
+    // the caller cannot clean up, even when stdio sees cancellation.
+    if new_claim
+        && let WireResponse::Ok { reply } = response
+        && let Reply::Claimed { lease } = *reply
+        && lease.disposable
+        && lease.network == sheprd_machine_broker_client::protocol::NetworkPolicy::Offline
+        && let Err(error) = engine.handle(Request::Release {
+            lease_id: lease.lease_id,
+        })
+    {
+        tracing::warn!(machine = %lease.machine, %error, "Could not release undelivered offline claim");
+    }
+    false
+}
+
+/// Keep admission closed until the supervisor stops us. An abandoned or
+/// failed handoff releases the guard on EOF, with a bound for a stuck caller.
+#[cfg(unix)]
+fn hold_for_restart<B: Backend>(mut stream: &UnixStream, engine: &BrokerEngine<B>) {
+    use std::io::Read;
+    let reservation = engine.prepare_restart();
+    let response = match &reservation {
+        Ok(_) => WireResponse::ok(Reply::RestartReady),
+        Err(error) => {
+            let (code, message) = error.to_wire_for(true);
+            WireResponse::error(code, message)
+        }
+    };
+    let mut writer = UnixWriter {
+        stream,
+        timeout: IO_TIMEOUT,
+    };
+    if stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .is_ok()
+        && write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).is_ok()
+        && reservation.is_ok()
+    {
+        let _ = stream.read(&mut [0]);
     }
 }
 

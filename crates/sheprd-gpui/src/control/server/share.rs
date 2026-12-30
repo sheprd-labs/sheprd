@@ -550,6 +550,7 @@ fn build_carry_settings(
         (None, _) => None,
     };
     Settings {
+        model: None,
         agent: agent.name().to_owned(),
         auto_accept,
         mode: legacy_mode,
@@ -676,7 +677,7 @@ fn send_to_existing_chat(
             return Response::error(ErrorCode::Failed, error.to_string());
         }
         if focus {
-            view.focus_chat_pane_by_id(pane_id, cx);
+            view.focus_chat_pane(Some(host_id), pane_id, window, cx);
             bring_forward(window, cx);
         }
         cx.notify();

@@ -26,6 +26,9 @@ pub enum Error {
     History(#[from] rusqlite::Error),
     #[error("host machine error: {0}")]
     Host(#[from] sheprd_machine_host::Error),
+    /// A shared Mac allowed the request but could not do it.
+    #[error("{0}")]
+    HostFailed(String),
     #[error("internal broker error: {0}")]
     Internal(String),
     #[error("invalid request: {0}")]
@@ -63,7 +66,9 @@ impl Error {
     /// Maps an internal broker error onto the wire [`ErrorCode`] and message.
     pub fn to_wire(&self) -> (ErrorCode, String) {
         let code = match self {
-            Self::AgentRefused { .. } | Self::AgentReply(_) => ErrorCode::AgentRefused,
+            Self::AgentRefused { .. } | Self::AgentReply(_) | Self::HostFailed(_) => {
+                ErrorCode::AgentRefused
+            }
             Self::AgentUnreachable { .. } => ErrorCode::AgentUnreachable,
             Self::AlreadyExists(_) => ErrorCode::AlreadyExists,
             Self::Busy(_) => ErrorCode::Busy,
@@ -77,7 +82,9 @@ impl Error {
                 sheprd_machine_host::Error::NotInstalled(_)
                 | sheprd_machine_host::Error::ImageNotFound(_) => ErrorCode::NotFound,
                 sheprd_machine_host::Error::Exists(_) => ErrorCode::AlreadyExists,
-                sheprd_machine_host::Error::Suspended(_) => ErrorCode::MachineRunning,
+                sheprd_machine_host::Error::Busy(_) | sheprd_machine_host::Error::Suspended(_) => {
+                    ErrorCode::MachineRunning
+                }
                 sheprd_machine_host::Error::Unsupported => ErrorCode::Unsupported,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 sheprd_machine_host::Error::Install(

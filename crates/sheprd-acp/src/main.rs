@@ -25,6 +25,7 @@ mod known;
 mod library;
 mod locks;
 mod mcp;
+mod memory;
 mod mirror;
 #[cfg(feature = "integration-test")]
 mod mockup;
@@ -47,6 +48,7 @@ mod session;
 mod session_helpers;
 mod signing;
 mod steer_hook;
+mod successor;
 mod t3;
 mod terminal_ux;
 mod thread_mcp;
@@ -66,6 +68,8 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     pty::unix::unblock_inherited_signals();
     sheprd_client::state_migration::log(&sheprd_client::state_migration::migrate_state());
+
+    sheprd_chat_protocol::github_calls::install("chat");
 
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if raw_args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {

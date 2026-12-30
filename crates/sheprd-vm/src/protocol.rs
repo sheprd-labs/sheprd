@@ -27,6 +27,15 @@ pub enum Boot {
         /// The installer disk of Sheprd Agent, attached read-only.
         installer: Option<PathBuf>,
     },
+    /// Direct boot from the pinned kernel. The base and tools are read-only,
+    /// and the sandbox's private overlay is `Spec::disk`.
+    LinuxSandbox {
+        identity: Vec<u8>,
+        kernel: PathBuf,
+        base: PathBuf,
+        tools: PathBuf,
+        agent_port: u32,
+    },
     LinuxEfi {
         identity: Vec<u8>,
         efi_vars: PathBuf,
@@ -40,6 +49,24 @@ pub enum Boot {
 pub enum Guest {
     Macos,
     Linux,
+}
+
+/// A single, boot-scoped virtiofs export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    // A path-only reader must reject the grant instead of ignoring its identity.
+    #[serde(rename = "authorized_root")]
+    pub root: PathBuf,
+    pub device: u64,
+    pub inode: u64,
+    pub writable: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Devices {
+    Nat,
+    Offline(Option<Project>),
 }
 
 /// A machine to start.
@@ -62,10 +89,22 @@ pub struct Spec {
 }
 
 impl Spec {
+    pub fn is_sandbox(&self) -> bool {
+        matches!(self.boot, Boot::LinuxSandbox { .. })
+    }
+
+    /// A sandbox exposes only its own agent to clients of the VM service.
+    pub fn allows_port(&self, port: u32) -> bool {
+        match self.boot {
+            Boot::LinuxSandbox { agent_port, .. } => port == agent_port,
+            _ => true,
+        }
+    }
+
     pub fn guest(&self) -> Guest {
         match self.boot {
             Boot::Macos { .. } => Guest::Macos,
-            Boot::LinuxEfi { .. } => Guest::Linux,
+            Boot::LinuxEfi { .. } | Boot::LinuxSandbox { .. } => Guest::Linux,
         }
     }
 }
@@ -113,6 +152,17 @@ pub enum Request {
     Start {
         spec: Spec,
     },
+    /// Separate request tags ensure older services cannot ignore restrictions.
+    #[serde(rename = "start_offline_owned")]
+    StartOffline {
+        spec: Spec,
+        project: Option<Project>,
+    },
+    #[serde(rename = "connect_offline_owned")]
+    ConnectOffline {
+        name: String,
+        port: u32,
+    },
     /// Saves a machine's state and stops it. One that cannot be saved goes on
     /// running.
     Suspend {
@@ -130,6 +180,17 @@ pub enum Request {
     Connect {
         name: String,
         port: u32,
+    },
+    /// Only the connection that started the offline boot may grant a screen.
+    /// Closing the returned descriptor revokes the viewer.
+    GrantViewer {
+        name: String,
+        ticket: String,
+    },
+    /// Binds the one-use ticket to the requesting XPC connection.
+    WatchOffline {
+        name: String,
+        ticket: String,
     },
     /// Sends the machine's frames and cursor until [`Self::Unwatch`].
     Watch {
@@ -194,6 +255,9 @@ pub enum Reply {
         /// Whether it can put macOS on a new machine. An older one cannot.
         #[serde(default)]
         installs: bool,
+        /// Whether this service knows how to start a headless Linux guest.
+        #[serde(default)]
+        sandboxes: bool,
     },
     Macos {
         release: Release,

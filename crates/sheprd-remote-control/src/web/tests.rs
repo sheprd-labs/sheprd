@@ -53,12 +53,15 @@ mod pull_requests;
 mod recent_workspace;
 mod relay_share;
 mod rename;
+mod roles;
 mod routes;
 mod service_worker;
 mod share;
 mod shared_files;
 mod shortcuts;
 mod show;
+#[cfg(unix)]
+mod space_left;
 mod stream;
 #[cfg(unix)]
 mod streaming;
@@ -90,7 +93,10 @@ pub(crate) fn state(dir: &std::path::Path) -> Shared {
             connected: true,
             boot: "b".into(),
             working: 0,
+            waiting: 0,
+            in_wsl: (0, 0),
             workspaces: Vec::new(),
+            ..Layout::default()
         }),
     )
 }

@@ -3,6 +3,8 @@
 //! from a link's messages, so ordering and fencing are tested without a
 //! socket.
 
+pub(super) mod first_prompt;
+mod idle;
 mod revisions;
 
 use super::{Error, MAX_PENDING, Result};
@@ -63,6 +65,8 @@ pub(crate) enum HistoryState {
 pub(crate) struct Session {
     /// Recent command acknowledgements, bounded by [`MAX_ACKS`].
     acks: VecDeque<(CommandId, Option<Rejection>)>,
+    /// Whether this connection has brought the transcript up to date.
+    pub(super) catch_up: super::catch_up::CatchUp,
     /// The agent the program greeted with, until a transcript names one.
     agent: String,
     /// An empty replay or agent restart must not turn a conversation back
@@ -91,7 +95,9 @@ pub(crate) struct Session {
     pending: Vec<Pending>,
     // Connection preferences must never enter the reconnect resend queue.
     pods: bool,
-    pod_updates: Vec<CommandId>,
+    idle: idle::Idle,
+    /// Commands sent for the app itself, whose refusal is not shown.
+    quiet: Vec<CommandId>,
     /// Received `ServerMessage::Media` replies waiting to be handed to visuals.
     received_media: VecDeque<(String, Option<Image>)>,
     /// The last command the program refused, shown until the next one.
@@ -104,6 +110,8 @@ pub(crate) struct Session {
     /// the entries that did.
     revisions: HashMap<EntryId, EntryRevision>,
     revision: u64,
+    /// When entries last grew while this connection was live.
+    pub(super) seen: super::times::Seen,
     /// Snapshots applied, so the view starts its list over after one.
     snapshots: u64,
     /// Bumped only when the agent's visible title or live activity summary may
@@ -123,22 +131,18 @@ impl Session {
     /// A new connection: it must greet before anything else counts.
     pub(crate) fn begin(&mut self) {
         self.welcomed = false;
+        self.catch_up = Default::default();
         self.pods = false;
-        self.pod_updates.clear();
+        self.idle.begin();
+        self.quiet.clear();
     }
 
     pub(super) fn sync_pods(&mut self, on: bool, send: impl FnOnce(ClientMessage) -> Result<()>) {
         if on == self.pods || !self.live() || self.transcript.read_only {
             return;
         }
-        let id = CommandId::random();
-        let command = Command::SetVirtualPods { on };
-        if send(ClientMessage::Command { command, id }).is_ok() {
+        if self.send_quietly(Command::SetVirtualPods { on }, send) {
             self.pods = on;
-            if self.pod_updates.len() >= MAX_PENDING {
-                self.pod_updates.remove(0);
-            }
-            self.pod_updates.push(id);
         }
     }
 
@@ -561,7 +565,10 @@ impl Session {
     /// Applies one message, returning whether anything shown changed. An
     /// error ends the connection; the session keeps what it had.
     pub(crate) fn receive(&mut self, message: ServerMessage) -> Result<bool> {
-        let previous = self.transcript.turn;
+        // By its start: a turn the person joins or answers in changes, and
+        // is still the same one.
+        let started = |turn: Option<sheprd_chat_protocol::Turn>| turn.map(|turn| turn.started_ms);
+        let previous = started(self.transcript.turn);
         let epoch = self.cursor.map(|cursor| cursor.epoch);
         let changed = self.apply(message)?;
         if changed {
@@ -569,7 +576,7 @@ impl Session {
             // avoids attributing changes to later steering or imported history.
             if self.cursor.map(|cursor| cursor.epoch) != epoch {
                 self.turn_prompt = None;
-            } else if self.transcript.turn != previous {
+            } else if started(self.transcript.turn) != previous {
                 use sheprd_chat_protocol::EntryKind;
                 self.turn_prompt = self.transcript.turn.and_then(|_| {
                     self.transcript
@@ -610,9 +617,12 @@ impl Session {
                 self.last_activity_ms = (transcript.status
                     == sheprd_chat_protocol::Status::Working)
                     .then(super::now_ms);
+                let same_epoch = self.cursor.is_some_and(|held| held.epoch == cursor.epoch);
                 let preserved = self.preserve_loaded_history(cursor, &mut transcript);
+                self.seen.carry(&self.transcript, &transcript, same_epoch);
                 self.transcript = *transcript;
                 self.cursor = Some(cursor);
+                self.catch_up = super::catch_up::CatchUp::Current;
                 self.revisions.clear();
                 self.snapshots += 1;
                 self.summary_revision += 1;
@@ -667,6 +677,7 @@ impl Session {
                 }
                 self.revision += 1;
                 for entry in &delta.entries {
+                    self.seen.forget(entry.id);
                     if self
                         .transcript
                         .entries
@@ -700,6 +711,7 @@ impl Session {
                     self.history_state = HistoryState::Available;
                 }
                 self.cursor = Some(delta.cursor);
+                self.catch_up = super::catch_up::CatchUp::Current;
                 Ok(true)
             }
             ServerMessage::Change { change, cursor } => {
@@ -738,7 +750,7 @@ impl Session {
                     self.transcript.truncated = true;
                 } else {
                     if let Change::Truncate { before } = &change {
-                        self.outline.keep(&self.transcript.entries, *before);
+                        self.outline.keep(&self.transcript, *before);
                     }
                     self.transcript.apply(&change).map_err(Error::Apply)?;
                     if matches!(change, Change::Truncate { .. })
@@ -750,15 +762,19 @@ impl Session {
                 }
                 self.cursor = Some(cursor);
                 self.record_activity(&change);
+                let current = self.catch_up.current();
+                self.seen
+                    .record(&change, &self.transcript, current, super::now_ms());
                 self.touch(&change, origin);
                 Ok(true)
             }
             ServerMessage::History {
                 id,
-                entries,
+                mut entries,
                 has_more,
                 trimmed,
-            } => Ok(self.receive_history(id, entries, has_more, trimmed)),
+            } => Ok(self.outline.first.receive(id, &mut entries)
+                || self.receive_history(id, entries, has_more, trimmed)),
             ServerMessage::Media {
                 id,
                 media_id,
@@ -781,10 +797,16 @@ impl Session {
             } => Ok(self.tab_sources.receive(id, tab, hash, source)),
             ServerMessage::Outline { id, turns, gap } => Ok(self.outline.receive(id, turns, gap)),
             ServerMessage::Ack { id, rejected } => {
+                if self.catch_up.answered(id) {
+                    return Ok(false);
+                }
                 // A previous-version host can decline the optional feature
                 // without showing a rejection for the user's last prompt.
-                if let Some(index) = self.pod_updates.iter().position(|pending| *pending == id) {
-                    self.pod_updates.swap_remove(index);
+                if let Some(index) = self.quiet.iter().position(|pending| *pending == id) {
+                    self.quiet.swap_remove(index);
+                    self.idle.answered(id);
+                    // Cleared as a connection begins, so this one sent it.
+                    self.catch_up.heard();
                     return Ok(false);
                 }
                 if self.outline.refused(id) {

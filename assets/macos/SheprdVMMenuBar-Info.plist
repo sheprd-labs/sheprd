@@ -9,7 +9,7 @@
   <key>CFBundleExecutable</key>
   <string>sheprd-vm-menubar</string>
   <key>CFBundleIconFile</key>
-  <string>Sheprd.icns</string>
+  <string>SheprdVM.icns</string>
   <key>CFBundleIdentifier</key>
   <string>so.pen.sheprd.vm-menubar</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -23,7 +23,7 @@
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
+  <string>14.2</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>

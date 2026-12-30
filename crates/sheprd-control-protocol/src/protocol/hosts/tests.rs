@@ -6,6 +6,7 @@ mod automation;
 mod calls;
 mod create;
 mod local_ports;
+mod metrics;
 mod pause_tag;
 mod quota;
 mod rank;
@@ -31,6 +32,7 @@ fn host_requests_have_a_stable_wire_form() {
         },
         HostOp::Pr,
         HostOp::PrComments,
+        HostOp::PrDescription,
         HostOp::PrOpen,
         HostOp::Ports,
         HostOp::Unforward { port: 1 },
@@ -39,6 +41,10 @@ fn host_requests_have_a_stable_wire_form() {
         HostOp::UsagePick,
         HostOp::System,
         HostOp::Capacity { range: None },
+        HostOp::Metrics { range: None },
+        HostOp::Metrics {
+            range: Some(MetricsRange::SixHours),
+        },
         HostOp::Capacity {
             range: Some(CapacityRange::Quarter),
         },

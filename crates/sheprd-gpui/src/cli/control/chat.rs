@@ -1,5 +1,9 @@
 //! `chat`: the native views of `herdr-acp` chats over their panes.
 use super::{Args, ChatRailCommand, CliError, Switch, duration, unknown};
+use sheprd_chat_protocol::{
+    disk_watch,
+    load_watch::{self, Metric},
+};
 use std::ffi::OsString;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +21,8 @@ pub enum ChatCommand {
         agent: Option<sheprd_chat_protocol::Agent>,
         /// The pane whose workspace and folder it starts in, else the caller's.
         pane: Option<String>,
+        /// A model for this chat alone, by id or display name.
+        model: Option<String>,
         /// A brief it starts with, as another agent's first prompt.
         brief: Option<BriefSource>,
         no_push: bool,
@@ -24,6 +30,8 @@ pub enum ChatCommand {
     NewSpace {
         agent: Option<sheprd_chat_protocol::Agent>,
         label: String,
+        /// A model for this chat alone, by id or display name.
+        model: Option<String>,
         brief: Option<BriefSource>,
         no_push: bool,
         /// The host to create the space on, by ID or label; absent, the
@@ -58,6 +66,12 @@ pub enum ChatCommand {
     Shortcuts,
     Commands {
         pane: Option<String>,
+    },
+    /// The roles an agent can act in, or switch a chat to one.
+    Role {
+        pane: Option<String>,
+        /// Its id or name, or `none`.
+        role: Option<String>,
     },
     /// The agent's previous prompt suggestions in this chat.
     Suggestions {
@@ -142,9 +156,10 @@ pub enum ChatWatchCommand {
         url: String,
         each: bool,
     },
-    /// Wake the agent once CPU use averages under `below` percent over
-    /// `seconds`.
-    Cpu {
+    /// Wake the agent once use of `metric` averages under `below` percent
+    /// over `seconds`.
+    Load {
+        metric: Metric,
         below: u8,
         seconds: u32,
     },
@@ -152,8 +167,14 @@ pub enum ChatWatchCommand {
     Stop {
         url: Option<String>,
     },
-    /// Stop waiting for the CPU.
-    StopCpu,
+    /// Stop waiting for the CPU or memory.
+    StopLoad(Metric),
+    /// Wake the agent once `free_gb` gigabytes are free where it works.
+    Disk {
+        free_gb: u32,
+    },
+    /// Stop waiting for disk space.
+    StopDisk,
 }
 
 /// `chat pr`: read or add to the pull requests the caller's chat lists.
@@ -236,6 +257,13 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                 pane: args.text_option("--pane")?,
             });
         }
+        Some("role") => {
+            let pane = args.text_option("--pane")?;
+            return Ok(ChatCommand::Role {
+                pane,
+                role: args.optional_text()?,
+            });
+        }
         Some("suggestions") => {
             return Ok(ChatCommand::Suggestions {
                 pane: args.text_option("--pane")?,
@@ -249,6 +277,7 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
             let space = args.text_option("--new-space")?;
             let host = args.text_option("--host")?;
             let no_push = args.flag("--no-push");
+            let model = args.text_option("--model")?;
             let brief = brief(args)?;
             if no_push && brief.is_none() {
                 return Err(CliError::MissingArgument {
@@ -268,6 +297,7 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                 return Ok(ChatCommand::NewSpace {
                     agent,
                     label,
+                    model,
                     brief,
                     no_push,
                     host,
@@ -282,6 +312,7 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
             return Ok(ChatCommand::New {
                 agent,
                 pane,
+                model,
                 brief,
                 no_push,
             });
@@ -408,6 +439,9 @@ fn watch(args: &mut Args) -> Result<ChatWatchCommand, CliError> {
     let Some(verb) = args.verb() else {
         return Ok(ChatWatchCommand::List);
     };
+    if let Some(metric) = verb.to_str().and_then(Metric::from_id) {
+        return watch_load(args, metric);
+    }
     // Refused here, before anything reaches the chat.
     let valid = |url: &str| {
         sheprd_chat_protocol::PullRequest::parse(url.trim())
@@ -422,30 +456,25 @@ fn watch(args: &mut Args) -> Result<ChatWatchCommand, CliError> {
             valid(&url)?;
             Ok(ChatWatchCommand::PullRequest { url, each })
         }
-        Some("cpu") => {
-            use sheprd_chat_protocol::cpu_watch;
-            let below =
-                args.number("--below", cpu_watch::BELOW)?
-                    .ok_or(CliError::MissingArgument {
-                        command: "chat watch cpu",
-                        what: "--below PERCENT",
-                    })?;
-            let seconds = args
-                .text_option("--for")?
-                .map(|text| {
-                    duration(&text)
-                        .and_then(|seconds| u32::try_from(seconds).ok())
-                        .filter(|seconds| cpu_watch::SECONDS.contains(seconds))
-                        .ok_or(CliError::InvalidValue("--for (10s to 1h)"))
-                })
-                .transpose()?
-                .unwrap_or(cpu_watch::DEFAULT_SECONDS);
-            Ok(ChatWatchCommand::Cpu { below, seconds })
+        Some("disk") => {
+            let size = args
+                .text_option("--free")?
+                .ok_or(CliError::MissingArgument {
+                    command: "chat watch disk",
+                    what: "--free SIZE",
+                })?;
+            let free_gb = gigabytes(&size)
+                .filter(|size| disk_watch::FREE_GB.contains(size))
+                .ok_or(CliError::InvalidValue("--free (such as 50GB or 1TB)"))?;
+            Ok(ChatWatchCommand::Disk { free_gb })
         }
         Some("stop") => {
             let url = args.optional_text()?;
-            if url.as_deref() == Some("cpu") {
-                return Ok(ChatWatchCommand::StopCpu);
+            if url.as_deref() == Some("disk") {
+                return Ok(ChatWatchCommand::StopDisk);
+            }
+            if let Some(metric) = url.as_deref().and_then(Metric::from_id) {
+                return Ok(ChatWatchCommand::StopLoad(metric));
             }
             if let Some(url) = &url {
                 valid(url)?;
@@ -453,5 +482,44 @@ fn watch(args: &mut Args) -> Result<ChatWatchCommand, CliError> {
             Ok(ChatWatchCommand::Stop { url })
         }
         _ => Err(unknown("chat watch", verb)),
+    }
+}
+
+/// `--below PERCENT [--for DURATION]`, for the CPU or memory.
+fn watch_load(args: &mut Args, metric: Metric) -> Result<ChatWatchCommand, CliError> {
+    let below = args
+        .number("--below", load_watch::BELOW)?
+        .ok_or(CliError::MissingArgument {
+            command: match metric {
+                Metric::Cpu => "chat watch cpu",
+                Metric::Memory => "chat watch memory",
+            },
+            what: "--below PERCENT",
+        })?;
+    let seconds = args
+        .text_option("--for")?
+        .map(|text| {
+            duration(&text)
+                .and_then(|seconds| u32::try_from(seconds).ok())
+                .filter(|seconds| load_watch::SECONDS.contains(seconds))
+                .ok_or(CliError::InvalidValue("--for (10s to 1h)"))
+        })
+        .transpose()?
+        .unwrap_or(load_watch::DEFAULT_SECONDS);
+    Ok(ChatWatchCommand::Load {
+        metric,
+        below,
+        seconds,
+    })
+}
+
+/// A size in whole gigabytes or terabytes, `50GB` or `1TB`, as gigabytes.
+fn gigabytes(text: &str) -> Option<u32> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let number: u32 = number.parse().ok()?;
+    match unit.to_ascii_uppercase().as_str() {
+        "GB" => Some(number),
+        "TB" => number.checked_mul(1000),
+        _ => None,
     }
 }

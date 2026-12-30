@@ -115,7 +115,7 @@ Settings > Sidebar also covers spacing sliders, **Show agents**, **Show search**
 
 ### Status indicators
 
-**Settings > Appearance > Indicators** picks how agent status is drawn, with a card previewing each set: **Dots** (the default), **Solid**, **Outline**, **Tiles**, **Wave**, **Braille**, and **Orca**. Working marks move, and hold still when the system asks to reduce motion. **Stop animations** also holds them still to save power: **Automatic** (the default) on battery or in a power-saving mode (macOS and Linux only), **Always**, which uses less CPU on slower computers, or **Never**. **Edge rail** adds a bar on the leading edge of each working, done, or blocked row.
+**Settings > Appearance > Indicators** picks how agent status is drawn, with a card previewing each set: **Dots** (the default), **Solid**, **Outline**, **Tiles**, **Wave**, **Braille**, and **Orca**. Working marks move, and hold still when the system asks to reduce motion. **Stop animations** also holds them still to save power: **Automatic** (the default) on battery or in a power-saving mode (macOS and Linux only), **Always**, which uses less CPU on slower computers, or **Never**. Animated GIFs in chats keep playing on battery, and wait for a click on **Always** or when the system asks to reduce motion. **Edge rail** adds a bar on the leading edge of each working, done, or blocked row.
 
 ```toml
 status_icons = "dots"
@@ -124,7 +124,9 @@ edge_rail = false
 
 ### Tab layouts
 
-`tab_layout`, or **View > Tab Layout**, sets how tab strips draw: `classic` (the default), `pills`, `outline`, `underline`, `cards`, `curved`, or `compact` (icons only, the chosen tab named).
+`tab_layout`, or **View > Tab Layout**, sets how tab strips draw: `classic` (the default), `pills`, `outline`, `underline`, `cards`, `curved`, `stepped`, or `compact` (icons only, the chosen tab named).
+
+`stepped` draws plain titles on one card around everything beside the sidebar. With the tabs in the title bar, the card's corner steps around the window's controls, and its lower edge slides under them as the sidebar opens or closes.
 
 ## Title bar
 

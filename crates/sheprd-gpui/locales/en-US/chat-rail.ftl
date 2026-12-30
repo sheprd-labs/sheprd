@@ -75,6 +75,14 @@ chat-rail-verdict-approvals = { $count ->
    *[other] { $count } approvals
 }
 chat-rail-verdict-no-conflicts = No conflicts
+# The card that has the agent fix the branch's pull request until it is ready.
+chat-rail-ready-start = Get ready
+chat-rail-ready-hint = The agent fixes CI, review, and conflicts, commits, and pushes until it is ready. It never merges.
+chat-rail-ready-running = Getting ready
+chat-rail-ready-stop = Stop
+# A review bot's score of the pull request, such as "review 3/5".
+chat-rail-ready-score = review { $score }/{ $top }
+chat-rail-ready-count = { $done } of { $total } ready
 # Its reviewers. $name is a person's name or login.
 chat-rail-reviews = Reviews
 chat-rail-review-unresolved = { $count } unresolved
@@ -156,3 +164,23 @@ chat-rail-tabs-reopen-short = Reopen
 # Under a pull request GitHub tells this computer about. $ago is a time such as "2 min ago".
 chat-rail-pull-live = Live · GitHub webhook · { $ago }
 chat-rail-pull-live-waiting = GitHub webhook · waiting for the first delivery
+# A pull request's description, read in the rail or over the chat.
+chat-rail-pr-tab = PR #{ $number }
+chat-rail-pr-read-more = Read more
+chat-rail-pr-expand = Expand
+chat-rail-pr-open = Open on GitHub
+chat-rail-pr-github = GitHub
+chat-rail-pr-close = Close
+chat-rail-pr-copy = Copy Markdown
+chat-rail-pr-copied = Description copied
+# $ago is a time such as "2 min ago".
+chat-rail-pr-saved = Saved on this computer · read { $ago }
+chat-rail-pr-empty = This pull request has no description.
+chat-rail-pr-waiting = Not here yet. It shows as soon as it is read from GitHub.
+chat-rail-pr-signed-out = Sign in to GitHub in Settings to read descriptions here.
+chat-rail-pr-picture = Picture
+chat-rail-pr-picture-loading = Loading picture…
+chat-rail-pr-files = { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}

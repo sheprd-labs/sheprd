@@ -165,7 +165,7 @@ impl SheprdWindow {
             return Err(crate::chat::StartError::NotConnected);
         };
         let target_scope = scope(endpoint);
-        if self.core_terminals.lacks_core(&Host::of(&target_scope)) {
+        if self.needs_missing_core(&target_scope) {
             self.show_flash(
                 Flash::warning(fl!("core-terminals-workspaces-need-core")),
                 cx,
@@ -222,7 +222,7 @@ impl SheprdWindow {
             return Ok(None);
         };
         let target_scope = scope(&self.endpoints[endpoint_index]);
-        if self.core_terminals.lacks_core(&Host::of(&target_scope)) {
+        if self.needs_missing_core(&target_scope) {
             self.show_flash(
                 Flash::warning(fl!("core-terminals-workspaces-need-core")),
                 cx,
@@ -271,11 +271,13 @@ impl SheprdWindow {
             return None;
         };
         let shown = location.clone();
-        let tab = Store::update(cx, |store| store.open(scope, &id, Some(shown), None));
+        let tab = Store::update(cx, |store| {
+            store.open(scope.clone(), &id, Some(shown), None)
+        });
         let Some(tab) = tab else {
             self.close_kept_workspace(&id, window, cx);
             self.end_location(&host, &location);
-            self.show_flash(Flash::warning(fl!("core-terminals-too-many-tabs")), cx);
+            self.flash_tabs_full(&scope, cx);
             return None;
         };
         self.sync_core_views(cx);
@@ -312,7 +314,7 @@ impl SheprdWindow {
         matches!(
             self.config.terminal_backend,
             crate::config::TerminalBackend::Tmux | crate::config::TerminalBackend::Sheprd
-        ) || self.config.herdr_2_terminals
+        ) || self.config.herdr_2_terminals && !self.core_terminals.lacks_core(&Host::Local)
             || live.missing_installation
     }
 
@@ -519,7 +521,7 @@ impl SheprdWindow {
             Store::update(cx, |store| store.forget_kept(&scope, &id));
             self.refresh_core_session(cx);
             self.end_location(&Host::Local, &location);
-            self.show_flash(Flash::warning(fl!("core-terminals-too-many-tabs")), cx);
+            self.flash_tabs_full(&scope, cx);
             return None;
         }
         self.sync_core_views(cx);
@@ -540,6 +542,13 @@ impl SheprdWindow {
         Some(id)
     }
 
+    /// Whether terminals of a kept workspace on `scope`'s host would run in a
+    /// herdr-core it lacks. tmux and Sheprd terminals need none.
+    fn needs_missing_core(&self, scope: &Scope) -> bool {
+        self.kept_space_provider() == crate::config::TerminalBackend::Core
+            && self.core_terminals.lacks_core(&Host::of(scope))
+    }
+
     /// Keeps a new workspace on the selected host, named for `label`, else
     /// its folder, without bringing it to the front.
     fn keep_workspace(
@@ -548,7 +557,7 @@ impl SheprdWindow {
         cwd: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if self.core_terminals.lacks_core(&Host::of(&scope_of(self))) {
+        if self.needs_missing_core(&scope_of(self)) {
             self.show_flash(
                 Flash::warning(fl!("core-terminals-workspaces-need-core")),
                 cx,
@@ -654,6 +663,18 @@ impl SheprdWindow {
     ) {
         self.forget_kept_removal(scope, id);
         let host = Host::of(scope);
+        let folder = cx
+            .try_global::<Store>()
+            .and_then(|store| store.kept_workspace(scope, id))
+            .map(|workspace| workspace.cwd.clone());
+        // The space is this app's own, so its host is known, also when the
+        // Herdr daemon beside it is behind a socket given by path.
+        if let Some(folder) = folder
+            && let Some(route) = self.core_chat_route(&host)
+        {
+            let open = self.open_folders(&route, id, cx);
+            self.chats.space_left(&route, &folder, Some(id), &open);
+        }
         let tabs = Store::update(cx, |store| store.forget_kept(scope, id));
         let closed: Vec<String> = tabs.iter().map(|tab| tab.id.to_string()).collect();
         crate::notification_mutes::Mutes::update(cx, |mutes| {

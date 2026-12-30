@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     chat::{
         Route, Surface, Target,
-        rail_pulls::Reader,
+        rail_pulls::{Key, Reader},
         tests::{AttachedGuard, apply_for_test, reconcile_for_test},
     },
     config::{Density, LayoutMode, Style},
@@ -107,7 +107,7 @@ fn read_open(view: &Entity<SheprdWindow>, number: u64, cx: &mut VisualTestContex
     let found = read_pull(number, &format!("Change {number}"), State::Open);
     cx.update(|_, cx| {
         view.update(cx, |view, _| {
-            view.finish_read(Reader::Sidebar, &url(number), Some(found));
+            view.finish_read(Reader::Sidebar, Key::new(&url(number), "mona"), Some(found));
         })
     });
 }
@@ -695,12 +695,12 @@ fn a_read_gives_a_row_its_title(cx: &mut TestAppContext) {
         view.update(cx, |view, cx| {
             view.finish_read(
                 Reader::Sidebar,
-                &url(101),
+                Key::new(&url(101), "mona"),
                 Some(read_pull(101, "Old", State::Merged)),
             );
             view.finish_read(
                 Reader::Sidebar,
-                &url(102),
+                Key::new(&url(102), "mona"),
                 Some(read_pull(102, "Paging", State::Open)),
             );
             view.follow_pull_requests(cx);

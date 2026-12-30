@@ -537,6 +537,8 @@ pub(super) fn try_send_live_bot_prompt_to_address(
                         initial_tail: 0,
                         lazy_media: false,
                         viewed: false,
+                        reports: false,
+                        roles: false,
                     },
                 )
                 .is_err()

@@ -1,11 +1,13 @@
 //! Core broker engine: exclusive driver leases, priority wait queue, human
 //! preemption, read-only watchers, disposable image clones, and audit log.
 
+mod capacity;
 mod claim;
 mod control;
 mod install;
 mod manage;
 mod ops;
+mod pool;
 pub(crate) mod rules;
 mod state;
 
@@ -15,14 +17,14 @@ use crate::{
     history::Recorder,
 };
 use sheprd_machine_broker_client::protocol::{
-    History, LeaseId, LeasePolicy, LeaseRole, MAX_ALLOWLIST_DOMAINS, MachineInfo, NetworkPolicy,
-    Owner, PROTOCOL_VERSION, Reply, Request, clamp_ttl,
+    History, LeaseId, LeasePolicy, LeaseRole, MAX_ALLOWLIST_DOMAINS, MachineInfo, MachineState,
+    NetworkPolicy, Owner, PROTOCOL_VERSION, Reply, Request, clamp_ttl,
 };
 use sheprd_machine_host::Name;
 use state::{ActiveLease, LeaseLocator, LeaseState, MAX_WATCHERS_PER_MACHINE};
 use std::{
     path::PathBuf,
-    sync::{Condvar, Mutex, OnceLock},
+    sync::{Condvar, Mutex, OnceLock, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -67,7 +69,9 @@ impl<B: Backend> Drop for MachineGateGuard<'_, B> {
 pub struct BrokerEngine<B: Backend> {
     backend: B,
     boot_id: String,
-    capacity_lock: Mutex<()>,
+    admission: RwLock<()>,
+    capacity_lock: Mutex<capacity::Allocations>,
+    limits: capacity::Limits,
     state: Mutex<LeaseState>,
     notify: Condvar,
     install: Mutex<install::Slot>,
@@ -88,7 +92,9 @@ impl<B: Backend> BrokerEngine<B> {
         Self {
             backend,
             boot_id,
-            capacity_lock: Mutex::new(()),
+            admission: RwLock::default(),
+            capacity_lock: Mutex::default(),
+            limits: capacity::Limits::host(),
             state: Mutex::new(LeaseState::default()),
             notify: Condvar::new(),
             install: Mutex::default(),
@@ -129,8 +135,17 @@ impl<B: Backend> BrokerEngine<B> {
     }
 
     fn handle_with_clock(&self, request: Request, clock: Clock) -> Result<Reply> {
-        self.reap_expired(clock.now());
+        // Socket, embedded and HTTP callers all enter here. Never queue a
+        // mutation behind a restart: its caller may already have timed out.
+        let _operation = self
+            .admission
+            .try_read()
+            .map_err(|_| Error::Busy("broker restarting".into()))?;
+        self.reap_inner(clock.now());
         match request {
+            Request::PrepareRestart => Err(Error::Unsupported(
+                "requires a dedicated local socket".into(),
+            )),
             Request::Hello { client, .. } => {
                 client.validate()?;
                 self.lock_state()
@@ -138,14 +153,14 @@ impl<B: Backend> BrokerEngine<B> {
                     .record("hello", None, Some(client), "ok");
                 Ok(Reply::Hello {
                     protocol: PROTOCOL_VERSION,
-                    broker_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    broker_version: crate::version().to_owned(),
                     boot_id: self.boot_id.clone(),
                 })
             }
             Request::Status => {
                 let machines = self.build_machine_list(clock.now())?;
                 let images = self.backend.list_images()?;
-                let capacity = self.backend.capacity()?;
+                let capacity = self.desktop_capacity()?;
                 Ok(Reply::Status {
                     machines,
                     images,
@@ -160,7 +175,7 @@ impl<B: Backend> BrokerEngine<B> {
                 images: self.backend.list_images()?,
             }),
             Request::Capacity => Ok(Reply::Capacity {
-                capacity: self.backend.capacity()?,
+                capacity: self.desktop_capacity()?,
             }),
             Request::Claim {
                 target,
@@ -171,6 +186,12 @@ impl<B: Backend> BrokerEngine<B> {
                 lease_id,
                 ttl_seconds,
             } => self.renew(&lease_id, ttl_seconds, clock.now()),
+            #[cfg(target_os = "macos")]
+            Request::OpenOfflineViewer { lease_id } => self.open_offline_viewer(&lease_id, clock),
+            #[cfg(not(target_os = "macos"))]
+            Request::OpenOfflineViewer { .. } => Err(Error::Unsupported(
+                "native offline screens require macOS".into(),
+            )),
             Request::CheckLease { lease_id } => {
                 let now = clock.now();
                 let lease = self.lock_state().find_lease_mut(&lease_id)?.to_info(now);
@@ -222,7 +243,10 @@ impl<B: Backend> BrokerEngine<B> {
             Request::Configure { .. } => Err(Error::Unsupported(
                 "VM configuration requires macOS or Linux".into(),
             )),
-            Request::Start { lease_id } => self.start_machine(&lease_id, clock),
+            Request::Start { lease_id } => self.start_machine(&lease_id, None, clock),
+            Request::StartProject { lease_id, project } => {
+                self.start_machine(&lease_id, Some(project), clock)
+            }
             Request::Suspend { lease_id } => self.suspend_machine(&lease_id, clock),
             Request::Stop { lease_id, force } => self.stop_machine(&lease_id, force, clock),
             Request::Snapshot { lease_id, image } => self.snapshot(&lease_id, &image, clock),
@@ -327,9 +351,53 @@ impl<B: Backend> BrokerEngine<B> {
         }
     }
 
+    /// A successful handoff must exclude both in-flight requests and new
+    /// ones, including work that does not yet have a lease (e.g. a clone).
+    #[cfg(unix)]
+    pub(crate) fn prepare_restart(&self) -> Result<std::sync::RwLockWriteGuard<'_, ()>> {
+        let busy = || Error::Busy("broker has active work".into());
+        let guard = self.admission.try_write().map_err(|_| busy())?;
+        {
+            let state = self.lock_state();
+            if !state.by_id.is_empty()
+                || !state.parked.is_empty()
+                || !state.pending_deletes.is_empty()
+            {
+                return Err(busy());
+            }
+        }
+        if self.install_info().is_some_and(|info| info.running()) {
+            return Err(busy());
+        }
+        // Prewarmed guests have no driver. Drain them under the restart
+        // reservation so the worker cannot refill during handoff.
+        {
+            let mut state = self.lock_state();
+            while state.retire_idle().is_some() {}
+        }
+        self.drain_pending_deletes();
+        if !self.lock_state().pending_deletes.is_empty() {
+            return Err(busy());
+        }
+        // Linux owns QEMU children even after the driver's lease ends.
+        // On macOS the separate VM service owns running guests.
+        #[cfg(target_os = "linux")]
+        if self.backend.capacity()?.in_use != 0 {
+            return Err(busy());
+        }
+        Ok(guard)
+    }
+
     /// Expires idle leases and drains any queued disposable clone deletions
     /// (including retries of earlier failed stops/deletes).
     pub fn reap_expired(&self, now: Instant) -> Vec<String> {
+        let Ok(_operation) = self.admission.try_read() else {
+            return Vec::new();
+        };
+        self.reap_inner(now)
+    }
+
+    fn reap_inner(&self, now: Instant) -> Vec<String> {
         let _ = self.lock_state().prune_expired(now);
         self.drain_pending_deletes()
     }
@@ -386,6 +454,7 @@ impl<B: Backend> BrokerEngine<B> {
                 state.pending_deletes.remove(name);
                 state.disposable_machines.remove(name);
                 state.started_by_agents.remove(name);
+                state.pool.deleted(name);
                 state
                     .audit
                     .record("disposable_delete", Some(name.to_owned()), owner, "ok");
@@ -402,19 +471,9 @@ impl<B: Backend> BrokerEngine<B> {
 
     fn stop_and_delete_clone_disk(&self, name: &str) -> Result<()> {
         let parsed = parse_name(name)?;
-        if let Err(stop_error) = self.backend.stop(&parsed, true) {
-            // Never delete a disk while the VM is still live; retry later.
-            let still_live = self
-                .backend
-                .list_machines()
-                .map(|list| {
-                    list.iter()
-                        .any(|item| item.name == name && item.state.is_live())
-                })
-                .unwrap_or(true);
-            if still_live {
-                return Err(stop_error);
-            }
+        // Listings can be cached. Only the runtime can confirm a stop.
+        if self.backend.stop(&parsed, true)? != MachineState::Stopped {
+            return Err(Error::MachineRunning(name.to_owned()));
         }
         self.backend.delete_machine(&parsed)
     }
@@ -425,7 +484,7 @@ impl<B: Backend> BrokerEngine<B> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_capacity(&self) -> std::sync::MutexGuard<'_, ()> {
+    fn lock_capacity(&self) -> std::sync::MutexGuard<'_, capacity::Allocations> {
         self.capacity_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -436,7 +495,7 @@ impl<B: Backend> BrokerEngine<B> {
         let state = self.lock_state();
         Ok(raw
             .into_iter()
-            .filter(|item| !state.pending_deletes.contains(&item.name))
+            .filter(|item| !state.is_reserved_or_deleting(&item.name))
             .map(|item| Self::decorate_machine(item, &state, now))
             .collect())
     }
@@ -455,7 +514,8 @@ impl<B: Backend> BrokerEngine<B> {
                     .unwrap_or(u32::MAX)
             })
             .unwrap_or(0);
-        let disposable = state.disposable_machines.contains_key(&item.name);
+        let disposable = item.network == NetworkPolicy::Offline
+            || state.disposable_machines.contains_key(&item.name);
         let source_image = state
             .disposable_machines
             .get(&item.name)
@@ -465,8 +525,10 @@ impl<B: Backend> BrokerEngine<B> {
             .get(&item.name)
             .map(|lease| Box::new(lease.to_summary(now)));
         MachineInfo {
+            network: item.network,
             name: item.name,
             guest_os: item.guest_os,
+            sandbox: item.sandbox,
             state: item.state,
             saved: item.saved,
             ready: item.ready,
@@ -489,8 +551,11 @@ impl<B: Backend> BrokerEngine<B> {
         owner.validate()?;
         let name = parse_name(raw_machine)?;
         let canonical = name.as_str().to_owned();
-        if !self.machine_exists(&canonical)? {
-            return Err(Error::NotFound(format!("machine {canonical}")));
+        let machine = self.find_machine(&canonical)?;
+        if machine.network == NetworkPolicy::Offline {
+            return Err(Error::Unauthorized(
+                "offline machines require the driver lease".into(),
+            ));
         }
         let ttl = Duration::from_secs(
             ttl_seconds
@@ -520,6 +585,7 @@ impl<B: Backend> BrokerEngine<B> {
             network: NetworkPolicy::HostNat,
             ttl,
             expires_at: now + ttl,
+            guest: Default::default(),
             paused_for_human: None,
         };
         let info = lease.to_info(now);

@@ -120,6 +120,8 @@ fun AgentRowFooter(
     showsWorkspace: Boolean,
     showsPullRequest: Boolean,
     chat: Home.ChatRow? = null,
+    /** How many agents the chat manages still work while it rests. */
+    waitsOn: Int = 0,
     onManageLabels: (() -> Unit)? = null,
     onFilterLabel: ((String) -> Unit)? = null,
 ) {
@@ -155,7 +157,10 @@ fun AgentRowFooter(
                     if (pr != null) PullRequestPill(pr)
                     else if (unopened != null) UnopenedPrPill(unopened)
                 }
-                Box { if (chat != null) StatusLine(chat) }
+                Box {
+                    if (chat != null && waitsOn > 0) StatusLine(chat) { _, _ -> ChatRowStatus.waiting(waitsOn) }
+                    else if (chat != null) StatusLine(chat)
+                }
             },
         ) { children, constraints ->
             val loose = constraints.copy(minWidth = 0, minHeight = 0)
@@ -209,8 +214,15 @@ private fun IconPrefixedPreview(
     maxLines: Int,
     spokenPrefix: String? = null,
     markdown: Boolean = false,
+    /** Words before the text in a color of their own, such as the agent's role. */
+    lead: Pair<String, Color>? = null,
 ) {
-    val shown = if (markdown) rememberRowMarkdown(text) else AnnotatedString(text)
+    val words = if (markdown) rememberRowMarkdown(text) else AnnotatedString(text)
+    val shown = if (lead == null) words else buildAnnotatedString {
+        withStyle(SpanStyle(color = lead.second, fontWeight = FontWeight.SemiBold)) { append(lead.first) }
+        if (words.isNotEmpty()) append(" · ")
+        append(words)
+    }
     val modifier = if (spokenPrefix != null) {
         Modifier.fillMaxWidth().semantics { contentDescription = "$spokenPrefix: ${shown.text}" }
     } else {
@@ -384,6 +396,7 @@ fun ChatAgentRow(
     val hasMenu = onSelect != null || onManageLabels != null || onToggleFavorite != null || onSummarize != null || onToggleRead != null || (showsWorkspace && onOpenWorkspace != null)
     // Only the line's words follow the clock, and it reads that itself.
     val status = remember(item.chat) { ChatRowStatus.of(item.chat, System.currentTimeMillis()) }
+    val role = item.chat.summary?.role
     val detail = RowText.chatDetail(item)
     val detailIcon = when (detail.kind) {
         ChatDetailKind.SUMMARY -> Icons.Rounded.AutoAwesome
@@ -408,6 +421,7 @@ fun ChatAgentRow(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                role?.let { RoleBadge(it, size = Tokens.Size.agentIconSmall) }
                 Text(
                     text = rememberRowMarkdown(RowText.title(item)),
                     style = MaterialTheme.typography.titleSmall.copy(
@@ -455,6 +469,7 @@ fun ChatAgentRow(
                 color = previewColor,
                 maxLines = detailLines,
                 markdown = true,
+                lead = role?.let { it.name to it.ink },
             )
 
             AgentRowFooter(
@@ -468,6 +483,7 @@ fun ChatAgentRow(
                 showsWorkspace = showsWorkspace,
                 showsPullRequest = showsPullRequest,
                 chat = item.chat,
+                waitsOn = item.waitsOn,
             )
 
             val below = Modifier.padding(top = Tokens.Space.s)
@@ -478,68 +494,86 @@ fun ChatAgentRow(
         }
 
         if (hasMenu) {
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                if (onManageLabels != null) {
-                    ManageLabelsItem { menuOpen = false; onManageLabels() }
-                }
-                if (onToggleFavorite != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (item.favorite) "Remove from Favorites" else "Add to Favorites") },
-                        leadingIcon = {
-                            Icon(
-                                if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                contentDescription = null,
-                                tint = if (item.favorite) SheprdColors.PrWaiting else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onToggleFavorite()
-                        },
+            ChatRowMenu(
+                item, menuOpen, { menuOpen = false }, onManageLabels, onToggleFavorite,
+                onSelect, onSummarize, onToggleRead, if (showsWorkspace) onOpenWorkspace else null,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ChatRowMenu(
+    item: ChatItem,
+    expanded: Boolean,
+    dismiss: () -> Unit,
+    onManageLabels: (() -> Unit)?,
+    onToggleFavorite: (() -> Unit)?,
+    onSelect: (() -> Unit)?,
+    onSummarize: (() -> Unit)?,
+    onToggleRead: (() -> Unit)?,
+    onOpenWorkspace: (() -> Unit)?,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
+        if (onManageLabels != null) {
+            ManageLabelsItem { dismiss(); onManageLabels() }
+        }
+        if (onToggleFavorite != null) {
+            DropdownMenuItem(
+                text = { Text(if (item.favorite) "Remove from Favorites" else "Add to Favorites") },
+                leadingIcon = {
+                    Icon(
+                        if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = null,
+                        tint = if (item.favorite) SheprdColors.PrWaiting else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                if (onSelect != null) {
-                    DropdownMenuItem(text = { Text("Select") }, onClick = {
-                        menuOpen = false
-                        onSelect()
-                    })
-                }
-                if (onSummarize != null) {
-                    DropdownMenuItem(
-                        text = { Text("Summarize") },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onSummarize()
-                        },
+                },
+                onClick = {
+                    dismiss()
+                    onToggleFavorite()
+                },
+            )
+        }
+        if (onSelect != null) {
+            DropdownMenuItem(text = { Text("Select") }, onClick = {
+                dismiss()
+                onSelect()
+            })
+        }
+        if (onSummarize != null) {
+            DropdownMenuItem(
+                text = { Text("Summarize") },
+                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                onClick = {
+                    dismiss()
+                    onSummarize()
+                },
+            )
+        }
+        if (onToggleRead != null) {
+            DropdownMenuItem(
+                text = { Text(if (item.unread) "Mark as Read" else "Mark as Unread") },
+                leadingIcon = {
+                    Icon(
+                        if (item.unread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                        contentDescription = null,
                     )
-                }
-                if (onToggleRead != null) {
-                    DropdownMenuItem(
-                        text = { Text(if (item.unread) "Mark as Read" else "Mark as Unread") },
-                        leadingIcon = {
-                            Icon(
-                                if (item.unread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onToggleRead()
-                        },
-                    )
-                }
-                if (showsWorkspace && onOpenWorkspace != null) {
-                    DropdownMenuItem(
-                        text = { Text("Open workspace") },
-                        leadingIcon = { Icon(Icons.Rounded.Layers, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onOpenWorkspace()
-                        },
-                    )
-                }
-            }
+                },
+                onClick = {
+                    dismiss()
+                    onToggleRead()
+                },
+            )
+        }
+        if (onOpenWorkspace != null) {
+            DropdownMenuItem(
+                text = { Text("Open workspace") },
+                leadingIcon = { Icon(Icons.Rounded.Layers, contentDescription = null) },
+                onClick = {
+                    dismiss()
+                    onOpenWorkspace()
+                },
+            )
         }
     }
 }

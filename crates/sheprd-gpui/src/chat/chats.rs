@@ -18,9 +18,11 @@ mod origin_pull;
 mod remeasure;
 mod reroute;
 mod retry;
+mod role;
 mod room;
 mod schedule;
 mod selected_route;
+mod space_left;
 mod tab_source;
 mod view_sync;
 
@@ -181,6 +183,8 @@ pub(crate) struct ChatPane {
     /// the composer changes, since typing does not redraw the window.
     pub(crate) send: SendButton,
     pub(crate) session: Session,
+    /// What the chat's space is called, told with each prompt.
+    pub(crate) space: Option<sheprd_chat_protocol::Space>,
     /// Whether the transcript changed while the chat was off screen, so its
     /// list and prepared text catch up once it shows.
     view_stale: bool,
@@ -360,6 +364,7 @@ impl ChatPane {
             selection: Default::default(),
             send: SendButton::Off,
             session: Session::default(),
+            space: None,
             view_stale: false,
             shortcuts: Default::default(),
             drafts_menu: Default::default(),
@@ -433,6 +438,7 @@ impl ChatPane {
     /// waits for its acknowledgement either way, so a command sent while
     /// reconnecting goes out with the next connection.
     pub(crate) fn send(&mut self, command: Command) -> Result<sheprd_chat_protocol::CommandId> {
+        let command = self.with_space(command);
         let message = self.session.submit(command)?;
         let ClientMessage::Command { id, .. } = &message else {
             return Err(Error::NotAttached);
@@ -534,6 +540,9 @@ impl ChatPane {
         let failed = end.or(polled.end);
         if failed.is_none() && self.session.live() {
             self.note_live(now);
+            // Entries are dated only once what was missed has come, on
+            // every host's chats and not only those on screen.
+            self.caught_up();
             self.syncing = false;
             self.loading_since = None;
             if let Some((at, snapshots)) = self.dialed.take() {

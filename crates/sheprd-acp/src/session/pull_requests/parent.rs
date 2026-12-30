@@ -40,6 +40,10 @@ impl Parent {
         }
     }
 
+    pub(in crate::session) fn endpoint(&self) -> &EndpointId {
+        &self.endpoint
+    }
+
     /// Whether `pull` is one this chat created or pushed to and has not sent
     /// yet; if so, it is now remembered as sent.
     fn take(&mut self, pull: &PullRequest) -> bool {
@@ -112,6 +116,8 @@ pub(crate) fn ask(
         drafts: false,
         auth: false,
         viewed: false,
+        reports: false,
+        roles: false,
     };
     let command = ClientMessage::Command { command, id };
     write_frame(&mut writer, &hello).map_err(std::io::Error::other)?;

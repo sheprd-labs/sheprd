@@ -63,6 +63,7 @@ import org.sheprd.model.ProviderUsage
 import org.sheprd.model.PullRequestChecks
 import org.sheprd.model.PushApiPayloads
 import org.sheprd.model.RecentWorkspace
+import org.sheprd.model.RoleList
 import org.sheprd.model.SearchAnswer
 import org.sheprd.model.SessionMessage
 import org.sheprd.model.SheprdJson
@@ -182,6 +183,10 @@ class RemoteClient(
 
     suspend fun chatHistory(pane: String, bearer: String, epoch: String, before: Long): org.sheprd.model.ChatHistoryPage =
         send("GET", "/api/v2/chat/${seg(pane)}/history?epoch=${q(epoch)}&before=$before", bearer = bearer, timeoutSec = 30)
+
+    /** What [pane]'s chat was started with; null when its program does not know. */
+    suspend fun firstPrompt(pane: String, bearer: String, epoch: String): org.sheprd.model.FirstPrompt? =
+        send("GET", "/api/v2/chat/${seg(pane)}/first-prompt?epoch=${q(epoch)}", bearer = bearer, timeoutSec = 30)
 
     suspend fun browserAction(tab: String, request: org.sheprd.model.BrowserRequest, bearer: String): org.sheprd.model.BrowserReply =
         send("POST", "/api/v2/browser/${seg(tab)}/live", bodyJson = SheprdJson.encodeToString(
@@ -698,6 +703,13 @@ class RemoteClient(
 
     suspend fun offerShortcuts(shortcuts: TextShortcuts, bearer: String): TextShortcuts =
         send("PUT", "/api/v2/shortcuts", bodyJson = SheprdJson.encodeToString(TextShortcuts.serializer(), shortcuts), bearer = bearer)
+
+    /** The roles the computer's person can have an agent act in; null from a computer without them. */
+    suspend fun roles(bearer: String): RoleList? = try {
+        send("GET", "/api/v2/roles", bearer = bearer)
+    } catch (e: RemoteStatusException) {
+        if (e.statusCode == 404) null else throw e
+    }
 
     suspend fun relayInfo(bearer: String): ApiModels.RelayInfo? = try {
         send("GET", "/api/relay", bearer = bearer)

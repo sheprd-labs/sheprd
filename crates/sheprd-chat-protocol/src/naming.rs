@@ -1,6 +1,9 @@
 //! Bounded prompts and names for isolated naming sessions.
 
-use crate::{EntryKind, Status, Transcript, TurnEnd};
+use crate::{
+    ATTACHED, EntryKind, MAX_ATTACHMENTS, Status, Transcript, TurnEnd, assist, file_markers,
+};
+use std::borrow::Cow;
 
 /// The longest name kept, in characters; a tab or a phone's title bar
 /// shows about this many.
@@ -28,10 +31,21 @@ conversations between a person and a coding agent, or what a terminal showed. Re
 short title for it, as a tab would show: 2 to 5 plain words, at most 40 characters, no \
 quotes, punctuation, emoji, Markdown, or explanation.";
 
+/// Whether `c` can change how the text around it shows: a control character,
+/// a direction override, or a line separator.
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{2028}' | '\u{2029}')
+}
+
 /// The answer without the quotes, emphasis, label, or final period agents
 /// add anyway, cut on a word to [`MAX_CHARS`].
 pub fn title_from(answer: &str) -> Option<String> {
     const WRAPPING: &[char] = &['"', '\'', '`', '*', '_', '#', '“', '”', '‘', '’', ' ', '.'];
+    let answer: String = answer
+        .chars()
+        .filter(|c| c.is_whitespace() || !unsafe_char(*c))
+        .collect();
     let mut title = answer.trim_matches(WRAPPING);
     for label in ["Title:", "title:", "Name:", "name:", "NAME:"] {
         if let Some(rest) = title.strip_prefix(label) {
@@ -99,9 +113,49 @@ pub fn caption(text: &str) -> Option<&str> {
     (!body.is_empty() && body != "…").then_some(body)
 }
 
+/// The most of a prompt with files read for a name or excerpt, in bytes: far
+/// more than either keeps.
+const READ: usize = 64 * 1024;
+
+/// The words of a prompt as the transcript shows it: without the lines at the
+/// end naming the `files` it carried, and without those files' markers
+/// (`[shot.png]`) between the words. Empty for a prompt of files alone; only
+/// the start of a long one. A prompt that carried none is `shown` itself.
+///
+/// The text and count can come from a peer, so only the names of as many files
+/// as a prompt carries are looked for: numbering equal names is not linear.
+pub fn without_files(shown: &str, files: usize) -> Cow<'_, str> {
+    let typed = assist::typed(shown, files);
+    if typed.len() == shown.len() {
+        return Cow::Borrowed(shown);
+    }
+    let mut words = Cow::Borrowed(&typed[..typed.floor_char_boundary(READ)]);
+    let names = shown[typed.len()..]
+        .lines()
+        .filter_map(|line| line.strip_prefix(ATTACHED))
+        .take(MAX_ATTACHMENTS);
+    for marker in file_markers(names) {
+        if !words.contains(&marker) {
+            continue;
+        }
+        let mut parts = words.split(marker.as_str());
+        let mut kept = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            // The space before the marker goes with it, unless words would touch.
+            if !part.starts_with(char::is_alphanumeric) {
+                kept.truncate(kept.trim_end_matches(' ').len());
+            }
+            kept.push_str(part);
+        }
+        words = Cow::Owned(kept);
+    }
+    words
+}
+
 /// `prompt` as a one-line title of at most `max` characters, stripping
 /// control characters and cutting at a word boundary with an ellipsis when
-/// it leaves most of the room used. `None` when `prompt` has no text.
+/// it leaves most of the room used. `None` when `prompt` has no text. A prompt
+/// that carried files goes through [`without_files`] first.
 pub fn prompt_title(prompt: &str, max: usize) -> Option<String> {
     let text = caption(prompt)?;
     let line = text

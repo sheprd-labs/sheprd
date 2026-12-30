@@ -317,6 +317,14 @@ enum Then {
     Pipe,
 }
 
+/// A backslash after a drive letter or inside a rooted Windows path is
+/// a separator. Keep shell escapes for other words and command syntax.
+fn drive_separator(word: &str, next: Option<&char>) -> bool {
+    matches!(word.as_bytes(), [drive, b':'] | [drive, b':', b'/' | b'\\', ..]
+        if drive.is_ascii_alphabetic())
+        && !matches!(next, Some(';' | '&' | '|' | '(' | ')' | '\n' | '"' | '\''))
+}
+
 /// `command` in words, with quotes taken off and separators (`;`, `&`, `|`,
 /// a newline, or a parenthesis) between commands.
 fn words(command: String) -> Vec<Word> {
@@ -341,10 +349,17 @@ fn words(command: String) -> Vec<Word> {
                 while let Some(ch) = chars.next() {
                     match ch {
                         '"' => break,
+                        '\\' if drive_separator(&word, chars.peek()) => word.push(ch),
                         '\\' => word.extend(chars.next()),
                         ch => word.push(ch),
                     }
                 }
+            }
+            // Outside quotes, a shell can escape whitespace in a drive path.
+            '\\' if !chars.peek().is_some_and(|ch| ch.is_whitespace())
+                && drive_separator(&word, chars.peek()) =>
+            {
+                word.push(ch);
             }
             '\\' => {
                 started = true;
@@ -909,6 +924,48 @@ fn messages(text: &str) -> impl Iterator<Item = PullRequest> + '_ {
         let (repo, number) = reference.split_once('#')?;
         PullRequest::new(repo, number.parse().ok()?, Vec::new())
     })
+}
+
+/// Visits local invocations of the named programs separately, keeping quoted
+/// arguments together and skipping here-document bodies and remote commands.
+/// What a shell runs, as in `bash -lc 'SCRIPT'`, is read `nested` deep.
+pub(crate) fn visit_commands(
+    command: &str,
+    programs: &[&str],
+    nested: usize,
+    visit: &mut dyn FnMut(&str, &[&str]),
+) {
+    let tokens = words(without_here_documents(command));
+    for run in commands(&tokens) {
+        if let Some(script) = script(&run.words) {
+            if nested > 0 {
+                visit_commands(script, programs, nested - 1, visit);
+            }
+            continue;
+        }
+        for (i, word) in run.words.iter().enumerate() {
+            if let Some(program) = programs.iter().find(|program| runs(word, program)) {
+                if runs_here(&run.words, program) {
+                    visit(program, &run.words[i + 1..]);
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// The script a shell runs here for `command`, unless its words are not kept
+/// together: an adapter may join them without quotes.
+fn script<'a>(command: &[&'a str]) -> Option<&'a str> {
+    let shells = ["bash", "sh", "zsh"];
+    let shell = shells
+        .iter()
+        .find(|shell| command.iter().any(|word| runs(word, shell)) && runs_here(command, shell))?;
+    let mut rest = command.iter().skip_while(|word| !runs(word, shell)).skip(1);
+    rest.find(|word| word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'))?;
+    rest.next()
+        .copied()
+        .filter(|script| script.contains(char::is_whitespace))
 }
 
 /// A direct commit in this tool's original folder, including shell argument

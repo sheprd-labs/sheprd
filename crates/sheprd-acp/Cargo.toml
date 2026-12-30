@@ -18,6 +18,8 @@ chrono.workspace              = true
 crossbeam-channel.workspace   = true
 crossterm.workspace           = true
 image.workspace               = true
+moonkit-agents.workspace      = true
+moonkit-host.workspace        = true
 nucleo-matcher.workspace      = true
 percent-encoding.workspace    = true
 sheprd-automation.workspace    = true
@@ -48,6 +50,7 @@ url.workspace                 = true
 uuid.workspace                = true
 
 [dev-dependencies]
+rusqlite.workspace       = true
 sheprd-backend.workspace = true
 tungstenite.workspace    = true
 
@@ -56,14 +59,17 @@ nix = { features = ["signal"], workspace = true }
 rustix.workspace = true
 
 # Luau is C++, which the static builds for other machines cannot compile or
-# link (`scripts/release/build-host.sh`): `show` skips its try-out there.
+# link (`scripts/release/build-host.sh`): `show` skips its try-out there,
+# and Get PRs ready has no panel.
 [target.'cfg(not(target_env = "musl"))'.dependencies]
+sheprd-automation     = { features = ["engine"], workspace = true }
 sheprd-mods.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Pipes",
     "Win32_System_Threading",

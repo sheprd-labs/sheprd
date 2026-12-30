@@ -76,7 +76,13 @@ impl SheprdWindow {
                 next: Some(Side::Agent),
                 last: false,
                 update: None,
+                time: crate::chat::text::prompt_time(
+                    chat.session.transcript(),
+                    index,
+                    &chat.session.seen,
+                ),
                 agent: chat.session.agent(),
+                role: None,
                 live: false,
                 current: true,
                 expanded: false,
@@ -109,6 +115,7 @@ impl SheprdWindow {
                     cx.stop_propagation();
                     this.go_to_chat_prompt(&pane, index, cx);
                 }))
+                .children(self.render_chat_first_prompt(chat, entry.id, cx))
                 .child(row)
                 .into_any_element(),
         )

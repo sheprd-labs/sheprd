@@ -278,8 +278,15 @@ impl SettingsWindow {
                 None,
             ))
             .child(worktrees_card)
-            .child(self.render_auto_moves(cx))
-            .children(self.startup_rows(cx))
+            // Both are about the computer the app runs on.
+            .children(self.host.is_none().then(|| self.render_auto_moves(cx)))
+            .children(
+                self.host
+                    .is_none()
+                    .then(|| self.startup_rows(cx))
+                    .into_iter()
+                    .flatten(),
+            )
             .child(ui::section(
                 theme,
                 &fl!("settings-general-section-updates"),
@@ -288,15 +295,33 @@ impl SettingsWindow {
             .child(updates_card)
     }
 
-    /// **Launch at login** on Windows and Linux; macOS has no such setting yet.
+    /// **Launch at login** on Windows and Linux; macOS has no such setting
+    /// yet. **Keep Sheprd running** on Linux and macOS.
     fn startup_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let card = ui::card(&self.theme);
         #[cfg(any(windows, target_os = "linux"))]
-        return self.launch_at_login_rows(cx);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = cx;
-            Vec::new()
-        }
+        let card = card.child(self.launch_at_login_row(cx));
+        #[cfg(not(windows))]
+        let card = card.child(
+            ui::row(
+                &self.theme,
+                "general-keep-running",
+                fl!("settings-general-keep-running"),
+            )
+            .description(fl!("settings-general-keep-running-description"))
+            .last()
+            .switch(self.preference_toggle(
+                "general-keep-running-toggle",
+                self.config.keep_running,
+                Preference::KeepRunning(!self.config.keep_running),
+                cx,
+            )),
+        );
+        vec![
+            ui::section(&self.theme, &fl!("settings-general-section-startup"), None)
+                .into_any_element(),
+            card.into_any_element(),
+        ]
     }
 
     pub(in crate::settings_window) fn save_skill(

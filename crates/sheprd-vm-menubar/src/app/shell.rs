@@ -2,12 +2,14 @@
 //! Settings, or the menu bar panel.
 
 use super::{
-    machine_page::LiveScreen,
+    ExitExpanded,
+    live_screen::LiveScreen,
     screens::{HasScreens, Screens},
     settings_page::Pane,
     sheets::Sheet,
     theme::Palette,
-    widgets::{Weight, button, icon, icon_button, state_dot},
+    toast::Toast,
+    widgets::{Weight, WindowButtons, button, icon, icon_button, state_dot},
     windows,
 };
 use chrono::Local;
@@ -19,14 +21,14 @@ use sheprd_machine_broker_client::protocol::History;
 use sheprd_vm_menubar::{
     clock::{Clock, now_ms},
     controller::{MenuController, Ticket},
-    model::{BrokerSnapshot, MenuAction, install},
+    model::{BrokerSnapshot, CAN_SUSPEND, MenuAction, install},
     overview::{self, Driving, MachineView, timeline::GroupBy},
 };
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// How often the window looks for what the worker published.
@@ -35,9 +37,15 @@ const TICK: Duration = Duration::from_millis(150);
 const NOW_STEP_MS: u64 = 5_000;
 /// What a change of settings is pending as.
 const SETTINGS: &str = "settings/";
-const TOAST: Duration = Duration::from_secs(4);
-/// A failure takes longer to read.
-const FAILED_TOAST: Duration = Duration::from_secs(9);
+/// How the open running machine's screen fills the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ScreenLayout {
+    /// Sidebar, facts aside, and recent activity beside the screen.
+    #[default]
+    Normal,
+    /// Only a compact header and the live screen, filling the window.
+    Expanded,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -49,6 +57,7 @@ pub(crate) enum Page {
     /// A window of its own.
     Settings(Pane),
     /// The panel under the menu bar item.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Panel,
 }
 
@@ -72,17 +81,20 @@ pub(crate) struct Pending {
 /// A live screen's status line and size.
 type LiveShown = (Option<&'static str>, Option<(u32, u32)>);
 
-struct Toast {
-    text: SharedString,
-    failed: bool,
-    until: Instant,
-}
-
 pub(crate) struct AppView {
-    controller: Option<Rc<MenuController>>,
+    pub(super) controller: Option<Rc<MenuController>>,
     pub(crate) data: Data,
     pub(crate) clock: Clock<Local>,
     pub(crate) page: Page,
+    /// Whether the open running machine fills the whole window.
+    pub(crate) screen_layout: ScreenLayout,
+    /// Whether entering full screen is what expanded the machine's screen.
+    pub(crate) expanded_for_fullscreen: bool,
+    /// Last seen native full-screen state, to react to green-button toggles.
+    pub(crate) was_fullscreen: bool,
+    /// Whether a full-size screenshot is currently being encoded and saved.
+    pub(crate) capturing: bool,
+    pub(crate) capture_task: Option<Task<()>>,
     pub(crate) group_by: GroupBy,
     /// The timeline bar whose details show.
     pub(crate) selected_bar: Option<i64>,
@@ -93,7 +105,7 @@ pub(crate) struct AppView {
     live_shown: Option<LiveShown>,
     /// By machine, or empty for actions about all of them.
     pending: HashMap<String, Pending>,
-    toast: Option<Toast>,
+    pub(super) toast: Option<Toast>,
     /// What is open over the page.
     pub(crate) sheet: Option<Sheet>,
     /// Holds the keyboard while a sheet has no field of its own.
@@ -161,6 +173,11 @@ impl AppView {
             data,
             clock,
             page: Page::Overview,
+            screen_layout: ScreenLayout::Normal,
+            expanded_for_fullscreen: false,
+            was_fullscreen: false,
+            capturing: false,
+            capture_task: None,
             group_by: GroupBy::default(),
             selected_bar: None,
             screens: Screens::default(),
@@ -235,19 +252,10 @@ impl AppView {
         {
             self.say(said.text, said.failed, cx);
         }
-        if controller.is_finishing() && !self.told_quitting {
-            self.told_quitting = true;
-            self.say(
-                "Finishing work on your machines before quitting. Quit again to leave now.",
-                false,
-                cx,
-            );
+        if controller.is_finishing() {
+            self.tell_quitting(cx);
         }
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|toast| toast.until <= Instant::now())
-        {
+        if self.toast.as_ref().is_some_and(Toast::is_over) {
             self.toast = None;
             cx.notify();
         }
@@ -258,6 +266,16 @@ impl AppView {
             && self.machine(name).is_none()
         {
             self.page = Page::Overview;
+            self.screen_layout = ScreenLayout::Normal;
+            self.expanded_for_fullscreen = false;
+            cx.notify();
+        }
+        if self.screen_layout == ScreenLayout::Expanded && !self.viewing_running_machine() {
+            self.screen_layout = ScreenLayout::Normal;
+            self.expanded_for_fullscreen = false;
+            cx.notify();
+        }
+        if self.sync_fullscreen(window) {
             cx.notify();
         }
 
@@ -266,7 +284,7 @@ impl AppView {
         let shown: Vec<String> = overview::machines(&self.data.snapshot)
             .into_iter()
             .filter(|machine| {
-                matches!(self.page, Page::Overview | Page::Panel) && machine.is_running()
+                matches!(self.page, Page::Overview | Page::Panel) && machine.has_live_screen()
             })
             .map(|machine| machine.name)
             .collect();
@@ -284,14 +302,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let wanted = match &self.page {
-            Page::Machine(name) => self.machine(name).filter(MachineView::is_running),
+            Page::Machine(name) => self.machine(name).filter(MachineView::has_live_screen),
             _ => None,
         };
-        let shown = self.live.as_ref().map(LiveScreen::machine);
-        if shown != wanted.as_ref().map(|machine| machine.name.as_str()) {
+        let current = match (&self.live, &wanted) {
+            (Some(screen), Some(machine)) => screen.matches(machine),
+            (None, None) => true,
+            _ => false,
+        };
+        if !current {
             self.live = wanted.and_then(|machine| {
                 LiveScreen::open(
-                    &machine.name,
+                    &machine,
                     controller.human_leases(),
                     controller.socket_path().to_owned(),
                     window,
@@ -350,19 +372,20 @@ impl AppView {
         cx.notify();
     }
 
-    pub(crate) fn say(
-        &mut self,
-        text: impl Into<SharedString>,
-        failed: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let lasts = if failed { FAILED_TOAST } else { TOAST };
-        self.toast = Some(Toast {
-            text: text.into(),
-            failed,
-            until: Instant::now() + lasts,
-        });
-        cx.notify();
+    /// Says once what quitting waits for.
+    pub(crate) fn tell_quitting(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.told_quitting, true) {
+            return;
+        }
+        self.say(
+            if self.data.snapshot.machines_end_with_app {
+                "Shutting down your machines before quitting. Quit again to cut their power."
+            } else {
+                "Finishing work on your machines before quitting. Quit again to leave now."
+            },
+            false,
+            cx,
+        );
     }
 
     /// Shows `page`. The panel has none of its own: the main window opens.
@@ -370,6 +393,10 @@ impl AppView {
         if self.is_panel() {
             cx.defer(|cx| windows::open_main(Some(page), cx));
             return;
+        }
+        if self.page != page {
+            self.screen_layout = ScreenLayout::Normal;
+            self.expanded_for_fullscreen = false;
         }
         self.page = page;
         cx.notify();
@@ -386,6 +413,19 @@ impl AppView {
         if let Some(pending) = self.pending(&machine.name) {
             return Some(
                 button(id, None, pending.label, Weight::Plain, false, colors).into_any_element(),
+            );
+        }
+        if machine.sandbox && machine.is_running() {
+            if matches!(self.page, Page::Machine(_)) {
+                return None;
+            }
+            let page = Page::Machine(machine.name.clone());
+            return Some(
+                button(id, None, "Manage", Weight::Plain, true, colors)
+                    .on_click(
+                        cx.listener(move |view, _: &ClickEvent, _, cx| view.open(page.clone(), cx)),
+                    )
+                    .into_any_element(),
             );
         }
         let primary = machine.primary()?;
@@ -476,6 +516,19 @@ impl AppView {
                             .child(icon("icons/plus.svg", colors.sub))
                             .child("New machine"),
                     )
+                    .child(
+                        self.row("nav-sandbox", false, colors)
+                            .text_color(colors.sub)
+                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                view.ask_new_machine(
+                                    Some(super::sheets::Source::Sandbox),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(icon("icons/terminal.svg", colors.sub))
+                            .child("New sandbox"),
+                    )
                     .child(heading("Manage"))
                     .children(
                         [
@@ -553,6 +606,7 @@ impl AppView {
                 Some(share) => format!("Downloading, {:.0}%", share * 100.),
                 None => "Installing…".to_owned(),
             };
+            coming.retain(|(name, _)| *name != install.machine);
             coming.push((install.machine.clone(), label));
         }
         coming.sort();
@@ -614,6 +668,14 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let place = machine.who.as_ref().and_then(|who| who.place_label());
+        let place = if machine.sandbox {
+            Some(place.map_or_else(
+                || "Sandbox".to_owned(),
+                |place| format!("Sandbox · {place}"),
+            ))
+        } else {
+            place
+        };
         let mark = machine.who.as_ref().map(|who| {
             let path = if who.kind == Driving::NeedsYou {
                 "icons/hand.svg"
@@ -628,7 +690,12 @@ impl AppView {
             colors,
             cx,
         )
-        .aria_label(format!("{}, {}", machine.name, machine.who_label()))
+        .aria_label(format!(
+            "{}, {}, {}",
+            machine.name,
+            machine.system,
+            machine.who_label()
+        ))
         .child(state_dot(machine, colors))
         .child(
             div()
@@ -646,7 +713,18 @@ impl AppView {
         .children(mark)
     }
 
-    fn main_window(&mut self, page: Page, colors: &Palette, cx: &mut Context<Self>) -> Div {
+    fn main_window(
+        &mut self,
+        page: Page,
+        window: &Window,
+        colors: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if let Page::Machine(ref name) = page
+            && self.is_expanded_running(name)
+        {
+            return self.expanded_machine_window(name, window, colors, cx);
+        }
         let content = match page {
             Page::Machine(name) => self.machine_page(&name, colors, cx),
             Page::Images => self.images_page(colors, cx),
@@ -665,7 +743,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.header(colors, cx))
+                    .child(self.header(window, colors, cx))
                     .child(
                         div()
                             .id("page")
@@ -680,7 +758,12 @@ impl AppView {
             )
     }
 
-    fn header(&self, colors: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(
+        &self,
+        window: &Window,
+        colors: &Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let title = match &self.page {
             Page::Overview => "Overview".to_owned(),
             Page::Machine(name) => name.clone(),
@@ -711,12 +794,14 @@ impl AppView {
                     .child(title),
             )
             .children(machine.into_iter().flat_map(|machine| {
-                self.primary_button(&machine, colors, cx)
+                self.screen_buttons(&machine, window, colors, cx)
                     .into_iter()
+                    .chain(self.primary_button(&machine, colors, cx))
                     .chain(self.power_buttons(&machine, colors, cx))
                     .collect::<Vec<_>>()
             }))
             .children(buttons)
+            .child(WindowButtons(*colors))
     }
 
     fn new_button(&self, colors: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -753,7 +838,7 @@ impl AppView {
         })
     }
 
-    fn power_buttons(
+    pub(crate) fn power_buttons(
         &self,
         machine: &MachineView,
         colors: &Palette,
@@ -763,6 +848,28 @@ impl AppView {
             return Vec::new();
         }
         let name = machine.name.clone();
+        if machine.sandbox {
+            return vec![
+                button(
+                    "shut-down",
+                    Some("icons/stop.svg"),
+                    "Shut down",
+                    Weight::Plain,
+                    true,
+                    colors,
+                )
+                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    view.act(
+                        MenuAction::StopVm {
+                            name: name.clone(),
+                            force: false,
+                        },
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            ];
+        }
         [
             (
                 "suspend",
@@ -778,6 +885,7 @@ impl AppView {
             ),
         ]
         .into_iter()
+        .filter(|(.., action)| CAN_SUSPEND || !matches!(action, MenuAction::SuspendVm(_)))
         .map(|(id, path, label, action)| {
             icon_button(id, path, label, Weight::Plain, colors)
                 .on_click(
@@ -786,43 +894,6 @@ impl AppView {
                 .into_any_element()
         })
         .collect()
-    }
-
-    fn toast(&self, colors: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let toast = self.toast.as_ref()?;
-        Some(
-            div()
-                .absolute()
-                .bottom(px(20.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("toast")
-                        .role(Role::Status)
-                        .aria_label(toast.text.clone())
-                        .occlude()
-                        .max_w(px(520.))
-                        .px(px(14.))
-                        .py(px(9.))
-                        .rounded(px(8.))
-                        .shadow_lg()
-                        .bg(if toast.failed {
-                            colors.danger
-                        } else {
-                            colors.ink
-                        })
-                        .text_color(colors.window)
-                        .cursor_pointer()
-                        .child(toast.text.clone())
-                        .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                            view.toast = None;
-                            cx.notify();
-                        })),
-                ),
-        )
     }
 }
 
@@ -836,7 +907,9 @@ pub(crate) fn title_strip(id: &'static str) -> Stateful<Div> {
         .gap(px(10.))
         .h(px(50.))
         .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count == 2 {
+            if event.click_count == 2 && !cfg!(target_os = "macos") {
+                window.zoom_window();
+            } else if event.click_count == 2 {
                 window.titlebar_double_click();
             } else {
                 window.start_window_move();
@@ -846,17 +919,30 @@ pub(crate) fn title_strip(id: &'static str) -> Stateful<Div> {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Apply any native fullscreen transition before laying out this frame,
+        // without calling `cx.notify()` from inside `render`.
+        self.sync_fullscreen(window);
         let colors = self.dark.map_or_else(|| Palette::of(window), Palette::new);
         let panel = self.is_panel();
         let content = match self.page.clone() {
             Page::Panel => self.panel(&colors, cx),
             Page::Settings(pane) => self.settings_window(pane, &colors, cx).into_any_element(),
-            page => self.main_window(page, &colors, cx).into_any_element(),
+            page => self
+                .main_window(page, window, &colors, cx)
+                .into_any_element(),
         };
+        let expanded_context = self.screen_layout == ScreenLayout::Expanded
+            && self.viewing_running_machine()
+            && self.sheet.is_none();
         div()
             .id("sheprd-vm")
             .track_focus(&self.focus)
-            .key_context("SheprdVm")
+            .key_context(if expanded_context {
+                "SheprdVm ExpandedMachine"
+            } else {
+                "SheprdVm"
+            })
+            .on_action(cx.listener(|view, _: &ExitExpanded, _, cx| view.exit_expanded(cx)))
             .relative()
             .size_full()
             .when(!panel, |window| window.bg(colors.window))

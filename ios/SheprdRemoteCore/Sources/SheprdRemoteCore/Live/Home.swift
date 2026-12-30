@@ -466,6 +466,9 @@ public struct Home: Codable, Hashable, Sendable {
         /// What the creator worked on, for when no listed chat is `creator`.
         public var creatorTitle: String? = nil
         public var coordinator: String? = nil
+        /// The agent that started this chat runs it: the person never
+        /// prompted it. Older computers leave it out.
+        public var managed: Bool? = nil
         public var pane: String
         public var tab: String
         public var title: String
@@ -488,7 +491,7 @@ public struct Home: Codable, Hashable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case labels, pane, tab, title, agent, status, favorite, unread, backend, summary, recommendations
-            case creator, coordinator
+            case creator, coordinator, managed
             case creatorTitle = "creator_title"
             case labelTarget = "label_target"
         }
@@ -531,6 +534,9 @@ public struct Home: Codable, Hashable, Sendable {
         /// What the chat's agent said of where it stands when the person
         /// asked; absent until then, and from older computers.
         public var rowSummary: RowSummary? = nil
+        /// What the agent acts as now; absent when nothing, and from older
+        /// computers.
+        public var role: AgentRole? = nil
         public var turnStartedMs: UInt64?
         /// When the latest turn ended; absent from older computers.
         public var lastTurnEndedMs: UInt64?
@@ -545,7 +551,7 @@ public struct Home: Codable, Hashable, Sendable {
         public var stillRunning: Bool { (running ?? 0) > 0 }
 
         enum CodingKeys: String, CodingKey {
-            case connected, status, standing, question, questions, running, inbox, epoch, update
+            case connected, status, standing, question, questions, running, inbox, epoch, update, role
             case threadID = "thread_id"
             case lastText = "last_text"
             case firstPrompt = "first_prompt"
@@ -629,6 +635,8 @@ public struct Home: Codable, Hashable, Sendable {
             /// Herdr does not say, as Herdr 1 does not, and from older
             /// computers.
             public var job: Job? = nil
+            /// A split agent other than the primary one on the tab.
+            public var agent: DetectedAgent? = nil
             /// Whether this pane runs an agent whose conversation opens as a
             /// read-only chat; absent from older computers.
             public var transcript: Bool? = nil
@@ -701,6 +709,13 @@ public struct Home: Codable, Hashable, Sendable {
 
             /// Whether the computer shows its conversation as a chat.
             public var opensAsChat: Bool { transcript == true && pane != nil }
+        }
+
+        /// A tab's primary agent may change while a sibling chat is open.
+        public func agent(in pane: String) -> DetectedAgent? {
+            if agent?.pane == pane { return agent }
+            guard let split = panes.first(where: { $0.pane == pane })?.agent, split.pane == pane else { return nil }
+            return split
         }
 
         /// The pane a phone opens for the tab's agent: its own, else the

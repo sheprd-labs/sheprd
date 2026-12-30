@@ -36,6 +36,7 @@ fn preempt_on_running_broker_sends_preserving_human_take_over() {
         received_server.lock().unwrap().push(req);
         let reply = WireResponse::ok(Reply::Claimed {
             lease: LeaseInfo {
+                network: Default::default(),
                 lease_id: LeaseId::new("lease-human-1"),
                 machine,
                 owner: sheprd_human_owner(),
@@ -89,6 +90,7 @@ fn preempt_for_delete_holds_lease_until_explicit_release_and_fallback_renews_leg
         received_server.lock().unwrap().push(req1);
         let claimed = WireResponse::ok(Reply::Claimed {
             lease: LeaseInfo {
+                network: Default::default(),
                 lease_id: LeaseId::new("lease-del-1"),
                 machine: "clone-1".into(),
                 owner: sheprd_human_owner(),
@@ -117,6 +119,7 @@ fn preempt_for_delete_holds_lease_until_explicit_release_and_fallback_renews_leg
         received_server.lock().unwrap().push(req3);
         let legacy_claimed = WireResponse::ok(Reply::Claimed {
             lease: LeaseInfo {
+                network: Default::default(),
                 lease_id: LeaseId::new("lease-legacy-1"),
                 machine: "clone-2".into(),
                 owner: sheprd_human_owner(),
@@ -134,6 +137,7 @@ fn preempt_for_delete_holds_lease_until_explicit_release_and_fallback_renews_leg
         received_server.lock().unwrap().push(req4);
         let renewed = WireResponse::ok(Reply::Renewed {
             lease: LeaseInfo {
+                network: Default::default(),
                 lease_id: LeaseId::new("lease-legacy-1"),
                 machine: "clone-2".into(),
                 owner: sheprd_human_owner(),
@@ -279,13 +283,32 @@ fn resolves_bundled_and_standalone_menubar_paths() {
     );
 
     let fake_home = dir.path().join("home");
-    let standalone = fake_home.join("Applications/SheprdVMMenuBar.app");
-    std::fs::create_dir_all(&standalone).unwrap();
     // Ignore global /Applications if present on developer's Mac; check home candidate.
-    if !Path::new("/Applications/SheprdVMMenuBar.app").is_dir() {
-        assert_eq!(
-            standalone_menubar_in(Some(&fake_home), Some(&bundled)).as_deref(),
-            Some(standalone.as_path())
-        );
+    let installed = [STANDALONE_MENUBAR, FORMER_STANDALONE_MENUBAR]
+        .iter()
+        .any(|name| Path::new("/Applications").join(name).is_dir());
+    // A copy under the former name is found until one under the new name is there.
+    for name in [FORMER_STANDALONE_MENUBAR, STANDALONE_MENUBAR] {
+        let standalone = fake_home.join("Applications").join(name);
+        std::fs::create_dir_all(&standalone).unwrap();
+        if !installed {
+            assert_eq!(
+                standalone_menubar_in(Some(&fake_home), Some(&bundled)).as_deref(),
+                Some(standalone.as_path())
+            );
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn host_sharing_is_found_only_inside_this_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("Sheprd.app/Contents/MacOS/sheprd");
+    assert_eq!(host_sharing::bundled_from(&exe), None);
+    let app = dir
+        .path()
+        .join("Sheprd.app/Contents/Helpers/SheprdHostSharing.app");
+    std::fs::create_dir_all(&app).unwrap();
+    assert_eq!(host_sharing::bundled_from(&exe), Some(app));
 }

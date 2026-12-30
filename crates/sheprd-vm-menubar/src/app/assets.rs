@@ -12,7 +12,7 @@ macro_rules! icons {
     };
 }
 
-const ICONS: [(&str, &[u8]); 26] = icons![
+const ICONS: &[(&str, &[u8])] = &icons![
     // keep-sorted start
     "agent-claude",
     "agent-codex",
@@ -21,10 +21,13 @@ const ICONS: [(&str, &[u8]); 26] = icons![
     "agent-gemini",
     "agent-generic",
     "agent-opencode",
+    "camera",
     "close",
+    "collapse",
     "computer",
     "copy",
     "download",
+    "expand",
     "fan-out",
     "hand",
     "library",
@@ -38,8 +41,10 @@ const ICONS: [(&str, &[u8]); 26] = icons![
     "settings",
     "shield",
     "stop",
+    "terminal",
     "trash",
     "user",
+    "zoom",
     // keep-sorted end
 ];
 

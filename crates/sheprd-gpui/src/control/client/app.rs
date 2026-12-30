@@ -96,6 +96,7 @@ pub(super) fn app(command: AppCommand, context: &Context) -> crate::Result<Outpu
     context.act(
         Request::App,
         match command {
+            AppCommand::Start => return super::open::start(),
             AppCommand::Focus => AppOp::Focus,
             AppCommand::Hide => AppOp::Hide,
             AppCommand::Quit => AppOp::Quit,
@@ -149,7 +150,7 @@ pub(super) fn window(command: WindowCommand, context: &Context) -> crate::Result
 
 pub(super) fn ui(command: UiCommand, context: &Context) -> crate::Result<Output> {
     let op = match command {
-        UiCommand::Settings(page) => UiOp::Settings { page },
+        UiCommand::Settings { page, host } => UiOp::Settings { page, host },
         UiCommand::Guide { text, highlight } => UiOp::Guide { text, highlight },
         UiCommand::Traces => UiOp::Traces {},
         UiCommand::TracesFilter(filter) => UiOp::TracesFilter { filter },

@@ -380,6 +380,11 @@ impl<R: FnMut(Update)> Session<R> {
             self.open_history(&id.0, loaded);
         }
         if loaded && !waking {
+            if self.thread.replaying() {
+                self.context.resumed_agent();
+            } else {
+                self.restore_roles();
+            }
             self.thread.seed(&self.transcript.entries);
             if let Some(prompt) = self.thread.first_prompt().map(str::to_owned) {
                 self.keep_started(&prompt);
@@ -429,6 +434,14 @@ impl<R: FnMut(Update)> Session<R> {
             self.config.settings = self.idle.waking.take();
         }
         self.carry_picks(loaded);
+        // Only a matching built-in agent can inherit settings. Filter before
+        // adding this session's own picks, which custom agents can take too.
+        let harness = self.config.harness;
+        self.config.settings = self
+            .config
+            .settings
+            .take()
+            .filter(|settings| harness.is_some_and(|agent| settings.is_for(agent)));
         self.apply_pending_model();
         self.carry_deferred();
         if waking {
@@ -575,6 +588,9 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.commands.keep(&update);
         match &update {
+            wire::SessionUpdate::Notice(notice) if notice.title.contains(project::COMPACTED) => {
+                self.context.compacted();
+            }
             wire::SessionUpdate::AgentMessageChunk(chunk)
                 if project::is_own_chunk(chunk)
                     && let wire::ContentBlock::Text(content) = &chunk.content =>
@@ -865,6 +881,10 @@ impl<R: FnMut(Update)> Session<R> {
             );
             self.thread_changed();
         }
+        self.briefs.automated = self
+            .transcript
+            .turn
+            .is_some_and(|turn| turn.automated && !turn.answered);
         self.emit(Change::Turn { turn: None });
         if matches!(self.transcript.status, Status::Working) {
             self.status(Status::Idle);

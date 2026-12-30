@@ -105,21 +105,37 @@ windows.add(Grant(id: trusted.token, label: "Operator", approval: .hour, access:
 windows.add(Grant(id: observer.token, label: "Observer", approval: .permanent, access: .view))
 precondition(Set(windows.grants.values.map(\.bridgeScope)) == ["temporary-apps:reader", "temporary-control:trusted", "view:observer"])
 windows.begin(now: 0)
-precondition(!windows.endsOnLocalInput)
+precondition(!windows.endsOnLocalInput(moved: false, now: 0))
 precondition(windows.request(reader, now: 1) == .active)
 let told = windows.phoneSession(now: 2)
 precondition(told?["access"] as? String == "apps" && told?["control"] == nil)
-precondition(windows.authorize(reader, for: .apps, now: 2) && !windows.endsOnLocalInput)
+precondition(windows.authorize(reader, for: .apps, now: 2) && !windows.endsOnLocalInput(moved: false, now: 2))
 precondition(!windows.authorize(reader, for: .view, now: 3) && !windows.authorize(reader, for: .control, now: 3))
 windows.release(reader)
 for who in [trusted, observer] {
     precondition(windows.request(who, now: 4) == .active)
     let told = windows.phoneSession(now: 5)
     precondition(told?["control"] as? Bool == (who == trusted) && told?["access"] == nil)
-    precondition(!windows.authorize(who, for: .apps, now: 5) && windows.endsOnLocalInput)
+    precondition(!windows.authorize(who, for: .apps, now: 5) && windows.endsOnLocalInput(moved: true, now: 5))
     windows.release(who)
 }
 print("App window keys see no display and send no input, and survive local typing.")
+
+for (access, stays) in [(Grant.Access.view, true), (.control, false)] {
+    var allowed = SharingPolicy()
+    allowed.add(Grant(id: ask.token, label: "Reviewer", approval: .ask, access: access))
+    allowed.begin(now: 0)
+    precondition(allowed.request(ask, now: 1) == .pending)
+    allowed.decide(ask, allow: true, here: true, now: 2)
+    precondition(allowed.endsOnLocalInput(moved: true, now: 6) != stays)
+    precondition(allowed.endsOnLocalInput(moved: false, now: 6) && allowed.endsOnLocalInput(moved: true, now: 7))
+    // Allowed from the phone, whoever moves the pointer here did not allow it.
+    allowed.release(ask)
+    precondition(allowed.request(ask, now: 3) == .pending)
+    precondition(allowed.review(allowed.requestID, allow: true, now: 3) == ask)
+    precondition(allowed.endsOnLocalInput(moved: true, now: 4))
+}
+print("Moving off the Allow button keeps a viewer, and nothing else does.")
 
 precondition(AppRules.shown("  \n", limit: 5) == nil && AppRules.shown(nil, limit: 5) == nil)
 precondition(AppRules.shown(" abc ", limit: 3) == "abc" && AppRules.shown("abcdef", limit: 3) == "abc…")
@@ -128,3 +144,35 @@ precondition(filter.limit == ElementFilter.most && ElementFilter(limit: -1).limi
 precondition(filter.keeps(role: "button", texts: [nil, "Don't save"]))
 precondition(!filter.keeps(role: "button", texts: ["Cancel"]) && !filter.keeps(role: "Link", texts: ["Save"]))
 print("Text and filters are bounded.")
+
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+defer { try? FileManager.default.removeItem(at: folder) }
+func program(_ path: String) throws -> URL {
+    let file = folder.appendingPathComponent(path)
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    precondition(FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o755]))
+    return file
+}
+let bundled = folder.appendingPathComponent("Sheprd.app/Contents/Helpers/SheprdHostSharing.app")
+let loose = folder.appendingPathComponent("Other.app/Contents/Elsewhere/SheprdHostSharing.app")
+precondition(Bundled.broker(for: bundled) == nil)
+let shared = try program("Sheprd.app/Contents/MacOS/sheprd-machine-broker")
+_ = try program("Other.app/Contents/MacOS/sheprd-machine-broker")
+precondition(Bundled.broker(for: bundled)?.path == shared.path && Bundled.broker(for: loose) == nil)
+let inside = try program("Sheprd.app/Contents/Helpers/SheprdHostSharing.app/Contents/MacOS/sheprd-machine-broker")
+precondition(Bundled.broker(for: bundled)?.path == inside.path)
+print("The broker comes from this app or the Sheprd.app that holds it.")
+
+let opened = Bundled.stamp(of: inside)
+precondition(opened != nil && Bundled.stamp(of: inside) == opened)
+let replacement = try program("Update/sheprd-machine-broker")
+try FileManager.default.removeItem(at: inside)
+precondition(Bundled.stamp(of: inside) == nil && Bundled.stamp(of: nil) == nil)
+try FileManager.default.moveItem(at: replacement, to: inside)
+precondition(Bundled.stamp(of: inside) != nil && Bundled.stamp(of: inside) != opened)
+print("A broker replaced by an update is noticed.")
+
+precondition(Bundled.keys(for: "so.pen.sheprd.host-sharing").lastPathComponent == "so.pen.sheprd.host-sharing")
+precondition(Bundled.keys(for: nil) == Bundled.keys(for: "so.pen.sheprd.host-sharing"))
+precondition(Bundled.keys(for: "so.pen.sheprd.host-sharing.dev") != Bundled.keys(for: nil))
+print("A development build keeps its own keys.")

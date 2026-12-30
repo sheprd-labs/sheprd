@@ -193,12 +193,13 @@ impl Pane {
         self.root().selector()
     }
 
-    /// Child index in `#settings-sections`, accounting for inter-cluster
-    /// divider elements so `scroll_to_item` lands directly on this pane.
-    pub(super) fn nav_item(self) -> usize {
+    /// Child index in `#settings-sections` while it lists `panes`, accounting
+    /// for inter-cluster divider elements so `scroll_to_item` lands directly
+    /// on this pane.
+    pub(super) fn nav_item(self, panes: impl IntoIterator<Item = Self>) -> usize {
         let mut item = 0;
         let mut prev_cluster = None;
-        for &pane in Self::ALL {
+        for pane in panes {
             if let Some(prev) = prev_cluster
                 && prev != pane.cluster()
             {
@@ -228,6 +229,7 @@ pub(super) enum Section {
     StatusBar,
     Indicators,
     Chat,
+    Roles,
     TextShortcuts,
     Code,
     Browser,
@@ -259,6 +261,7 @@ impl Section {
             Self::Vault => "vault",
             Self::ServerDeploy => "server-deploy",
             Self::Tabs => "tabs",
+            Self::Roles => "roles",
             Self::TextShortcuts => "text-shortcuts",
             _ => self
                 .message()
@@ -277,6 +280,7 @@ impl Section {
         Self::StatusBar,
         Self::Indicators,
         Self::Chat,
+        Self::Roles,
         Self::TextShortcuts,
         Self::Code,
         Self::Browser,
@@ -306,7 +310,7 @@ impl Section {
             Self::General => Pane::General,
             Self::Theme | Self::Fonts => Pane::Appearance,
             Self::Sidebar | Self::Tabs | Self::StatusBar | Self::Indicators => Pane::Workspace,
-            Self::Chat | Self::TextShortcuts => Pane::Agents,
+            Self::Chat | Self::Roles | Self::TextShortcuts => Pane::Agents,
             Self::Code | Self::Integrations | Self::Plugins => Pane::Code,
             Self::Browser => Pane::Browser,
             #[cfg(feature = "mcp")]
@@ -352,6 +356,7 @@ impl Section {
             Self::Notifications => "settings-section-notifications",
             Self::Sound => "settings-section-sound",
             Self::Voice => "settings-section-voice",
+            Self::Roles => "settings-roles-section",
             Self::TextShortcuts => "settings-text-shortcuts-section",
             Self::Integrations => "settings-section-integrations",
             Self::Plugins => "settings-section-plugins",
@@ -388,6 +393,7 @@ impl Section {
             Self::Mcp => "settings-lead-mcp",
             Self::Providers => "settings-lead-providers",
             Self::Voice => "settings-voice-lead",
+            Self::Roles => "settings-roles-lead",
             Self::TextShortcuts => "settings-text-shortcuts-lead",
             #[cfg(feature = "cloud")]
             Self::CloudDevices => "settings-lead-cloud-devices",
@@ -420,6 +426,7 @@ impl Section {
             Self::Notifications => "icons/bell.svg",
             Self::Sound => "icons/waveform.svg",
             Self::Voice => "icons/mic.svg",
+            Self::Roles => "icons/hammer.svg",
             Self::TextShortcuts => "icons/note.svg",
             Self::Integrations => "icons/agent-generic.svg",
             Self::Plugins => "icons/plug.svg",
@@ -446,10 +453,5 @@ impl Section {
     /// The page's selector, the same in every language: its message ID.
     pub(super) fn selector(self) -> String {
         self.message().to_owned()
-    }
-
-    /// The owning pane's index in `#settings-sections`.
-    pub(super) fn nav_item(self) -> usize {
-        self.pane().nav_item()
     }
 }

@@ -70,3 +70,23 @@ one run.
   agent-test --display 2560x1440`, applied at its next boot), so videos are
   16:9 with no bars; a display that follows its tab would change shape.
 - Wake and unlock it first (`admin`), and check no other session is using it.
+
+## The Sheprd VM film
+
+A virtual Mac cannot run virtual Macs, so the film on sheprd.org/vm shows the
+real app over sample machines from `demo_broker`:
+
+1. Build it on a Mac with `cargo build --release -p sheprd-machine-broker --example demo_broker`
+   and copy it, with `Sheprd VM.app`, into the recording machine.
+2. Put screenshots, at most 640 pixels wide, in `DIR/frames/MACHINE/*.jpg`, then run `demo_broker DIR`.
+3. Open the app with `open -n -a "Sheprd VM.app" --args --socket DIR/broker.sock
+   --tokens DIR/tokens.json --no-embedded-broker --no-mcp-http`.
+4. Record with `screencapture -v -C -x`. Click the timeline before **Take over**,
+   which moves it.
+5. Put the silent recording at `website/site/assets/shots/sheprd-vm.mp4`, set
+   the lines and their start times in `films/sheprd-vm.json`, then run
+   `python3 scripts/screencast/narrate.py scripts/screencast/films/sheprd-vm.json`.
+   It adds the voice and writes the captions beside the film. It refuses lines
+   that overlap, and can be run again after changing one.
+
+The film is kept in Git LFS.

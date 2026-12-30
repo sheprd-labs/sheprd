@@ -442,7 +442,7 @@ pub(crate) struct SheprdWindow {
     /// Merges agent rail buttons ask for, and their confirmations.
     pub(crate) rail_merge: crate::chat::rail_merge::RailMerge,
     /// Pull requests chat rails name that no checkout's lookup follows.
-    pub(crate) rail_pulls: crate::chat::rail_pulls::RailPulls,
+    pub(crate) rail_pulls: crate::shared_reads::Shared<crate::chat::rail_pulls::RailPulls>,
     /// Who reviews the pull requests chat rails lead with.
     pub(crate) rail_reviewers: crate::chat::rail_reviewers::RailReviewers,
     /// Ctrl-Tab's order: the panes focused on any endpoint, most recent first.
@@ -525,7 +525,7 @@ pub(crate) struct SheprdWindow {
     pub(crate) sidebar_pull_requests_open: std::rc::Rc<std::cell::Cell<f32>>,
     /// The sidebar section's reads of the pull requests it lists, for their
     /// titles and whether they are still open.
-    pub(crate) sidebar_pulls: crate::chat::rail_pulls::RailPulls,
+    pub(crate) sidebar_pulls: crate::shared_reads::Shared<crate::chat::rail_pulls::RailPulls>,
     /// The row each list has scrolled into view, so a new selection is revealed
     /// while the user's own scrolling of an unchanged one is left alone.
     pub(crate) sidebar_revealed: [std::cell::Cell<Option<usize>>; 2],

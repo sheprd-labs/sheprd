@@ -85,6 +85,7 @@ fn zoomed_tab_shows_its_mark_within_its_width(cx: &mut TestAppContext) {
 fn shape(lead: Lead, zoomed: bool) -> TabShape {
     TabShape {
         lead,
+        role: false,
         zoomed,
         muted: false,
         locked: false,
@@ -664,6 +665,8 @@ mod mutes;
 
 /// The curved layout's sliding body and the card it flows into.
 mod curved;
+/// The stepped layout's card, and the sidebar it slides over.
+mod stepped;
 
 /// What an unnamed tab shows with `[tab_labels] agent_title` on.
 mod agent_title;

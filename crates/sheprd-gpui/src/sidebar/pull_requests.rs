@@ -15,6 +15,7 @@ use crate::{
     SheprdWindow,
     browser::{self, Shown},
     pull_request::list,
+    shared_reads::Shared,
 };
 use gpui::App;
 use gpui::Context;
@@ -35,8 +36,8 @@ const READ_EVERY: Duration = Duration::from_secs(300);
 const MAX_FRONTS: usize = 128;
 
 /// The section's reader of pull requests.
-pub(crate) fn reads() -> RailPulls {
-    RailPulls::section(READ_EVERY)
+pub(crate) fn reads() -> Shared<RailPulls> {
+    Shared::new(RailPulls::section(READ_EVERY))
 }
 
 /// The workspace in front and its chat in front, by its pane.

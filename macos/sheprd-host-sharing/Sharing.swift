@@ -29,6 +29,8 @@ final class Sharing: ObservableObject {
             for grant in grants { policy.add(grant) }
             loaded = true
             status = "Sharing is off"
+        } catch let refused as BrokerRefused {
+            if issuer === source { status = refused.reason }
         } catch {
             if issuer === source { status = "Could not read saved keys. Sharing is off." }
         }
@@ -86,6 +88,7 @@ final class Sharing: ObservableObject {
         key = nil
     }
     private var issuer = Issuer()
+    private let openedWith = Bundled.stamp(of: Bundled.broker(for: Bundle.main.bundleURL))
     private var process: Process?
     private var lastFrame: (Principal, Geometry)?
     private var cancellation = InputGate()
@@ -116,7 +119,7 @@ final class Sharing: ObservableObject {
     private func monitorLocalInput() -> Bool {
         guard let mask = Takeover.mask(accessibility: AXIsProcessTrusted()) else { return false }
         let handle: (NSEvent) -> Void = { [weak self] event in
-            guard let self, self.policy.endsOnLocalInput,
+            guard let self, self.policy.endsOnLocalInput(moved: event.type == .mouseMoved, now: self.now),
                   Takeover.isLocal(source: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID)) else { return }
             self.stop("Stopped on local input")
         }
@@ -232,13 +235,18 @@ final class Sharing: ObservableObject {
     func decide(_ who: Principal, allow: Bool) {
         guard unlocked(), policy.pending == who else { return }
         if !allow { revoke(who.token); return }
-        policy.decide(who, allow: true, now: now)
+        policy.decide(who, allow: true, here: true, now: now)
         if policy.running { updateIndicator() }
         else { stop("Sharing expired") }
     }
 
     func start() {
         guard loaded, revoking.isEmpty, !busy, process == nil, !policy.grants.isEmpty, key == nil, unlocked() else { return }
+        // The broker talks to this app in a private protocol of its release.
+        guard Bundled.stamp(of: Bundled.broker(for: Bundle.main.bundleURL)) == openedWith else {
+            status = "Sheprd was updated. Quit and reopen this app to share."
+            return
+        }
         guard CGPreflightScreenCaptureAccess() else {
             status = "Allow Screen Recording and reopen the app"
             CGRequestScreenCaptureAccess()
@@ -359,7 +367,7 @@ final class Sharing: ObservableObject {
             guard process === child else { return denied }
             return ["ok": true]
         } catch {
-            return ["ok": false, "message": "Mac unavailable. Check permissions and refresh the screenshot."]
+            return ["ok": false, "failed": true, "message": "Mac unavailable. Check permissions and refresh the screenshot."]
         }
     }
 }
@@ -375,9 +383,9 @@ private func appWindows(_ op: String, _ action: [String: Any]) async -> [String:
                                    limit: action["limit"] as? Int)
         return try await Task.detached { try readWindow(window, filter: filter) }.value
     } catch Refusal.invalid(let reason), Refusal.failed(let reason) {
-        return ["ok": false, "message": reason]
+        return ["ok": false, "failed": true, "message": reason]
     } catch {
-        return ["ok": false, "message": "This window can't be read now."]
+        return ["ok": false, "failed": true, "message": "This window can't be read now."]
     }
 }
 

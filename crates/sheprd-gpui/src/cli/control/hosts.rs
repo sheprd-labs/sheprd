@@ -7,9 +7,14 @@ pub enum PrCommand {
     Status,
     Checks,
     Comments,
+    Description,
     Open,
     Create,
     Quota,
+    /// What this computer's programs asked of GitHub in the last hours.
+    Calls {
+        hours: usize,
+    },
     /// Open the merge dialog, which the user confirms.
     Merge,
     /// Open the merge queue confirmation.
@@ -134,9 +139,13 @@ pub(super) fn pr(args: &mut Args) -> Result<PrCommand, CliError> {
         Some("status") => PrCommand::Status,
         Some("checks") => PrCommand::Checks,
         Some("comments") => PrCommand::Comments,
+        Some("description") => PrCommand::Description,
         Some("open") => PrCommand::Open,
         Some("create") => PrCommand::Create,
         Some("quota") => PrCommand::Quota,
+        Some("calls") => PrCommand::Calls {
+            hours: args.number("--hours", 1..=168)?.unwrap_or(1),
+        },
         Some("merge") => PrCommand::Merge,
         Some("queue") => {
             let Some(change) = args.verb() else {

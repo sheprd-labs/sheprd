@@ -100,7 +100,7 @@ fn changed_checks_redraw_the_cached_sidebar(cx: &mut TestAppContext) {
     read.title = "Change 102".into();
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.finish_read(Reader::Sidebar, &url(102), Some(read));
+            view.finish_read(Reader::Sidebar, Key::new(&url(102), "mona"), Some(read));
             view.follow_pull_requests(cx);
         });
         window.draw(cx).clear(cx);

@@ -27,7 +27,7 @@ done
 
 [[ -s $agent_disk && ! -L $agent_disk ]] || fail "Regular disk file required: $agent_disk"
 
-out=$(cd -- "$output_dir" && pwd)/SheprdVMMenuBar.app
+out="$(cd -- "$output_dir" && pwd)/Sheprd VM.app"
 new_output "$out"
 
 tmp=$(mktemp -d "${out%/*}/.sheprd-vm-menubar.XXXXXX")
@@ -35,9 +35,9 @@ trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-app=$tmp/SheprdVMMenuBar.app
-vm=$app/Contents/Helpers/SheprdVM.app
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$vm/Contents/MacOS"
+app="$tmp/Sheprd VM.app"
+vm="$app/Contents/Helpers/SheprdVM.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$vm/Contents/MacOS" "$vm/Contents/Resources"
 
 cp "$menubar_bin" "$app/Contents/MacOS/sheprd-vm-menubar"
 cp "$broker_bin" "$app/Contents/MacOS/sheprd-machine-broker"
@@ -78,7 +78,8 @@ plutil -replace CFBundleShortVersionString -string "$version" "$vm/Contents/Info
 plutil -replace CFBundleVersion -string "$version" "$vm/Contents/Info.plist"
 plutil -lint "$vm/Contents/Info.plist" >/dev/null
 
-cp "$release_root/LICENSE" "$release_root/NOTICE" "$release_root/assets/icons/Sheprd.icns" "$app/Contents/Resources/"
+cp "$release_root/LICENSE" "$release_root/NOTICE" "$release_root/assets/icons/SheprdVM.icns" "$app/Contents/Resources/"
+cp "$release_root/assets/icons/SheprdVM.icns" "$vm/Contents/Resources/"
 cp "$agent_disk" "$app/Contents/Resources/MachineAgent.img"
 
 if [[ $ad_hoc_sign == 1 ]]; then

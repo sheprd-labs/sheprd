@@ -1,28 +1,63 @@
 # Sheprd on Moonframe
 
-Sheprd opens the classic window by default on every platform. Releases include
-the [Moonframe](https://moonframe.dev) beta. To try it, turn on **Settings >
-General > Moonframe window (beta)** and restart Sheprd, or set
-`moonframe_window = true` under `[features]` in your configuration.
+On macOS and Linux Sheprd opens in a window laid out by
+[Moonframe](https://moonframe.dev). On Windows it opens the classic window,
+until Moonframe keeps its files in the user's profile there (see
+[Windows](#windows)).
 
 ## Choosing a window
 
-A plain launch follows your setting. For a single launch, use
-`SHEPRD_MOONFRAME=1 sheprd` for Moonframe or `sheprd --classic` for the classic
-window. On macOS, holding ⌥ Option during a normal launch opens the other
-window once. Commands and launches with `--socket` or `--session` keep their
-usual behavior.
+A plain launch follows **Settings > Labs > Moonframe window**
+(`moonframe_window` under `[features]` in your configuration), read as Sheprd
+starts. To keep the classic window, turn it off or set
+`moonframe_window = false`.
 
-On Windows, Moonframe needs `HOME` or the XDG variables to persist its files
-and window placement across launches.
+For a single launch, use `sheprd --classic` for the classic window or
+`SHEPRD_MOONFRAME=1 sheprd` for Moonframe. On macOS, holding ⌥ Option during a
+normal launch opens the other window once. Launches with `--socket` or
+`--session`, and the demo, always open the classic window. On Linux and Windows, a link that
+starts Sheprd opens the window you keep.
 
-The two windows keep their window state apart while sharing Sheprd's settings
-in `~/.config/sheprd` (migrated automatically from `~/.config/herdr`). The
-classic window's log and saved tabs stay under `herdr`; Moonframe keeps its
-copies of the layout's files in `~/.config/sheprd`, `~/.cache/sheprd` (the
-layout written out to run), and `~/.local/state/sheprd` (where the window was,
-and each mod's state). Both read the same settings file and talk to the same
-daemon.
+## Coming from the classic window
+
+Both windows read the same settings file (`~/.config/sheprd`, migrated
+automatically from `~/.config/herdr`), talk to the same daemon, and share
+Sheprd's own state: saved tabs and drafts, the sidebar's width, the device order,
+groups and what is folded. Three things are the Moonframe window's own:
+
+| What | On the first launch |
+| --- | --- |
+| Where the window is, in `~/.local/state/sheprd/window.json` | It opens where the classic window was. After that each window keeps its own place |
+| The rule between the workspaces and the agents | It starts where the classic window had it, until you drag it here. A double click shares the height evenly |
+| Windows opened with New Window | They come back beside the main one, as classic windows. The classic window's place stays first in its own file |
+
+Moonframe also keeps your copies of the layout's files in `~/.config/sheprd`,
+the layout written out to run in `~/.cache/sheprd`, and each mod's state in
+`~/.local/state/sheprd`.
+
+## When a copy of the layout is broken
+
+- A copy that does not load is left out: the window shows the shipped file and
+  names the problem in its corner.
+- A mod that fails shows its problem in its own place, and the rest works.
+- A `main.luau` or component of yours that keeps the whole window from being
+  drawn opens the classic window instead, which says so. Sheprd checks this
+  before the window opens, only when you have such a copy, with
+  `sheprd --check`; that takes about half a second.
+
+`sheprd --classic` opens a window that reads none of these files, whatever
+state they are in.
+
+## Windows
+
+Moonframe finds its folders through `HOME` or the XDG variables, which Windows
+does not set for the apps it starts. Without them it uses a new temporary folder
+each time, so your copies are not read, and the window's place and mods' state
+are lost when Sheprd quits. Setting the variables from Sheprd is no way around
+it: every terminal and tool it starts would inherit them and look for its own
+files elsewhere. Moonframe has to take the folders from the app. Until then
+`moonframe_window` is off by default on Windows, and turning it on works with
+those limits.
 
 ## Builds
 
@@ -36,8 +71,10 @@ adds the layout editor button, worktree details toggle, and chat turn timeline
 to the Moonframe window (`moonframe_tools = true` under `[features]`).
 **Settings > Labs > Moonframe layouts** shows the top-right layout switcher and
 allows custom split-tree layouts and merged cross-host spaces
-(`moonframe_layouts` under `[features]`; it follows `moonframe_window` unless
-set). Hosts stay separate until `[sidebar] merge_hosts` or **Host grouping**, in
+(`moonframe_layouts` under `[features]`). It is off by default, so the window
+looks as the classic one does, and on in a configuration that sets
+`moonframe_window = true` without it.
+Hosts stay separate until `[sidebar] merge_hosts` or **Host grouping**, in
 the menu under the left pane's **Workspaces** title, joins them. The Developer menu and Inspect Element are available in Moonframe
 with either setting.
 
@@ -61,7 +98,7 @@ The window layout is defined in `crates/sheprd-gpui/moonframe/app`:
 | `mods/crumbs/main.luau` | The space shown, named in the Agent View's header as project › space with its pull request. The space opens a card with its branch, computer, changes and agents; the project opens a searchable list of spaces. Generated names drop their `worktree/` folder, and a long name is cut in its middle. While the agent list shows, this header sits over the list and the tabs share its row, until the panes are rearranged |
 | `mods/devices/main.luau` | The device picker at the left pane's foot, and the sheet it opens: the agents' activity, every device and the unfolded one's sessions, and Add Device |
 | `mods/details/main.luau` | The optional worktree details pane, opened from the title bar with Moonframe tools enabled |
-| `mods/turns/main.luau` | The optional chat turn timeline in the left gutter, with Moonframe tools enabled, always shown once a prompt is sent (smaller ticks when the gutter is narrow): a tight stack of ticks in the gutter's middle, one per prompt, the prompt and the start of its reply on the card under the pointer, the turn being read marked, and a click back to a prompt. The shell floats it where Sheprd laid the gutter out |
+| `mods/turns/main.luau` | The optional chat turn timeline in the left gutter, with Moonframe tools enabled, always shown once a prompt is sent (smaller ticks when the gutter is narrow): a tight stack of ticks in the gutter's middle, one per prompt, what was typed on the card under the pointer, the turn being read marked, and a click back to a prompt. The shell floats it where Sheprd laid the gutter out |
 | `mods/build/main.luau` | Hosts the shared worktree build strip with its branch and pull request link |
 | `mods/new_worktree/main.luau` | All five tabs share a native New worktree window. The mod subscribes to `provider/sheprd_new_worktree` and opens its window through `app:window`. The `worktree_window` view reports native closes for the current session. New shows the two-column form. Existing, Branch, PR and Issues mount Sheprd’s search and results in the `worktree_listing` region. Picking a result prefills the form for review. Back returns to the filtered list. Only Create or Open starts work |
 | `mods/status/main.luau` | Hosts the classic status bar with `region = "status"`, including the version and update button, configured controls, and mod items |
@@ -78,10 +115,9 @@ places `full_header` across both columns. With tabs in the title bar, the
 `titlebar` region fills the room at the end of the tab strip. Existing layouts
 using `region = "main"` keep their built-in standalone header.
 
-Folded rails, the Devices layout, nested agents, sidebar mods and the hidden
-device-footer layout use the whole `sidebar` region, including its own
-controls and resize edges. The `devices` region uses the same picker as
-Classic. Custom Luau pickers can still open their own sheet using
+Folded rails, the Devices layout, nested agents and sidebar mods use the whole
+`sidebar` region, including its own controls and resize edges. The `devices` region uses
+the same picker as Classic. Custom Luau pickers can still open their own sheet using
 `device_picker` and the existing provider actions. Copied mods can continue drawing their own rows from the published workspace and agent data.
 
 The terminals keep the keyboard: they take it when the window opens
@@ -243,7 +279,7 @@ terminals or chats.
 | `device_picker` | The device picker: `footer` (`label`, `initials` beside the activity bar, `hosts`, `connected`, `adding`, `settings` (its tooltip, without the bar), `aria`, `shown`, `width`), `online` and `wash` (the connected dot's and the current line's colors), `open`, and while open `sheet`: `activity` (`heading`, `overview`, `working`, `blocked`, `bars` of `working` and `blocked`, or `false` before a step was seen, and their `peak`), `heading`, `hint`, `selected` (the line the keys are on), `lines` (each `kind`: `all`, `device`, `session`, `add`, `note` or `error`; the lines the keys reach have `ordinal`, `key`, `label`, `detail`, `checked`, `enabled`, and `online`, a device its session `chip` (`word`, `session`, `open`, `hint`), a session `delete` (whether it can be deleted now); a note or error its `text`), and `adding` (cloud machines still being added) |
 | `moonframe_tools` | Whether the stock layout shows the editor, worktree details control and chat turn timeline |
 | `build` | The worktree a build came from: `worktree`, `branch`, `pr` |
-| `chat_turns` | The turns of the chat on screen (Herdr's focused pane when several are), or `null` while Moonframe tools are off, none shows, or no prompt has been sent yet. Its gutter is the room its reading column (`[chat] max_width`) leaves on the left, never under 32 pixels: the column narrows to leave that much, and the mod draws smaller ticks, without a card, in a gutter that narrow: `pane`; `left`, `top`, `width`, `height`, where the ticks go in the `main` region's coordinates: the gutter's width, and a stack only as tall as the ticks need at `spacing` points apart, in the gutter's middle (`spacing` shrinks from 14 to 6 as prompts add up, to keep the stack within 60% of the gutter, and past that the timeline scrolls), since the timeline spreads its ticks over the height it gets; `entries`, each prompt's `id` (its entry), `label`, which starts with its number among all the prompts (`3/340 · `) once their total is known, and the start of its reply as `summary`, once there is one. Prompts too old to be loaded are listed too, as the chat program names them; past 1,000 prompts, the first and the newest. A marker follows the first when prompts are left out or were deleted to bound the saved conversation: an entry with a `day`, which draws its tick longer, saying how many; a click on it goes to the newest left out, or past the deleted ones. `total` is how many prompts there are in all, when known, and `deleted` whether some are gone. And `selected`, the turn being read, or the one the chat is paging back to. When `interactive` is true, the desktop draws the [interactive ruler](rich-chat.md#chat-timeline-and-worktree-history) in the gutter and the layout skips the turns mod |
+| `chat_turns` | The turns of the chat on screen (Herdr's focused pane when several are), or `null` while Moonframe tools are off, none shows, or no prompt has been sent yet. Its gutter is the room its reading column (`[chat] max_width`) leaves on the left, never under 32 pixels: the column narrows to leave that much, and the mod draws smaller ticks, without a card, in a gutter that narrow: `pane`; `left`, `top`, `width`, `height`, where the ticks go in the `main` region's coordinates: the gutter's width, and a box in the gutter's middle tall enough for the card, with `inset` above and below the ticks, so they stay `spacing` points apart (`spacing` shrinks from 14 to 6 as prompts add up, to keep the stack within 60% of the gutter, and past that the timeline scrolls), since the timeline spreads its ticks over the rest of the height; `lines`, how many lines of prompt the card shows; `entries`, each prompt's `id` (its entry), `label`, its number among all the prompts (`3/340`) once their total is known and there are several, else “You”, and the start of what was typed as `summary`. Prompts too old to be loaded are listed too, as the chat program names them; past 1,000 prompts, the first and the newest. A marker follows the first when prompts are left out or were deleted to bound the saved conversation: an entry with a `day`, which draws its tick longer, saying how many; a click on it goes to the newest left out, or past the deleted ones. `total` is how many prompts there are in all, when known, and `deleted` whether some are gone. And `selected`, the turn being read, or the one the chat is paging back to. When `interactive` is true, the desktop draws the [interactive ruler](rich-chat.md#chat-timeline-and-worktree-history) in the gutter and the layout skips the turns mod |
 | `workspaces` | The selected device's, folded or not, in the sidebar's order: `id`, `number`, `label`, `branch`, `repo`, `repo_key`, `repo_tile` (initials and colors when repository icons are enabled), `linked`, `child` (shown under its checkout), `focused`, `agent_status`, `ahead`, `behind`, `added`, `removed`, `dirty`, `pr`, `pr_color` (the number's color for its state) |
 | `agents` | In Sheprd's sort: `name`, `kind` (`claude`, `codex`, ...), `status`, `state` (the status's word, when the agent's integration shows one), `title`, `pane`, `pane_name`, `workspace`, `workspace_label`, `tab`, `focused`, `unread` (a reply no one read), `drafted` (its chat holds a draft not sent) |
 | `agent_sort` | `grouped` or `priority` |
@@ -306,7 +342,7 @@ Send a message with `to = "provider:sheprd"`:
 | `{ device_line = ordinal, key = key, how = "choose" }` | Picks a picker line: a device (with Cmd, Ctrl elsewhere, listed too or no longer, the sheet left open), a session, or Add Device. `how = "sessions"` unfolds a device's sessions or folds them, `how = "delete"` asks to delete a session. A line whose `key` no longer matches its `ordinal` is left alone |
 | `{ chat_turn = pane, revision = id }` | Scrolls the chat in `pane` back to the prompt `id`, as the revision timeline sends it with `select = { chat_turn = pane }`. One not loaded yet is paged back to, unless the user scrolls away meanwhile. A prompt the chat no longer has is left alone |
 | `{ device_key = key }` | A key the open picker took (`up`, `down`, `left`, `right`, `enter`, `backspace`, `delete`, `escape`), as Sheprd's own picker reads it |
-| `{ devices_overview = true }` | Opens the Devices overview, as the picker's activity card does |
+| `{ devices_overview = true }` | Opens the Devices overview in Usage > Machines, as the picker's activity card does |
 | `{ new_worktree = what, ... }` | Edits the open New worktree window using `name`, `branch` and `prompt` with the text as `value`; `host` with its `id`; `sandbox` and `base` with a row's `index`; `backend` and `landing` with a `key` from the state; `tab` with a tab's `key` (sending the current tab from a review returns to its results); `more_hosts`, `base_list`, `submit` and `cancel` alone |
 | `{ usage = id }`, `{ usage_refresh = true }` | Opens a usage provider's panel above the status bar, or reads usage again |
 

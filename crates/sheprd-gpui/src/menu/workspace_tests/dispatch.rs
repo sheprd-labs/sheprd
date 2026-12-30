@@ -1,8 +1,10 @@
 use super::*;
 
 /// A window on a scriptable local daemon showing `snapshot(7)`, with a
-/// second connected host, "Box", that has the same repository open.
+/// second connected host, "Box", that has the same repository open. Both
+/// make checkouts in Herdr 1.
 fn two_hosts(view: &mut SheprdWindow) {
+    view.choose_herdr_1_for_test();
     let snapshot = std::sync::Arc::make_mut(view.live.snapshot.as_mut().unwrap());
     snapshot.workspaces = sidebar::layout_tests::snapshot(7).workspaces;
     view.live.status = crate::state::ConnectionStatus::Connected;
@@ -390,7 +392,10 @@ fn dispatched_worktree_chat_waits_for_its_herdr_1_pane_and_rejects_a_changed_rou
                 checkout: Some(setup_for("ssh:box", "w3", std::time::Instant::now()).checkout),
             };
             let mut job = Job::finished("Box", "app", Ok(Dispatched::Herdr1(created)));
-            job.launch = Some(Launch::new(&picker));
+            job.launch = Some(Launch::new(
+                &picker,
+                crate::menu::worktree_backend::Backend::CORE,
+            ));
             view.dispatch_job = Some(job);
             view.poll_dispatch(window, cx);
             let now = std::time::Instant::now();

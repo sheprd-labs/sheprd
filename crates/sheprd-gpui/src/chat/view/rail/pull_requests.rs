@@ -6,7 +6,7 @@ use super::{Heading, LINE, chat_section_rows};
 use crate::{
     SheprdWindow,
     automations::{WebhookLink, ago, unix_now},
-    chat::{Surface, chats::ChatPane, rail_folds::RailSection},
+    chat::{Surface, chats::ChatPane, pr_descriptions, rail_folds::RailSection},
     i18n::fl,
     pull_request::{Tone, list::Look},
 };
@@ -208,6 +208,25 @@ impl SheprdWindow {
         )
     }
 
+    /// What a click on the row of the pull request at `url` does in the right
+    /// pane of the chat in `pane`: opens its description over the chat. One
+    /// that is not the branch's `own` opens here once it was read; until then
+    /// its page does.
+    pub(crate) fn read_chat_pull_request(
+        &mut self,
+        pane: &str,
+        url: &str,
+        own: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if own || pr_descriptions::here(url, cx) {
+            self.open_pr_description(pane, url, window, cx);
+        } else {
+            cx.open_url(url);
+        }
+    }
+
     pub(super) fn render_chat_rail_pull_requests(
         &self,
         chat: &ChatPane,
@@ -222,24 +241,29 @@ impl SheprdWindow {
         let lead = own
             .filter(|_| !self.github_signed_out())
             .and_then(|own| self.rail_pull_request(&own.url));
-        // Folded, the section still says where the branch's own one stands.
-        let step = lead
-            .as_deref()
-            .filter(|_| {
-                !self
-                    .chat_rail_fold(chat, RailSection::PullRequests)
-                    .is_open()
-            })
-            .map(|pr| {
-                let reviewers = self.rail_reviewers.get(&pr.url);
-                super::verdict::Verdict::of(pr, reviewers).headline()
-            });
+        let folded = lead.as_deref().filter(|_| {
+            !self
+                .chat_rail_fold(chat, RailSection::PullRequests)
+                .is_open()
+        });
+        // Folded, the section still stops what runs, or says where the
+        // branch's own one stands: there is no room for both.
+        let stop = folded
+            .filter(|pr| self.prs_ready_runs(chat, pr))
+            .map(|_| self.render_prs_ready_stop(chat, "chat-rail-ready-stop-folded", cx));
+        let step = folded.filter(|_| stop.is_none()).map(|pr| {
+            let reviewers = self.reviewers_for(&pr.url);
+            super::verdict::Verdict::of(pr, &reviewers).headline()
+        });
+        let summary = own.and_then(|own| self.render_rail_description_lead(chat, &own.url, cx));
         let freshness = own.and_then(|own| self.render_rail_pull_freshness(&own.repo));
-        let details = (lead.is_some() || freshness.is_some()).then(|| {
+        let any = summary.is_some() || lead.is_some() || freshness.is_some();
+        let details = any.then(|| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
+                .children(summary)
                 .children(
                     lead.as_deref()
                         .map(|pr| self.render_chat_rail_status(chat, pr, 0, cx)),
@@ -248,12 +272,14 @@ impl SheprdWindow {
                 .into_any_element()
         });
         // Enough for the status with every check and reviewer it can list.
-        let status_rows = if lead.is_some() { 24. } else { 0. };
+        // The description's first lines come with it.
+        let status_rows = if lead.is_some() { 28. } else { 0. };
         let look = Look {
             name: "chat-rail-pull-request",
             text: self.chat_small_text(),
             row_padding: px(2.),
             gap: px(8.),
+            reads_over: Some(&chat.target.pane_id),
         };
         let body = self
             .render_pull_request_list(&list, look, details, cx)
@@ -263,7 +289,7 @@ impl SheprdWindow {
             RailSection::PullRequests,
             Heading {
                 badge_color: rgb(self.theme.muted),
-                action: None,
+                action: stop,
                 below_header: None,
                 full: chat_section_rows(count) * LINE * 2.5 + status_rows * LINE,
                 step,

@@ -18,6 +18,9 @@ final class HomeRowContent {
     struct Face: Equatable {
         var title: String
         var unread: Bool
+        /// What the agent acts as: a badge before the title, its name
+        /// before the preview.
+        var role: AgentRole?
         var boldTitle: Bool? = nil
         /// The unread marker, colored by status.
         var rail: Home.AgentStatus?
@@ -46,6 +49,14 @@ final class HomeRowContent {
         /// The title and preview are an agent's Markdown (`RowMarkdown`),
         /// not a terminal's screen.
         var markdown = false
+        /// A line under its caller's row, not a row of its own.
+        var nested: Nested?
+    }
+
+    /// How a line under a caller's row joins the ones around it.
+    struct Nested: Equatable {
+        /// Another line follows, so the connector runs on.
+        var continues: Bool
     }
 
     enum Trailing: Equatable {
@@ -115,6 +126,8 @@ final class HomeRowContent {
     let summarize: PaneKey?
     /// A chat waiting on a question, drawn as `AnswerCard` instead.
     let card: ChatItem?
+    /// The caller whose folded workers a tap shows or hides.
+    let folds: String?
 
     private var strings: (style: ObjectIdentifier, title: NSAttributedString, detail: NSAttributedString, place: NSAttributedString)?
     private var measured: (key: LayoutKey, layout: HomeRowLayout)?
@@ -122,7 +135,7 @@ final class HomeRowContent {
 
     init(
         id: String, face: Face, status: Home.AgentStatus, route: Route?, read: ReadTarget?, favorite: FavoriteTarget?,
-        close: CloseTarget?, summarize: PaneKey?, card: ChatItem?
+        close: CloseTarget?, summarize: PaneKey?, card: ChatItem?, folds: String? = nil
     ) {
         self.id = id
         self.face = face
@@ -133,6 +146,7 @@ final class HomeRowContent {
         self.close = close
         self.summarize = summarize
         self.card = card
+        self.folds = folds
     }
 
     /// Whether `other` draws as this does and offers the same.
@@ -172,7 +186,7 @@ final class HomeRowContent {
         }
         let tags = item.workspace.rowLabels(agent: item.chat.labels)
         var face = Face(
-            title: title, unread: item.unread, rail: (line.rail ?? .idle).unreadRail(unread: item.unread),
+            title: title, unread: item.unread, role: item.chat.summary?.role, rail: (line.rail ?? .idle).unreadRail(unread: item.unread),
             dashedRail: item.unread && line.dashedRail, line: line,
             drafted: item.drafted, trailing: trailing, update: RowText.update(of: item), symbol: symbol, detail: detail, place: place,
             hostname: item.computer.name, offline: offline, detailPrimary: item.unread, pill: pill, tags: tags, markdown: true
@@ -211,10 +225,11 @@ final class HomeRowContent {
     }
 
     /// Use the final layout so VoiceOver follows edited text and omitted footer slots.
-    private static func spoken(_ face: Face, status: String?, lastAnswer: Date?) -> String {
+    static func spoken(_ face: Face, status: String?, lastAnswer: Date?) -> String {
         var words: [String] = []
         if face.unread { words.append(String(localized: "Unread")) }
         words.append(face.markdown ? RowMarkdown.plain(face.title) : face.title)
+        if let role = face.role { words.append(role.name) }
         if let status { words.append(status) }
         if face.drafted { words.append(String(localized: "Draft not sent")) }
         if case .time = face.trailing, let lastAnswer {
@@ -239,17 +254,38 @@ final class HomeRowContent {
     /// The title, preview, and footer place as the row's labels draw them in `style`.
     func text(_ style: HomeRowStyle) -> (title: NSAttributedString, detail: NSAttributedString, place: NSAttributedString) {
         if let strings, strings.style == ObjectIdentifier(style) { return (strings.title, strings.detail, strings.place) }
+        if face.nested != nil {
+            let title = RowMarkdownText.attributed(face.title, font: style.detail, color: route == nil ? .secondaryLabel : .label.withAlphaComponent(0.78))
+            strings = (ObjectIdentifier(style), title, NSAttributedString(), NSAttributedString())
+            return (title, NSAttributedString(), NSAttributedString())
+        }
         let titleFont = (face.boldTitle ?? face.unread) ? style.titleBold : style.title
-        let title = face.markdown
+        var title: NSAttributedString = face.markdown
             ? RowMarkdownText.attributed(face.title, font: titleFont, color: .label)
             : NSAttributedString(string: face.title, attributes: [.font: titleFont, .foregroundColor: UIColor.label])
+        if let role = face.role {
+            // Within the line's own height, so the row stays as tall.
+            let side = ceil(titleFont.lineHeight * 0.88)
+            let badge = NSTextAttachment(image: style.art.role(role, side: side))
+            badge.bounds = CGRect(x: 0, y: (titleFont.capHeight - side) / 2, width: side, height: side)
+            let led = NSMutableAttributedString(attachment: badge)
+            led.append(NSAttributedString(string: " "))
+            led.addAttributes([.font: titleFont], range: NSRange(location: 0, length: led.length))
+            led.append(title)
+            title = led
+        }
         let color: UIColor = face.detailPrimary ? .label : .secondaryLabel
         let detailBase: [NSAttributedString.Key: Any] = [.font: style.detail, .foregroundColor: color]
         let detail = NSMutableAttributedString()
+        if let role = face.role {
+            detail.append(NSAttributedString(string: role.name, attributes: [.font: style.detail, .foregroundColor: UIColor(role.ink)]))
+            detail.append(NSAttributedString(string: " · ", attributes: detailBase))
+        }
         if let symbol = face.symbol, let image = style.art.symbol(symbol, font: style.detail) {
+            let start = detail.length
             detail.append(NSAttributedString(attachment: NSTextAttachment(image: image.withTintColor(color))))
             detail.append(NSAttributedString(string: " ", attributes: detailBase))
-            detail.addAttributes([.font: style.detail], range: NSRange(location: 0, length: detail.length))
+            detail.addAttributes([.font: style.detail], range: NSRange(location: start, length: detail.length - start))
         }
         detail.append(face.markdown
             ? RowMarkdownText.attributed(face.detail, font: style.detail, color: color)
@@ -339,6 +375,8 @@ struct HomeRowLayout {
     var button = CGRect.zero
     /// The centered disclosure chevron.
     var accessory = CGRect.zero
+    /// From the caller's row above to the start of a nested line.
+    var connector = CGRect.zero
     /// Where the separator under the row starts: under the text.
     var separator: CGFloat = 0
 
@@ -352,6 +390,10 @@ struct HomeRowLayout {
         let right = accessoryX - HomeRowStyle.chevronGap
         let available = max(right - textX, 0)
         separator = textX
+        if face.nested != nil {
+            nest(face, style: style, leading: leading, right: right)
+            return
+        }
 
         // Only a chat can show a separate last-answer time beside the title.
         var used: CGFloat = 0
@@ -455,6 +497,34 @@ struct HomeRowLayout {
         accessory = CGRect(origin: CGPoint(x: accessoryX, y: (height - chevronSize.height) / 2), size: chevronSize)
     }
 
+    /// One line: the connector, the title, and the status, which keeps to
+    /// `nestedStatusShare` of the width so the title always shows.
+    @MainActor
+    private mutating func nest(_ face: HomeRowContent.Face, style: HomeRowStyle, leading: CGFloat, right: CGFloat) {
+        let lineHeight = ceil(style.detail.lineHeight)
+        height = max(HomeRowStyle.minimumHeight, lineHeight + HomeRowStyle.verticalPadding * 2)
+        let middle = height / 2
+        connector = CGRect(x: leading + Self.connectorInset, y: 0, width: Self.connectorWidth, height: height)
+        let x = connector.maxX + HomeRowStyle.itemGap
+        var end = right
+        if let line = face.line {
+            let widest = max(right - x, 0) * Self.nestedStatusShare
+            let width = min(HomeRowFooter.wordsWidth(line, style.status), widest)
+            let wordsHeight = ceil(style.status.lineHeight)
+            status = CGRect(x: right - width, y: round(middle - wordsHeight / 2), width: width, height: wordsHeight)
+            glyph = CGRect(
+                x: status.minX - HomeRowStyle.glyphGap - style.glyphSide, y: round(middle - style.glyphSide / 2),
+                width: style.glyphSide, height: style.glyphSide
+            )
+            end = glyph.minX - HomeRowStyle.chevronGap
+        }
+        title = CGRect(x: x, y: round(middle - lineHeight / 2), width: max(end - x, 0), height: lineHeight)
+    }
+
+    static let connectorInset: CGFloat = 5
+    static let connectorWidth: CGFloat = 11
+    private static let nestedStatusShare: CGFloat = 0.6
+
     static let pillVertical: CGFloat = 2
 
     @MainActor
@@ -537,7 +607,7 @@ private struct HomeRowFooter {
     }
 
     /// Reserve changes of unit so a ticking clock never changes row height.
-    private static func wordsWidth(_ line: ChatStatusLine, _ font: UIFont) -> CGFloat {
+    static func wordsWidth(_ line: ChatStatusLine, _ font: UIFont) -> CGFloat {
         let now = Date.now
         var width = TextMeasure.width(line.text(at: now), font: font)
         switch line.clock {

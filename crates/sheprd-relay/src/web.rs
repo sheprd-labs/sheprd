@@ -293,7 +293,10 @@ async fn card(
         StatusCode::OK,
         [
             ("content-type", "image/png"),
-            ("cache-control", "public, max-age=300"),
+            // No shared or CDN caching: a card renders real (filtered)
+            // conversation text, so a copy must not outlive the share in a
+            // proxy or a link unfurler's cache.
+            ("cache-control", "no-store"),
             ("x-content-type-options", "nosniff"),
             ("content-security-policy", "default-src 'none'"),
         ],
@@ -403,6 +406,7 @@ async fn info(State(shared): State<Shared>) -> Json<ServerInfo> {
             listen_token: shared.hub.access.requires_token(),
             protocol: PROTOCOL,
             quic: shared.quic.clone(),
+            refusal_notices: shared.quic.is_some(),
             // The major and minor version only: enough for a client to tell
             // what it talks to, not an exact build to look up flaws for.
             version: concat!(

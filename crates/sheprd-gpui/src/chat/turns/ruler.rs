@@ -25,11 +25,9 @@ impl SheprdWindow {
         chat: &ChatPane,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let history = self
-            .chat_turns
-            .history
-            .clone()
-            .filter(|_| self.chat_ruler() && self.has_turn_history(chat))?;
+        let history = self.chat_turns.history.clone().filter(|history| {
+            !history.rows.is_empty() && self.chat_ruler() && self.has_turn_history(chat)
+        })?;
         // Follow the transcript probe immediately, independently of Git polling.
         let spot = self.chat_turns.get(&history.stamp.pane)?;
         let selected = chat.seeking().or_else(|| {
@@ -343,11 +341,11 @@ impl Render for Card {
             .get(&row.entry)
             .filter(|_| row.hidden.is_none());
         let mut label = row.label.clone();
-        let mut summary = row.summary.clone();
+        let mut detail = None;
         if let Some(hidden) = row.hidden {
             let gap = marker("", hidden);
             label = gap["label"].as_str().unwrap_or_default().to_owned();
-            summary = gap["summary"].as_str().unwrap_or_default().to_owned();
+            detail = gap["summary"].as_str().map(str::to_owned);
         }
         let green = rgb(theme.ink(theme.palette[2]));
         let red = rgb(theme.ink(theme.palette[1]));
@@ -393,11 +391,11 @@ impl Render for Card {
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(2)
+                    .line_clamp(7)
                     .child(label),
             )
-            .when(!summary.is_empty(), |card| {
-                card.child(div().line_clamp(3).text_color(muted).child(summary))
+            .when_some(detail, |card, detail| {
+                card.child(div().line_clamp(3).text_color(muted).child(detail))
             });
         if let Some(cp) = checkpoint {
             let diff = cp.diff;

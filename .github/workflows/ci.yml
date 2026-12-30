@@ -345,7 +345,10 @@ jobs:
     # request's Linux legs take a machine of either architecture; without it
     # they follow CI_LINUX_ARM_RUNNER.
     runs-on: ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))) && (matrix.runner == 'macos-15' && vars.CI_MACOS_RUNNER || matrix.runner == 'ubuntu-24.04-arm' && (github.event_name == 'pull_request' && vars.CI_LINUX_PR_RUNNER || vars.CI_LINUX_ARM_RUNNER) || matrix.runner == 'ubuntu-24.04' && vars.CI_LINUX_RUNNER) || toJSON(matrix.runner)) }}
-    timeout-minutes: ${{ matrix.runner == 'macos-15' && 120 || (startsWith(matrix.runner, 'ubuntu-') && matrix.features == 'all') && 90 || 60 }}
+    # A fork's macOS leg starts cold on a hosted runner: compiling alone took
+    # 94 minutes, and a green run 118. On our Linux VMs a job may first wait
+    # half an hour for the one before it (docs/self-hosted-runners.md).
+    timeout-minutes: ${{ matrix.runner == 'macos-15' && 180 || startsWith(matrix.runner, 'ubuntu-') && 90 || 60 }}
     permissions:
       contents: read
     env:
@@ -374,6 +377,13 @@ jobs:
           python3 -m unittest discover -s scripts/release/tests -v
           python3 scripts/release/test-release-security.py
           python3 assets/icons/test_artwork.py
+      # The Linux job of a pull request cannot build Swift. Elsewhere the step
+      # above already runs this.
+      - name: Test the Mac sharing helper
+        if: github.event_name == 'pull_request' && matrix.runner == 'macos-15' && matrix.features == 'default'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest discover -s scripts/release/tests -p test_host_sharing.py -v
       # The signed update manifests' contract. Releases require this job, so
       # a manifest regression stops a release, not only the Updater workflow.
       - name: Test update manifest contracts
@@ -512,6 +522,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/windows-build-env # zizmor: ignore[self-repository]
       - name: Install pinned Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -572,6 +583,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/windows-build-env # zizmor: ignore[self-repository]
       - name: Install pinned Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -634,6 +646,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/windows-build-env # zizmor: ignore[self-repository]
       # The other jobs that run scripts/release/tests are macOS and Linux,
       # where the shortcut test skips; run it here, before the slow build.
       - name: Test the install script's Start menu shortcut
@@ -877,7 +890,8 @@ jobs:
         exclude: ${{ fromJSON(needs.commits.outputs.full != 'true' && '[{"runner":"macos-15"},{"runner":"ubuntu-24.04-arm"}]' || '[]') }}
     # Our own machines for members' macOS and Linux legs, as in the checks job.
     runs-on: ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))) && (matrix.runner == 'macos-15' && vars.CI_MACOS_RUNNER || matrix.runner == 'ubuntu-24.04-arm' && vars.CI_LINUX_ARM_RUNNER || matrix.runner == 'ubuntu-24.04' && vars.CI_LINUX_RUNNER) || toJSON(matrix.runner)) }}
-    timeout-minutes: 30
+    # Mostly the wait for the job before it on the same machine.
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -925,7 +939,8 @@ jobs:
     # Our own Macs when CI_MACOS_RUNNER names them, for members' code only,
     # as in the checks job.
     runs-on: ${{ fromJSON((github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))) && vars.CI_MACOS_RUNNER || '"macos-15"') }}
-    timeout-minutes: 60
+    # A hosted runner without a warm cache builds the app twice, over an hour.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

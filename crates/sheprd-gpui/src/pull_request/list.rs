@@ -3,7 +3,7 @@
 //! sidebar's section. The one of the branch the chat's checkout has out
 //! leads; every other one the agent worked on or read follows under
 //! Mentioned, newest first. A place gives only its [`Look`], so the rows,
-//! their order, icons, colors and clicks are the same in each.
+//! their order, icons and colors are the same in each.
 
 use super::{
     row::{Row, text, tooltip},
@@ -23,13 +23,16 @@ const OVERHANG: f32 = 4.;
 /// How one place draws the list: its text size and spacing, and the prefix
 /// that names its elements apart from the other place's.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Look {
+pub(crate) struct Look<'a> {
     pub(crate) name: &'static str,
     pub(crate) text: Pixels,
     /// Above and below each row's text, inside its hover background.
     pub(crate) row_padding: Pixels,
     /// Between rows.
     pub(crate) gap: Pixels,
+    /// The pane of the chat over which a row's click opens the description.
+    /// Without one the click opens the page on GitHub.
+    pub(crate) reads_over: Option<&'a str>,
 }
 
 /// The pull requests a chat's list names, in its order.
@@ -109,7 +112,7 @@ impl SheprdWindow {
     pub(crate) fn render_pull_request_list(
         &self,
         list: &List,
-        look: Look,
+        look: Look<'_>,
         mut details: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -157,7 +160,7 @@ impl SheprdWindow {
     /// The one line that says why no row has a title, cut at its end where
     /// the place is narrow; the tooltip has all of it. A click opens the
     /// GitHub account menu.
-    fn pull_request_sign_in(&self, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pull_request_sign_in(&self, look: Look<'_>, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
         let key = format!("{}-sign-in", look.name);
         let words = fl!("chat-rail-pull-requests-sign-in");
@@ -191,15 +194,17 @@ impl SheprdWindow {
         row: &Row,
         own: bool,
         uncommitted: bool,
-        look: Look,
+        look: Look<'_>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let (color, title_color) = row_colors(own, row.tone, theme);
         let key = format!("{}-{index}", look.name);
-        let [reference, title] = text(row, &key, color, title_color);
+        let page = format!("{}-page-{index}", look.name);
+        let [reference, title] = text(row, &key, page, color, title_color);
         let mark = look.text * 0.9;
         let url = row.url.clone();
+        let pane = look.reads_over.map(str::to_owned);
         div()
             .id(SharedString::from(key.clone()))
             .debug_selector({
@@ -245,9 +250,14 @@ impl SheprdWindow {
                 self.pull_request_checks(key, row, checks, mark, cx)
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                cx.open_url(&url);
-            })
+                match &pane {
+                    Some(pane) if !event.modifiers().secondary(cx) => {
+                        this.read_chat_pull_request(pane, &url, own, window, cx);
+                    }
+                    Some(_) | None => cx.open_url(&url),
+                }
+            }))
     }
 }

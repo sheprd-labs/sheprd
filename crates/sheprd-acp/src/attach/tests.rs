@@ -67,6 +67,8 @@ fn greet(writer: &mut Writer, version: u32, revision: u32, since: Option<Cursor>
             initial_tail: 0,
             lazy_media: false,
             viewed: false,
+            reports: false,
+            roles: false,
         },
     )
     .unwrap();
@@ -83,7 +85,7 @@ fn a_client_attaches_sends_commands_and_detaches() {
     assert!(!attach.local);
     attach
         .outbox
-        .send(ServerMessage::Ack {
+        .try_send(ServerMessage::Ack {
             id: CommandId::random(),
             rejected: None,
         })
@@ -117,6 +119,57 @@ fn a_client_attaches_sends_commands_and_detaches() {
         fixture.inputs.recv_timeout(WAIT).unwrap(),
         Input::Detach(conn) if conn == attach.conn
     ));
+}
+
+#[test]
+fn the_phone_daemon_receives_roles_and_reports_at_its_older_revision() {
+    let fixture = server();
+    let (mut reader, mut writer) = connect(&fixture);
+    write_frame(
+        &mut writer,
+        &ClientMessage::Hello {
+            client: ClientKind::RemoteInbox,
+            revision: 15,
+            since: None,
+            version: VERSION,
+            drafts: true,
+            auth: true,
+            initial_tail: 0,
+            lazy_media: false,
+            viewed: true,
+            reports: true,
+            roles: true,
+        },
+    )
+    .unwrap();
+    let Input::Attach(attach) = fixture.inputs.recv_timeout(WAIT).unwrap() else {
+        panic!("expected attach");
+    };
+    let mut transcript = sheprd_chat_protocol::Transcript::new("Claude");
+    transcript.roles = Some(Default::default());
+    let cursor = Cursor::new_epoch();
+    for sent in [
+        ServerMessage::Snapshot {
+            transcript: Box::new(transcript),
+            cursor,
+        },
+        ServerMessage::Change {
+            change: sheprd_chat_protocol::Change::Roles {
+                roles: Default::default(),
+            },
+            cursor,
+        },
+        ServerMessage::Change {
+            change: sheprd_chat_protocol::Change::ReportsTo { target: None },
+            cursor,
+        },
+    ] {
+        attach.outbox.try_send(sent.clone()).unwrap();
+        assert_eq!(
+            read_frame::<_, ServerMessage>(&mut reader).unwrap(),
+            Some(sent)
+        );
+    }
 }
 
 #[test]

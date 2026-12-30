@@ -94,6 +94,7 @@ impl SheprdWindow {
                 text: px(font.size),
                 row_padding: px(look.row_padding()),
                 gap: px(0.),
+                reads_over: None,
             };
             div()
                 .id("pull-requests-scroll")

@@ -19,6 +19,7 @@ final class ChatScreenObserver {
         let readOnly: Bool
         let agent: String
         let draft: Draft?
+        let role: AgentRole?
         let isWorking: Bool
         let commands: [SlashCommand]
         let hasModel: Bool
@@ -26,13 +27,25 @@ final class ChatScreenObserver {
         let railEntry: EntryId?
     }
 
+    /// What a chat that keeps roles acts as now, and whether it can change.
+    struct HeldRole: Equatable {
+        let role: AgentRole?
+        let canPick: Bool
+    }
+
     private(set) var hasTranscript = false
+    /// Nil for a chat whose program keeps no roles.
+    private(set) var role: HeldRole?
+    /// The roles to pick from are open over the chat.
+    var pickingRole = false
     private(set) var problem: String?
     private(set) var stale = true
     private(set) var name: String
     private(set) var subtitle = ""
     private(set) var promptCount = 0
     private(set) var promptBoundary: ChatHistory.PromptBoundary?
+    /// The session to ask for its first prompt; see `ChatStore`.
+    private(set) var missingFirstPrompt: UUID?
     private(set) var hasEarlierMessages = false
     private(set) var runningActivities = 0
     private(set) var usagePercent: Int?
@@ -120,6 +133,7 @@ final class ChatScreenObserver {
         var stale: Bool
         var olderPrompts: Int
         var promptBoundary: ChatHistory.PromptBoundary?
+        var missingFirstPrompt: UUID?
         var raw: Transcript?
         var live: Transcript?
         var pushedQuestion: Permission?
@@ -142,9 +156,7 @@ final class ChatScreenObserver {
             let item: ChatItem? = isSample ? nil : fleet.chatItems.first { $0.key == key }
             let term: TerminalItem? = (isSample || item != nil)
                 ? nil
-                : fleet.terminalItems.first {
-                    $0.computer.device == key.device && $0.terminal.panes.contains { $0.pane == key.pane }
-                }
+                : fleet.terminalItems.lazy.compactMap { $0.selecting(key, pending: fleet.pendingFavorites) }.first
             let raw = store.transcript
             let live = raw.map { fleet.chat($0, for: key) }
             let pushed = store.pushedQuestion
@@ -162,8 +174,8 @@ final class ChatScreenObserver {
             }
             let favoriteTarget: FavoriteTarget? = if let item {
                 FavoriteTarget(key: item.key, favorite: item.chat.favorite == true)
-            } else if let term, let pane = term.agent?.pane {
-                FavoriteTarget(key: PaneKey(device: term.computer.device, pane: pane), favorite: term.agent?.favorite == true)
+            } else if let term, term.agent?.pane == key.pane {
+                FavoriteTarget(key: key, favorite: term.agent?.favorite == true)
             } else {
                 nil
             }
@@ -182,6 +194,7 @@ final class ChatScreenObserver {
                 promptBoundary: raw.flatMap { chat in
                     store.cursor.flatMap { store.history.promptBoundary(chat, epoch: $0.epoch) }
                 },
+                missingFirstPrompt: store.missingFirstPrompt,
                 raw: raw,
                 live: live,
                 pushedQuestion: pushed,
@@ -200,6 +213,7 @@ final class ChatScreenObserver {
             }
         }
 
+        if missingFirstPrompt != snap.missingFirstPrompt { missingFirstPrompt = snap.missingFirstPrompt }
         if promptBoundary != snap.promptBoundary { promptBoundary = snap.promptBoundary }
         let earlier = snap.raw?.truncated == true && snap.raw?.entries.isEmpty == false
         if hasEarlierMessages != earlier { hasEarlierMessages = earlier }
@@ -236,12 +250,15 @@ final class ChatScreenObserver {
         guard let raw = snap.raw, let live = snap.live else {
             if hasTranscript { hasTranscript = false }
             if auth != nil { auth = nil }
+            if role != nil { role = nil }
             if composerTranscript != nil { composerTranscript = nil; composerKey = nil }
             return
         }
 
         if !hasTranscript { hasTranscript = true }
         if auth != live.auth { auth = live.auth }
+        let nextRole = live.roles.map { HeldRole(role: $0.current, canPick: !live.readOnly) }
+        if role != nextRole { role = nextRole }
         if reading { model.followAnswer(in: live, of: key) }
 
         let offered = StartChoice.offered(in: raw)
@@ -280,6 +297,7 @@ final class ChatScreenObserver {
             readOnly: live.readOnly,
             agent: live.agent,
             draft: live.draft,
+            role: live.roles?.current,
             isWorking: live.status == .working,
             commands: live.commands,
             hasModel: live.options.contains { $0.category == .model },

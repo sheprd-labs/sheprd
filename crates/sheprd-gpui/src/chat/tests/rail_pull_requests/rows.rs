@@ -1,7 +1,9 @@
 //! A row's text and check mark, which are those of the sidebar's section.
 
 use super::*;
-use crate::{SheprdWindow, pull_request::State, sidebar::layout_tests::TextProbes};
+use crate::{
+    SheprdWindow, chat::rail_pulls::Key, pull_request::State, sidebar::layout_tests::TextProbes,
+};
 use gpui::{Entity, VisualTestContext, px};
 use sheprd_github::pull_request::PullRequest as Read;
 
@@ -44,7 +46,7 @@ fn found(
     read.number = 1446;
     read.title = TITLE.into();
     view.update(cx, |view, cx| {
-        view.finish_rail_read(URL, Some(read));
+        view.finish_rail_read(Key::new(URL, "mona"), Some(read));
         cx.notify();
     });
     poll(view, program, cx);
@@ -147,7 +149,7 @@ fn a_long_repository_name_keeps_the_number_and_the_mark_in_the_narrowest_pane(
     read.number = 1446;
     read.title = TITLE.into();
     view.update(cx, |view, cx| {
-        view.finish_rail_read(&long, Some(read));
+        view.finish_rail_read(Key::new(&long, "mona"), Some(read));
         // Brought up to the least width the pane takes.
         view.chat_rail_width.restore(Some(1.));
         cx.notify();

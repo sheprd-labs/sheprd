@@ -19,6 +19,7 @@ pub mod remote;
 pub mod secret;
 pub mod settings;
 pub mod share;
+pub mod signing;
 pub mod suggest;
 pub mod tabs;
 pub mod work;
@@ -72,7 +73,12 @@ pub enum Placement {
 /// 38: `machine` `scroll`, `drag`, `move`, and `wait`.
 /// 39: `secret` (held copies, vault metadata, Settings, audit, removal status).
 /// 40: `host` `rank` (hosts by the room they have for the caller's worktree).
-pub const PROTOCOL_VERSION: u32 = 40;
+/// 41: `signing` (the key agents sign commits with: status, Settings).
+/// 42: `host` `metrics` (agents and load over a range, from every host).
+/// 43: `chat` `new` and `new_space` `model`.
+/// 44: `chat` `role` (list the roles an agent can act in, and switch).
+/// 45: `host` `pr_description` (a pull request's description as kept here).
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Older apps and clients know only tabs, so a tab is left off the wire.
 fn is_tab(placement: &Placement) -> bool {
@@ -110,6 +116,7 @@ macro_rules! relay {
             Request::Remote(call) => $($borrow)+ call.caller.via,
             Request::Fleet(call) => $($borrow)+ call.caller.via,
             Request::Secret(call) => $($borrow)+ call.caller.via,
+            Request::Signing(call) => $($borrow)+ call.caller.via,
             Request::Phone(call) => $($borrow)+ call.caller.via,
             Request::Mod(call) => $($borrow)+ call.caller.via,
             Request::Modal(call) => $($borrow)+ call.caller.via,
@@ -170,6 +177,8 @@ pub enum Request {
     Fleet(Call<fleet::FleetOp>),
     #[serde(rename = "secret")]
     Secret(Call<secret::SecretOp>),
+    #[serde(rename = "signing")]
+    Signing(Call<signing::SigningOp>),
     #[serde(rename = "phone")]
     Phone(Call<phone::Ask>),
     #[serde(rename = "demo")]
@@ -490,6 +499,9 @@ pub enum Response {
     Secret {
         reply: secret::Reply,
     },
+    Signing {
+        reply: signing::Reply,
+    },
     Phone {
         answer: phone::Answer,
     },
@@ -532,6 +544,14 @@ mod tests {
     use super::*;
 
     mod via;
+
+    #[test]
+    fn response_stays_small_enough_for_server_errors() {
+        // The server uses Result<T, Response> throughout. Clippy's
+        // result_large_err threshold is inclusive.
+        let bytes = size_of::<Response>();
+        assert!(bytes < 128, "Response grew to {bytes} bytes");
+    }
 
     #[test]
     fn requests_have_a_stable_wire_form() {

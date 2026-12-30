@@ -69,8 +69,16 @@ impl Row {
 /// title, on one line. The title takes the width that is left and is cut
 /// first; only a name longer than the row, with no title left to cut, is cut
 /// too. The number never is. The title's box stays with no title, so what
-/// follows it keeps to the end of the row.
-pub(in crate::pull_request) fn text(row: &Row, key: &str, reference: u32, title: u32) -> [Div; 2] {
+/// follows it keeps to the end of the row. The number, which `page` names,
+/// has its own click: the page on GitHub.
+pub(in crate::pull_request) fn text(
+    row: &Row,
+    key: &str,
+    page: String,
+    reference: u32,
+    title: u32,
+) -> [Div; 2] {
+    let url = row.url.clone();
     let [reference_key, number_key, title_key] =
         ["reference", "number", "title"].map(|part| format!("{key}-{part}"));
     [
@@ -83,9 +91,19 @@ pub(in crate::pull_request) fn text(row: &Row, key: &str, reference: u32, title:
             .child(div().min_w_0().truncate().child(label_text(row.name())))
             .child(
                 div()
-                    .debug_selector(move || number_key)
+                    .id(SharedString::from(page.clone()))
+                    .debug_selector(move || page)
                     .flex_none()
-                    .child(label_text(&row.numbered())),
+                    .hover(|number| number.underline())
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url);
+                    })
+                    .child(
+                        div()
+                            .debug_selector(move || number_key)
+                            .child(label_text(&row.numbered())),
+                    ),
             ),
         div()
             .debug_selector(move || title_key)

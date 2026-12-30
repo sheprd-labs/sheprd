@@ -15,7 +15,7 @@ use crate::{
 };
 use sheprd_client::protocol::AgentStatus;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -57,6 +57,9 @@ impl Default for Opened {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ChatFacts {
     pub(crate) deferred: bool,
+    /// Phones list it under the chat whose agent runs it, which hears its
+    /// replies.
+    pub(crate) nested: bool,
     pub(crate) finish: Finish,
     pub(crate) questions: usize,
 }
@@ -65,7 +68,27 @@ pub(crate) struct ChatFacts {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Seen {
     pub(crate) needing: BTreeSet<String>,
+    /// How many of `needing` the app's badge counts: a nested chat only
+    /// while it needs an answer.
+    pub(crate) badge: usize,
     pub(crate) unread: BTreeSet<String>,
+    pub(crate) requests: BTreeSet<String>,
+    pub(crate) deferred: BTreeSet<String>,
+    /// The primary session's boot, and the named sessions by theirs.
+    pub(crate) boot: Option<String>,
+    pub(crate) sessions: BTreeMap<String, String>,
+}
+
+impl Seen {
+    pub(crate) fn into_read_reply(self) -> Unread {
+        Unread {
+            deferred: self.deferred,
+            requests: self.requests,
+            panes: self.unread,
+            boot: self.boot,
+            sessions: self.sessions,
+        }
+    }
 }
 
 /// An agent as this module sees it.
@@ -241,12 +264,31 @@ impl Opened {
             .iter()
             .filter(|(_, agent)| agent.status == AgentStatus::Blocked)
             .map(|(pane, _)| *pane);
-        let needing = asking
-            .chain(blocked)
-            .map(str::to_owned)
-            .chain(unread.iter().filter(|pane| !chat(pane).deferred).cloned())
-            .collect();
-        Seen { needing, unread }
+        let requests: BTreeSet<_> = asking.chain(blocked).map(str::to_owned).collect();
+        let mut needing = requests.clone();
+        let mut badge = requests.len();
+        let mut deferred = BTreeSet::new();
+        for pane in unread.difference(&requests) {
+            let facts = chat(pane);
+            if !facts.deferred {
+                // Nested replies still close alerts and keep their unread dot.
+                needing.insert(pane.clone());
+            }
+            if facts.deferred || facts.nested {
+                deferred.insert(pane.clone());
+            } else {
+                badge += 1;
+            }
+        }
+        Seen {
+            needing,
+            badge,
+            unread,
+            requests,
+            deferred,
+            boot: Some(layout.boot.clone()).filter(|boot| !boot.is_empty()),
+            sessions: layout.sessions.clone(),
+        }
     }
 
     /// Marks `change`'s panes read or unread, those this computer has, and
@@ -276,9 +318,7 @@ impl Opened {
         if moved {
             self.moved();
         }
-        Unread {
-            panes: self.seen(layout, chat).unread,
-        }
+        self.seen(layout, chat).into_read_reply()
     }
 
     /// Follows the primary Herdr 1 session's `boot` (`Marks::follow_boot`).
@@ -324,6 +364,7 @@ impl State {
             ChatFacts {
                 finish: summary.last_turn_ended_ms,
                 deferred: summary.inbox.is_some_and(|s| s.deferred()),
+                nested: false,
                 questions: summary.questions,
             }
         })
@@ -336,8 +377,26 @@ impl State {
 
     /// Who wants the user now, and which of them only to be read.
     pub(crate) fn seen(&self) -> Seen {
-        self.opened
-            .seen(&self.hub.layout(), |pane| self.chat_facts(pane))
+        let layout = self.hub.layout();
+        self.opened.seen(&layout, self.attention_facts(&layout))
+    }
+
+    // A read-mark change returns the same badge information as a refresh.
+    fn attention_facts(&self, layout: &Layout) -> impl Fn(&str) -> ChatFacts {
+        let summaries = layout
+            .chats()
+            .filter_map(|row| Some((row.pane.clone(), self.hub.chat(&row.pane)?.summary())))
+            .collect();
+        let nested = crate::native::nesting::nested(layout, &summaries, &self.favorites.current());
+        move |pane| ChatFacts {
+            nested: nested.contains(pane),
+            ..self.chat_facts(pane)
+        }
+    }
+
+    /// The number on the app's badge.
+    pub(crate) fn badge(&self) -> u32 {
+        u32::try_from(self.seen().badge).unwrap_or(u32::MAX)
     }
 
     /// The panes that want the user now.
@@ -347,8 +406,9 @@ impl State {
 
     /// Marks `change`'s panes and answers with what is unread now.
     pub(crate) fn mark_read(&self, change: &Change) -> Unread {
+        let layout = self.hub.layout();
         self.opened
-            .change(&self.hub.layout(), change, |pane| self.chat_facts(pane))
+            .change(&layout, change, self.attention_facts(&layout))
     }
 }
 

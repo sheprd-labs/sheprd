@@ -97,6 +97,7 @@ impl Options {
                 | "scroll-code"
                 | "effects"
                 | "board"
+                | "board-many"
                 | "board-strip"
                 | "board-strip-open"
                 | "empty"
@@ -107,6 +108,8 @@ impl Options {
                 | "guests"
                 | "updates"
                 | "updates-open"
+                | "updates-closed"
+                | "updates-running"
                 | "sign-in"
                 | "sign-in-before"
                 | "sign-in-progress"
@@ -141,6 +144,10 @@ impl Options {
                 | "pull-requests-ci"
                 | "pull-requests-ready"
                 | "pull-requests-auto"
+                | "pull-requests-getting-ready"
+                | "pull-requests-getting-ready-folded"
+                | "pull-requests-description"
+                | "pull-requests-tab"
                 | "rail-panels"
                 | "rail-panels-checks"
                 | "rail-panels-checks-running"
@@ -162,6 +169,7 @@ impl Options {
                 | "credit-thinking"
                 | "credit-plan"
                 | "credit-unsupported"
+                | "space-offer"
                 | "steps"
                 | "steps-open"
                 | "state-completed"
@@ -175,7 +183,7 @@ impl Options {
                 | "all"
         ) {
             bail!(
-                "HERDR_TEST_RICH_CHAT expects math, code, diagram, diagram-start, scroll-diagrams, scroll-code, effects, board, board-strip, board-strip-open, empty, activity, activity-open, running-rail, credit, credit-before, credit-model, credit-thinking, attachments, files, guests, sign-in, sign-in-before, sign-in-progress, questions, selection, user, widgets, widgets-end, jump, workspace-backend, t3, conversation, continued, continued-before, continued-open, existing, loading, input-resize, tool-pane, tools, turns, progress, progress-before, pull-requests, pull-requests-before, pull-requests-ci, pull-requests-ready, pull-requests-auto, rail-tabs, rail-tabs-blank, rail-tabs-closed, resume, running, running-open, steps, steps-open, state-completed, state-next, state-next-shortcut, state-question, state-failed, state-handoff, state-stopped, state-waiting, or all"
+                "HERDR_TEST_RICH_CHAT expects math, code, diagram, diagram-start, scroll-diagrams, scroll-code, effects, board, board-strip, board-strip-open, empty, activity, activity-open, running-rail, credit, credit-before, credit-model, credit-thinking, attachments, files, guests, sign-in, sign-in-before, sign-in-progress, questions, selection, user, widgets, widgets-end, jump, workspace-backend, t3, conversation, continued, continued-before, continued-open, existing, loading, input-resize, tool-pane, tools, turns, progress, progress-before, pull-requests, pull-requests-before, pull-requests-ci, pull-requests-ready, pull-requests-auto, pull-requests-description, pull-requests-tab, rail-tabs, rail-tabs-blank, rail-tabs-closed, resume, running, running-open, space-offer, steps, steps-open, state-completed, state-next, state-next-shortcut, state-question, state-failed, state-handoff, state-stopped, state-waiting, or all"
             );
         }
         let hold = std::env::var("HERDR_TEST_RICH_CHAT_HOLD_MS")
@@ -313,6 +321,13 @@ async fn run(
         })?;
         // Past the viewer's motion, so the capture shows it in place.
         timer.timer(crate::motion::ENTER * 3).await;
+    }
+    #[cfg(feature = "mockup")]
+    if options.case == "pull-requests-description" {
+        handle.update(cx, |view, window, cx| {
+            pull_requests::open(view, PANE, window, cx);
+        })?;
+        timer.timer(Duration::from_millis(1_500)).await;
     }
     if options.case.starts_with("scroll-") {
         scroll::run(handle, cx).await?;
@@ -476,7 +491,7 @@ fn install(
         "diagram" | "diagram-start" => DIAGRAM.to_owned(),
         "code" => CODE.to_owned(),
         "files" => attachments::files()?,
-        "conversation" | "workspace-backend" | "t3" => CONVERSATION.to_owned(),
+        "conversation" | "space-offer" | "workspace-backend" | "t3" => CONVERSATION.to_owned(),
         "state-completed" => "The result is 42.".to_owned(), // i18n: data
         "state-next" => "Tests pass: 214 of 214. Nothing is committed yet.\n::next Commit and open a PR\n::next Run it 50 times to confirm\n::next Apply the fix to iOS too".to_owned(), // i18n: data
         "state-next-shortcut" => states::with_shortcut(cx),
@@ -539,7 +554,14 @@ fn install(
         guests::apply(&mut transcript);
     }
     if options.case.starts_with("updates") {
-        transcript.entries = updates::entries();
+        transcript.entries = if options.case == "updates-closed" {
+            updates::closed()
+        } else {
+            updates::entries()
+        };
+        if options.case == "updates-running" {
+            updates::run(&mut transcript);
+        }
     }
     if options.case.starts_with("sign-in") {
         sign_in::apply(&mut transcript, &options.case);
@@ -547,6 +569,8 @@ fn install(
     if options.working {
         transcript.turn = Some(sheprd_chat_protocol::Turn {
             started_ms: super::now_ms().saturating_sub(12_000),
+            automated: false,
+            answered: false,
         });
     }
     if options.case == "tool-pane" {
@@ -681,6 +705,9 @@ fn install(
         },
         transcript,
     )?;
+    if options.case == "space-offer" {
+        view.preview_space_offer(PANE, "Preview", "Fix login timeout"); // i18n: data
+    }
     if options.case.starts_with("board") {
         board::seed(view, &options.case)?;
     }
@@ -740,7 +767,7 @@ fn install(
     }
     #[cfg(feature = "mockup")]
     if options.case.starts_with("pull-requests") {
-        pull_requests::seed(view, PANE, &options.case);
+        pull_requests::seed(view, PANE, &options.case, cx);
     }
     #[cfg(feature = "mockup")]
     if options.case.starts_with("rail-panels") {

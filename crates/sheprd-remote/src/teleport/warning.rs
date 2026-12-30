@@ -1,15 +1,16 @@
 //! What did not carry over in a move that otherwise finished. `Display` is
 //! English, for logs; the app shows each warning by its variant.
 
-use super::{Error, launch::AgentKind};
+use super::{Error, launch::Program};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Warning {
     // keep-sorted start
-    /// The agent's session did not move, so it started without it.
-    #[error("{} started afresh: {source}", agent.binary())]
+    /// The agent's session did not move, so its program started afresh
+    /// without it.
+    #[error("{} started afresh: {source}", program.name())]
     AgentStartedAfresh {
-        agent: AgentKind,
+        program: Program,
         #[source]
         source: Error,
     },
@@ -25,6 +26,12 @@ pub enum Warning {
     EnvrcTracked,
     #[error("GitHub access was not set up: {source}")]
     GitHubAccess {
+        #[source]
+        source: Error,
+    },
+    /// None of the small ignored files an automatic move takes along went.
+    #[error("Ignored files were not copied: {source}")]
+    IgnoredFilesStayed {
         #[source]
         source: Error,
     },

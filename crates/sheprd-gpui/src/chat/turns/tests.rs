@@ -1,9 +1,20 @@
 use super::*;
-use sheprd_chat_protocol::EntryKind;
+use sheprd_chat_protocol::{EntryKind, outline};
+
+fn rows<'a>(
+    older: impl Iterator<Item = &'a OutlineTurn>,
+    entries: &[Entry],
+    gap: Option<OutlineGap>,
+) -> (Vec<Turn>, usize) {
+    let loaded = outline::turns(entries);
+    let mut all: Vec<_> = older.collect();
+    all.extend(&loaded);
+    super::turns(all.into_iter(), entries, gap)
+}
 
 /// The turns of a conversation loaded whole.
 fn turns(entries: &[Entry]) -> Vec<Turn> {
-    super::turns(std::iter::empty(), entries, None).0
+    rows(std::iter::empty(), entries, None).0
 }
 
 fn user(id: u64, text: &str) -> Entry {
@@ -36,16 +47,13 @@ fn entries() -> Vec<Entry> {
 }
 
 #[test]
-fn each_prompt_is_a_turn_with_the_start_of_its_reply() {
+fn each_prompt_is_a_turn() {
     let turns = turns(&entries());
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0].entry, EntryId(1));
     assert_eq!(turns[0].index, Some(1));
     assert_eq!(turns[0].label, "first second line");
-    assert_eq!(turns[0].summary, "The first reply.");
-    // No reply yet.
     assert_eq!(turns[1].index, Some(4));
-    assert_eq!(turns[1].summary, "");
 }
 
 #[test]
@@ -61,19 +69,22 @@ fn a_long_prompt_is_cut_and_its_attachments_left_out() {
         },
     };
     let turns = turns(&[user(1, &long), files]);
-    assert!(turns[0].label.chars().count() <= 80, "{}", turns[0].label);
+    assert_eq!(turns[0].label.chars().count(), MAX_CHARS);
     assert_eq!(turns[1].label, "look");
 }
 
 #[test]
 fn wide_characters_stay_under_the_timeline_s_limit() {
-    let turns = turns(&[user(1, "q"), agent(2, &"\u{1F600}".repeat(400))]);
-    assert!(
-        turns[0].summary.len() <= MAX_BYTES,
-        "{}",
-        turns[0].summary.len()
-    );
-    assert!(!turns[0].summary.is_empty());
+    let prompt = OutlineTurn {
+        personal: Some(true),
+        id: EntryId(1),
+        label: "\u{1F600}".repeat(400),
+        summary: String::new(),
+    };
+    let (turns, _) = rows([&prompt].into_iter(), &[], None);
+    let label = &turns[0].label;
+    assert!(label.len() <= MAX_BYTES, "{}", label.len());
+    assert!(!label.is_empty());
 }
 
 #[test]
@@ -120,6 +131,25 @@ fn the_ticks_stack_tightly_in_the_gutter_s_middle() {
 }
 
 #[test]
+fn the_box_fits_a_whole_card_without_moving_the_ticks() {
+    // Three ticks in 600: the stack's 96 points grow to the card's 178.
+    assert_eq!(card_box(stack(3, 600.), 600.), (211., 178., 61.));
+    // Tall enough already.
+    assert_eq!(card_box(stack(40, 600.), 600.), (120., 360., 20.));
+    // No taller than the gutter.
+    assert_eq!(card_box(stack(3, 100.), 100.), (0., 100., 22.));
+    for height in [60., 333.3, 777.5] {
+        for count in 1..200 {
+            let stack = stack(count, height);
+            let (top, tall, inset) = card_box(stack, height);
+            assert!(top >= 0. && top + tall <= height + 1.);
+            // As many ticks fit as in the stack alone.
+            assert_eq!(tall - 2. * inset, stack.height.floor() - MARGINS);
+        }
+    }
+}
+
+#[test]
 fn packing_ticks_closer_hides_none_until_the_closest() {
     for height in [400., 777.5, 1000.] {
         let mut last = SPACING;
@@ -150,11 +180,12 @@ fn the_gutter_is_what_the_column_leaves_on_its_left() {
 #[test]
 fn prompts_not_loaded_come_first_and_count() {
     let older = [1, 5].map(|id| OutlineTurn {
+        personal: Some(true),
         id: EntryId(id),
         label: format!("old {id}"),
         summary: "Done.".into(),
     });
-    let (turns, total) = super::turns(older.iter(), &[agent(8, "tail"), user(9, "new")], None);
+    let (turns, total) = rows(older.iter(), &[agent(8, "tail"), user(9, "new")], None);
     assert_eq!(total, 3);
     assert_eq!(
         turns
@@ -171,7 +202,7 @@ fn prompts_not_loaded_come_first_and_count() {
 #[test]
 fn past_the_cap_a_marker_stands_for_those_between_the_first_and_the_newest() {
     let entries: Vec<Entry> = (1..=MAX_TURNS as u64 + 5).map(|id| user(id, "q")).collect();
-    let (turns, total) = super::turns(std::iter::empty(), &entries, None);
+    let (turns, total) = rows(std::iter::empty(), &entries, None);
     assert_eq!(total, MAX_TURNS + 5);
     assert_eq!(turns.len(), MAX_TURNS + 1);
     assert_eq!(
@@ -202,7 +233,7 @@ fn deleted_prompts_count_in_the_numbers_and_show_as_a_marker() {
             unnamed: 0,
         })
     };
-    let (turns, total) = super::turns(std::iter::empty(), &entries, gap(Some(7)));
+    let (turns, total) = rows(std::iter::empty(), &entries, gap(Some(7)));
     assert_eq!(total, 9);
     assert_eq!(
         turns.iter().map(|turn| turn.number).collect::<Vec<_>>(),
@@ -212,6 +243,85 @@ fn deleted_prompts_count_in_the_numbers_and_show_as_a_marker() {
     // The first reply is the first prompt's, not the marker's.
     assert_eq!(reading(&turns, 1, false), Some(&turns[0]));
     // Not counted, by an older program.
-    let (turns, _) = super::turns(std::iter::empty(), &entries, gap(None));
+    let (turns, _) = rows(std::iter::empty(), &entries, gap(None));
     assert_eq!(turns[1].hidden.unwrap().prompts, None);
+}
+
+#[test]
+fn only_personal_prompts_get_ticks_and_numbers() {
+    let update = format!(
+        "{}\n\nacme/app#7 (https://github.com/acme/app/pull/7):\n- A check passed.",
+        sheprd_chat_protocol::Automatic::PullRequests.header()
+    );
+    let entries = [
+        user(1, "first"),
+        user(2, &update),
+        agent(3, "Automatic reply"),
+        user(4, "again"),
+        user(5, &update),
+    ];
+    for split in [0, 3] {
+        let older = outline::turns(&entries[..split]);
+        let (rows, total) = rows(older.iter(), &entries[split..], None);
+        assert_eq!((rows.len(), total), (2, 2));
+        assert_eq!(rows[0].entry, EntryId(1));
+        assert_eq!((rows[1].entry, rows[1].number), (EntryId(4), 2));
+        assert_eq!(reading(&rows, 0, true), Some(&rows[1]));
+    }
+    assert!(turns(&entries[1..3]).is_empty());
+}
+
+#[test]
+fn a_hidden_first_prompt_leaves_the_gap_before_personal_prompts() {
+    let first = OutlineTurn {
+        id: EntryId(1),
+        label: "guest".into(),
+        summary: String::new(),
+        personal: Some(false),
+    };
+    let gap = Some(OutlineGap {
+        after: first.id,
+        deleted: Some(2),
+        unnamed: 3,
+    });
+    let (ticks, total) = rows([&first].into_iter(), &[user(20, "mine")], gap);
+    assert_eq!(total, 6);
+    assert_eq!(ticks.len(), 2);
+    assert_eq!(ticks[0].entry, EntryId(2));
+    assert_eq!(ticks[0].hidden.unwrap().prompts, Some(5));
+    assert_eq!(ticks[1].number, 6);
+    assert_eq!(ticks[1].entry, EntryId(20));
+    let (ticks, total) = rows([&first].into_iter(), &[], gap);
+    assert_eq!((ticks.len(), total), (1, 5));
+    assert!(ticks[0].hidden.is_some());
+}
+
+#[test]
+fn a_plain_parent_brief_stays_hidden_when_paged_back() {
+    use crate::chat::outline::Outline;
+    use sheprd_chat_protocol::{Brief, Transcript};
+    let mut transcript = Transcript::new("Claude");
+    transcript.entries = vec![user(1, "Review this"), agent(2, "Done"), user(3, "Thanks")];
+    transcript.briefs.push(Brief {
+        entry: EntryId(1),
+        from: None,
+    });
+    let mut history = Outline::default();
+    for paged in [false, true] {
+        if paged {
+            history.keep(&transcript, EntryId(3));
+            assert!(
+                !history
+                    .before(Some(EntryId(3)))
+                    .next()
+                    .unwrap()
+                    .is_personal()
+            );
+            transcript.briefs.clear();
+        }
+        let loaded = history.loaded(&transcript, &transcript.entries);
+        let (ticks, total) = super::turns(loaded.iter(), &transcript.entries, None);
+        assert_eq!((ticks.len(), total), (1, 1));
+        assert_eq!(ticks[0].entry, EntryId(3));
+    }
 }

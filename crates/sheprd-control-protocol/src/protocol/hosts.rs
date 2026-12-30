@@ -4,12 +4,14 @@ use serde::{Deserialize, Serialize};
 
 mod calls;
 mod capacity;
+mod metrics;
 mod rank;
 pub use calls::{CallTally, FeatureCalls, HostCalls};
 pub use capacity::{
     CAPACITY_MOST_STEPS, CAPACITY_SLOT_SECONDS, CAPACITY_SLOTS_PER_DAY, Capacity, CapacityHost,
     CapacityMetric, CapacityRange, CapacityReason, CapacityVerdict,
 };
+pub use metrics::{AgentHistory, FleetMetrics, HostMetrics, MetricsFault, MetricsRange};
 pub use rank::{HostRank, RankedHost, RepositoryState, TeleportBlock};
 
 /// How long a pull request's comments may take to load.
@@ -21,6 +23,8 @@ pub const FORWARD_WAIT_SECONDS: u64 = 20;
 pub const LOCAL_PORTS_WAIT_SECONDS: u64 = 20;
 /// How long `host rank` may wait for every host's load.
 pub const RANK_WAIT_SECONDS: u64 = 10;
+/// How long `metrics` may wait for every host to answer.
+pub const METRICS_WAIT_SECONDS: u64 = 30;
 /// How long `host pause|resume --tag` may wait for every device's pause write.
 pub const PAUSE_TAG_WAIT_SECONDS: u64 = 30;
 
@@ -85,6 +89,8 @@ pub enum HostOp {
     Pr,
     /// Its review comments, loaded on request.
     PrComments,
+    /// Its description, as the window last read it; asks GitHub nothing.
+    PrDescription,
     /// Open it in a browser tab.
     PrOpen,
     PrCreate {},
@@ -132,6 +138,12 @@ pub enum HostOp {
     Capacity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         range: Option<CapacityRange>,
+    },
+    /// The agents and load every host's own service recorded over `range` (a
+    /// day when absent), and the fleet's sums.
+    Metrics {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<MetricsRange>,
     },
     /// The Dependabot alerts the Security section last read.
     Security,
@@ -195,10 +207,26 @@ impl HostOp {
             // A command waits for a fresh scan before it lists or asks.
             Self::LocalPorts | Self::SignalPort { .. } => LOCAL_PORTS_WAIT_SECONDS,
             Self::Rank => RANK_WAIT_SECONDS,
+            Self::Metrics { .. } => METRICS_WAIT_SECONDS,
             Self::PauseTag { .. } | Self::PauseAll { .. } => PAUSE_TAG_WAIT_SECONDS,
             _ => 0,
         }
     }
+}
+
+/// A pull request's description. Its text is untrusted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescriptionInfo {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    /// Its Markdown.
+    pub body: String,
+    /// When the pull request had last changed as it was read.
+    pub updated_at: String,
+    /// Whether `body` was cut to fit the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,6 +525,7 @@ pub enum Reply {
     Comments {
         comments: Vec<CommentInfo>,
     },
+    PrDescription(Box<DescriptionInfo>),
     PrQuota {
         accounts: Vec<AccountQuota>,
     },
@@ -515,6 +544,7 @@ pub enum Reply {
         note: Option<String>,
     },
     Capacity(Box<Capacity>),
+    Metrics(Box<FleetMetrics>),
     Security {
         repositories: Vec<SecurityRepoInfo>,
         /// Why the listing may be empty or cut short.

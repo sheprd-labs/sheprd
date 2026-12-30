@@ -22,11 +22,14 @@ mod effects;
 mod embeds;
 mod entries;
 mod files;
+mod first_prompt;
+mod gif;
 pub(super) mod guest;
 mod header;
 mod history;
 mod home;
 mod jump;
+mod latest;
 mod layout;
 mod live_screen;
 mod loading;
@@ -47,6 +50,7 @@ pub(crate) use queue::QueueOpen;
 pub(crate) mod rail;
 mod resume;
 mod rich;
+mod roles;
 pub(crate) mod running;
 pub(super) mod scrollbar;
 pub(crate) mod selection;
@@ -54,6 +58,7 @@ mod sent;
 mod settings;
 mod shortcuts;
 pub(super) mod sign_in;
+mod space_offer;
 mod spoken;
 mod suggestions;
 mod summary;
@@ -69,6 +74,7 @@ mod working;
 #[cfg(test)]
 pub(super) use drafts::badge_label as draft_badge_label;
 pub(super) use settings::matching;
+pub(super) use shortcuts::one_line;
 #[cfg(test)]
 pub(super) use shortcuts::shortcut_mark;
 mod visuals;
@@ -365,6 +371,7 @@ impl SheprdWindow {
             self.chat_scroll_area(chat, entries, cx).into_any_element()
         };
         let focus_pane = pane_id.clone();
+        let wake_pane = pane_id.clone();
         let key_pane = pane_id.clone();
         let capture_pane = pane_id.clone();
         let move_pane = pane_id.clone();
@@ -425,6 +432,12 @@ impl SheprdWindow {
                     this.focus_chat(&focus_pane, window, cx);
                 }),
             )
+            // Before a card or button inside takes the click.
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                if let Some(pane) = this.chats.pane_mut(&wake_pane) {
+                    pane.session.returned();
+                }
+            }))
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())

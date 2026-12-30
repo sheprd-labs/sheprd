@@ -3,8 +3,8 @@
 use crate::control::protocol::{
     app::HostInfo,
     hosts::{
-        CheckInfo, CommentInfo, LoadInfo, LocalPorts, Ports, PrInfo, Reply, RoomState,
-        UpdateSkipped, UpdateTarget, UsagePick,
+        CheckInfo, CommentInfo, DescriptionInfo, LoadInfo, LocalPorts, Ports, PrInfo, Reply,
+        RoomState, UpdateSkipped, UpdateTarget, UsagePick,
     },
 };
 use std::fmt::Write as _;
@@ -106,6 +106,18 @@ pub(super) fn checks(checks: &[CheckInfo]) -> String {
         .map(|check| format!("{:<8} {}", check.outcome, check.name))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub(super) fn description(description: &DescriptionInfo) -> String {
+    let mut text = format!("#{} {}\n\n", description.number, description.title);
+    text.push_str(match description.body.trim() {
+        "" => "No description",
+        body => body,
+    });
+    if description.truncated {
+        let _ = write!(text, "\n\nCut here; the rest is at {}", description.url);
+    }
+    text
 }
 
 pub(super) fn comments(comments: &[CommentInfo]) -> String {
@@ -243,7 +255,22 @@ pub(super) fn hosts(hosts: &[HostInfo]) -> String {
                 },
                 match &host.update {
                     Some(version) => format!(", Sheprd {version} available"),
-                    None => String::new(),
+                    None => host
+                        .update_status
+                        .as_ref()
+                        .map_or_else(String::new, |status| {
+                            let mut text = format!(", Sheprd {}", status.state);
+                            if let Some(download) = status.download {
+                                let _ = write!(text, " {} bytes", download.received);
+                                if download.total > 0 {
+                                    let _ = write!(text, " of {}", download.total);
+                                }
+                            }
+                            if let Some(detail) = &status.detail {
+                                let _ = write!(text, " ({detail})");
+                            }
+                            text
+                        }),
                 }
             )
         })
@@ -562,6 +589,30 @@ pub(super) fn security(reply: &Reply) -> String {
     }
     if let Some(note) = note {
         text.push_str(note);
+    }
+    text.trim_end().to_owned()
+}
+
+pub(super) fn github_calls(totals: &[sheprd_client::github_calls::Total], hours: usize) -> String {
+    let span = if hours == 1 { "hour" } else { "hours" };
+    if totals.is_empty() {
+        return format!("No GitHub calls logged in the last {hours} {span}");
+    }
+    let points: u64 = totals.iter().map(|total| total.points).sum();
+    let calls: u64 = totals.iter().map(|total| total.calls).sum();
+    let mut text =
+        format!("{points} points in {calls} calls from this computer, last {hours} {span}\n");
+    text.push_str(&format!(
+        "{:>7} {:>6} {:>8}  {}\n",
+        "points", "calls", "refused", "program / feature"
+    ));
+    for total in totals {
+        let via = if total.gh { ", gh" } else { "" };
+        let account = total.account.as_deref().unwrap_or("unknown account");
+        text.push_str(&format!(
+            "{:>7} {:>6} {:>8}  {} / {} ({account}{via})\n",
+            total.points, total.calls, total.refused, total.program, total.source
+        ));
     }
     text.trim_end().to_owned()
 }

@@ -2,7 +2,13 @@
 //! one list: the same rows, in the same order.
 
 use super::{rows::chat, *};
-use crate::{SheprdWindow, github::Auth, pull_request::State, sidebar::layout_tests::TextProbes};
+use crate::{
+    SheprdWindow,
+    chat::{pr_descriptions::Descriptions, rail_pulls::Key},
+    github::Auth,
+    pull_request::State,
+    sidebar::layout_tests::TextProbes,
+};
 use gpui::{Entity, Pixels, VisualTestContext};
 
 const OWN: &str = "https://github.com/sheprd-labs/herdr-gpui/pull/1400";
@@ -104,7 +110,7 @@ fn both_places_draw_the_same_rows_in_the_same_order(cx: &mut TestAppContext) {
             read.number = number;
             read.title = format!("Change {number}");
             read.state = state;
-            view.finish_rail_read(url, Some(read));
+            view.finish_rail_read(Key::new(url, "mona"), Some(read));
         }
     });
     let list = same(&view, &program, cx);
@@ -132,4 +138,30 @@ fn both_places_draw_the_same_rows_in_the_same_order(cx: &mut TestAppContext) {
     let list = same(&view, &program, cx);
     assert!(list.signed_out && list.rows.iter().all(|row| row.title.is_none()));
     assert_eq!(drawn(RAIL, cx).last().map(String::as_str), Some("sign-in"));
+}
+
+#[gpui::test]
+fn a_row_opens_the_description_only_from_the_right_pane(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(1400.)));
+    let program = Program::new();
+    let _stream = chat(&view, &program, &[URL], cx);
+    cx.update(|_, cx| Descriptions::seed(URL, "What it does.", cx));
+    same(&view, &program, cx);
+    // Whether a click on `name` opened the description here, or else its page.
+    let click = |name: &'static str, held: Modifiers, cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
+        cx.update(|_, cx| cx.open_url("about:blank"));
+        cx.simulate_click(at.center(), held);
+        let here = view.read_with(cx, |view, _| view.chat_viewer_open("w1:p1"));
+        assert_eq!(cx.opened_url().as_deref() != Some(URL), here, "{name}");
+        here
+    };
+    let plain = Modifiers::default();
+    assert!(!click("pull-request-0-title", plain, cx));
+    assert!(!click("pull-request-page-0", plain, cx));
+    assert!(!click("chat-rail-pull-request-page-0", plain, cx));
+    let held = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    assert!(!click("chat-rail-pull-request-0-title", held, cx));
+    assert!(click("chat-rail-pull-request-0-title", plain, cx));
 }

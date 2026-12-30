@@ -234,9 +234,9 @@ signed-in `gh`, as `sheprd.on_pr` uses it:
 ## Nudges: webhooks as wake-ups
 
 Most of the time a webhook saves is not in starting agents but in what
-Sheprd already polls. The pull request cache refreshes an active PR every
-90 s, a quiet one every 5 minutes, and a settled one every 30 minutes
-(`sheprd-github`, `pull_request/cache.rs`); `sheprd.on_pr` asks every
+Sheprd already polls. Without a webhook, the pull request cache refreshes an
+active PR every 90 s, a quiet one every 5 minutes, and a settled one every 30
+minutes (`sheprd-github`, `pull_request/cache.rs`); `sheprd.on_pr` asks every
 minute. A Greptile review edited on a quiet PR can take minutes to show.
 
 A **nudge** is what a signed delivery becomes when no script claims it:
@@ -247,9 +247,9 @@ stays as the slow fallback when webhooks are down.
 
 | GitHub event | Nudge | Wakes |
 | --- | --- | --- |
-| `pull_request` (opened, synchronize, closed, reopened, ready_for_review) | PR changed | PR cache entry, PR rail, `on_pr` |
-| `check_suite`, `check_run`, `workflow_run` (completed) | checks changed on a head SHA | PR cache entries with that head, `on_pr` `ci_*`, CI status on `main` |
-| `pull_request_review`, `pull_request_review_comment` | review changed | PR rail, `on_pr` `approved` / `changes_requested`, chats watching the PR |
+| `pull_request` (opened, synchronize, closed, reopened, ready_for_review, converted_to_draft, edited, enqueued, dequeued, review_requested, review_request_removed) | PR changed | PR cache entry, PR rail, `on_pr` |
+| `check_suite`, `check_run`, `workflow_run` (completed), `status` (no longer pending) | checks changed on a head SHA | PR cache entries with that head, `on_pr` `ci_*`, CI status on `main` |
+| `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | review changed | PR rail, `on_pr` `approved` / `changes_requested`, chats watching the PR |
 | `issue_comment` (created, edited, deleted) on a PR | comment changed | PR rail and chats watching the PR; **Greptile** below |
 | `push` to the default branch | base moved | conflict checks (`on_pr` `conflicts`) |
 | `ping` | none | marks the webhook connected (Interface) |
@@ -292,6 +292,60 @@ app and the chats look at the file's time once a second and read it when it
 changed. A process that starts later skips what is already there. The
 daemon's own `on_pr` is told directly. `sheprd-remote-control` keeps no pull
 request timer of its own; phones get what the desktop app reports.
+
+**Coverage: fewer timed reads.** A nudge alone only adds reads, so the
+daemon also says which repositories need fewer. Every minute it can receive
+deliveries, it writes `nudges/coverage.json`: the repositories whose own
+webhook GitHub knows at its present URL and that had a signed delivery in the
+days the log is kept (`sheprd_chat_protocol::nudge::coverage`). A script's
+webhook does not count, as it reports only what its script filters for. The
+file holds for three minutes, so when the daemon, the relay, or this
+computer stops, readers return to their usual pace by themselves.
+
+| Reader | Usual | Covered |
+| --- | --- | --- |
+| Pull request cache | 90 s, 5 min, or 30 min | three times that |
+| Chats watching a PR | 20 s or 2 min | 3 min or 10 min |
+| PR rail | 1 min | 4 min |
+| Reviewers | 1 min | 5 min |
+| Default branch CI | 15 s running, 1 min settled | 2 min or 5 min |
+| Greptile's threads on GitHub | 5 min, 1 h once merged | 15 min |
+| Orchestrator, on screen | 1 min | 5 min |
+| Orchestrator, hidden | 20 min | 60 min, 10 min after a nudge |
+
+GitHub sends nothing when a change on the base branch makes a pull request
+conflict, so a covered watch can learn of a conflict about 12 minutes late:
+its 10 minutes, and up to 90 s that another chat's answer may be old. Both
+grow as the allowance runs short. A pull request whose merge state GitHub is
+still working out keeps the usual pace, and so does a read that failed.
+
+A webhook connected before `status` and `pull_request_review_thread` were
+among its events does not send them until `hooks github connect --repo O/R
+--yes` sets it again. So while a commit status is pending, its pull request
+or branch keeps the usual pace too; a thread resolved there shows at the next
+timed read. A check that starts again after all had ended sends no nudge
+until it completes. No nudge reports a new issue, so a
+covered Orchestrator shows one at its next timed read or when refreshed.
+
+**Shared reads.** Windows using the same account share a pull request's
+rail reads, reviewer lists and retry delays. Chats watching the same pull
+request share answers in `pull-looks/` beside `nudges/`. The cache key
+includes a digest of the GitHub CLI sign-in, including Enterprise token
+overrides. A push or webhook sets the earliest acceptable start time for
+a shared read, in milliseconds. An older event cannot move that time back.
+
+**The hourly allowance.** GitHub counts GraphQL calls per user, across
+programs. Sheprd logs each call without its content in
+`github-calls/calls.jsonl` under its account (`login@host` on Enterprise).
+`sheprd pr calls` adds them up by program and reason. REST calls and rate
+limits are counted separately. GraphQL calls through `gh` also carry a
+digest of the sign-in, so an error without a login can only pause the
+account last seen for that sign-in.
+
+Once half the allowance is spent, timers slow by up to eight times if the
+remaining points would run out before reset. New watches and manual
+Orchestrator refreshes skip this slowdown but still wait out a known
+refusal for the account they use.
 
 **Bounds.** The daemon sends the first nudge for a target at once and holds
 equal ones for 20 s, sending one more if any came, and sends at most 30 a
@@ -363,7 +417,9 @@ for those can use a sender with its own retries or keep the computer up.
   already reveal: the sender's address, timing, sizes, and which host label
   it reached; paths, headers, and bodies are inside TLS. At its own name it
   holds each delivery in memory while it hands it over, logs none of it, and
-  counts only refusals. A proxy in front of it must not log paths, which hold
+  counts only refusals, forwarded deliveries, and distinct hosts and
+  repositories (as keyed hashes in memory, never storing or logging names) in
+  `/metrics`. A proxy in front of it must not log paths, which hold
   the address's secret and the hook's token; the one in `deploy/relay` keeps
   no access log and leaves the address out of the errors it logs.
 - **Remote control:** nothing about a delivery beyond counters. Its log
@@ -409,14 +465,16 @@ slow its other sessions or ban it.
   operator sets `RELAY_WEBHOOKS=on`. It serves no page and no cookie, so it
   needs neither the Public Suffix List nor a certificate per computer.
 - **Private relays** with a delegated zone take them unread.
-- **Sheprd's public relays** turn web zones on only in web shares'
-  Phase 4: the Public Suffix List entry for `*.sheprd-relay.dev`, an
-  abuse contact and takedown process, and the per-host cap. Hooks need the
-  same wildcard as the UI share, so they share the Let's Encrypt limit of
-  50 new certificates a week for the domain until that entry lands. A
-  hooks origin serves no pages or cookies, so it adds no phishing or
-  cookie risk of its own, but the relay cannot tell a hooks label from a
-  UI label, so there is no hooks-only switch on the relay side.
+- **Sheprd's public relays** take them at their own name, readable ([public
+  relays](public-relays-plan.md#running-them)). They turn web zones, which
+  carry them unread, on only in web shares' Phase 4: the Public Suffix List
+  entry for `*.sheprd-relay.dev`, an abuse contact and takedown process, and
+  the per-host cap. Unread hooks need the same wildcard as the UI share, so
+  they share the Let's Encrypt limit of 50 new certificates a week for the
+  domain until that entry lands. A hooks origin serves no pages or cookies,
+  so it adds no phishing or cookie risk of its own, but the relay cannot
+  tell a hooks label from a UI label, so there is no hooks-only switch on
+  the relay side.
 - A relay with neither: `sheprd remote status` says it does not take
   webhooks, naming the relay.
 - A repository's webhook URL changes when the first relay does, or when that
@@ -437,7 +495,8 @@ sheprd remote status                                    # adds "Webhooks: ADDRES
 - **Settings:** Remote control has a **Receive webhooks** switch and one line
   saying where it stands (waiting for the relay, one that takes no webhooks, getting a
   certificate, ready with how many repositories are connected). **Show
-  repositories** opens the section below.
+  repositories** opens the section below. **How it works** opens a dialog
+  with the way a webhook takes and what the relay could read of it.
 - **Webhooks, in the activity bar:** a card per repository, answering "is it
   connected, and from which computers?". It says **Live · 2 min ago**,
   waiting for the first delivery, or how often it is checked, with
@@ -473,7 +532,7 @@ delivery's headers and body, which are not kept.
 | Forged or changed payload | HMAC over the exact body bytes, compared in constant time, before any parsing reaches a filter. |
 | Replay of a real delivery | Dedupe by delivery id for 7 days, and `max_age`. With a web zone, TLS end to end keeps the relay from capturing one. |
 | Prompt injection through PR text | Data wrapping and neutralizing (Untrusted input), no hook values in shell steps, fork events never fire, the script's permission mode, and asking before outward actions. |
-| A malicious relay operator, at the relay's own name | Reads what passes: titles, descriptions, comments, commit messages, and the URLs. It cannot forge or change a signed delivery, and its key opens nothing but `hooks.sock`. A hook with `verify = "none"` is only as safe as the relay. Settings says so. |
+| A malicious relay operator, at the relay's own name | Reads what passes: titles, descriptions, comments with the diff they are on, commit messages, file names, check output, names and emails, and the URLs. It cannot forge or change a signed delivery, and its key opens nothing but `hooks.sock`. A hook with `verify = "none"` is only as safe as the relay. Settings says so. |
 | A malicious relay operator, with a web zone | Can deny service, and can get a certificate for the host label through its DNS and pose as the computer: it would then read deliveries but still could not forge one without the secret. The CT watch web shares built warns of a certificate this computer did not ask for. |
 | Flooding | Relay limits, then per-hook and per-host limits, before any work; a filtered or duplicate delivery costs one lookup. |
 | An agent chasing a flake all night | The script's caps (`tokens_per_day`, `agents_per_run`, `wall_time`), coalescing, and one run at a time per script. |

@@ -9,13 +9,13 @@ mod hover;
 use crate::chat::{
     chats::{ChatPane, Menu},
     next_steps::{Chip, Draft, Offer, current},
+    shortcuts::run::Ran,
     view::shortcuts::TEXT_SHORTCUT_ICON,
 };
 use crate::i18n::fl;
 use crate::{
     SheprdWindow,
     config::{corners, mix},
-    fonts::StyledFont,
     motion,
     notifications::safe_text,
 };
@@ -107,6 +107,9 @@ impl RenderOnce for NextButton {
             })
             .child(
                 svg()
+                    .when(self.runs, |icon| {
+                        icon.debug_selector(|| format!("chat-next-runs-{}", self.index))
+                    })
                     .flex_none()
                     .path(if adding {
                         "icons/plus.svg"
@@ -224,6 +227,8 @@ impl SheprdWindow {
                 (theme.surface, theme.active, theme.foreground)
             };
             let pane_id = pane_id.clone();
+            let command = chip.runs(chat.session.transcript());
+            let runs = command.is_some();
             let button = div()
                 .id(("chat-next", index))
                 .debug_selector(move || format!("chat-next-{index}"))
@@ -252,22 +257,18 @@ impl SheprdWindow {
                             .text_color(rgb(ink)),
                     )
                 })
-                .child(
-                    div()
-                        .min_w_0()
-                        .child(safe_text(&chip.label, 200))
-                        // What a click runs, word for word.
-                        .children(chip.run.as_ref().map(|line| {
-                            div()
-                                .debug_selector(move || format!("chat-next-runs-{index}"))
-                                .text_font(&self.config.terminal)
-                                .text_size(px(f32::from(small) - 1.))
-                                .opacity(0.8)
-                                .child(safe_text(line, run_step::MAX_LINE))
-                        })),
-                );
+                .child(div().min_w_0().child(safe_text(&chip.label, 200)))
+                // The label says what a click does; hovering shows the
+                // command it runs, word for word.
+                .when_some(command, |button, line| {
+                    let line = safe_text(&line, run_step::MAX_LINE);
+                    button
+                        .role(Role::Button)
+                        .aria_label(format!("{}. {line}", safe_text(&chip.label, 200)))
+                        .tooltip(self.chat_hint(line.to_string()))
+                });
             NextButton {
-                runs: chip.run.is_some(),
+                runs,
                 button,
                 adding,
                 activate: Box::new(cx.listener(move |this, edit: &bool, window, cx| {
@@ -280,7 +281,7 @@ impl SheprdWindow {
                             cx,
                         );
                     } else {
-                        this.send_chat_next_step(&pane_id, entry, &chip, cx);
+                        this.send_chat_next_step(&pane_id, entry, &chip, window, cx);
                     }
                 })),
                 index,
@@ -356,17 +357,20 @@ impl SheprdWindow {
     /// Sends `chip`, one of `entry`'s suggestions, as the next prompt, as
     /// if typed and sent, counting a use of the shortcut it names. Once
     /// sent, `entry`'s chips go away at once, before the prompt reaches the
-    /// transcript, so a second click sends nothing.
+    /// transcript, so a second click sends nothing. True when this chat's
+    /// window now asks or says something about a shortcut instead.
     pub(crate) fn send_chat_next_step(
         &mut self,
         pane_id: &str,
         entry: EntryId,
         chip: &Chip,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(chat) = self.chats.pane(pane_id) else {
-            return;
+            return false;
         };
+        let runs = chip.runs(chat.session.transcript()).is_some();
         let live = self.chat_recommendations(chat, cx);
         let Some((offer, chips)) = current(
             chat.session.transcript(),
@@ -375,7 +379,7 @@ impl SheprdWindow {
             &live,
             &crate::text_shortcuts::Store::current(cx),
         ) else {
-            return;
+            return false;
         };
         if offer.entry != entry
             || !chips.contains(chip)
@@ -385,17 +389,44 @@ impl SheprdWindow {
                 .as_ref()
                 .is_some_and(|input| !input.read(cx).text().is_empty())
         {
-            return;
+            return false;
         }
         if let Some(line) = &chip.run {
-            return self.run_chat_next_step(pane_id, entry, line, live, cx);
+            self.run_chat_next_step(pane_id, entry, line, live, cx);
+            return false;
+        }
+        if let Some(id) = &chip.shortcut {
+            let again = (pane_id.to_owned(), chip.clone());
+            let shortcut = (id.as_str(), chip.label.as_str(), chip.text.as_str());
+            if runs
+                && self.asks_before_running(
+                    pane_id,
+                    shortcut,
+                    window,
+                    cx,
+                    move |this, window, cx| {
+                        let (pane_id, chip) = again;
+                        this.send_chat_next_step(&pane_id, entry, &chip, window, cx);
+                    },
+                )
+            {
+                return true;
+            }
+            match self.run_shortcut(pane_id, id, &chip.text, Some(entry), cx) {
+                Ran::Sends => {}
+                Ran::Failed => return true,
+                Ran::Started => {
+                    self.answer_chat_next_step(pane_id, entry, live);
+                    return false;
+                }
+            }
         }
         let text = chip.text.as_str();
         let Some(pane) = self.chats.pane_mut(pane_id) else {
-            return;
+            return false;
         };
         if pane.uploading > 0 {
-            return;
+            return false;
         }
         pane.history.push(text, pane.session.transcript());
         let mut origin = pane.target.origin(cx);
@@ -423,6 +454,7 @@ impl SheprdWindow {
             Err(error) => Some(crate::i18n::Localize::localize(&error)),
         };
         cx.notify();
+        false
     }
 
     /// Runs `line`, one of `entry`'s suggestions, where the chat runs. The
@@ -437,6 +469,11 @@ impl SheprdWindow {
     ) {
         let line = line.to_owned();
         self.chat_send(pane_id, Command::RunCommand { line }, cx);
+        self.answer_chat_next_step(pane_id, entry, live);
+    }
+
+    /// Puts `entry`'s chips away once one of them ran something.
+    fn answer_chat_next_step(&mut self, pane_id: &str, entry: EntryId, live: Recommendations) {
         if let Some(pane) = self.chats.pane_mut(pane_id)
             && pane.error.is_none()
         {

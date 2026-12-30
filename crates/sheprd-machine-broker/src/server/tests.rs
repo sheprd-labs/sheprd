@@ -1,7 +1,7 @@
 #[allow(clippy::expect_used)]
 mod suite {
-    use super::super::*;
     use crate::backend::{Backend, BackendMachine};
+    use crate::server::*;
     use serde_json::json;
     use sheprd_machine_broker_client::{
         Client,
@@ -34,8 +34,10 @@ mod suite {
             machines.insert(
                 "work".into(),
                 BackendMachine {
+                    network: Default::default(),
                     name: "work".into(),
                     guest_os: GuestOs::Macos,
+                    sandbox: false,
                     state: MachineState::Stopped,
                     saved: false,
                     ready: true,
@@ -48,6 +50,7 @@ mod suite {
                 ImageInfo {
                     name: "macos-base".into(),
                     guest_os: GuestOs::Macos,
+                    sandbox: false,
                     disk_bytes: 4096,
                 },
             );
@@ -94,8 +97,10 @@ mod suite {
             self.inner.lock().expect("lock").machines.insert(
                 name.as_str().to_owned(),
                 BackendMachine {
+                    network: Default::default(),
                     name: name.as_str().to_owned(),
                     guest_os: GuestOs::Macos,
+                    sandbox: false,
                     state: MachineState::Stopped,
                     saved: false,
                     ready: true,
@@ -109,8 +114,10 @@ mod suite {
             self.inner.lock().expect("lock").machines.insert(
                 name.as_str().to_owned(),
                 BackendMachine {
+                    network: Default::default(),
                     name: name.as_str().to_owned(),
                     guest_os: GuestOs::Macos,
+                    sandbox: false,
                     state: MachineState::Stopped,
                     saved: false,
                     ready: true,
@@ -133,6 +140,7 @@ mod suite {
             let info = ImageInfo {
                 name: image.as_str().to_owned(),
                 guest_os: GuestOs::Macos,
+                sandbox: false,
                 disk_bytes: 2048,
             };
             self.inner
@@ -189,6 +197,18 @@ mod suite {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_handoff_refuses_a_live_linux_guest_without_a_lease() -> Result<()> {
+        let engine = BrokerEngine::new(TestBackend::default());
+        let name = Name::try_from("work".to_owned()).expect("name");
+        engine.backend().start(&name)?;
+        assert!(matches!(engine.prepare_restart(), Err(Error::Busy(_))));
+        engine.backend().stop(&name, false)?;
+        assert!(engine.prepare_restart().is_ok());
+        Ok(())
+    }
+
     #[test]
     fn client_round_trip_lifecycle_preemption_and_disposable_guard() {
         let dir = crate::test_dir::private_dir();
@@ -224,6 +244,7 @@ mod suite {
             )
             .expect("claim work");
         let started = agent.start(&lease.lease_id).expect("start");
+        assert!(matches!(engine.prepare_restart(), Err(Error::Busy(_))));
         assert_eq!(started.state, MachineState::Running);
 
         let exec = agent
@@ -354,4 +375,86 @@ mod suite {
         );
         assert!(matches!(refused, Err(Error::InvalidRequest(_))));
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn restart_handoff_excludes_other_connections_and_releases_on_disconnect() -> crate::Result<()> {
+    use crate::{BrokerEngine, HostBackend, server::serve_on};
+    use sheprd_machine_broker_client::{
+        Client,
+        protocol::{ErrorCode, Reply, Request},
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let dir = crate::test_dir::private_dir();
+    let socket = dir.path().join("handoff.sock");
+    let engine = Arc::new(BrokerEngine::new(HostBackend::new()));
+    let _server = serve_on(&socket, Arc::clone(&engine))?;
+    let mut caller = Client::connect(&socket)?;
+    let mut other = Client::connect(&socket)?;
+    assert_eq!(caller.peer_pid(), Some(std::process::id()));
+    assert_eq!(caller.call(&Request::PrepareRestart)?, Reply::RestartReady);
+    assert!(matches!(
+        engine.handle(Request::Settings),
+        Err(crate::Error::Busy(_))
+    ));
+    for request in [Request::Settings, Request::PrepareRestart] {
+        assert!(
+            matches!(other.call(&request), Err(error) if error.broker_code() == Some(ErrorCode::Busy))
+        );
+    }
+    drop(caller);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match engine.handle(Request::Settings) {
+            Err(crate::Error::Busy(_)) if Instant::now() < deadline => std::thread::yield_now(),
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn undelivered_offline_claim_releases_only_a_new_clone() -> crate::Result<()> {
+    use crate::{BrokerEngine, HostBackend, engine::tests::offline, server::send_response};
+    use sheprd_machine_broker_client::protocol::{OwnerKind, Reply, WireResponse};
+    use std::{os::unix::net::UnixStream, time::Instant};
+
+    for (new_claim, disconnected) in [(true, true), (false, true), (true, false)] {
+        let engine = BrokerEngine::new(HostBackend::new());
+        let lease = offline::driver(
+            &engine,
+            Instant::now(),
+            OwnerKind::Agent,
+            "agent",
+            "clone",
+            900,
+        )?;
+        let (socket, peer) = UnixStream::pair()?;
+        if disconnected {
+            drop(peer);
+        }
+        let response = WireResponse::ok(Reply::Claimed {
+            lease: lease.clone(),
+        });
+        assert_eq!(
+            send_response(&socket, &engine, new_claim, response),
+            !disconnected
+        );
+        if new_claim && disconnected {
+            offline::assert_released(&engine, &lease);
+        } else {
+            engine.handle(sheprd_machine_broker_client::protocol::Request::Renew {
+                lease_id: lease.lease_id,
+                ttl_seconds: None,
+            })?;
+        }
+    }
+    Ok(())
 }

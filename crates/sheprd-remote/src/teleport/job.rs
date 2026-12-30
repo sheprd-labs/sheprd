@@ -163,6 +163,8 @@ pub struct Outcome {
     /// The chats that went on there, each confirmed. Empty after recovery,
     /// which has no chat to tell anything.
     pub chats: Vec<ChatArrival>,
+    /// How many ignored files went along.
+    pub ignored_files: usize,
 }
 
 /// A chat that moved with its history.
@@ -282,7 +284,15 @@ pub fn run(
     }
 
     report(Step::Capture);
-    let ignored = review.ignored.capture(from, &review.checkout, cancelled)?;
+    // Files nobody chose are no reason to fail the move.
+    let ignored = match review.ignored.capture(from, &review.checkout, cancelled) {
+        Err(source) if review.ignored.takes_small() && !matches!(source, Error::Cancelled) => {
+            warnings.push(Warning::IgnoredFilesStayed { source });
+            None
+        }
+        captured => captured?,
+    };
+    let mut ignored_files = 0;
     let dest = git::destination_branch(to, key, &review.branch, cancelled)?;
     // Coming back, the branch is checked out in the very checkout being
     // reclaimed, which is backed up rather than refused.
@@ -331,7 +341,13 @@ pub fn run(
         )?;
         // Restore private files outside Git, before any moved program starts.
         if let Some(files) = ignored {
-            files.install(to, &landing.checkout, cancelled)?;
+            let fills = files.fills();
+            match files.install(to, &landing.checkout, cancelled) {
+                Err(source) if fills && !matches!(source, Error::Cancelled) => {
+                    warnings.push(Warning::IgnoredFilesStayed { source });
+                }
+                installed => ignored_files = installed?,
+            }
         }
         let rebuilt = rebuild_tabs(to, &landing, review, &mut spawned, &mut report, cancelled)?;
         Ok((landing, rebuilt))
@@ -364,7 +380,7 @@ pub fn run(
         };
         let line = match &plan.action {
             Action::Shell | Action::Missing(_) => None,
-            Action::Resume(agent) => {
+            Action::Resume(run) => {
                 let Work::Session { session, flags, .. } = &plan.work else {
                     continue;
                 };
@@ -380,17 +396,15 @@ pub fn run(
                     environment: Some(&environment),
                     ..route
                 };
-                let reference = move_session(*agent, session, &route, cancelled)?;
+                let reference = move_session(run.agent, session, &route, cancelled)?;
                 let argv = environment.resume(
-                    *agent,
+                    *run,
                     &reference,
                     flags,
                     &review.checkout,
                     &landing.checkout,
                 );
-                resume = Some(Resumed::Session(acknowledge::Resume::new(
-                    *agent, reference,
-                )));
+                resume = Some(Resumed::Session(acknowledge::Resume::new(*run, reference)));
                 Some(argv)
             }
             Action::ResumeChat(_) => {
@@ -409,9 +423,13 @@ pub fn run(
                 let there = &destination.place;
                 Some(chat::start(chat, there, route.from, route.to, cancelled)?)
             }
-            Action::Handoff { note, to: agent } => {
+            Action::Handoff {
+                note,
+                to: agent,
+                program,
+            } => {
                 let note = format!("{}/{note}", landing.checkout);
-                Some(agent.start_argv(Some(&handoff_resume_prompt(&note))))
+                Some(agent.start_argv_with(program.name(), Some(&handoff_resume_prompt(&note))))
             }
             Action::Start(argv) | Action::Run(argv) => {
                 Some(remap_argv(argv, &review.checkout, &landing.checkout))
@@ -491,6 +509,7 @@ pub fn run(
         warnings,
         core_tabs,
         chats,
+        ignored_files,
     };
     // Commit point: failures before this keep the source and clean up new
     // terminals. After this, the destination is recoverable even if retirement
@@ -511,7 +530,11 @@ pub fn run(
     match confirm::checkout(from, review, &captured, &finish)
         .and_then(|()| confirm::programs(source, review, &finish))
         .and_then(|()| confirm::chats(&source.place, review, &copied, &finish))
-        .map(drop)
+        .map(|_| {
+            for chat in &outcome.chats {
+                chat::leave(&source.place, &chat.from, &finish);
+            }
+        })
         .and_then(|()| retire(source, review, &finish))
         .and_then(|()| terminals::stop(from, &core::ids(&source.core_tabs), &finish))
     {

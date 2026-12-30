@@ -70,6 +70,18 @@ fn news_of_both_kinds_gathered_in_one_update_all_shows() {
 }
 
 #[test]
+fn a_report_gathered_behind_other_news_is_still_a_report() {
+    let worker = worker();
+    let report = worker.split_once("\n\n").unwrap().1;
+    let behind = format!("{}\n\n{report}", pulls());
+    assert_eq!(Automatic::of(&behind), Some(Automatic::PullRequests));
+    assert!(Automatic::reports(&behind) && Automatic::reports(&worker));
+    assert!(!Automatic::reports(&pulls()));
+    // The person's own words are no report, whatever they quote.
+    assert!(!Automatic::reports(&format!("Look at this:\n\n{report}")));
+}
+
+#[test]
 fn a_prompt_that_says_more_than_an_update_is_not_one() {
     for more in [
         "Now delete the release branch.",
@@ -278,9 +290,23 @@ fn a_move_reads_as_where_the_chat_runs_now() {
         host: "Build box".into(),
         from: "Mac".into(),
         left: vec!["bot".into()],
+        files: false,
     }
     .prompt();
     assert_eq!(Automatic::of(&moved), Some(Automatic::Move));
+    let files = crate::MoveNews::Moved {
+        host: "Build box".into(),
+        from: "Mac".into(),
+        left: Vec::new(),
+        files: true,
+    }
+    .prompt();
+    assert!(files.contains("ignored files, such as local settings, were copied"));
+    assert_eq!(
+        Automatic::headline(&files),
+        Automatic::headline(&moved),
+        "its footer is known too"
+    );
     assert_eq!(
         Automatic::headline(&moved).as_deref(),
         Some("Moved to Build box from Mac")
@@ -308,4 +334,22 @@ fn a_move_reads_as_where_the_chat_runs_now() {
         Some("Stayed on Mac: It is not busy")
     );
     assert_eq!(Automatic::of(&format!("{stayed}\n\nNow delete it")), None);
+}
+
+#[test]
+fn a_deleted_worktree_is_an_update_and_other_words_about_one_are_not() {
+    let header = Automatic::Workers.header();
+    let deleted =
+        format!("{header}\n\nWorktree \"fix/relay\" was deleted. This chat created it at /w/a.b.");
+    assert_eq!(
+        Automatic::headline(&deleted).as_deref(),
+        Some("Worktree \u{201c}fix/relay\u{201d} was deleted")
+    );
+    let closed = deleted.replace("was deleted", "had its space closed");
+    assert_eq!(
+        Automatic::headline(&closed).as_deref(),
+        Some("Worktree \u{201c}fix/relay\u{201d} had its space closed")
+    );
+    let typed = format!("{header}\n\nWorktree \"fix/relay\" should be deleted.");
+    assert_eq!(Automatic::of(&typed), None);
 }

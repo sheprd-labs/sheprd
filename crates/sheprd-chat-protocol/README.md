@@ -11,6 +11,12 @@ socket. The chat recomputes the approved identity immediately before
 acceptance. Only a definite `WatchBusy` refusal allows a watch to retry.
 There is no fallback to an ordinary prompt on older programs.
 
+To deliver a notice without interrupting the running turn, a client sends
+`Command::Prompt` followed by `Command::SteerIfReady` with the prompt's ID.
+The chat checks whether the agent can take the notice now. If it can't, or
+an older chat rejects the second command, the notice stays queued. Only
+an explicit `Command::SendNow` can interrupt the turn to send it.
+
 ## Model
 
 `Transcript` is the whole conversation a client draws: entries (user, agent,
@@ -112,7 +118,8 @@ asks for every prompt older than `before` in that file. The program answers the
 requesting connection with `ServerMessage::Outline { id, turns, gap }` followed by
 `Ack`: each prompt's entry id, the start of its text, and the start of its
 reply, oldest first, within `MAX_OUTLINE_TURNS` and `MAX_OUTLINE_SUMMARIES`.
-The ids are those `LoadHistory` pages bring. Prompts trimmed from the file, or
+The optional `personal` flag lets the ruler skip guest and automated messages
+even when their labels are truncated. The ids are those `LoadHistory` pages bring. Prompts trimmed from the file, or
 past the cap, are not named: `gap` counts each kind after the first,
 which is always kept, as each trimmed range in the file counts its prompts. Older programs reject it as they
 do `LoadHistory`.

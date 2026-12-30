@@ -50,12 +50,26 @@ pub struct Transcript {
     pub activities: Vec<Activity>,
     /// The agent's display name, such as `Claude`.
     pub agent: String,
+    /// The agent's process was stopped to free its memory while the chat
+    /// was idle. [`Command::Wake`](crate::Command::Wake) or the next prompt
+    /// continues its session (revision 20).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
+    /// The idle minutes before the agent sleeps, 0 for never, where
+    /// [`Command::SetIdleSleep`](crate::Command::SetIdleSleep) may change
+    /// it; `None` where nothing sleeps or the time is fixed (revision 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_sleep: Option<u32>,
     /// Accepts guarded delivery from a phone's outbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_delivery_v1: bool,
     /// Runs the person's commands without the agent ([`crate::Command::RunCommand`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs_commands: bool,
+    /// The model this chat was started with by name, for itself alone, until
+    /// another is picked ([`crate::Settings::model`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_model: Option<String>,
     /// Agent sign-in state when authentication is required or in progress (revision 9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<crate::AuthPrompt>,
@@ -68,6 +82,10 @@ pub struct Transcript {
     /// Prompts another agent wrote, oldest first (revision 4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub briefs: Vec<crate::Brief>,
+    /// All prompts up to this entry were agent briefs or automatic updates.
+    /// Retained when their entries or brief marks leave the bounded history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_prompts_through: Option<EntryId>,
     /// Parent turn for the initial agent-authored brief.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<crate::brief::DelegatedTask>,
@@ -77,6 +95,10 @@ pub struct Transcript {
     /// The creator's conversation, which outlives the program `creator` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_thread: Option<crate::thread::CreatorThread>,
+    /// The opaque target of the chat that still waits to hear how this one's
+    /// work went, until that report is sent (revision 21).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reports_to: Option<String>,
     /// How many attached clients watch, not counting the program's own view.
     #[serde(default)]
     pub clients: u32,
@@ -121,6 +143,10 @@ pub struct Transcript {
     /// Tabs the agent opened in the chat right sidebar (revision 19).
     #[serde(default, skip_serializing_if = "crate::RailTabs::is_empty")]
     pub rail_tabs: crate::RailTabs,
+    /// What the person has the agent act as, and since when; `None` from
+    /// programs that take no roles (revision 22).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<crate::Roles>,
     /// Prompts waiting for the current turn to end, oldest first.
     #[serde(default)]
     pub queued: Vec<Queued>,
@@ -789,6 +815,15 @@ pub struct Cost {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Turn {
     pub started_ms: u64,
+    /// An automation's prompt started it, or an update on what such a turn
+    /// left running, and nothing but Sheprd's updates
+    /// joined it since. Older chat programs omit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automated: bool,
+    /// The person answered something the agent asked in it, so they wait
+    /// for it whoever started it. Older chat programs omit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
 }
 
 /// How one prompt turn ended.

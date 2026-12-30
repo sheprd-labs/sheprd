@@ -132,6 +132,7 @@ struct ChatRowLabel: View {
         // Keep the title and preview full width. The footer carries the clock.
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let role { RoleBadge(role: role, side: Tokens.Size.agentIconSmall).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 } }
                 RowMarkdownText.text(title).lineLimit(RowLines.clamped(titleLines))
                     .font(appFont.font(for: .body, weight: item.unread ? .semibold : .regular))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,10 +172,18 @@ struct ChatRowLabel: View {
 
     private var title: String { RowText.title(of: item) }
 
+    private var role: AgentRole? { item.chat.summary?.role }
+
     private var awaitsFirstPrompt: Bool { RowText.awaitsFirstPrompt(item) }
 
-    /// The preview line under the title (`RowText.detail`).
+    /// The preview line, after the role the agent acts in.
     private var detail: Text {
+        guard let role else { return said }
+        return Text("\(Text(verbatim: role.name).foregroundStyle(role.ink).fontWeight(.semibold)) · \(said)")
+    }
+
+    /// The preview under the title (`RowText.detail`).
+    private var said: Text {
         let (symbol, said) = RowText.detail(of: item)
         let text = RowMarkdownText.text(said ?? RowText.emptyLine(item))
         guard let symbol else { return text }
@@ -433,15 +442,15 @@ struct AnswerCard: View {
                 .contentShape(.rect)
             }
             .accessibilityHint("Opens the chat")
-            // Permissions fit on one row; a question's answers get a row each.
-            let compact = question.options.allSatisfy { $0.kind != .other } && question.options.count <= 4
-            if compact {
-                HStack {
+            if HomeCardLayout.compact(question) {
+                PermissionPillLayout {
                     ForEach(question.options) { option in
+                        let label = Text(option.name).lineLimit(nil).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                         if option.kind == .allowOnce {
-                            Button(option.name) { answer(option) }.buttonStyle(.glassProminent).tint(Home.AgentStatus.blocked.color).lineLimit(1)
+                            Button { answer(option) } label: { label }
+                                .buttonStyle(.glassProminent).tint(Home.AgentStatus.blocked.color)
                         } else {
-                            Button(option.name) { answer(option) }.buttonStyle(.glass).lineLimit(1)
+                            Button { answer(option) } label: { label }.buttonStyle(.glass)
                         }
                     }
                 }

@@ -47,6 +47,7 @@ pub(super) fn model_carry_settings(agent: Agent, model: &str) -> Option<Settings
         return None;
     }
     Some(Settings {
+        model: None,
         agent: agent.name().to_owned(),
         auto_accept: false,
         mode: None,
@@ -398,7 +399,7 @@ impl SheprdWindow {
         extra_prompt: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.focus_chat_pane_by_id(&pane_id, cx);
+        self.navigate(crate::NavigationTarget::Pane(&pane_id), cx);
         self.focus_chat_surface(&pane_id, cx);
 
         let slug = detail.config.slug.clone();

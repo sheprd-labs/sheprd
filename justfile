@@ -40,10 +40,11 @@ run *args:
     if [ "$(uname -s)" != Darwin ]; then
         # The app starts chats with the sheprd-acp, finds the automation
         # daemon, starts Remote control with the sheprd-remote-control,
-        # notifications while it is closed with the sheprd-notify, and
-        # Bluetooth pairing and presence with the sheprd-nearby, all beside
-        # its own executable.
-        cargo build --locked --release -p sheprd-acp -p sheprd-automate -p sheprd-nearby -p sheprd-notify -p sheprd-remote-control
+        # notifications while it is closed with the sheprd-notify,
+        # Bluetooth pairing and presence with the sheprd-nearby, and installs
+        # the sheprd-machine-broker as a service, all beside its own
+        # executable.
+        cargo build --locked --release -p sheprd-acp -p sheprd-automate -p sheprd-machine-broker -p sheprd-nearby -p sheprd-notify -p sheprd-remote-control
         exec cargo run --locked --release -p sheprd-gpui -- {{args}}
     fi
     {{just_executable()}} bundle release
@@ -65,7 +66,7 @@ run-debug *args:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "$(uname -s)" != Darwin ]; then
-        cargo build --locked -p sheprd-acp -p sheprd-automate -p sheprd-nearby -p sheprd-notify -p sheprd-remote-control
+        cargo build --locked -p sheprd-acp -p sheprd-automate -p sheprd-machine-broker -p sheprd-nearby -p sheprd-notify -p sheprd-remote-control
         exec cargo run --locked -p sheprd-gpui -- {{args}}
     fi
     {{just_executable()}} bundle debug
@@ -248,7 +249,8 @@ bundle profile="release" features="":
     # Virtualization refuses a process without the entitlement.
     vm="$app/Contents/Helpers/SheprdVM.app"
     rm -rf "$vm"
-    mkdir -p "$vm/Contents/MacOS"
+    mkdir -p "$vm/Contents/MacOS" "$vm/Contents/Resources"
+    cp assets/icons/SheprdVM.icns "$vm/Contents/Resources/"
     cp target/{{profile}}/sheprd-vm "$vm/Contents/MacOS/sheprd-vm"
     cp assets/macos/SheprdVM-Info.plist "$vm/Contents/Info.plist"
     plutil -replace CFBundleIdentifier -string so.pen.herdr-gpui.dev.vm "$vm/Contents/Info.plist"
@@ -257,10 +259,22 @@ bundle profile="release" features="":
     # reuses Sheprd.app's SheprdVM.app and sheprd-machine-broker.
     menubar="$app/Contents/Helpers/SheprdVMMenuBar.app"
     rm -rf "$menubar"
-    mkdir -p "$menubar/Contents/MacOS"
+    mkdir -p "$menubar/Contents/MacOS" "$menubar/Contents/Resources"
+    cp assets/icons/SheprdVM.icns "$menubar/Contents/Resources/"
     cp target/{{profile}}/sheprd-vm-menubar "$menubar/Contents/MacOS/sheprd-vm-menubar"
     cp assets/macos/SheprdVMMenuBar-Info.plist "$menubar/Contents/Info.plist"
     codesign --force --sign - "$menubar"
+    # Shares this Mac with agents; runs the sheprd-machine-broker above. An ID
+    # of its own keeps the installed one's permissions and keys.
+    sharing="$app/Contents/Helpers/SheprdHostSharing.app"
+    rm -rf "$sharing"
+    mkdir -p "$sharing/Contents/MacOS" "$sharing/Contents/Resources"
+    xcrun swiftc -O -swift-version 5 macos/sheprd-host-sharing/*.swift macos/sheprd-machine-agent/Input.swift \
+        -o "$sharing/Contents/MacOS/SheprdHostSharing"
+    cp macos/sheprd-host-sharing/Info.plist "$sharing/Contents/Info.plist"
+    plutil -replace CFBundleIdentifier -string so.pen.sheprd.host-sharing.dev "$sharing/Contents/Info.plist"
+    cp assets/icons/Sheprd.icns "$sharing/Contents/Resources/AppIcon.icns"
+    codesign --force --sign - "$sharing"
     # Bluetooth pairing and presence run the Swift helper beside it; without
     # it the app pairs over the network only.
     xcrun swiftc -O -swift-version 6 macos/sheprd-nearby/main.swift macos/sheprd-nearby/Framing.swift \
@@ -324,7 +338,7 @@ bundle profile="release" features="":
     # virtual Mac needs the entitlements: the app itself installs macOS.
     codesign --force --sign - --entitlements assets/macos/Sheprd.entitlements "$app"
 
-# Bundle the standalone macOS VM menu bar app (`SheprdVMMenuBar.app`, LSUIElement)
+# Bundle the standalone macOS VM menu bar app (`Sheprd VM.app`, LSUIElement)
 # alongside `sheprd-machine-broker`, with zero host Accessibility/Screen Recording permissions.
 bundle-vm-menubar profile="release":
     #!/usr/bin/env bash
@@ -337,7 +351,7 @@ bundle-vm-menubar profile="release":
     esac
     cargo build --locked $flags --target-dir target -p sheprd-vm-menubar -p sheprd-machine-broker -p sheprd-vm
     bash scripts/build-machine-agent.sh "target/{{profile}}/MachineAgent.img"
-    rm -rf "target/{{profile}}/SheprdVMMenuBar.app"
+    rm -rf "target/{{profile}}/Sheprd VM.app"
     bash scripts/release/package-vm-menubar.sh --ad-hoc-sign 0.1.0 \
         "target/{{profile}}/sheprd-vm-menubar" \
         "target/{{profile}}/sheprd-machine-broker" \
@@ -350,7 +364,7 @@ run-vm-menubar *args:
     #!/usr/bin/env bash
     set -euo pipefail
     {{just_executable()}} bundle-vm-menubar release
-    exec target/release/SheprdVMMenuBar.app/Contents/MacOS/sheprd-vm-menubar {{args}}
+    exec "target/release/Sheprd VM.app/Contents/MacOS/sheprd-vm-menubar" {{args}}
 
 # Link the actual optimized application and exercise its CLI without a desktop.
 test-build: build-release

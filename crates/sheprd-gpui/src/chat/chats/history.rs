@@ -87,6 +87,30 @@ impl ChatPane {
         {
             self.session.cancel_outline_request();
         }
+        // The outline's answer names the first prompt; the next poll asks
+        // for the rest of it.
+        if let Some(message) = self.session.request_first_prompt()
+            && link.send(message).is_err()
+        {
+            self.session.cancel_outline_request();
+        }
+    }
+
+    /// Whether this connection's transcript is current, asking the program
+    /// to say so when it may still be sending what was missed.
+    pub(in crate::chat) fn caught_up(&mut self) -> bool {
+        let Some((_, link)) = &self.link else {
+            return false;
+        };
+        if !self.session.live() {
+            return false;
+        }
+        if let Some(message) = self.session.catch_up.ask()
+            && link.send(message).is_err()
+        {
+            self.session.catch_up = Default::default();
+        }
+        self.session.catch_up.current()
     }
 
     /// The prompt not loaded yet that the view is paging back to.
@@ -114,6 +138,22 @@ impl ChatPane {
             return false;
         }
         self.seek = Some(prompt);
+        self.continue_seek();
+        true
+    }
+
+    /// [`Self::seek`] for an entry of any kind, which the outline may not
+    /// name. False when it is not before those held, or none can be loaded.
+    pub(crate) fn seek_older(&mut self, entry: EntryId) -> bool {
+        let older = self.list_keys.first().is_some_and(|(id, _)| entry < *id);
+        let loadable = matches!(
+            self.session.history_state(),
+            HistoryState::Available | HistoryState::Loading(_)
+        );
+        if !older || !loadable {
+            return false;
+        }
+        self.seek = Some(entry);
         self.continue_seek();
         true
     }

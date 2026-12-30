@@ -9,6 +9,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -55,6 +56,7 @@ internal fun ChatComposer(
     onAction: () -> Unit,
     focusRequester: FocusRequester,
     context: DraftPicker? = null,
+    edge: Color? = null,
     modifier: Modifier = Modifier,
 ) {
     ComposerBar(
@@ -66,11 +68,12 @@ internal fun ChatComposer(
         modifier = modifier,
         actionEnabled = action != ComposerAction.SEND || canSend,
         focusRequester = focusRequester,
+        edge = edge,
         selection = context?.field,
         onSelection = { if (context != null) context.field = it },
         pictures = if (images.isEmpty() && !pasting) null else ({ PictureStrip(images, pasting, onRemoveImage) }),
     ) {
-        ComposerButton(Icons.Rounded.Add, "Add photos, context, commands, shortcuts or skills", onClick = onAttach)
+        ComposerButton(Icons.Rounded.Add, "Add photos, context, commands, shortcuts, skills or suggestions", onClick = onAttach)
     }
 }
 

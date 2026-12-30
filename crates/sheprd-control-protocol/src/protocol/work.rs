@@ -60,6 +60,10 @@ pub enum WorkOp {
     KeptOpen {},
     /// Open the caller's checkout deletion dialog.
     KeptDelete {},
+    /// Open Settings > Vault at the agents' commit signing key, from a
+    /// terminal on another host ([`remote`]): the person makes or copies the
+    /// key there, as it goes to every computer of their fleet.
+    SigningOpen {},
     /// The closed spaces the window's hosts keep, filtered by `filter`.
     ClosedList {
         #[serde(default, skip_serializing_if = "ClosedFilter::is_empty")]
@@ -159,6 +163,11 @@ pub enum WorkOp {
     TeleportCancel {},
     /// Open the fan-out dialog with this prompt and these agents.
     FanOut(FanOutRequest),
+    /// Start a chat from a terminal on another host ([`remote`]). A caller
+    /// on the app's own computer sends the chat request itself.
+    Chat {
+        chat: Box<super::chat::ChatOp>,
+    },
     /// Read-only listing of tabs strictly in the caller's workspace and host.
     Tabs {},
     /// Close only Herdr 2 terminal tabs in the caller's workspace and host
@@ -326,6 +335,11 @@ pub struct SpaceCloseInfo {
     /// The terminals whose agents kept it open: working or blocked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub busy: Vec<String>,
+    /// Its folder and terminals, once it is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +428,7 @@ impl WorkOp {
             Self::KeptCreate { yes: true, .. } => CREATE_WAIT_SECONDS,
             Self::ClosedList { .. } | Self::ClosedForget(_) => closed::CHECK_WAIT_SECONDS,
             Self::SpaceCreate { .. } => SPACE_CREATE_WAIT_SECONDS,
+            Self::Chat { chat } => chat.wait_seconds(),
             Self::TeleportAuto(auto) if auto.waits() => teleport::DECIDE_WAIT_SECONDS,
             _ => 0,
         }

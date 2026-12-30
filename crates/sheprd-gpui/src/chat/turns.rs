@@ -1,6 +1,6 @@
 //! The turns of a chat for a host's layout, which draws them as a ruler in
 //! the chat's left gutter (Moonframe's revision timeline): one tick per
-//! prompt, the reply's start on its card, and a click that scrolls the
+//! personal prompt, what was typed on its card, and a click that scrolls the
 //! conversation back to that prompt.
 //!
 //! Where the gutter is comes from layout, not from the pane's place: each
@@ -16,7 +16,7 @@ use crate::chat::chats::ChatPane;
 use crate::{SheprdWindow, i18n::fl, notifications::safe_text};
 use gpui::{Bounds, Context, IntoElement, Pixels, Point, Styled as _, canvas};
 use serde_json::{Value, json};
-use sheprd_chat_protocol::{Entry, EntryId, OutlineGap, OutlineTurn, outline};
+use sheprd_chat_protocol::{Entry, EntryId, OutlineGap, OutlineTurn};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -27,10 +27,9 @@ use std::{
 /// leave it, so the ruler always shows, its ticks smaller and without a
 /// card while the gutter is this narrow.
 pub(crate) const MIN_GUTTER: f32 = 32.;
-/// Characters of a prompt or a reply on the card, as many as an outline has.
+/// The most characters of a prompt on the card.
 const MAX_CHARS: usize = 240;
-/// The most bytes of text the timeline takes in a label or summary is 512,
-/// and a label starts with its number.
+/// Kept under the 512 bytes the timeline takes in a label or summary.
 const MAX_BYTES: usize = 480;
 /// The most ticks the ruler takes: the first prompt's, then the newest, so
 /// what a host is sent leaves room for the rest of the window.
@@ -44,10 +43,13 @@ const MIN_SPACING: f32 = 6.;
 const MAX_SHARE: f32 = 0.6;
 /// The room the timeline keeps above and below its ticks.
 const MARGINS: f32 = 40.;
-/// The least height the timeline gets: its card under the pointer (three
-/// lines of reply under the prompt) stays inside its box, which a few ticks
-/// alone would not leave room for.
+/// The least height the stack of ticks gets.
 const MIN_HEIGHT: f32 = 96.;
+/// Lines of prompt on the card under the pointer.
+const CARD_LINES: u8 = 8;
+/// The height of the timeline's own box, at least: its card stays inside, and
+/// takes 34 points and 17 for each line, with 4 kept free above and below.
+const CARD_HEIGHT: f32 = 42. + 17. * CARD_LINES as f32;
 
 /// Where each chat drawn last laid out its entries, by pane.
 #[derive(Debug, Default)]
@@ -80,8 +82,6 @@ pub(crate) struct Turn {
     pub(crate) label: String,
     /// Its place among all the prompts, from 1.
     pub(crate) number: usize,
-    /// The start of the reply, empty until one comes.
-    pub(crate) summary: String,
     /// Not a prompt but the marker for those between the first and the next
     /// shown.
     pub(crate) hidden: Option<Hidden>,
@@ -105,6 +105,7 @@ pub(crate) struct TurnsStamp {
     following: bool,
     origin: Point<Pixels>,
     outline: (u64, bool),
+    briefs: Vec<EntryId>,
     pane: String,
     revision: (usize, Option<(EntryId, u64)>),
     seeking: Option<EntryId>,
@@ -119,55 +120,68 @@ fn line(text: &str) -> String {
     line
 }
 
-/// Every prompt of the conversation with the start of the reply that
-/// followed it, the `older` ones not loaded and then those of `entries`, and
-/// how many there are in all. Past [`MAX_TURNS`] the first and the newest,
-/// with a marker between for those left out and those `gap` says are gone.
-pub(crate) fn turns<'a>(
-    older: impl Iterator<Item = &'a OutlineTurn>,
+pub(crate) fn chat_turns(chat: &ChatPane) -> (Vec<Turn>, usize) {
+    let transcript = chat.session.transcript();
+    let entries = &transcript.entries;
+    let outline = chat.session.outline();
+    let loaded = outline.loaded(transcript, entries);
+    turns(
+        chat.session.older_prompts().chain(&loaded),
+        entries,
+        outline.gap(entries),
+    )
+}
+
+/// The ticks of the personal prompts among `prompts`, and how many there are
+/// in all.
+fn turns<'a>(
+    prompts: impl Iterator<Item = &'a OutlineTurn>,
     entries: &[Entry],
     gap: Option<OutlineGap>,
 ) -> (Vec<Turn>, usize) {
-    let loaded = outline::turns(entries);
-    let mut prompts: Vec<&OutlineTurn> = older.collect();
-    prompts.extend(&loaded);
-    let gap = gap.filter(|gap| prompts.first().is_some_and(|first| first.id == gap.after));
+    let mut prompts: Vec<_> = prompts.collect();
+    // The gap belongs to the unfiltered history. If its anchor is hidden,
+    // the marker precedes every personal prompt, including the first.
+    let Some(first) = prompts.first().copied() else {
+        return (Vec::new(), 0);
+    };
+    let gap = gap.filter(|gap| first.id == gap.after);
+    let prefix = usize::from(gap.is_none() || first.is_personal());
+    prompts.retain(|turn| turn.is_personal());
     let missing = gap.map_or(0, |gap| gap.unnamed + gap.deleted.unwrap_or(0));
     let skipped = prompts.len().saturating_sub(MAX_TURNS);
     let row = |id: EntryId| entries.binary_search_by_key(&id, |entry| entry.id).ok();
     let mut turns: Vec<Turn> = prompts
         .iter()
         .enumerate()
-        .filter(|(at, _)| *at == 0 || *at > skipped)
+        .filter(|(at, _)| *at < prefix || *at >= prefix + skipped)
         .map(|(at, turn)| Turn {
             entry: turn.id,
             index: row(turn.id),
             label: line(&turn.label),
-            number: if at == 0 { 1 } else { at + 1 + missing },
-            summary: line(&turn.summary),
+            number: if at < prefix { 1 } else { at + 1 + missing },
             hidden: None,
         })
         .collect();
     if skipped > 0 || gap.is_some() {
         let (entry, index) = if skipped > 0 {
             // It goes to the newest left out, and is read from the oldest on.
-            (prompts[skipped].id, row(prompts[1].id))
+            (prompts[prefix + skipped - 1].id, row(prompts[prefix].id))
         } else {
             // Nothing is left to read there once the first prompt is loaded.
-            let first = prompts[0].id;
+            let first = first.id;
             (
                 EntryId(first.0.saturating_add(1)),
                 row(first).map(|_| usize::MAX),
             )
         };
         turns.insert(
-            1,
+            prefix,
             Turn {
                 entry,
                 index,
                 label: String::new(),
                 number: 0,
-                summary: String::new(),
                 hidden: Some(Hidden {
                     prompts: gap
                         .is_none_or(|gap| gap.deleted.is_some())
@@ -238,6 +252,15 @@ pub(crate) fn stack(count: usize, height: f32) -> Stack {
         height: wanted,
         spacing,
     }
+}
+
+/// The timeline's box around a stack: its top, its height, and the room it
+/// keeps above and below the ticks, which stay where the stack puts them.
+fn card_box(stack: Stack, available: f32) -> (f32, f32, f32) {
+    let ticks = stack.height.floor();
+    let height = ticks.max(CARD_HEIGHT.min(available.floor()));
+    let inset = (height - ticks + MARGINS) / 2.;
+    (stack.top - (height - ticks) / 2., height, inset)
 }
 
 /// The gutter left of a reading column at most `max_width` wide (0: no
@@ -364,6 +387,13 @@ impl SheprdWindow {
                 chat.session.prompts_known(),
             ),
             pane,
+            briefs: chat
+                .session
+                .transcript()
+                .briefs
+                .iter()
+                .map(|brief| brief.entry)
+                .collect(),
             revision: chat.revision(),
             seeking: chat.seeking(),
             top: spot.top,
@@ -382,13 +412,7 @@ impl SheprdWindow {
             return Value::Null;
         };
         let width = gutter(f32::from(spot.area.size.width), self.config.chat.max_width);
-        let (turns, total) = turns(
-            chat.session.older_prompts(),
-            &chat.session.transcript().entries,
-            chat.session
-                .outline()
-                .gap(&chat.session.transcript().entries),
-        );
+        let (turns, total) = chat_turns(chat);
         if turns.is_empty() {
             return Value::Null;
         }
@@ -400,16 +424,19 @@ impl SheprdWindow {
         let counted = hidden.is_none_or(|hidden| hidden.prompts.is_some());
         let numbered = turns.len() > 1 && counted && chat.session.prompts_known();
         let origin = self.chat_turns.origin.get();
-        let stack = stack(turns.len(), f32::from(spot.area.size.height));
+        let available = f32::from(spot.area.size.height);
+        let stack = stack(turns.len(), available);
+        let (top, height, inset) = card_box(stack, available);
         let entries: Vec<Value> = turns
             .iter()
             .map(|turn| {
                 if let Some(hidden) = turn.hidden {
                     return marker(&turn.entry.0.to_string(), hidden);
                 }
-                // The timeline takes no empty text: a prompt still without
-                // a reply has no summary, and one with no words a mark.
-                let label = if turn.label.is_empty() {
+                // The card draws one line of label and several of summary,
+                // so the prompt goes in the summary to be read whole. It takes
+                // no empty text: a prompt with no words gets a mark.
+                let prompt = if turn.label.is_empty() {
                     "…"
                 } else {
                     turn.label.as_str()
@@ -417,11 +444,11 @@ impl SheprdWindow {
                 json!({
                     "id": turn.entry.0.to_string(),
                     "label": if numbered {
-                        format!("{}/{total} · {label}", turn.number)
+                        format!("{}/{total}", turn.number)
                     } else {
-                        label.to_owned()
+                        fl!("chat-you")
                     },
-                    "summary": (!turn.summary.is_empty()).then_some(turn.summary.as_str()),
+                    "summary": prompt,
                 })
             })
             .collect();
@@ -429,9 +456,11 @@ impl SheprdWindow {
             "pane": pane,
             "interactive": self.chat_turns.history.as_ref().is_some_and(|h| h.stamp.pane == pane),
             "left": f32::from(spot.area.origin.x - origin.x),
-            "top": (f32::from(spot.area.origin.y - origin.y) + stack.top).floor(),
+            "top": (f32::from(spot.area.origin.y - origin.y) + top).floor(),
             "width": width.floor(),
-            "height": stack.height.floor(),
+            "height": height,
+            "inset": inset,
+            "lines": CARD_LINES,
             "spacing": stack.spacing,
             "selected": selected.map(|entry| entry.0.to_string()),
             "total": counted.then_some(total),
@@ -446,13 +475,7 @@ impl SheprdWindow {
         let Some(chat) = self.chats.pane(pane) else {
             return;
         };
-        let (turns, _) = turns(
-            chat.session.older_prompts(),
-            &chat.session.transcript().entries,
-            chat.session
-                .outline()
-                .gap(&chat.session.transcript().entries),
-        );
+        let (turns, _) = chat_turns(chat);
         // The marker of deleted prompts goes to the first one after them.
         let entry = turns
             .iter()

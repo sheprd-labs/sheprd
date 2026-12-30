@@ -20,6 +20,7 @@ use std::{
 
 #[cfg(target_os = "macos")]
 mod phone;
+mod sandbox;
 mod signals;
 
 fn main() -> ExitCode {
@@ -29,8 +30,13 @@ fn main() -> ExitCode {
         .init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+    let done = match args.split_first() {
+        // It ends as the command it ran in the sandbox did.
+        Some((command, rest)) if command == "sandbox" => sandbox::run(rest),
+        _ => run(&args).map(|()| ExitCode::SUCCESS),
+    };
+    match done {
+        Ok(code) => code,
         Err(message) => {
             eprintln!("sheprd-machine-broker: {message}");
             ExitCode::FAILURE
@@ -50,7 +56,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "-V" | "--version" => {
-            println!("sheprd-machine-broker {}", env!("CARGO_PKG_VERSION"));
+            println!("sheprd-machine-broker {}", sheprd_machine_broker::version());
             Ok(())
         }
         "serve" => cmd_serve(rest),
@@ -87,7 +93,9 @@ fn print_usage() {
     eprintln!(
         "Usage:\n\
   sheprd-machine-broker serve [--socket PATH] [--mcp-http ADDR] [--tokens PATH]\n\
-  sheprd-machine-broker mcp [--socket PATH] [--owner-id ID] [--owner-label LABEL] [--project NAME [--worktree NAME]] [--ttl SECONDS]\n\
+  sheprd-machine-broker mcp [--socket PATH] [--owner-id ID] [--owner-label LABEL] [--project NAME [--worktree NAME]] [--ttl SECONDS] [--share-project [--allow-project-writes]]\n\
+    vm_sandbox shares this checkout with an offline disposable Linux guest on Apple silicon. Host writes require --allow-project-writes and writable=true.\n\
+    vm_claim_offline requires a Linux desktop image. vm_claim uses NAT for desktops and a separate proxy policy for headless sandboxes.\n\
     Use tools/list for VM controls including vm_settings, vm_configure, vm_frame,\n\
     vm_file_read, vm_file_write, vm_clipboard_read and vm_clipboard_write. Get a live preview at GET /mcp/watch\n\
     with Authorization, Mcp-Session-Id and X-Sheprd-Machine headers.\n\
@@ -96,11 +104,29 @@ fn print_usage() {
   sheprd-machine-broker status [--socket PATH] [--json]\n\
   sheprd-machine-broker audit [--socket PATH] [--since N] [--limit N] [--json]\n\
   sheprd-machine-broker disconnect [--socket PATH] [--tokens PATH] [--reason TEXT]\n\
+  sheprd-machine-broker sandbox new [NAME] [--socket PATH] [--json]\n\
+  sheprd-machine-broker sandbox run NAME [--socket PATH] -- COMMAND [ARG...]\n\
+  sheprd-machine-broker sandbox stop|delete NAME [--socket PATH]\n\
+  sheprd-machine-broker sandbox list|templates [--json]\n\
+  sheprd-machine-broker sandbox template STOPPED_NAME TEMPLATE [--json]\n\
+  sheprd-machine-broker sandbox clone TEMPLATE NEW_NAME [--json]\n\
+  sheprd-machine-broker sandbox task TEMPLATE [REPO] [--json] -- COMMAND [ARG...]\n\
+    A task runs in a disposable clone. With REPO it prints a patch for review.\n\
+  sheprd-machine-broker sandbox import NAME [REPO] [--json]\n\
+  sheprd-machine-broker sandbox diff NAME [--json]\n\
+  sheprd-machine-broker sandbox remote HOST SOCKET SUBCOMMAND [ARGS...]\n\
+    Use --socket PATH before -- to select a broker. Sandboxes start offline.\n\
+  Broker environment: SHEPRD_DESKTOP_SLOTS and SHEPRD_SANDBOX_SLOTS (0..32),\n\
+    SHEPRD_SANDBOX_POOL=TEMPLATE:COUNT (1..4), SHEPRD_SANDBOX_SNAPSHOTS=1 (Linux).\n\
+  Linux host controls (see each subcommand with --help):\n\
+  sheprd-machine-broker sandbox network NAME [offline|restricted DOMAIN...|public|private IPv4:PORT...]\n\
+  sheprd-machine-broker sandbox forward NAME GUEST_PORT [--local-port PORT] [--json]\n\
+  sheprd-machine-broker sandbox credential NAME --scoped-stdin --ttl SECONDS -- /absolute/command [ARG...]\n\
   sheprd-machine-broker token create --label LABEL [--kind agent|automation] [--tokens PATH]\n\
   sheprd-machine-broker token list [--tokens PATH] [--json]\n\
   sheprd-machine-broker token revoke ID [--tokens PATH]\n\
   sheprd-machine-broker token revoke-all [--tokens PATH]\n\
-  sheprd-machine-broker service install|uninstall|status [--socket PATH] [--mcp-http ADDR] [--tokens PATH]"
+  sheprd-machine-broker service install|uninstall|restart|status [--socket PATH] [--mcp-http ADDR] [--tokens PATH]"
     );
 }
 
@@ -114,6 +140,8 @@ struct Options {
     limit: Option<u32>,
     owner_id: Option<String>,
     owner_label: Option<String>,
+    share_project: bool,
+    allow_project_writes: bool,
     project: Option<String>,
     worktree: Option<String>,
     ttl: Option<u64>,
@@ -154,6 +182,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--owner-label" => {
                 opts.owner_label = Some(next_value(args, &mut i, "--owner-label")?.to_owned())
             }
+            "--share-project" => opts.share_project = true,
+            "--allow-project-writes" => opts.allow_project_writes = true,
             "--project" => opts.project = Some(next_value(args, &mut i, "--project")?.to_owned()),
             "--worktree" => {
                 opts.worktree = Some(next_value(args, &mut i, "--worktree")?.to_owned())
@@ -235,8 +265,11 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         None
     };
 
+    // Keep exclusive ownership of the socket through pool cleanup.
+    let pool = engine.sandbox_pool();
     shutdown.serve_until(move || {
         drop(http_handle);
+        drop(pool);
         handle.shutdown();
     });
     Ok(())
@@ -271,12 +304,19 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
     let owner = Owner::new(owner_id, owner_label, OwnerKind::Agent)
         .map_err(|error| error.to_string())?
         .with_context(context);
-    let handler = mcp::BrokerMcpHandler::new(
+    let mut handler = mcp::BrokerMcpHandler::new(
         mcp::SocketTransport::new(socket, owner.clone()),
         owner,
         adopt_client_label,
         opts.ttl,
     );
+    if opts.share_project {
+        handler
+            .share_current_project(opts.allow_project_writes)
+            .map_err(|e| e.to_string())?;
+    } else if opts.allow_project_writes {
+        return Err("--allow-project-writes requires --share-project".into());
+    }
     mcp::serve_stdio(BufReader::new(stdin()), stdout(), handler).map_err(|error| error.to_string())
 }
 
@@ -454,7 +494,7 @@ fn cmd_token(args: &[String]) -> Result<(), String> {
 
 fn cmd_service(args: &[String]) -> Result<(), String> {
     let Some(action) = args.first().map(String::as_str) else {
-        return Err("service requires a subcommand: install, uninstall, or status".into());
+        return Err("service requires a subcommand: install, uninstall, restart, or status".into());
     };
     let opts = parse_options(&args[1..])?;
     match action {
@@ -481,12 +521,18 @@ fn cmd_service(args: &[String]) -> Result<(), String> {
             println!("Uninstalled machine broker service");
             Ok(())
         }
+        "restart" => {
+            service::restart().map_err(|error| error.to_string())?;
+            println!("Restarted machine broker service");
+            Ok(())
+        }
         "status" => {
             let status = service::status().map_err(|error| error.to_string())?;
             println!(
-                "installed={} running={} path={}",
+                "installed={} running={} pid={} path={}",
                 status.installed,
                 status.running,
+                status.pid.unwrap_or_default(),
                 status.definition_path.display()
             );
             Ok(())
