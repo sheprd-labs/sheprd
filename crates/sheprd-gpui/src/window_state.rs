@@ -11,7 +11,10 @@ use gpui::{
     App, Bounds, Context, Global, Pixels, Size, Window, WindowBounds, WindowId, point, px, size,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, path::Path};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 const MAX_WINDOWS: usize = 64;
@@ -93,9 +96,9 @@ fn fills(live: Size<Pixels>, visible: Size<Pixels>) -> bool {
 /// What is kept of one main window, one entry of the file.
 ///
 /// The first entry is the main window's, also when a host's window is the main
-/// one (see [`WindowState::host_main`]). The window's device and workspace
-/// (<https://github.com/sheprd-labs/sheprd/issues/2926>) belong here as further
-/// optional fields: [`Live::follow`] changes only the place and the state, and
+/// one (see [`WindowState::host_main`]). The window's workspace
+/// (<https://github.com/sheprd-labs/sheprd/issues/2926>) belongs here as a further
+/// optional field: [`Live::follow`] changes only the place and the state, and
 /// [`WindowState::placement`] hands the whole record to the window it opens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Record {
@@ -104,6 +107,11 @@ pub(crate) struct Record {
     place: Geometry,
     #[serde(default, skip_serializing_if = "State::is_windowed")]
     state: State,
+    /// The endpoint ID of the device the window was last put on, `local` for
+    /// this computer. `None` until the window has one, as in a file of an
+    /// older version: it then starts on the device chosen last in any window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
 }
 
 impl From<Geometry> for Record {
@@ -111,6 +119,7 @@ impl From<Geometry> for Record {
         Self {
             place,
             state: State::Windowed,
+            device: None,
         }
     }
 }
@@ -127,7 +136,12 @@ impl Record {
                 ..Geometry::from_bounds(window.window_bounds().get_bounds())
             },
             state: State::of(window, display.map(|display| display.visible_bounds().size)),
+            device: None,
         }
+    }
+
+    pub(crate) fn device(&self) -> Option<String> {
+        self.device.clone()
     }
 
     /// How the window opens on `display`, whose bounds are as in [`fit`].
@@ -296,6 +310,8 @@ pub(crate) struct WindowState {
     /// The classic main window's own record, kept first in the file while a
     /// host's window is the main one; see [`Self::host_main`].
     held: Option<Record>,
+    /// The host's main window, whose device `held` keeps.
+    main: Option<WindowId>,
     /// Records of the last session's windows that are not open again yet.
     restored: VecDeque<Record>,
     live: Vec<Live>,
@@ -314,7 +330,11 @@ impl Global for WindowState {}
 impl WindowState {
     /// Called before starting GPUI. Fixtures never call this or install the global.
     pub(crate) fn load() -> Self {
-        let path = crate::preferences::state_dir().map(|dir| dir.join("window-state.json"));
+        Self::at(crate::preferences::state_dir().map(|dir| dir.join("window-state.json")))
+    }
+
+    /// The records in `path`, saved there again as they change.
+    fn at(path: Option<PathBuf>) -> Self {
         let restored = path
             .as_ref()
             .map_or_else(Vec::new, |path| match read(path) {
@@ -333,6 +353,7 @@ impl WindowState {
         });
         Self {
             held: None,
+            main: None,
             restored: restored.into(),
             live: Vec::new(),
             hosted: None,
@@ -340,6 +361,21 @@ impl WindowState {
             writer,
             quitting: false,
         }
+    }
+
+    /// Runs on `path` instead of the user's own file.
+    #[cfg(test)]
+    pub(crate) fn install_at(path: &Path, cx: &mut App) {
+        cx.set_global(Self::at(Some(path.to_owned())));
+    }
+
+    /// The device in each record, in the order of the file.
+    #[cfg(test)]
+    pub(crate) fn devices(cx: &App) -> Vec<Option<String>> {
+        let state = cx.global::<Self>();
+        let live = state.live.iter().map(|live| &live.record);
+        let records = state.held.iter().chain(live).chain(&state.restored);
+        records.map(Record::device).collect()
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -508,14 +544,48 @@ impl WindowState {
 
     /// Makes a host's `window` the main one: the classic main window's record
     /// stays first in the file, as it was, for the next classic launch, and
-    /// the windows open beside it follow. Returns how many of those the last
+    /// the windows open beside it follow. Only the device in it is this window's
+    /// from now on: a main window has one, whoever shows it. Returns how many of those the last
     /// session had, for the host to open again.
     pub(crate) fn host_main(window: &Window, cx: &mut App) -> usize {
         if !cx.has_global::<Self>() {
             return 0;
         }
         let own = Record::from_window(window, cx);
-        cx.global_mut::<Self>().hold_main(own)
+        let id = window.window_handle().window_id();
+        let state = cx.global_mut::<Self>();
+        state.main = Some(id);
+        state.hold_main(own)
+    }
+
+    /// The device of the main window that a host shows; see [`Record::device`].
+    pub(crate) fn main_device(cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?.held.as_ref()?.device()
+    }
+
+    /// Records that the window `id` was put on `device`, an endpoint ID.
+    pub(crate) fn set_device(id: WindowId, device: &str, cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().put_on(id, device);
+        }
+    }
+
+    fn put_on(&mut self, id: WindowId, device: &str) {
+        if self.quitting {
+            return;
+        }
+        let record = if self.main == Some(id) {
+            self.held.as_mut()
+        } else {
+            let mut live = self.live.iter_mut();
+            live.find(|live| live.id == id).map(|live| &mut live.record)
+        };
+        if let Some(record) = record
+            && record.device.as_deref() != Some(device)
+        {
+            record.device = Some(device.to_owned());
+            self.save();
+        }
     }
 
     fn hold_main(&mut self, own: Record) -> usize {
@@ -649,6 +719,7 @@ mod tests {
         let path = dir.path().join("windows.json");
         let mut state = WindowState {
             held: None,
+            main: None,
             restored: VecDeque::new(),
             live: Vec::new(),
             hosted: None,
@@ -676,6 +747,7 @@ mod tests {
         let path = dir.path().join("windows.json");
         let mut state = WindowState {
             held: None,
+            main: None,
             restored: VecDeque::new(),
             live: Vec::new(),
             hosted: None,
@@ -768,6 +840,7 @@ mod tests {
     fn stored(path: &Path, restored: Vec<Record>) -> WindowState {
         WindowState {
             held: None,
+            main: None,
             restored: restored.into(),
             live: Vec::new(),
             hosted: None,

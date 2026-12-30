@@ -154,6 +154,9 @@ or run `sheprd config set tab_labels.backend true`.
 Normal launches restore the main windows left open at quit, including each
 window's size, screen position, and whether it was in full screen or maximized,
 using the current launch's connection options.
+Each window also comes back on the device it was on: one that is offline is
+waited for, with the window on Local meanwhile, and one that was removed leaves
+the window on Local. A new window starts on the device chosen last in any window.
 Closing an individual window removes it from the saved set; closing the final
 main window retains its geometry for next time. Additional windows cascade from
 the last open main window. A window that leaves the full screen it was restored

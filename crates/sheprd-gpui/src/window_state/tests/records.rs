@@ -235,6 +235,7 @@ fn a_refused_state_keeps_the_display_a_locked_screen_does_not_name() {
     let path = dir.path().join("windows.json");
     let on = |display: u128| Record {
         state: State::Fullscreen,
+        device: None,
         place: Geometry {
             display: Some(Uuid::from_u128(display)),
             ..geometry(0.)
@@ -411,6 +412,7 @@ fn a_hosted_window_ends_its_wait_as_the_others_do_and_is_never_saved() {
 fn on_display(display: Option<u128>, state: State) -> Record {
     Record {
         state,
+        device: None,
         place: Geometry {
             display: display.map(Uuid::from_u128),
             ..geometry(0.)
@@ -501,4 +503,73 @@ fn a_state_entered_before_the_first_look_is_followed(cx: &mut TestAppContext) {
         .update(cx, |_, window, _| window.toggle_fullscreen())
         .unwrap();
     assert_eq!(state(cx), State::Windowed);
+}
+
+fn on_device(x: f32, device: &str) -> Record {
+    Record {
+        device: Some(device.into()),
+        ..record(x)
+    }
+}
+
+#[test]
+fn the_device_round_trips_and_a_file_without_one_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let records = vec![
+        on_device(0., "local"),
+        on_device(300., "ssh:a"),
+        record(600.),
+    ];
+    write(&path, &records).unwrap();
+    assert_eq!(read(&path).unwrap(), records);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(json[0]["device"], "local");
+    assert_eq!(json[2].get("device"), None);
+    fs::write(
+        &path,
+        br#"[{"x":0,"y":50,"width":900,"height":700,"state":"fullscreen"}]"#,
+    )
+    .unwrap();
+    assert_eq!(read(&path).unwrap(), [in_state(0., State::Fullscreen)]);
+}
+
+#[test]
+fn a_device_is_saved_at_once_and_outlives_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let id = WindowId::from(1);
+    let mut state = stored(&path, vec![record(600.)]);
+    state.update(id, record(0.));
+    state.put_on(id, "ssh:a");
+    assert_eq!(saved(&state, &path), [on_device(0., "ssh:a"), record(600.)]);
+    state.update(id, record(20.));
+    assert_eq!(saved(&state, &path)[0], on_device(20., "ssh:a"));
+    // A further window opens beside it, but on no device of its own yet.
+    state.restored.clear();
+    assert_eq!(state.next_record(Bounds::default()).device, None);
+    // One not kept here changes nothing.
+    state.put_on(WindowId::from(9), "ssh:b");
+    assert_eq!(saved(&state, &path)[0], on_device(20., "ssh:a"));
+}
+
+#[test]
+fn a_hosted_main_windows_device_is_in_the_first_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let main = WindowId::from(1);
+    let mut state = stored(
+        &path,
+        vec![on_device(0., "ssh:a"), on_device(300., "local")],
+    );
+    state.main = Some(main);
+    state.hold_main(record(-900.));
+    assert_eq!(state.held.as_ref().unwrap().device(), Some("ssh:a".into()));
+    let second = state.next_record(Bounds::default());
+    state.open(WindowId::from(2), second, record(300.));
+    state.put_on(main, "ssh:b");
+    assert_eq!(
+        saved(&state, &path),
+        [on_device(0., "ssh:b"), on_device(300., "local")]
+    );
 }

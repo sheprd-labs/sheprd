@@ -234,6 +234,10 @@ impl Host {
                 false,
             );
             view.hosted = true;
+            view.catalog.follow_record(
+                window_handle.window_id(),
+                crate::window_state::WindowState::main_device(cx),
+            );
             if full_screen {
                 crate::window_state::WindowState::observe_hosted(window, cx);
             }

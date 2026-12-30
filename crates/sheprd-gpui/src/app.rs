@@ -152,6 +152,10 @@ fn build_window(
                 fixture,
             );
             view.updater = updater;
+            view.catalog.follow_record(
+                window.window_handle().window_id(),
+                record.as_ref().and_then(Record::device),
+            );
             WindowState::observe(record, window, cx);
             view
         })

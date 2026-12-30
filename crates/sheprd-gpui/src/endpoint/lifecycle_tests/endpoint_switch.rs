@@ -240,3 +240,211 @@ fn retiring_release_source_unblocks_destination_without_waiting_for_timeout(
         );
     }
 }
+
+fn update(hosts: &[&str], chosen_last: Option<&str>) -> catalog::CatalogUpdate {
+    catalog::CatalogUpdate {
+        hosts: hosts
+            .iter()
+            .map(|id| routes::dedup::GroupedHost {
+                canonical: tests::host(id, true),
+                ssh_user: None,
+                host_keys: Vec::new(),
+                merged: Vec::new(),
+            })
+            .collect(),
+        wsl: Vec::new(),
+        selection: Some(chosen_last.map(str::to_owned)),
+        #[cfg(feature = "cloud")]
+        cloud: Some(Vec::new()),
+    }
+}
+
+/// Opens the next saved window as the app does, on a catalog that reads and
+/// writes no file, with the devices `ssh:a` and `ssh:b` listed.
+fn open_saved(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<SheprdWindow>,
+    [Server; 2],
+    gpui::AnyWindowHandle,
+) {
+    let record =
+        cx.update(|cx| crate::window_state::WindowState::placement(gpui::Bounds::default(), cx).1);
+    let (a, a_server) = connected_endpoint("ssh:a");
+    let (b, b_server) = connected_endpoint("ssh:b");
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = crate::sidebar::layout_tests::fixture_window(window, cx);
+            view.catalog = Catalog::new(&ConnectTarget::Local);
+            view.catalog.follow_record(
+                window.window_handle().window_id(),
+                record
+                    .as_ref()
+                    .and_then(crate::window_state::Record::device),
+            );
+            for mut endpoint in [a, b] {
+                endpoint.initial_surface = false;
+                view.endpoints.push(endpoint);
+            }
+            crate::window_state::WindowState::observe(record, window, cx);
+            view
+        });
+        Fixture(view)
+    });
+    let view = window
+        .update(cx, |fixture, _, _| fixture.0.clone())
+        .unwrap();
+    (view, [a_server, b_server], window.into())
+}
+
+fn saved_windows(devices: &[Option<&str>], cx: &mut gpui::TestAppContext) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let records: Vec<_> = devices
+        .iter()
+        .map(|device| {
+            let mut record = serde_json::json!({"x": 0, "y": 0, "width": 900, "height": 700});
+            if let Some(device) = device {
+                record["device"] = (*device).into();
+            }
+            record
+        })
+        .collect();
+    std::fs::write(&path, serde_json::to_vec(&records).unwrap()).unwrap();
+    cx.update(|cx| crate::window_state::WindowState::install_at(&path, cx));
+    dir
+}
+
+fn devices(cx: &mut gpui::TestAppContext) -> Vec<Option<String>> {
+    cx.update(|cx| crate::window_state::WindowState::devices(cx))
+}
+
+/// The device `view` shows after its first load of the saved devices, of which
+/// `ssh:b` was chosen last in some window.
+fn start(
+    view: &gpui::Entity<SheprdWindow>,
+    hosts: &[&str],
+    cx: &mut gpui::TestAppContext,
+) -> String {
+    view.update(cx, |view, cx| {
+        view.accept_catalog(&update(hosts, Some("ssh:b")), cx);
+        view.restore_selection(cx);
+        assert!(view.catalog.queued_write.is_none());
+        view.endpoints[view.selected_endpoint].id.clone()
+    })
+}
+
+#[gpui::test]
+fn each_window_comes_back_on_its_own_device(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a"), Some("ssh:b"), Some(LOCAL), None], cx);
+    let mut shown = Vec::new();
+    let mut open = Vec::new();
+    for _ in 0..4 {
+        let window = open_saved(cx);
+        shown.push(start(&window.0, &["a", "b"], cx));
+        open.push(window);
+    }
+    // The last one, from an older file, follows the device chosen last.
+    assert_eq!(shown, ["ssh:a", "ssh:b", LOCAL, "ssh:b"]);
+    // It keeps that one from now on, whatever another window chooses.
+    let kept = ["ssh:a", "ssh:b", LOCAL, "ssh:b"].map(|id| Some(id.to_owned()));
+    assert_eq!(devices(cx), kept);
+}
+
+#[gpui::test]
+fn choosing_a_device_changes_only_that_windows_record(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a"), Some("ssh:b")], cx);
+    let first = open_saved(cx);
+    let second = open_saved(cx);
+    start(&first.0, &["a", "b"], cx);
+    start(&second.0, &["a", "b"], cx);
+    first.0.update(cx, |view, cx| {
+        assert!(view.switch_endpoint(LOCAL, cx));
+        view.choose_endpoint(LOCAL, cx);
+        // A further window and an older version still follow the shared file.
+        assert_eq!(view.catalog.queued_write, Some(None));
+    });
+    assert_eq!(devices(cx), [Some(LOCAL.to_owned()), Some("ssh:b".into())]);
+    second.0.update(cx, |view, cx| {
+        view.choose_endpoint("ssh:a", cx);
+    });
+    assert_eq!(devices(cx), [Some(LOCAL.to_owned()), Some("ssh:a".into())]);
+}
+
+/// The picker, the sidebar and `sheprd` all come through here.
+#[gpui::test]
+fn selecting_an_endpoint_records_it(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some(LOCAL)], cx);
+    let (view, _servers, window) = open_saved(cx);
+    view.update(cx, |view, cx| {
+        // No real catalog: selecting also starts the write of the shared file.
+        view.catalog = Catalog::new(&ConnectTarget::Socket("/unused.sock".into()));
+        view.catalog.window = Some(window.window_id());
+        assert!(view.select_endpoint("ssh:a", cx));
+        assert!(view.catalog.queued_write.is_none());
+    });
+    assert_eq!(devices(cx), [Some("ssh:a".to_owned())]);
+}
+
+#[gpui::test]
+fn an_offline_device_is_waited_for_and_stays_recorded(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, _) = open_saved(cx);
+    let ready = view.update(cx, |view, _| {
+        let ready = view.endpoints[1].live.clone();
+        view.endpoints[1].live.snapshot = None;
+        ready
+    });
+    assert_eq!(start(&view, &["a", "b"], cx), LOCAL);
+    assert_eq!(devices(cx), [Some("ssh:a".to_owned())]);
+    view.update(cx, |view, cx| {
+        view.endpoints[1].live = ready;
+        view.restore_selection(cx);
+        assert_eq!(view.endpoints[view.selected_endpoint].id, "ssh:a");
+    });
+}
+
+#[gpui::test]
+fn a_deleted_device_leaves_the_window_on_local(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:gone"), Some("unknown:kind")], cx);
+    for _ in 0..2 {
+        let (view, _servers, _) = open_saved(cx);
+        assert_eq!(start(&view, &["a", "b"], cx), LOCAL);
+        view.update(cx, |view, _| {
+            assert!(!view.catalog.restore_pending);
+            assert_eq!(view.catalog.desired, None);
+        });
+    }
+}
+
+/// As `embed::Host::new` does it: the main window shown by a host has no
+/// record of its own, and keeps its device in the first one.
+#[gpui::test]
+fn a_hosted_main_window_comes_back_on_the_first_records_device(cx: &mut gpui::TestAppContext) {
+    use crate::window_state::WindowState;
+    let _dir = saved_windows(&[Some("ssh:a"), Some("ssh:b")], cx);
+    let (a, _a_server) = connected_endpoint("ssh:a");
+    let window = cx.add_window(|window, cx| {
+        assert_eq!(WindowState::host_main(window, cx), 1);
+        let view = cx.new(|cx| {
+            let mut view = crate::sidebar::layout_tests::fixture_window(window, cx);
+            view.catalog = Catalog::new(&ConnectTarget::Local);
+            view.catalog.follow_record(
+                window.window_handle().window_id(),
+                WindowState::main_device(cx),
+            );
+            view.endpoints.push(a);
+            view.endpoints[1].initial_surface = false;
+            view
+        });
+        Fixture(view)
+    });
+    let main = window
+        .update(cx, |fixture, _, _| fixture.0.clone())
+        .unwrap();
+    let (second, _servers, _) = open_saved(cx);
+    assert_eq!(start(&main, &["a", "b"], cx), "ssh:a");
+    assert_eq!(start(&second, &["a", "b"], cx), "ssh:b");
+    main.update(cx, |view, cx| view.choose_endpoint(LOCAL, cx));
+    assert_eq!(devices(cx), [Some(LOCAL.to_owned()), Some("ssh:b".into())]);
+}
