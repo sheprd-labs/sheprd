@@ -13,6 +13,7 @@ use crate::{
     notifications::safe_text,
     orchestrator::{CheckState, Item, PrStatus},
 };
+use chrono::DateTime;
 use gpui::App;
 use sheprd_chat_protocol::PullRequest;
 use std::collections::HashSet;
@@ -97,21 +98,36 @@ fn read_lifecycle(read: &Read) -> Option<Lifecycle> {
     }
 }
 
+/// Whether `read` is of a later change of the pull request than `item`, by
+/// the time GitHub gives each. Not when either has none, as a read another
+/// device reported has not.
+fn newer(read: &Read, item: &Item) -> bool {
+    let read = DateTime::parse_from_rfc3339(&read.updated_at).ok();
+    read.zip(item.updated_at)
+        .is_some_and(|(read, item)| read > item)
+}
+
 /// Where a pull request stands in its life, for its color and its spoken
-/// label alike. The page and the read are of different times, so an end that
-/// either one saw wins over an older open: a merge is final, and one closed is
-/// seldom opened again. Of an open one, the page says whether it is a draft.
+/// label alike. A merge that the page or the read saw is final. Of anything
+/// else the later record tells, as one closed can be opened again; the page
+/// does when neither is later.
 fn lifecycle(listed: Option<&Item>, read: Option<&Read>) -> Option<Lifecycle> {
     let page = listed.and_then(|item| listed_lifecycle(&item.state));
-    let read = read.and_then(read_lifecycle);
-    [Lifecycle::Merged, Lifecycle::Closed]
-        .into_iter()
-        .find(|end| [page, read].contains(&Some(*end)))
-        .or(if listed.is_some() { page } else { read })
+    let read = read.filter(|read| read.state != State::Unknown);
+    let found = read.and_then(read_lifecycle);
+    if [page, found].contains(&Some(Lifecycle::Merged)) {
+        return Some(Lifecycle::Merged);
+    }
+    match (listed, read) {
+        (Some(item), Some(read)) if newer(read, item) => found,
+        (Some(_), _) => page,
+        (None, _) => found,
+    }
 }
 
 /// The color of one in `lifecycle`: an ended one's own, else how the read,
-/// or before one the page's status, says it stands.
+/// or before one the page's status, says it stands. A read from while it was
+/// closed does not say how an open one stands.
 fn tone(
     lifecycle: Option<Lifecycle>,
     status: Option<&PrStatus>,
@@ -120,9 +136,10 @@ fn tone(
     match lifecycle {
         Some(Lifecycle::Merged) => Some(Tone::Merged),
         Some(Lifecycle::Closed) => Some(Tone::Attention),
-        Some(Lifecycle::Draft) | None => {
-            read.map(Read::tone).or_else(|| status.map(PrStatus::tone))
-        }
+        Some(Lifecycle::Draft) | None => read
+            .filter(|read| !matches!(read.state, State::Closed | State::Merged))
+            .map(Read::tone)
+            .or_else(|| status.map(PrStatus::tone)),
     }
 }
 

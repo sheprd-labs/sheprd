@@ -138,8 +138,53 @@ fn the_color_and_the_spoken_state_are_of_one_lifecycle() {
     assert_eq!(row_of(&closed, Some(&read)), merge);
     let close = (Some(Lifecycle::Closed), Some(Tone::Attention));
     assert_eq!(row_of(&closed, None), close);
-    read.state = State::Closed;
-    assert_eq!(row_of(&open, Some(&read)), close);
+}
+
+#[test]
+fn the_later_record_tells_whether_one_is_open_but_a_merge_is_final() {
+    const EARLY: &str = "2026-12-29T10:00:00Z";
+    const LATE: &str = "2026-12-29T11:00:00Z";
+    let pull = pull("acme/app", 102);
+    let status = PrStatus {
+        merge: crate::pull_request::MergeState::Clean,
+        ..PrStatus::default()
+    };
+    // The state and the time the page gives, then those the read gives.
+    let row_of = |(listed, at): (&str, &str), (state, read_at): (State, &str)| {
+        let mut item = item(listed, "Paging");
+        item.updated_at = at.parse().ok();
+        let mut read = crate::pull_request::green_fixture().unwrap();
+        read.state = state;
+        read.updated_at = read_at.into();
+        let row = row(&pull, Some((&item, Some(&status))), Some(&read));
+        let spoken = row.spoken().replace(['\u{2068}', '\u{2069}'], "");
+        let word = spoken.strip_prefix("Pull request acme/app #102: Paging");
+        (row.tone.unwrap(), word.unwrap().to_owned())
+    };
+    let (merged, closed) = (
+        (Tone::Merged, ", merged".to_owned()),
+        (Tone::Attention, ", closed".to_owned()),
+    );
+    // An open one takes the color of how it stands: the read's while that
+    // was open too, else the page's.
+    let green = crate::pull_request::green_fixture().unwrap().tone();
+    assert_ne!(green, status.tone());
+    let (open, open_by_page) = ((green, String::new()), (status.tone(), String::new()));
+
+    // Opened again: the older close does not hold, whichever saw it.
+    assert_eq!(row_of(("closed", EARLY), (State::Open, LATE)), open);
+    assert_eq!(row_of(("open", LATE), (State::Closed, EARLY)), open_by_page);
+    // Closed since.
+    assert_eq!(row_of(("open", EARLY), (State::Closed, LATE)), closed);
+    assert_eq!(row_of(("closed", LATE), (State::Open, EARLY)), closed);
+    // A merge is final, even in the older record.
+    assert_eq!(row_of(("merged", EARLY), (State::Open, LATE)), merged);
+    assert_eq!(row_of(("open", LATE), (State::Merged, EARLY)), merged);
+    // Neither is later, or one has no time: the page tells.
+    for (at, read_at) in [(LATE, LATE), ("", LATE), (EARLY, ""), ("", "")] {
+        assert_eq!(row_of(("closed", at), (State::Open, read_at)), closed);
+        assert_eq!(row_of(("open", at), (State::Closed, read_at)), open_by_page);
+    }
 }
 
 #[test]
