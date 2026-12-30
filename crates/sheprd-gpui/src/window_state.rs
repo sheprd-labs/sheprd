@@ -245,9 +245,12 @@ struct Live {
     /// Whether the window has yet to enter the state it was opened in. macOS
     /// enters full screen only after the window is open, and refuses while the
     /// screen is locked. The record keeps the saved state meanwhile, until the
-    /// window has [entered](WindowState::entered) it or its normal rectangle
-    /// changes.
+    /// window has [entered](WindowState::entered) it, or its normal rectangle
+    /// or its display changes.
     awaited: bool,
+    /// The display the window was last seen on, `None` until the system names
+    /// one. Not the saved one, which may be gone.
+    display: Option<Uuid>,
 }
 
 impl Live {
@@ -256,6 +259,7 @@ impl Live {
         let mut live = Self {
             id,
             awaited: !record.state.is_windowed(),
+            display: now.place.display,
             record: Record {
                 place: Geometry {
                     display: record.place.display,
@@ -272,9 +276,13 @@ impl Live {
     /// is awaited. Whether that changed the record.
     fn follow(&mut self, now: Record) -> bool {
         let old = (self.record.place, self.record.state);
-        self.awaited &= now.place.bounds() == self.record.place.bounds();
+        // A rectangle is relative to its display on macOS, so it can stay the
+        // same on another one. A locked Mac names no display: that is no move.
+        let moved =
+            matches!((self.display, now.place.display), (Some(old), Some(now)) if old != now);
+        self.display = now.place.display.or(self.display);
+        self.awaited &= !moved && now.place.bounds() == self.record.place.bounds();
         if self.awaited {
-            // A locked Mac names no display.
             self.record.place.display = now.place.display.or(old.0.display);
         } else {
             self.record.place = now.place;

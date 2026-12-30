@@ -406,3 +406,66 @@ fn a_hosted_window_ends_its_wait_as_the_others_do_and_is_never_saved() {
     assert_eq!(state.live.len(), 1);
     assert_eq!(saved(&state, &path), expected);
 }
+
+/// A window at the same rectangle on `display`, as macOS reports it.
+fn on_display(display: Option<u128>, state: State) -> Record {
+    Record {
+        state,
+        place: Geometry {
+            display: display.map(Uuid::from_u128),
+            ..geometry(0.)
+        },
+    }
+}
+
+#[test]
+fn a_move_to_another_display_ends_the_wait_at_the_same_rectangle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let id = WindowId::from(1);
+    let wanted = on_display(Some(7), State::Fullscreen);
+    let before = on_display(Some(7), State::Windowed);
+    let moved = on_display(Some(8), State::Windowed);
+
+    let mut state = stored(&path, Vec::new());
+    state.open(id, wanted.clone(), before.clone());
+    state.update(id, moved.clone());
+    assert!(!state.live[0].awaited);
+    assert_eq!(saved(&state, &path), std::slice::from_ref(&moved));
+
+    let mut state = stored(&path, Vec::new());
+    state.hosted = Some(Live::open(id, wanted, before));
+    state.update(id, moved);
+    assert!(!state.hosted.unwrap().awaited);
+}
+
+#[test]
+fn an_unknown_display_is_no_move() {
+    let wanted = on_display(Some(7), State::Fullscreen);
+    let now = |display| on_display(display, State::Windowed);
+    // Locked and unlocked again.
+    let mut live = Live::open(WindowId::from(1), wanted.clone(), now(Some(7)));
+    for display in [None, Some(7)] {
+        live.follow(now(display));
+        assert!(live.awaited);
+        assert_eq!(live.record, wanted);
+    }
+    // The display it was on before the lock still counts.
+    live.follow(now(None));
+    live.follow(now(Some(8)));
+    assert!(!live.awaited);
+    // Opened while locked: the first display named is no move.
+    let mut live = Live::open(WindowId::from(1), wanted, now(None));
+    live.follow(now(Some(8)));
+    assert!(live.awaited);
+}
+
+#[test]
+fn opening_elsewhere_as_the_saved_display_is_gone_is_no_move() {
+    let wanted = on_display(Some(7), State::Fullscreen);
+    let now = on_display(Some(8), State::Windowed);
+    let mut live = Live::open(WindowId::from(1), wanted, now.clone());
+    live.follow(now);
+    assert!(live.awaited);
+    assert_eq!(live.record, on_display(Some(8), State::Fullscreen));
+}
