@@ -10,10 +10,15 @@
 //! another window opens, so it counts as opening until it is in full screen;
 //! see [`enter_full_screen`]. One that fell out nevertheless, whatever the
 //! cause, is asked once more after all the others.
+use crate::{
+    i18n::fl,
+    window::{Flash, dismiss_all, flash_all},
+};
 use async_channel::{Receiver, Sender};
 #[cfg(target_os = "macos")]
 use gpui::AnyWindowHandle;
 use gpui::{App, Entity, Global, Render, Window, WindowBounds, WindowHandle, WindowOptions};
+use sheprd_client::ConnectTarget;
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(target_os = "macos")]
@@ -30,14 +35,43 @@ type Waiting = Box<dyn FnOnce(&mut App)>;
 struct Opening {
     /// Windows asked for that are not open yet, or still enter full screen.
     pending: usize,
+    /// How many of those still enter full screen.
+    entering: usize,
+    /// Whether any did since nothing was opening last.
+    held: bool,
     /// What waits for them, in the order it was asked for.
-    waiting: VecDeque<Waiting>,
+    waiting: VecDeque<(Reason, Waiting)>,
+    /// Whether the windows say that something the person asked for waits.
+    told: bool,
     /// Second tries of windows that did not enter full screen, once nothing
     /// else opens a window that could throw them out again.
     retries: VecDeque<Waiting>,
 }
 
 impl Global for Opening {}
+
+/// Why something waits for the windows that are opening.
+#[derive(PartialEq)]
+enum Reason {
+    /// A window of the last session, which nobody asked for just now.
+    Restore,
+    /// Something the person or a script asked for.
+    Asked,
+    /// The person's New Window, onto this target.
+    NewWindow(ConnectTarget),
+}
+
+impl Opening {
+    fn restores(&self) -> usize {
+        let waiting = self.waiting.iter();
+        waiting.filter(|(why, _)| *why == Reason::Restore).count()
+    }
+
+    /// Whether what waits can wait for longer than a window takes to open.
+    fn is_slow(&self) -> bool {
+        self.entering > 0 || (self.held && self.restores() > 0)
+    }
+}
 
 /// Opens a window showing what `build` returns, then hands `then` its handle,
 /// or why it could not open.
@@ -145,7 +179,11 @@ fn hold<W: 'static>(
     missed: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) {
-    cx.default_global::<Opening>().pending += 1;
+    let opening = cx.default_global::<Opening>();
+    opening.pending += 1;
+    opening.entering += 1;
+    opening.held = true;
+    tell(cx);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FULL_SCREEN_LIMIT).await;
         // Full once the window has entered, or closed as nothing waits.
@@ -156,6 +194,7 @@ fn hold<W: 'static>(
         let entered = ended.recv().await.unwrap_or(false);
         drop(watching);
         cx.update(|cx| {
+            cx.default_global::<Opening>().entering -= 1;
             if !entered {
                 missed(cx);
             }
@@ -172,15 +211,62 @@ fn finished(cx: &mut App) {
     while let Some(next) = next(cx) {
         next(cx);
     }
+    let opening = cx.default_global::<Opening>();
+    opening.held &= opening.pending > 0;
+    tell(cx);
 }
 
-/// Runs `f` once no window is still opening: now, when none is.
+/// Runs `f` once no window is still opening: now, when none is. The windows
+/// say so while it waits for one that enters full screen.
 pub(crate) fn settled(f: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    wait(Reason::Asked, f, cx);
+}
+
+/// [`settled`] for a window of the last session.
+pub(crate) fn restored(f: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    wait(Reason::Restore, f, cx);
+}
+
+/// [`settled`] for the person's New Window onto `target`. Pressed again while
+/// one waits for windows that enter full screen, it asks for no further one.
+pub(crate) fn new_window(target: ConnectTarget, f: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    let why = Reason::NewWindow(target);
+    let opening = cx.default_global::<Opening>();
+    if opening.is_slow() && opening.waiting.iter().any(|(other, _)| *other == why) {
+        tell(cx);
+    } else {
+        wait(why, f, cx);
+    }
+}
+
+fn wait(why: Reason, f: impl FnOnce(&mut App) + 'static, cx: &mut App) {
     let opening = cx.default_global::<Opening>();
     if opening.pending == 0 {
-        f(cx);
-    } else {
-        opening.waiting.push_back(Box::new(f));
+        return f(cx);
+    }
+    let asked = why != Reason::Restore;
+    opening.waiting.push_back((why, Box::new(f)));
+    if asked {
+        tell(cx);
+    }
+}
+
+/// Says in every main window that something asked for waits, and for how many
+/// windows, or takes that back once nothing does. Each window that is done
+/// says it anew, before the last flash retires.
+fn tell(cx: &mut App) {
+    let opening = cx.default_global::<Opening>();
+    if opening.waiting.len() == opening.restores() {
+        if std::mem::take(&mut opening.told) {
+            cx.defer(|cx| dismiss_all(&fl!("opening-waits"), cx));
+        }
+    } else if opening.is_slow() {
+        opening.told = true;
+        let left = opening.pending + opening.restores();
+        let flash =
+            Flash::hint(fl!("opening-waits")).with_detail(fl!("opening-left", count = left));
+        // The window that asked may still be updating.
+        cx.defer(move |cx| flash_all(&flash, cx));
     }
 }
 
@@ -192,6 +278,7 @@ fn next(cx: &mut App) -> Option<Waiting> {
     opening
         .waiting
         .pop_front()
+        .map(|(_, run)| run)
         .or_else(|| opening.retries.pop_front())
 }
 

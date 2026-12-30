@@ -94,7 +94,7 @@ impl Render for SettingsWindow {
                     crate::controls::Command::Settings => window.activate_window(),
                     crate::controls::Command::NewWindow => {
                         if let Some(target) = this.additional_window_target(cx) {
-                            crate::app::open_additional_window(target, cx);
+                            crate::app::new_window(target, cx);
                         }
                     }
                     _ => {}

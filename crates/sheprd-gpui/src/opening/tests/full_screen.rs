@@ -1,7 +1,9 @@
 //! What waits while a window enters full screen.
-use super::super::{FULL_SCREEN_LIMIT, enter as enter_full_screen};
+use super::super::{FULL_SCREEN_LIMIT, enter as enter_full_screen, new_window, restored};
 use super::*;
+use crate::i18n::fl;
 use async_channel::Sender;
+use sheprd_client::ConnectTarget;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 type Entered = Rc<RefCell<Vec<Sender<bool>>>>;
@@ -135,4 +137,77 @@ fn only_a_window_opened_in_full_screen_holds_the_next_one(cx: &mut TestAppContex
     assert_eq!(held, cfg!(target_os = "macos"));
     cx.executor().advance_clock(FULL_SCREEN_LIMIT);
     assert_eq!(entries(cx).len(), 3);
+}
+
+/// A main window, and what its flash says.
+fn main_window(cx: &mut TestAppContext) -> gpui::WindowHandle<crate::SheprdWindow> {
+    cx.add_window(crate::sidebar::layout_tests::fixture_window)
+}
+
+fn said(
+    window: gpui::WindowHandle<crate::SheprdWindow>,
+    cx: &mut TestAppContext,
+) -> Option<String> {
+    let flash = window.update(cx, |view, _, _| view.flash.clone());
+    flash
+        .ok()
+        .flatten()
+        .map(|(flash, _)| flash.inline_text().to_string())
+}
+
+#[gpui::test]
+fn what_is_asked_for_meanwhile_says_at_once_that_it_waits(cx: &mut TestAppContext) {
+    let shown = main_window(cx);
+    let entered = Entered::default();
+    cx.update(|cx| {
+        enter("first", &entered, cx);
+        let second = entered.clone();
+        restored(move |cx| enter("second", &second, cx), cx);
+    });
+    assert_eq!(entries(cx), ["first"]);
+    // Restoring alone is nothing the person asked for.
+    assert_eq!(said(shown, cx), None);
+
+    // Asked for from the window's own update, as a key press is.
+    let _ = shown.update(cx, |_, _, cx| settled(|cx| log("asked", cx), cx));
+    let waits = fl!("opening-waits");
+    let says = |left: usize| Some(format!("{waits} · {}", fl!("opening-left", count = left)));
+    assert_eq!(said(shown, cx), says(2));
+    assert_eq!(entries(cx), ["first"]);
+
+    assert!(entered.borrow()[0].try_send(true).is_ok());
+    assert_eq!(entries(cx), ["first", "second"]);
+    assert_eq!(said(shown, cx), says(1));
+    assert!(entered.borrow()[1].try_send(true).is_ok());
+    assert_eq!(entries(cx), ["first", "second", "asked"]);
+    assert_eq!(said(shown, cx), None);
+}
+
+#[gpui::test]
+fn new_window_pressed_again_while_it_waits_opens_one(cx: &mut TestAppContext) {
+    let shown = main_window(cx);
+    let entered = Entered::default();
+    let press = |cx: &mut gpui::App| {
+        new_window(ConnectTarget::Local, |cx| open("new", cx), cx);
+    };
+    cx.update(|cx| enter("first", &entered, cx));
+    assert_eq!(entries(cx), ["first"]);
+    cx.update(press);
+    cx.update(press);
+    assert!(said(shown, cx).is_some());
+    // The next press is answered too, after the flash is gone.
+    let _ = shown.update(cx, |view, _, _| view.flash = None);
+    cx.update(press);
+    assert!(said(shown, cx).is_some());
+    assert!(entered.borrow()[0].try_send(true).is_ok());
+    assert_eq!(entries(cx), ["first", "new"]);
+
+    // With nothing in full screen to wait for, each press opens one.
+    cx.update(|cx| {
+        press(cx);
+        press(cx);
+        press(cx);
+    });
+    assert_eq!(entries(cx).len(), 5);
+    assert_eq!(said(shown, cx), None);
 }

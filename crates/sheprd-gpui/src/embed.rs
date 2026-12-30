@@ -213,7 +213,7 @@ impl Host {
             }
             cx.defer(move |cx| {
                 for _ in 0..others {
-                    crate::app::open_additional_window(ConnectTarget::Local, cx);
+                    crate::app::restore_window(ConnectTarget::Local, cx);
                 }
             });
             if crate::instance::is_secondary() {

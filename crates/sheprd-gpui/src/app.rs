@@ -377,6 +377,28 @@ pub(crate) fn open_additional_window(target: ConnectTarget, cx: &mut App) {
     open_additional_window_then(target, None, |_, _, _| {}, |_| {}, cx);
 }
 
+/// Opens the next window of the last session.
+pub(crate) fn restore_window(target: ConnectTarget, cx: &mut App) {
+    cx.defer(move |cx| {
+        crate::opening::restored(
+            move |cx| open_additional_window_now(target, None, |_, _, _| {}, |_| {}, cx),
+            cx,
+        );
+    });
+}
+
+/// The person's New Window onto `target`, from inside a window's own update.
+pub(crate) fn new_window(target: ConnectTarget, cx: &mut App) {
+    cx.defer(move |cx| {
+        let shown = target.clone();
+        crate::opening::new_window(
+            target,
+            move |cx| open_additional_window_now(shown, None, |_, _, _| {}, |_| {}, cx),
+            cx,
+        );
+    });
+}
+
 /// Opens another window at `placement` from inside a window's own update,
 /// then runs `then` on it before it is shown in front, or `failed` when it
 /// cannot be opened.
@@ -773,7 +795,7 @@ pub(crate) fn run() -> std::process::ExitCode {
                                     }
                                 });
                                 for _ in 1..window_count {
-                                    open_additional_window(target.clone(), cx);
+                                    restore_window(target.clone(), cx);
                                 }
                             }
                             #[cfg(feature = "integration-test")]
