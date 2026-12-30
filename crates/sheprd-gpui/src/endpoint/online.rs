@@ -76,7 +76,7 @@ impl SheprdWindow {
 /// An explicit socket path may forward a daemon on another machine, so it must
 /// not borrow this computer's local core, tmux, or local chat state while its
 /// own daemon connection is down.
-fn backend_host(endpoint: &Endpoint) -> Option<Host> {
+pub(super) fn backend_host(endpoint: &Endpoint) -> Option<Host> {
     if matches!(endpoint.connection.target, ConnectTarget::Socket(_)) {
         return None;
     }

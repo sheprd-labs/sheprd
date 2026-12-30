@@ -718,8 +718,11 @@ impl SheprdWindow {
         }
         // A host whose spaces hold Herdr 2 tabs is joined from the start, as
         // a Herdr 1 host connects, so it shows online with its load before
-        // one of its tabs is opened. A failed join waits its retry.
-        for host in self.saved_core_hosts(cx) {
+        // one of its tabs is opened. So is the host the window waits for to
+        // come back to, whose core nothing else asks for while the window is
+        // on Local. A failed join waits its retry.
+        let awaited = self.awaited_host();
+        for host in self.saved_core_hosts(cx).into_iter().chain(awaited) {
             if let Some(hub) = self.core_hub(&host) {
                 hub.connect(super::Start::Join);
             }

@@ -63,7 +63,7 @@ mod starting;
 mod t3;
 mod tabs;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod view;
 mod work_requests;
 mod worker;

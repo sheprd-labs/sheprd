@@ -5,9 +5,10 @@
 //! own list beside it, which upstream never reads.
 use super::{
     Endpoint, LOCAL, SAVED_PREFIX, WSL_PREFIX,
+    online::backend_host,
     routes::{HostRoutes, MergedProfile, dedup::GroupedHost},
 };
-use crate::{Error, Result, SheprdWindow, storage_warning::StorageFailure};
+use crate::{Error, Result, SheprdWindow, core_terminals::Host, storage_warning::StorageFailure};
 use gpui::{Context, WindowId};
 #[cfg(test)]
 use sheprd_client::SavedHost;
@@ -326,6 +327,16 @@ impl Catalog {
     }
 }
 
+fn herdr_1_connected(endpoint: &Endpoint) -> bool {
+    endpoint.connection.handle.is_some() && endpoint.live.status.is_connected()
+}
+
+/// Whether the device's Herdr 1 was tried and does not answer.
+fn lacks_herdr_1(endpoint: &Endpoint) -> bool {
+    !herdr_1_connected(endpoint)
+        && (endpoint.live.missing_installation || endpoint.outage().is_some())
+}
+
 impl SheprdWindow {
     /// Takes over a load of the saved devices. A window without a device in
     /// its record gets the one it starts on, so that a choice in another
@@ -355,22 +366,36 @@ impl SheprdWindow {
     }
 
     pub(super) fn restore_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.catalog.restore_pending {
-            return;
-        }
-        let Some(id) = self.catalog.desired.clone() else {
-            return;
-        };
-        let device = self
-            .endpoints
-            .iter()
-            .position(|endpoint| endpoint.id == id && endpoint.enabled);
-        if device.is_some_and(|index| self.can_come_back(index)) {
+        if let Some(index) = self.awaited_device()
+            && self.can_come_back(index)
+        {
             // One handoff attempt: activation failure may fall back to Local,
             // but must neither overwrite the preference nor loop on every tick.
             self.catalog.restore_pending = false;
+            let id = self.endpoints[index].id.clone();
             self.switch_endpoint(&id, cx);
         }
+    }
+
+    /// The endpoint the window waits for since its start, to move to it.
+    fn awaited_device(&self) -> Option<usize> {
+        if !self.catalog.restore_pending {
+            return None;
+        }
+        let id = self.catalog.desired.as_ref()?;
+        let mut endpoints = self.endpoints.iter();
+        endpoints.position(|endpoint| endpoint.id == *id && endpoint.enabled)
+    }
+
+    /// The host of the device the window waits for, once its Herdr 1 is known
+    /// not to answer. Nothing else looks for another backend there while the
+    /// window is on Local, so the caller must, or the wait never ends.
+    pub(crate) fn awaited_host(&self) -> Option<Host> {
+        let endpoint = &self.endpoints[self.awaited_device()?];
+        if endpoint.suspended() || !lacks_herdr_1(endpoint) {
+            return None;
+        }
+        backend_host(endpoint)
     }
 
     /// Whether the window can move to the device at `index` without a wait:
@@ -378,13 +403,10 @@ impl SheprdWindow {
     /// answer, as on a device with only herdr-core, another backend does.
     fn can_come_back(&self, index: usize) -> bool {
         let endpoint = &self.endpoints[index];
-        let live = &endpoint.live;
-        let herdr = endpoint.connection.handle.is_some() && live.status.is_connected();
-        if herdr {
-            return live.snapshot.is_some();
+        if herdr_1_connected(endpoint) {
+            return endpoint.live.snapshot.is_some();
         }
-        let failed = live.missing_installation || endpoint.outage().is_some();
-        failed && self.endpoint_online(index)
+        lacks_herdr_1(endpoint) && self.endpoint_online(index)
     }
 
     /// SSH hosts and WSL distributions only, keeping the current cloud

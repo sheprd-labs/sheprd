@@ -444,17 +444,18 @@ fn a_device_without_herdr_1_comes_back_once_its_core_answers(cx: &mut gpui::Test
     });
 }
 
-/// As `embed::Host::new` does it: the main window shown by a host has no
-/// record of its own, and keeps its device in the first one.
-#[gpui::test]
-fn a_hosted_main_window_comes_back_on_the_first_records_device(cx: &mut gpui::TestAppContext) {
+/// Opens the main window on the first record as `embed::Host::new` does: shown
+/// by a host, it has no record of its own, and keeps its device in the first.
+fn open_hosted(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<SheprdWindow>, Server, gpui::AnyWindowHandle) {
     use crate::window_state::WindowState;
-    let _dir = saved_windows(&[Some("ssh:a"), Some("ssh:b")], cx);
-    let (a, _a_server) = connected_endpoint("ssh:a");
+    let (a, server) = connected_endpoint("ssh:a");
     let window = cx.add_window(|window, cx| {
-        assert_eq!(WindowState::host_main(window, cx), 1);
+        WindowState::host_main(window, cx);
         let view = cx.new(|cx| {
             let mut view = crate::sidebar::layout_tests::fixture_window(window, cx);
+            view.hosted = true;
             view.catalog = Catalog::new(&ConnectTarget::Local);
             view.catalog.follow_record(
                 window.window_handle().window_id(),
@@ -466,12 +467,143 @@ fn a_hosted_main_window_comes_back_on_the_first_records_device(cx: &mut gpui::Te
         });
         Fixture(view)
     });
-    let main = window
+    let view = window
         .update(cx, |fixture, _, _| fixture.0.clone())
         .unwrap();
+    (view, server, window.into())
+}
+
+#[gpui::test]
+fn a_hosted_main_window_comes_back_on_the_first_records_device(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a"), Some("ssh:b")], cx);
+    let (main, _server, _) = open_hosted(cx);
     let (second, _servers, _) = open_saved(cx);
     assert_eq!(start(&main, &["a", "b"], cx), "ssh:a");
     assert_eq!(start(&second, &["a", "b"], cx), "ssh:b");
     main.update(cx, |view, cx| view.choose_endpoint(LOCAL, cx));
     assert_eq!(devices(cx), [Some(LOCAL.to_owned()), Some("ssh:b".into())]);
+}
+
+/// Starts `view` with its device `ssh:a` an SSH host that has no Herdr 1 and
+/// whose herdr-core `join` reaches. Nothing has asked for that core, and no
+/// saved tab needs it. Its Herdr 1 has not been found missing yet.
+fn start_without_herdr_1(
+    view: &gpui::Entity<SheprdWindow>,
+    join: impl Fn()
+        -> std::result::Result<sheprd_core_client::CoreBackend, crate::core_terminals::Error>
+    + Send
+    + Sync
+    + 'static,
+    cx: &mut gpui::TestAppContext,
+) {
+    let target = ConnectTarget::Ssh {
+        target: "box.example".into(),
+        session: "default".into(),
+    };
+    view.update(cx, |view, _| {
+        let endpoint = &mut view.endpoints[1];
+        endpoint.stop();
+        endpoint.never_connect();
+        endpoint.connection.target = target.clone();
+        endpoint.live.snapshot = None;
+        endpoint.live.status = ConnectionStatus::Connecting;
+        let scope = crate::browser::scope(endpoint);
+        let hub = crate::core_terminals::Hub::with_join(move |_| join());
+        view.core_terminals
+            .set_remote_hub_for_test(scope, target, hub);
+    });
+    assert_eq!(start(view, &["a", "b"], cx), LOCAL);
+}
+
+/// One tick of the window: its core terminals, then its devices.
+fn tick(
+    view: &gpui::Entity<SheprdWindow>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) {
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.poll_core_terminals(window, cx);
+                view.restore_selection(cx);
+            });
+        })
+        .unwrap();
+}
+
+fn shown_after_wait(
+    view: &gpui::Entity<SheprdWindow>,
+    window: gpui::AnyWindowHandle,
+    cx: &mut gpui::TestAppContext,
+) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        tick(view, window, cx);
+        let shown = view.read_with(cx, |view, _| {
+            view.endpoints[view.selected_endpoint].id.clone()
+        });
+        if shown != LOCAL || Instant::now() > deadline {
+            return shown;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn core_dials(view: &gpui::Entity<SheprdWindow>, cx: &mut gpui::TestAppContext) -> usize {
+    view.read_with(cx, |view, _| {
+        let host = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        view.core_terminals.hub_of(&host).unwrap().dials()
+    })
+}
+
+#[gpui::test]
+fn a_saved_device_with_only_herdr_core_is_joined_and_shown(cx: &mut gpui::TestAppContext) {
+    for hosted in [false, true] {
+        let _dir = saved_windows(&[Some("ssh:a")], cx);
+        let (view, _servers, window) = if hosted {
+            let (view, server, window) = open_hosted(cx);
+            (view, vec![server], window)
+        } else {
+            let (view, servers, window) = open_saved(cx);
+            (view, servers.into(), window)
+        };
+        let core = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = core.path().to_owned();
+        start_without_herdr_1(
+            &view,
+            move || Ok(crate::core_terminals::testing::idle_core(&socket)),
+            cx,
+        );
+        // Its Herdr 1 may still answer, and then no core is started there.
+        tick(&view, window, cx);
+        assert_eq!(core_dials(&view, cx), 0);
+        view.update(cx, |view, _| {
+            view.endpoints[1].outage = Some("refused".into());
+        });
+        assert_eq!(shown_after_wait(&view, window, cx), "ssh:a");
+        assert_eq!(core_dials(&view, cx), 1);
+        assert_eq!(devices(cx), [Some("ssh:a".to_owned())]);
+    }
+}
+
+#[gpui::test]
+fn a_saved_device_that_is_offline_is_not_dialled_on_every_tick(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, window) = open_saved(cx);
+    start_without_herdr_1(&view, || Err(crate::core_terminals::Error::NotRemote), cx);
+    view.update(cx, |view, _| {
+        view.endpoints[1].outage = Some("offline".into());
+    });
+    for _ in 0..50 {
+        tick(&view, window, cx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(core_dials(&view, cx), 1, "a failed join waits its retry");
+    view.update(cx, |view, cx| {
+        assert_eq!(view.selected_endpoint, 0);
+        // Once the user picks a device, nothing waits for the saved one.
+        assert!(view.awaited_host().is_some());
+        view.choose_endpoint(LOCAL, cx);
+        assert!(view.awaited_host().is_none());
+    });
 }
