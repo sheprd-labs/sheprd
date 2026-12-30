@@ -398,6 +398,14 @@ impl SheprdWindow {
         backend_host(endpoint)
     }
 
+    /// Waits for the device `id`, as a window that was on it does at its start.
+    #[cfg(test)]
+    pub(crate) fn await_device_for_test(&mut self, id: &str) {
+        self.catalog.initialized = true;
+        self.catalog.desired = Some(id.to_owned());
+        self.catalog.restore_pending = true;
+    }
+
     /// Whether the window can move to the device at `index` without a wait:
     /// its Herdr 1 has said what it shows or, where that is known not to
     /// answer, as on a device with only herdr-core, another backend does.

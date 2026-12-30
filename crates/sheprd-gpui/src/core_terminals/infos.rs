@@ -59,6 +59,11 @@ pub(super) struct Infos {
     rex_generation: Option<u64>,
     tmux_state: TmuxState,
     tmux_failed_at: Option<Instant>,
+    /// Whether to look for tmux here though no open tab uses it.
+    seek_tmux: bool,
+    /// Asked in place of the host's own tmux, so no test dials a real host.
+    #[cfg(all(test, feature = "tmux"))]
+    tmux_stand_in: Option<sheprd_tmux::Tmux>,
     /// The list on its way, and when it was asked for.
     pending: Option<(Instant, Receiver<Listed>)>,
 }
@@ -140,6 +145,17 @@ impl Infos {
             return TmuxState::Unknown;
         }
         self.tmux_state
+    }
+
+    /// Looks for tmux on this host while `seek`, with or without a tab of it.
+    pub(super) fn seek_tmux(&mut self, seek: bool) {
+        self.seek_tmux = seek;
+    }
+
+    /// Whether tmux is looked for now. A failed look waits as an automatic
+    /// choice of tmux does, since each one opens a connection to the host.
+    pub(super) fn seeks_tmux(&self) -> bool {
+        self.seek_tmux && self.tmux_state() != TmuxState::Unavailable
     }
 
     pub(super) fn set_tmux_state(&mut self, state: TmuxState) -> bool {
@@ -276,6 +292,11 @@ impl Infos {
         });
     }
 
+    #[cfg(all(test, feature = "tmux"))]
+    pub(super) fn set_tmux_for_test(&mut self, tmux: sheprd_tmux::Tmux) {
+        self.tmux_stand_in = Some(tmux);
+    }
+
     /// Ages a recorded tmux failure past `TMUX_FAILURE_TTL` for tests.
     #[cfg(all(test, feature = "tmux"))]
     pub(super) fn expire_tmux_failure_for_test(&mut self) {
@@ -314,6 +335,8 @@ impl Infos {
         sheprd: Option<Provider>,
         now: Instant,
     ) -> bool {
+        #[cfg(all(test, feature = "tmux"))]
+        let tmux = tmux.map(|tmux| self.tmux_stand_in.clone().map_or(tmux, Provider::Tmux));
         let mut changed = false;
         if let Some((asked, pending)) = &self.pending {
             let asked = *asked;

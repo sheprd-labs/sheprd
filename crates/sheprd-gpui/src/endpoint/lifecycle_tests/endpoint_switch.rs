@@ -512,7 +512,53 @@ fn start_without_herdr_1(
         view.core_terminals
             .set_remote_hub_for_test(scope, target, hub);
     });
+    #[cfg(feature = "tmux")]
+    tmux_on_a(view, false, cx);
     assert_eq!(start(view, &["a", "b"], cx), LOCAL);
+}
+
+/// Counts the commands sent to a host, whose tmux answers when `answers`.
+#[cfg(feature = "tmux")]
+struct TmuxHost {
+    answers: bool,
+    asked: Arc<AtomicU64>,
+}
+
+#[cfg(feature = "tmux")]
+impl sheprd_tmux::CommandHost for TmuxHost {
+    fn with_command(
+        &self,
+        _script: &str,
+        _persistent: bool,
+        run: sheprd_tmux::CommandTask<'_>,
+    ) -> std::result::Result<(), sheprd_tmux::Error> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        if !self.answers {
+            return Err(sheprd_tmux::Error::Invalid);
+        }
+        // Installed, with no session: an empty list.
+        run(sheprd_client::new_command("/usr/bin/true").into())
+    }
+}
+
+/// How often the tmux of `ssh:a` was asked, which answers when `answers`.
+#[cfg(feature = "tmux")]
+fn tmux_on_a(
+    view: &gpui::Entity<SheprdWindow>,
+    answers: bool,
+    cx: &mut gpui::TestAppContext,
+) -> Arc<AtomicU64> {
+    let asked = Arc::new(AtomicU64::new(0));
+    let host = TmuxHost {
+        answers,
+        asked: asked.clone(),
+    };
+    view.update(cx, |view, _| {
+        let id = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        view.core_terminals
+            .set_tmux_for_test(&id, sheprd_tmux::Tmux::new(0).on_host(host));
+    });
+    asked
 }
 
 /// One tick of the window: its core terminals, then its devices.
@@ -606,4 +652,51 @@ fn a_saved_device_that_is_offline_is_not_dialled_on_every_tick(cx: &mut gpui::Te
         view.choose_endpoint(LOCAL, cx);
         assert!(view.awaited_host().is_none());
     });
+}
+
+#[cfg(feature = "tmux")]
+#[gpui::test]
+fn a_saved_device_with_only_tmux_is_asked_and_shown(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, window) = open_saved(cx);
+    start_without_herdr_1(&view, || Err(crate::core_terminals::Error::NotBundled), cx);
+    let asked = tmux_on_a(&view, true, cx);
+    tick(&view, window, cx);
+    assert_eq!(asked.load(Ordering::Relaxed), 0, "Herdr 1 may still answer");
+    view.update(cx, |view, _| {
+        view.endpoints[1].outage = Some("refused".into());
+    });
+    // No tab of that device is open, and none is saved.
+    assert_eq!(shown_after_wait(&view, window, cx), "ssh:a");
+    assert_eq!(devices(cx), [Some("ssh:a".to_owned())]);
+}
+
+/// The next look comes only after the first one's wait, as each opens a
+/// connection to the host.
+#[cfg(feature = "tmux")]
+#[gpui::test]
+fn the_tmux_of_an_offline_device_is_not_asked_again_at_once(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, window) = open_saved(cx);
+    start_without_herdr_1(&view, || Err(crate::core_terminals::Error::NotRemote), cx);
+    let asked = tmux_on_a(&view, false, cx);
+    view.update(cx, |view, _| {
+        view.endpoints[1].outage = Some("offline".into());
+    });
+    // Longer than the time between two reads of a tmux that answers.
+    let end = Instant::now() + Duration::from_millis(2_500);
+    while Instant::now() < end {
+        tick(&view, window, cx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    view.update(cx, |view, _| {
+        let host = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        view.core_terminals.expire_tmux_failure_for_test(&host);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while asked.load(Ordering::Relaxed) < 2 {
+        assert!(Instant::now() < deadline, "it was never asked again");
+        tick(&view, window, cx);
+    }
 }

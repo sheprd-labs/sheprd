@@ -485,6 +485,7 @@ impl CoreTerminals {
         for host in self.hosts() {
             let poll_tmux = cfg!(feature = "tmux")
                 && ((host == Host::Local && tmux_preferred)
+                    || self.infos_of(&host).is_some_and(Infos::seeks_tmux)
                     || self.tabs.values().any(|shown| {
                         shown.host == host
                             && shown.panes.terminals().into_iter().any(TerminalId::is_tmux)
@@ -722,9 +723,16 @@ impl SheprdWindow {
         // come back to, whose core nothing else asks for while the window is
         // on Local. A failed join waits its retry.
         let awaited = self.awaited_host();
-        for host in self.saved_core_hosts(cx).into_iter().chain(awaited) {
+        for host in self.saved_core_hosts(cx).into_iter().chain(awaited.clone()) {
             if let Some(hub) = self.core_hub(&host) {
                 hub.connect(super::Start::Join);
+            }
+        }
+        // Its tmux is looked for too, as any backend may be the only one there.
+        for host in self.core_terminals.hosts() {
+            let seek = awaited.as_ref() == Some(&host);
+            if let Some(infos) = self.core_terminals.infos_of_mut(&host) {
+                infos.seek_tmux(seek);
             }
         }
         self.look_for_core_on_shown_host();

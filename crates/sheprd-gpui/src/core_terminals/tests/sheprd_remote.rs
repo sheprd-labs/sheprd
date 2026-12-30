@@ -691,3 +691,56 @@ echo "$0 $1 $SHEPRD_CHAT_MUX_VERSION $line"
         )
     );
 }
+
+/// While the window is on Local, no open tab names the device it waits for.
+#[gpui::test]
+fn a_saved_tab_of_the_daemon_connects_the_device_the_window_waits_for(cx: &mut TestAppContext) {
+    let scope = Scope::endpoint("ssh:devbox");
+    let host = Host::Remote(scope.clone());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = fixture_window(window, cx);
+        let target = ConnectTarget::Ssh {
+            target: "devbox".into(),
+            session: "default".into(),
+        };
+        let mut endpoint = crate::endpoint::Endpoint::new(
+            "ssh:devbox".into(),
+            "Devbox".into(),
+            target.clone(),
+            true,
+        );
+        endpoint.live.missing_installation = true;
+        view.endpoints.push(endpoint);
+        view.core_terminals.set_remote_hub_for_test(
+            scope.clone(),
+            target,
+            crate::core_terminals::Hub::with_join(|_| Err(Error::NotRemote)),
+        );
+        view.core_terminals
+            .sheprd_hub
+            .set_connector_for_test(|_, _, _| Ok(fake_sheprd_backend("boot-devbox")));
+        view.await_device_for_test("ssh:devbox");
+        view
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.poll_core_hubs(window, cx);
+        assert!(
+            view.core_terminals.sheprd_hub_idle_on(&host),
+            "not used there"
+        );
+        crate::browser::Store::update(cx, |store| {
+            let id = TerminalId::new("sheprd-0123abcd-0123-4567-89ab-0123456789ab").unwrap();
+            let panes = crate::core_terminals::panes::Panes::single(id);
+            let tab = crate::browser::Location::core_terminal(panes, false);
+            store.open(scope.clone(), "space-1", Some(tab), None)
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !view.update_in(cx, |view, window, cx| {
+        view.poll_core_hubs(window, cx);
+        view.endpoint_online(1)
+    }) {
+        assert!(Instant::now() < deadline, "the daemon was never asked");
+        thread::sleep(Duration::from_millis(5));
+    }
+}

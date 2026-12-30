@@ -537,10 +537,33 @@ impl crate::SheprdWindow {
                 }
             }
         }
-        for host in self.wanted_sheprd_hosts() {
+        let awaited = self.awaited_sheprd_host(cx);
+        for host in self.wanted_sheprd_hosts().into_iter().chain(awaited) {
             self.ensure_sheprd_connected(&host);
         }
         changed
+    }
+
+    /// The host the window waits for to come back to, where its daemon can be
+    /// what the user has there: new terminals use it, or a saved tab does.
+    fn awaited_sheprd_host(&self, cx: &gpui::App) -> Option<Host> {
+        let host = self.awaited_host()?;
+        let Host::Remote(scope) = &host else {
+            return None;
+        };
+        let used = self.config.terminal_backend == crate::config::TerminalBackend::Sheprd
+            || cx
+                .try_global::<crate::browser::Store>()
+                .is_some_and(|store| {
+                    store.in_scope(scope).any(|tab| {
+                        matches!(
+                            &tab.location,
+                            Some(crate::browser::Location::CoreTerminal { panes, .. })
+                                if panes.terminals().into_iter().any(sheprd_backend::TerminalId::is_sheprd)
+                        )
+                    })
+                });
+        (used && self.sheprd_supported_on(&host)).then_some(host)
     }
 
     /// Hosts that currently need a `sheprd-acp daemon` connection (strictly
