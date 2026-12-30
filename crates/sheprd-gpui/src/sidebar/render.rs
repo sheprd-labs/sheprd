@@ -85,14 +85,7 @@ impl SheprdWindow {
             .border_color(rgb(theme.active))
             .child(spaces)
             .children(self.render_pull_requests_section(cx))
-            .map(|sidebar| {
-                // A folded section's heading stays where it was: the room its
-                // list gave back goes below it, to the agents or to a gap.
-                let room = self.pull_requests_folded_room();
-                sidebar.when(room > 0. && !agents_panel, |sidebar| {
-                    sidebar.child(div().flex_none().h(px(room)))
-                })
-            })
+            .children(self.pull_requests_folded_gap(agents_panel))
             .when(agents_panel, |sidebar| {
                 let mut agents = self.render_agent_section(indicators, width, window, cx);
                 agents.style().flex_grow = Some(1. - split);

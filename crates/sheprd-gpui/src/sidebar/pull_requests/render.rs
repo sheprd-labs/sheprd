@@ -152,4 +152,11 @@ impl SheprdWindow {
         }
         (self.sidebar_pull_requests_open.get() - self.sidebar_pull_requests_heading.get()).max(0.)
     }
+
+    /// The gap that keeps a folded section's heading where it was when there
+    /// is no `agents_panel` below to take the room its list gave back.
+    pub(in crate::sidebar) fn pull_requests_folded_gap(&self, agents_panel: bool) -> Option<Div> {
+        let room = self.pull_requests_folded_room();
+        (room > 0. && !agents_panel).then(|| div().flex_none().h(px(room)))
+    }
 }
