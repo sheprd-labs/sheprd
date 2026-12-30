@@ -20,8 +20,7 @@ pub(crate) fn check_slot(state: CheckState) -> Option<usize> {
     }
 }
 
-/// The palette slot a review's verdict takes, shared by this page's dot and
-/// the sidebar's pull request rows.
+/// The palette slot a review's verdict takes in this page's dot.
 pub(super) fn review_slot(review: Review) -> usize {
     match review {
         Review::Approved | Review::ApprovedWithSuggestions => GREEN,
