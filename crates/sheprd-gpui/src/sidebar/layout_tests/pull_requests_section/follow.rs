@@ -2,7 +2,7 @@
 //! what the cached sidebar is told.
 
 use super::*;
-use crate::window::host_regions::Region;
+use crate::{sidebar::layout_tests::TextProbes, window::host_regions::Region};
 use gpui::{IntoElement, ParentElement, Styled, div};
 
 fn other_host(pane: &str) -> Target {
@@ -239,6 +239,38 @@ fn a_corrected_number_for_the_same_url_shows_in_the_row(cx: &mut TestAppContext)
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(numbers(cx), [7]);
+    // A plain frame: the cached sidebar was told, so it draws the number.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|_, cx| assert!(cx.global::<TextProbes>().0.contains_key(" #7")));
+}
+
+#[gpui::test]
+fn a_mentioned_one_that_becomes_the_branchs_own_moves_the_heading(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    let (view, cx, _guards) = open(cx, style, (800., 900.), vec![99, 101], Vec::new());
+    let list = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| view.read(cx).front_pull_request_list(cx).unwrap())
+    };
+    let heading_and_first = |cx: &mut VisualTestContext| {
+        ["pull-request-mentioned", "pull-request-0"].map(|key| cx.debug_bounds(key).unwrap())
+    };
+    let before = list(cx);
+    assert!(!before.own);
+    let [heading, first] = heading_and_first(cx);
+    assert!(heading.bottom() <= first.top(), "every row is mentioned");
+
+    // The lookup of the branch finds the newest, as the read knew it.
+    view.update(cx, |view, _| {
+        view.seed_chat_own_pull_request("p10", read_pull(101, "Change 101", State::Open));
+    });
+    follow(cx);
+    let after = list(cx);
+    assert_eq!((after.own, &after.rows), (true, &before.rows));
+    // A plain frame: the cached sidebar is rebuilt only if it was told.
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let [heading, first] = heading_and_first(cx);
+    assert!(first.bottom() <= heading.top(), "the own one leads");
+    assert!(heading.bottom() <= cx.debug_bounds("pull-request-1").unwrap().top());
 }
 
 #[gpui::test]

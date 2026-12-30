@@ -65,19 +65,28 @@ impl Row {
     }
 }
 
-/// The text of the row `key`: the repository's name and the number, which
-/// keep their width, then the title on one line in the width that is left,
-/// cut at its end. The title's box stays with no title, so what follows it
-/// keeps to the end of the row.
+/// The text of the row `key`: the repository's name and the number, then the
+/// title, on one line. The title takes the width that is left and is cut
+/// first; only a name longer than the row, with no title left to cut, is cut
+/// too. The number never is. The title's box stays with no title, so what
+/// follows it keeps to the end of the row.
 pub(in crate::pull_request) fn text(row: &Row, key: &str, reference: u32, title: u32) -> [Div; 2] {
-    let (reference_key, title_key) = (format!("{key}-reference"), format!("{key}-title"));
+    let [reference_key, number_key, title_key] =
+        ["reference", "number", "title"].map(|part| format!("{key}-{part}"));
     [
         div()
             .debug_selector(move || reference_key)
-            .flex_none()
+            .flex()
+            .min_w_0()
             .whitespace_nowrap()
             .text_color(rgb(reference))
-            .child(label_text(&row.reference())),
+            .child(div().min_w_0().truncate().child(label_text(row.name())))
+            .child(
+                div()
+                    .debug_selector(move || number_key)
+                    .flex_none()
+                    .child(label_text(&row.numbered())),
+            ),
         div()
             .debug_selector(move || title_key)
             .flex_1()

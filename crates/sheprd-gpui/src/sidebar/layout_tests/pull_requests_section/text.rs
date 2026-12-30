@@ -1,5 +1,6 @@
 //! The text of a row: the repository's name and number keep their width, and
-//! the title takes what is left, cut with an ellipsis.
+//! the title takes what is left, cut with an ellipsis. A name longer than the
+//! row is cut too, never the number or the check mark.
 
 use super::*;
 use crate::sidebar::layout_tests::TextProbes;
@@ -22,7 +23,9 @@ fn at(
     let shown = |text: &str, cx: &mut VisualTestContext| {
         cx.update(|_, cx| cx.global::<TextProbes>().0[text].1.clone())
     };
-    assert_eq!(shown("app #102", cx), "app #102", "never cut");
+    for text in ["app", " #102"] {
+        assert_eq!(shown(text, cx), text, "never cut");
+    }
     let bounds = [
         "pull-request-0",
         "pull-request-0-reference",
@@ -68,6 +71,43 @@ fn one_with_no_title_shows_the_name_and_number_alone(cx: &mut TestAppContext) {
     let listing = vec![(target("p10"), vec![pull(7)])];
     let (_view, cx, _guards) = open_unread(cx, style, (1200., 900.), listing, true);
     let probes = cx.update(|_, cx| cx.global::<TextProbes>().0.clone());
-    assert!(probes.contains_key("app #7"));
+    assert!(probes.contains_key("app") && probes.contains_key(" #7"));
     assert!(!probes.keys().any(|text| text.contains(REPO)));
+}
+
+#[gpui::test]
+fn a_long_repository_name_is_cut_before_the_number_and_the_mark(cx: &mut TestAppContext) {
+    let style = LayoutMode::new(Density::Normal, Style::Flat);
+    // The longest name the chat protocol takes.
+    let name = "long-name-".repeat(10);
+    let long = PullRequest::new(&format!("acme/{name}"), 102, Vec::new()).unwrap();
+    let mut read = read_pull(102, TITLE, State::Open);
+    read.url = long.url.clone();
+    let listing = vec![(target("p10"), vec![long.clone()])];
+    let (view, cx, _guards) = open_unread(cx, style, (1200., 900.), listing, true);
+    view.update(cx, |view, cx| {
+        view.finish_read(Reader::Sidebar, &long.url, Some(read));
+        view.sidebar_width = Some(crate::sidebar::metrics::SIDEBAR_LEAST);
+        cx.notify();
+    });
+    draw(cx);
+    let [sidebar, row, number, title, mark] = [
+        "sidebar",
+        "pull-request-0",
+        "pull-request-0-number",
+        "pull-request-0-title",
+        "pull-request-checks-0",
+    ]
+    .map(|key| cx.debug_bounds(key).unwrap());
+    assert!(sidebar.size.width <= px(crate::sidebar::metrics::SIDEBAR_LEAST));
+    assert!(row.left() >= sidebar.left() && row.right() <= sidebar.right());
+    assert!(number.left() > row.left() && number.right() <= mark.left());
+    assert!(mark.right() <= row.right(), "{mark:?} in {row:?}");
+    assert_eq!(title.size.width, px(0.), "the title gave way first");
+    let probes = cx.update(|_, cx| cx.global::<TextProbes>().0.clone());
+    assert!(probes[&name].1.ends_with('…'), "{}", probes[&name].1);
+    assert_eq!(probes[" #102"].1, " #102");
+    cx.simulate_click(mark.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), Some(format!("{}/checks", long.url)));
 }

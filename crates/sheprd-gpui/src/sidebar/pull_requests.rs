@@ -14,13 +14,13 @@ use crate::chat::{
 use crate::{
     SheprdWindow,
     browser::{self, Shown},
-    pull_request::{list, row::read_checks},
+    pull_request::list,
 };
 use gpui::App;
 use gpui::Context;
 use sheprd_chat_protocol::PullRequest;
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -197,13 +197,6 @@ impl SheprdWindow {
         (list.total > 0).then_some(list)
     }
 
-    /// The cached pull requests of the chat in front, in its list's order,
-    /// as of the last [`Self::follow_pull_requests`]. Reads the cache
-    /// as it is.
-    fn front_pull_requests(&self) -> Rc<Vec<PullRequest>> {
-        Rc::clone(&self.sidebar_pull_requests_list.borrow().pulls)
-    }
-
     /// Whether the chat in front has pull requests for the section, even
     /// while the activity bar is off.
     pub(crate) fn sidebar_wants_pull_requests(&self) -> bool {
@@ -224,42 +217,6 @@ impl SheprdWindow {
             && self.sidebar_wants_pull_requests()
     }
 
-    /// Whether the section would draw other rows than it last did, as one
-    /// number: its pull requests with what a lookup or a read knows of them,
-    /// and every Orchestrator view's revision, which
-    /// moves when statuses are read. Cheap enough for each tick.
-    pub(in crate::sidebar) fn pull_requests_signature(&self, cx: &App) -> u64 {
-        let pulls = self.front_pull_requests();
-        let mut hasher = DefaultHasher::new();
-        pulls.len().hash(&mut hasher);
-        self.pr_signed_out().hash(&mut hasher);
-        let read_status = !self.github_signed_out();
-        read_status.hash(&mut hasher);
-        self.front_chat()
-            .is_some_and(|chat| self.chat_uncommitted(chat, cx))
-            .hash(&mut hasher);
-        for pull in pulls.iter() {
-            pull.url.hash(&mut hasher);
-            // A title, how it stands, and its checks.
-            if read_status && let Some(read) = self.rail_pull_request(&pull.url) {
-                read.title.hash(&mut hasher);
-                std::mem::discriminant(&read.state).hash(&mut hasher);
-                read.is_draft.hash(&mut hasher);
-                std::mem::discriminant(&read.tone()).hash(&mut hasher);
-                read_checks(&read)
-                    .map(|checks| {
-                        let state = std::mem::discriminant(&checks.state);
-                        (state, checks.failed, checks.total)
-                    })
-                    .hash(&mut hasher);
-            }
-        }
-        for (id, view) in self.orchestrator_views() {
-            (id, view.read(cx).revision()).hash(&mut hasher);
-        }
-        hasher.finish()
-    }
-
     /// Starts reading the pull requests [`Self::sidebar_pulls_to_read`]
     /// names that are due. Called once in each window tick.
     pub(crate) fn poll_sidebar_pulls(&mut self, cx: &mut Context<Self>) {
@@ -269,30 +226,17 @@ impl SheprdWindow {
 
     /// The addresses, in the list's order, of the pull requests the section
     /// reads from GitHub itself while it shows its rows: those it draws that
-    /// the Pull requests page does not list.
+    /// the Pull requests page does not list, as of the last
+    /// [`Self::follow_pull_requests`].
     pub(in crate::sidebar) fn sidebar_pulls_to_read(&self, cx: &App) -> Vec<String> {
         if !self.sidebar_shows_pull_requests() {
             return Vec::new();
         }
-        let pulls = self.front_pull_requests();
-        let wanted: HashSet<String> = pulls
-            .iter()
-            .map(|pull| pull.url.to_ascii_lowercase())
-            .collect();
-        let listed: HashSet<String> = self
-            .section_view()
-            .map(|view| {
-                view.read(cx)
-                    .pull_requests_in(&wanted)
-                    .into_keys()
-                    .collect()
-            })
-            .unwrap_or_default();
-        pulls
-            .iter()
-            .take(list::MAX_ROWS)
-            .filter(|pull| !listed.contains(&pull.url.to_ascii_lowercase()))
-            .map(|pull| pull.url.clone())
+        let list = self.sidebar_view.read(cx).pull_requests.as_ref();
+        list.into_iter()
+            .flat_map(|list| &list.rows)
+            .filter(|row| row.item.is_none())
+            .map(|row| row.url.clone())
             .collect()
     }
 
@@ -301,14 +245,19 @@ impl SheprdWindow {
     /// terminal, so without this a new pull request shows only once
     /// something else redraws the sidebar.
     ///
+    /// What is compared is the very list the section draws, so nothing it
+    /// draws can change without a redraw. Making it is one pass over what the
+    /// Pull requests page lists, and none while the chat in front names no
+    /// pull request.
+    ///
     /// Called once in each window tick, after the chats are polled. Every
     /// reader takes the list as this left it, so one tick works out the key
     /// once. A reader that runs earlier in the tick, such as the
     /// Orchestrator poll, sees the list of the tick before.
     pub(crate) fn follow_pull_requests(&self, cx: &mut Context<Self>) {
         self.refresh_pull_request_list(cx);
-        let signature = self.pull_requests_signature(cx);
+        let list = self.front_pull_request_list(cx);
         self.sidebar_view
-            .update(cx, |view, cx| view.follow_pull_requests(signature, cx));
+            .update(cx, |view, cx| view.follow_pull_requests(list, cx));
     }
 }

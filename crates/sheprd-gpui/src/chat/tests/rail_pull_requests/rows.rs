@@ -86,7 +86,7 @@ fn a_row_names_the_repository_without_its_owner(cx: &mut TestAppContext) {
     let (view, _peer, cx) = open(cx, ConnectTarget::Local);
     let program = Program::new();
     let _stream = chat(&view, &program, &[OTHER, URL], cx);
-    for text in ["herdr-gpui #1446", "herdr-gpui #7"] {
+    for text in ["herdr-gpui", " #1446", " #7"] {
         assert_eq!(shown(text, cx).as_deref(), Some(text));
     }
     // The owner, which tells the two apart, is in the row's label.
@@ -131,4 +131,37 @@ fn a_wider_pane_shows_more_of_the_title(cx: &mut TestAppContext) {
         "{narrow} / {wide}"
     );
     assert_eq!((narrow_reference, narrow_mark), (wide_reference, wide_mark));
+}
+
+#[gpui::test]
+fn a_long_repository_name_keeps_the_number_and_the_mark_in_the_narrowest_pane(
+    cx: &mut TestAppContext,
+) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let name = "long-name-".repeat(10);
+    let long = format!("https://github.com/acme/{name}/pull/1446");
+    let _stream = chat(&view, &program, &[&long], cx);
+    let mut read = crate::pull_request::fixture().unwrap();
+    read.url = long.clone();
+    read.number = 1446;
+    read.title = TITLE.into();
+    view.update(cx, |view, cx| {
+        view.finish_rail_read(&long, Some(read));
+        // Brought up to the least width the pane takes.
+        view.chat_rail_width.restore(Some(1.));
+        cx.notify();
+    });
+    poll(&view, &program, cx);
+    let least = view.read_with(cx, |view, _| view.chat_rail_width.chosen().unwrap());
+    let [rail, row, number, mark] = ["chat-rail", ROW, "chat-rail-pull-request-0-number", MARK]
+        .map(|key| cx.debug_bounds(key).unwrap());
+    assert_eq!(rail.size.width, px(least));
+    assert!(row.left() >= rail.left() && row.right() <= rail.right());
+    assert!(number.left() > row.left() && number.right() <= mark.left());
+    assert!(mark.right() <= row.right(), "{mark:?} in {row:?}");
+    assert!(shown(&name, cx).unwrap().ends_with('…'));
+    cx.simulate_click(mark.center(), Modifiers::default());
+    poll(&view, &program, cx);
+    assert_eq!(cx.opened_url(), Some(format!("{long}/checks")));
 }

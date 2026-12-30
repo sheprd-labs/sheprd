@@ -9,7 +9,7 @@ use super::{
     row::{Row, text, tooltip},
     tone_color,
 };
-use crate::{SheprdWindow, chat::chats::ChatPane, config::corners, i18n::fl};
+use crate::{SheprdWindow, chat::chats::ChatPane, config::corners, i18n::fl, sidebar::label_text};
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::PullRequest;
 
@@ -61,7 +61,8 @@ pub(crate) struct List {
     pub(crate) total: usize,
     /// The branch's own has work that waits for a commit.
     pub(crate) uncommitted: bool,
-    /// No GitHub account is signed in, so nothing can give a title.
+    /// No GitHub account is signed in on any device, so every row is drawn
+    /// without what GitHub says of it.
     pub(crate) signed_out: bool,
 }
 
@@ -99,7 +100,7 @@ impl SheprdWindow {
             own,
             total: named.len(),
             uncommitted: own && self.chat_uncommitted(chat, cx),
-            signed_out: self.pr_signed_out(),
+            signed_out: self.github_signed_out(),
         }
     }
 
@@ -153,15 +154,21 @@ impl SheprdWindow {
             .children(list.signed_out.then(|| self.pull_request_sign_in(look, cx)))
     }
 
-    /// The one line that says why no row has a title. A click opens the
+    /// The one line that says why no row has a title, cut at its end where
+    /// the place is narrow; the tooltip has all of it. A click opens the
     /// GitHub account menu.
     fn pull_request_sign_in(&self, look: Look, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = &self.theme;
         let key = format!("{}-sign-in", look.name);
+        let words = fl!("chat-rail-pull-requests-sign-in");
         div()
             .id(SharedString::from(key.clone()))
             .debug_selector(move || key)
             .role(Role::Button)
+            .aria_label(words.clone())
+            .tooltip(tooltip(words.clone(), theme))
+            .flex_none()
+            .truncate()
             .mx(px(-OVERHANG))
             .px(px(OVERHANG))
             .py(look.row_padding)
@@ -170,7 +177,7 @@ impl SheprdWindow {
             .hover(|line| line.bg(rgb(theme.active)))
             .text_size(look.text * 0.92)
             .text_color(rgb(theme.muted))
-            .child(fl!("chat-rail-pull-requests-sign-in"))
+            .child(label_text(&words))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();

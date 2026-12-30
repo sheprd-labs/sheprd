@@ -14,7 +14,7 @@
 //! and state stay where they were.
 
 use super::{SidebarMode, agents::Indicators};
-use crate::window::SheprdWindow;
+use crate::{pull_request::list::List, window::SheprdWindow};
 use gpui::{
     AnyView, Context, Empty, Entity, IntoElement, Render, StyleRefinement, Styled, ViewElement,
     WeakEntity, Window, px,
@@ -23,9 +23,9 @@ use gpui::{
 pub(crate) struct SidebarView {
     window: WeakEntity<SheprdWindow>,
     indicators: Indicators,
-    /// What the pull requests section was last drawn from; see
+    /// What the pull requests section lists, `None` while it is hidden; see
     /// `SheprdWindow::follow_pull_requests`.
-    pub(super) pull_requests: u64,
+    pub(super) pull_requests: Option<List>,
     #[cfg(test)]
     pub(crate) renders: usize,
 }
@@ -35,7 +35,7 @@ impl SidebarView {
         Self {
             window,
             indicators,
-            pull_requests: 0,
+            pull_requests: None,
             #[cfg(test)]
             renders: 0,
         }
@@ -45,11 +45,11 @@ impl SidebarView {
         self.indicators
     }
 
-    /// Redraws the cached sidebar when what its pull requests section reads
-    /// is not what it was drawn from.
-    pub(super) fn follow_pull_requests(&mut self, signature: u64, cx: &mut Context<Self>) {
-        if self.pull_requests != signature {
-            self.pull_requests = signature;
+    /// Redraws the cached sidebar when its pull requests section lists
+    /// anything else than it did.
+    pub(super) fn follow_pull_requests(&mut self, list: Option<List>, cx: &mut Context<Self>) {
+        if self.pull_requests != list {
+            self.pull_requests = list;
             cx.notify();
         }
     }

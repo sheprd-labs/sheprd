@@ -38,24 +38,19 @@ fn item(state: &str, title: &str) -> Item {
     }
 }
 
-/// [`super::row`] with the tone the window's lookups give.
-fn row(pull: &PullRequest, listed: Option<(&Item, Option<&PrStatus>)>, read: Option<&Read>) -> Row {
-    super::row(pull, listed, read, read.map(Read::tone))
-}
-
 #[test]
 fn the_text_leaves_the_owner_out_and_the_tooltip_keeps_it() {
     let mut read = crate::pull_request::fixture().unwrap();
     read.title = "Paging".into();
     let titled = row(&pull("pawio-com/RagAI", 25), None, Some(&read));
-    assert_eq!(titled.reference(), "RagAI #25");
+    assert_eq!((titled.name(), titled.numbered()), ("RagAI", " #25".into()));
     assert_eq!(titled.full(), "pawio-com/RagAI #25: Paging");
     let bare = row(&pull("pawio-com/RagAI", 25), None, None);
-    assert_eq!(bare.reference(), "RagAI #25");
+    assert_eq!((bare.name(), bare.numbered()), ("RagAI", " #25".into()));
     assert_eq!(bare.full(), "pawio-com/RagAI #25");
     // A fork of the same name shows alike, and is told apart by the rest.
     let fork = row(&pull("other/RagAI", 25), None, None);
-    assert_eq!(fork.reference(), bare.reference());
+    assert_eq!((fork.name(), fork.number), (bare.name(), bare.number));
     assert_ne!(fork.full(), bare.full());
 }
 
@@ -113,6 +108,38 @@ fn the_pull_requests_page_wins_over_a_read_and_colors_one_nothing_read() {
     assert!(both.item.is_some());
     let listed = row(&pull("acme/app", 102), Some((&item, Some(&status))), None);
     assert_eq!(listed.tone, Some(Tone::Attention));
+}
+
+#[test]
+fn the_color_and_the_spoken_state_are_of_one_lifecycle() {
+    let pull = pull("acme/app", 102);
+    let spoken = |row: &Row| row.spoken().replace(['\u{2068}', '\u{2069}'], "");
+    // Checks fail, so an open one would take the color of attention.
+    let mut read = crate::pull_request::fixture().unwrap();
+    assert_eq!(read.state, State::Open);
+    // The page saw the merge after the last read, or the read saw it first.
+    let merged = item("merged", "Paging");
+    let after = row(&pull, Some((&merged, None)), Some(&read));
+    read.state = State::Merged;
+    let open = item("open", "Paging");
+    let before = row(&pull, Some((&open, None)), Some(&read));
+    for row in [after, before] {
+        assert_eq!(row.lifecycle, Some(Lifecycle::Merged));
+        assert_eq!(row.tone, Some(Tone::Merged));
+        assert!(spoken(&row).ends_with(", merged"), "{}", spoken(&row));
+    }
+    // A merge is final, whatever a page that lags says.
+    let closed = item("closed", "Paging");
+    let row_of = |item: &Item, read: Option<&Read>| {
+        let row = row(&pull, Some((item, None)), read);
+        (row.lifecycle, row.tone)
+    };
+    let merge = (Some(Lifecycle::Merged), Some(Tone::Merged));
+    assert_eq!(row_of(&closed, Some(&read)), merge);
+    let close = (Some(Lifecycle::Closed), Some(Tone::Attention));
+    assert_eq!(row_of(&closed, None), close);
+    read.state = State::Closed;
+    assert_eq!(row_of(&open, Some(&read)), close);
 }
 
 #[test]

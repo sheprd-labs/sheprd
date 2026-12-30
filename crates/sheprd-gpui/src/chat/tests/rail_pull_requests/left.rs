@@ -113,7 +113,7 @@ fn both_places_draw_the_same_rows_in_the_same_order(cx: &mut TestAppContext) {
     assert_ne!(list.rows[0].tone, list.rows[3].tone);
     cx.update(|_, cx| {
         let probes = &cx.global::<TextProbes>().0;
-        assert!(probes.contains_key("RagAI #25") && probes.contains_key("Change 25"));
+        assert!(probes.contains_key(" #25") && probes.contains_key("Change 25"));
     });
 
     // The branch's own leads in both.
