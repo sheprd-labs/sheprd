@@ -126,9 +126,15 @@ fn the_main_windows_state_is_carried_over() {
     let hosted = dir.path().join("window.json");
     let main = in_state(40., State::Fullscreen);
     let state = stored(&dir.path().join("window-state.json"), vec![main]);
+    assert!(!hosted_full_screen(&hosted));
     assert!(state.carry_over(&hosted).unwrap());
+    assert!(hosted_full_screen(&hosted));
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&hosted).unwrap()).unwrap();
     assert_eq!(json["state"], "fullscreen");
+    for other in [&br#"{"state":"windowed"}"#[..], b"broken"] {
+        fs::write(&hosted, other).unwrap();
+        assert!(!hosted_full_screen(&hosted));
+    }
 }
 
 #[gpui::test]

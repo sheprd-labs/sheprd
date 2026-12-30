@@ -1,0 +1,89 @@
+//! What waits while a window enters full screen.
+use super::super::{FULL_SCREEN_LIMIT, hold};
+use super::*;
+use async_channel::Sender;
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+type Entered = Rc<RefCell<Vec<Sender<()>>>>;
+
+/// Opens a window as one that enters full screen, which the test ends.
+fn enter(entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
+    let entered = entered.clone();
+    window(
+        WindowOptions::default(),
+        |_, cx| cx.new(|_| Empty),
+        move |opened, cx| {
+            assert!(opened.is_ok());
+            log(entry, cx);
+            hold(|sender| entered.borrow_mut().push(sender), cx);
+        },
+        cx,
+    );
+}
+
+fn entries(cx: &mut TestAppContext) -> Vec<&'static str> {
+    cx.run_until_parked();
+    cx.update(|cx| cx.global::<Log>().0.clone())
+}
+
+#[gpui::test]
+fn each_window_enters_full_screen_before_the_next_one_opens(cx: &mut TestAppContext) {
+    let entered = Entered::default();
+    cx.update(|cx| {
+        enter("first", &entered, cx);
+        let second = entered.clone();
+        settled(move |cx| enter("second", &second, cx), cx);
+        settled(|cx| open("third", cx), cx);
+    });
+    assert_eq!(entries(cx), ["first"]);
+    assert!(entered.borrow()[0].try_send(()).is_ok());
+    assert_eq!(entries(cx), ["first", "second"]);
+    assert!(entered.borrow()[1].try_send(()).is_ok());
+    assert_eq!(entries(cx), ["first", "second", "third"]);
+
+    // The limits pass later without a further effect.
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT);
+    cx.update(|cx| settled(|cx| log("at once", cx), cx));
+    assert_eq!(entries(cx), ["first", "second", "third", "at once"]);
+}
+
+#[gpui::test]
+fn a_refused_full_screen_holds_the_next_window_only_until_the_limit(cx: &mut TestAppContext) {
+    let entered = Entered::default();
+    cx.update(|cx| {
+        enter("first", &entered, cx);
+        settled(|cx| open("second", cx), cx);
+    });
+    assert_eq!(entries(cx), ["first"]);
+    let just_before = FULL_SCREEN_LIMIT - Duration::from_millis(1);
+    cx.executor().advance_clock(just_before);
+    assert_eq!(entries(cx), ["first"]);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    assert_eq!(entries(cx), ["first", "second"]);
+}
+
+/// The real rule, by what the window is opened with.
+#[gpui::test]
+fn only_a_window_opened_in_full_screen_holds_the_next_one(cx: &mut TestAppContext) {
+    fn opened_as(bounds: fn(gpui::Bounds<gpui::Pixels>) -> gpui::WindowBounds, cx: &mut gpui::App) {
+        let options = WindowOptions {
+            window_bounds: Some(bounds(gpui::Bounds::maximized(None, cx))),
+            ..WindowOptions::default()
+        };
+        window(options, |_, cx| cx.new(|_| Empty), |_, _| {}, cx);
+    }
+    cx.update(|cx| {
+        log("start", cx);
+        opened_as(gpui::WindowBounds::Windowed, cx);
+        settled(|cx| log("after a normal one", cx), cx);
+    });
+    assert_eq!(entries(cx), ["start", "after a normal one"]);
+    cx.update(|cx| {
+        opened_as(gpui::WindowBounds::Fullscreen, cx);
+        settled(|cx| log("after a full-screen one", cx), cx);
+    });
+    let held = entries(cx).len() == 2;
+    assert_eq!(held, cfg!(target_os = "macos"));
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT);
+    assert_eq!(entries(cx).len(), 3);
+}

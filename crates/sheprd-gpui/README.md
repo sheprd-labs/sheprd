@@ -161,6 +161,8 @@ to goes back to its normal rectangle. Each change is saved as it happens, not
 only at quit. If the system refuses full screen when the window opens, as macOS
 does while the screen is locked, the window stays saved as a full-screen one
 until it is moved or resized.
+On macOS the windows open one after the other when some were in full screen:
+opening one throws another out of full screen while it still enters it.
 Each window reopens on the display it was on; if that display is disconnected,
 it opens on the primary display, resized and moved to fit. Logs windows
 are not restored. This record of each window is stored in `window-state.json` under

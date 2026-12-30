@@ -476,7 +476,7 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
     // Read before the event loop, as the app's own startup does. A check opens
     // no window, so it reads no store and takes neither the control socket nor
     // the saved tabs from the app that starts beside it.
-    let startup = if is_check(args) {
+    let mut startup = if is_check(args) {
         None
     } else {
         match crate::embed::prepare() {
@@ -490,7 +490,7 @@ pub(crate) fn run(args: &[std::ffi::OsString]) -> ExitCode {
         }
     };
     // Before Moonframe reads where its window was.
-    if let Some(startup) = &startup {
+    if let Some(startup) = &mut startup {
         switch::carry_window(startup);
     }
     let (actions, received) = bounded(ACTION_QUEUE);

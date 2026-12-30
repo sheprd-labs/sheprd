@@ -178,6 +178,21 @@ impl From<&Record> for Hosted {
     }
 }
 
+/// Whether Moonframe's `file` says that its window opens in full screen. Not
+/// when there is none or it cannot be read, which Moonframe itself reports.
+#[cfg(feature = "moonframe")]
+pub(crate) fn hosted_full_screen(file: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Saved {
+        state: State,
+    }
+    state_file::read(file, 64 * 1024)
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+        .is_some_and(|saved| saved.state == State::Fullscreen)
+}
+
 /// Index of the saved display among the connected ones, if it is still present.
 fn saved_display(saved: Option<Uuid>, connected: &[Option<Uuid>]) -> Option<usize> {
     let saved = saved?;
