@@ -174,6 +174,14 @@ fn a_restored_window_keeps_its_state_until_it_changes_and_saves_each_change(
     };
     toggle(cx);
     assert_eq!(states(cx), [State::Fullscreen]);
+    // A test window has no AppKit window to say so.
+    #[cfg(target_os = "macos")]
+    cx.update(|cx| {
+        let id = window.window_id();
+        assert!(WindowState::awaits(id, cx));
+        cx.global_mut::<WindowState>().entered(id);
+        assert!(!WindowState::awaits(id, cx));
+    });
     toggle(cx);
     assert_eq!(states(cx), [State::Windowed]);
     toggle(cx);
@@ -268,6 +276,39 @@ fn full_screen_that_never_fills_the_screen_was_refused(cx: &mut TestAppContext) 
             let records = saved(cx.global::<WindowState>(), &path);
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].state, State::Fullscreen);
+        });
+    }
+}
+
+/// The window covers the screen from the start of the animation, which macOS
+/// can still break off.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn covering_the_screen_is_not_yet_full_screen_on_macos(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let state = stored(&path, vec![in_state(0., State::Fullscreen)]);
+    cx.update(|cx| cx.set_global(state));
+    let opened = cx.update(|cx| WindowState::placement(Bounds::default(), cx).1);
+    // As large as the test display.
+    let window = cx.add_window(|window, cx| {
+        WindowState::observe(opened, window, cx);
+        Empty
+    });
+    for fullscreen in [true, false] {
+        window
+            .update(cx, |_, window, cx| {
+                window.toggle_fullscreen();
+                assert_eq!(window.is_fullscreen(), fullscreen);
+                let display = window.display(cx).unwrap().visible_bounds();
+                assert!(fills(window.bounds().size, display.size));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let records = saved(cx.global::<WindowState>(), &path);
+            assert_eq!(records[0].state, State::Fullscreen);
+            assert!(WindowState::awaits(window.window_id(), cx));
         });
     }
 }

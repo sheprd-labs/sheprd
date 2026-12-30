@@ -419,14 +419,23 @@ impl WindowState {
         self.save();
     }
 
-    /// The window `id` fills its screen: whatever state it was opened in, its
-    /// record follows it from now on. Reporting the state is not enough: macOS
-    /// also reports full screen for a moment as it refuses it, with the window
-    /// at its normal size.
+    /// The window `id` is in the state it was opened in, or another one that
+    /// fills its screen: its record follows it from now on. Reporting the state
+    /// is not enough: macOS also reports full screen for a moment as it refuses
+    /// it, and from the start of an animation that it can still break off.
     fn entered(&mut self, id: WindowId) {
         if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
             live.awaited = false;
         }
+    }
+
+    /// Whether the window `id` has yet to enter the state it was opened in. A
+    /// window not kept here, as a host's main one, may have to.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn awaits(id: WindowId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|state| state.live.iter().find(|live| live.id == id))
+            .is_none_or(|live| live.awaited)
     }
 
     /// Takes over what the window `id` now is, when it differs, and saves it.
@@ -502,9 +511,14 @@ impl WindowState {
         let now = Record::from_window(window, cx);
         let record = opened.unwrap_or_else(|| now.clone());
         cx.global_mut::<Self>().open(id, record, now);
+        #[cfg(target_os = "macos")]
+        let entering = Self::watch_full_screen(id, window, cx);
         cx.observe_window_bounds(window, move |_, window, cx| {
             let now = Record::from_window(window, cx);
-            let filled = !now.state.is_windowed()
+            // macOS says when the window has entered full screen; see
+            // `watch_full_screen`. Elsewhere its size tells.
+            let filled = !cfg!(target_os = "macos")
+                && !now.state.is_windowed()
                 && window.display(cx).is_some_and(|display| {
                     fills(window.bounds().size, display.visible_bounds().size)
                 });
@@ -516,9 +530,31 @@ impl WindowState {
         })
         .detach();
         cx.on_release(move |_, cx| {
+            #[cfg(target_os = "macos")]
+            drop(entering);
             cx.global_mut::<Self>().closed(id);
         })
         .detach();
+    }
+
+    /// Marks the window `id` as [entered](Self::entered) when AppKit says that
+    /// it is in full screen, for as long as the result is kept.
+    #[cfg(target_os = "macos")]
+    fn watch_full_screen(
+        id: WindowId,
+        window: &Window,
+        cx: &App,
+    ) -> Option<crate::opening::full_screen::Entered> {
+        let (sender, entered) = async_channel::bounded(1);
+        let watching = crate::opening::full_screen::Entered::watch(window, sender)?;
+        // AppKit may post while the app is borrowed, so a task takes it over.
+        cx.spawn(async move |cx| {
+            while entered.recv().await.is_ok() {
+                cx.update(|cx| cx.global_mut::<Self>().entered(id));
+            }
+        })
+        .detach();
+        Some(watching)
     }
 }
 

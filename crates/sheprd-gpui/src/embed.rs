@@ -209,7 +209,7 @@ impl Host {
             let others = crate::window_state::WindowState::host_main(window, cx);
             // The host opened this one, so `opening` does not know of it.
             if full_screen {
-                crate::opening::enter_full_screen(cx);
+                crate::opening::enter_full_screen(window, cx);
             }
             cx.defer(move |cx| {
                 for _ in 0..others {

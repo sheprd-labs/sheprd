@@ -8,13 +8,16 @@
 //!
 //! On macOS a window that is still entering full screen falls out of it when
 //! another window opens, so it counts as opening until it is in full screen;
-//! see [`enter_full_screen`].
-use async_channel::Sender;
+//! see [`enter_full_screen`]. One that fell out nevertheless, whatever the
+//! cause, is asked once more after all the others.
+use async_channel::{Receiver, Sender};
+#[cfg(target_os = "macos")]
+use gpui::AnyWindowHandle;
 use gpui::{App, Entity, Global, Render, Window, WindowBounds, WindowHandle, WindowOptions};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(target_os = "macos")]
-mod full_screen;
+pub(crate) mod full_screen;
 
 /// How long a window may take to enter full screen before the next one opens
 /// anyway. The animation takes one to two seconds; macOS says nothing when it
@@ -29,6 +32,9 @@ struct Opening {
     pending: usize,
     /// What waits for them, in the order it was asked for.
     waiting: VecDeque<Waiting>,
+    /// Second tries of windows that did not enter full screen, once nothing
+    /// else opens a window that could throw them out again.
+    retries: VecDeque<Waiting>,
 }
 
 impl Global for Opening {}
@@ -47,8 +53,8 @@ pub(crate) fn window<V: Render + 'static>(
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| {
-            if full_screen && opened.is_ok() {
-                enter_full_screen(cx);
+            if full_screen && let Ok(window) = &opened {
+                let _ = window.update(cx, |_, window, cx| enter_full_screen(window, cx));
             }
             then(opened, cx);
             finished(cx);
@@ -57,33 +63,104 @@ pub(crate) fn window<V: Render + 'static>(
     .detach();
 }
 
-/// Holds back what waits for windows until the window just opened in full
-/// screen has entered it, or [`FULL_SCREEN_LIMIT`] passed. Only macOS needs
-/// this; elsewhere it does nothing.
-pub(crate) fn enter_full_screen(cx: &mut App) {
+/// Holds back what waits for windows until `window`, just opened in full
+/// screen, has entered it, or [`FULL_SCREEN_LIMIT`] passed. In that case it is
+/// asked once more after the other windows. Only macOS needs this; elsewhere
+/// it does nothing.
+pub(crate) fn enter_full_screen(window: &Window, cx: &mut App) {
     #[cfg(target_os = "macos")]
-    hold(full_screen::Entered::watch, cx);
+    {
+        let handle = window.window_handle();
+        enter(
+            |entered| full_screen::Entered::watch(window, entered),
+            move |entered, cx| ask_again(handle, entered, cx),
+            cx,
+        );
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = cx;
+    let _ = (window, cx);
 }
 
-/// Counts one more window as opening until the sender given to `watch` is
-/// used, or [`FULL_SCREEN_LIMIT`] passed. Keeps what `watch` returns until then.
+/// Asks for full screen again and watches for it, unless `window` has it, is
+/// closed, or was changed by the person meanwhile, or the screen is locked,
+/// when macOS refuses it.
+#[cfg(target_os = "macos")]
+fn ask_again(
+    window: AnyWindowHandle,
+    entered: Sender<bool>,
+    cx: &mut App,
+) -> Option<full_screen::Entered> {
+    if sheprd_vm::daemon::session::is_locked()
+        || !crate::window_state::WindowState::awaits(window.window_id(), cx)
+    {
+        return None;
+    }
+    window
+        .update(cx, |_, window, _| {
+            if window.is_fullscreen() {
+                return None;
+            }
+            tracing::info!("A window did not enter full screen; asking once more");
+            let watching = full_screen::Entered::watch(window, entered);
+            window.toggle_fullscreen();
+            watching
+        })
+        .ok()
+        .flatten()
+}
+
+/// Counts a window as opening until the sender given to `watch` sends that it
+/// has entered full screen. When it does not, `again` runs once nothing waits
+/// any more. If that asks a second time and returns what watches for it, the
+/// window counts as opening one more time, whatever comes of it.
 #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code))]
-fn hold<W: 'static>(watch: impl FnOnce(Sender<()>) -> W, cx: &mut App) {
+fn enter<W: 'static, A: 'static>(
+    watch: impl FnOnce(Sender<bool>) -> W,
+    again: impl FnOnce(Sender<bool>, &mut App) -> Option<A> + 'static,
+    cx: &mut App,
+) {
+    let (sender, ended) = async_channel::bounded(1);
+    let watching = watch(sender.clone());
+    let retry = move |cx: &mut App| {
+        let (sender, ended) = async_channel::bounded(1);
+        if let Some(watching) = again(sender.clone(), cx) {
+            hold(watching, sender, ended, |_| {}, cx);
+        }
+    };
+    let missed = |cx: &mut App| {
+        cx.default_global::<Opening>()
+            .retries
+            .push_back(Box::new(retry));
+    };
+    hold(watching, sender, ended, missed, cx);
+}
+
+/// Counts one more window as opening until `ended` receives, `false` once
+/// [`FULL_SCREEN_LIMIT`] passed, which runs `missed`. Keeps `watching` until then.
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code))]
+fn hold<W: 'static>(
+    watching: W,
+    sender: Sender<bool>,
+    ended: Receiver<bool>,
+    missed: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) {
     cx.default_global::<Opening>().pending += 1;
-    let (entered, ended) = async_channel::bounded(1);
-    let watching = watch(entered.clone());
     cx.spawn(async move |cx| {
         cx.background_executor().timer(FULL_SCREEN_LIMIT).await;
         // Full once the window has entered, or closed as nothing waits.
-        let _ = entered.try_send(());
+        let _ = sender.try_send(false);
     })
     .detach();
     cx.spawn(async move |cx| {
-        let _ = ended.recv().await;
+        let entered = ended.recv().await.unwrap_or(false);
         drop(watching);
-        cx.update(finished);
+        cx.update(|cx| {
+            if !entered {
+                missed(cx);
+            }
+            finished(cx);
+        });
     })
     .detach();
 }
@@ -109,9 +186,13 @@ pub(crate) fn settled(f: impl FnOnce(&mut App) + 'static, cx: &mut App) {
 
 fn next(cx: &mut App) -> Option<Waiting> {
     let opening = cx.default_global::<Opening>();
-    (opening.pending == 0)
-        .then(|| opening.waiting.pop_front())
-        .flatten()
+    if opening.pending > 0 {
+        return None;
+    }
+    opening
+        .waiting
+        .pop_front()
+        .or_else(|| opening.retries.pop_front())
 }
 
 #[cfg(test)]

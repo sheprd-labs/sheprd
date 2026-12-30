@@ -1,12 +1,13 @@
 //! What waits while a window enters full screen.
-use super::super::{FULL_SCREEN_LIMIT, hold};
+use super::super::{FULL_SCREEN_LIMIT, enter as enter_full_screen};
 use super::*;
 use async_channel::Sender;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-type Entered = Rc<RefCell<Vec<Sender<()>>>>;
+type Entered = Rc<RefCell<Vec<Sender<bool>>>>;
 
-/// Opens a window as one that enters full screen, which the test ends.
+/// Opens a window as one that enters full screen, which the test ends. Each
+/// try adds its sender; the second one also logs "again".
 fn enter(entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
     let entered = entered.clone();
     window(
@@ -15,7 +16,16 @@ fn enter(entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
         move |opened, cx| {
             assert!(opened.is_ok());
             log(entry, cx);
-            hold(|sender| entered.borrow_mut().push(sender), cx);
+            let tries = entered.clone();
+            enter_full_screen(
+                move |sender| entered.borrow_mut().push(sender),
+                move |sender, cx| {
+                    log("again", cx);
+                    tries.borrow_mut().push(sender);
+                    Some(())
+                },
+                cx,
+            );
         },
         cx,
     );
@@ -36,9 +46,9 @@ fn each_window_enters_full_screen_before_the_next_one_opens(cx: &mut TestAppCont
         settled(|cx| open("third", cx), cx);
     });
     assert_eq!(entries(cx), ["first"]);
-    assert!(entered.borrow()[0].try_send(()).is_ok());
+    assert!(entered.borrow()[0].try_send(true).is_ok());
     assert_eq!(entries(cx), ["first", "second"]);
-    assert!(entered.borrow()[1].try_send(()).is_ok());
+    assert!(entered.borrow()[1].try_send(true).is_ok());
     assert_eq!(entries(cx), ["first", "second", "third"]);
 
     // The limits pass later without a further effect.
@@ -59,7 +69,46 @@ fn a_refused_full_screen_holds_the_next_window_only_until_the_limit(cx: &mut Tes
     cx.executor().advance_clock(just_before);
     assert_eq!(entries(cx), ["first"]);
     cx.executor().advance_clock(Duration::from_millis(1));
+    assert_eq!(entries(cx), ["first", "second", "again"]);
+}
+
+#[gpui::test]
+fn a_window_that_did_not_enter_is_asked_once_more_after_all_others(cx: &mut TestAppContext) {
+    let entered = Entered::default();
+    cx.update(|cx| {
+        enter("first", &entered, cx);
+        let second = entered.clone();
+        settled(move |cx| enter("second", &second, cx), cx);
+        settled(|cx| open("third", cx), cx);
+    });
+    assert_eq!(entries(cx), ["first"]);
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT);
     assert_eq!(entries(cx), ["first", "second"]);
+    assert!(entered.borrow()[1].try_send(true).is_ok());
+    let all = ["first", "second", "third", "again"];
+    assert_eq!(entries(cx), all);
+
+    // What is asked for now waits for the second try as for the first.
+    cx.update(|cx| settled(|cx| log("later", cx), cx));
+    assert_eq!(entries(cx), all);
+    // It fails too, and there is no third one.
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT);
+    assert_eq!(entries(cx).last(), Some(&"later"));
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT * 3);
+    assert_eq!(entries(cx).len(), 5);
+    assert_eq!(entered.borrow().len(), 3);
+}
+
+#[gpui::test]
+fn a_window_not_asked_again_holds_nothing_back(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        enter_full_screen(|_| (), |_, _| None::<()>, cx);
+        settled(|cx| log("next", cx), cx);
+    });
+    cx.executor().advance_clock(FULL_SCREEN_LIMIT);
+    assert_eq!(entries(cx), ["next"]);
+    cx.update(|cx| settled(|cx| log("at once", cx), cx));
+    assert_eq!(entries(cx), ["next", "at once"]);
 }
 
 /// The real rule, by what the window is opened with.
