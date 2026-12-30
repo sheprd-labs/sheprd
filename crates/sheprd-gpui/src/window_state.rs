@@ -302,6 +302,9 @@ pub(crate) struct WindowState {
     /// A host's main window that opened in full screen. The host saves its
     /// place, so this one is only followed and never written.
     hosted: Option<Live>,
+    /// Whether a window that fills its screen has entered its state. Not on
+    /// macOS, which says so itself; see [`Self::watch_full_screen`].
+    by_size: bool,
     writer: Option<Writer>,
     quitting: bool,
 }
@@ -333,6 +336,7 @@ impl WindowState {
             restored: restored.into(),
             live: Vec::new(),
             hosted: None,
+            by_size: !cfg!(target_os = "macos"),
             writer,
             quitting: false,
         }
@@ -557,28 +561,30 @@ impl WindowState {
     fn follow<T: 'static>(id: WindowId, window: &mut Window, cx: &mut Context<T>) {
         #[cfg(target_os = "macos")]
         let entering = Self::watch_full_screen(id, window, cx);
-        cx.observe_window_bounds(window, move |_, window, cx| {
-            let now = Record::from_window(window, cx);
-            // macOS says when the window has entered full screen; see
-            // `watch_full_screen`. Elsewhere its size tells.
-            let filled = !cfg!(target_os = "macos")
-                && !now.state.is_windowed()
-                && window.display(cx).is_some_and(|display| {
-                    fills(window.bounds().size, display.visible_bounds().size)
-                });
-            let state = cx.global_mut::<Self>();
-            if filled {
-                state.entered(id);
-            }
-            state.update(id, now);
-        })
-        .detach();
+        // It may be in its state already, and then report no change for that.
+        Self::sample(id, window, cx);
+        cx.observe_window_bounds(window, move |_, window, cx| Self::sample(id, window, cx))
+            .detach();
         cx.on_release(move |_, cx| {
             #[cfg(target_os = "macos")]
             drop(entering);
             cx.global_mut::<Self>().closed(id);
         })
         .detach();
+    }
+
+    /// Takes over what the window `id` is right now.
+    fn sample(id: WindowId, window: &Window, cx: &mut App) {
+        let now = Record::from_window(window, cx);
+        let filled = !now.state.is_windowed()
+            && window
+                .display(cx)
+                .is_some_and(|display| fills(window.bounds().size, display.visible_bounds().size));
+        let state = cx.global_mut::<Self>();
+        if filled && state.by_size {
+            state.entered(id);
+        }
+        state.update(id, now);
     }
 
     /// Marks the window `id` as [entered](Self::entered) when AppKit says that
@@ -646,6 +652,7 @@ mod tests {
             restored: VecDeque::new(),
             live: Vec::new(),
             hosted: None,
+            by_size: !cfg!(target_os = "macos"),
             writer: Some(Writer::start("window-state", path.clone()).unwrap()),
             quitting: false,
         };
@@ -672,6 +679,7 @@ mod tests {
             restored: VecDeque::new(),
             live: Vec::new(),
             hosted: None,
+            by_size: !cfg!(target_os = "macos"),
             writer: Some(Writer::start("window-state", path.clone()).unwrap()),
             quitting: false,
         };
@@ -763,6 +771,7 @@ mod tests {
             restored: restored.into(),
             live: Vec::new(),
             hosted: None,
+            by_size: !cfg!(target_os = "macos"),
             writer: Some(Writer::start("window-state", path.to_path_buf()).unwrap()),
             quitting: false,
         }

@@ -469,3 +469,36 @@ fn opening_elsewhere_as_the_saved_display_is_gone_is_no_move() {
     assert!(live.awaited);
     assert_eq!(live.record, on_display(Some(8), State::Fullscreen));
 }
+
+/// Linux and Windows may show the window in its state before it is observed.
+#[gpui::test]
+fn a_state_entered_before_the_first_look_is_followed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let mut state = stored(&path, vec![in_state(0., State::Fullscreen)]);
+    state.by_size = true;
+    cx.update(|cx| cx.set_global(state));
+    let opened = cx.update(|cx| WindowState::placement(Bounds::default(), cx).1);
+    // As large as the test display.
+    let window = cx.add_window(|_, _| Empty);
+    window
+        .update(cx, |_, window, _| window.toggle_fullscreen())
+        .unwrap();
+    // Its own report of that is over before anyone listens.
+    cx.run_until_parked();
+    window
+        .update(cx, |_, window, cx| {
+            WindowState::observe(opened, window, cx);
+        })
+        .unwrap();
+    let state = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update(|cx| saved(cx.global::<WindowState>(), &path)[0].state)
+    };
+    assert_eq!(state(cx), State::Fullscreen);
+    // The first change reported is the person leaving full screen.
+    window
+        .update(cx, |_, window, _| window.toggle_fullscreen())
+        .unwrap();
+    assert_eq!(state(cx), State::Windowed);
+}
