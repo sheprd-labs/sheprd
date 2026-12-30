@@ -11,10 +11,14 @@ use crate::{
 };
 use sheprd_backend::TerminalId;
 use sheprd_session::{
-    panes::{Axis, Panes},
+    panes::{Axis, Panes, Share},
     spaces::{DOC, Edit, Spaces, Tab, Workspace},
 };
 use std::{collections::BTreeMap, path::Path};
+
+/// The part of its tab, in thousandths, that a chat opened wide takes: enough
+/// for its right pane in a window of the default size.
+const WIDE: u16 = 750;
 
 /// How much a demo shows: from a first look to a crowd.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -329,13 +333,34 @@ impl Builder<'_> {
         first: TerminalId,
         split: Option<(Axis, TerminalId)>,
     ) -> Result<(), crate::Error> {
-        self.tabs += 1;
         let mut panes = Panes::single(first.clone());
         if let Some((axis, second)) = split {
             panes
                 .split(&first, axis, second)
                 .map_err(|_| crate::Error::Scenario)?;
         }
+        self.open(workspace, name, panes)
+    }
+
+    /// A tab named `name` in `workspace` showing the chat `wide`, with room
+    /// for its right pane, and `beside` in what is left on its right.
+    fn wide_tab(
+        &mut self,
+        workspace: &str,
+        name: &str,
+        wide: TerminalId,
+        beside: TerminalId,
+    ) -> Result<(), crate::Error> {
+        let mut panes = Panes::single(wide.clone());
+        panes
+            .split(&wide, Axis::Row, beside)
+            .map_err(|_| crate::Error::Scenario)?;
+        panes.set_share(&[], Share::from(WIDE));
+        self.open(workspace, name, panes)
+    }
+
+    fn open(&mut self, workspace: &str, name: &str, panes: Panes) -> Result<(), crate::Error> {
+        self.tabs += 1;
         self.spaces.apply(Edit::OpenTab(Tab {
             id: format!("tab-{}", self.tabs),
             workspace_id: workspace.to_owned(),

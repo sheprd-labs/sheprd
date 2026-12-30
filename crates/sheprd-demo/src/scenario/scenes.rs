@@ -16,7 +16,7 @@ pub(super) fn starter(b: &mut Builder<'_>) -> Result {
     let (api, cwd) = b.workspace("acme-api")?;
     let claude = b.chat(&cwd, "claude", Story::RateLimits, true)?;
     let tests = b.shell(&cwd, "cargo test", &TEST_RUN)?;
-    b.tab(&api, "Rate limits", claude, Some((Axis::Row, tests)))?;
+    b.wide_tab(&api, "Rate limits", claude, tests)?;
     let (web, cwd) = b.workspace("acme-web")?;
     let opencode = b.agent(
         &cwd,
@@ -44,7 +44,7 @@ pub(super) fn studio(b: &mut Builder<'_>) -> Result {
     let claude = b.chat(&cwd, "claude", Story::RateLimits, true)?;
     let tests = b.shell(&cwd, "cargo test", &TEST_RUN)?;
     let codex = b.chat(&cwd, "codex", Story::Billing, true)?;
-    b.tab(&api, "Rate limits", claude, Some((Axis::Row, tests)))?;
+    b.wide_tab(&api, "Rate limits", claude, tests)?;
     b.tab(&api, "Billing", codex, None)?;
 
     let (web, cwd) = b.workspace("acme-web")?;
