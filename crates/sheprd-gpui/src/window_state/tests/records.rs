@@ -1,0 +1,173 @@
+//! What a window's record keeps beside its place: whether it is maximized or
+//! in full screen.
+use super::*;
+use gpui::{Empty, TestAppContext};
+
+fn in_state(x: f32, state: State) -> Record {
+    Record { state, ..record(x) }
+}
+
+/// Waits for the worker, without the quit that would also flush it.
+fn saved(state: &WindowState, path: &Path) -> Vec<Record> {
+    let writer = state.writer.as_ref().unwrap();
+    for _ in 0..500 {
+        if writer.written() != state_file::Written::Pending {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(writer.written(), state_file::Written::Saved);
+    read(path).unwrap()
+}
+
+#[test]
+fn a_file_with_places_only_opens_normal_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    fs::write(
+        &path,
+        br#"[{"x":0,"y":50,"width":900,"height":700,"display":"00000000-0000-0000-0000-000000000007"},{"x":300.0,"y":50.0,"width":900.0,"height":700.0}]"#,
+    )
+    .unwrap();
+    let on_external = Record::from(Geometry {
+        display: Some(Uuid::from_u128(7)),
+        ..geometry(0.)
+    });
+    assert_eq!(read(&path).unwrap(), vec![on_external, record(300.)]);
+}
+
+#[test]
+fn the_state_round_trips_and_builds_without_it_still_read_the_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let records = vec![
+        in_state(0., State::Fullscreen),
+        in_state(300., State::Maximized),
+        record(600.),
+    ];
+    write(&path, &records).unwrap();
+    assert_eq!(read(&path).unwrap(), records);
+    let text = fs::read(&path).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(json[0]["state"], "fullscreen");
+    assert_eq!(json[1]["state"], "maximized");
+    assert_eq!(json[2].get("state"), None);
+    // An entry was a bare `Geometry` before.
+    let places: Vec<Geometry> = serde_json::from_slice(&text).unwrap();
+    assert_eq!(places, [geometry(0.), geometry(300.), geometry(600.)]);
+}
+
+#[test]
+fn a_record_opens_in_its_state_and_goes_back_to_its_rectangle() {
+    let screen = Bounds::new(point(px(0.), px(0.)), size(px(1512.), px(982.)));
+    let normal = geometry(300.).bounds();
+    for (state, expected) in [
+        (State::Windowed, WindowBounds::Windowed(normal)),
+        (State::Maximized, WindowBounds::Maximized(normal)),
+        (State::Fullscreen, WindowBounds::Fullscreen(normal)),
+    ] {
+        assert_eq!(in_state(300., state).window_bounds(Some(screen)), expected);
+    }
+    // On another screen it keeps the state, its rectangle pulled onto it.
+    assert_eq!(
+        in_state(5000., State::Fullscreen).window_bounds(Some(screen)),
+        WindowBounds::Fullscreen(geometry(612.).bounds())
+    );
+}
+
+#[test]
+fn only_a_window_that_fills_its_screen_counts_as_maximized() {
+    let screen = size(px(1920.), px(1040.));
+    assert!(fills(screen, screen));
+    assert!(fills(size(px(1900.), px(1020.)), screen));
+    assert!(!fills(size(px(950.), px(1040.)), screen));
+}
+
+#[test]
+fn a_further_window_opens_beside_a_full_screen_one_as_a_normal_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = stored(&dir.path().join("windows.json"), Vec::new());
+    state.update(WindowId::from(1), in_state(0., State::Fullscreen));
+    let next = state.next_record(Bounds::default());
+    assert_eq!((next.place.x, next.place.y), (28., 78.));
+    assert_eq!(next.state, State::Windowed);
+}
+
+#[test]
+fn windows_not_open_again_yet_stay_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let last = vec![record(0.), in_state(300., State::Fullscreen), record(600.)];
+    let mut state = stored(&path, last.clone());
+    let first = state.next_record(Bounds::default());
+    state.update(WindowId::from(1), first);
+    assert_eq!(saved(&state, &path), last);
+}
+
+#[test]
+fn a_hosted_main_window_keeps_the_first_record_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let last = vec![
+        in_state(0., State::Fullscreen),
+        in_state(300., State::Fullscreen),
+    ];
+    let mut state = stored(&path, last.clone());
+    assert_eq!(state.hold_main(record(-900.)), 1);
+    let second = state.next_record(Bounds::default());
+    state.update(WindowId::from(1), second);
+    assert_eq!(saved(&state, &path), last);
+}
+
+#[cfg(feature = "moonframe")]
+#[test]
+fn the_main_windows_state_is_carried_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let hosted = dir.path().join("window.json");
+    let main = in_state(40., State::Fullscreen);
+    let state = stored(&dir.path().join("window-state.json"), vec![main]);
+    assert!(state.carry_over(&hosted).unwrap());
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&hosted).unwrap()).unwrap();
+    assert_eq!(json["state"], "fullscreen");
+}
+
+#[gpui::test]
+fn a_restored_window_keeps_its_state_until_it_changes_and_saves_each_change(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let state = stored(&path, vec![in_state(0., State::Fullscreen)]);
+    cx.update(|cx| cx.set_global(state));
+    let opened = cx.update(|cx| {
+        let ((bounds, _), record) = WindowState::placement(Bounds::default(), cx);
+        assert!(matches!(bounds, WindowBounds::Fullscreen(_)));
+        record
+    });
+    let window = cx.add_window(|window, cx| {
+        WindowState::observe(opened, window, cx);
+        Empty
+    });
+    let states = |cx: &mut TestAppContext| -> Vec<State> {
+        cx.run_until_parked();
+        cx.update(|cx| {
+            saved(cx.global::<WindowState>(), &path)
+                .iter()
+                .map(|record| record.state)
+                .collect()
+        })
+    };
+    // Not in full screen yet: the platform enters it once the window is open.
+    assert_eq!(states(cx), [State::Fullscreen]);
+    let toggle = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+    };
+    toggle(cx);
+    assert_eq!(states(cx), [State::Fullscreen]);
+    toggle(cx);
+    assert_eq!(states(cx), [State::Windowed]);
+    toggle(cx);
+    assert_eq!(states(cx), [State::Fullscreen]);
+}

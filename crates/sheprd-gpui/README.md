@@ -152,13 +152,16 @@ focused pane's. To also draw it over the tab's lower-right corner, turn on
 or run `sheprd config set tab_labels.backend true`.
 
 Normal launches restore the main windows left open at quit, including each
-window's size and screen position, using the current launch's connection options.
+window's size, screen position, and whether it was in full screen or maximized,
+using the current launch's connection options.
 Closing an individual window removes it from the saved set; closing the final
 main window retains its geometry for next time. Additional windows cascade from
-the last open main window. Fullscreen windows restore to their normal rectangle.
+the last open main window. A window that leaves the full screen it was restored
+to goes back to its normal rectangle. Each change is saved as it happens, not
+only at quit.
 Each window reopens on the display it was on; if that display is disconnected,
 it opens on the primary display, resized and moved to fit. Logs windows
-are not restored. Geometry is stored in `window-state.json` under
+are not restored. This record of each window is stored in `window-state.json` under
 `$XDG_STATE_HOME/sheprd/app`, or `~/.local/state/sheprd/app` by default
 (`%LOCALAPPDATA%\sheprd\app` on Windows when `HOME` is unset). Native
 test modes skip this state. Up to 64 main windows are restored.
