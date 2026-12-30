@@ -165,14 +165,14 @@ fn a_record_wins_over_the_device_chosen_last_in_any_window() {
         (None, Some("ssh:b")),
     ] {
         let mut catalog = Catalog::new(&ConnectTarget::Local);
-        catalog.follow_record(WindowId::from(1), recorded.map(str::to_owned));
+        catalog.follow_record(WindowId::from(1), &Devices::normal(recorded));
         catalog.accept(&shared());
         assert_eq!(catalog.desired.as_deref(), desired, "{recorded:?}");
         assert_eq!(catalog.restore_pending, desired.is_some());
     }
     // An explicit socket has no other devices to come back to.
     let mut socket = Catalog::new(&ConnectTarget::Socket("/unused.sock".into()));
-    socket.follow_record(WindowId::from(1), Some("ssh:a".into()));
+    socket.follow_record(WindowId::from(1), &Devices::normal(Some("ssh:a")));
     assert_eq!(socket.window, None);
 }
 
@@ -197,7 +197,7 @@ fn a_cloud_device_comes_back_unless_it_is_gone_or_paused() {
         (Some(Vec::new()), false),
     ] {
         let mut catalog = Catalog::new(&ConnectTarget::Local);
-        catalog.follow_record(WindowId::from(1), Some(id.clone()));
+        catalog.follow_record(WindowId::from(1), &Devices::normal(Some(&id)));
         catalog.accept(&CatalogUpdate {
             hosts: Vec::new(),
             wsl: Vec::new(),

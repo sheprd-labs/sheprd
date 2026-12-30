@@ -268,6 +268,18 @@ fn open_saved(
     [Server; 2],
     gpui::AnyWindowHandle,
 ) {
+    open_saved_on(&ConnectTarget::Local, cx)
+}
+
+/// As [`open_saved`], in a launch that connects to `target`.
+fn open_saved_on(
+    target: &ConnectTarget,
+    cx: &mut gpui::TestAppContext,
+) -> (
+    gpui::Entity<SheprdWindow>,
+    [Server; 2],
+    gpui::AnyWindowHandle,
+) {
     let record =
         cx.update(|cx| crate::window_state::WindowState::placement(gpui::Bounds::default(), cx).1);
     let (a, a_server) = connected_endpoint("ssh:a");
@@ -275,12 +287,13 @@ fn open_saved(
     let window = cx.add_window(|window, cx| {
         let view = cx.new(|cx| {
             let mut view = crate::sidebar::layout_tests::fixture_window(window, cx);
-            view.catalog = Catalog::new(&ConnectTarget::Local);
+            view.catalog = Catalog::new(target);
             view.catalog.follow_record(
                 window.window_handle().window_id(),
-                record
+                &record
                     .as_ref()
-                    .and_then(crate::window_state::Record::device),
+                    .map(crate::window_state::Record::devices)
+                    .unwrap_or_default(),
             );
             for mut endpoint in [a, b] {
                 endpoint.initial_surface = false;
@@ -316,7 +329,7 @@ fn saved_windows(devices: &[Option<&str>], cx: &mut gpui::TestAppContext) -> tem
 }
 
 fn devices(cx: &mut gpui::TestAppContext) -> Vec<Option<String>> {
-    cx.update(|cx| crate::window_state::WindowState::devices(cx))
+    cx.update(|cx| crate::window_state::WindowState::devices(false, cx))
 }
 
 /// The device `view` shows after its first load of the saved devices, of which
@@ -369,6 +382,38 @@ fn choosing_a_device_changes_only_that_windows_record(cx: &mut gpui::TestAppCont
         view.choose_endpoint("ssh:a", cx);
     });
     assert_eq!(devices(cx), [Some(LOCAL.to_owned()), Some("ssh:a".into())]);
+}
+
+/// Both launches open the windows of one file, and each has its own devices.
+#[gpui::test]
+fn a_dev_launch_and_a_normal_one_each_come_back_on_their_own_device(cx: &mut gpui::TestAppContext) {
+    use crate::window_state::WindowState;
+    let dev = ConnectTarget::Session {
+        name: "default".into(),
+        development: true,
+    };
+    let dir = saved_windows(&[Some(LOCAL)], cx);
+    let path = dir.path().join("windows.json");
+    // What each launch shows at its start, and what the user then chooses.
+    for (target, shown, chosen) in [
+        // No device of its own yet: the one chosen last in its own list.
+        (&dev, "ssh:b", "ssh:a"),
+        (&ConnectTarget::Local, LOCAL, "ssh:b"),
+        (&dev, "ssh:a", LOCAL),
+        (&ConnectTarget::Local, "ssh:b", "ssh:b"),
+        (&dev, LOCAL, LOCAL),
+    ] {
+        let (view, _servers, window) = open_saved_on(target, cx);
+        assert_eq!(start(&view, &["a", "b"], cx), shown);
+        view.update(cx, |view, cx| view.choose_endpoint(chosen, cx));
+        // Quit, and start the next launch on the file this one wrote.
+        cx.update(WindowState::quit_for_test);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| WindowState::install_at(&path, cx));
+    }
 }
 
 /// The picker, the sidebar and `sheprd` all come through here.
@@ -459,7 +504,7 @@ fn open_hosted(
             view.catalog = Catalog::new(&ConnectTarget::Local);
             view.catalog.follow_record(
                 window.window_handle().window_id(),
-                WindowState::main_device(cx),
+                &WindowState::main_devices(cx),
             );
             view.endpoints.push(a);
             view.endpoints[1].initial_surface = false;

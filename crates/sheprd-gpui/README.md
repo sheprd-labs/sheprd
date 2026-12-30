@@ -157,6 +157,8 @@ using the current launch's connection options.
 Each window also comes back on the device it was on: one that is offline is
 waited for, with the window on Local meanwhile, and one that was removed leaves
 the window on Local. A new window starts on the device chosen last in any window.
+A `--dev` launch has its own saved devices, so it keeps its own device for each
+window and leaves the one of a normal launch alone.
 Closing an individual window removes it from the saved set; closing the final
 main window retains its geometry for next time. Additional windows cascade from
 the last open main window. A window that leaves the full screen it was restored

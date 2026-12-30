@@ -107,11 +107,51 @@ pub(crate) struct Record {
     place: Geometry,
     #[serde(default, skip_serializing_if = "State::is_windowed")]
     state: State,
-    /// The endpoint ID of the device the window was last put on, `local` for
-    /// this computer. `None` until the window has one, as in a file of an
-    /// older version: it then starts on the device chosen last in any window.
+    #[serde(flatten)]
+    devices: Devices,
+}
+
+/// The endpoint ID of the device a window was last put on, `local` for this
+/// computer. `None` until the window has one, as in a file of an older
+/// version: it then starts on the device chosen last in any window.
+///
+/// A `--dev` launch opens the same windows but has its own saved devices, so
+/// each kind of launch keeps its own and never moves the windows of the other.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Devices {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device: Option<String>,
+    /// The one of `--dev` launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dev_device: Option<String>,
+}
+
+impl Devices {
+    pub(crate) fn get(&self, development: bool) -> Option<&str> {
+        if development {
+            self.dev_device.as_deref()
+        } else {
+            self.device.as_deref()
+        }
+    }
+
+    /// A record that only normal launches put on a device.
+    #[cfg(test)]
+    pub(crate) fn normal(device: Option<&str>) -> Self {
+        Self {
+            device: device.map(str::to_owned),
+            dev_device: None,
+        }
+    }
+
+    fn set(&mut self, development: bool, device: &str) {
+        let kept = if development {
+            &mut self.dev_device
+        } else {
+            &mut self.device
+        };
+        *kept = Some(device.to_owned());
+    }
 }
 
 impl From<Geometry> for Record {
@@ -119,7 +159,7 @@ impl From<Geometry> for Record {
         Self {
             place,
             state: State::Windowed,
-            device: None,
+            devices: Devices::default(),
         }
     }
 }
@@ -136,12 +176,12 @@ impl Record {
                 ..Geometry::from_bounds(window.window_bounds().get_bounds())
             },
             state: State::of(window, display.map(|display| display.visible_bounds().size)),
-            device: None,
+            devices: Devices::default(),
         }
     }
 
-    pub(crate) fn device(&self) -> Option<String> {
-        self.device.clone()
+    pub(crate) fn devices(&self) -> Devices {
+        self.devices.clone()
     }
 
     /// How the window opens on `display`, whose bounds are as in [`fit`].
@@ -369,13 +409,23 @@ impl WindowState {
         cx.set_global(Self::at(Some(path.to_owned())));
     }
 
+    /// Quits: writes what is kept, after which nothing changes it.
+    #[cfg(test)]
+    pub(crate) fn quit_for_test(cx: &mut App) {
+        if let Some(writer) = cx.global_mut::<Self>().shutdown() {
+            writer.finish();
+        }
+    }
+
     /// The device in each record, in the order of the file.
     #[cfg(test)]
-    pub(crate) fn devices(cx: &App) -> Vec<Option<String>> {
+    pub(crate) fn devices(development: bool, cx: &App) -> Vec<Option<String>> {
         let state = cx.global::<Self>();
         let live = state.live.iter().map(|live| &live.record);
         let records = state.held.iter().chain(live).chain(&state.restored);
-        records.map(Record::device).collect()
+        records
+            .map(|record| record.devices.get(development).map(str::to_owned))
+            .collect()
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -558,19 +608,22 @@ impl WindowState {
         state.hold_main(own)
     }
 
-    /// The device of the main window that a host shows; see [`Record::device`].
-    pub(crate) fn main_device(cx: &App) -> Option<String> {
-        cx.try_global::<Self>()?.held.as_ref()?.device()
+    /// The devices of the main window that a host shows.
+    pub(crate) fn main_devices(cx: &App) -> Devices {
+        let state = cx.try_global::<Self>();
+        let held = state.and_then(|state| state.held.as_ref());
+        held.map(Record::devices).unwrap_or_default()
     }
 
-    /// Records that the window `id` was put on `device`, an endpoint ID.
-    pub(crate) fn set_device(id: WindowId, device: &str, cx: &mut App) {
+    /// Records that the window `id` was put on `device`, an endpoint ID, by a
+    /// `--dev` launch or by another one.
+    pub(crate) fn set_device(id: WindowId, development: bool, device: &str, cx: &mut App) {
         if cx.has_global::<Self>() {
-            cx.global_mut::<Self>().put_on(id, device);
+            cx.global_mut::<Self>().put_on(id, development, device);
         }
     }
 
-    fn put_on(&mut self, id: WindowId, device: &str) {
+    fn put_on(&mut self, id: WindowId, development: bool, device: &str) {
         if self.quitting {
             return;
         }
@@ -581,9 +634,9 @@ impl WindowState {
             live.find(|live| live.id == id).map(|live| &mut live.record)
         };
         if let Some(record) = record
-            && record.device.as_deref() != Some(device)
+            && record.devices.get(development) != Some(device)
         {
-            record.device = Some(device.to_owned());
+            record.devices.set(development, device);
             self.save();
         }
     }

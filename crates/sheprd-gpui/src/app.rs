@@ -154,7 +154,7 @@ fn build_window(
             view.updater = updater;
             view.catalog.follow_record(
                 window.window_handle().window_id(),
-                record.as_ref().and_then(Record::device),
+                &record.as_ref().map(Record::devices).unwrap_or_default(),
             );
             WindowState::observe(record, window, cx);
             view

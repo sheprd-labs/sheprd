@@ -235,7 +235,7 @@ fn a_refused_state_keeps_the_display_a_locked_screen_does_not_name() {
     let path = dir.path().join("windows.json");
     let on = |display: u128| Record {
         state: State::Fullscreen,
-        device: None,
+        devices: Devices::default(),
         place: Geometry {
             display: Some(Uuid::from_u128(display)),
             ..geometry(0.)
@@ -412,7 +412,7 @@ fn a_hosted_window_ends_its_wait_as_the_others_do_and_is_never_saved() {
 fn on_display(display: Option<u128>, state: State) -> Record {
     Record {
         state,
-        device: None,
+        devices: Devices::default(),
         place: Geometry {
             display: display.map(Uuid::from_u128),
             ..geometry(0.)
@@ -507,7 +507,7 @@ fn a_state_entered_before_the_first_look_is_followed(cx: &mut TestAppContext) {
 
 fn on_device(x: f32, device: &str) -> Record {
     Record {
-        device: Some(device.into()),
+        devices: Devices::normal(Some(device)),
         ..record(x)
     }
 }
@@ -541,15 +541,18 @@ fn a_device_is_saved_at_once_and_outlives_moves() {
     let id = WindowId::from(1);
     let mut state = stored(&path, vec![record(600.)]);
     state.update(id, record(0.));
-    state.put_on(id, "ssh:a");
+    state.put_on(id, false, "ssh:a");
     assert_eq!(saved(&state, &path), [on_device(0., "ssh:a"), record(600.)]);
     state.update(id, record(20.));
     assert_eq!(saved(&state, &path)[0], on_device(20., "ssh:a"));
     // A further window opens beside it, but on no device of its own yet.
     state.restored.clear();
-    assert_eq!(state.next_record(Bounds::default()).device, None);
+    assert_eq!(
+        state.next_record(Bounds::default()).devices,
+        Devices::default()
+    );
     // One not kept here changes nothing.
-    state.put_on(WindowId::from(9), "ssh:b");
+    state.put_on(WindowId::from(9), false, "ssh:b");
     assert_eq!(saved(&state, &path)[0], on_device(20., "ssh:a"));
 }
 
@@ -564,12 +567,32 @@ fn a_hosted_main_windows_device_is_in_the_first_record() {
     );
     state.main = Some(main);
     state.hold_main(record(-900.));
-    assert_eq!(state.held.as_ref().unwrap().device(), Some("ssh:a".into()));
+    assert_eq!(
+        state.held.as_ref().unwrap().devices.get(false),
+        Some("ssh:a")
+    );
     let second = state.next_record(Bounds::default());
     state.open(WindowId::from(2), second, record(300.));
-    state.put_on(main, "ssh:b");
+    state.put_on(main, false, "ssh:b");
     assert_eq!(
         saved(&state, &path),
         [on_device(0., "ssh:b"), on_device(300., "local")]
     );
+}
+
+#[test]
+fn a_dev_launch_keeps_its_own_device_in_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let id = WindowId::from(1);
+    let mut state = stored(&path, Vec::new());
+    state.update(id, on_device(0., "ssh:a"));
+    state.put_on(id, true, "ssh:dev");
+    let kept = saved(&state, &path);
+    assert_eq!(kept[0].devices.get(false), Some("ssh:a"));
+    assert_eq!(kept[0].devices.get(true), Some("ssh:dev"));
+    state.put_on(id, false, "local");
+    let kept = saved(&state, &path);
+    assert_eq!(kept[0].devices.get(false), Some("local"));
+    assert_eq!(kept[0].devices.get(true), Some("ssh:dev"));
 }

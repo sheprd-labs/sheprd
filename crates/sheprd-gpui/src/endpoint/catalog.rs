@@ -8,7 +8,12 @@ use super::{
     online::backend_host,
     routes::{HostRoutes, MergedProfile, dedup::GroupedHost},
 };
-use crate::{Error, Result, SheprdWindow, core_terminals::Host, storage_warning::StorageFailure};
+use crate::{
+    Error, Result, SheprdWindow,
+    core_terminals::Host,
+    storage_warning::StorageFailure,
+    window_state::{Devices, WindowState},
+};
 use gpui::{Context, WindowId};
 #[cfg(test)]
 use sheprd_client::SavedHost;
@@ -192,12 +197,12 @@ impl Catalog {
     }
 
     /// Keeps the choice in the record of `window` from now on, starting on the
-    /// `device` it has. Call it before the first poll.
-    pub(crate) fn follow_record(&mut self, window: WindowId, device: Option<String>) {
+    /// one of `devices` this catalog lists. Call it before the first poll.
+    pub(crate) fn follow_record(&mut self, window: WindowId, devices: &Devices) {
         // An explicit socket has no other devices, and leaves the record alone.
-        if self.is_live() {
+        if let Some(development) = self.development {
             self.window = Some(window);
-            self.recorded = device;
+            self.recorded = devices.get(development).map(str::to_owned);
         }
     }
 
@@ -361,7 +366,8 @@ impl SheprdWindow {
     fn record_device(&self, cx: &mut Context<Self>) {
         if let Some(window) = self.catalog.window {
             let device = self.catalog.desired.as_deref().unwrap_or(LOCAL);
-            crate::window_state::WindowState::set_device(window, device, cx);
+            let development = self.catalog.development.unwrap_or_default();
+            WindowState::set_device(window, development, device, cx);
         }
     }
 
