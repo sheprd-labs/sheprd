@@ -95,7 +95,7 @@ fn fills(live: Size<Pixels>, visible: Size<Pixels>) -> bool {
 /// The first entry is the main window's, also when a host's window is the main
 /// one (see [`WindowState::host_main`]). The window's device and workspace
 /// (<https://github.com/sheprd-labs/sheprd/issues/2926>) belong here as further
-/// optional fields: [`WindowState::update`] changes only what it is given, and
+/// optional fields: [`Live::follow`] changes only the place and the state, and
 /// [`WindowState::placement`] hands the whole record to the window it opens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Record {
@@ -223,13 +223,59 @@ fn write(path: &Path, windows: &[Record]) -> crate::Result<()> {
 
 type Writer = state_file::Writer<Vec<Record>>;
 
+/// An open window's record.
+struct Live {
+    id: WindowId,
+    record: Record,
+    /// Whether the window has yet to enter the state it was opened in. macOS
+    /// enters full screen only after the window is open, and refuses while the
+    /// screen is locked. The record keeps the saved state meanwhile, until the
+    /// window has [entered](WindowState::entered) it or its normal rectangle
+    /// changes.
+    awaited: bool,
+}
+
+impl Live {
+    /// `record` for a window that now is `now`.
+    fn open(id: WindowId, record: Record, now: Record) -> Self {
+        let mut live = Self {
+            id,
+            awaited: !record.state.is_windowed(),
+            record: Record {
+                place: Geometry {
+                    display: record.place.display,
+                    ..now.place
+                },
+                ..record
+            },
+        };
+        live.follow(now);
+        live
+    }
+
+    /// Takes over what the window now is, or only its display while its state
+    /// is awaited. Whether that changed the record.
+    fn follow(&mut self, now: Record) -> bool {
+        let old = (self.record.place, self.record.state);
+        self.awaited &= now.place.bounds() == self.record.place.bounds();
+        if self.awaited {
+            // A locked Mac names no display.
+            self.record.place.display = now.place.display.or(old.0.display);
+        } else {
+            self.record.place = now.place;
+            self.record.state = now.state;
+        }
+        old != (self.record.place, self.record.state)
+    }
+}
+
 pub(crate) struct WindowState {
     /// The classic main window's own record, kept first in the file while a
     /// host's window is the main one; see [`Self::host_main`].
     held: Option<Record>,
     /// Records of the last session's windows that are not open again yet.
     restored: VecDeque<Record>,
-    live: Vec<(WindowId, Record)>,
+    live: Vec<Live>,
     writer: Option<Writer>,
     quitting: bool,
 }
@@ -310,7 +356,7 @@ impl WindowState {
     fn next_record(&mut self, default: Bounds<Pixels>) -> Record {
         self.restored.pop_front().unwrap_or_else(|| {
             let mut place = match self.live.last() {
-                Some((_, record)) => record.place,
+                Some(live) => live.record.place,
                 None => return Geometry::from_bounds(default).into(),
             };
             place.x += 28.;
@@ -340,7 +386,7 @@ impl WindowState {
             writer.save(
                 self.held
                     .iter()
-                    .chain(self.live.iter().map(|(_, record)| record))
+                    .chain(self.live.iter().map(|live| &live.record))
                     .chain(&self.restored)
                     .take(MAX_WINDOWS)
                     .cloned()
@@ -349,28 +395,44 @@ impl WindowState {
         }
     }
 
-    /// Takes over what `window` now is, when it differs, and saves it.
+    /// Adds the window `id`, opened from `record` and now as `now`.
+    fn open(&mut self, id: WindowId, record: Record, now: Record) {
+        if self.quitting || !now.place.valid() {
+            return;
+        }
+        self.live.push(Live::open(id, record, now));
+        self.save();
+    }
+
+    /// The window `id` fills its screen: whatever state it was opened in, its
+    /// record follows it from now on. Reporting the state is not enough: macOS
+    /// also reports full screen for a moment as it refuses it, with the window
+    /// at its normal size.
+    fn entered(&mut self, id: WindowId) {
+        if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
+            live.awaited = false;
+        }
+    }
+
+    /// Takes over what the window `id` now is, when it differs, and saves it.
     fn update(&mut self, id: WindowId, now: Record) {
         if self.quitting || !now.place.valid() {
             return;
         }
-        if let Some((_, record)) = self.live.iter_mut().find(|(key, _)| *key == id) {
-            if *record == now {
-                return;
+        if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
+            if live.follow(now) {
+                self.save();
             }
-            record.place = now.place;
-            record.state = now.state;
         } else {
-            self.live.push((id, now));
+            self.open(id, now.clone(), now);
         }
-        self.save();
     }
 
     fn closed(&mut self, id: WindowId) {
         if self.quitting {
             return;
         }
-        self.live.retain(|(key, _)| *key != id);
+        self.live.retain(|live| live.id != id);
         // Closing the final window quits the app: retain its last saved layout.
         // A host's main window is not among `live`, and is still open.
         if self.held.is_some() || !self.live.is_empty() {
@@ -422,15 +484,20 @@ impl WindowState {
         if !cx.has_global::<Self>() {
             return;
         }
-        let mut record = Record::from_window(window, cx);
-        if let Some(opened) = opened {
-            // The platform enters full screen only after the window is open.
-            record.state = opened.state;
-        }
-        cx.global_mut::<Self>().update(id, record);
+        let now = Record::from_window(window, cx);
+        let record = opened.unwrap_or_else(|| now.clone());
+        cx.global_mut::<Self>().open(id, record, now);
         cx.observe_window_bounds(window, move |_, window, cx| {
-            let record = Record::from_window(window, cx);
-            cx.global_mut::<Self>().update(id, record);
+            let now = Record::from_window(window, cx);
+            let filled = !now.state.is_windowed()
+                && window.display(cx).is_some_and(|display| {
+                    fills(window.bounds().size, display.visible_bounds().size)
+                });
+            let state = cx.global_mut::<Self>();
+            if filled {
+                state.entered(id);
+            }
+            state.update(id, now);
         })
         .detach();
         cx.on_release(move |_, cx| {

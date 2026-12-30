@@ -158,7 +158,9 @@ Closing an individual window removes it from the saved set; closing the final
 main window retains its geometry for next time. Additional windows cascade from
 the last open main window. A window that leaves the full screen it was restored
 to goes back to its normal rectangle. Each change is saved as it happens, not
-only at quit.
+only at quit. If the system refuses full screen when the window opens, as macOS
+does while the screen is locked, the window stays saved as a full-screen one
+until it is moved or resized.
 Each window reopens on the display it was on; if that display is disconnected,
 it opens on the primary display, resized and moved to fit. Logs windows
 are not restored. This record of each window is stored in `window-state.json` under
