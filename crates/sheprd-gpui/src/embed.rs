@@ -201,8 +201,8 @@ impl Host {
         // The first host installs the app, and its view checks for updates
         // as the app's first window does.
         // A secondary app leaves updating to the primary (`instance.rs`).
+        let full_screen = startup.as_ref().is_some_and(|startup| startup.full_screen);
         let updater = startup.map(|startup| {
-            let full_screen = startup.full_screen;
             install(startup, cx);
             // The windows New Window opened beside the main one come back
             // with it, as in the classic app, once this one is built.
@@ -234,6 +234,9 @@ impl Host {
                 false,
             );
             view.hosted = true;
+            if full_screen {
+                crate::window_state::WindowState::observe_hosted(window, cx);
+            }
             view.use_sound(sound);
             if let Some(updater) = updater {
                 view.updater = updater;

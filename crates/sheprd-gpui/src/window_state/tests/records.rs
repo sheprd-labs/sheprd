@@ -312,3 +312,97 @@ fn covering_the_screen_is_not_yet_full_screen_on_macos(cx: &mut TestAppContext) 
         });
     }
 }
+
+/// Opens a window that wants full screen and is refused, does `change` to it
+/// while the second request waits, and says whether that request then ran.
+#[cfg(target_os = "macos")]
+fn asked_again(
+    hosted: bool,
+    change: impl FnOnce(gpui::AnyWindowHandle, &mut TestAppContext),
+    cx: &mut TestAppContext,
+) -> bool {
+    let dir = tempfile::tempdir().unwrap();
+    let state = stored(
+        &dir.path().join("windows.json"),
+        vec![in_state(0., State::Fullscreen)],
+    );
+    cx.update(|cx| cx.set_global(state));
+    let opened = cx.update(|cx| WindowState::placement(Bounds::default(), cx).1);
+    let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+        crate::opening::enter_full_screen(window, cx);
+        if hosted {
+            WindowState::observe_hosted(window, cx);
+        } else {
+            WindowState::observe(opened, window, cx);
+        }
+        Empty
+    });
+    cx.run_until_parked();
+    change(window.into(), cx);
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    window
+        .update(cx, |_, window, _| window.is_fullscreen())
+        .unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_hosted_window_resized_meanwhile_is_not_asked_again(cx: &mut TestAppContext) {
+    let resize = |window, cx: &mut TestAppContext| {
+        cx.simulate_window_resize(window, size(px(1000.), px(700.)));
+    };
+    assert!(!asked_again(true, resize, cx));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_classic_window_resized_meanwhile_is_not_asked_again(cx: &mut TestAppContext) {
+    let resize = |window, cx: &mut TestAppContext| {
+        cx.simulate_window_resize(window, size(px(1000.), px(700.)));
+    };
+    assert!(!asked_again(false, resize, cx));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_hosted_window_left_alone_is_asked_again(cx: &mut TestAppContext) {
+    assert!(asked_again(true, |_, _| {}, cx));
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_classic_window_left_alone_is_asked_again(cx: &mut TestAppContext) {
+    assert!(asked_again(false, |_, _| {}, cx));
+}
+
+#[test]
+fn a_hosted_window_ends_its_wait_as_the_others_do_and_is_never_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let id = WindowId::from(1);
+    let mut state = stored(&path, vec![record(600.)]);
+    state.hold_main(record(0.));
+    state.update(WindowId::from(2), record(300.));
+    let expected = [record(600.), record(300.)];
+    assert_eq!(saved(&state, &path), expected);
+    for changed in [
+        record(20.),
+        Record::from(Geometry {
+            width: 1000.,
+            ..geometry(0.)
+        }),
+    ] {
+        state.hosted = Some(Live::open(id, in_state(0., State::Fullscreen), record(0.)));
+        state.update(id, record(0.));
+        assert!(state.hosted.as_ref().unwrap().awaited);
+        state.update(id, changed);
+        assert!(!state.hosted.as_ref().unwrap().awaited);
+    }
+    state.closed(id);
+    assert!(state.hosted.is_none());
+    assert_eq!(state.live.len(), 1);
+    assert_eq!(saved(&state, &path), expected);
+}

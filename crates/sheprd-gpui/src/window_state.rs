@@ -291,6 +291,9 @@ pub(crate) struct WindowState {
     /// Records of the last session's windows that are not open again yet.
     restored: VecDeque<Record>,
     live: Vec<Live>,
+    /// A host's main window that opened in full screen. The host saves its
+    /// place, so this one is only followed and never written.
+    hosted: Option<Live>,
     writer: Option<Writer>,
     quitting: bool,
 }
@@ -321,6 +324,7 @@ impl WindowState {
             held: None,
             restored: restored.into(),
             live: Vec::new(),
+            hosted: None,
             writer,
             quitting: false,
         }
@@ -424,18 +428,23 @@ impl WindowState {
     /// is not enough: macOS also reports full screen for a moment as it refuses
     /// it, and from the start of an animation that it can still break off.
     fn entered(&mut self, id: WindowId) {
-        if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
+        let mut windows = self.live.iter_mut().chain(&mut self.hosted);
+        if let Some(live) = windows.find(|live| live.id == id) {
             live.awaited = false;
         }
     }
 
-    /// Whether the window `id` has yet to enter the state it was opened in. A
-    /// window not kept here, as a host's main one, may have to.
+    /// Whether the window `id` has yet to enter the state it was opened in, and
+    /// nobody moved or resized it meanwhile. Not for a window unknown here: a
+    /// change to it would go unseen.
     #[cfg(target_os = "macos")]
     pub(crate) fn awaits(id: WindowId, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .and_then(|state| state.live.iter().find(|live| live.id == id))
-            .is_none_or(|live| live.awaited)
+            .and_then(|state| {
+                let mut windows = state.live.iter().chain(&state.hosted);
+                windows.find(|live| live.id == id)
+            })
+            .is_some_and(|live| live.awaited)
     }
 
     /// Takes over what the window `id` now is, when it differs, and saves it.
@@ -443,7 +452,9 @@ impl WindowState {
         if self.quitting || !now.place.valid() {
             return;
         }
-        if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
+        if let Some(hosted) = self.hosted.as_mut().filter(|live| live.id == id) {
+            hosted.follow(now);
+        } else if let Some(live) = self.live.iter_mut().find(|live| live.id == id) {
             if live.follow(now) {
                 self.save();
             }
@@ -454,6 +465,9 @@ impl WindowState {
 
     fn closed(&mut self, id: WindowId) {
         if self.quitting {
+            return;
+        }
+        if self.hosted.take_if(|live| live.id == id).is_some() {
             return;
         }
         self.live.retain(|live| live.id != id);
@@ -511,6 +525,28 @@ impl WindowState {
         let now = Record::from_window(window, cx);
         let record = opened.unwrap_or_else(|| now.clone());
         cx.global_mut::<Self>().open(id, record, now);
+        Self::follow(id, window, cx);
+    }
+
+    /// Follows a host's main `window`, opened in full screen, without saving
+    /// it, so that a second request for full screen does not override what the
+    /// person did to it; see [`crate::opening::enter_full_screen`].
+    pub(crate) fn observe_hosted<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+        if !cx.has_global::<Self>() {
+            return;
+        }
+        let id = window.window_handle().window_id();
+        let now = Record::from_window(window, cx);
+        let opened = Record {
+            state: State::Fullscreen,
+            ..now.clone()
+        };
+        cx.global_mut::<Self>().hosted = Some(Live::open(id, opened, now));
+        Self::follow(id, window, cx);
+    }
+
+    /// Passes on each change of the window `id`, until it closes.
+    fn follow<T: 'static>(id: WindowId, window: &mut Window, cx: &mut Context<T>) {
         #[cfg(target_os = "macos")]
         let entering = Self::watch_full_screen(id, window, cx);
         cx.observe_window_bounds(window, move |_, window, cx| {
@@ -601,6 +637,7 @@ mod tests {
             held: None,
             restored: VecDeque::new(),
             live: Vec::new(),
+            hosted: None,
             writer: Some(Writer::start("window-state", path.clone()).unwrap()),
             quitting: false,
         };
@@ -626,6 +663,7 @@ mod tests {
             held: None,
             restored: VecDeque::new(),
             live: Vec::new(),
+            hosted: None,
             writer: Some(Writer::start("window-state", path.clone()).unwrap()),
             quitting: false,
         };
@@ -716,6 +754,7 @@ mod tests {
             held: None,
             restored: restored.into(),
             live: Vec::new(),
+            hosted: None,
             writer: Some(Writer::start("window-state", path.to_path_buf()).unwrap()),
             quitting: false,
         }

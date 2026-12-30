@@ -90,9 +90,9 @@ fn ask_again(
     entered: Sender<bool>,
     cx: &mut App,
 ) -> Option<full_screen::Entered> {
-    if sheprd_vm::daemon::session::is_locked()
-        || !crate::window_state::WindowState::awaits(window.window_id(), cx)
-    {
+    // Tests must not depend on the screen of the Mac they run on.
+    let locked = !cfg!(test) && sheprd_vm::daemon::session::is_locked();
+    if locked || !crate::window_state::WindowState::awaits(window.window_id(), cx) {
         return None;
     }
     window
