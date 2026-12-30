@@ -745,3 +745,18 @@ fn the_tmux_of_an_offline_device_is_not_asked_again_at_once(cx: &mut gpui::TestA
         tick(&view, window, cx);
     }
 }
+
+/// The user did not choose that device: the record keeps the one they did.
+#[gpui::test]
+fn a_switch_that_a_daemon_asks_for_is_not_recorded(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some(LOCAL)], cx);
+    let (view, _servers, window) = open_saved(cx);
+    assert_eq!(start(&view, &["a", "b"], cx), LOCAL);
+    view.update(cx, |view, cx| {
+        view.endpoints[1].focus_requested = true;
+        view.follow_focus(window.window_id(), Instant::now(), cx);
+        assert_eq!(view.endpoints[view.selected_endpoint].id, "ssh:a");
+        assert!(view.catalog.queued_write.is_none());
+    });
+    assert_eq!(devices(cx), [Some(LOCAL.to_owned())]);
+}
