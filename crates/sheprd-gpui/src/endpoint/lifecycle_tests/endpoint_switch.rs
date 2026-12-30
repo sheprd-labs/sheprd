@@ -417,6 +417,33 @@ fn a_deleted_device_leaves_the_window_on_local(cx: &mut gpui::TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn a_device_without_herdr_1_comes_back_once_its_core_answers(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, _) = open_saved(cx);
+    let core = tempfile::tempdir_in("/tmp").unwrap();
+    view.update(cx, |view, cx| {
+        let endpoint = &mut view.endpoints[1];
+        endpoint.stop();
+        endpoint.connection.target = ConnectTarget::Ssh {
+            target: "box.example".into(),
+            session: "default".into(),
+        };
+        endpoint.live.snapshot = None;
+        endpoint.live.status = ConnectionStatus::Connecting;
+        view.accept_catalog(&update(&["a", "b"], None), cx);
+        let host = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        view.connect_idle_core_for_test(&host, core.path());
+        // Its Herdr 1 may still answer, and then says what to show.
+        view.restore_selection(cx);
+        assert_eq!(view.selected_endpoint, 0);
+        view.endpoints[1].live.missing_installation = true;
+        view.restore_selection(cx);
+        assert_eq!(view.selected_endpoint, 1);
+        assert!(!view.catalog.restore_pending);
+    });
+}
+
 /// As `embed::Host::new` does it: the main window shown by a host has no
 /// record of its own, and keeps its device in the first one.
 #[gpui::test]

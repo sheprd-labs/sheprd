@@ -361,18 +361,30 @@ impl SheprdWindow {
         let Some(id) = self.catalog.desired.clone() else {
             return;
         };
-        if self.endpoints.iter().any(|endpoint| {
-            endpoint.id == id
-                && endpoint.enabled
-                && endpoint.connection.handle.is_some()
-                && endpoint.live.status.is_connected()
-                && endpoint.live.snapshot.is_some()
-        }) {
+        let device = self
+            .endpoints
+            .iter()
+            .position(|endpoint| endpoint.id == id && endpoint.enabled);
+        if device.is_some_and(|index| self.can_come_back(index)) {
             // One handoff attempt: activation failure may fall back to Local,
             // but must neither overwrite the preference nor loop on every tick.
             self.catalog.restore_pending = false;
             self.switch_endpoint(&id, cx);
         }
+    }
+
+    /// Whether the window can move to the device at `index` without a wait:
+    /// its Herdr 1 has said what it shows or, where that is known not to
+    /// answer, as on a device with only herdr-core, another backend does.
+    fn can_come_back(&self, index: usize) -> bool {
+        let endpoint = &self.endpoints[index];
+        let live = &endpoint.live;
+        let herdr = endpoint.connection.handle.is_some() && live.status.is_connected();
+        if herdr {
+            return live.snapshot.is_some();
+        }
+        let failed = live.missing_installation || endpoint.outage().is_some();
+        failed && self.endpoint_online(index)
     }
 
     /// SSH hosts and WSL distributions only, keeping the current cloud
