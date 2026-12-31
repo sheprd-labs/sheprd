@@ -497,6 +497,130 @@ fn a_device_without_kept_workspaces_records_herdr_1s(cx: &mut gpui::TestAppConte
     assert_eq!(recorded(cx), ids(&["w1"]));
 }
 
+/// A window whose record names a workspace of the Herdr app, which are never
+/// saved: its core lists them anew each run, here `spaces` once the test lets
+/// it. `front` is then the kept workspace in front, and `then` the record.
+fn awaits_the_herdr_app(
+    spaces: serde_json::Value,
+    front: Option<&str>,
+    then: &str,
+    cx: &mut gpui::TestAppContext,
+) {
+    let saved_one = serde_json::json!({"device": "ssh:a", "workspace": {"id": "herdr-app:web"}});
+    let _dir = saved(&serde_json::json!([saved_one]), cx);
+    cx.update(|cx| cx.set_global(Store::default()));
+    let (view, _servers, window) = open_saved(cx);
+    view.update(cx, |view, _| {
+        shows(view, 1, &daemon("boot-v1", &ALL, "w1"));
+    });
+    start(&view, &["a", "b"], cx);
+    let core = tempfile::tempdir_in("/tmp").unwrap();
+    let (allow, allowed) = std::sync::mpsc::channel::<()>();
+    view.update(cx, |view, _| {
+        let target = ConnectTarget::Ssh {
+            target: "a".into(),
+            session: "default".into(),
+        };
+        view.endpoints[1].connection.target = target.clone();
+        let scope = scope(&view.endpoints[1]);
+        let hub =
+            crate::core_terminals::Hub::with_join(|_| Err(crate::core_terminals::Error::NotRemote));
+        view.core_terminals
+            .set_remote_hub_for_test(scope.clone(), target, hub);
+        let host = crate::core_terminals::Host::of(&scope);
+        view.connect_answering_core_for_test(&host, core.path(), move |request| {
+            match request["method"].as_str()? {
+                "doc.get" if request["params"]["name"] == "herdr-app" => {
+                    let _ = allowed.recv();
+                    Some(serde_json::json!({"version": 1, "value": {"spaces": spaces}}))
+                }
+                "terminal.list" => Some(serde_json::json!({"terminals": []})),
+                _ => None,
+            }
+        });
+    });
+    let tick = |cx: &mut gpui::TestAppContext| {
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.poll_core_terminals(window, cx);
+                    view.follow_workspace(cx);
+                    view.catalog.awaited_workspace.is_some()
+                })
+            })
+            .unwrap()
+    };
+    // However long it takes, the window waits and the record stands.
+    for _ in 0..20 {
+        assert!(tick(cx), "gave up before the list came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(recorded(cx), ids(&["herdr-app:web"]));
+    allow.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tick(cx) {
+        assert!(Instant::now() < deadline, "the list was never taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    tick(cx);
+    view.read_with(cx, |view, _| assert_eq!(view.kept_in_front(), front));
+    assert_eq!(recorded(cx), ids(&[then]));
+}
+
+#[gpui::test]
+fn a_workspace_of_the_herdr_app_comes_back_once_it_is_listed(cx: &mut gpui::TestAppContext) {
+    let web = serde_json::json!([{"id": "web", "folder": "/web", "name": "web", "tabs": []}]);
+    awaits_the_herdr_app(web, Some("herdr-app:web"), "herdr-app:web", cx);
+}
+
+#[gpui::test]
+fn a_first_empty_list_of_the_herdr_app_ends_the_wait(cx: &mut gpui::TestAppContext) {
+    awaits_the_herdr_app(serde_json::json!([]), None, "w1", cx);
+}
+
+/// The device has no core any more, so nothing will ever list it.
+#[gpui::test]
+fn a_device_without_a_core_ends_the_wait_for_the_herdr_app(cx: &mut gpui::TestAppContext) {
+    let record = serde_json::json!({"device": "ssh:a", "workspace": {"id": "herdr-app:web"}});
+    let _dir = saved(&serde_json::json!([record]), cx);
+    cx.update(|cx| cx.set_global(Store::default()));
+    let (view, _servers, window) = open_saved(cx);
+    view.update(cx, |view, _| {
+        shows(view, 1, &daemon("boot-v1", &ALL, "w1"));
+    });
+    start(&view, &["a", "b"], cx);
+    follow(&view, cx);
+    assert_eq!(recorded(cx), ids(&["herdr-app:web"]));
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                let target = ConnectTarget::Ssh {
+                    target: "a".into(),
+                    session: "default".into(),
+                };
+                view.endpoints[1].connection.target = target.clone();
+                let scope = scope(&view.endpoints[1]);
+                let hub = crate::core_terminals::Hub::with_join(|_| {
+                    Err(crate::core_terminals::Error::Bridge(
+                        sheprd_client::core_bridge::Error::Missing.into(),
+                    ))
+                });
+                view.core_terminals
+                    .set_remote_hub_for_test(scope.clone(), target, hub);
+                let host = crate::core_terminals::Host::of(&scope);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !view.core_terminals.lacks_core(&host) {
+                    assert!(Instant::now() < deadline);
+                    view.poll_core_terminals(window, cx);
+                    std::thread::yield_now();
+                }
+                view.follow_workspace(cx);
+            });
+        })
+        .unwrap();
+    assert_eq!(recorded(cx), ids(&["w1"]));
+}
+
 /// The first kept workspace is in front only while Herdr 1 is away.
 #[gpui::test]
 fn a_stand_in_for_herdr_1_is_not_recorded(cx: &mut gpui::TestAppContext) {

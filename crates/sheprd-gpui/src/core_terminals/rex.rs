@@ -41,6 +41,12 @@ pub(crate) struct RexMirror {
 
 impl Global for RexMirror {}
 
+/// Whether the server's sessions are in the store.
+pub(super) fn listed(cx: &gpui::App) -> bool {
+    cx.try_global::<RexMirror>()
+        .is_some_and(|state| state.latest_blocks.is_some())
+}
+
 impl RexMirror {
     pub(crate) fn set_blocks(&mut self, asked: Instant, blocks: Vec<TerminalInfo>) {
         self.latest_blocks = Some((asked, blocks));

@@ -112,6 +112,20 @@ impl crate::SheprdWindow {
         let core = refusing_core(dir);
         self.core_hub(host).unwrap().adopt(core);
     }
+
+    /// [`Self::connect_idle_core_for_test`] with a core that answers a request
+    /// as `answers` says.
+    #[cfg(unix)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn connect_answering_core_for_test(
+        &mut self,
+        host: &Host,
+        dir: &std::path::Path,
+        answers: impl FnMut(&serde_json::Value) -> Option<serde_json::Value> + Send + 'static,
+    ) {
+        let core = stand_in_core(dir, Some(Box::new(answers)));
+        self.core_hub(host).unwrap().adopt(core);
+    }
 }
 
 /// A link to a stand-in core on a Unix socket in `dir`: it answers the
@@ -119,19 +133,26 @@ impl crate::SheprdWindow {
 /// that need a `CoreBackend` but no terminals.
 #[cfg(unix)]
 pub(crate) fn idle_core(dir: &std::path::Path) -> sheprd_core_client::CoreBackend {
-    stand_in_core(dir, false)
+    stand_in_core(dir, None)
 }
 
 /// [`idle_core`] that refuses each request at once, so nothing waits for it.
 #[cfg(all(unix, feature = "tmux"))]
 fn refusing_core(dir: &std::path::Path) -> sheprd_core_client::CoreBackend {
-    stand_in_core(dir, true)
+    stand_in_core(dir, Some(Box::new(|_| None)))
 }
 
-/// Reads one request of the framed link, `[channel][kind][length][payload]`,
-/// and refuses it. An error is the client hanging up.
+/// What a stand-in core answers to a request, `None` to refuse it.
 #[cfg(unix)]
-fn refuse_next(stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<()> {
+type Answers = Box<dyn FnMut(&serde_json::Value) -> Option<serde_json::Value> + Send>;
+
+/// Reads one request of the framed link, `[channel][kind][length][payload]`,
+/// and answers it. An error is the client hanging up.
+#[cfg(unix)]
+fn answer_next(
+    stream: &mut std::os::unix::net::UnixStream,
+    answers: &mut Answers,
+) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let mut header = [0; 9];
     stream.read_exact(&mut header)?;
@@ -139,8 +160,14 @@ fn refuse_next(stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<(
     let mut payload = vec![0; u32::from_le_bytes([a, b, c, d]) as usize];
     stream.read_exact(&mut payload)?;
     let request: serde_json::Value = serde_json::from_slice(&payload)?;
-    let reply = serde_json::to_vec(&serde_json::json!({"jsonrpc": "2.0", "id": request["id"],
-        "error": {"code": -32000, "message": "refused by the test"}}))?;
+    let mut reply = serde_json::json!({"jsonrpc": "2.0", "id": request["id"]});
+    match answers(&request) {
+        Some(result) => reply["result"] = result,
+        None => {
+            reply["error"] = serde_json::json!({"code": -32000, "message": "refused by the test"});
+        }
+    }
+    let reply = serde_json::to_vec(&reply)?;
     let mut frame = vec![0; 5];
     frame.extend(u32::try_from(reply.len()).unwrap_or(0).to_le_bytes());
     frame.extend(reply);
@@ -149,7 +176,10 @@ fn refuse_next(stream: &mut std::os::unix::net::UnixStream) -> std::io::Result<(
 
 #[cfg(unix)]
 #[allow(clippy::unwrap_used)]
-fn stand_in_core(dir: &std::path::Path, refuses: bool) -> sheprd_core_client::CoreBackend {
+fn stand_in_core(
+    dir: &std::path::Path,
+    mut answers: Option<Answers>,
+) -> sheprd_core_client::CoreBackend {
     use std::io::{Read, Write};
     let socket = dir.join("core.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -167,7 +197,9 @@ fn stand_in_core(dir: &std::path::Path, refuses: bool) -> sheprd_core_client::Co
         let mut line = serde_json::to_vec(&reply).unwrap();
         line.push(b'\n');
         stream.write_all(&line).unwrap();
-        while refuses && refuse_next(&mut stream).is_ok() {}
+        if let Some(answers) = &mut answers {
+            while answer_next(&mut stream, answers).is_ok() {}
+        }
         // Held open until the client hangs up.
         let mut rest = [0; 256];
         while stream.read(&mut rest).is_ok_and(|read| read > 0) {}

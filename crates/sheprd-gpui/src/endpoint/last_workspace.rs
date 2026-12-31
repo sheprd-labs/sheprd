@@ -63,34 +63,37 @@ impl SheprdWindow {
     }
 
     fn search_workspace(&self, saved: &Workspace, cx: &App) -> Search {
-        let listed = if saved.boot.is_none() {
-            let scope = scope(&self.endpoints[self.selected_endpoint]);
-            let session = self.core_terminals.session_of(&scope).map(|session| {
-                let workspaces = session.workspaces.iter();
-                workspaces.map(kept_workspace).collect::<Vec<_>>()
-            });
-            // A saved host gets no session once its last workspace is gone.
-            let none_kept = || {
-                let store = cx.try_global::<Store>()?;
-                let mut kept = store.kept_workspaces(&scope);
-                kept.next().is_none().then(Vec::new)
-            };
-            session.or_else(none_kept)
-        } else if self.surface_activation_ready() {
-            self.live.snapshot.as_deref().map(|snapshot| {
-                let workspaces = snapshot.workspaces.iter();
-                workspaces
-                    .filter_map(|workspace| herdr_workspace(snapshot, &workspace.workspace_id))
-                    .collect()
-            })
-        } else {
-            None
+        if saved.boot.is_none() {
+            return self.search_kept(&saved.id, cx);
+        }
+        if !self.surface_activation_ready() {
+            return Search::Waiting;
+        }
+        let Some(snapshot) = self.live.snapshot.as_deref() else {
+            return Search::Waiting;
         };
-        match listed {
-            None => Search::Waiting,
-            Some(listed) => saved
-                .find(&listed)
-                .map_or(Search::Gone, |found| Search::Found(found.id.clone())),
+        let workspaces = snapshot.workspaces.iter();
+        let listed: Vec<_> = workspaces
+            .filter_map(|workspace| herdr_workspace(snapshot, &workspace.workspace_id))
+            .collect();
+        saved
+            .find(&listed)
+            .map_or(Search::Gone, |found| Search::Found(found.id.clone()))
+    }
+
+    /// A workspace of the store is found by its ID alone: the ID is saved with
+    /// it, or by the app that owns it, and stays the same. One missing was
+    /// closed, unless it is not read yet.
+    fn search_kept(&self, id: &str, cx: &App) -> Search {
+        let scope = scope(&self.endpoints[self.selected_endpoint]);
+        if self.is_kept_workspace(id) {
+            return Search::Found(id.to_owned());
+        }
+        match cx.try_global::<Store>() {
+            // This window's session takes it over on its next tick.
+            Some(store) if store.kept_workspace(&scope, id).is_some() => Search::Waiting,
+            Some(_) if self.owner_listed(id, &scope, cx) => Search::Gone,
+            _ => Search::Waiting,
         }
     }
 

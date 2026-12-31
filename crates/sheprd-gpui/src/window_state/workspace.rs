@@ -56,15 +56,15 @@ impl Workspace {
         Some(self)
     }
 
-    /// Which of `listed`, all of the backend this one is of, it now is.
+    /// Which of `listed`, the workspaces of a Herdr 1, this one of it now is.
     ///
-    /// The ID alone decides for a kept workspace, and for one of Herdr 1 while
-    /// the process that gave the ID runs: when it is not listed, it was closed,
-    /// and another one in its folder is not it. In another Herdr 1 process it
-    /// must have the same folder, or the same ID and name, as when its folder
-    /// changed; the one with most in common wins, then the first.
+    /// The ID alone decides while the process that gave it runs: when it is
+    /// not listed, it was closed, and another one in its folder is not it. In
+    /// another process it must have the same folder, or the same ID and name,
+    /// as when its folder changed; the one with most in common wins, then the
+    /// first.
     pub(crate) fn find<'a>(&self, listed: &'a [Self]) -> Option<&'a Self> {
-        if self.boot.is_none() || listed.iter().any(|other| other.boot == self.boot) {
+        if listed.iter().any(|other| other.boot == self.boot) {
             let same = |other: &&Self| other.id == self.id && other.boot == self.boot;
             return listed.iter().find(same);
         }
@@ -110,12 +110,6 @@ mod tests {
             of("w2", Some("one"), "/elsewhere", "renamed"),
         ];
         assert_eq!(found(&saved, &listed), Some("w2"));
-        let kept = of("space-2", None, "/api", "api");
-        let listed = [
-            of("space-1", None, "/api", "api"),
-            of("space-2", None, "", "renamed"),
-        ];
-        assert_eq!(found(&kept, &listed), Some("space-2"));
     }
 
     #[test]
@@ -126,8 +120,6 @@ mod tests {
             of("w3", Some("one"), "/api", "api"),
         ];
         assert_eq!(found(&saved, &listed), None);
-        let kept = of("space-2", None, "/api", "api");
-        assert_eq!(found(&kept, &[of("space-3", None, "/api", "api")]), None);
     }
 
     #[test]
