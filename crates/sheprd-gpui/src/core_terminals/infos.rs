@@ -62,7 +62,7 @@ pub(super) struct Infos {
     /// Whether to look for tmux here though no open tab uses it.
     seek_tmux: bool,
     /// Asked in place of the host's own tmux, so no test dials a real host.
-    #[cfg(all(test, feature = "tmux"))]
+    #[cfg(all(test, unix, feature = "tmux"))]
     tmux_stand_in: Option<sheprd_tmux::Tmux>,
     /// The list on its way, and when it was asked for.
     pending: Option<(Instant, Receiver<Listed>)>,
@@ -292,7 +292,7 @@ impl Infos {
         });
     }
 
-    #[cfg(all(test, feature = "tmux"))]
+    #[cfg(all(test, unix, feature = "tmux"))]
     pub(super) fn set_tmux_for_test(&mut self, tmux: sheprd_tmux::Tmux) {
         self.tmux_stand_in = Some(tmux);
     }
@@ -335,7 +335,7 @@ impl Infos {
         sheprd: Option<Provider>,
         now: Instant,
     ) -> bool {
-        #[cfg(all(test, feature = "tmux"))]
+        #[cfg(all(test, unix, feature = "tmux"))]
         let tmux = tmux.map(|tmux| self.tmux_stand_in.clone().map_or(tmux, Provider::Tmux));
         let mut changed = false;
         if let Some((asked, pending)) = &self.pending {

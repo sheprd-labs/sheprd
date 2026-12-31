@@ -404,13 +404,13 @@ impl WindowState {
     }
 
     /// Runs on `path` instead of the user's own file.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn install_at(path: &Path, cx: &mut App) {
         cx.set_global(Self::at(Some(path.to_owned())));
     }
 
     /// Quits: writes what is kept, after which nothing changes it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn quit_for_test(cx: &mut App) {
         if let Some(writer) = cx.global_mut::<Self>().shutdown() {
             writer.finish();
@@ -418,7 +418,7 @@ impl WindowState {
     }
 
     /// The device in each record, in the order of the file.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn devices(development: bool, cx: &App) -> Vec<Option<String>> {
         let state = cx.global::<Self>();
         let live = state.live.iter().map(|live| &live.record);
