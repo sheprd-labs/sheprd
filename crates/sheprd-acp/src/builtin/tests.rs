@@ -335,5 +335,17 @@ fn a_proposed_text_cannot_close_its_block() {
     let long = "x".repeat(crate::project::MAX_ENTRY_TEXT + 10);
     let shown = super::host::block("", &long);
     assert!(shown.len() <= crate::project::MAX_ENTRY_TEXT);
-    assert!(shown.contains("Longer than shown"));
+    assert!(shown.starts_with("(Longer than shown"));
+    // A long run of backticks can neither close the block nor use up what
+    // shows of it.
+    let sneaky = format!(
+        "ls\nevil\n# {}",
+        "`".repeat(crate::project::MAX_ENTRY_TEXT / 2)
+    );
+    let shown = super::host::block("", &sneaky);
+    assert!(shown.len() <= crate::project::MAX_ENTRY_TEXT);
+    assert!(shown.contains("    evil\n"));
+    let lines = "`".repeat(20) + &"\n".repeat(crate::project::MAX_ENTRY_TEXT);
+    assert!(super::host::block("", &lines).len() <= crate::project::MAX_ENTRY_TEXT);
+    assert!(shown.starts_with("(Longer than shown"));
 }

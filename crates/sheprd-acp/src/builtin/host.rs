@@ -258,31 +258,50 @@ fn proposal(run: &ToolRun) -> Option<Vec<wire::ToolCallContent>> {
     )
 }
 
-/// `text` as a fenced block under `label`. The fence is longer than any run
-/// of backticks in the text, so the text cannot close it and pass for more
-/// of the question.
+/// The largest character boundary of `text` at or below `limit`.
+fn floor(text: &str, limit: usize) -> usize {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+/// The longest backtick run a fence is made longer than; past it the text
+/// goes in an indented block, which nothing in it can close.
+const FENCE_LIMIT: usize = 16;
+
+/// `text` as a code block under `label`, which the text cannot close to pass
+/// for more of the question. It is cut to a fixed budget first, so its
+/// content never decides how much of it shows, and a note before the block
+/// says when it was.
 pub(super) fn block(label: &str, text: &str) -> String {
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
-    let room = MAX_ENTRY_TEXT.saturating_sub(label.len() + 2 * fence.len() + 64);
-    let (shown, note) = if text.len() > room {
-        let mut end = room;
-        while !text.is_char_boundary(end) {
-            end -= 1;
+    // Indenting can make a text of only line breaks five times as long, so
+    // a sixth leaves room for that, the label, the note, and the fences.
+    let label = &label[..floor(label, MAX_ENTRY_TEXT / 8)];
+    let room = MAX_ENTRY_TEXT / 6;
+    let end = floor(text, room);
+    let shown = &text[..end];
+    let mut out = String::new();
+    if !label.is_empty() {
+        out.push_str(label);
+        out.push('\n');
+    }
+    if end < text.len() {
+        out.push_str("(Longer than shown: only the start is below.)\n");
+    }
+    let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    if longest < FENCE_LIMIT {
+        let fence = "`".repeat(longest.max(2) + 1);
+        out.push_str(&format!("{fence}\n{shown}\n{fence}"));
+    } else {
+        for line in shown.split('\n') {
+            out.push_str("    ");
+            out.push_str(line);
+            out.push('\n');
         }
-        (
-            &text[..end],
-            "\n(Longer than shown: the rest is cut off here.)",
-        )
-    } else {
-        (text, "")
-    };
-    let label = if label.is_empty() {
-        String::new()
-    } else {
-        format!("{label}\n")
-    };
-    format!("{label}{fence}\n{shown}\n{fence}{note}")
+    }
+    out
 }
 
 fn clip(text: &str) -> String {
