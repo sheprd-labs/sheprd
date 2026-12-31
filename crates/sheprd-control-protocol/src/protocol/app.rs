@@ -270,6 +270,20 @@ pub enum UiOp {
     },
 }
 
+/// How much longer what shows in Settings may take: it opens after the windows
+/// of the last session, which on macOS enter full screen one after the other,
+/// in up to 1.6 seconds each.
+const OPENING_WAIT_SECONDS: u64 = 20;
+
+impl UiOp {
+    pub fn wait_seconds(&self) -> u64 {
+        match self {
+            Self::Settings { .. } | Self::Guide { .. } | Self::Mcp { .. } => OPENING_WAIT_SECONDS,
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CommandOp {
