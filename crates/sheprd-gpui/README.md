@@ -169,10 +169,10 @@ only at quit. If the system refuses full screen when the window opens, as macOS
 does while the screen is locked, the window stays saved as a full-screen one
 until it is moved or resized.
 On macOS the windows open one after the other when some were in full screen:
-opening one throws another out of full screen while it still enters it. A
-window that did not enter full screen is asked once more after all the others,
-unless the screen is locked; if that fails too, it stays saved as a full-screen
-one as well.
+opening one throws another out of full screen while it still enters it. While
+the screen is locked, none waits. A window that did not enter full screen is
+asked once more after all the others, unless the screen is locked; if that fails
+too, it stays saved as a full-screen one as well.
 A window asked for meanwhile, such as Settings, opens after them; a brief message
 over the terminal says so and how many are left.
 Each window reopens on the display it was on; if that display is disconnected,
