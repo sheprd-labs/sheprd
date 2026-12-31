@@ -7,6 +7,7 @@ mod app;
 mod attach;
 mod bot_mcp;
 mod briefs;
+mod builtin;
 mod claude;
 mod cli;
 mod codex;
@@ -217,6 +218,13 @@ fn main() -> ExitCode {
             }
         },
         Ok(cli::Parsed::Traces(command)) => match traces::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("sheprd-acp: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(cli::Parsed::Builtin(command)) => match builtin::run(command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("sheprd-acp: {error:#}");

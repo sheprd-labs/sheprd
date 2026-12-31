@@ -1,0 +1,34 @@
+[package]
+description            = "Sheprd's built-in agent: its model clients, sign-ins, tools, and turn loop"
+edition.workspace      = true
+license.workspace      = true
+name                   = "sheprd-harness"
+publish.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace             = true
+crossbeam-channel.workspace  = true
+getrandom.workspace          = true
+ignore.workspace             = true
+regex.workspace              = true
+secrecy.workspace            = true
+serde.workspace              = true
+serde_json.workspace         = true
+sha2.workspace               = true
+sheprd-client.workspace      = true
+sheprd-credentials.workspace = true
+thiserror.workspace          = true
+ureq = { features = ["platform-verifier"], workspace = true }
+url.workspace                = true
+uuid.workspace               = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
