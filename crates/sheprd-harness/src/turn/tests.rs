@@ -379,3 +379,38 @@ fn a_link_in_the_workspace_does_not_skip_asking() {
         "old\n"
     );
 }
+
+#[test]
+fn an_edit_outside_asks_before_opening_the_file() {
+    let mut setup = setup();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let secret = elsewhere.path().join("secret.txt");
+    fs::write(&secret, "token=abc\n").unwrap();
+    let model = Scripted::new(vec![
+        vec![call(
+            "1",
+            Tool::Edit,
+            json!({"path": secret.display().to_string(), "old_string": "token=abc", "new_string": "x"}),
+        )],
+        vec![say("done")],
+    ]);
+    let mut host = Recorder {
+        answer: Some(Permit::Reject),
+        ..Recorder::default()
+    };
+    let mut conversation = prompt();
+    turn(&mut setup, &model, Mode::AcceptEdits)
+        .run(&mut conversation, &mut host)
+        .unwrap();
+    assert_eq!(host.asked, 1);
+    assert!(
+        host.lines
+            .iter()
+            .any(|line| line.starts_with("ask ") && line.contains("outside the workspace"))
+    );
+    let Item::ToolOutput { output, .. } = &conversation.items()[2] else {
+        panic!("no output");
+    };
+    assert_eq!(output, "The person declined this call.");
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "token=abc\n");
+}

@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeSet,
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -193,32 +194,47 @@ impl<M: Model> Turn<'_, M> {
             host.tool_finished(&run, &outcome);
             return outcome.output;
         }
+        // Where the call really reaches, resolved once: it decides whether to
+        // ask, the person sees it, and the tool uses it.
+        let target = tools::path_of(self.workspace, &run.args);
+        let real = target.as_deref().and_then(tools::locate);
+        let outside = target.is_some()
+            && !real
+                .as_deref()
+                .is_some_and(|path| self.workspace.contains(path));
+        if let (Some(path), Value::Object(args)) = (&real, &mut run.args) {
+            args.insert("path".into(), path.display().to_string().into());
+        }
+        // Outside the workspace it asks before even opening the file, so
+        // nothing about it reaches the model unless the person allows it.
+        let asked = outside && self.mode != Mode::Bypass;
+        if asked {
+            let shown = real.as_deref().or(target.as_deref()).map(Path::display);
+            if let Some(shown) = shown {
+                run.title = format!("{} (outside the workspace: {shown})", run.title);
+            }
+            host.tool_started(&run);
+            if let Some(output) = self.ask(tool, &run, host) {
+                return output;
+            }
+        }
         match tools::plan_change(tool, self.workspace, &run.args) {
             Some(Ok(change)) => run.change = Some(change),
             Some(Err(outcome)) => {
-                host.tool_started(&run);
+                if !asked {
+                    host.tool_started(&run);
+                }
                 host.tool_finished(&run, &outcome);
                 return outcome.output;
             }
             None => {}
         }
-        host.tool_started(&run);
-        if self.needs_permission(tool, &run) {
-            match host.permit(&run) {
-                Permit::Once => {}
-                Permit::Always => {
-                    self.allowed.insert(tool);
-                }
-                Permit::Reject => {
-                    let outcome = Outcome::failed("The person declined this call.");
-                    host.tool_finished(&run, &outcome);
-                    return outcome.output;
-                }
-                Permit::Cancelled => {
-                    let outcome = Outcome::failed("Cancelled by the person.");
-                    host.tool_finished(&run, &outcome);
-                    return outcome.output;
-                }
+        if !asked {
+            host.tool_started(&run);
+            if self.needs_permission(tool, &run)
+                && let Some(output) = self.ask(tool, &run, host)
+            {
+                return output;
             }
         }
         let outcome = tools::run(
@@ -232,21 +248,26 @@ impl<M: Model> Turn<'_, M> {
         outcome.output
     }
 
-    fn needs_permission(&self, tool: Tool, run: &ToolRun) -> bool {
-        if self.mode == Mode::Bypass {
-            return false;
-        }
-        let outside = match &run.change {
-            Some(change) => !change.inside,
-            None => tools::path_of(self.workspace, &run.args)
-                .is_some_and(|path| !self.workspace.contains(&path)),
+    /// Asks the person; `Some` with what the model reads when the call
+    /// does not go ahead.
+    fn ask(&mut self, tool: Tool, run: &ToolRun, host: &mut impl Host) -> Option<String> {
+        let declined = match host.permit(run) {
+            Permit::Once => return None,
+            Permit::Always => {
+                self.allowed.insert(tool);
+                return None;
+            }
+            Permit::Reject => "The person declined this call.",
+            Permit::Cancelled => "Cancelled by the person.",
         };
-        if outside {
-            // Anything outside the workspace, even a read, always asks,
-            // whatever was allowed.
-            return true;
-        }
-        if tool.reads_only() || self.allowed.contains(&tool) {
+        let outcome = Outcome::failed(declined);
+        host.tool_finished(run, &outcome);
+        Some(outcome.output)
+    }
+
+    /// Whether a call inside the workspace must ask first.
+    fn needs_permission(&self, tool: Tool, run: &ToolRun) -> bool {
+        if self.mode == Mode::Bypass || tool.reads_only() || self.allowed.contains(&tool) {
             return false;
         }
         !(self.mode == Mode::AcceptEdits && run.change.is_some())

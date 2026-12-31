@@ -211,7 +211,7 @@ fn a_link_out_of_the_workspace_counts_as_outside() {
     let change = plan_change(Tool::Write, &workspace, &args)
         .unwrap()
         .unwrap();
-    assert!(!change.inside);
+    assert!(!workspace.contains(&change.path));
 }
 
 #[cfg(unix)]
@@ -225,7 +225,7 @@ fn a_write_whose_path_is_relinked_after_approval_is_refused() {
     let change = plan_change(Tool::Write, &workspace, &args)
         .unwrap()
         .unwrap();
-    assert!(change.inside);
+    assert!(workspace.contains(&change.path));
     fs::remove_dir(root.join("dir")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), root.join("dir")).unwrap();
     let outcome = run(

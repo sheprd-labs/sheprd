@@ -143,8 +143,6 @@ pub struct Change {
     /// The content before, `None` for a new file.
     pub old: Option<String>,
     pub new: String,
-    /// Whether the path really was inside the workspace when planned.
-    pub inside: bool,
 }
 
 /// What a call returned.
@@ -211,7 +209,7 @@ impl Workspace {
     /// file outside it. A path whose links cannot be resolved, such as a
     /// dangling one, counts as outside.
     pub fn contains(&self, path: &Path) -> bool {
-        real(path).is_some_and(|real| real.starts_with(&self.root))
+        locate(path).is_some_and(|real| real.starts_with(&self.root))
     }
 
     /// `path` relative to the workspace when it is inside it.
@@ -224,8 +222,9 @@ impl Workspace {
 }
 
 /// Where `path` leads: its deepest existing ancestor with links resolved,
-/// followed by the parts that do not exist yet.
-fn real(path: &Path) -> Option<PathBuf> {
+/// followed by the parts that do not exist yet. `None` when a link on the
+/// way cannot be resolved, such as a dangling one.
+pub fn locate(path: &Path) -> Option<PathBuf> {
     let mut existing = path;
     let mut missing = Vec::new();
     loop {
