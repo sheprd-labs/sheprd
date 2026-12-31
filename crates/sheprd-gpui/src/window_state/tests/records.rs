@@ -641,25 +641,30 @@ fn the_most_windows_with_the_longest_texts_still_load() {
 fn a_workspace_in_a_long_folder_is_found_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("windows.json");
-    let folder = format!("/{}", "deep/".repeat(224))[..1118].to_owned();
     let workspace = |id: &str, boot: &str, folder: &str| Workspace {
         id: id.into(),
         boot: Some(boot.into()),
         folder: Some(folder.into()),
         ..Default::default()
     };
-    let mut window = record(0.);
-    assert!(window.devices.set(false, "ssh:a"));
-    let shown = workspace("w1", "one", &folder);
-    assert!(window.devices.set_workspace(false, "ssh:a", shown));
-    write(&path, &[window]).unwrap();
-    let windows = read(&path).unwrap();
-    let saved = windows[0].devices.workspace(false).unwrap();
-    let listed = [
-        workspace("w1", "two", "/web"),
-        workspace("w7", "two", &folder),
-    ];
-    assert_eq!(saved.find(&listed), Some(&listed[1]));
+    let deep = format!("/{}", "deep/".repeat(224))[..1118].to_owned();
+    // 2,807 bytes in JSON, which writes a line feed as two.
+    let line_feeds = format!("/{}abcdef", "\n".repeat(1400));
+    assert_eq!(line_feeds.len(), 1407);
+    for folder in [deep, line_feeds] {
+        let mut window = record(0.);
+        assert!(window.devices.set(false, "ssh:a"));
+        let shown = workspace("w1", "one", &folder);
+        assert!(window.devices.set_workspace(false, "ssh:a", shown));
+        write(&path, &[window]).unwrap();
+        let windows = read(&path).unwrap();
+        let saved = windows[0].devices.workspace(false).unwrap();
+        let listed = [
+            workspace("w1", "two", "/web"),
+            workspace("w7", "two", &folder),
+        ];
+        assert_eq!(saved.find(&listed), Some(&listed[1]));
+    }
 }
 
 #[test]

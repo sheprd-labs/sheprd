@@ -15,15 +15,10 @@ pub(super) const MAX_JSON_BYTES: usize = 4 * MAX_JSON_TEXT_BYTES + 2 * MAX_FOLDE
 /// The most bytes of JSON one other text takes.
 pub(super) const MAX_JSON_TEXT_BYTES: usize = 2 * MAX_TEXT_BYTES;
 
-/// Whether `text` may be kept: at most `most` bytes, and twice that in JSON,
-/// which takes two for a quote and up to six for a control character.
+/// Whether `text` may be kept: at most `most` bytes, and twice that between the
+/// quotes of the JSON the file is written in, which escapes some characters.
 fn fits_in(text: &str, most: usize) -> bool {
-    let escaped = |byte: u8| match byte {
-        b'"' | b'\\' => 2,
-        ..b' ' => 6,
-        _ => 1,
-    };
-    text.len() <= most && text.bytes().map(escaped).sum::<usize>() <= 2 * most
+    text.len() <= most && serde_json::to_vec(text).is_ok_and(|json| json.len() <= 2 * most + 2)
 }
 
 /// Whether `text`, any but a folder, may be kept.
