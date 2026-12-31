@@ -429,7 +429,13 @@ impl Registry {
                     Phase::Starting => {}
                     Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                         host.phase = Phase::Starting;
-                        if !self.start(key.clone(), target.to_owned(), host_keys, host.generation) {
+                        if !self.start(
+                            key.clone(),
+                            target.to_owned(),
+                            host_keys,
+                            host.generation,
+                            extra,
+                        ) {
                             host.phase = Phase::Direct {
                                 until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
                             };
@@ -539,7 +545,13 @@ impl Registry {
                 Phase::Starting => {}
                 Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                     host.phase = Phase::Starting;
-                    if !self.start(key.clone(), target.to_owned(), host_keys, host.generation) {
+                    if !self.start(
+                        key.clone(),
+                        target.to_owned(),
+                        host_keys,
+                        host.generation,
+                        false,
+                    ) {
                         host.phase = Phase::Direct {
                             until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
                         };
@@ -681,13 +693,16 @@ impl Registry {
 
     /// Starts `key`'s master on a thread of its own, so a waiting command can
     /// give up at its own deadline. False when no thread could be started.
-    /// The master is dropped when the host was retired since `generation`.
+    /// The master is dropped when the host was retired since `generation`, and
+    /// so is the failure of an `extra` one, asked for beside a live master: the
+    /// host's next first master must not wait out its backoff.
     fn start(
         self: &Arc<Self>,
         key: Key,
         target: String,
         host_keys: HostKeys,
         generation: u64,
+        extra: bool,
     ) -> bool {
         let registry = self.clone();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -703,9 +718,21 @@ impl Registry {
                 let mut hosts = registry.lock();
                 let host = hosts.entry(key.clone()).or_default();
                 host.targets.insert(target.clone());
-                host.extra_failed = started.is_err() && host.live() > 0;
+                let retired = host.generation != generation;
+                host.extra_failed = extra && !retired && started.is_err();
                 match started {
-                    Ok(stale) if host.generation != generation => {
+                    Err(error) if extra && retired => {
+                        tracing::info!(
+                            category = "ssh_mux",
+                            %error,
+                            total_ms = timing.total_ms,
+                            check_ms = timing.check_ms,
+                            socket_ms = timing.socket_ms,
+                            "Extra SSH master failed after its host was retired; ignoring it"
+                        );
+                        host.phase = Phase::Free;
+                    }
+                    Ok(stale) if retired => {
                         tracing::info!(
                             category = "ssh_mux",
                             total_ms = timing.total_ms,

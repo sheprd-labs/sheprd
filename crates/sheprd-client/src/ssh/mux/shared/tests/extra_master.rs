@@ -151,6 +151,29 @@ fn a_failed_extra_master_does_not_hold_back_the_hosts_next_first_one() {
 }
 
 #[test]
+fn an_extra_master_that_fails_after_the_host_is_retired_is_ignored() {
+    let (_, fixture) = fake("extra-late-failure", &refusing_extras());
+    let registry = Registry::with_sign_ins(fixture.dir.join("ssh"), IDLE, 1);
+    let streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
+    fs::write(fixture.dir.join("refuse"), "").unwrap();
+    let turn = registry.sign_ins.enter();
+    // The stream gives up, so nothing but the login itself is left waiting.
+    assert!(matches!(
+        open_briefly(&registry, Lane::Stream),
+        Open::Timeout
+    ));
+    wait_until(|| registry.lock()[&key()].queued);
+    registry.retire("devbox");
+    drop(turn);
+    wait_until(|| !matches!(registry.lock()[&key()].phase, Phase::Starting));
+    assert_eq!(fixture.starts(), 2);
+    fs::remove_file(fixture.dir.join("refuse")).unwrap();
+    let next = open_shared(&registry, Lane::Quick);
+    assert_ne!(next.socket, streams[0].socket);
+    assert_eq!(fixture.starts(), 3);
+}
+
+#[test]
 fn an_extra_masters_turn_to_sign_in_does_not_extend_a_short_commands_wait() {
     let (_, fixture) = fake("extra-turn", READY);
     let registry = Registry::with_sign_ins(fixture.dir.join("ssh"), IDLE, 1);
