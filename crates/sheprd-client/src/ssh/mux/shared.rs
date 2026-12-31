@@ -7,8 +7,8 @@ use launch::{Process, StartError, elapsed_ms, launch_timed, socket_alive, user_m
 use launch::{WATCHDOG, launch, master_args, socket_connect_alive};
 
 use super::{
-    BACKOFF, IDLE, Lane, MAX_BACKOFF, MAX_CHANNELS, MAX_RELAY_BACKOFF, MAX_STREAM_CHANNELS,
-    READY_TIMEOUT, RELAY_BACKOFF,
+    BACKOFF, IDLE, Lane, MAX_BACKOFF, MAX_CHANNELS, MAX_MASTERS, MAX_RELAY_BACKOFF,
+    MAX_STREAM_CHANNELS, READY_TIMEOUT, RELAY_BACKOFF,
     identity::{self, Key, RESOLVE_TIMEOUT, ResolveOutcome},
 };
 use crate::ssh::{HostKeys, SshFailure, calls::Origin};
@@ -87,10 +87,22 @@ struct Host {
     /// Target spellings that resolved to this identity, so `retire(target)`
     /// and `bridge_connected(target)` find it without re-running `ssh -G`.
     targets: HashSet<String>,
-    /// At most one non-retired master; retired ones only drain.
+    /// The failure in `phase` was of an extra master, started while another
+    /// was live. It holds back only further extra masters: [`sweep`] forgets
+    /// it once no live master is left, so the host's next one starts at once.
+    extra_failed: bool,
+    /// Live masters, more than one only when streams filled the earlier ones
+    /// (up to [`MAX_MASTERS`]), and retired ones, which only drain.
     masters: Vec<Master>,
     /// Its master is waiting for a turn to sign in (see [`signin`]).
     queued: bool,
+}
+
+impl Host {
+    /// Masters that still take new channels.
+    fn live(&self) -> usize {
+        self.masters.iter().filter(|m| !m.retired).count()
+    }
 }
 
 #[derive(Debug)]
@@ -295,9 +307,10 @@ impl Registry {
         )
     }
 
-    /// A channel on the canonical master for `(target, host_keys)`, starting
-    /// one if none is up and waiting for a free channel when the master is
-    /// momentarily busy rather than opening an extra un-multiplexed login.
+    /// A channel on a master for `(target, host_keys)`, starting one if none is
+    /// up. When every live master is full, `Quick` and `Bulk` wait for a free
+    /// channel rather than opening an extra login, while `Stream` starts
+    /// another master, up to [`MAX_MASTERS`].
     pub(crate) fn open_with_keys(
         self: &Arc<Self>,
         origin: Origin,
@@ -341,8 +354,10 @@ impl Registry {
             sweep(&mut hosts, now, self.idle);
             let host = hosts.entry(key.clone()).or_default();
             host.targets.insert(target.to_owned());
-            let until = budget.deadline(now, host.queued);
-            let live = host.masters.iter().filter(|m| !m.retired).count();
+            let live = host.live();
+            // Only what the starting master is for waits on its turn: other
+            // commands wait for a channel on a live one.
+            let until = budget.deadline(now, host.queued && (stream || live == 0));
             if let Some(master) = host.masters.iter_mut().find(|m| {
                 !m.retired
                     && m.channels < MAX_CHANNELS
@@ -372,8 +387,10 @@ impl Registry {
                     key,
                 });
             }
-            let has_live = live > 0;
-            if !has_live {
+            // Short commands free their channels soon, so they wait for one.
+            // Streams hold theirs for hours, so a stream needs another master.
+            let extra = stream && live > 0 && live < MAX_MASTERS;
+            if live == 0 || extra {
                 match &host.phase {
                     Phase::Direct { until } if now < *until => {
                         tracing::debug!(
@@ -416,6 +433,7 @@ impl Registry {
                             host.phase = Phase::Direct {
                                 until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
                             };
+                            host.extra_failed = extra;
                             tracing::debug!(
                                 category = "ssh_mux",
                                 ?lane,
@@ -426,6 +444,15 @@ impl Registry {
                                 "SSH shared channel unavailable; connecting directly"
                             );
                             return Open::Direct;
+                        }
+                        if extra {
+                            tracing::info!(
+                                category = "ssh_mux",
+                                ?lane,
+                                feature = %origin,
+                                masters = live,
+                                "SSH stream channels full; starting another master"
+                            );
                         }
                     }
                 }
@@ -516,6 +543,7 @@ impl Registry {
                         host.phase = Phase::Direct {
                             until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
                         };
+                        host.extra_failed = false;
                         return OpenForward::Direct;
                     }
                 }
@@ -675,6 +703,7 @@ impl Registry {
                 let mut hosts = registry.lock();
                 let host = hosts.entry(key.clone()).or_default();
                 host.targets.insert(target.clone());
+                host.extra_failed = started.is_err() && host.live() > 0;
                 match started {
                     Ok(stale) if host.generation != generation => {
                         tracing::info!(
@@ -689,7 +718,7 @@ impl Registry {
                     }
                     Ok(master) => {
                         host.masters.push(master);
-                        let masters = host.masters.iter().filter(|m| !m.retired).count();
+                        let masters = host.live();
                         tracing::info!(
                             category = "ssh_mux",
                             total_ms = timing.total_ms,
@@ -832,7 +861,8 @@ fn stop_idle(registry: &Weak<Registry>) {
 
 /// Stops masters that exited or lost their control socket, and ones with no
 /// channels or forwards that are retired or have been unused for `idle`.
-/// Forgets hosts with nothing left to remember.
+/// Forgets an extra master's failure once no live master is left, and hosts
+/// with nothing left to remember.
 fn sweep(hosts: &mut HashMap<Key, Host>, now: Instant, idle: Duration) {
     for host in hosts.values_mut() {
         host.masters.retain_mut(|master| {
@@ -847,6 +877,14 @@ fn sweep(hosts: &mut HashMap<Key, Host>, now: Instant, idle: Duration) {
                 || master.forwards > 0
                 || !(master.retired || now.duration_since(master.last_used) >= idle)
         });
+        if host.extra_failed && host.live() == 0 && !host.user_master {
+            host.extra_failed = false;
+            // A start under way reports its own outcome.
+            if !matches!(host.phase, Phase::Starting) {
+                host.phase = Phase::Free;
+                host.failures = 0;
+            }
+        }
     }
     hosts.retain(|_, host| !host.masters.is_empty() || !matches!(host.phase, Phase::Free));
 }

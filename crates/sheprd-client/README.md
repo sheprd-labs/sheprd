@@ -132,10 +132,13 @@ configuration, proxy settings, and `HostKeys` verification policy). `ssh::mux`
 starts each master on first use under a `/bin/sh` watchdog that ends it when
 this process exits, in an owner-only socket directory, and every multiplexed
 command passes that master's `ControlPath` ahead of `ControlMaster=no`. All
-`SshLane` priorities share that single master (up to 8 concurrent session
-channels under sshd's default `MaxSessions` of 10, capping long-lived `Stream`
-channels at 6 so `Quick` and `Bulk` commands keep headroom and waiting for a
-freed slot rather than opening extra logins). Stale or missing control sockets
+`SshLane` priorities share that master (up to 8 concurrent session channels
+under sshd's default `MaxSessions` of 10, capping long-lived `Stream` channels
+at 6 so `Quick` and `Bulk` commands keep headroom). When it is full, `Quick` and
+`Bulk` commands wait for a freed slot rather than opening extra logins; a
+`Stream`, whose slot may stay taken for hours, starts another master, up to 4
+per host. Each extra master is one more login, so a host that asks for a
+password or a key touch asks again when more than 6 streams are open. Stale or missing control sockets
 are evicted and replaced; failed starts back off (60 seconds to 30 minutes, or
 10 to 60 seconds for relays) without falling back to un-multiplexed logins. A
 host with a live master from the user's own `ControlPath` rides that master

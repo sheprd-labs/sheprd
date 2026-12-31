@@ -1,9 +1,10 @@
 //! Shared SSH connections for remote commands, probes, bridges, and port
 //! forwards. Each canonical SSH identity (resolved host, port, user, keys,
-//! proxy, and host-key verification policy) gets at most one foreground master
-//! started on first use and private to this process, so concurrent and repeated
-//! commands open channels over one authenticated login instead of triggering
-//! repeated FIDO/YubiKey prompts or logins.
+//! proxy, and host-key verification policy) gets one foreground master started on
+//! first use and private to this process, so concurrent and repeated commands
+//! open channels over one authenticated login instead of triggering repeated
+//! FIDO/YubiKey prompts or logins. Only long-lived streams that no longer fit
+//! start another one; see [`Lane`].
 //!
 //! Ownership. A master never outlives this process and never touches the
 //! user's own masters:
@@ -22,9 +23,14 @@ use super::{
 use std::time::{Duration, Instant};
 
 /// Priority class of a channel on a host's shared SSH master. All lanes for
-/// one canonical identity share a single authenticated master so a host never
-/// prompts for multiple logins; long-lived `Stream` channels are capped below
-/// `MAX_CHANNELS` so `Quick` and `Bulk` commands always retain headroom.
+/// one canonical identity share its authenticated masters. `Stream` channels
+/// are capped below `MAX_CHANNELS` on each, so `Quick` and `Bulk` commands
+/// retain headroom. Those commands end soon, so they wait for a free channel
+/// and never start another master beside a live one. A stream holds its channel
+/// for hours, so one that finds every live master full starts another, up to
+/// `MAX_MASTERS`. The trade-off: an extra master is one more login, so a host
+/// that asks for a password or a key touch asks again when more than
+/// `MAX_STREAM_CHANNELS` streams are open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lane {
     /// Small, latency-sensitive commands: Git reads, probes, short scripts.
@@ -36,8 +42,9 @@ pub enum Lane {
 }
 
 /// Channels open at once on one master. sshd's default `MaxSessions` is 10;
-/// staying at 8 leaves room for control requests and server overhead, and a
-/// burst beyond 8 waits for a freed channel instead of opening a fresh login.
+/// staying at 8 leaves room for control requests and server overhead. A burst of
+/// `Quick` and `Bulk` commands beyond that waits for a freed channel instead of
+/// opening a fresh login; only a `Stream` starts another master.
 #[cfg(unix)]
 const MAX_CHANNELS: usize = 8;
 
@@ -46,6 +53,12 @@ const MAX_CHANNELS: usize = 8;
 /// long-lived bridges or chat streams.
 #[cfg(unix)]
 const MAX_STREAM_CHANNELS: usize = 6;
+
+/// Live (not retired) masters one host may have at once, which bounds its
+/// logins and leaves room for 24 streams. At the limit, a stream waits for a
+/// freed channel until its deadline.
+#[cfg(unix)]
+const MAX_MASTERS: usize = 4;
 
 /// How long a master has to connect and authenticate (including a human FIDO
 /// touch). OpenSSH's `ConnectTimeout=10` still fails unreachable hosts in 10 s.
