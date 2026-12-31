@@ -2,9 +2,22 @@
 //! restart of the computer.
 use serde::{Deserialize, Serialize};
 
-/// The longest text kept of one field, so that the records of the most windows
+/// The longest text kept of one field, in bytes. Most of them come from a
+/// daemon, maybe on another computer, and the records of the most windows must
 /// always fit in the file.
-const MAX_BYTES: usize = 4096;
+const MAX_TEXT_BYTES: usize = 1024;
+
+/// The most bytes of JSON one kept text takes: [`fits`] leaves only `"` and `\`
+/// to escape, as two bytes each.
+pub(super) const MAX_JSON_TEXT_BYTES: usize = 2 * MAX_TEXT_BYTES;
+/// How many texts a [`Workspace`] has.
+pub(super) const TEXTS: usize = 5;
+
+/// Whether `text` may be kept. A control character takes six bytes in JSON, and
+/// no name or ID needs one.
+pub(super) fn fits(text: &str) -> bool {
+    text.len() <= MAX_TEXT_BYTES && !text.contains(char::is_control)
+}
 
 /// A workspace as a window last showed it.
 ///
@@ -28,14 +41,19 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// Without the texts too long to keep; the ID alone still finds it.
-    pub(super) fn bounded(mut self) -> Self {
-        self.folder.take_if(|folder| folder.len() > MAX_BYTES);
-        self.branch.take_if(|branch| branch.len() > MAX_BYTES);
-        if self.name.len() > MAX_BYTES {
+    /// Without the texts that do not [fit](fits). `None` when the ID or the
+    /// process does not: cut short, or without its process, the ID could be
+    /// another workspace's.
+    pub(super) fn bounded(mut self) -> Option<Self> {
+        if !fits(&self.id) || !self.boot.as_deref().is_none_or(fits) {
+            return None;
+        }
+        self.folder.take_if(|folder| !fits(folder));
+        self.branch.take_if(|branch| !fits(branch));
+        if !fits(&self.name) {
             self.name.clear();
         }
-        self
+        Some(self)
     }
 
     /// Which of `listed`, all of the backend this one is of, it now is.
@@ -67,6 +85,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::Workspace;
 
     fn of(id: &str, boot: Option<&str>, folder: &str, name: &str) -> Workspace {
@@ -153,12 +172,24 @@ mod tests {
 
     #[test]
     fn texts_too_long_to_keep_are_left_out() {
-        let long = "x".repeat(super::MAX_BYTES + 1);
-        let mut workspace = of("w1", None, &long, &long);
-        workspace.branch = Some(long);
-        let bounded = workspace.bounded();
-        assert_eq!(bounded.id, "w1");
-        assert_eq!((bounded.folder, bounded.branch), (None, None));
-        assert!(bounded.name.is_empty());
+        for unfit in ["x".repeat(super::MAX_TEXT_BYTES + 1), "a\nb".into()] {
+            let mut workspace = of("w1", None, &unfit, &unfit);
+            workspace.branch = Some(unfit);
+            let bounded = workspace.bounded().unwrap();
+            assert_eq!(bounded.id, "w1");
+            assert_eq!((bounded.folder, bounded.branch), (None, None));
+            assert!(bounded.name.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_id_or_process_too_long_to_keep_is_no_workspace() {
+        let most = "x".repeat(super::MAX_TEXT_BYTES);
+        let longer = format!("{most}x");
+        let workspace = of(&most, Some(&most), "/api", "api");
+        assert_eq!(workspace.clone().bounded(), Some(workspace));
+        assert_eq!(of(&longer, None, "/api", "api").bounded(), None);
+        assert_eq!(of("w1", Some(&longer), "/api", "api").bounded(), None);
+        assert_eq!(of("w\n1", None, "/api", "api").bounded(), None);
     }
 }

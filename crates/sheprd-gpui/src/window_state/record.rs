@@ -1,6 +1,6 @@
 //! What is kept of one main window: its place, whether it fills its screen,
 //! and the device and the workspace it is on.
-use super::workspace::Workspace;
+use super::workspace::{MAX_JSON_TEXT_BYTES, TEXTS, Workspace, fits};
 use gpui::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "moonframe")]
@@ -81,6 +81,10 @@ pub(super) fn fills(live: Size<Pixels>, visible: Size<Pixels>) -> bool {
     live.width >= visible.width * 0.9 && live.height >= visible.height * 0.9
 }
 
+/// The most bytes of JSON one [`Record`] takes: for each kind of launch a
+/// device and a workspace, and 512 for the place, the state and the keys.
+pub(super) const MAX_RECORD_BYTES: usize = 2 * (1 + TEXTS) * MAX_JSON_TEXT_BYTES + 512;
+
 /// What is kept of one main window, one entry of the file.
 ///
 /// The first entry is the main window's, also when a host's window is the main
@@ -143,6 +147,18 @@ impl Devices {
         }
     }
 
+    /// Without what is too long to keep, as in a file written otherwise. A
+    /// workspace goes with its device.
+    pub(super) fn bounded(mut self) -> Self {
+        for development in [false, true] {
+            let (device, workspace) = self.of_launch(development);
+            device.take_if(|device| !fits(device));
+            let kept = workspace.take().filter(|_| device.is_some());
+            *workspace = kept.and_then(Workspace::bounded);
+        }
+        self
+    }
+
     fn of_launch(&mut self, development: bool) -> (&mut Option<String>, &mut Option<Workspace>) {
         if development {
             (&mut self.dev_device, &mut self.dev_workspace)
@@ -151,19 +167,22 @@ impl Devices {
         }
     }
 
-    /// Whether that changed the device. Its workspace goes with the old one.
+    /// Whether that changed the device. Its workspace goes with the old one. An
+    /// ID too long to keep leaves none, as in a new window.
     pub(super) fn set(&mut self, development: bool, device: &str) -> bool {
         let (kept, workspace) = self.of_launch(development);
-        if kept.as_deref() == Some(device) {
+        let device = Some(device).filter(|device| fits(device));
+        if kept.as_deref() == device {
             return false;
         }
-        *kept = Some(device.to_owned());
+        *kept = device.map(str::to_owned);
         *workspace = None;
         true
     }
 
     /// Whether that changed the workspace. One on another device than the
-    /// recorded one is not taken.
+    /// recorded one is not taken, and one whose ID is too long to keep leaves
+    /// none.
     pub(super) fn set_workspace(
         &mut self,
         development: bool,
@@ -171,7 +190,7 @@ impl Devices {
         shown: Workspace,
     ) -> bool {
         let (kept, workspace) = self.of_launch(development);
-        let shown = Some(shown.bounded());
+        let shown = shown.bounded();
         if kept.as_deref() != Some(device) || *workspace == shown {
             return false;
         }

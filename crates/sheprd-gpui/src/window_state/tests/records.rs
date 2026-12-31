@@ -596,3 +596,95 @@ fn a_dev_launch_keeps_its_own_device_in_the_same_file() {
     assert_eq!(kept[0].devices.get(false), Some("local"));
     assert_eq!(kept[0].devices.get(true), Some("ssh:dev"));
 }
+
+/// The largest file the app can write, of texts that JSON doubles.
+#[test]
+fn the_most_windows_with_the_longest_texts_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let most = "\"".repeat(1024);
+    let workspace = || Workspace {
+        id: most.clone(),
+        boot: Some(most.clone()),
+        folder: Some(most.clone()),
+        branch: Some(most.clone()),
+        name: most.clone(),
+    };
+    let mut devices = Devices::default();
+    for development in [false, true] {
+        assert!(devices.set(development, &most));
+        assert!(devices.set_workspace(development, &most, workspace()));
+    }
+    let record = Record {
+        place: Geometry {
+            x: -1.175_494_4e-38,
+            y: -1.175_494_4e-38,
+            width: 1.175_494_4e-38,
+            height: 1.175_494_4e-38,
+            display: Some(Uuid::from_u128(u128::MAX)),
+        },
+        state: State::Fullscreen,
+        devices,
+    };
+    let windows = vec![record; MAX_WINDOWS];
+    write(&path, &windows).unwrap();
+    let size = fs::metadata(&path).unwrap().len();
+    println!("worst case {size} of {MAX_FILE_BYTES} bytes");
+    assert!(size <= MAX_FILE_BYTES);
+    // Nor is the limit much more than that.
+    assert!(MAX_FILE_BYTES - size < MAX_FILE_BYTES / 50);
+    assert_eq!(read(&path).unwrap(), windows);
+}
+
+#[test]
+fn a_text_too_long_to_keep_costs_no_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let long = "x".repeat(1025);
+    let place = serde_json::json!({"x": 0, "y": 50, "width": 900, "height": 700});
+    let with = |device: &str, id: &str, boot: &str| {
+        let mut record = place.clone();
+        record["device"] = device.into();
+        record["workspace"] = serde_json::json!({"id": id, "boot": boot});
+        record
+    };
+    let file = [
+        with("ssh:a", &long, "one"),
+        with("ssh:a", "w1", &long),
+        with(&long, "w1", "one"),
+        with("ssh:a", "w1", "one"),
+    ];
+    fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let windows = read(&path).unwrap();
+    let kept: Vec<_> = windows
+        .iter()
+        .map(|record| {
+            let workspace = record.devices.workspace(false);
+            (record.devices.get(false), workspace.map(|w| w.id.as_str()))
+        })
+        .collect();
+    let a = Some("ssh:a");
+    assert_eq!(kept, [(a, None), (a, None), (None, None), (a, Some("w1"))]);
+}
+
+#[test]
+fn an_id_too_long_to_keep_replaces_the_one_before_it_by_none() {
+    let long = "x".repeat(1025);
+    let workspace = |id: &str, boot: &str| Workspace {
+        id: id.into(),
+        boot: Some(boot.into()),
+        ..Default::default()
+    };
+    for unfit in [workspace(&long, "one"), workspace("w2", &long)] {
+        let mut devices = Devices::default();
+        assert!(devices.set(false, "ssh:a"));
+        assert!(devices.set_workspace(false, "ssh:a", workspace("w1", "one")));
+        assert!(devices.set_workspace(false, "ssh:a", unfit.clone()));
+        assert_eq!(devices.workspace(false), None);
+        // Nothing to save again at the next poll.
+        assert!(!devices.set_workspace(false, "ssh:a", unfit));
+        assert!(devices.set(false, &long));
+        assert_eq!(devices.get(false), None);
+        assert!(!devices.set(false, &long));
+    }
+}

@@ -22,20 +22,24 @@ use record::Hosted;
 #[cfg(feature = "moonframe")]
 pub(crate) use record::hosted_full_screen;
 pub(crate) use record::{Devices, Record};
-use record::{Geometry, State, fills, fit, saved_display};
+use record::{Geometry, MAX_RECORD_BYTES, State, fills, fit, saved_display};
 pub(crate) use workspace::Workspace;
 
 const MAX_WINDOWS: usize = 64;
-/// Room for the most windows, each with the longest texts of its two workspaces.
-const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// Room for the most windows, each with a comma, and the brackets around them
+/// with the final newline.
+const MAX_FILE_BYTES: u64 = (MAX_WINDOWS * (MAX_RECORD_BYTES + 1) + 3) as u64;
 
 fn read(path: &Path) -> crate::Result<Vec<Record>> {
     let Some(bytes) = state_file::read(path, MAX_FILE_BYTES)? else {
         return Ok(Vec::new());
     };
-    let windows: Vec<Record> = serde_json::from_slice(&bytes)?;
+    let mut windows: Vec<Record> = serde_json::from_slice(&bytes)?;
     if windows.len() > MAX_WINDOWS || windows.iter().any(|record| !record.place.valid()) {
         return Err(crate::Error::InvalidWindowState);
+    }
+    for record in &mut windows {
+        record.devices = std::mem::take(&mut record.devices).bounded();
     }
     Ok(windows)
 }
