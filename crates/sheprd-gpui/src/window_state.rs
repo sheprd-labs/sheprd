@@ -188,7 +188,7 @@ impl WindowState {
     }
 
     /// The ID of the workspace in each record, in the order of the file.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn workspaces(development: bool, cx: &App) -> Vec<Option<String>> {
         let state = cx.global::<Self>();
         let live = state.live.iter().map(|live| &live.record);
