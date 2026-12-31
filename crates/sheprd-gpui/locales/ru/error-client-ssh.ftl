@@ -50,4 +50,4 @@ error-client-ssh-ban-reason-probe = соединения, удержанные �
 # $error — слова самой системы.
 error-client-ssh-local-start-directory = не удалось создать каталог управляющего сокета: { $error }
 error-client-ssh-local-start-spawn = не удалось запустить ssh: { $error }
-error-client-ssh-local-start-unsupported = его OpenSSH не поддерживает общие соединения
+error-client-ssh-local-start-unsupported = ssh отклонил параметр конфигурации при запуске общего соединения

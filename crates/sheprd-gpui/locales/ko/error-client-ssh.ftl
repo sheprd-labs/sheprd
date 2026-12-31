@@ -34,4 +34,4 @@ error-client-ssh-ban-reason-probe = 요청 없이 연결 유지
 # 호스트에 묻기 전에 이 컴퓨터에서 SSH 연결을 시작하지 못한 이유입니다. $error는 시스템이 알린 내용입니다.
 error-client-ssh-local-start-directory = 제어 소켓 디렉터리를 만들지 못했습니다: { $error }
 error-client-ssh-local-start-spawn = ssh를 실행하지 못했습니다: { $error }
-error-client-ssh-local-start-unsupported = 이 컴퓨터의 OpenSSH는 공유 연결을 지원하지 않습니다
+error-client-ssh-local-start-unsupported = 공유 연결을 시작하는 중에 ssh가 설정 옵션을 거부했습니다

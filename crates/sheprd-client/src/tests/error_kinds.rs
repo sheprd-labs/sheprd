@@ -81,6 +81,9 @@ fn ssh_errors_keep_kind_and_text() {
         cause = source;
     }
     assert_eq!(cause.to_string(), "no processes");
+    // An unrelated bad option reads the same to us, so the text names only that.
+    let unsupported = SshFailure::NotStarted(ssh::LocalStart::Unsupported);
+    assert!(unsupported.to_string().contains("configuration option"));
     // The address the user is shown is not part of what a log sees.
     assert!(!format!("{:?}", cases[2].0).contains("c2e8ee2fe1cf"));
 }

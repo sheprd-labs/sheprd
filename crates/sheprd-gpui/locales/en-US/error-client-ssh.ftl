@@ -50,4 +50,4 @@ error-client-ssh-ban-reason-probe = connections held open without a request
 # $error is the system's own words.
 error-client-ssh-local-start-directory = the control socket directory could not be created: { $error }
 error-client-ssh-local-start-spawn = ssh could not be run: { $error }
-error-client-ssh-local-start-unsupported = its OpenSSH does not support shared connections
+error-client-ssh-local-start-unsupported = ssh rejected a configuration option while starting a shared connection

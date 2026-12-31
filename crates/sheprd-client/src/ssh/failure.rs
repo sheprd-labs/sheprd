@@ -76,8 +76,9 @@ pub enum LocalStart {
     /// The process, or the thread that watches it.
     #[error("ssh could not be run: {0}")]
     Spawn(#[source] Arc<io::Error>),
-    /// OpenSSH rejected an option a shared connection needs.
-    #[error("its OpenSSH does not support shared connections")]
+    /// OpenSSH rejected a configuration option; an old OpenSSH rejects one
+    /// that a shared connection needs.
+    #[error("ssh rejected a configuration option while starting a shared connection")]
     Unsupported,
 }
 
