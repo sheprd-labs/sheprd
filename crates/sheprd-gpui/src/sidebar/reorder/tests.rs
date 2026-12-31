@@ -1,6 +1,7 @@
 use super::*;
 use sheprd_session::{Keeper, Worktree};
 
+mod flat_drop;
 mod folder_drop;
 mod host_drop;
 mod keepers;

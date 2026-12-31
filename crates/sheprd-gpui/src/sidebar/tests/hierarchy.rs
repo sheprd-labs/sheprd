@@ -418,6 +418,7 @@ fn automatic_folder_groups_can_be_turned_off() {
     let off = crate::config::WorkspaceGroups {
         roots: Vec::new(),
         automatic: false,
+        ..Default::default()
     };
     assert_eq!(
         super::super::visible_workspace_entries(&workspaces, &Default::default(), &off),
@@ -426,6 +427,7 @@ fn automatic_folder_groups_can_be_turned_off() {
     let listed = crate::config::WorkspaceGroups {
         roots: vec!["/hub".into()],
         automatic: false,
+        ..Default::default()
     };
     assert_eq!(
         super::super::visible_workspace_entries(&workspaces, &Default::default(), &listed)[0].2,

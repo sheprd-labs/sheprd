@@ -30,6 +30,7 @@ const STATUSES: [AgentStatus; 5] = [
 
 mod agent_order;
 mod change_counts;
+mod flat_workspaces;
 mod hierarchy;
 mod host_mark;
 mod linked_spaces;

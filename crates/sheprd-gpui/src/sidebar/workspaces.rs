@@ -328,6 +328,11 @@ pub(super) fn visible_workspace_rows(
     collapsed: &HashSet<String>,
     workspace_groups: &WorkspaceGroups,
 ) -> Vec<(usize, u8, Option<String>)> {
+    if workspace_groups.flat {
+        return (0..workspaces.len())
+            .map(|index| (index, 0, None))
+            .collect();
+    }
     let shared = SharedCheckouts::of(workspaces);
     let grouped = grouped_keys(workspaces, &shared);
     // The repository key a parent workspace folds, when it heads a group.
@@ -634,6 +639,7 @@ pub(crate) fn label_of<'a>(
 /// it per row would multiply that walk by the row count.
 pub(super) struct FolderStatuses {
     heads: HashMap<String, AgentStatus>,
+    flat: bool,
 }
 
 impl FolderStatuses {
@@ -671,7 +677,10 @@ impl FolderStatuses {
         } else {
             HashMap::new()
         };
-        Self { heads }
+        Self {
+            heads,
+            flat: workspace_groups.flat,
+        }
     }
 
     fn head_status(&self, workspace: &Workspace) -> Option<AgentStatus> {
@@ -685,6 +694,9 @@ pub(super) fn displayed_workspace_status(
     collapsed: &HashSet<String>,
     folders: &FolderStatuses,
 ) -> AgentStatus {
+    if folders.flat {
+        return workspace.status;
+    }
     let worktree_status = workspace
         .worktree
         .as_ref()

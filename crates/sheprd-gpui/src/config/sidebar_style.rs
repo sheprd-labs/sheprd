@@ -198,8 +198,8 @@ impl<'de> Deserialize<'de> for MergeHosts {
     }
 }
 
-/// Which open folders head a foldable group of the projects opened directly
-/// beneath them on disk.
+/// How the sidebar nests workspaces: which open folders head a foldable group
+/// of the projects opened directly beneath them on disk, or none at all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceGroups {
     /// `workspace_groups`: folders that always group their direct children.
@@ -208,6 +208,9 @@ pub struct WorkspaceGroups {
     /// two Git projects, or two `<folder>_` names, are open beneath them.
     /// On unless turned off; listed roots group either way.
     pub automatic: bool,
+    /// `flat_workspaces`: list every workspace at the top level, whatever
+    /// folder or repository it is in. Off unless turned on.
+    pub flat: bool,
 }
 
 impl Default for WorkspaceGroups {
@@ -215,6 +218,7 @@ impl Default for WorkspaceGroups {
         Self {
             roots: Vec::new(),
             automatic: true,
+            flat: false,
         }
     }
 }
@@ -316,6 +320,7 @@ pub(super) struct SidebarSettings {
     pub(super) merge_hosts: Option<MergeHosts>,
     pub(super) workspace_groups: Vec<String>,
     pub(super) auto_workspace_groups: Option<bool>,
+    pub(super) flat_workspaces: bool,
     pub(super) activity_bar: Option<bool>,
     pub(super) automations: Option<bool>,
     pub(super) ports_count: Option<bool>,
@@ -364,6 +369,7 @@ impl SidebarSettings {
                     .filter(|root| !root.is_empty())
                     .collect(),
                 automatic: self.auto_workspace_groups.unwrap_or(true),
+                flat: self.flat_workspaces,
             },
             overrides: self.overrides,
             select: self.select,
@@ -421,6 +427,7 @@ impl<'de> Deserialize<'de> for SidebarSettings {
                         "auto_workspace_groups" => {
                             settings.auto_workspace_groups = Some(map.next_value()?);
                         }
+                        "flat_workspaces" => settings.flat_workspaces = map.next_value()?,
                         _ => {
                             map.next_value::<serde::de::IgnoredAny>()?;
                         }
