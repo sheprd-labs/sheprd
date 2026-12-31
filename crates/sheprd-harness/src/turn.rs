@@ -203,10 +203,23 @@ impl<M: Model> Turn<'_, M> {
                 .as_deref()
                 .is_some_and(|path| self.workspace.contains(path));
         if let (Some(path), Value::Object(args)) = (&real, &mut run.args) {
-            args.insert("path".into(), path.display().to_string().into());
+            // The tool gets exactly the path checked, never a lossy copy.
+            let Some(path) = path.to_str() else {
+                let outcome = Outcome::failed("The path is not valid UTF-8.");
+                host.tool_started(&run);
+                host.tool_finished(&run, &outcome);
+                return outcome.output;
+            };
+            args.insert("path".into(), path.into());
         }
-        // Outside the workspace it asks before even opening the file, so
-        // nothing about it reaches the model unless the person allows it.
+        // The change is worked out first so the person sees its diff when
+        // asked; why it cannot be made reaches the model only after that.
+        let planned = tools::plan_change(tool, self.workspace, &run.args);
+        if let Some(Ok(change)) = &planned {
+            run.change = Some(change.clone());
+        }
+        // Outside the workspace it always asks, before the model learns
+        // anything about the file.
         let asked = outside && self.mode != Mode::Bypass;
         if asked {
             let shown = real.as_deref().or(target.as_deref()).map(Path::display);
@@ -218,16 +231,12 @@ impl<M: Model> Turn<'_, M> {
                 return output;
             }
         }
-        match tools::plan_change(tool, self.workspace, &run.args) {
-            Some(Ok(change)) => run.change = Some(change),
-            Some(Err(outcome)) => {
-                if !asked {
-                    host.tool_started(&run);
-                }
-                host.tool_finished(&run, &outcome);
-                return outcome.output;
+        if let Some(Err(outcome)) = planned {
+            if !asked {
+                host.tool_started(&run);
             }
-            None => {}
+            host.tool_finished(&run, &outcome);
+            return outcome.output;
         }
         if !asked {
             host.tool_started(&run);

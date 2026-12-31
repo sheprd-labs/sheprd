@@ -70,6 +70,8 @@ fn say(text: &str) -> Value {
 #[derive(Default)]
 struct Recorder {
     lines: Vec<String>,
+    /// The old text of each change shown when asking.
+    diffs: Vec<String>,
     answer: Option<Permit>,
     asked: usize,
 }
@@ -85,6 +87,9 @@ impl Host for Recorder {
     }
     fn permit(&mut self, run: &ToolRun) -> Permit {
         self.asked += 1;
+        if let Some(change) = &run.change {
+            self.diffs.push(change.old.clone().unwrap_or_default());
+        }
         self.lines.push(format!("ask {}", run.title));
         self.answer.unwrap_or(Permit::Once)
     }
