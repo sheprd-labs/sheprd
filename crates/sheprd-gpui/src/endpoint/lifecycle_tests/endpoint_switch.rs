@@ -738,6 +738,35 @@ fn a_saved_device_with_only_tmux_is_asked_and_shown(cx: &mut gpui::TestAppContex
     }
 }
 
+/// herdr-core already says that the device is online.
+#[cfg(feature = "tmux")]
+#[gpui::test]
+fn the_tmux_of_a_device_with_herdr_core_is_not_asked(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some(LOCAL)], cx);
+    let (view, _servers, window) = open_saved(cx);
+    let core = tempfile::tempdir_in("/tmp").unwrap();
+    start_without_herdr_1(&view, || Err(crate::core_terminals::Error::NotRemote), cx);
+    let asked = tmux_on_a(&view, true, cx);
+    view.update(cx, |view, cx| {
+        view.endpoints[1].outage = Some("refused".into());
+        let host = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        view.connect_refusing_core_for_test(&host, core.path());
+        view.choose_endpoint("ssh:a", cx);
+        assert!(view.switch_endpoint("ssh:a", cx));
+    });
+    // Longer than the time between two reads of a tmux that answers.
+    let end = Instant::now() + Duration::from_millis(2_500);
+    while Instant::now() < end {
+        tick(&view, window, cx);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.endpoint_status(1)),
+            "online"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
 /// The next look comes only after the first one's wait, as each opens a
 /// connection to the host.
 #[cfg(feature = "tmux")]

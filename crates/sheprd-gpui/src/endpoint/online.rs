@@ -57,6 +57,15 @@ impl SheprdWindow {
         endpoint.status_label_with(self.live_at(index), self.endpoint_online(index))
     }
 
+    /// Whether `host` is online by another backend than its Herdr 1 and tmux.
+    pub(crate) fn answers_beside_tmux(&self, host: &Host) -> bool {
+        self.core_terminals.answers_without_tmux(host)
+            || self.endpoints.iter().enumerate().any(|(index, endpoint)| {
+                backend_host(endpoint).as_ref() == Some(host)
+                    && self.chat_attached_on(index, endpoint, host)
+            })
+    }
+
     fn chat_attached_on(&self, index: usize, endpoint: &Endpoint, host: &Host) -> bool {
         let selected = index == self.selected_endpoint;
         self.chats.panes().any(|pane| {

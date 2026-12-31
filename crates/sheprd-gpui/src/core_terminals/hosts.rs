@@ -163,14 +163,16 @@ impl CoreTerminals {
 
     /// Whether `host`'s core is connected now.
     pub(crate) fn answers(&self, host: &Host) -> bool {
+        self.answers_without_tmux(host) || self.infos_of(host).is_some_and(Infos::tmux_available)
+    }
+
+    /// Whether another backend than tmux answers on `host` now.
+    pub(crate) fn answers_without_tmux(&self, host: &Host) -> bool {
         #[cfg(feature = "rex")]
         let rex = self.infos_of(host).is_some_and(Infos::rex_available);
         #[cfg(not(feature = "rex"))]
         let rex = false;
-        self.backend_of(host).is_some()
-            || self.sheprd_backend_of(host).is_some()
-            || self.infos_of(host).is_some_and(Infos::tmux_available)
-            || rex
+        self.backend_of(host).is_some() || self.sheprd_backend_of(host).is_some() || rex
     }
 
     /// What `host`'s backend last reported of `terminal`, while it answers. A
@@ -730,8 +732,11 @@ impl SheprdWindow {
         }
         // Its tmux is looked for too, as any backend may be the only one there,
         // and still while the device is shown: it is online as long as its tmux
-        // answers, also with no tmux tab open.
-        let sought = awaited.or_else(|| self.shown_host_without_herdr_1());
+        // answers, also with no tmux tab open. Where another backend answers,
+        // the device is online without that look.
+        let sought = awaited
+            .or_else(|| self.shown_host_without_herdr_1())
+            .filter(|host| !self.answers_beside_tmux(host));
         if let Some(host) = &sought {
             // The result needs an entry of the host, which this makes.
             self.core_hub(host);
