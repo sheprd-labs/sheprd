@@ -741,6 +741,11 @@ impl Registry {
                 host.targets.insert(target.clone());
                 let retired = host.generation != generation;
                 host.extra_failed = extra && !retired && started.is_err();
+                if extra && retired {
+                    // Failures of earlier extra masters end with the retired
+                    // masters: the next first one starts with a fresh count.
+                    host.failures = 0;
+                }
                 match started {
                     Err(error) if extra && retired => {
                         tracing::info!(

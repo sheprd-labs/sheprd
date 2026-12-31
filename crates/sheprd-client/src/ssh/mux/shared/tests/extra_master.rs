@@ -215,6 +215,44 @@ fn an_extra_master_that_fails_after_the_host_is_retired_is_ignored() {
 }
 
 #[test]
+fn a_first_master_after_a_retired_extra_retry_starts_with_a_fresh_failure_count() {
+    let (_, fixture) = fake("extra-fresh-count", &refusing_extras());
+    let registry = Registry::with_sign_ins(fixture.dir.join("ssh"), IDLE, 1);
+    let _streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
+    fs::write(fixture.dir.join("refuse"), DENIED).unwrap();
+    assert!(matches!(open(&registry, Lane::Stream), Open::Refused(_)));
+    {
+        let mut hosts = registry.lock();
+        let host = hosts.get_mut(&key()).unwrap();
+        assert_eq!(host.failures, 1);
+        // Let the extra master be tried again at once.
+        host.phase = Phase::Failed {
+            until: Instant::now(),
+            failure: None,
+        };
+    }
+    let turn = registry.sign_ins.enter();
+    assert!(matches!(
+        open_briefly(&registry, Lane::Stream),
+        Open::Timeout
+    ));
+    wait_until(|| registry.lock()[&key()].queued);
+    registry.retire("devbox");
+    drop(turn);
+    wait_until(|| !matches!(registry.lock()[&key()].phase, Phase::Starting));
+    assert_eq!(fixture.starts(), 3);
+    // The next first master fails once, so it waits the first step only.
+    assert!(matches!(open(&registry, Lane::Quick), Open::Refused(_)));
+    assert_eq!(fixture.starts(), 4);
+    let Phase::Failed { until, .. } = registry.lock()[&key()].phase else {
+        panic!("not backing off");
+    };
+    let left = until.saturating_duration_since(Instant::now());
+    assert!(left <= backoff(1), "waits {left:?}");
+    assert!(left > backoff(1) - WAIT, "waits {left:?}");
+}
+
+#[test]
 fn an_extra_masters_turn_to_sign_in_does_not_extend_a_short_commands_wait() {
     let (_, fixture) = fake("extra-turn", READY);
     let registry = Registry::with_sign_ins(fixture.dir.join("ssh"), IDLE, 1);
