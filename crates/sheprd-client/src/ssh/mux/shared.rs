@@ -37,13 +37,15 @@ pub(crate) enum Open {
     Shared(Channel),
     /// The user's own `ControlMaster` is alive; a direct command rides it.
     UserMaster,
-    /// Local OpenSSH cannot run a foreground master; caller connects directly.
+    /// This computer could not start the host's first master, as when local
+    /// OpenSSH cannot run a foreground one; caller connects directly.
     Direct,
     /// Master failed to connect or authenticate with a classified SSH error.
     Refused(SshFailure),
     /// Caller cancelled while waiting for the master or a free channel slot.
     Cancelled,
-    /// Caller's deadline passed while waiting for the master or a free slot.
+    /// Caller's deadline passed while waiting for the master or a free slot, or
+    /// the last start timed out or could not add an extra master.
     Timeout,
 }
 
@@ -102,6 +104,22 @@ impl Host {
     /// Masters that still take new channels.
     fn live(&self) -> usize {
         self.masters.iter().filter(|m| !m.retired).count()
+    }
+
+    /// This computer could not start a master. Without a first one, commands
+    /// connect directly until `until`. Without an `extra` one, streams wait
+    /// that long to ask again: each connecting directly would be a login of
+    /// its own, the burst that sharing masters prevents.
+    fn failed_locally(&mut self, extra: bool, until: Instant) {
+        self.extra_failed = extra;
+        self.phase = if extra {
+            Phase::Failed {
+                until,
+                failure: None,
+            }
+        } else {
+            Phase::Direct { until }
+        };
     }
 }
 
@@ -436,10 +454,10 @@ impl Registry {
                             host.generation,
                             extra,
                         ) {
-                            host.phase = Phase::Direct {
-                                until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                            };
-                            host.extra_failed = extra;
+                            host.failed_locally(
+                                extra,
+                                now + if relay { RELAY_BACKOFF } else { BACKOFF },
+                            );
                             tracing::debug!(
                                 category = "ssh_mux",
                                 ?lane,
@@ -447,9 +465,10 @@ impl Registry {
                                 reason = "spawn_failed",
                                 wait_ms = elapsed_ms(asked),
                                 resolve_ms,
-                                "SSH shared channel unavailable; connecting directly"
+                                extra,
+                                "SSH shared channel unavailable; no master could be started"
                             );
-                            return Open::Direct;
+                            return if extra { Open::Timeout } else { Open::Direct };
                         }
                         if extra {
                             tracing::info!(
@@ -552,10 +571,10 @@ impl Registry {
                         host.generation,
                         false,
                     ) {
-                        host.phase = Phase::Direct {
-                            until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                        };
-                        host.extra_failed = false;
+                        host.failed_locally(
+                            false,
+                            now + if relay { RELAY_BACKOFF } else { BACKOFF },
+                        );
                         return OpenForward::Direct;
                     }
                 }
@@ -786,11 +805,11 @@ impl Registry {
                             check_ms = timing.check_ms,
                             socket_ms = timing.socket_ms,
                             failures = host.failures,
-                            "SSH master unsupported locally; connecting directly"
+                            extra,
+                            "SSH master could not start locally"
                         );
-                        host.phase = Phase::Direct {
-                            until: Instant::now() + backoff_for(&target, host.failures),
-                        };
+                        let until = Instant::now() + backoff_for(&target, host.failures);
+                        host.failed_locally(extra, until);
                     }
                     Err(StartError::Refused(failure)) => {
                         host.user_master = false;

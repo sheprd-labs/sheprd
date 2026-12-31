@@ -5,12 +5,19 @@ use crate::ssh::mux::Wait;
 /// Long enough for a fake master to start and be used, had one been wanted.
 const SHORT: Duration = Duration::from_millis(300);
 
-/// Lets the first master up and refuses every later one while `refuse` exists.
+/// What a host that refuses the login prints.
+const DENIED: &str = "Permission denied (publickey).\n";
+/// What OpenSSH prints when it cannot run a foreground master, which fails
+/// the start on this computer, before any login.
+const UNSUPPORTED: &str =
+    "command-line line 0: Bad configuration option: forkafterauthentication\n";
+
+/// Lets masters up, but while `refuse` exists fails each with its text.
 fn refusing_extras() -> String {
     format!(
         r#"root=${{pid%/*}}
 if [ -f "$root/refuse" ]; then
-    printf 'Permission denied (publickey).\n' >&2; exit 255
+    cat "$root/refuse" >&2; exit 255
 fi
 {READY}"#
     )
@@ -108,7 +115,7 @@ fn streams_waiting_together_share_one_extra_master() {
 fn a_failed_extra_master_leaves_the_first_one_working() {
     let (registry, fixture) = fake("extra-refused", &refusing_extras());
     let streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
-    fs::write(fixture.dir.join("refuse"), "").unwrap();
+    fs::write(fixture.dir.join("refuse"), DENIED).unwrap();
     // The stream gets the refusal, and the next one waits out the backoff.
     for _ in 0..2 {
         assert!(matches!(
@@ -139,7 +146,7 @@ fn a_failed_extra_master_leaves_the_first_one_working() {
 fn a_failed_extra_master_does_not_hold_back_the_hosts_next_first_one() {
     let (registry, fixture) = fake("extra-forgotten", &refusing_extras());
     let streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
-    fs::write(fixture.dir.join("refuse"), "").unwrap();
+    fs::write(fixture.dir.join("refuse"), DENIED).unwrap();
     assert!(matches!(open(&registry, Lane::Stream), Open::Refused(_)));
     fs::remove_file(fixture.dir.join("refuse")).unwrap();
     // With no live master left, commands dial again instead of being refused
@@ -151,11 +158,41 @@ fn a_failed_extra_master_does_not_hold_back_the_hosts_next_first_one() {
 }
 
 #[test]
+fn streams_never_connect_directly_when_an_extra_master_cannot_start_locally() {
+    let (registry, fixture) = fake("extra-local", &format!("sleep 0.3; {}", refusing_extras()));
+    let streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
+    fs::write(fixture.dir.join("refuse"), UNSUPPORTED).unwrap();
+    let asked = Instant::now();
+    let waiting: Vec<Open> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| open(&registry, Lane::Stream)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    // They share the one failure, without waiting for their deadlines.
+    assert!(
+        waiting.iter().all(|open| matches!(open, Open::Timeout)),
+        "{waiting:?}"
+    );
+    assert!(asked.elapsed() < WAIT / 2);
+    assert_eq!(fixture.starts(), 2);
+    assert_eq!(
+        open_shared(&registry, Lane::Quick).socket,
+        streams[0].socket
+    );
+    // With no live master left, the next start is a first one, which keeps
+    // its direct fallback.
+    registry.retire("devbox");
+    assert!(matches!(open(&registry, Lane::Stream), Open::Direct));
+    assert_eq!(fixture.starts(), 3);
+}
+
+#[test]
 fn an_extra_master_that_fails_after_the_host_is_retired_is_ignored() {
     let (_, fixture) = fake("extra-late-failure", &refusing_extras());
     let registry = Registry::with_sign_ins(fixture.dir.join("ssh"), IDLE, 1);
     let streams = hold(&registry, Lane::Stream, MAX_STREAM_CHANNELS);
-    fs::write(fixture.dir.join("refuse"), "").unwrap();
+    fs::write(fixture.dir.join("refuse"), DENIED).unwrap();
     let turn = registry.sign_ins.enter();
     // The stream gives up, so nothing but the login itself is left waiting.
     assert!(matches!(
