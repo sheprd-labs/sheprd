@@ -241,7 +241,7 @@ fn retiring_release_source_unblocks_destination_without_waiting_for_timeout(
     }
 }
 
-fn update(hosts: &[&str], chosen_last: Option<&str>) -> catalog::CatalogUpdate {
+pub(super) fn update(hosts: &[&str], chosen_last: Option<&str>) -> catalog::CatalogUpdate {
     catalog::CatalogUpdate {
         hosts: hosts
             .iter()
@@ -261,7 +261,7 @@ fn update(hosts: &[&str], chosen_last: Option<&str>) -> catalog::CatalogUpdate {
 
 /// Opens the next saved window as the app does, on a catalog that reads and
 /// writes no file, with the devices `ssh:a` and `ssh:b` listed.
-fn open_saved(
+pub(super) fn open_saved(
     cx: &mut gpui::TestAppContext,
 ) -> (
     gpui::Entity<SheprdWindow>,
@@ -272,7 +272,7 @@ fn open_saved(
 }
 
 /// As [`open_saved`], in a launch that connects to `target`.
-fn open_saved_on(
+pub(super) fn open_saved_on(
     target: &ConnectTarget,
     cx: &mut gpui::TestAppContext,
 ) -> (
@@ -334,7 +334,7 @@ fn devices(cx: &mut gpui::TestAppContext) -> Vec<Option<String>> {
 
 /// The device `view` shows after its first load of the saved devices, of which
 /// `ssh:b` was chosen last in some window.
-fn start(
+pub(super) fn start(
     view: &gpui::Entity<SheprdWindow>,
     hosts: &[&str],
     cx: &mut gpui::TestAppContext,
@@ -491,7 +491,7 @@ fn a_device_without_herdr_1_comes_back_once_its_core_answers(cx: &mut gpui::Test
 
 /// Opens the main window on the first record as `embed::Host::new` does: shown
 /// by a host, it has no record of its own, and keeps its device in the first.
-fn open_hosted(
+pub(super) fn open_hosted(
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<SheprdWindow>, Server, gpui::AnyWindowHandle) {
     use crate::window_state::WindowState;

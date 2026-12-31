@@ -178,6 +178,7 @@ impl SheprdWindow {
         target: NavigationTarget<&str>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.workspace_chosen();
         if let NavigationTarget::Workspace(id) = target
             && self.focus_kept_workspace(id, cx)
         {

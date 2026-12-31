@@ -21,6 +21,7 @@ use std::{
 mod catalog;
 mod config_reload;
 mod follow;
+mod last_workspace;
 mod online;
 mod order;
 pub(crate) mod origin;

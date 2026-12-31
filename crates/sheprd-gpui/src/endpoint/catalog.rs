@@ -12,7 +12,7 @@ use crate::{
     Error, Result, SheprdWindow,
     core_terminals::Host,
     storage_warning::StorageFailure,
-    window_state::{Devices, WindowState},
+    window_state::{Devices, WindowState, Workspace},
 };
 use gpui::{Context, WindowId};
 #[cfg(test)]
@@ -45,8 +45,17 @@ pub(crate) struct Catalog {
     /// restores it. `None` when the window has none yet and so starts on the
     /// device chosen last in any window.
     recorded: Option<String>,
+    /// The workspace in that record, until the window is on it again.
+    pub(super) awaited_workspace: Option<AwaitedWorkspace>,
     /// Foreground push-wake shared by every Herdr 1 connection in this window.
     surface_wake: Option<crate::wake::WakeSender>,
+}
+
+/// A workspace the window comes back to once it is on its device.
+pub(super) struct AwaitedWorkspace {
+    /// The endpoint ID of that device.
+    pub(super) device: String,
+    pub(super) workspace: Workspace,
 }
 
 pub(super) struct CatalogUpdate {
@@ -192,17 +201,24 @@ impl Catalog {
             last_failure: None,
             window: None,
             recorded: None,
+            awaited_workspace: None,
             surface_wake: None,
         }
     }
 
     /// Keeps the choice in the record of `window` from now on, starting on the
-    /// one of `devices` this catalog lists. Call it before the first poll.
+    /// one of `devices` this catalog lists, and on the workspace it names there. Call it before the first poll.
     pub(crate) fn follow_record(&mut self, window: WindowId, devices: &Devices) {
         // An explicit socket has no other devices, and leaves the record alone.
         if let Some(development) = self.development {
             self.window = Some(window);
             self.recorded = devices.get(development).map(str::to_owned);
+            let workspace = devices.workspace(development).cloned();
+            self.awaited_workspace = self
+                .recorded
+                .clone()
+                .zip(workspace)
+                .map(|(device, workspace)| AwaitedWorkspace { device, workspace });
         }
     }
 
@@ -286,12 +302,16 @@ impl Catalog {
             match update.canonical_offer(id) {
                 Some(canonical) => {
                     if canonical != *id {
+                        if let Some(awaited) = &mut self.awaited_workspace {
+                            awaited.device.clone_from(&canonical);
+                        }
                         self.desired = Some(canonical);
                     }
                 }
                 None => {
                     self.desired = None;
                     self.restore_pending = false;
+                    self.awaited_workspace = None;
                 }
             }
         }
@@ -301,6 +321,8 @@ impl Catalog {
         // Also cancels an in-flight startup restore when Local is clicked.
         self.initialized = true;
         self.restore_pending = false;
+        self.awaited_workspace
+            .take_if(|awaited| awaited.device != id);
         self.desired = (id != LOCAL).then(|| id.to_owned());
         if self.development.is_some() {
             self.queued_write = Some(self.desired.clone());
@@ -348,9 +370,18 @@ impl SheprdWindow {
     /// window does not move it at the next start.
     pub(super) fn accept_catalog(&mut self, update: &CatalogUpdate, cx: &mut Context<Self>) {
         let unrecorded = !self.catalog.initialized && self.catalog.recorded.is_none();
+        let known = self.catalog.desired.as_ref();
+        let waited = known.or(self.catalog.recorded.as_ref()).cloned();
         self.catalog.accept(update);
-        if unrecorded {
+        // A device merged into another goes by that one's ID from now on.
+        let merged =
+            waited.is_some() && self.catalog.desired.is_some() && self.catalog.desired != waited;
+        if unrecorded || merged {
             self.record_device(cx);
+            // Its workspace went with the old ID, and may be waited for long.
+            if let Some(awaited) = &self.catalog.awaited_workspace {
+                self.record_workspace(&awaited.device, awaited.workspace.clone(), cx);
+            }
         }
     }
 
@@ -370,6 +401,25 @@ impl SheprdWindow {
             let development = self.catalog.development.unwrap_or_default();
             WindowState::set_device(window, development, device, cx);
         }
+    }
+
+    /// Makes `workspace` of `device` the one this window comes back to.
+    pub(super) fn record_workspace(
+        &self,
+        device: &str,
+        workspace: Workspace,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(window) = self.catalog.window {
+            let development = self.catalog.development.unwrap_or_default();
+            WindowState::set_workspace(window, development, device, workspace, cx);
+        }
+    }
+
+    /// The workspace in this window's record.
+    pub(super) fn recorded_workspace<'a>(&self, cx: &'a gpui::App) -> Option<&'a Workspace> {
+        let development = self.catalog.development.unwrap_or_default();
+        WindowState::workspace(self.catalog.window?, development, cx)
     }
 
     pub(super) fn restore_selection(&mut self, cx: &mut Context<Self>) {

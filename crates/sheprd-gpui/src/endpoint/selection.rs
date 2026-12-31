@@ -223,6 +223,7 @@ impl SheprdWindow {
         }
         self.pending_toast = None;
         self.pending_navigation = None;
+        self.workspace_chosen();
         // A workspace the app keeps for Herdr 2 needs no daemon to answer.
         if let NavigationTarget::Workspace(id) = target
             && self.focus_kept_workspace(id, cx)

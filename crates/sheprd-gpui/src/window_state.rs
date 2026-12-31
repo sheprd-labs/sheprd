@@ -15,6 +15,7 @@ use std::{
 use uuid::Uuid;
 
 mod record;
+mod workspace;
 
 #[cfg(feature = "moonframe")]
 use record::Hosted;
@@ -22,11 +23,14 @@ use record::Hosted;
 pub(crate) use record::hosted_full_screen;
 pub(crate) use record::{Devices, Record};
 use record::{Geometry, State, fills, fit, saved_display};
+pub(crate) use workspace::Workspace;
 
 const MAX_WINDOWS: usize = 64;
+/// Room for the most windows, each with the longest texts of its two workspaces.
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn read(path: &Path) -> crate::Result<Vec<Record>> {
-    let Some(bytes) = state_file::read(path, 64 * 1024)? else {
+    let Some(bytes) = state_file::read(path, MAX_FILE_BYTES)? else {
         return Ok(Vec::new());
     };
     let windows: Vec<Record> = serde_json::from_slice(&bytes)?;
@@ -177,6 +181,16 @@ impl WindowState {
         records
             .map(|record| record.devices.get(development).map(str::to_owned))
             .collect()
+    }
+
+    /// The ID of the workspace in each record, in the order of the file.
+    #[cfg(test)]
+    pub(crate) fn workspaces(development: bool, cx: &App) -> Vec<Option<String>> {
+        let state = cx.global::<Self>();
+        let live = state.live.iter().map(|live| &live.record);
+        let records = state.held.iter().chain(live).chain(&state.restored);
+        let kept = records.map(|record| record.devices.workspace(development));
+        kept.map(|kept| Some(kept?.id.clone())).collect()
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -345,7 +359,7 @@ impl WindowState {
 
     /// Makes a host's `window` the main one: the classic main window's record
     /// stays first in the file, as it was, for the next classic launch, and
-    /// the windows open beside it follow. Only the device in it is this window's
+    /// the windows open beside it follow. Only the device and the workspace in it are this window's
     /// from now on: a main window has one, whoever shows it. Returns how many of those the last
     /// session had, for the host to open again.
     pub(crate) fn host_main(window: &Window, cx: &mut App) -> usize {
@@ -375,6 +389,38 @@ impl WindowState {
     }
 
     fn put_on(&mut self, id: WindowId, development: bool, device: &str) {
+        self.change_devices(id, |devices| devices.set(development, device));
+    }
+
+    /// Records that the window `id` shows `workspace` of `device`, unless its
+    /// record names another device: a stand-in for one that is offline.
+    pub(crate) fn set_workspace(
+        id: WindowId,
+        development: bool,
+        device: &str,
+        workspace: Workspace,
+        cx: &mut App,
+    ) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().change_devices(id, |devices| {
+                devices.set_workspace(development, device, workspace)
+            });
+        }
+    }
+
+    /// The workspace in the record of the window `id`.
+    pub(crate) fn workspace(id: WindowId, development: bool, cx: &App) -> Option<&Workspace> {
+        let state = cx.try_global::<Self>()?;
+        let record = if state.main == Some(id) {
+            state.held.as_ref()?
+        } else {
+            &state.live.iter().find(|live| live.id == id)?.record
+        };
+        record.devices.workspace(development)
+    }
+
+    /// Saves the record of the window `id` when `change` says it changed it.
+    fn change_devices(&mut self, id: WindowId, change: impl FnOnce(&mut Devices) -> bool) {
         if self.quitting {
             return;
         }
@@ -384,10 +430,7 @@ impl WindowState {
             let mut live = self.live.iter_mut();
             live.find(|live| live.id == id).map(|live| &mut live.record)
         };
-        if let Some(record) = record
-            && record.devices.get(development) != Some(device)
-        {
-            record.devices.set(development, device);
+        if record.is_some_and(|record| change(&mut record.devices)) {
             self.save();
         }
     }

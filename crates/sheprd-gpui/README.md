@@ -159,8 +159,12 @@ waited for, with the window on Local meanwhile, and one that was removed leaves
 the window on Local. A new window starts on the SSH host or WSL
 distribution chosen last in any window. It starts on Local when the last choice
 was Local, a cloud device or a demo host.
-A `--dev` launch has its own saved devices, so it keeps its own device for each
-window and leaves the one of a normal launch alone.
+On its device, each window comes back one time to the workspace it showed last.
+This moves only that window. A workspace is found again by its ID. When Herdr
+was started afresh and numbers its workspaces anew, it is found by its folder.
+One that is gone leaves the window on the workspace that Herdr shows.
+A `--dev` launch has its own saved devices, so it keeps its own device and
+workspace for each window and leaves those of a normal launch alone.
 Closing an individual window removes it from the saved set; closing the final
 main window retains its geometry for next time. Additional windows cascade from
 the last open main window. A window that leaves the full screen it was restored

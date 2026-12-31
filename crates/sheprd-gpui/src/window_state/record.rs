@@ -1,5 +1,6 @@
 //! What is kept of one main window: its place, whether it fills its screen,
-//! and the device it is on.
+//! and the device and the workspace it is on.
+use super::workspace::Workspace;
 use gpui::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "moonframe")]
@@ -83,10 +84,7 @@ pub(super) fn fills(live: Size<Pixels>, visible: Size<Pixels>) -> bool {
 /// What is kept of one main window, one entry of the file.
 ///
 /// The first entry is the main window's, also when a host's window is the main
-/// one (see [`super::WindowState::host_main`]). The window's workspace
-/// (<https://github.com/sheprd-labs/sheprd/issues/2926>) belongs here as a further
-/// optional field: [`super::Live::follow`] changes only the place and the state, and
-/// [`super::WindowState::placement`] hands the whole record to the window it opens.
+/// one (see [`super::WindowState::host_main`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Record {
     /// Where the window is, or goes back to when it is not `Windowed`.
@@ -100,7 +98,8 @@ pub(crate) struct Record {
 
 /// The endpoint ID of the device a window was last put on, `local` for this
 /// computer. `None` until the window has one, as in a file of an older
-/// version: it then starts where a new window does.
+/// version: it then starts where a new window does. With it the workspace the
+/// window showed there, which goes when the device changes.
 ///
 /// A `--dev` launch opens the same windows but has its own saved devices, so
 /// each kind of launch keeps its own and never moves the windows of the other.
@@ -111,6 +110,10 @@ pub(crate) struct Devices {
     /// The one of `--dev` launches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dev_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<Workspace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dev_workspace: Option<Workspace>,
 }
 
 impl Devices {
@@ -127,17 +130,53 @@ impl Devices {
     pub(crate) fn normal(device: Option<&str>) -> Self {
         Self {
             device: device.map(str::to_owned),
-            dev_device: None,
+            ..Self::default()
         }
     }
 
-    pub(super) fn set(&mut self, development: bool, device: &str) {
-        let kept = if development {
-            &mut self.dev_device
+    /// The workspace on the device that [`Self::get`] names.
+    pub(crate) fn workspace(&self, development: bool) -> Option<&Workspace> {
+        if development {
+            self.dev_workspace.as_ref()
         } else {
-            &mut self.device
-        };
+            self.workspace.as_ref()
+        }
+    }
+
+    fn of_launch(&mut self, development: bool) -> (&mut Option<String>, &mut Option<Workspace>) {
+        if development {
+            (&mut self.dev_device, &mut self.dev_workspace)
+        } else {
+            (&mut self.device, &mut self.workspace)
+        }
+    }
+
+    /// Whether that changed the device. Its workspace goes with the old one.
+    pub(super) fn set(&mut self, development: bool, device: &str) -> bool {
+        let (kept, workspace) = self.of_launch(development);
+        if kept.as_deref() == Some(device) {
+            return false;
+        }
         *kept = Some(device.to_owned());
+        *workspace = None;
+        true
+    }
+
+    /// Whether that changed the workspace. One on another device than the
+    /// recorded one is not taken.
+    pub(super) fn set_workspace(
+        &mut self,
+        development: bool,
+        device: &str,
+        shown: Workspace,
+    ) -> bool {
+        let (kept, workspace) = self.of_launch(development);
+        let shown = Some(shown.bounded());
+        if kept.as_deref() != Some(device) || *workspace == shown {
+            return false;
+        }
+        *workspace = shown;
+        true
     }
 }
 

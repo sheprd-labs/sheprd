@@ -43,6 +43,14 @@ impl SheprdWindow {
         chosen.map(|workspace| workspace.id.as_str())
     }
 
+    /// Whether the kept workspace in front was chosen, rather than standing in
+    /// for Herdr 1.
+    pub(crate) fn chose_kept_workspace(&self) -> bool {
+        let scope = scope_of(self);
+        let chosen = self.core_terminals.in_front.as_ref();
+        chosen.is_some_and(|(chosen, id)| *chosen == scope && self.is_kept_workspace(id))
+    }
+
     /// Whether `id` is a workspace the app keeps on the selected host.
     pub(crate) fn is_kept_workspace(&self, id: &str) -> bool {
         self.core_terminals
@@ -55,6 +63,7 @@ impl SheprdWindow {
         if !self.is_kept_workspace(id) {
             return false;
         }
+        self.workspace_chosen();
         self.observe_nav_history(None, cx);
         self.core_terminals.in_front = Some((scope_of(self), id.to_owned()));
         self.core_terminals.reveal = true;

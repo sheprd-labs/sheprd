@@ -432,6 +432,7 @@ impl SheprdWindow {
             }
             changed = Redraw::Window;
         }
+        self.follow_workspace(cx);
         self.recent_activation_started();
         // Held input precedes any deferred navigation.
         self.flush_pending_input(cx);
