@@ -326,3 +326,14 @@ fn a_command_asks_with_its_whole_text() {
         .unwrap();
     assert_eq!(peer.until_answer(3).1["result"]["stopReason"], "end_turn");
 }
+
+#[test]
+fn a_proposed_text_cannot_close_its_block() {
+    let shown = super::host::block("with:", "a ``` b ```` c");
+    assert!(shown.starts_with("with:\n`````\n"));
+    assert!(shown.ends_with("\n`````"));
+    let long = "x".repeat(crate::project::MAX_ENTRY_TEXT + 10);
+    let shown = super::host::block("", &long);
+    assert!(shown.len() <= crate::project::MAX_ENTRY_TEXT);
+    assert!(shown.contains("Longer than shown"));
+}

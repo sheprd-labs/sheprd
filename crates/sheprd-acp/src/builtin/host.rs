@@ -152,7 +152,7 @@ impl Host for AcpHost {
         // The person sees all they allow: a whole command, or the text a
         // change outside the workspace proposes.
         if let Some(proposal) = proposal(run) {
-            fields = fields.content(Some(vec![proposal]));
+            fields = fields.content(Some(proposal));
         }
         let request = wire::RequestPermissionRequest::new(
             self.session.to_owned(),
@@ -217,7 +217,7 @@ pub(super) fn started(run: &ToolRun) -> wire::ToolCall {
             )])
             .locations(vec![wire::ToolCallLocation::new(change.path.clone())]);
     } else if let Some(proposal) = proposal(run) {
-        call = call.content(vec![proposal]);
+        call = call.content(proposal);
     } else if let Some(path) = run.args.get("path").and_then(Value::as_str) {
         call = call.locations(vec![wire::ToolCallLocation::new(path.to_owned())]);
     }
@@ -226,31 +226,63 @@ pub(super) fn started(run: &ToolRun) -> wire::ToolCall {
 
 /// What a call proposes, from its arguments alone: a shell call's whole
 /// command, or the text of a change not yet worked out against its file,
-/// as for one outside the workspace.
-fn proposal(run: &ToolRun) -> Option<wire::ToolCallContent> {
+/// as for one outside the workspace. Each text is a block of its own, so
+/// none can crowd out another.
+fn proposal(run: &ToolRun) -> Option<Vec<wire::ToolCallContent>> {
     use sheprd_harness::tools::Tool;
     let field = |key: &str| run.args.get(key).and_then(Value::as_str);
-    let block = |text: &str| {
-        let note = if text.len() > MAX_ENTRY_TEXT {
-            "\n(Longer than shown.)"
-        } else {
-            ""
-        };
-        format!("```\n{}\n```{note}", clip(text))
-    };
-    let text = match run.tool? {
-        Tool::Shell => block(field("command")?),
+    let parts: Vec<(String, &str)> = match run.tool? {
+        Tool::Shell => vec![(String::new(), field("command")?)],
         Tool::Write if run.change.is_none() => {
-            format!("Write this content:\n{}", block(field("content")?))
+            vec![("Write this content:".to_owned(), field("content")?)]
         }
-        Tool::Edit if run.change.is_none() => format!(
-            "Replace:\n{}\nwith:\n{}",
-            block(field("old_string")?),
-            block(field("new_string")?)
-        ),
+        Tool::Edit if run.change.is_none() => {
+            let all = run.args.get("replace_all").and_then(Value::as_bool) == Some(true);
+            let which = if all {
+                "Replace every occurrence of:"
+            } else {
+                "Replace the only occurrence of:"
+            };
+            vec![
+                (which.to_owned(), field("old_string")?),
+                ("with:".to_owned(), field("new_string")?),
+            ]
+        }
         _ => return None,
     };
-    Some(out::text(&text))
+    Some(
+        parts
+            .into_iter()
+            .map(|(label, text)| out::text(&block(&label, text)))
+            .collect(),
+    )
+}
+
+/// `text` as a fenced block under `label`. The fence is longer than any run
+/// of backticks in the text, so the text cannot close it and pass for more
+/// of the question.
+pub(super) fn block(label: &str, text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let room = MAX_ENTRY_TEXT.saturating_sub(label.len() + 2 * fence.len() + 64);
+    let (shown, note) = if text.len() > room {
+        let mut end = room;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        (
+            &text[..end],
+            "\n(Longer than shown: the rest is cut off here.)",
+        )
+    } else {
+        (text, "")
+    };
+    let label = if label.is_empty() {
+        String::new()
+    } else {
+        format!("{label}\n")
+    };
+    format!("{label}{fence}\n{shown}\n{fence}{note}")
 }
 
 fn clip(text: &str) -> String {
