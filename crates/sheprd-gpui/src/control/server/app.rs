@@ -301,10 +301,15 @@ pub(super) fn serve_ui(call: Call<UiOp>, incoming: super::socket::Incoming, cx: 
             .map_err(|_| Response::error(ErrorCode::NoWindow, "The window closed"))
     });
     match source {
-        Ok(source) => crate::settings_window::guidance::apply(
-            source,
-            call.op,
-            |response| incoming.respond(response),
+        // The caller may have given up while this waited for other windows, and
+        // was told so: it then changes nothing.
+        Ok(source) => crate::opening::settled(
+            move |cx| {
+                if incoming.is_live() {
+                    let respond = |response| incoming.respond(response);
+                    crate::settings_window::guidance::apply(source, call.op, respond, cx);
+                }
+            },
             cx,
         ),
         Err(response) => incoming.respond(response),

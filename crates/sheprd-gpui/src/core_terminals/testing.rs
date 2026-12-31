@@ -68,7 +68,7 @@ impl CoreTerminals {
     }
 
     /// Asks `tmux` for what runs on `host`, in place of the real one there.
-    #[cfg(feature = "tmux")]
+    #[cfg(all(unix, feature = "tmux"))]
     pub(crate) fn set_tmux_for_test(&mut self, host: &Host, tmux: sheprd_tmux::Tmux) {
         if let Some(infos) = self.infos_of_mut(host) {
             infos.set_tmux_for_test(tmux);

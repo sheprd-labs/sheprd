@@ -45,6 +45,17 @@ fn agent_group_ops_keep_their_wire_form() {
 }
 
 #[test]
+fn what_opens_settings_may_wait_for_the_windows_before_it() {
+    let wait = |op: &str| {
+        let request = format!(r#"{{"method":"ui","caller":{{}},"op":{op}}}"#);
+        (serde_json::from_str::<Request>(&request).unwrap()).wait_seconds()
+    };
+    assert_eq!(wait(r#"{"op":"settings","page":"voice"}"#), 20);
+    assert_eq!(wait(r#"{"op":"guide","text":"a","highlight":null}"#), 20);
+    assert_eq!(wait(r#"{"op":"sidebar","switch":"on"}"#), 0);
+}
+
+#[test]
 fn a_proposed_mcp_server_keeps_the_older_form_unless_it_says_how_to_sign_in() {
     // What an app from before `sign_in` reads and sends.
     const OLD: &str = r#"{"op":"add","target":"https://a.example/mcp","args":[]}"#;
