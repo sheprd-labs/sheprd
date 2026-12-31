@@ -606,7 +606,7 @@ fn the_most_windows_with_the_longest_texts_still_load() {
     let workspace = || Workspace {
         id: most.clone(),
         boot: Some(most.clone()),
-        folder: Some(most.clone()),
+        folder: Some("\"".repeat(4096)),
         branch: Some(most.clone()),
         name: most.clone(),
     };
@@ -634,6 +634,32 @@ fn the_most_windows_with_the_longest_texts_still_load() {
     // Nor is the limit much more than that.
     assert!(MAX_FILE_BYTES - size < MAX_FILE_BYTES / 50);
     assert_eq!(read(&path).unwrap(), windows);
+}
+
+/// A new Herdr 1 process gave other IDs, so only the folder finds it.
+#[test]
+fn a_workspace_in_a_long_folder_is_found_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("windows.json");
+    let folder = format!("/{}", "deep/".repeat(224))[..1118].to_owned();
+    let workspace = |id: &str, boot: &str, folder: &str| Workspace {
+        id: id.into(),
+        boot: Some(boot.into()),
+        folder: Some(folder.into()),
+        ..Default::default()
+    };
+    let mut window = record(0.);
+    assert!(window.devices.set(false, "ssh:a"));
+    let shown = workspace("w1", "one", &folder);
+    assert!(window.devices.set_workspace(false, "ssh:a", shown));
+    write(&path, &[window]).unwrap();
+    let windows = read(&path).unwrap();
+    let saved = windows[0].devices.workspace(false).unwrap();
+    let listed = [
+        workspace("w1", "two", "/web"),
+        workspace("w7", "two", &folder),
+    ];
+    assert_eq!(saved.find(&listed), Some(&listed[1]));
 }
 
 #[test]

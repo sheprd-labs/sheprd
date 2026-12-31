@@ -6,17 +6,29 @@ use serde::{Deserialize, Serialize};
 /// daemon, maybe on another computer, and the records of the most windows must
 /// always fit in the file.
 const MAX_TEXT_BYTES: usize = 1024;
-
-/// The most bytes of JSON one kept text takes: [`fits`] leaves only `"` and `\`
-/// to escape, as two bytes each.
+/// The same for a folder: the longest path Linux takes (`PATH_MAX`), which is
+/// four times that of macOS. In a new Herdr 1 process only it finds the
+/// workspace.
+const MAX_FOLDER_BYTES: usize = 4096;
+/// The most bytes of JSON a [`Workspace`]'s five texts take, as [`fits_in`] says.
+pub(super) const MAX_JSON_BYTES: usize = 4 * MAX_JSON_TEXT_BYTES + 2 * MAX_FOLDER_BYTES;
+/// The most bytes of JSON one other text takes.
 pub(super) const MAX_JSON_TEXT_BYTES: usize = 2 * MAX_TEXT_BYTES;
-/// How many texts a [`Workspace`] has.
-pub(super) const TEXTS: usize = 5;
 
-/// Whether `text` may be kept. A control character takes six bytes in JSON, and
-/// no name or ID needs one.
+/// Whether `text` may be kept: at most `most` bytes, and twice that in JSON,
+/// which takes two for a quote and up to six for a control character.
+fn fits_in(text: &str, most: usize) -> bool {
+    let escaped = |byte: u8| match byte {
+        b'"' | b'\\' => 2,
+        ..b' ' => 6,
+        _ => 1,
+    };
+    text.len() <= most && text.bytes().map(escaped).sum::<usize>() <= 2 * most
+}
+
+/// Whether `text`, any but a folder, may be kept.
 pub(super) fn fits(text: &str) -> bool {
-    text.len() <= MAX_TEXT_BYTES && !text.contains(char::is_control)
+    fits_in(text, MAX_TEXT_BYTES)
 }
 
 /// A workspace as a window last showed it.
@@ -48,7 +60,8 @@ impl Workspace {
         if !fits(&self.id) || !self.boot.as_deref().is_none_or(fits) {
             return None;
         }
-        self.folder.take_if(|folder| !fits(folder));
+        self.folder
+            .take_if(|folder| !fits_in(folder, MAX_FOLDER_BYTES));
         self.branch.take_if(|branch| !fits(branch));
         if !fits(&self.name) {
             self.name.clear();
@@ -164,13 +177,23 @@ mod tests {
 
     #[test]
     fn texts_too_long_to_keep_are_left_out() {
-        for unfit in ["x".repeat(super::MAX_TEXT_BYTES + 1), "a\nb".into()] {
-            let mut workspace = of("w1", None, &unfit, &unfit);
-            workspace.branch = Some(unfit);
+        // Too long as it is, and in JSON.
+        for (character, folder, text) in [("x", 4097, 1025), ("\u{1}", 1366, 342)] {
+            let text = character.repeat(text);
+            let mut workspace = of("w1", None, &character.repeat(folder), &text);
+            workspace.branch = Some(text);
             let bounded = workspace.bounded().unwrap();
             assert_eq!(bounded.id, "w1");
             assert_eq!((bounded.folder, bounded.branch), (None, None));
             assert!(bounded.name.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_folder_may_be_as_long_as_a_path_and_hold_a_line_break() {
+        for folder in ["x".repeat(4096), "\"".repeat(4096), "/a\nb".into()] {
+            let workspace = of("w1", None, &folder, "api");
+            assert_eq!(workspace.clone().bounded(), Some(workspace));
         }
     }
 
@@ -182,6 +205,5 @@ mod tests {
         assert_eq!(workspace.clone().bounded(), Some(workspace));
         assert_eq!(of(&longer, None, "/api", "api").bounded(), None);
         assert_eq!(of("w1", Some(&longer), "/api", "api").bounded(), None);
-        assert_eq!(of("w\n1", None, "/api", "api").bounded(), None);
     }
 }

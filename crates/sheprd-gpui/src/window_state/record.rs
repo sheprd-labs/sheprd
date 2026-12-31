@@ -1,6 +1,6 @@
 //! What is kept of one main window: its place, whether it fills its screen,
 //! and the device and the workspace it is on.
-use super::workspace::{MAX_JSON_TEXT_BYTES, TEXTS, Workspace, fits};
+use super::workspace::{MAX_JSON_BYTES, MAX_JSON_TEXT_BYTES, Workspace, fits};
 use gpui::{App, Bounds, Pixels, Size, Window, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "moonframe")]
@@ -83,7 +83,7 @@ pub(super) fn fills(live: Size<Pixels>, visible: Size<Pixels>) -> bool {
 
 /// The most bytes of JSON one [`Record`] takes: for each kind of launch a
 /// device and a workspace, and 512 for the place, the state and the keys.
-pub(super) const MAX_RECORD_BYTES: usize = 2 * (1 + TEXTS) * MAX_JSON_TEXT_BYTES + 512;
+pub(super) const MAX_RECORD_BYTES: usize = 2 * (MAX_JSON_TEXT_BYTES + MAX_JSON_BYTES) + 512;
 
 /// What is kept of one main window, one entry of the file.
 ///
