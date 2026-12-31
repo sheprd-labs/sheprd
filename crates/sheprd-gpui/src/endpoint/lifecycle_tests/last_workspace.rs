@@ -621,6 +621,24 @@ fn a_device_without_a_core_ends_the_wait_for_the_herdr_app(cx: &mut gpui::TestAp
     assert_eq!(recorded(cx), ids(&["w1"]));
 }
 
+/// Rex is off, or not in the build, so nothing will ever list its sessions.
+/// What herdr-core lists, here nothing yet, does not count.
+#[gpui::test]
+fn a_workspace_of_rex_is_not_awaited_without_rex(cx: &mut gpui::TestAppContext) {
+    let record = serde_json::json!({"device": "ssh:a", "workspace": {"id": "rex-session:s1"}});
+    let _dir = saved(&serde_json::json!([record]), cx);
+    cx.update(|cx| cx.set_global(Store::default()));
+    let (view, _servers, _window) = open_saved(cx);
+    view.update(cx, |view, _| {
+        shows(view, 1, &daemon("boot-v1", &ALL, "w1"));
+        let host = crate::core_terminals::Host::of(&scope(&view.endpoints[1]));
+        assert!(!view.core_terminals.lacks_core(&host));
+    });
+    start(&view, &["a", "b"], cx);
+    follow(&view, cx);
+    assert_eq!(recorded(cx), ids(&["w1"]));
+}
+
 /// The first kept workspace is in front only while Herdr 1 is away.
 #[gpui::test]
 fn a_stand_in_for_herdr_1_is_not_recorded(cx: &mut gpui::TestAppContext) {

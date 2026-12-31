@@ -237,9 +237,11 @@ impl SheprdWindow {
         if crate::browser::is_t3(id) {
             return super::t3::listed(cx);
         }
-        #[cfg(feature = "rex")]
-        if id.starts_with(&crate::browser::rex_space_id("")) {
+        if crate::browser::is_rex(id) {
+            #[cfg(feature = "rex")]
             return !self.config.features.rex || super::rex::listed(cx);
+            #[cfg(not(feature = "rex"))]
+            return true;
         }
         let host = Host::of(scope);
         let reads = cx.try_global::<HerdrApp>();

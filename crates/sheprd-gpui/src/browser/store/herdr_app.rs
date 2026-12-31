@@ -23,7 +23,13 @@ const T3_PREFIX: &str = "t3:";
 /// externally owned mirrored space (Herdr desktop app, Rex server, or T3
 /// Code server).
 pub(crate) fn is_herdr_app(id: &str) -> bool {
-    id.starts_with(PREFIX) || id.starts_with(REX_PREFIX) || is_t3(id)
+    id.starts_with(PREFIX) || is_rex(id) || is_t3(id)
+}
+
+/// Whether `id`, a workspace's or a tab's store id, is a Rex session's or
+/// window's. Also in a build without Rex: one with it may have saved the id.
+pub(crate) fn is_rex(id: &str) -> bool {
+    id.starts_with(REX_PREFIX)
 }
 
 /// Whether `id`, a workspace's or a tab's store id, is a T3 Code project's
