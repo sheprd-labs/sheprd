@@ -99,8 +99,9 @@ pub(crate) fn window<V: Render + 'static>(
 
 /// Holds back what waits for windows until `window`, just opened in full
 /// screen, has entered it, or [`FULL_SCREEN_LIMIT`] passed. In that case it is
-/// asked once more after the other windows. Only macOS needs this; elsewhere
-/// it does nothing.
+/// asked once more after the other windows. Nothing waits while the screen is
+/// locked, when macOS refuses it. Only macOS needs this; elsewhere it does
+/// nothing.
 pub(crate) fn enter_full_screen(window: &Window, cx: &mut App) {
     #[cfg(target_os = "macos")]
     {
@@ -108,11 +109,23 @@ pub(crate) fn enter_full_screen(window: &Window, cx: &mut App) {
         enter(
             |entered| full_screen::Entered::watch(window, entered),
             move |entered, cx| ask_again(handle, entered, cx),
+            if locked() {
+                Duration::ZERO
+            } else {
+                FULL_SCREEN_LIMIT
+            },
             cx,
         );
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (window, cx);
+}
+
+/// Whether the screen is locked. Tests must not depend on the screen of the
+/// Mac they run on.
+#[cfg(target_os = "macos")]
+fn locked() -> bool {
+    !cfg!(test) && sheprd_vm::daemon::session::is_locked()
 }
 
 /// Asks for full screen again and watches for it, unless `window` has it, is
@@ -124,9 +137,7 @@ fn ask_again(
     entered: Sender<bool>,
     cx: &mut App,
 ) -> Option<full_screen::Entered> {
-    // Tests must not depend on the screen of the Mac they run on.
-    let locked = !cfg!(test) && sheprd_vm::daemon::session::is_locked();
-    if locked || !crate::window_state::WindowState::awaits(window.window_id(), cx) {
+    if locked() || !crate::window_state::WindowState::awaits(window.window_id(), cx) {
         return None;
     }
     window
@@ -144,13 +155,15 @@ fn ask_again(
 }
 
 /// Counts a window as opening until the sender given to `watch` sends that it
-/// has entered full screen. When it does not, `again` runs once nothing waits
-/// any more. If that asks a second time and returns what watches for it, the
-/// window counts as opening one more time, whatever comes of it.
+/// has entered full screen, or `limit` passed. When it has not entered, `again`
+/// runs once nothing waits any more. If that asks a second time and returns
+/// what watches for it, the window counts as opening one more time, whatever
+/// comes of it.
 #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code))]
 fn enter<W: 'static, A: 'static>(
     watch: impl FnOnce(Sender<bool>) -> W,
     again: impl FnOnce(Sender<bool>, &mut App) -> Option<A> + 'static,
+    limit: Duration,
     cx: &mut App,
 ) {
     let (sender, ended) = async_channel::bounded(1);
@@ -158,7 +171,7 @@ fn enter<W: 'static, A: 'static>(
     let retry = move |cx: &mut App| {
         let (sender, ended) = async_channel::bounded(1);
         if let Some(watching) = again(sender.clone(), cx) {
-            hold(watching, sender, ended, |_| {}, cx);
+            hold(watching, sender, ended, FULL_SCREEN_LIMIT, |_| {}, cx);
         }
     };
     let missed = |cx: &mut App| {
@@ -166,16 +179,17 @@ fn enter<W: 'static, A: 'static>(
             .retries
             .push_back(Box::new(retry));
     };
-    hold(watching, sender, ended, missed, cx);
+    hold(watching, sender, ended, limit, missed, cx);
 }
 
 /// Counts one more window as opening until `ended` receives, `false` once
-/// [`FULL_SCREEN_LIMIT`] passed, which runs `missed`. Keeps `watching` until then.
+/// `limit` passed, which runs `missed`. Keeps `watching` until then.
 #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code))]
 fn hold<W: 'static>(
     watching: W,
     sender: Sender<bool>,
     ended: Receiver<bool>,
+    limit: Duration,
     missed: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) {
@@ -185,7 +199,7 @@ fn hold<W: 'static>(
     opening.held = true;
     tell(cx);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(FULL_SCREEN_LIMIT).await;
+        cx.background_executor().timer(limit).await;
         // Full once the window has entered, or closed as nothing waits.
         let _ = sender.try_send(false);
     })

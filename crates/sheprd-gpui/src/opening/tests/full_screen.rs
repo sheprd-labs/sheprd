@@ -11,6 +11,10 @@ type Entered = Rc<RefCell<Vec<Sender<bool>>>>;
 /// Opens a window as one that enters full screen, which the test ends. Each
 /// try adds its sender; the second one also logs "again".
 fn enter(entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
+    enter_within(FULL_SCREEN_LIMIT, entry, entered, cx);
+}
+
+fn enter_within(limit: Duration, entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
     let entered = entered.clone();
     window(
         WindowOptions::default(),
@@ -26,6 +30,7 @@ fn enter(entry: &'static str, entered: &Entered, cx: &mut gpui::App) {
                     tries.borrow_mut().push(sender);
                     Some(())
                 },
+                limit,
                 cx,
             );
         },
@@ -101,10 +106,30 @@ fn a_window_that_did_not_enter_is_asked_once_more_after_all_others(cx: &mut Test
     assert_eq!(entered.borrow().len(), 3);
 }
 
+/// As while the screen is locked: no time passes, and the second try still
+/// comes after all the others.
+#[gpui::test]
+fn windows_with_no_time_to_enter_hold_nothing_back(cx: &mut TestAppContext) {
+    let entered = Entered::default();
+    cx.update(|cx| {
+        enter_within(Duration::ZERO, "first", &entered, cx);
+        for entry in ["second", "third", "fourth"] {
+            let entered = entered.clone();
+            restored(
+                move |cx| enter_within(Duration::ZERO, entry, &entered, cx),
+                cx,
+            );
+        }
+        settled(|cx| log("asked", cx), cx);
+    });
+    let all = ["first", "second", "third", "fourth", "asked", "again"];
+    assert_eq!(entries(cx), all);
+}
+
 #[gpui::test]
 fn a_window_not_asked_again_holds_nothing_back(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        enter_full_screen(|_| (), |_, _| None::<()>, cx);
+        enter_full_screen(|_| (), |_, _| None::<()>, FULL_SCREEN_LIMIT, cx);
         settled(|cx| log("next", cx), cx);
     });
     cx.executor().advance_clock(FULL_SCREEN_LIMIT);
