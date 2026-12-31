@@ -47,6 +47,7 @@ mod replies;
 mod row;
 mod runs;
 mod selection;
+mod squares;
 mod view;
 
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub(crate) mod tests;
 pub(crate) use marks::Marks;
 pub(crate) use model::{Key, Open, Row, Sections, State};
 pub(crate) use replies::MAX_TEXT as MAX_REPLY;
+pub(crate) use squares::sample as sample_squares;
 // What the app badge, built where it is shown, reads of the user's marks.
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) use {
@@ -147,6 +149,8 @@ pub(crate) struct Page {
     /// Whether agents idle for over half an hour are unfolded.
     idle_open: bool,
     alerts_open: bool,
+    /// The status bar's square per agent, and its line.
+    squares: squares::Squares,
     /// How many alerts the page last drew from, across its hosts.
     alerts_drawn: u64,
     /// The end of each blocked agent's pane, while the page is shown.
@@ -231,6 +235,7 @@ impl Page {
             needing_since: None,
             idle_open: false,
             alerts_open: false,
+            squares: Default::default(),
             alerts_drawn: 0,
             excerpts: Vec::new(),
             answers: Default::default(),
@@ -341,6 +346,7 @@ impl SheprdWindow {
         }
         // Chats move between snapshots too.
         self.refresh_overview_answers(Instant::now(), cx);
+        self.tick_squares(now, cx);
         if self.overview_inputs(now, cx) == self.overview.inputs {
             self.poll_overview_reopen(cx);
             return;
@@ -378,6 +384,7 @@ impl SheprdWindow {
         live.insert(core::ENDPOINT, core.iter().map(String::as_str).collect());
         self.overview.since.retain(&live);
         let rows = self.overview_rows(cx);
+        self.observe_squares(&rows, now, cx);
         for (index, endpoint) in self.endpoints.iter().enumerate() {
             let state = if index == self.selected_endpoint {
                 &self.live
@@ -575,6 +582,16 @@ impl SheprdWindow {
                 self.activity.return_to = Some(ActivityPanel::Overview);
                 self.open_core_overview_row(*tab, terminal, window, cx);
             }
+            Open::Listed {
+                tab,
+                terminal,
+                workspace,
+                ..
+            } => {
+                self.show_activity_panel(ActivityPanel::Workspaces, window, cx);
+                self.activity.return_to = Some(ActivityPanel::Overview);
+                self.show_core_agent(&row.endpoint, workspace, tab, terminal, window, cx);
+            }
         }
         cx.notify();
     }
@@ -592,6 +609,8 @@ impl SheprdWindow {
                 ..
             } => (endpoint, workspace),
             Open::Core { .. } => return self.open_closed_core_agent(&agent, window, cx),
+            // Closed agents come from the page's rows, which have none.
+            Open::Listed { .. } => return,
         };
         let current = self.endpoints.iter().enumerate().any(|(index, host)| {
             let live = if index == self.selected_endpoint {

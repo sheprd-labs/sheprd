@@ -342,6 +342,12 @@ pub(super) const TOOLS: &[Entry] = &[
     ),
     entry(
         Section::Sound,
+        "sound-finished",
+        "settings-sound-finished",
+        "settings-sound-finished-description",
+    ),
+    entry(
+        Section::Sound,
         "sound-theme",
         "settings-sound-theme",
         "settings-sound-theme-description",

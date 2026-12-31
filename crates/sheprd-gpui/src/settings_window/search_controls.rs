@@ -99,6 +99,7 @@ impl SettingsWindow {
                     || c.status_bar.disk_detail != d.status_bar.disk_detail
             }
             "status-network-quality" => c.show_network_quality != d.show_network_quality,
+            "status-agents" => c.status_bar.agents != d.status_bar.agents,
             "status-hosts" => c.status_bar.hosts != d.status_bar.hosts,
             "status-device-tags" => c.status_bar.device_tags != d.status_bar.device_tags,
             "status-keep-awake" => {
@@ -184,6 +185,7 @@ impl SettingsWindow {
             "notif-position" => c.notification_overrides.position().is_some(),
             "notif-sound" => shared.is_some_and(|s| !s.sound_enabled),
             "sound-enabled" => c.sound.enabled != d.sound.enabled,
+            "sound-finished" => c.sound.finished != d.sound.finished,
             "sound-theme" => c.sound.theme != d.sound.theme,
             "notif-volume" => c.sound.volume != d.sound.volume,
             "remote-enabled" => c.remote.enabled != d.remote.enabled,
@@ -340,6 +342,12 @@ impl SettingsWindow {
                     "status-network-quality" => (
                         c.show_network_quality,
                         Preference::ShowNetworkQuality(!c.show_network_quality),
+                    ),
+                    "status-agents" => (
+                        c.status_bar.agents,
+                        Preference::StatusBar(crate::config::status_bar::Edit::Agents(
+                            !c.status_bar.agents,
+                        )),
                     ),
                     "status-hosts" => (
                         c.status_bar.hosts,

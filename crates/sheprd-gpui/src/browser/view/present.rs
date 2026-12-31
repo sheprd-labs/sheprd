@@ -13,6 +13,7 @@ use gpui::*;
 /// left out at once, even while another still shows.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Overlay {
+    Agents,
     Toasts,
     Suggestions,
     FileTransfer,
@@ -130,14 +131,20 @@ impl SheprdWindow {
         // groups, and would be hidden, and unclickable, under a page they reach.
         // Child windows intercept clicks even before a new list has been
         // measured. Hide them for that frame, then use the list's bounds.
-        let measuring_list = self.suggestions.popover
-            && !self
+        let measuring_list = [
+            (self.suggestions.popover, Overlay::Suggestions),
+            (self.squares_open(), Overlay::Agents),
+        ]
+        .into_iter()
+        .any(|(open, list)| {
+            open && !self
                 .browser
                 .overlays
                 .borrow()
                 .drawn
                 .iter()
-                .any(|(kind, _)| *kind == Overlay::Suggestions);
+                .any(|(kind, _)| *kind == list)
+        });
         let overlays = self.present_overlays();
         if measuring_list {
             return (Vec::new(), false);

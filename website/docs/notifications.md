@@ -121,6 +121,14 @@ It needs Ctrl, Alt, or Cmd, or a function key, and names the key by its place on
 
 On Linux no shortcut is taken until you pick one, and only X11 lets apps take one. On Wayland, add a shortcut that runs `sheprd run floating_inbox` in your desktop's keyboard settings.
 
+## Agents in the status bar
+
+The status bar shows a square for every agent, on every connected device, always in the same place: yellow works, blue finished and you have not read it, a tall red one needs you, and gray is idle. When an agent finishes or stops for you, its square glows and the line beside it names it.
+
+A short question from a chat this window has open can be answered on that line, and [taken back](#taking-an-answer-back) like any other. Otherwise **Open** shows the agent. **Next** steps through the ones waiting.
+
+Click the squares to list the agents with their last two hours, counted from when the window opened. A narrow bar shows counts instead of squares. To hide them, turn off **Agents** under **Settings > Status bar** (`[status_bar] agents = false`).
+
 ## Muting a device, workspace, or tab
 
 Right-click to quiet one place instead of everything:
@@ -166,6 +174,8 @@ delay_seconds = 1
 - `HERDR_DISABLE_SOUND`, when set, turns playback off.
 
 In **Settings > Sound**, turn off **Play sounds in Sheprd** to mute automatic agent sounds and chat cues on this computer. Your theme and volume stay saved. Herdr's shared switch under **Notifications** and per-agent rules still apply.
+
+An agent that finished plays softly, well under your volume, so one that needs you stands out. Under **When an agent finishes**, choose **Full** to hear both alike or **Off** to hear only agents that need you (`[sound] finished = "soft"`, `"full"` or `"off"`).
 
 Use **Done** and **Needs you** to preview a theme, even while muted. Click **Select** to use it.
 

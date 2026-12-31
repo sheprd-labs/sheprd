@@ -380,6 +380,16 @@ fn ui(call: Call<UiOp>, cx: &mut App) -> Response {
             view.show_activity_panel(panel, window, cx);
             Response::done(format!("Showing {}", panel.name()))
         }
+        UiOp::Agents => {
+            if !view.hosted && view.open_squares(cx) {
+                Response::done("Showing the agents over the status bar")
+            } else {
+                Response::error(
+                    ErrorCode::Unsupported,
+                    "The window's status bar shows no agents: none run, or the bar or [status_bar] agents is off",
+                )
+            }
+        }
         UiOp::Tour { chapter } => {
             let chapter = chapter.unwrap_or_default();
             if !view.config.features.onboarding_tour {

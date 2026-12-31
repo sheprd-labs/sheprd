@@ -390,6 +390,7 @@ impl SheprdWindow {
             return false;
         }
         match overlay {
+            Overlay::Agents => self.squares_open(),
             Overlay::Suggestions => self.suggestions.popover,
             Overlay::FileTransfer => self.file_transfer.is_some(),
             Overlay::Notice(card) => self.notice_shown(card),

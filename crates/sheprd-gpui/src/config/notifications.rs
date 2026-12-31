@@ -1,6 +1,7 @@
 //! Toasts, OS notifications, agent sound volume, and the terminal bell.
 use chrono::Timelike;
 use serde::Deserialize;
+use sheprd_client::protocol::SemanticNotificationSound;
 /// Where notices go. Sheprd's own `[notifications] delivery`, never Herdr's
 /// shared `[ui.toast]` setting.
 pub(crate) use sheprd_notify::Delivery as NotificationDelivery;
@@ -87,11 +88,34 @@ sound_themes! {
     Arcade => "arcade",
 }
 
+/// How an agent that finished sounds, next to one that needs the user.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FinishedSound {
+    /// Well under the volume, so only an agent that waits stands out.
+    #[default]
+    Soft,
+    Full,
+    Off,
+}
+
+impl FinishedSound {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Soft => "soft",
+            Self::Full => "full",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Sheprd's local preferences leave Herdr's shared sound settings untouched.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SoundConfig {
     pub enabled: bool,
+    /// How loud a finished agent is; one that needs the user plays at `volume`.
+    pub finished: FinishedSound,
     pub theme: SoundTheme,
     /// Percent of the sound file's own loudness, inclusive 0..=100.
     #[serde(deserialize_with = "sound_volume")]
@@ -101,6 +125,23 @@ pub struct SoundConfig {
 impl SoundConfig {
     /// The loudest volume; a percentage above it is refused.
     pub const MAX_VOLUME: u8 = 100;
+
+    /// Percent of `volume` a soft sound plays at. Loudness falls as its
+    /// square, so this is about 16 dB under.
+    const SOFT_PERCENT: u16 = 40;
+
+    /// The volume a notification's `sound` plays at; 0 plays nothing.
+    pub(crate) fn notification_volume(self, sound: SemanticNotificationSound) -> u8 {
+        match (sound, self.finished) {
+            (SemanticNotificationSound::Request, _)
+            | (SemanticNotificationSound::Done, FinishedSound::Full) => self.volume,
+            (SemanticNotificationSound::Done, FinishedSound::Off) => 0,
+            (SemanticNotificationSound::Done, FinishedSound::Soft) => {
+                // A volume that is on stays audible.
+                (u16::from(self.volume) * Self::SOFT_PERCENT).div_ceil(100) as u8
+            }
+        }
+    }
 
     /// Automatic chat cues share the mute switch with agent notifications.
     pub(crate) fn cue_volume(self) -> u8 {
@@ -113,6 +154,7 @@ impl Default for SoundConfig {
         // The bundled sounds are mastered loud; full level startles.
         Self {
             enabled: true,
+            finished: FinishedSound::Soft,
             theme: SoundTheme::Classic,
             volume: 50,
         }
