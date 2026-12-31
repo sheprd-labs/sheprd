@@ -848,3 +848,49 @@ fn a_tab_the_user_chooses_early_ends_the_wait(cx: &mut gpui::TestAppContext) {
         })
         .unwrap();
 }
+
+/// A workspace the user makes in Herdr 1 comes in front by itself, so nothing
+/// may take the window away from it later.
+#[gpui::test]
+fn a_herdr_1_workspace_the_user_makes_ends_the_wait(cx: &mut gpui::TestAppContext) {
+    type Make = fn(&mut SheprdWindow, &mut gpui::Window, &mut Context<SheprdWindow>);
+    let ways: [(&str, Make); 3] = [
+        ("New Workspace", |view, window, cx| {
+            view.new_space_on(sheprd_backend::TerminalBackend::Herdr, window, cx);
+        }),
+        ("New Workspace, named first", |view, window, cx| {
+            let named = "[ui]\nprompt_new_workspace_name = true\n";
+            view.settings.shared =
+                Some(crate::herdr_settings::Settings::parse_text(named).unwrap());
+            view.new_space_on(sheprd_backend::TerminalBackend::Herdr, window, cx);
+            assert!(view.menu.page.is_some());
+            assert!(view.catalog.awaited_workspace.is_some(), "not made yet");
+            crate::menu::workspace_tests::submit_dialog(view, window, cx);
+        }),
+        ("a checkout from a link", |view, window, cx| {
+            // It opens on this computer, which the window then waits on.
+            view.endpoints.swap(0, 1);
+            view.endpoints[0].id = LOCAL.into();
+            view.selected_endpoint = 0;
+            view.catalog.desired = None;
+            view.catalog.awaited_workspace.as_mut().unwrap().device = LOCAL.into();
+            view.ask_to_open_checkout("/checkout".into(), window, cx);
+            view.confirm_open_checkout(window, cx);
+        }),
+    ];
+    for (name, make) in ways {
+        let (view, window, _held) = waits_for_web(cx);
+        window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.choose_herdr_1_for_test();
+                    // The daemon has answered the steps of the start.
+                    view.activation_deadline = None;
+                    make(view, window, cx);
+                    assert!(view.activation_deadline.is_some(), "{name}: not asked for");
+                    assert!(view.catalog.awaited_workspace.is_none(), "{name}");
+                });
+            })
+            .unwrap();
+    }
+}

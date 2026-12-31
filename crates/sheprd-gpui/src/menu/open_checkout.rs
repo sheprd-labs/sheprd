@@ -29,11 +29,7 @@ impl SheprdWindow {
 
     /// Opens a workspace in the folder on this computer's Herdr, and closes
     /// the question. The repository's own scripts are not trusted by it.
-    pub(in crate::menu) fn confirm_open_checkout(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn confirm_open_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.menu.open_checkout.take();
         self.dismiss_menu(window, cx);
         let Some(path) = path else {
@@ -56,10 +52,11 @@ impl SheprdWindow {
             "focus": true,
             "trust_repository": false,
         });
-        if !self.request_focus_change(&fl!("open-checkout-operation"), None, |handle, boot| {
+        if self.request_focus_change(&fl!("open-checkout-operation"), None, |handle, boot| {
             handle.request(boot, Method::WorkspaceCreate, params)
-        }) && self.local_error.is_none()
-        {
+        }) {
+            self.workspace_chosen();
+        } else if self.local_error.is_none() {
             self.local_error = Some(fl!("open-checkout-disconnected"));
         }
         cx.notify();

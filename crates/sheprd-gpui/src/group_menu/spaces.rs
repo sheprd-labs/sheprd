@@ -171,6 +171,7 @@ impl SheprdWindow {
                 handle.request(boot, method, params)
             })
         {
+            self.workspace_chosen();
             self.discard_composition(cx);
             self.leave_kept_workspace();
             self.record_space_backend(TerminalBackend::Herdr, cx);
