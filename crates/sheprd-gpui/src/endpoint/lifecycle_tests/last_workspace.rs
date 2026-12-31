@@ -182,6 +182,21 @@ fn a_gone_workspace_leaves_what_the_daemon_shows(cx: &mut gpui::TestAppContext) 
     assert_eq!(recorded(cx), ids(&["w1"]));
 }
 
+#[gpui::test]
+fn another_workspace_in_the_folder_of_a_closed_one_is_left_alone(cx: &mut gpui::TestAppContext) {
+    let mut record = on_a("w2");
+    record["workspace"]["folder"] = "/w3".into();
+    let _dir = saved(&serde_json::json!([record]), cx);
+    let (view, _servers, _) = open_saved(cx);
+    view.update(cx, |view, _| {
+        shows(view, 1, &daemon("boot-v1", &["w1", "w3"], "w1"));
+    });
+    start(&view, &["a", "b"], cx);
+    follow(&view, cx);
+    assert_eq!(asked(&view, cx), None);
+    assert_eq!(recorded(cx), ids(&["w1"]));
+}
+
 /// The computer was shut down, and Herdr numbered its workspaces anew.
 #[gpui::test]
 fn a_daemon_started_afresh_is_searched_by_folder(cx: &mut gpui::TestAppContext) {

@@ -40,13 +40,15 @@ impl Workspace {
 
     /// Which of `listed`, all of the backend this one is of, it now is.
     ///
-    /// The ID decides within the process that gave it. Beyond that it must
-    /// have the same folder, or the same ID and name, as when its folder
+    /// The ID alone decides for a kept workspace, and for one of Herdr 1 while
+    /// the process that gave the ID runs: when it is not listed, it was closed,
+    /// and another one in its folder is not it. In another Herdr 1 process it
+    /// must have the same folder, or the same ID and name, as when its folder
     /// changed; the one with most in common wins, then the first.
     pub(crate) fn find<'a>(&self, listed: &'a [Self]) -> Option<&'a Self> {
-        let same_process = |other: &&Self| other.id == self.id && other.boot == self.boot;
-        if let Some(same) = listed.iter().find(same_process) {
-            return Some(same);
+        if self.boot.is_none() || listed.iter().any(|other| other.boot == self.boot) {
+            let same = |other: &&Self| other.id == self.id && other.boot == self.boot;
+            return listed.iter().find(same);
         }
         let likeness = |other: &Self| {
             let folder = self.folder.is_some() && other.folder == self.folder;
@@ -95,6 +97,18 @@ mod tests {
             of("space-2", None, "", "renamed"),
         ];
         assert_eq!(found(&kept, &listed), Some("space-2"));
+    }
+
+    #[test]
+    fn another_one_in_the_folder_of_a_closed_one_is_not_it() {
+        let saved = of("w2", Some("one"), "/api", "api");
+        let listed = [
+            of("w1", Some("one"), "/web", "web"),
+            of("w3", Some("one"), "/api", "api"),
+        ];
+        assert_eq!(found(&saved, &listed), None);
+        let kept = of("space-2", None, "/api", "api");
+        assert_eq!(found(&kept, &[of("space-3", None, "/api", "api")]), None);
     }
 
     #[test]
