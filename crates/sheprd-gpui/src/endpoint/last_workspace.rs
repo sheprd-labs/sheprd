@@ -5,10 +5,13 @@
 //! front of a workspace the app keeps is the window's own.
 use super::LOCAL;
 use crate::{
-    NavigationTarget, SheprdWindow, browser::scope, i18n::fl, palette::launch_root,
+    NavigationTarget, SheprdWindow,
+    browser::{Store, scope},
+    i18n::fl,
+    palette::launch_root,
     window_state::Workspace,
 };
-use gpui::Context;
+use gpui::{App, Context};
 use sheprd_client::protocol::ClientShellSnapshot;
 
 /// What the shown device says about the awaited workspace.
@@ -37,7 +40,7 @@ impl SheprdWindow {
             self.workspace_chosen();
         }
         if let Some(awaited) = &self.catalog.awaited_workspace {
-            let found = self.search_workspace(&awaited.workspace);
+            let found = self.search_workspace(&awaited.workspace, cx);
             if matches!(found, Search::Waiting) {
                 return;
             }
@@ -59,13 +62,20 @@ impl SheprdWindow {
         awaited.take_if(|awaited| awaited.device == *shown);
     }
 
-    fn search_workspace(&self, saved: &Workspace) -> Search {
+    fn search_workspace(&self, saved: &Workspace, cx: &App) -> Search {
         let listed = if saved.boot.is_none() {
             let scope = scope(&self.endpoints[self.selected_endpoint]);
-            self.core_terminals.session_of(&scope).map(|session| {
+            let session = self.core_terminals.session_of(&scope).map(|session| {
                 let workspaces = session.workspaces.iter();
                 workspaces.map(kept_workspace).collect::<Vec<_>>()
-            })
+            });
+            // A saved host gets no session once its last workspace is gone.
+            let none_kept = || {
+                let store = cx.try_global::<Store>()?;
+                let mut kept = store.kept_workspaces(&scope);
+                kept.next().is_none().then(Vec::new)
+            };
+            session.or_else(none_kept)
         } else if self.surface_activation_ready() {
             self.live.snapshot.as_deref().map(|snapshot| {
                 let workspaces = snapshot.workspaces.iter();

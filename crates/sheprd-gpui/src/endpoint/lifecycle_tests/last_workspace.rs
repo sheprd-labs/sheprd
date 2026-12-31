@@ -461,6 +461,42 @@ fn a_kept_workspace_comes_back_and_is_recorded(cx: &mut gpui::TestAppContext) {
     assert_eq!(recorded(cx), ids(&["w1"]));
 }
 
+/// Its last one was closed elsewhere, so the device has no session of its core.
+#[gpui::test]
+fn a_device_without_kept_workspaces_records_herdr_1s(cx: &mut gpui::TestAppContext) {
+    let record = serde_json::json!({"device": "ssh:a", "workspace": {"id": "space-gone"}});
+    let _dir = saved(&serde_json::json!([record]), cx);
+    let (view, _servers, _) = open_saved(cx);
+    view.update(cx, |view, _| {
+        shows(view, 1, &daemon("boot-v1", &ALL, "w1"));
+    });
+    start(&view, &["a", "b"], cx);
+    // The store is not loaded yet, which is not an empty one.
+    cx.update(|cx| {
+        if cx.has_global::<Store>() {
+            cx.remove_global::<Store>();
+        }
+    });
+    follow(&view, cx);
+    assert_eq!(recorded(cx), ids(&["space-gone"]));
+    cx.update(|cx| cx.set_global(Store::default()));
+    view.update(cx, |view, cx| {
+        view.endpoints[1].connection.target = ConnectTarget::Ssh {
+            target: "a".into(),
+            session: "default".into(),
+        };
+        view.refresh_core_session(cx);
+        assert!(
+            view.core_terminals
+                .session_of(&scope(&view.endpoints[1]))
+                .is_none()
+        );
+        view.follow_workspace(cx);
+    });
+    assert_eq!(asked(&view, cx), None);
+    assert_eq!(recorded(cx), ids(&["w1"]));
+}
+
 /// The first kept workspace is in front only while Herdr 1 is away.
 #[gpui::test]
 fn a_stand_in_for_herdr_1_is_not_recorded(cx: &mut gpui::TestAppContext) {
