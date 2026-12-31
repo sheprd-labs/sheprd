@@ -212,14 +212,9 @@ impl<M: Model> Turn<'_, M> {
             };
             args.insert("path".into(), path.into());
         }
-        // The change is worked out first so the person sees its diff when
-        // asked; why it cannot be made reaches the model only after that.
-        let planned = tools::plan_change(tool, self.workspace, &run.args);
-        if let Some(Ok(change)) = &planned {
-            run.change = Some(change.clone());
-        }
-        // Outside the workspace it always asks, before the model learns
-        // anything about the file.
+        // Outside the workspace it asks before anything there is opened, so
+        // the person sees the proposed text, not the file, and the model
+        // learns nothing about it unless allowed.
         let asked = outside && self.mode != Mode::Bypass;
         if asked {
             let shown = real.as_deref().or(target.as_deref()).map(Path::display);
@@ -231,12 +226,17 @@ impl<M: Model> Turn<'_, M> {
                 return output;
             }
         }
-        if let Some(Err(outcome)) = planned {
-            if !asked {
-                host.tool_started(&run);
+        // Inside, the change is worked out first so its diff shows when asked.
+        match tools::plan_change(tool, self.workspace, &run.args) {
+            Some(Ok(change)) => run.change = Some(change),
+            Some(Err(outcome)) => {
+                if !asked {
+                    host.tool_started(&run);
+                }
+                host.tool_finished(&run, &outcome);
+                return outcome.output;
             }
-            host.tool_finished(&run, &outcome);
-            return outcome.output;
+            None => {}
         }
         if !asked {
             host.tool_started(&run);

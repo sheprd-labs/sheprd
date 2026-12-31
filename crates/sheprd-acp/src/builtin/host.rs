@@ -149,9 +149,10 @@ impl Host for AcpHost {
             wire::PermissionOption::new(REJECT, "Reject", wire::PermissionOptionKind::RejectOnce),
         ];
         let mut fields = wire::ToolCallUpdateFields::new().title(Some(run.title.clone()));
-        // The person sees the whole command they allow, not just its title.
-        if let Some(command) = command(run) {
-            fields = fields.content(Some(vec![command]));
+        // The person sees all they allow: a whole command, or the text a
+        // change outside the workspace proposes.
+        if let Some(proposal) = proposal(run) {
+            fields = fields.content(Some(vec![proposal]));
         }
         let request = wire::RequestPermissionRequest::new(
             self.session.to_owned(),
@@ -215,27 +216,41 @@ pub(super) fn started(run: &ToolRun) -> wire::ToolCall {
                     .old_text(change.old.clone()),
             )])
             .locations(vec![wire::ToolCallLocation::new(change.path.clone())]);
-    } else if let Some(command) = command(run) {
-        call = call.content(vec![command]);
+    } else if let Some(proposal) = proposal(run) {
+        call = call.content(vec![proposal]);
     } else if let Some(path) = run.args.get("path").and_then(Value::as_str) {
         call = call.locations(vec![wire::ToolCallLocation::new(path.to_owned())]);
     }
     call
 }
 
-/// A shell call's whole command, as a block of text.
-fn command(run: &ToolRun) -> Option<wire::ToolCallContent> {
-    if run.tool != Some(sheprd_harness::tools::Tool::Shell) {
-        return None;
-    }
-    let command = run.args.get("command").and_then(Value::as_str)?;
-    let shown = clip(command);
-    let note = if command.len() > MAX_ENTRY_TEXT {
-        "\n(The command is longer than shown.)"
-    } else {
-        ""
+/// What a call proposes, from its arguments alone: a shell call's whole
+/// command, or the text of a change not yet worked out against its file,
+/// as for one outside the workspace.
+fn proposal(run: &ToolRun) -> Option<wire::ToolCallContent> {
+    use sheprd_harness::tools::Tool;
+    let field = |key: &str| run.args.get(key).and_then(Value::as_str);
+    let block = |text: &str| {
+        let note = if text.len() > MAX_ENTRY_TEXT {
+            "\n(Longer than shown.)"
+        } else {
+            ""
+        };
+        format!("```\n{}\n```{note}", clip(text))
     };
-    Some(out::text(&format!("```sh\n{shown}\n```{note}")))
+    let text = match run.tool? {
+        Tool::Shell => block(field("command")?),
+        Tool::Write if run.change.is_none() => {
+            format!("Write this content:\n{}", block(field("content")?))
+        }
+        Tool::Edit if run.change.is_none() => format!(
+            "Replace:\n{}\nwith:\n{}",
+            block(field("old_string")?),
+            block(field("new_string")?)
+        ),
+        _ => return None,
+    };
+    Some(out::text(&text))
 }
 
 fn clip(text: &str) -> String {

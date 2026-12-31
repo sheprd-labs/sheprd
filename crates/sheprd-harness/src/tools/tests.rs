@@ -238,3 +238,18 @@ fn a_write_whose_path_is_relinked_after_approval_is_refused() {
     assert!(outcome.failed);
     assert!(!elsewhere.path().join("x.txt").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting() {
+    let (_dir, workspace) = workspace();
+    let pipe = workspace.root().join("pipe");
+    let made = sheprd_client::new_command("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let outcome = call(&workspace, Tool::Read, json!({"path": "pipe"}));
+    assert!(outcome.failed);
+    assert!(outcome.output.contains("not a regular file"));
+}

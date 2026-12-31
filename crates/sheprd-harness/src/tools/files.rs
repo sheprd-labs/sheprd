@@ -150,7 +150,16 @@ pub(super) fn apply(workspace: &Workspace, change: &Change) -> Outcome {
 
 /// A text file's content, `None` when there is none.
 fn load(path: &Path) -> Result<Option<String>, Outcome> {
-    let file = match fs::File::open(path) {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    // Opening a named pipe would wait for a writer; without blocking it opens
+    // at once and is refused below as not a regular file.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        rustix::fs::OFlags::NONBLOCK.bits().cast_signed(),
+    );
+    let file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -160,11 +169,20 @@ fn load(path: &Path) -> Result<Option<String>, Outcome> {
             )));
         }
     };
-    if file.metadata().is_ok_and(|metadata| metadata.is_dir()) {
-        return Err(Outcome::failed(format!(
-            "{} is a directory; use find_files to list it.",
-            path.display()
-        )));
+    match file.metadata() {
+        Ok(metadata) if metadata.is_dir() => {
+            return Err(Outcome::failed(format!(
+                "{} is a directory; use find_files to list it.",
+                path.display()
+            )));
+        }
+        Ok(metadata) if metadata.is_file() => {}
+        _ => {
+            return Err(Outcome::failed(format!(
+                "{} is not a regular file.",
+                path.display()
+            )));
+        }
     }
     let mut bytes = Vec::new();
     if let Err(error) = file.take(FILE_LIMIT + 1).read_to_end(&mut bytes) {
