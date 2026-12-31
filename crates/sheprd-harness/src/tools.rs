@@ -143,6 +143,8 @@ pub struct Change {
     /// The content before, `None` for a new file.
     pub old: Option<String>,
     pub new: String,
+    /// Whether the path really was inside the workspace when planned.
+    pub inside: bool,
 }
 
 /// What a call returned.
@@ -176,7 +178,10 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The workspace at `root`, with its links resolved so that paths
+    /// compare with where they really lead.
     pub fn new(root: PathBuf) -> Self {
+        let root = root.canonicalize().unwrap_or(root);
         Self { root }
     }
 
@@ -201,9 +206,12 @@ impl Workspace {
         resolved
     }
 
-    /// Whether `path` is inside the workspace.
+    /// Whether `path` really is inside the workspace, following any
+    /// symbolic link on the way, so a link in the workspace cannot reach a
+    /// file outside it. A path whose links cannot be resolved, such as a
+    /// dangling one, counts as outside.
     pub fn contains(&self, path: &Path) -> bool {
-        path.starts_with(&self.root)
+        real(path).is_some_and(|real| real.starts_with(&self.root))
     }
 
     /// `path` relative to the workspace when it is inside it.
@@ -213,6 +221,28 @@ impl Workspace {
             .display()
             .to_string()
     }
+}
+
+/// Where `path` leads: its deepest existing ancestor with links resolved,
+/// followed by the parts that do not exist yet.
+fn real(path: &Path) -> Option<PathBuf> {
+    let mut existing = path;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(existing.file_name()?);
+                existing = existing.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut real = existing.canonicalize().ok()?;
+    for part in missing.into_iter().rev() {
+        real.push(part);
+    }
+    Some(real)
 }
 
 /// The path argument of a call, resolved.

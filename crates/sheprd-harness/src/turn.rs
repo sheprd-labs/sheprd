@@ -203,7 +203,7 @@ impl<M: Model> Turn<'_, M> {
             None => {}
         }
         host.tool_started(&run);
-        if self.needs_permission(tool, run.change.as_ref()) {
+        if self.needs_permission(tool, &run) {
             match host.permit(&run) {
                 Permit::Once => {}
                 Permit::Always => {
@@ -232,19 +232,24 @@ impl<M: Model> Turn<'_, M> {
         outcome.output
     }
 
-    fn needs_permission(&self, tool: Tool, change: Option<&Change>) -> bool {
-        if tool.reads_only() || self.mode == Mode::Bypass {
+    fn needs_permission(&self, tool: Tool, run: &ToolRun) -> bool {
+        if self.mode == Mode::Bypass {
             return false;
         }
-        let outside = change.is_some_and(|change| !self.workspace.contains(&change.path));
+        let outside = match &run.change {
+            Some(change) => !change.inside,
+            None => tools::path_of(self.workspace, &run.args)
+                .is_some_and(|path| !self.workspace.contains(&path)),
+        };
         if outside {
-            // A change outside the workspace always asks, whatever was allowed.
+            // Anything outside the workspace, even a read, always asks,
+            // whatever was allowed.
             return true;
         }
-        if self.allowed.contains(&tool) {
+        if tool.reads_only() || self.allowed.contains(&tool) {
             return false;
         }
-        !(self.mode == Mode::AcceptEdits && change.is_some())
+        !(self.mode == Mode::AcceptEdits && run.change.is_some())
     }
 }
 

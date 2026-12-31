@@ -288,3 +288,41 @@ fn failures_keep_their_causes() {
     });
     assert!(error.message.contains("boom"));
 }
+
+#[test]
+fn a_command_asks_with_its_whole_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(
+        vec![
+            vec![call(
+                "c1",
+                Tool::Shell,
+                json!({"command": "echo one\necho two"}),
+            )],
+            vec![say("ok")],
+        ],
+        true,
+    );
+    let opened = open(&peer, dir.path());
+    let session = opened["result"]["sessionId"].clone();
+    peer.request(
+        3,
+        "session/prompt",
+        json!({"sessionId": session, "prompt": [{"type": "text", "text": "run"}]}),
+    );
+    let started = peer.next();
+    assert_eq!(started["params"]["update"]["kind"], "execute");
+    let asked = peer.next();
+    assert_eq!(asked["method"], "session/request_permission");
+    let shown = asked["params"]["toolCall"]["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("echo one\necho two"));
+    peer.to_agent
+        .send(Inbound::Response {
+            id: serde_json::from_value(asked["id"].clone()).unwrap(),
+            result: Ok(json!({"outcome": {"outcome": "selected", "optionId": "reject"}})),
+        })
+        .unwrap();
+    assert_eq!(peer.until_answer(3).1["result"]["stopReason"], "end_turn");
+}

@@ -191,3 +191,50 @@ fn clipping_keeps_both_ends() {
     assert!(clipped.ends_with("\nbbbbbbbbbb"));
     assert_eq!(clip("short", 20), "short");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_workspace_counts_as_outside() {
+    let (_dir, workspace) = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let root = workspace.root();
+    std::os::unix::fs::symlink(elsewhere.path(), root.join("out")).unwrap();
+    std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    std::os::unix::fs::symlink(root.join("src"), root.join("alias")).unwrap();
+    assert!(!workspace.contains(&workspace.resolve("out/secret.txt")));
+    assert!(!workspace.contains(&workspace.resolve("out/new/dir/file.txt")));
+    assert!(!workspace.contains(&workspace.resolve("dangling")));
+    assert!(workspace.contains(&workspace.resolve("alias/lib.rs")));
+    assert!(workspace.contains(&workspace.resolve("new/file.rs")));
+    let args = json!({"path": "out/x.txt", "content": "x"});
+    let change = plan_change(Tool::Write, &workspace, &args)
+        .unwrap()
+        .unwrap();
+    assert!(!change.inside);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_whose_path_is_relinked_after_approval_is_refused() {
+    let (_dir, workspace) = workspace();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let root = workspace.root();
+    fs::create_dir(root.join("dir")).unwrap();
+    let args = json!({"path": "dir/x.txt", "content": "x"});
+    let change = plan_change(Tool::Write, &workspace, &args)
+        .unwrap()
+        .unwrap();
+    assert!(change.inside);
+    fs::remove_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), root.join("dir")).unwrap();
+    let outcome = run(
+        Tool::Write,
+        &workspace,
+        &args,
+        Some(change),
+        &AtomicBool::new(false),
+    );
+    assert!(outcome.failed);
+    assert!(!elsewhere.path().join("x.txt").exists());
+}

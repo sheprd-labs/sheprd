@@ -62,6 +62,7 @@ pub(super) fn plan_write(workspace: &Workspace, args: &Value) -> Result<Change, 
         .ok_or_else(|| Outcome::failed("content is required."))?;
     Ok(Change {
         old: load(&path)?,
+        inside: workspace.contains(&path),
         path,
         new: content.to_owned(),
     })
@@ -106,6 +107,7 @@ pub(super) fn plan_edit(workspace: &Workspace, args: &Value) -> Result<Change, O
         }
     };
     Ok(Change {
+        inside: workspace.contains(&path),
         path,
         old: Some(old),
         new,
@@ -114,6 +116,11 @@ pub(super) fn plan_edit(workspace: &Workspace, args: &Value) -> Result<Change, O
 
 /// Makes a planned change, unless the file changed since it was planned.
 pub(super) fn apply(workspace: &Workspace, change: &Change) -> Outcome {
+    // Whether it was inside decided whether to ask; a link swapped in since
+    // must not move the write elsewhere.
+    if workspace.contains(&change.path) != change.inside {
+        return Outcome::failed("Where this path leads changed since it was approved.");
+    }
     match load(&change.path) {
         Ok(current) if current == change.old => {}
         Ok(_) => {

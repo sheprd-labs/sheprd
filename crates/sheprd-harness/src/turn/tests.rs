@@ -315,3 +315,67 @@ fn bad_arguments_are_reported_to_the_model() {
         matches!(&conversation.items()[2], Item::ToolOutput { output, .. } if output.contains("not a JSON object"))
     );
 }
+
+#[test]
+fn reading_outside_the_workspace_asks_even_in_accept_edits() {
+    let mut setup = setup();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let secret = elsewhere.path().join("secret.txt");
+    fs::write(&secret, "s").unwrap();
+    let model = Scripted::new(vec![
+        vec![call(
+            "1",
+            Tool::Read,
+            json!({"path": secret.display().to_string()}),
+        )],
+        vec![call(
+            "2",
+            Tool::Search,
+            json!({"pattern": "s", "path": elsewhere.path().display().to_string()}),
+        )],
+        vec![say("done")],
+    ]);
+    let mut host = Recorder {
+        answer: Some(Permit::Reject),
+        ..Recorder::default()
+    };
+    let mut conversation = prompt();
+    turn(&mut setup, &model, Mode::AcceptEdits)
+        .run(&mut conversation, &mut host)
+        .unwrap();
+    assert_eq!(host.asked, 2);
+    assert!(
+        matches!(&conversation.items()[2], Item::ToolOutput { output, .. } if output.contains("declined"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_workspace_does_not_skip_asking() {
+    let mut setup = setup();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::write(elsewhere.path().join("t.txt"), "old\n").unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), setup.workspace.root().join("link")).unwrap();
+    setup.allowed.insert(Tool::Edit);
+    let model = Scripted::new(vec![
+        vec![call(
+            "1",
+            Tool::Edit,
+            json!({"path": "link/t.txt", "old_string": "old", "new_string": "new"}),
+        )],
+        vec![say("done")],
+    ]);
+    let mut host = Recorder {
+        answer: Some(Permit::Reject),
+        ..Recorder::default()
+    };
+    let mut conversation = prompt();
+    turn(&mut setup, &model, Mode::AcceptEdits)
+        .run(&mut conversation, &mut host)
+        .unwrap();
+    assert_eq!(host.asked, 1);
+    assert_eq!(
+        fs::read_to_string(elsewhere.path().join("t.txt")).unwrap(),
+        "old\n"
+    );
+}

@@ -148,7 +148,11 @@ impl Host for AcpHost {
             )),
             wire::PermissionOption::new(REJECT, "Reject", wire::PermissionOptionKind::RejectOnce),
         ];
-        let fields = wire::ToolCallUpdateFields::new().title(Some(run.title.clone()));
+        let mut fields = wire::ToolCallUpdateFields::new().title(Some(run.title.clone()));
+        // The person sees the whole command they allow, not just its title.
+        if let Some(command) = command(run) {
+            fields = fields.content(Some(vec![command]));
+        }
         let request = wire::RequestPermissionRequest::new(
             self.session.to_owned(),
             wire::ToolCallUpdate::new(run.call_id.clone(), fields),
@@ -211,10 +215,27 @@ pub(super) fn started(run: &ToolRun) -> wire::ToolCall {
                     .old_text(change.old.clone()),
             )])
             .locations(vec![wire::ToolCallLocation::new(change.path.clone())]);
+    } else if let Some(command) = command(run) {
+        call = call.content(vec![command]);
     } else if let Some(path) = run.args.get("path").and_then(Value::as_str) {
         call = call.locations(vec![wire::ToolCallLocation::new(path.to_owned())]);
     }
     call
+}
+
+/// A shell call's whole command, as a block of text.
+fn command(run: &ToolRun) -> Option<wire::ToolCallContent> {
+    if run.tool != Some(sheprd_harness::tools::Tool::Shell) {
+        return None;
+    }
+    let command = run.args.get("command").and_then(Value::as_str)?;
+    let shown = clip(command);
+    let note = if command.len() > MAX_ENTRY_TEXT {
+        "\n(The command is longer than shown.)"
+    } else {
+        ""
+    };
+    Some(out::text(&format!("```sh\n{shown}\n```{note}")))
 }
 
 fn clip(text: &str) -> String {
