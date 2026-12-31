@@ -593,13 +593,23 @@ fn tmux_on_a(
     answers: bool,
     cx: &mut gpui::TestAppContext,
 ) -> Arc<AtomicU64> {
+    tmux_on(view, 1, answers, cx)
+}
+
+#[cfg(feature = "tmux")]
+fn tmux_on(
+    view: &gpui::Entity<SheprdWindow>,
+    index: usize,
+    answers: bool,
+    cx: &mut gpui::TestAppContext,
+) -> Arc<AtomicU64> {
     let asked = Arc::new(AtomicU64::new(0));
     let host = TmuxHost {
         answers,
         asked: asked.clone(),
     };
     view.update(cx, |view, _| {
-        let id = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[1]));
+        let id = crate::core_terminals::Host::of(&crate::browser::scope(&view.endpoints[index]));
         view.core_terminals
             .set_tmux_for_test(&id, sheprd_tmux::Tmux::new(0).on_host(host));
     });
@@ -765,6 +775,54 @@ fn the_tmux_of_a_device_with_herdr_core_is_not_asked(cx: &mut gpui::TestAppConte
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
+/// A daemon's focus request can show `ssh:b` while `ssh:a` is waited for.
+#[cfg(feature = "tmux")]
+#[gpui::test]
+fn the_shown_device_is_asked_while_another_is_waited_for(cx: &mut gpui::TestAppContext) {
+    let _dir = saved_windows(&[Some("ssh:a")], cx);
+    let (view, _servers, window) = open_saved(cx);
+    start_without_herdr_1(&view, || Err(crate::core_terminals::Error::NotRemote), cx);
+    let target = ConnectTarget::Ssh {
+        target: "other.example".into(),
+        session: "default".into(),
+    };
+    view.update(cx, |view, cx| {
+        view.endpoints[1].outage = Some("offline".into());
+        view.endpoints[2].focus_requested = true;
+        view.follow_focus(window.window_id(), Instant::now(), cx);
+        assert_eq!(view.selected_endpoint, 2);
+        assert!(view.catalog.restore_pending, "ssh:a is still waited for");
+        // Its Herdr 1 then goes away, and its tmux stays.
+        let endpoint = &mut view.endpoints[2];
+        endpoint.stop();
+        endpoint.never_connect();
+        endpoint.connection.target = target.clone();
+        endpoint.live.status = ConnectionStatus::Disconnected;
+        endpoint.outage = Some("connection lost".into());
+        view.live = endpoint.live.clone();
+        view.core_terminals.set_remote_hub_for_test(
+            crate::browser::scope(&view.endpoints[2]),
+            target,
+            crate::core_terminals::Hub::with_join(|_| Err(crate::core_terminals::Error::NotRemote)),
+        );
+    });
+    tmux_on(&view, 2, true, cx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        tick(&view, window, cx);
+        let status = view.read_with(cx, |view, _| view.endpoint_status(2));
+        if status == "online" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "ssh:b is {status}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.selected_endpoint, 2);
+        assert_ne!(view.endpoint_status(1), "online");
+    });
 }
 
 /// The next look comes only after the first one's wait, as each opens a

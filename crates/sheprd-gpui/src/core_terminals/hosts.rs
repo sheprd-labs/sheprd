@@ -734,15 +734,19 @@ impl SheprdWindow {
         // and still while the device is shown: it is online as long as its tmux
         // answers, also with no tmux tab open. Where another backend answers,
         // the device is online without that look.
-        let sought = awaited
-            .or_else(|| self.shown_host_without_herdr_1())
-            .filter(|host| !self.answers_beside_tmux(host));
-        if let Some(host) = &sought {
+        // The device waited for and the shown one are two when a daemon's focus
+        // request moved the window meanwhile.
+        let sought: Vec<_> = [awaited, self.shown_host_without_herdr_1()]
+            .into_iter()
+            .flatten()
+            .filter(|host| !self.answers_beside_tmux(host))
+            .collect();
+        for host in &sought {
             // The result needs an entry of the host, which this makes.
             self.core_hub(host);
         }
         for host in self.core_terminals.hosts() {
-            let seek = sought.as_ref() == Some(&host);
+            let seek = sought.contains(&host);
             if let Some(infos) = self.core_terminals.infos_of_mut(&host) {
                 infos.seek_tmux(seek);
             }
