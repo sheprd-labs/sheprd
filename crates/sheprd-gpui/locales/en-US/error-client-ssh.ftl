@@ -19,6 +19,8 @@ error-client-ssh-failure-herdr-missing = no Herdr is installed on the host
 error-client-ssh-failure-host-key = the host key is not trusted; verify it by running ssh to the host in a terminal
 error-client-ssh-failure-local-network-denied = macOS denied Sheprd access to your local network. If it just asked, allow it and try again; otherwise turn on Sheprd in System Settings › Privacy & Security › Local Network
 error-client-ssh-failure-no-route = there is no route to the host
+# $error is one of the error-client-ssh-local-start messages.
+error-client-ssh-failure-not-started = this computer could not start an SSH connection: { $error }
 error-client-ssh-failure-other = check host trust, authentication, and remote Herdr installation
 # Tailscale SSH answers authentication from the tailnet policy, and in check
 # mode the host holds the connection until the user proves their identity in a
@@ -43,3 +45,9 @@ error-client-ssh-ban-reason-limited = going over the relay's rate limits
 error-client-ssh-ban-reason-malformed = data that is not the relay's protocol
 error-client-ssh-ban-reason-manual = a decision of the relay's operator
 error-client-ssh-ban-reason-probe = connections held open without a request
+
+# Why this computer could not start an SSH connection, before it asked the host.
+# $error is the system's own words.
+error-client-ssh-local-start-directory = the control socket directory could not be created: { $error }
+error-client-ssh-local-start-spawn = ssh could not be run: { $error }
+error-client-ssh-local-start-unsupported = its OpenSSH does not support shared connections

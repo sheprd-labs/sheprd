@@ -11,7 +11,7 @@ use super::{
     MAX_STREAM_CHANNELS, READY_TIMEOUT, RELAY_BACKOFF,
     identity::{self, Key, RESOLVE_TIMEOUT, ResolveOutcome},
 };
-use crate::ssh::{HostKeys, SshFailure, calls::Origin};
+use crate::ssh::{HostKeys, LocalStart, SshFailure, calls::Origin};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -40,12 +40,13 @@ pub(crate) enum Open {
     /// This computer could not start the host's first master, as when local
     /// OpenSSH cannot run a foreground one; caller connects directly.
     Direct,
-    /// Master failed to connect or authenticate with a classified SSH error.
+    /// Master failed to connect or authenticate with a classified SSH error, or
+    /// this computer could not start an extra one ([`SshFailure::NotStarted`]).
     Refused(SshFailure),
     /// Caller cancelled while waiting for the master or a free channel slot.
     Cancelled,
     /// Caller's deadline passed while waiting for the master or a free slot, or
-    /// the last start timed out or could not add an extra master.
+    /// the last start timed out.
     Timeout,
 }
 
@@ -107,15 +108,15 @@ impl Host {
     }
 
     /// This computer could not start a master. Without a first one, commands
-    /// connect directly until `until`. Without an `extra` one, streams wait
-    /// that long to ask again: each connecting directly would be a login of
-    /// its own, the burst that sharing masters prevents.
-    fn failed_locally(&mut self, extra: bool, until: Instant) {
+    /// connect directly until `until`. Without an `extra` one, streams are told
+    /// why until then: each connecting directly would be a login of its own,
+    /// the burst that sharing masters prevents.
+    fn failed_locally(&mut self, extra: bool, until: Instant, error: LocalStart) {
         self.extra_failed = extra;
         self.phase = if extra {
             Phase::Failed {
                 until,
-                failure: None,
+                failure: Some(SshFailure::NotStarted(error)),
             }
         } else {
             Phase::Direct { until }
@@ -447,17 +448,15 @@ impl Registry {
                     Phase::Starting => {}
                     Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                         host.phase = Phase::Starting;
-                        if !self.start(
+                        if let Err(error) = self.start(
                             key.clone(),
                             target.to_owned(),
                             host_keys,
                             host.generation,
                             extra,
                         ) {
-                            host.failed_locally(
-                                extra,
-                                now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                            );
+                            let until = now + if relay { RELAY_BACKOFF } else { BACKOFF };
+                            host.failed_locally(extra, until, error.clone());
                             tracing::debug!(
                                 category = "ssh_mux",
                                 ?lane,
@@ -466,9 +465,14 @@ impl Registry {
                                 wait_ms = elapsed_ms(asked),
                                 resolve_ms,
                                 extra,
+                                %error,
                                 "SSH shared channel unavailable; no master could be started"
                             );
-                            return if extra { Open::Timeout } else { Open::Direct };
+                            return if extra {
+                                Open::Refused(SshFailure::NotStarted(error))
+                            } else {
+                                Open::Direct
+                            };
                         }
                         if extra {
                             tracing::info!(
@@ -564,17 +568,15 @@ impl Registry {
                 Phase::Starting => {}
                 Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                     host.phase = Phase::Starting;
-                    if !self.start(
+                    if let Err(error) = self.start(
                         key.clone(),
                         target.to_owned(),
                         host_keys,
                         host.generation,
                         false,
                     ) {
-                        host.failed_locally(
-                            false,
-                            now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                        );
+                        let until = now + if relay { RELAY_BACKOFF } else { BACKOFF };
+                        host.failed_locally(false, until, error);
                         return OpenForward::Direct;
                     }
                 }
@@ -711,7 +713,7 @@ impl Registry {
     }
 
     /// Starts `key`'s master on a thread of its own, so a waiting command can
-    /// give up at its own deadline. False when no thread could be started.
+    /// give up at its own deadline. An error when no thread could be started.
     /// The master is dropped when the host was retired since `generation`, and
     /// so is the failure of an `extra` one, asked for beside a live master: the
     /// host's next first master must not wait out its backoff.
@@ -722,7 +724,7 @@ impl Registry {
         host_keys: HostKeys,
         generation: u64,
         extra: bool,
-    ) -> bool {
+    ) -> Result<(), LocalStart> {
         let registry = self.clone();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let check_user_master = key.has_user_control_path() != Some(false);
@@ -791,11 +793,7 @@ impl Registry {
                             until: Instant::now() + BACKOFF,
                         };
                     }
-                    Err(
-                        error @ (StartError::Unsupported
-                        | StartError::Directory(_)
-                        | StartError::Spawn(_)),
-                    ) => {
+                    Err(StartError::Local(error)) => {
                         host.user_master = false;
                         host.failures = host.failures.saturating_add(1);
                         tracing::info!(
@@ -809,7 +807,7 @@ impl Registry {
                             "SSH master could not start locally"
                         );
                         let until = Instant::now() + backoff_for(&target, host.failures);
-                        host.failed_locally(extra, until);
+                        host.failed_locally(extra, until, error);
                     }
                     Err(StartError::Refused(failure)) => {
                         host.user_master = false;
@@ -847,7 +845,8 @@ impl Registry {
                 }
                 registry.changed.notify_all();
             })
-            .is_ok()
+            .map(|_| ())
+            .map_err(|error| LocalStart::Spawn(Arc::new(error)))
     }
 
     /// Starts the thread that stops idle masters unless it is running. The

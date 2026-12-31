@@ -3,7 +3,10 @@
 
 use super::Localize;
 use crate::i18n::fl;
-use sheprd_client::{SshFailure, ssh::Error};
+use sheprd_client::{
+    SshFailure,
+    ssh::{Error, LocalStart},
+};
 use sheprd_relay::ban::{Ban, BanReason};
 
 impl Localize for Error {
@@ -36,6 +39,12 @@ impl Localize for SshFailure {
             Self::HostKey => fl!("error-client-ssh-failure-host-key"),
             Self::LocalNetworkDenied => fl!("error-client-ssh-failure-local-network-denied"),
             Self::NoRoute => fl!("error-client-ssh-failure-no-route"),
+            Self::NotStarted(error) => {
+                fl!(
+                    "error-client-ssh-failure-not-started",
+                    error = error.localize()
+                )
+            }
             Self::Other => fl!("error-client-ssh-failure-other"),
             Self::RelayBanned(ban) => ban.localize(),
             Self::Tailscale(check) => match check.url() {
@@ -43,6 +52,24 @@ impl Localize for SshFailure {
                 None => fl!("error-client-ssh-failure-tailscale"),
             },
             Self::Unreachable => fl!("error-client-ssh-failure-unreachable"),
+            // keep-sorted end
+        }
+    }
+}
+
+impl Localize for LocalStart {
+    fn localize(&self) -> String {
+        match self {
+            // keep-sorted start
+            Self::Directory(error) => fl!(
+                "error-client-ssh-local-start-directory",
+                error = error.to_string()
+            ),
+            Self::Spawn(error) => fl!(
+                "error-client-ssh-local-start-spawn",
+                error = error.to_string()
+            ),
+            Self::Unsupported => fl!("error-client-ssh-local-start-unsupported"),
             // keep-sorted end
         }
     }

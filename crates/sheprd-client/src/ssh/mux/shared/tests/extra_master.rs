@@ -169,9 +169,13 @@ fn streams_never_connect_directly_when_an_extra_master_cannot_start_locally() {
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    // They share the one failure, without waiting for their deadlines.
+    // They share the one failure, which names its cause, without waiting for
+    // their deadlines or connecting directly.
     assert!(
-        waiting.iter().all(|open| matches!(open, Open::Timeout)),
+        waiting.iter().all(|open| matches!(
+            open,
+            Open::Refused(SshFailure::NotStarted(LocalStart::Unsupported))
+        )),
         "{waiting:?}"
     );
     assert!(asked.elapsed() < WAIT / 2);
