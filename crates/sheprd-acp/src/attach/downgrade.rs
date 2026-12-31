@@ -13,6 +13,7 @@ use sheprd_chat_protocol::{
     Change, Entry, EntryKind, PullRequest, PullRequestAction, REVISION, ServerMessage, Transcript,
 };
 
+pub(super) const PRIVATE_NOTES: u32 = 23;
 /// The revision that added `Change::PullRequest`.
 const PULL_REQUESTS: u32 = 3;
 /// The revision that added threads: `Change::Thread`, `Transcript::thread`,
@@ -71,6 +72,7 @@ pub(crate) struct Downgrade {
     /// The client asked for `Change::ReportsTo` whatever its revision.
     pub(super) reports: bool,
     pub(super) roles: bool,
+    pub(super) private_notes: bool,
     revision: u32,
     /// The client asked for pull requests only read whatever its revision.
     viewed: bool,
@@ -86,6 +88,7 @@ impl Downgrade {
             lazy_media: false,
             reports: false,
             roles: false,
+            private_notes: false,
             revision,
             viewed: viewed || revision >= VIEWED,
         }
@@ -109,9 +112,22 @@ impl Downgrade {
     /// `message` as the client can read it, or `None` when it cannot be put
     /// so, which ends the connection; the client then reconnects for a
     /// snapshot.
-    pub(crate) fn message(&mut self, message: ServerMessage) -> Option<ServerMessage> {
+    pub(crate) fn message(&mut self, mut message: ServerMessage) -> Option<ServerMessage> {
         if !self.lazy_media && matches!(message, ServerMessage::Media { .. }) {
             return None;
+        }
+        // Scrub every path, including a current CLI client resuming its cursor.
+        // Such clients can apply empty notes even without a prior client count.
+        if !self.private_notes {
+            match &mut message {
+                ServerMessage::Snapshot { transcript, .. } => transcript.private_notes.clear(),
+                ServerMessage::DeltaSnapshot(delta) => delta.meta.private_notes.clear(),
+                ServerMessage::Change {
+                    change: Change::PrivateNotes { notes },
+                    ..
+                } => notes.clear(),
+                _ => {}
+            }
         }
         if self.current() {
             return Some(message);
@@ -184,6 +200,7 @@ impl Downgrade {
                     change @ Change::Auth { .. } if self.auth => change,
                     change @ Change::ReportsTo { .. } if self.reports => change,
                     change @ Change::Roles { .. } if self.roles => change,
+                    change @ Change::PrivateNotes { .. } if self.private_notes => change,
                     change if self.revision < since(&change) => Change::Clients {
                         count: self.clients?,
                     },
@@ -240,6 +257,7 @@ fn since(change: &Change) -> u32 {
         Change::Asleep { .. } | Change::IdleSleep { .. } => ASLEEP,
         Change::ReportsTo { .. } => REPORTS_TO,
         Change::Roles { .. } => ROLES,
+        Change::PrivateNotes { .. } => PRIVATE_NOTES,
         _ => 0,
     }
 }

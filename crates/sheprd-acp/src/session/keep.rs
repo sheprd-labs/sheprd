@@ -74,6 +74,7 @@ pub(super) struct Keep {
     created_ms: Option<u64>,
     cwd: PathBuf,
     pub(super) dir: PathBuf,
+    pub(super) notes_unreadable: bool,
     marked: BTreeSet<EntryId>,
     /// Saved entries still available to match during initial recovery.
     recovery: Vec<Entry>,
@@ -156,6 +157,7 @@ impl Keep {
             created_ms: None,
             cwd,
             dir,
+            notes_unreadable: false,
             marked: entries.iter().map(|entry| entry.id).collect(),
             recovered,
             recovery: if load.is_some() { recovery } else { Vec::new() },

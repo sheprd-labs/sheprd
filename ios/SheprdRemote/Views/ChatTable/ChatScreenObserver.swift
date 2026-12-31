@@ -36,6 +36,7 @@ final class ChatScreenObserver {
     private(set) var hasTranscript = false
     /// Nil for a chat whose program keeps no roles.
     private(set) var role: HeldRole?
+    private(set) var pinnedNote: PrivateNote?
     /// The roles to pick from are open over the chat.
     var pickingRole = false
     private(set) var problem: String?
@@ -251,6 +252,7 @@ final class ChatScreenObserver {
             if hasTranscript { hasTranscript = false }
             if auth != nil { auth = nil }
             if role != nil { role = nil }
+            pinnedNote = nil
             if composerTranscript != nil { composerTranscript = nil; composerKey = nil }
             return
         }
@@ -259,6 +261,8 @@ final class ChatScreenObserver {
         if auth != live.auth { auth = live.auth }
         let nextRole = live.roles.map { HeldRole(role: $0.current, canPick: !live.readOnly) }
         if role != nextRole { role = nextRole }
+        let pin = live.privateNotes.first(where: \.pinned)
+        if pinnedNote != pin { pinnedNote = pin }
         if reading { model.followAnswer(in: live, of: key) }
 
         let offered = StartChoice.offered(in: raw)

@@ -502,3 +502,10 @@ chat-text-edit-limit = Редактирование пропущено. Текс
 chat-text-close = Отменить несохранённые изменения?
 chat-text-cancel = Продолжить редактирование
 chat-text-discard = Отменить
+
+chat-private-note = Заметка только для вас
+chat-note-from = От { $name }
+chat-note-agent = Агент
+chat-note-pin = Закрепить
+chat-note-unpin = Открепить
+chat-note-saving = Сохранение…

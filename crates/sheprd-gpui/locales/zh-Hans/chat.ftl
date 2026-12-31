@@ -264,3 +264,10 @@ chat-message-more-lines = 文件中还有 { $count } 行
 chat-queue-steering-note = 智能体将在下一步读取
 chat-queue-waiting-note = 本轮结束后发送
 chat-queue-held-note = 保留到你发送为止
+
+chat-private-note = 仅自己可见的备注
+chat-note-from = 来自 { $name }
+chat-note-agent = 智能体
+chat-note-pin = 置顶
+chat-note-unpin = 取消置顶
+chat-note-saving = 正在保存…

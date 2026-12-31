@@ -617,6 +617,7 @@ impl Chat {
             viewed: true,
             reports: true,
             roles: true,
+            private_notes: true,
         };
         if thread::Builder::new()
             .name("herdr-remote-chat-writer".into())

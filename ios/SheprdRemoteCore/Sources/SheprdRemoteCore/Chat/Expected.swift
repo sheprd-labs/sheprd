@@ -40,7 +40,7 @@ public enum Expected: Hashable, Sendable {
         case let .setRole(role): self = .role(role?.role)
         // A scheduled switch shows only once the turn ends, which may take
         // longer than a change is waited for (`NextAgent` shows it meanwhile).
-        case .editQueued, .prompt, .cancel, .stopActivity, .runCommand, .sendNow, .setDraft, .startAuth, .submitAuthCode, .cancelAuth, .switchAgentWhenIdle: return nil
+        case .editQueued, .prompt, .cancel, .stopActivity, .runCommand, .sendNow, .setDraft, .startAuth, .submitAuthCode, .cancelAuth, .switchAgentWhenIdle, .pinPrivateNote: return nil
         }
     }
 

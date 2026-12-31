@@ -76,6 +76,7 @@ sealed class LiveRequest {
                 if (view is LiveView.Chat) {
                     put("auth", true)
                     put("roles", true)
+                    put("private_notes", true)
                     // The panels beside the chat, which come as `chat_rail`.
                     put("rail", true)
                 }
@@ -295,6 +296,7 @@ sealed class ChatCommand {
     data object CancelAuth : ChatCommand()
     /** Has the agent act as [role] from the next prompt on, or as itself; only for a chat with [Transcript.roles]. */
     data class SetRole(val role: RoleBrief?) : ChatCommand()
+    data class PinPrivateNote(val id: String, val pinned: Boolean) : ChatCommand()
 
     /** Starts a failed agent again; only for a chat whose status says it restarts. */
     data object Restart : ChatCommand()
@@ -429,6 +431,11 @@ sealed class ChatCommand {
             }
 
             is CancelAuth -> put("command", "cancel_auth")
+            is PinPrivateNote -> {
+                put("command", "pin_private_note")
+                put("id", id)
+                put("pinned", pinned)
+            }
             is SetRole -> {
                 put("command", "set_role")
                 if (role != null) put("role", SheprdJson.encodeToJsonElement(RoleBrief.serializer(), role))

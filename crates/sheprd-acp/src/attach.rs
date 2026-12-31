@@ -143,6 +143,7 @@ fn serve(connection: Connection, inputs: &Sender<Input>) -> Result<()> {
             lazy_media,
             reports,
             roles,
+            private_notes,
             revision,
             since,
             version,
@@ -151,6 +152,12 @@ fn serve(connection: Connection, inputs: &Sender<Input>) -> Result<()> {
             downgrade.inbox = matches!(client, sheprd_chat_protocol::ClientKind::RemoteInbox);
             downgrade.reports = reports;
             downgrade.roles = roles;
+            // CLI clients include the agent's own tools.
+            downgrade.private_notes = match client {
+                sheprd_chat_protocol::ClientKind::Gui => revision >= downgrade::PRIVATE_NOTES,
+                sheprd_chat_protocol::ClientKind::RemoteInbox => private_notes,
+                _ => false,
+            };
             // An older client starts from a snapshot, which tells its
             // downgrade what the client holds.
             let since = since.filter(|_| downgrade.current());

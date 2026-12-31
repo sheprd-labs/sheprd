@@ -31,3 +31,4 @@ error-chat-protocol-unknown-entry = нет записи { $id }
 error-chat-protocol-unknown-permission = нет ожидающего запроса разрешения { $id }
 
 error-chat-protocol-rail-tab = Вкладка правой панели недействительна или уже открыто { $count } вкладок
+error-chat-protocol-private-notes = Некорректные личные заметки

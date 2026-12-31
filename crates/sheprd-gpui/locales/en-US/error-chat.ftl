@@ -145,3 +145,6 @@ error-chat-card-too-large = the interactive card exceeds its size limit
 error-chat-card-too-many-fields = invalid interactive card: too many editable fields
 
 error-chat-visual-thumbnail = The file preview is unavailable.
+error-chat-rejection-invalid-note = A note needs visible text up to 2,048 bytes
+error-chat-rejection-unknown-note = This note is no longer available
+error-chat-rejection-note-storage = Could not save this note

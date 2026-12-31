@@ -349,3 +349,35 @@ fn all_projections_hide_diagnostics_and_restart_flags() {
         assert_eq!(static_snapshot(&source, content).unwrap().status, expected);
     }
 }
+
+#[test]
+fn private_notes_never_appear_in_shared_chats() {
+    use crate::projection::{preview, shared, static_snapshot};
+    let source = Transcript {
+        private_notes: vec![sheprd_chat_protocol::PrivateNote {
+            id: sheprd_chat_protocol::CommandId::random(),
+            from: sheprd_chat_protocol::EndpointId::random().chat_target(),
+            thread: None,
+            agent: None,
+            after: None,
+            posted_ms: 42,
+            text: "All findings fixed".into(),
+            pinned: true,
+        }],
+        ..Transcript::default()
+    };
+    let content = Content::default();
+    assert!(shared(&source, None, content).private_notes.is_empty());
+    assert!(
+        preview(&source, None, content)
+            .unwrap()
+            .private_notes
+            .is_empty()
+    );
+    assert!(
+        static_snapshot(&source, content)
+            .unwrap()
+            .private_notes
+            .is_empty()
+    );
+}

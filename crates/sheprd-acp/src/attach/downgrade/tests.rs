@@ -486,3 +486,40 @@ fn inbox_goes_only_to_capable_clients() {
         assert_eq!(client.message(event.clone()), Some(expected));
     }
 }
+
+#[test]
+fn private_notes_require_an_owner_view_and_a_capable_reader() {
+    let epoch = Cursor::new_epoch();
+    let mut initial = snapshot(2, epoch);
+    let ServerMessage::Snapshot { transcript, .. } = &mut initial else {
+        unreachable!()
+    };
+    let notes = vec![sheprd_chat_protocol::PrivateNote {
+        id: sheprd_chat_protocol::CommandId::random(),
+        from: sheprd_chat_protocol::EndpointId::random().chat_target(),
+        thread: None,
+        agent: None,
+        after: None,
+        posted_ms: 42,
+        text: "All findings fixed".into(),
+        pinned: true,
+    }];
+    transcript.private_notes = notes.clone();
+    let posted = change(Change::PrivateNotes { notes }, 1, epoch);
+    for revision in [15, 22, REVISION] {
+        let mut reader = Downgrade::new(revision, false, false, false);
+        assert_eq!(reader.message(initial.clone()), Some(snapshot(2, epoch)));
+        let hidden = if revision < PRIVATE_NOTES {
+            Change::Clients { count: 2 }
+        } else {
+            Change::PrivateNotes { notes: vec![] }
+        };
+        assert_eq!(
+            reader.message(posted.clone()),
+            Some(change(hidden, 1, epoch))
+        );
+        reader.private_notes = true;
+        assert_eq!(reader.message(initial.clone()), Some(initial.clone()));
+        assert_eq!(reader.message(posted.clone()), Some(posted.clone()));
+    }
+}

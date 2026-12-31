@@ -26,6 +26,7 @@ fn subscribe(view: View) -> ClientMessage {
         drafts: false,
         auth: false,
         roles: false,
+        private_notes: false,
         rail: false,
         changes: false,
         view,

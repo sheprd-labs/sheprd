@@ -12,6 +12,17 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+@Serializable
+data class PrivateNote(
+    val id: String,
+    val after: Long? = null,
+    val from: String,
+    val agent: String? = null,
+    val text: String,
+    @SerialName("posted_ms") val postedMs: Long,
+    val pinned: Boolean,
+)
+
 /** A position in one chat run's change stream. */
 @Serializable
 data class Cursor(
@@ -49,6 +60,7 @@ data class Transcript(
     val service: String? = null,
     /** Which role held the conversation when; null from a chat program that has none. */
     val roles: Roles? = null,
+    @SerialName("private_notes") val privateNotes: List<PrivateNote> = emptyList(),
     val session: SessionInfo? = null,
     val status: TranscriptStatus = TranscriptStatus.Starting,
     val truncated: Boolean = false,

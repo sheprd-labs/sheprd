@@ -871,3 +871,43 @@ fn a_failed_thread_write_keeps_cached_historical_images_through_idle_trim() {
     assert!(chat.session.log.is_empty());
     assert_eq!(chat.session.media.get(&media_id), Some(image));
 }
+
+#[test]
+fn private_notes_return_with_a_saved_thread_but_never_enter_its_conversation_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = ThreadId::random();
+    let mut h = kept(dir.path(), thread, None);
+    let turn = prompt(&mut h, 1, "Review");
+    h.agent_says("Two findings");
+    h.respond(turn, json!({"stopReason": "end_turn"}));
+    let post = || Command::PostPrivateNote {
+        message: Box::new(sheprd_chat_protocol::WorkerMessage {
+            from: sheprd_chat_protocol::EndpointId::random(),
+            thread: None,
+            agent: Some(Agent::Claude),
+            text: "All findings fixed".into(),
+        }),
+        pinned: true,
+    };
+    let note = h.command(1, post());
+    drop(h);
+    let bytes = std::fs::read(thread::transcript_path(dir.path(), &thread)).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("All findings fixed"));
+    let h = kept(dir.path(), thread, Some("s1"));
+    let restored = &h.transcript().private_notes[0];
+    assert_eq!(restored.id, note);
+    assert!(restored.pinned);
+    assert_eq!(restored.text, "All findings fixed");
+    drop(h);
+
+    let path = dir.path().join(format!("{thread}.notes"));
+    std::fs::write(&path, b"unreadable").unwrap();
+    let mut h = kept(dir.path(), thread, Some("s1"));
+    let replies = h.subscribe(1, false, None);
+    let attempt = h.command(1, post());
+    assert_eq!(
+        harnesses::rejection(&drain(&replies), attempt),
+        Some(Rejection::NoteStorage)
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"unreadable");
+}

@@ -38,6 +38,12 @@ pub enum ChatCommand {
         /// caller's.
         host: Option<String>,
     },
+    /// Leave a private annotation in a live chat on this host.
+    Note {
+        pane: String,
+        text: String,
+        pinned: bool,
+    },
     /// Tell a chat the caller's chat started something more.
     Message {
         /// The pane it runs in, or its endpoint id.
@@ -315,6 +321,27 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
                 model,
                 brief,
                 no_push,
+            });
+        }
+        Some("note") => {
+            let missing = |what| CliError::MissingArgument {
+                command: "chat note",
+                what,
+            };
+            let pane = args.text_option("--pane")?.ok_or(missing("--pane ID"))?;
+            let text = args.text_option("--text")?.ok_or(missing("--text TEXT"))?;
+            if pane.trim().is_empty() {
+                return Err(CliError::InvalidValue("--pane"));
+            }
+            if !sheprd_chat_protocol::private_note::valid_text(&text) {
+                return Err(CliError::InvalidValue(
+                    "--text (1–2048 bytes of visible text)",
+                ));
+            }
+            return Ok(ChatCommand::Note {
+                pane,
+                text,
+                pinned: args.flag("--pin"),
             });
         }
         Some("message") => {

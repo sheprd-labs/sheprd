@@ -45,6 +45,7 @@ mod pane_menu;
 mod panels;
 mod pinned;
 mod poll;
+mod private_notes;
 mod queue;
 pub(crate) use queue::QueueOpen;
 pub(crate) mod rail;
@@ -490,6 +491,16 @@ impl SheprdWindow {
                 } else {
                     view.child(self.render_chat_header(chat, rail::fits(bounds), cx))
                 }
+            })
+            .children(self.private_note_banner(chat, cx))
+            .when(home || !listed, |view| {
+                view.children(self.private_note_rows(chat, None, cx).map(|notes| {
+                    div()
+                        .id("empty-chat-notes")
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .child(notes)
+                }))
             })
             .children(self.render_chat_machine_unplaced(chat, cx))
             .children(self.render_chat_display_panel(chat, cx))

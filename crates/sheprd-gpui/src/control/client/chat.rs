@@ -128,6 +128,14 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
         // Answered by the caller's own chat, not the app.
         ChatCommand::PullRequests(command) => return chat_pull_requests(command),
         ChatCommand::Watch(command) => return chat_watch(command),
+        ChatCommand::Note { pane, text, pinned } => {
+            let own = std::env::var_os(sheprd_chat_protocol::AGENT_CHAT_ENV);
+            crate::chat::message::note(own.as_deref(), &pane, text, pinned)?;
+            return Output::data(
+                format!("Posted a private note in {pane}. The agent received no prompt."),
+                &serde_json::json!({ "posted": true, "pane": pane, "pinned": pinned }),
+            );
+        }
         ChatCommand::Message { pane, text } => return chat_message(&pane, text),
         ChatCommand::Rail(command) => return super::rail::rail(command, context.json),
     };

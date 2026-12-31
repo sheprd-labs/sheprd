@@ -256,3 +256,66 @@ fn a_refused_message_leaves_nothing_behind() {
     );
     assert!(harness.session.briefs.waiting_creator().is_none());
 }
+
+#[test]
+fn private_note_after_review_never_starts_another_turn() {
+    let (mut h, creator) = started();
+    let turn = prompt(&mut h, 0, "Review");
+    h.agent_says("Two findings.");
+    end(&mut h, turn, "end_turn");
+    assert!(due(&mut h, LATER).is_some());
+    let acks = h.subscribe(9, false, None);
+    let before = h.transcript().clone();
+    let _ = h.sent();
+    let id = h.command(
+        9,
+        Command::PostPrivateNote {
+            message: Box::new(message(&creator, "All findings fixed.")),
+            pinned: true,
+        },
+    );
+    assert_eq!(harnesses::rejection(&drain(&acks), id), None);
+    let mut after = h.transcript().clone();
+    let note = after.private_notes.pop().unwrap();
+    assert_eq!(note.id, id);
+    assert_eq!(note.after, before.last_entry_id());
+    assert_eq!(note.from, creator.chat_target());
+    assert!(note.pinned);
+    assert_eq!(before, after);
+    assert!(h.sent().is_empty());
+    let pin = h.command(9, Command::PinPrivateNote { id, pinned: false });
+    assert_eq!(harnesses::rejection(&drain(&acks), pin), None);
+    assert!(!h.transcript().private_notes[0].pinned);
+    assert!(h.sent().is_empty());
+}
+
+#[test]
+fn private_notes_preserve_the_pin_when_rotating_and_replace_it_on_request() {
+    let (mut h, creator) = started();
+    let post = |pinned| Command::PostPrivateNote {
+        message: Box::new(message(&creator, "Update")),
+        pinned,
+    };
+    let first = h.command(1, post(true));
+    let second = h.command(1, post(false));
+    let limit = sheprd_chat_protocol::private_note::MAX_NOTES;
+    for _ in 2..=limit {
+        h.command(1, post(false));
+    }
+    let notes = &h.transcript().private_notes;
+    assert_eq!(notes.len(), limit);
+    assert_eq!(notes[0].id, first);
+    assert!(notes[0].pinned);
+    assert!(notes.iter().all(|n| n.id != second));
+    let replacement = h.command(1, post(true));
+    let notes = &h.transcript().private_notes;
+    assert_eq!(notes.len(), limit);
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|n| n.pinned)
+            .map(|n| n.id)
+            .collect::<Vec<_>>(),
+        [replacement]
+    );
+}

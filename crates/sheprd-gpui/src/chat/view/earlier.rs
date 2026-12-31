@@ -122,6 +122,17 @@ impl SheprdWindow {
                 .child(row)
                 .into_any_element();
         }
+        if let Some(chat) = self.chats.pane(pane_id)
+            && let Some(notes) = self.private_note_rows(chat, Some(index), cx)
+        {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(notes)
+                .into_any_element();
+        }
         row
     }
 

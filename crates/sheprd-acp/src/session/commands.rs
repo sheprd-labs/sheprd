@@ -237,6 +237,8 @@ impl<R: FnMut(Update)> Session<R> {
             Command::AddPullRequest { url } => self.add_pull_request(&url),
             Command::ReportWorker { report } => self.hear_worker(id, &report),
             Command::MessageWorker { message } => self.hear_creator(id, &message),
+            Command::PostPrivateNote { message, pinned } => self.post_note(id, *message, pinned),
+            Command::PinPrivateNote { id, pinned } => self.pin_note(id, pinned),
             Command::WatchWorktree { worktree } => self.watch_worktree(worktree),
             Command::HearMove { news } => self.hear_move(id, &news),
             Command::AgentClosed { closed } => {

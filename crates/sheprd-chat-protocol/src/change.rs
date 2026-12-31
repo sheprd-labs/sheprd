@@ -60,6 +60,9 @@ pub enum Change {
     Queue {
         queued: Vec<Queued>,
     },
+    PrivateNotes {
+        notes: Vec<crate::PrivateNote>,
+    },
     Clients {
         count: u32,
     },
@@ -279,6 +282,12 @@ impl Transcript {
             Change::RailTabWrite { tab } => self.rail_tabs.write(tab)?,
             Change::RailTabClose { id } => self.rail_tabs.close(id),
             Change::RailTabReopen { id } => self.rail_tabs.reopen(id)?,
+            Change::PrivateNotes { notes } => {
+                if !crate::private_note::valid(notes) {
+                    return Err(Error::PrivateNotes);
+                }
+                self.private_notes.clone_from(notes);
+            }
             Change::Roles { roles } => {
                 if !roles.is_valid() {
                     return Err(Error::Roles);

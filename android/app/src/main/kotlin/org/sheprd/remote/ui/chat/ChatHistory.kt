@@ -182,13 +182,14 @@ internal fun rememberChatRows(
     headerCount: Int,
     openedRuns: MutableState<Set<Long>>,
     roles: Roles? = null,
+    notes: List<org.sheprd.model.PrivateNote> = emptyList(),
 ): List<ChatListItem> {
     // Split turns and parse Markdown blocks off the UI thread so streaming multi-MB transcripts
     // never block frames, and flatten into per-block LazyColumn items for silky 120Hz scrolling.
-    val rendered by produceState<Pair<List<ChatListItem>, Long?>>(emptyList<ChatListItem>() to null, displayed, promptsOnly, oldest, openedRuns.value, roles) {
+    val rendered by produceState<Pair<List<ChatListItem>, Long?>>(emptyList<ChatListItem>() to null, displayed, promptsOnly, oldest, openedRuns.value, roles, notes) {
         val opened = openedRuns.value
         val rows = withContext(Dispatchers.Default) {
-            flattenChatTurns(displayed, promptsOnly, opened, roles) { AutomaticUpdates.of(it.text)?.digest }
+            flattenChatTurns(displayed, promptsOnly, opened, roles, notes) { AutomaticUpdates.of(it.text)?.digest }
         }
         value = rows to oldest
     }

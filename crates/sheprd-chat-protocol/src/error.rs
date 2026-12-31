@@ -30,6 +30,8 @@ pub enum Error {
     NoModes,
     #[error("entry {0:?} has no text to append to")]
     NotText(EntryId),
+    #[error("invalid private notes")]
+    PrivateNotes,
     #[error("not a GitHub pull request, or an action is listed twice")]
     PullRequest,
     #[error("{} pull requests are already kept", crate::MAX_PULL_REQUESTS)]

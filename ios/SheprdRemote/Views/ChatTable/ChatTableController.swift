@@ -327,7 +327,9 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         // Who answers, over the answer's first row once there is one.
         var answering: (turnId: EntryId, role: AgentRole)?
         var hasReview = false
+        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.privateNotes)
         for row in snapshot.rows {
+            notes.insert(before: Self.entryID(from: row.id), append: append)
             switch row.kind {
             case .divider, .prompt, .update, .showFullHere: answering = nil
             default:
@@ -432,6 +434,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             }
         }
 
+        notes.insert(before: nil, append: append)
         let home = model.fleet.machines.first { $0.id == key.device }?.home
         let asked = home?.secrets(forPane: key.pane) ?? []
         for secret in asked where !askedSecrets.contains(where: { $0.id == secret.id }) {
@@ -583,6 +586,8 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             )
             return cell
 
+        case let .privateNote(note):
+            return hostedCell(table, indexPath, id: id) { ChatNoteRow(note: note, key: key) }
         case let .roleSwitch(prompt):
             return hostedCell(table, indexPath, id: id) { RoleSwitchLine(prompt: prompt) }
 

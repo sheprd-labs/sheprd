@@ -499,3 +499,10 @@ chat-settings-unmute-push = Unmute push notifications
 chat-queue-steering-note = the agent reads it at its next step
 chat-queue-waiting-note = sent after this turn
 chat-queue-held-note = held until you send it
+
+chat-private-note = Note for you only
+chat-note-from = From { $name }
+chat-note-agent = Agent
+chat-note-pin = Pin
+chat-note-unpin = Unpin
+chat-note-saving = Saving…

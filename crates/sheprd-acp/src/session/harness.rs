@@ -387,6 +387,7 @@ impl<R: FnMut(Update)> Session<R> {
         transcript.named_model = named;
         // The role is the person's choice, whichever agent acts in it.
         transcript.roles = self.transcript.roles.take();
+        transcript.private_notes = std::mem::take(&mut self.transcript.private_notes);
         self.inbox = super::inbox::Local::default();
         transcript.inbox = Some(
             self.transcript

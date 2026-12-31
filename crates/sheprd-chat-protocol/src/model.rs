@@ -137,6 +137,13 @@ pub struct Transcript {
     /// Agent-authored panels shown in the chat right sidebar (revision 10).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rail_panels: Vec<crate::RailPanel>,
+    /// Owner-only annotations, separate from conversation entries.
+    #[serde(
+        default,
+        deserialize_with = "crate::private_note::decode",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub private_notes: Vec<crate::PrivateNote>,
     /// Worktree-scoped panels shared across every chat in this worktree (revision 11).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_rail_panels: Vec<crate::WorktreeRailPanel>,

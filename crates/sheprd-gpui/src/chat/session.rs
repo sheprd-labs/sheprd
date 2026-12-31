@@ -522,6 +522,12 @@ impl Session {
             .collect()
     }
 
+    pub(super) fn pinning_note(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.command, Command::PinPrivateNote { .. }))
+    }
+
     /// The last mode requested, until the program accepts or rejects it.
     pub(super) fn pending_mode(&self) -> Option<&str> {
         self.pending

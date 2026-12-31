@@ -433,6 +433,7 @@ pub(crate) fn tail_snapshot(
         worktree_rail_panels: transcript.worktree_rail_panels.clone(),
         rail_tabs: transcript.rail_tabs.clone(),
         roles: transcript.roles.clone(),
+        private_notes: transcript.private_notes.clone(),
     };
     let floor = slim.entries.first().map(|entry| entry.id);
     slim.truncated = true;

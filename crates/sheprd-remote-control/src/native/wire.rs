@@ -51,6 +51,9 @@ pub(crate) enum ClientMessage {
         /// count, which apps that predate roles decode.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         roles: bool,
+        /// For chat subscriptions, read owner-only note updates.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private_notes: bool,
         /// For `chat` on screen: the phone reads `chat_rail`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rail: bool,

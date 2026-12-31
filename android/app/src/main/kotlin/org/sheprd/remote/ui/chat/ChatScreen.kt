@@ -399,7 +399,7 @@ fun ChatScreen(
         if (prefix.isEmpty() && archive.isEmpty()) live else archive + prefix + live
     }
     val openedRuns = remember(key) { mutableStateOf(emptySet<Long>()) }
-    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns, transcript?.roles)
+    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns, transcript?.roles, transcript?.privateNotes.orEmpty())
 
     // Components whose message went stop; "prompts only" hides them without ending them.
     LaunchedEffect(flatItems, transcript?.entries?.isEmpty()) {
@@ -511,6 +511,9 @@ fun ChatScreen(
                 ),
                 pinnedActionCount = (if (hasActivityPanel) 1 else 0) + 1,
                 belowBar = {
+                    transcript?.privateNotes?.firstOrNull { it.pinned }?.let {
+                        PrivateNoteRow(it, key, fleet, onOpenRoute, banner = true)
+                    }
                     meta.origin?.let { parent ->
                         val name = parent.title.ifBlank { parent.agent ?: "Chat" }
                         TextButton(onClick = { onOpenRoute(AgentRoute.Chat(PaneKey(key.device, parent.pane), name)) }) {
@@ -657,6 +660,7 @@ fun ChatScreen(
                                         openedPicture = row.picture.entryId
                                     }
 
+                                    is ChatListItem.Note -> PrivateNoteRow(row.note, key, fleet, onOpenRoute)
                                     is ChatListItem.NoticeRow -> ChatNotice(row.text)
 
                                     is ChatListItem.TurnFooter -> {

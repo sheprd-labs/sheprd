@@ -48,6 +48,7 @@ impl Localize for Error {
             Self::Json(_) => fl!("error-chat-protocol-json"),
             Self::NoModes => fl!("error-chat-protocol-no-modes"),
             Self::NotText(id) => fl!("error-chat-protocol-not-text", id = format!("{id:?}")),
+            Self::PrivateNotes => fl!("error-chat-protocol-private-notes"),
             Self::PullRequest => fl!("error-chat-protocol-pull-request"),
             Self::PullRequestLimit => fl!(
                 "error-chat-protocol-pull-request-limit",

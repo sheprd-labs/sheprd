@@ -31,3 +31,4 @@ error-chat-protocol-settings-limit = chat settings of { $bytes } bytes exceed th
 error-chat-protocol-thread = a chat thread could not be used
 error-chat-protocol-unknown-entry = no entry { $id }
 error-chat-protocol-unknown-permission = no pending permission request { $id }
+error-chat-protocol-private-notes = Invalid private notes

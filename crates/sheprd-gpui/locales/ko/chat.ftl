@@ -373,3 +373,10 @@ chat-settings-unmute-push = 푸시 알림 켜기
 chat-queue-steering-note = 에이전트가 다음 단계에서 읽습니다
 chat-queue-waiting-note = 이 턴이 끝난 후 전송됩니다
 chat-queue-held-note = 보낼 때까지 보류됩니다
+
+chat-private-note = 나만 볼 수 있는 메모
+chat-note-from = 보낸 곳 { $name }
+chat-note-agent = 에이전트
+chat-note-pin = 고정
+chat-note-unpin = 고정 해제
+chat-note-saving = 저장 중…

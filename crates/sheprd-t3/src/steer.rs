@@ -313,6 +313,8 @@ pub fn dispatch(
         | Command::AddPullRequest { .. }
         | Command::ReportWorker { .. }
         | Command::MessageWorker { .. }
+        | Command::PostPrivateNote { .. }
+        | Command::PinPrivateNote { .. }
         | Command::HoldStartedChat { .. }
         | Command::WatchWorktree { .. }
         | Command::SpaceLeft { .. }

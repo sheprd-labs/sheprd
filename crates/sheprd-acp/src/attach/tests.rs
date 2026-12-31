@@ -69,6 +69,7 @@ fn greet(writer: &mut Writer, version: u32, revision: u32, since: Option<Cursor>
             viewed: false,
             reports: false,
             roles: false,
+            private_notes: false,
         },
     )
     .unwrap();
@@ -139,6 +140,7 @@ fn the_phone_daemon_receives_roles_and_reports_at_its_older_revision() {
             viewed: true,
             reports: true,
             roles: true,
+            private_notes: false,
         },
     )
     .unwrap();

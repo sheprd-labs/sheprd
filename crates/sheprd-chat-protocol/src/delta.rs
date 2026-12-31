@@ -78,6 +78,13 @@ pub struct TranscriptMeta {
     pub pull_requests: Vec<PullRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rail_panels: Vec<crate::RailPanel>,
+    /// Owner-only annotations, separate from conversation entries.
+    #[serde(
+        default,
+        deserialize_with = "crate::private_note::decode",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub private_notes: Vec<crate::PrivateNote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_rail_panels: Vec<crate::WorktreeRailPanel>,
     #[serde(default, skip_serializing_if = "crate::RailTabs::is_empty")]
@@ -156,6 +163,7 @@ impl Transcript {
             plan,
             pull_requests,
             rail_panels,
+            private_notes,
             worktree_rail_panels,
             rail_tabs,
             roles,
@@ -196,6 +204,7 @@ impl Transcript {
             plan: plan.clone(),
             pull_requests: pull_requests.clone(),
             rail_panels: rail_panels.clone(),
+            private_notes: private_notes.clone(),
             worktree_rail_panels: worktree_rail_panels.clone(),
             rail_tabs: rail_tabs.clone(),
             roles: roles.clone(),
@@ -240,6 +249,7 @@ impl Transcript {
             plan,
             pull_requests,
             rail_panels,
+            private_notes,
             worktree_rail_panels,
             rail_tabs,
             roles,
@@ -279,6 +289,7 @@ impl Transcript {
         self.plan = plan;
         self.pull_requests = pull_requests;
         self.rail_panels = rail_panels;
+        self.private_notes = private_notes;
         self.worktree_rail_panels = worktree_rail_panels;
         self.rail_tabs = rail_tabs;
         self.roles = roles;
@@ -314,6 +325,9 @@ impl Transcript {
         }
         if let Some(thread) = &delta.meta.thread {
             thread.validate()?;
+        }
+        if !crate::private_note::valid(&delta.meta.private_notes) {
+            return Err(Error::PrivateNotes);
         }
         if delta.meta.rail_panels.len() > crate::MAX_RAIL_PANELS {
             return Err(Error::RailPanelLimit);

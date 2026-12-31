@@ -202,3 +202,22 @@ fn chat_new_takes_a_model_here_or_in_a_new_space() {
         Err(CliError::MissingValue("--model"))
     ));
 }
+
+#[test]
+fn chat_note_is_separate_from_a_prompt() {
+    assert_eq!(
+        new(&[
+            "chat", "note", "--text", "Fixed", "--pane", "core:t7", "--pin"
+        ])
+        .unwrap(),
+        ChatCommand::Note {
+            pane: "core:t7".into(),
+            text: "Fixed".into(),
+            pinned: true
+        }
+    );
+    assert!(new(&["chat", "note", "--text", "No target"]).is_err());
+    assert!(new(&["chat", "note", "--pane", "p1", "--prompt", "Go on"]).is_err());
+    assert!(new(&["chat", "note", "--pane", "p1", "--text", "  "]).is_err());
+    assert!(new(&["chat", "note", "--pane", "p1", "--text", &"x".repeat(2049)]).is_err());
+}

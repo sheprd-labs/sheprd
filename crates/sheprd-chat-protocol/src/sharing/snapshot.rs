@@ -69,6 +69,7 @@ impl StaticSnapshot {
             || !transcript.commands.is_empty()
             || !transcript.options.is_empty()
             || !transcript.pull_requests.is_empty()
+            || !transcript.private_notes.is_empty()
             || !transcript.rail_panels.is_empty()
             || transcript.usage.is_some()
         {

@@ -246,6 +246,7 @@ fn handle(
             auth,
             roles,
             rail,
+            private_notes,
             changes,
         } => {
             // Only a chat is followed in the background.
@@ -254,6 +255,7 @@ fn handle(
                 drafts,
                 auth,
                 roles,
+                private_notes,
                 rail: rail && !background,
             };
             (view, since, size, background, reads, changes)
@@ -466,7 +468,17 @@ struct Reads {
     drafts: bool,
     auth: bool,
     roles: bool,
+    private_notes: bool,
     rail: bool,
+}
+
+impl Reads {
+    fn snapshot(self, mut transcript: Transcript) -> Transcript {
+        if !self.private_notes {
+            transcript.private_notes.clear();
+        }
+        transcript
+    }
 }
 
 /// `event` as a phone reads it: one that does not read drafts gets the
@@ -478,6 +490,7 @@ fn for_phone(event: Event, reads: Reads, link: &Chat) -> Event {
             if matches!(*change, Change::Inbox { .. })
                 || (!reads.drafts && matches!(*change, Change::Draft { .. }))
                 || (!reads.auth && matches!(*change, Change::Auth { .. }))
+                || (!reads.private_notes && matches!(*change, Change::PrivateNotes { .. }))
                 || (!reads.roles && matches!(*change, Change::Roles { .. })) =>
         {
             let count = link.read(|transcript| transcript.clients);
@@ -530,14 +543,14 @@ impl Batch {
 
     /// The messages to send, in order: a new snapshot, the changes after
     /// it, then the connection's state.
-    fn messages(self, pane: &str, connected: bool) -> Vec<ServerMessage> {
+    fn messages(self, pane: &str, connected: bool, reads: Reads) -> Vec<ServerMessage> {
         let mut messages = Vec::new();
         if let Some((transcript, cursor)) = self.reset {
             messages.push(ServerMessage::ChatSnapshot(Box::new(ChatSnapshot {
                 pane: pane.to_owned(),
                 cursor: Some(cursor),
                 connected,
-                transcript: Transcript::clone(&transcript),
+                transcript: reads.snapshot(Transcript::clone(&transcript)),
             })));
         }
         messages.extend(split_at_pictures(self.steps).into_iter().map(|changes| {
@@ -625,8 +638,9 @@ async fn follow_chat(
     // Subscribing first, then reading the base, misses nothing: changes
     // queued meanwhile are skipped by their cursor.
     let (_, mut events) = link.subscribe();
-    let base = link.base();
-    let mut held = base.1;
+    let (transcript, cursor) = link.base();
+    let base = (reads.snapshot(transcript), cursor);
+    let mut held = cursor;
     if out
         .send(opening(&pane, since, base, link.summary().connected))
         .await
@@ -696,7 +710,7 @@ async fn follow_chat(
             let now = tokio::time::Instant::now();
             rail_due = Some(rail_sent.map_or(now, |sent| now.max(sent + RAIL_PACE)));
         }
-        if !send_all(&out, batch.messages(&pane, link.summary().connected)).await {
+        if !send_all(&out, batch.messages(&pane, link.summary().connected, reads)).await {
             return;
         }
         // An observed terminal agent's chat ends for good when its agent

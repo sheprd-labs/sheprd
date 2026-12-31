@@ -117,3 +117,6 @@ error-chat-card-too-many-fields = 대화형 카드가 올바르지 않습니다:
 error-chat-start-resume-remote = 세션은 이 컴퓨터에서만 이어 갈 수 있습니다
 error-chat-start-resume-starting = 이 세션의 채팅을 아직 시작하는 중입니다
 error-chat-visual-thumbnail = 파일 미리보기를 사용할 수 없습니다.
+error-chat-rejection-invalid-note = 메모에 표시할 텍스트를 2,048바이트 이내로 입력하세요
+error-chat-rejection-unknown-note = 더 이상 사용할 수 없는 메모입니다
+error-chat-rejection-note-storage = 메모를 저장할 수 없습니다

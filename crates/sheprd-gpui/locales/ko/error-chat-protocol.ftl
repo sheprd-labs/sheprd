@@ -22,3 +22,4 @@ error-chat-protocol-unknown-permission = 대기 중인 권한 요청 { $id }이(
 error-chat-protocol-brief-limit = 이미 요약 { $count }개를 보관하고 있습니다
 error-chat-protocol-brief-not-prompt = 항목 { $id }은(는) 프롬프트가 아닙니다
 error-chat-protocol-thread = 채팅 스레드를 사용할 수 없습니다
+error-chat-protocol-private-notes = 잘못된 비공개 메모
