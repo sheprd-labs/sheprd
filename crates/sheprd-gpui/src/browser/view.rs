@@ -415,7 +415,7 @@ impl SheprdWindow {
         }
         self.observe_closed_herdr_tabs(cx);
         self.forget_closed_workspaces(cx);
-        self.settle_groups(window, cx);
+        self.without_choosing(|view| view.settle_groups(window, cx));
         if super::embedded() {
             self.ensure_shown_pages(window, cx);
         }

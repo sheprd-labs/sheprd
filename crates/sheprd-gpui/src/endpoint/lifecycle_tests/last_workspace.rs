@@ -684,3 +684,167 @@ fn a_poll_restores_before_a_deferred_navigation(cx: &mut gpui::TestAppContext) {
     });
     assert_eq!(asked(&view, cx).as_deref(), Some("w2"));
 }
+
+/// A catalog in place of the window's own that reads and writes no file.
+fn quiet_catalog(view: &mut SheprdWindow) {
+    let quiet = Catalog::new(&ConnectTarget::Socket("/unused.sock".into()));
+    let live = std::mem::replace(&mut view.catalog, quiet);
+    view.catalog.initialized = true;
+    view.catalog.window = live.window;
+    view.catalog.desired = live.desired;
+    view.catalog.awaited_workspace = live.awaited_workspace;
+}
+
+/// A window on `w1` with the tabs `w1:t1`, in front, and `w1:t2`, that waits
+/// for a workspace of the Herdr app nobody has listed yet.
+fn waits_for_web(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    Window,
+    gpui::AnyWindowHandle,
+    (tempfile::TempDir, [Server; 2]),
+) {
+    let record = serde_json::json!({"device": "ssh:a", "workspace": {"id": "herdr-app:web"}});
+    let dir = saved(&serde_json::json!([record]), cx);
+    cx.update(|cx| cx.set_global(Store::default()));
+    let (view, servers, window) = open_saved(cx);
+    view.update(cx, |view, _| shows(view, 1, &two_tabs("w1:t1")));
+    start(&view, &["a", "b"], cx);
+    view.update(cx, |view, cx| {
+        quiet_catalog(view);
+        view.options = ConnectOptions::default();
+        view.follow_workspace(cx);
+        assert!(view.catalog.awaited_workspace.is_some());
+    });
+    (view, window, (dir, servers))
+}
+
+fn two_tabs(focused: &str) -> ClientShellSnapshot {
+    let mut snapshot = daemon("boot-v1", &ALL, "w1");
+    let mut tab = snapshot.tabs[0].clone();
+    tab.tab_id = "w1:t2".into();
+    snapshot.tabs.insert(1, tab);
+    for tab in &mut snapshot.tabs {
+        tab.focused = tab.tab_id == focused;
+    }
+    snapshot.focused_tab_id = Some(focused.into());
+    snapshot
+}
+
+/// The Herdr app lists the workspace now.
+fn list_web(view: &Window, cx: &mut gpui::TestAppContext) {
+    view.update(cx, |view, cx| {
+        let scope = scope(&view.endpoints[1]);
+        let web = crate::browser::HerdrSpace {
+            id: "herdr-app:web".into(),
+            label: "web".into(),
+            custom: true,
+            cwd: "/web".into(),
+            tabs: Vec::new(),
+        };
+        let spaces = crate::browser::HerdrSpaces {
+            listed: [web.id.clone()].into(),
+            spaces: vec![web],
+        };
+        Store::update(cx, |store| store.mirror_herdr_app(&scope, &spaces));
+        view.refresh_core_session(cx);
+        view.follow_workspace(cx);
+    });
+}
+
+/// Steps the app takes on its own, after which the window still comes back to
+/// its workspace once that is listed.
+#[gpui::test]
+fn a_step_of_the_app_does_not_end_the_wait(cx: &mut gpui::TestAppContext) {
+    type Step = fn(&mut SheprdWindow, &mut Context<SheprdWindow>);
+    let second = || Some(OwnedNavigationTarget::Tab("w1:t2".into()));
+    let steps: [(&str, Step, Option<OwnedNavigationTarget>); 4] = [
+        (
+            "the tab of the saved layout",
+            |view, cx| {
+                let layout =
+                    r#"{"groups":[{"pick":{"kind":"herdr","id":"w1:t2"},"share":1.0}],"active":0}"#;
+                let key = view.browser_key().unwrap();
+                let layout = serde_json::from_str(layout).unwrap();
+                view.browser.layouts.remove(&key);
+                view.browser.saved.insert(key, layout);
+                view.ensure_layout();
+                view.reconcile_group_terminals(cx);
+            },
+            second(),
+        ),
+        (
+            "a deferred tab",
+            |view, cx| {
+                view.endpoints[0].detached = true;
+                view.pending_navigation = Some(OwnedNavigationTarget::Tab("w1:t2".into()));
+                view.poll_endpoints(cx);
+            },
+            second(),
+        ),
+        (
+            "the tab beside one that leaves",
+            |view, cx| view.leave_tab(&crate::browser::Pick::Herdr("w1:t1".into()), cx),
+            second(),
+        ),
+        (
+            "the workspace above one that is gone",
+            |view, cx| {
+                shows(view, 1, &daemon("boot-v1", &ALL, "w3"));
+                view.follow_removed_front(cx);
+                shows(view, 1, &daemon("boot-v1", &["w1", "w2"], "w1"));
+                view.follow_removed_front(cx);
+            },
+            Some(OwnedNavigationTarget::Workspace("w2".into())),
+        ),
+    ];
+    for (name, step, asks) in steps {
+        let (view, _, _held) = waits_for_web(cx);
+        view.update(cx, |view, cx| {
+            step(view, cx);
+            let activation = view.live.activation.as_ref();
+            assert_eq!(activation.and_then(|a| a.focus.clone()), asks, "{name}");
+            // The daemon has answered.
+            shows(view, 1, &two_tabs("w1:t2"));
+            view.follow_workspace(cx);
+        });
+        assert_eq!(recorded(cx), ids(&["herdr-app:web"]), "{name}");
+        list_web(&view, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.kept_in_front(), Some("herdr-app:web"), "{name}");
+        });
+        assert_eq!(recorded(cx), ids(&["herdr-app:web"]), "{name}");
+    }
+}
+
+/// It would bring the workspace that goes back in front.
+#[gpui::test]
+fn a_kept_workspace_that_comes_back_drops_a_deferred_step(cx: &mut gpui::TestAppContext) {
+    let (view, _, _held) = waits_for_web(cx);
+    view.update(cx, |view, _| {
+        view.pending_navigation = Some(OwnedNavigationTarget::Tab("w1:t2".into()));
+    });
+    list_web(&view, cx);
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.kept_in_front(), Some("herdr-app:web"));
+        assert!(view.pending_navigation.is_none());
+    });
+}
+
+/// The user's tab waits for the surface, and the workspace is theirs already.
+#[gpui::test]
+fn a_tab_the_user_chooses_early_ends_the_wait(cx: &mut gpui::TestAppContext) {
+    let (view, window, _held) = waits_for_web(cx);
+    window
+        .update(cx, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.live.surface = None;
+                view.ensure_layout();
+                let group = view.group_slots()[0].id;
+                view.choose_herdr_tab(group, "w1:t2", window, cx);
+                assert!(view.pending_navigation.is_some());
+                assert!(view.catalog.awaited_workspace.is_none());
+            });
+        })
+        .unwrap();
+}

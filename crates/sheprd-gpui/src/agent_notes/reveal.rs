@@ -93,6 +93,7 @@ impl SheprdWindow {
                 self.navigate(target, cx);
             } else {
                 // Choosing the tab may have just fenced a focus change.
+                self.workspace_chosen();
                 self.pending_navigation = Some((&target).into());
             }
         }

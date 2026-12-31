@@ -62,6 +62,26 @@ impl SheprdWindow {
         awaited.take_if(|awaited| awaited.device == *shown);
     }
 
+    /// Does `step`, which the app takes on its own on the device shown, such as
+    /// going to the tab a layout was saved with: the user chose nothing, so
+    /// the wait for the workspace of the last session goes on.
+    pub(crate) fn without_choosing<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
+        let awaited = self.catalog.awaited_workspace.take();
+        let done = step(self);
+        self.catalog.awaited_workspace = awaited;
+        done
+    }
+
+    /// Goes to `tab` as the user chose it, once the window can.
+    pub(crate) fn choose_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        self.workspace_chosen();
+        if self.input_ready() && self.menu.page.is_none() {
+            self.navigate(NavigationTarget::Tab(&tab), cx);
+        } else {
+            self.pending_navigation = Some(NavigationTarget::Tab(tab));
+        }
+    }
+
     fn search_workspace(&self, saved: &Workspace, cx: &App) -> Search {
         if saved.boot.is_none() {
             return self.search_kept(&saved.id, cx);
@@ -99,9 +119,11 @@ impl SheprdWindow {
 
     fn bring_back(&mut self, id: &str, kept: bool, cx: &mut Context<Self>) {
         if kept {
+            // A tab of the workspace that goes, as its layout came back first.
+            // One of the user's would have ended the wait.
+            self.pending_navigation = None;
             self.focus_kept_workspace(id, cx);
         } else if self.herdr_workspace_in_front() != Some(id) {
-            // A tab of the workspace that goes, as its layout came back first.
             self.pending_navigation = None;
             // Unlike a navigation of the user's it needs no surface of the
             // window's own size: another window on the same tab may hold that

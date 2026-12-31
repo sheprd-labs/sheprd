@@ -222,7 +222,9 @@ impl SheprdWindow {
                     && self.focused_herdr_tab() != Some(tab.as_str())
                 {
                     if self.navigation_ready() {
-                        self.navigate(crate::NavigationTarget::Tab(&tab), cx);
+                        self.without_choosing(|view| {
+                            view.navigate(crate::NavigationTarget::Tab(&tab), cx)
+                        });
                     } else {
                         self.pending_navigation = Some(crate::NavigationTarget::Tab(tab));
                     }
@@ -336,7 +338,7 @@ impl SheprdWindow {
                 .any(|candidate| candidate.tab_id == tab && candidate.workspace_id == key.1)
         });
         if open {
-            self.navigate(crate::NavigationTarget::Tab(&tab), cx);
+            self.without_choosing(|view| view.navigate(crate::NavigationTarget::Tab(&tab), cx));
         }
     }
 
