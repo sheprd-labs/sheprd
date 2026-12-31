@@ -92,21 +92,32 @@ impl SheprdWindow {
     /// The account's context menu: the in-window account pages, with every
     /// GitHub account, the rate limit, and each device's own sign-in.
     fn open_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = matches!(
-            self.menu.page,
-            Some(Page::GitHub | Page::GitLab | Page::AzureDevOps)
-        );
-        if !shown && !self.open_menu(window, cx) {
+        if !self.open_account_menu(window, cx) {
             return;
         }
         match self.account_provider(cx) {
             crate::settings_window::ProviderTab::GitLab => self.open_gitlab_page(window, cx),
             crate::settings_window::ProviderTab::AzureDevOps => self.open_azure_page(window, cx),
-            _ => {
-                self.menu.page = Some(Page::GitHub);
-                cx.notify();
-            }
+            _ => self.open_github_accounts(window, cx),
         }
+    }
+
+    /// The account menu on its GitHub page, whatever provider the title
+    /// bar's account speaks for: where a person signs in to GitHub.
+    pub(crate) fn open_github_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_account_menu(window, cx) {
+            self.menu.page = Some(Page::GitHub);
+            cx.notify();
+        }
+    }
+
+    /// Opens the menu for an account page, unless one shows already. False
+    /// when it could not open.
+    fn open_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        matches!(
+            self.menu.page,
+            Some(Page::GitHub | Page::GitLab | Page::AzureDevOps)
+        ) || self.open_menu(window, cx)
     }
 
     /// Git actions for the focused checkout, left of the account slot. Hidden

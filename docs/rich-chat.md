@@ -907,7 +907,11 @@ or change OpenCode configuration automatically.
 
 **Pull requests** shows the pull request of the branch the chat's workspace has
 out and, muted under **Mentioned**, every other one the agent worked on or read
-in this chat, newest first.
+in this chat, newest first. A row reads `acme-api #142` and the title, with a
+mark for its checks when they are known. The sidebar draws the same list for
+the chat in front; a click there opens the pull request on GitHub. With no
+GitHub account signed in, one line under the rows opens the GitHub account
+menu.
 
 Under the branch's own pull request are the first lines of its description.
 Click them, **Read more**, or its title to read all of it over the chat, with

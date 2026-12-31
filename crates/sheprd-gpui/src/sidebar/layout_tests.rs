@@ -123,6 +123,8 @@ mod probe_scale;
 #[cfg(test)]
 mod probes;
 #[cfg(test)]
+mod pull_requests_section;
+#[cfg(test)]
 mod repository_icons;
 #[cfg(test)]
 mod resize_grip;
@@ -196,7 +198,9 @@ mod worktree_notes;
 mod worktree_rows;
 
 #[derive(Default)]
-struct TextProbes(std::collections::BTreeMap<String, (Bounds<Pixels>, String, Pixels)>);
+pub(crate) struct TextProbes(
+    pub(crate) std::collections::BTreeMap<String, (Bounds<Pixels>, String, Pixels)>,
+);
 impl Global for TextProbes {}
 
 #[cfg(test)]

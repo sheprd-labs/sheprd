@@ -222,6 +222,20 @@ impl Store {
         }
     }
 
+    /// Makes `input`'s next read due at `now`, as someone asked for it. One
+    /// that was overdue counts as live again, which can change the answer.
+    pub(super) fn ask_again(&mut self, view: &View, input: &Input, now: Instant) {
+        let Some(entry) = self.entry_mut(view, input) else {
+            return;
+        };
+        let was_live = now <= overdue(entry);
+        entry.due = now;
+        entry.urgent = true;
+        if !was_live {
+            self.changed();
+        }
+    }
+
     /// Sets the repositories (`owner/name`, lowercase) nudges report on now.
     pub(super) fn cover(&mut self, repos: &BTreeSet<String>) {
         if self.covered != *repos {
@@ -588,6 +602,7 @@ impl Store {
             self.pauses.len(),
             self.asking.len(),
             self.read.len(),
+            self.recent.len(),
         );
         if !login.is_empty() && !self.confirmed.is_empty() {
             self.confirmed.clear();
@@ -612,6 +627,7 @@ impl Store {
             self.pauses.len(),
             self.asking.len(),
             self.read.len(),
+            self.recent.len(),
         );
         if after != before {
             self.changed();

@@ -195,6 +195,8 @@ When the agent hands work to a sub-agent or leaves a command running in the back
 
 All supported agents can report shell calls in the right pane. Antigravity’s steps and Muse’s to-dos appear under **Plan**, and workflow calls under **Tasks**. Jobs with a provider-reported lifecycle can continue showing progress after the turn ends.
 
+Under **Pull requests**, the right pane lists the pull request of the checkout's branch, then the others the chat worked on or read under **Mentioned**. Each row shows the repository and number such as `acme-api #142`, the title, and a mark for the checks (passed, failing, or running). A wider pane shows more of the title. Click a row to open the pull request, or its mark to open the checks. The sidebar's [pull requests section](worktrees.md#the-pull-requests-section) shows the same list for the chat in front. With no GitHub account signed in, a line under the list opens the GitHub account menu, where you can sign in.
+
 ## Messages and controls
 
 Messages render Markdown and TeX: headings, lists, links, tables, Mermaid and Graphviz diagrams, code with syntax colors, inline and display equations, and attached images. **Ctrl+-**, **Ctrl++** and **Ctrl+0** change text size on Linux and Windows; macOS uses Cmd.

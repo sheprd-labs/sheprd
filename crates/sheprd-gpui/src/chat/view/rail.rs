@@ -100,7 +100,7 @@ pub(super) fn chat_rail_divider(color: u32) -> Div {
 }
 
 /// Whether a pane of `bounds` is wide enough for the rail.
-pub(super) fn fits(bounds: Bounds<Pixels>) -> bool {
+pub(in crate::chat) fn fits(bounds: Bounds<Pixels>) -> bool {
     bounds.size.width >= px(MIN_PANE)
 }
 

@@ -33,6 +33,11 @@ impl<T: Default + 'static> Shared<T> {
 }
 
 impl<T> Shared<T> {
+    /// One of its own, for reads only one window makes.
+    pub(crate) fn new(value: T) -> Self {
+        Self(Rc::new(RefCell::new(value)))
+    }
+
     pub(crate) fn borrow(&self) -> Ref<'_, T> {
         self.0.borrow()
     }

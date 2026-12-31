@@ -5,6 +5,9 @@ chat-rail-hide = Hide side pane
 # Pull requests the agent worked on or read that are not the one of the
 # branch the chat's checkout has out.
 chat-rail-mentioned = Mentioned
+# One quiet line under a list of pull requests, here and in the sidebar, while
+# no GitHub account is signed in. A click opens the GitHub account menu.
+chat-rail-pull-requests-sign-in = Sign in to GitHub to see titles and checks
 chat-rail-worktree-panels = Worktree panels
 chat-rail-automations = Automations
 chat-rail-automations-attached-heading = On this tab

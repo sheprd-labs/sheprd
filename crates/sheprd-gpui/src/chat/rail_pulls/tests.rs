@@ -35,6 +35,38 @@ fn a_shown_pull_request_is_read_again_only_after_a_while() {
 }
 
 #[test]
+fn the_sections_reader_waits_its_own_while_and_never_reads_a_merged_one_again() {
+    let every = Duration::from_secs(300);
+    let mut pulls = RailPulls::section(every);
+    let now = Instant::now();
+    pulls.finish(key(URL), Some(&fixture().unwrap()), now);
+    assert!(!pulls.due(&key(URL), true, now + EVERY));
+    assert!(pulls.due(&key(URL), true, now + every));
+    // A short allowance slows it too, and a refusal stops it.
+    let mut pace = Pace {
+        stretch: 2.,
+        refused: None,
+    };
+    assert!(!pulls.due_at(&key(URL), true, pace, now + every));
+    assert!(pulls.due_at(&key(URL), true, pace, now + every * 2));
+    pace.refused = Some(Duration::from_secs(60));
+    assert!(!pulls.due_at(&key(URL), true, pace, now + every * 2));
+    let mut merged = fixture().unwrap();
+    merged.state = State::Merged;
+    pulls.finish(key(URL), Some(&merged), now);
+    assert!(!pulls.due(&key(URL), true, now + every * 10));
+    // Its row still needs its title, so one the shared store dropped is read
+    // once more. A list longer than what the rails remember is no reason.
+    assert!(!pulls.due(&key(URL), false, now));
+    assert!(pulls.due(&key(URL), false, now + DROPPED));
+    for number in 100..100 + MAX_KEPT {
+        let url = format!("https://github.com/o/r/pull/{number}");
+        pulls.finish(key(&url), None, now + EVERY);
+    }
+    assert!(!pulls.due(&key(URL), true, now + every * 10));
+}
+
+#[test]
 fn reads_in_flight_and_kept_pull_requests_are_bounded() {
     let mut pulls = RailPulls::default();
     let now = Instant::now();

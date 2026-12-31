@@ -6,7 +6,8 @@
 //! once, each again every [`EVERY`] while shown, or [`SETTLED`] once merged
 //! or closed. What a read finds goes to the shared pull request store, so
 //! the sidebar badge and the rail always show one status; this only
-//! schedules the reads.
+//! schedules the reads. The sidebar's pull requests section reads the same
+//! way, on its own slower schedule.
 
 use crate::{
     SheprdWindow,
@@ -14,6 +15,7 @@ use crate::{
     github::{Server, ServerToken},
     nudges::Pending,
     pull_request::{MergeState, PullRequest, State},
+    shared_reads::Shared,
 };
 use gpui::Context;
 use sheprd_chat_protocol::{
@@ -48,6 +50,9 @@ const RETRY: Duration = Duration::from_secs(120);
 const MAX_IN_FLIGHT: usize = 2;
 /// Addresses whose last read is remembered; the oldest read goes first.
 const MAX_KEPT: usize = 64;
+/// The same for the sidebar's section, whose list one chat does not bound:
+/// forgetting a merged one would read it again, over and over.
+const MAX_LISTED: usize = 512;
 /// Addresses one chat has read, newest pull requests first.
 const MAX_PER_CHAT: usize = 16;
 /// The chat's pull requests, newest first, whose CI the rail shows.
@@ -55,13 +60,13 @@ pub(crate) const CI_PULL_REQUESTS: usize = 4;
 
 /// Windows share scheduled reads and retries only for the same account.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Key {
+pub(crate) struct Key {
     pub(super) url: String,
     account: String,
 }
 
 impl Key {
-    pub(super) fn new(url: &str, account: &str) -> Self {
+    pub(crate) fn new(url: &str, account: &str) -> Self {
         Self {
             url: url.to_ascii_lowercase(),
             account: account.to_ascii_lowercase(),
@@ -69,8 +74,7 @@ impl Key {
     }
 }
 
-/// When each was read, for every window.
-#[derive(Default)]
+/// When each was read, and how often each is read again.
 pub(crate) struct RailPulls {
     read: HashMap<Key, Read>,
     in_flight: HashMap<Key, Pending>,
@@ -78,12 +82,31 @@ pub(crate) struct RailPulls {
     covered: BTreeSet<String>,
     /// The last nudge taken, as every window passes on each.
     nudged: u64,
+    /// How often a pull request still open is read again.
+    every: Duration,
+    /// How often a merged one is; `None` never reads it again.
+    merged: Option<Duration>,
+    /// Addresses remembered.
+    kept: usize,
+}
+
+impl Default for RailPulls {
+    fn default() -> Self {
+        Self {
+            read: HashMap::new(),
+            in_flight: HashMap::new(),
+            covered: BTreeSet::new(),
+            nudged: 0,
+            every: EVERY,
+            merged: Some(SETTLED),
+            kept: MAX_KEPT,
+        }
+    }
 }
 
 struct Read {
-    /// Whether the last read found the pull request (`None` when it failed),
-    /// and whether that one had merged or closed.
-    found: Option<bool>,
+    /// How the last read found the pull request, `None` when it failed.
+    found: Option<State>,
     /// The commit the last read that found it saw at its head, which a nudge
     /// may name it by.
     head: String,
@@ -96,6 +119,17 @@ struct Read {
 }
 
 impl RailPulls {
+    /// The sidebar section's reads: again every `every` while a pull request
+    /// is open, and never once it merged, unless the shared store dropped it.
+    pub(crate) fn section(every: Duration) -> Self {
+        Self {
+            every,
+            merged: None,
+            kept: MAX_LISTED,
+            ..Self::default()
+        }
+    }
+
     /// Sets the repositories (`owner/name`, lowercase) nudges report on now.
     pub(crate) fn cover(&mut self, repos: &BTreeSet<String>) {
         if self.covered != *repos {
@@ -122,13 +156,22 @@ impl RailPulls {
         self.read.get(key).is_none_or(|read| {
             let wait = match read.found {
                 Some(_) if !answered => DROPPED,
+                Some(State::Merged) if self.merged.is_none() => return false,
                 None => RETRY,
                 Some(_) if read.nudged => nudge::FLOOR,
-                Some(true) => SETTLED.mul_f32(pace.stretch),
-                Some(false) if !read.undecided && nudge::covers_pull(&self.covered, &key.url) => {
-                    COVERED
+                Some(State::Merged) => self.merged.unwrap_or(SETTLED).mul_f32(pace.stretch),
+                Some(State::Closed) => SETTLED.mul_f32(pace.stretch),
+                Some(State::Open | State::Unknown) => {
+                    let covered = !read.undecided && nudge::covers_pull(&self.covered, &key.url);
+                    let wait = self.every.mul_f32(pace.stretch);
+                    // A reader slower than nudges make the rail's keeps to
+                    // its own timer.
+                    match self.every < COVERED {
+                        true if covered => COVERED,
+                        true => wait.min(COVERED),
+                        false => wait,
+                    }
                 }
-                Some(false) => EVERY.mul_f32(pace.stretch).min(COVERED),
             };
             now.saturating_duration_since(read.at) >= wait
         })
@@ -165,12 +208,12 @@ impl RailPulls {
         let head = found.map(|pr| pr.head_ref_oid.clone());
         let undecided = found
             .is_some_and(|pr| pr.merge_state_status == MergeState::Unknown || pr.awaits_status());
-        let found = found.map(|pr| matches!(pr.state, State::Merged | State::Closed));
+        let found = found.map(|pr| pr.state);
         let nudged = self.in_flight.remove(&key).is_some_and(|pending| {
             pending.any(|event| event.about_pull(&key.url, head.as_deref().unwrap_or_default()))
         });
         if !self.read.contains_key(&key)
-            && self.read.len() >= MAX_KEPT
+            && self.read.len() >= self.kept
             && let Some(oldest) = self
                 .read
                 .iter()
@@ -196,6 +239,15 @@ impl RailPulls {
             read.head = head;
         }
     }
+}
+
+/// Whose reads a read of a pull request is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// The chat rails'.
+    Rail,
+    /// The sidebar's pull requests section's.
+    Sidebar,
 }
 
 /// The owner, repository, and number `url` names, when it is a GitHub pull
@@ -284,8 +336,13 @@ impl SheprdWindow {
     /// Ends the rail's read of `key`, keeping what it found in the shared
     /// store.
     pub(super) fn finish_rail_read(&mut self, key: Key, found: Option<PullRequest>) {
+        self.finish_read(Reader::Rail, key, found);
+    }
+
+    /// [`Self::finish_rail_read`] for a read of `reader`'s.
+    pub(crate) fn finish_read(&mut self, reader: Reader, key: Key, found: Option<PullRequest>) {
         let now = Instant::now();
-        self.rail_pulls
+        self.reader(reader)
             .borrow_mut()
             .finish(key, found.as_ref(), now);
         if let Some(pr) = found {
@@ -299,10 +356,30 @@ impl SheprdWindow {
         let Some(chat) = self.chats.pane(pane_id).filter(|chat| chat.rail) else {
             return;
         };
+        let urls = chat_urls(chat);
+        self.read_pulls(Reader::Rail, urls, cx);
+    }
+
+    fn reader(&self, reader: Reader) -> &Shared<RailPulls> {
+        match reader {
+            Reader::Rail => &self.rail_pulls,
+            Reader::Sidebar => &self.sidebar_pulls,
+        }
+    }
+
+    /// Starts reading those of `urls` that no checkout's lookup holds and
+    /// that `reader` has due, in order, as many as it reads at once.
+    pub(crate) fn read_pulls(
+        &mut self,
+        reader: Reader,
+        urls: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
+        let reads = self.reader(reader).clone();
         // Built once, and only when something may be read.
         let mut tokens = None;
-        for url in chat_urls(chat) {
+        for url in urls {
             if self.menu.pr_cache.has_live(&url) {
                 continue;
             }
@@ -318,23 +395,23 @@ impl SheprdWindow {
             };
             let key = Key::new(&url, account);
             let answered = self.menu.pr_cache.by_url(&url).is_some();
-            if !self.rail_pulls.borrow().due(&key, answered, now) {
+            if !reads.borrow().due(&key, answered, now) {
                 continue;
             }
             let pace = github_calls::glance(Some(account));
-            if !self.rail_pulls.borrow().due_at(&key, answered, pace, now) {
+            if !reads.borrow().due_at(&key, answered, pace, now) {
                 continue;
             }
             let token = token.clone();
-            let reads = self.rail_pulls.clone();
             reads.borrow_mut().start(&key);
+            let reads = reads.clone();
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
                     .spawn(async move { read(&url, &token) })
                     .await;
                 let found = result
-                    .map_err(|error| tracing::debug!(%error, "Cannot read a rail pull request"))
+                    .map_err(|error| tracing::debug!(%error, "Cannot read a pull request"))
                     .ok()
                     .flatten();
                 if this.upgrade().is_none() {
@@ -345,7 +422,7 @@ impl SheprdWindow {
                     return;
                 }
                 let _ = this.update(cx, |this, cx| {
-                    this.finish_rail_read(key, found);
+                    this.finish_read(reader, key, found);
                     cx.notify();
                 });
             })

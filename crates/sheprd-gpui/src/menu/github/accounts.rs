@@ -152,7 +152,9 @@ impl SheprdWindow {
 
     /// Whether it is certain that no account reads GitHub on any device:
     /// the main sign-in, each device's own, and every additional or
-    /// Enterprise one were looked for and hold none.
+    /// Enterprise one were looked for and hold none. A chat's list of pull
+    /// requests then draws plain rows and its sign-in hint, so the hint
+    /// never shows beside what an account on another device read.
     pub(crate) fn github_signed_out(&self) -> bool {
         let menu = &self.menu;
         std::iter::once(&menu.github)

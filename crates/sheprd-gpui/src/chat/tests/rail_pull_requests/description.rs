@@ -103,7 +103,7 @@ fn the_rail_leads_to_the_sheet_and_the_number_to_github(cx: &mut TestAppContext)
         |cx: &gpui::VisualTestContext| view.read_with(cx, |view, _| view.chat_viewer_open("w1:p1"));
     // Not read yet, the branch's own opens all the same and says so.
     assert!(cx.debug_bounds("chat-rail-description").is_none());
-    click("chat-rail-pull-request-0", cx);
+    click("chat-rail-pull-request-0-title", cx);
     poll(&view, &program, cx);
     assert!(open(cx));
     assert!(cx.debug_bounds("chat-pr-waiting").is_some());
@@ -140,11 +140,11 @@ fn the_rail_leads_to_the_sheet_and_the_number_to_github(cx: &mut TestAppContext)
         ..Default::default()
     });
     poll(&view, &program, cx);
-    click("chat-rail-pull-request-1", cx);
+    click("chat-rail-pull-request-1-title", cx);
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
     assert!(!open(cx));
     cx.update(|_, cx| Descriptions::seed(URL, "Another.", cx));
-    click("chat-rail-pull-request-1", cx);
+    click("chat-rail-pull-request-1-title", cx);
     assert!(open(cx));
 }
 

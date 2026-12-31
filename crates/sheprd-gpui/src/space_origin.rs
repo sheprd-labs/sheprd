@@ -18,7 +18,8 @@ use crate::{
     i18n::fl,
     notifications::safe_text,
     orchestrator::{
-        Item, ItemKey, List, OrchestratorView, PaneQuery, Provider, WorkspaceQuery, actions,
+        DetailTab, Item, ItemKey, List, OrchestratorView, PaneQuery, Provider, WorkspaceQuery,
+        actions,
     },
     repo_items::{Kind, SavedContext},
     sidebar::ActivityPanel,
@@ -323,6 +324,18 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.reveal_orchestrator_page(key, None, window, cx)
+    }
+
+    /// [`Self::reveal_orchestrator_item`] with a pull request's `page` in
+    /// front instead of its conversation, such as its checks.
+    fn reveal_orchestrator_page(
+        &mut self,
+        key: &str,
+        page: Option<DetailTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.activity_bar_shown() {
             return false;
         }
@@ -342,7 +355,9 @@ impl SheprdWindow {
         // Switch the section first so `sync_activity_section` does not
         // clear the detail pane opened right after.
         self.show_activity_panel(panel, window, cx);
-        view.update(cx, |view, cx| view.open_item_in(key, resolved_tab, cx))
+        view.update(cx, |view, cx| {
+            view.open_item_page(key, resolved_tab, page, cx)
+        })
     }
 
     /// Navigates to the item `origin` names: opens it in Sheprd's Orchestrator
@@ -353,18 +368,30 @@ impl SheprdWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_origin_target(&origin.target, None, window, cx);
+    }
+
+    /// [`Self::open_space_origin`] for a bare `target`, with a pull request's
+    /// `page` in front instead of its conversation when it opens in Sheprd.
+    pub(crate) fn open_origin_target(
+        &mut self,
+        target: &OriginTarget,
+        page: Option<DetailTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_menu(window, cx);
-        let (key, fallback_url) = match &origin.target {
+        let (key, fallback_url) = match target {
             OriginTarget::UnlistedChat => return,
-            OriginTarget::Chat(target) => {
+            OriginTarget::Chat(chat) => {
                 if !self
                     .chats
                     .origin_candidates()
-                    .any(|pane| &pane.target == target.as_ref())
+                    .any(|pane| &pane.target == chat.as_ref())
                 {
                     return;
                 }
-                match &target.surface {
+                match &chat.surface {
                     crate::chat::Surface::Core(terminal) => {
                         self.show_local_core_terminal(terminal, window, cx);
                     }
@@ -379,10 +406,10 @@ impl SheprdWindow {
                         let endpoint = self.endpoints[self.selected_endpoint].id.clone();
                         if self.navigate_endpoint(
                             &endpoint,
-                            crate::NavigationTarget::Pane(&target.pane_id),
+                            crate::NavigationTarget::Pane(&chat.pane_id),
                             cx,
                         ) {
-                            self.reveal_herdr_pane(&target.pane_id);
+                            self.reveal_herdr_pane(&chat.pane_id);
                             cx.notify();
                         }
                     }
@@ -401,7 +428,7 @@ impl SheprdWindow {
         };
 
         if let Some(key) = key
-            && self.reveal_orchestrator_item(&key, window, cx)
+            && self.reveal_orchestrator_page(&key, page, window, cx)
         {
             return;
         }

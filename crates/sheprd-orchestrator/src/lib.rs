@@ -42,7 +42,7 @@ pub use model::{
 pub use naming::LiveBranch;
 pub use prompt::nonce;
 pub use repo::github_repository;
-pub use review::{CheckState, PrStatus, Review};
+pub use review::{CheckState, PrStatus, Review, ReviewerState, ReviewerStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use service::SourceStatus;
 pub use service::{

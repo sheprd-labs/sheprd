@@ -101,6 +101,9 @@ pub(crate) fn open_window(
     cx.open_window(options, build_window(target, updater, fixture))
 }
 
+/// The size of a main window with no saved one.
+pub(crate) const DEFAULT_SIZE: Size<Pixels> = size(px(1200.), px(780.));
+
 /// Where a window opens and the display its bounds refer to.
 pub(crate) type Placement = (Bounds<Pixels>, Option<DisplayId>);
 
@@ -114,7 +117,7 @@ fn window_options(placement: Option<Placement>, cx: &mut App) -> WindowOptions {
             .filter(|handle| handle.downcast::<SheprdWindow>().is_some())
             .count();
         let step = px(28. * existing.min(6) as f32);
-        let mut bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
+        let mut bounds = Bounds::centered(None, DEFAULT_SIZE, cx);
         bounds.origin += point(step, step);
         crate::window_state::WindowState::placement(bounds, cx)
     });

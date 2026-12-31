@@ -7,11 +7,14 @@
 sidebar-header-spaces = spaces
 sidebar-header-devices = devices
 sidebar-header-agents = agents
+# The heading over the pull requests the selected space's chats work on.
+sidebar-header-pull-requests = pull requests
 # What a screen reader calls each list.
 sidebar-label = Sidebar
 sidebar-workspaces-label = Workspaces
 sidebar-devices-label = Devices
 sidebar-agents-label = Agents
+sidebar-pull-requests-label = Pull requests
 # After a paused device's name: it is listed, but not connected.
 sidebar-host-paused = paused
 # The heading's button that folds every host, or unfolds them all when
@@ -170,6 +173,21 @@ sidebar-monitors-running = { $count ->
     [one] A monitor is running
    *[other] { $count } monitors are running
 }
+
+# The pull requests section. Its heading folds the list to the heading and a
+# count, and unfolds it again; these name that button for screen readers and
+# its tooltip.
+sidebar-pull-requests-fold = Fold pull requests
+sidebar-pull-requests-unfold = Show pull requests
+# What a screen reader says for a row, here and in a chat's right pane. $name
+# is the repository, the number and, when known, the title, such as
+# acme/app #12: Add paging; $state is merged, closed or draft.
+sidebar-pull-request-spoken = Pull request { $name }, { $state }
+# The same for an open pull request, or one Sheprd knows no state of.
+sidebar-pull-request-spoken-plain = Pull request { $name }
+# The row's check mark, which opens the pull request's checks: its spoken
+# name. $state is what the checks add up to, such as Checks passed.
+sidebar-pull-request-checks = Open the checks of pull request { $number }: { $state }
 
 # The row ending a repository's group that folds its worktrees left alone
 # for a week; clicking it lists them again.
