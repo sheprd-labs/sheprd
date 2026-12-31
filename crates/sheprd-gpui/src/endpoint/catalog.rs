@@ -398,8 +398,19 @@ impl SheprdWindow {
     /// not to answer. Nothing else looks for another backend there while the
     /// window is on Local, so the caller must, or the wait never ends.
     pub(crate) fn awaited_host(&self) -> Option<Host> {
-        let endpoint = &self.endpoints[self.awaited_device()?];
-        if endpoint.suspended() || !lacks_herdr_1(endpoint) {
+        self.host_without_herdr_1(self.awaited_device()?)
+    }
+
+    /// The host of the shown remote device, while its Herdr 1 does not answer.
+    pub(crate) fn shown_host_without_herdr_1(&self) -> Option<Host> {
+        let shown = self.selected_endpoint;
+        let remote = self.endpoints[shown].connection.target.is_remote();
+        remote.then(|| self.host_without_herdr_1(shown))?
+    }
+
+    fn host_without_herdr_1(&self, index: usize) -> Option<Host> {
+        let endpoint = &self.endpoints[index];
+        if !endpoint.enabled || endpoint.suspended() || !lacks_herdr_1(endpoint) {
             return None;
         }
         backend_host(endpoint)

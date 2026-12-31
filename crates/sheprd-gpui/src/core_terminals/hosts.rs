@@ -728,9 +728,16 @@ impl SheprdWindow {
                 hub.connect(super::Start::Join);
             }
         }
-        // Its tmux is looked for too, as any backend may be the only one there.
+        // Its tmux is looked for too, as any backend may be the only one there,
+        // and still while the device is shown: it is online as long as its tmux
+        // answers, also with no tmux tab open.
+        let sought = awaited.or_else(|| self.shown_host_without_herdr_1());
+        if let Some(host) = &sought {
+            // The result needs an entry of the host, which this makes.
+            self.core_hub(host);
+        }
         for host in self.core_terminals.hosts() {
-            let seek = awaited.as_ref() == Some(&host);
+            let seek = sought.as_ref() == Some(&host);
             if let Some(infos) = self.core_terminals.infos_of_mut(&host) {
                 infos.seek_tmux(seek);
             }

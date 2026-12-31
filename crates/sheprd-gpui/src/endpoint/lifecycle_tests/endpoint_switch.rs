@@ -714,6 +714,28 @@ fn a_saved_device_with_only_tmux_is_asked_and_shown(cx: &mut gpui::TestAppContex
     // No tab of that device is open, and none is saved.
     assert_eq!(shown_after_wait(&view, window, cx), "ssh:a");
     assert_eq!(devices(cx), [Some("ssh:a".to_owned())]);
+    // Its tmux still answers, so it stays online while it is shown.
+    let status = |cx: &mut gpui::TestAppContext| {
+        tick(&view, window, cx);
+        view.read_with(cx, |view, _| view.endpoint_status(1))
+    };
+    assert_eq!(status(cx), "online");
+    // A device that is not shown is not asked.
+    view.update(cx, |view, cx| {
+        assert!(view.switch_endpoint(LOCAL, cx));
+        assert!(view.shown_host_without_herdr_1().is_none());
+    });
+    assert_ne!(status(cx), "online");
+    // One that the user chooses is asked as one the window came back to.
+    view.update(cx, |view, cx| {
+        view.choose_endpoint("ssh:a", cx);
+        assert!(view.switch_endpoint("ssh:a", cx));
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while status(cx) != "online" {
+        assert!(Instant::now() < deadline, "its tmux was never asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The next look comes only after the first one's wait, as each opens a
