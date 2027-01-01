@@ -9,6 +9,7 @@ use crate::{
     bind_keys, cli,
     config::{Config, Theme},
     diagnostics, icons, log_window, menus, titlebar, updater,
+    window_state::{Record, WindowState},
 };
 #[cfg(feature = "integration-test")]
 use crate::{performance, smoke};
@@ -97,16 +98,19 @@ pub(crate) fn open_window(
     cx: &mut App,
     fixture: bool,
 ) -> Task<Result<WindowHandle<SheprdWindow>>> {
-    let options = window_options(None, cx);
-    cx.open_window(options, build_window(target, updater, fixture))
+    let (options, record) = window_options(None, cx);
+    cx.open_window(options, build_window(target, record, updater, fixture))
 }
 
 /// Where a window opens and the display its bounds refer to.
-pub(crate) type Placement = (Bounds<Pixels>, Option<DisplayId>);
+pub(crate) type Placement = (WindowBounds, Option<DisplayId>);
 
-/// A main window's options at `placement`, or where the next one goes.
-fn window_options(placement: Option<Placement>, cx: &mut App) -> WindowOptions {
-    let (bounds, display_id) = placement.unwrap_or_else(|| {
+/// A main window's options at `placement`, or where the next one goes, then
+/// with the saved record it continues.
+fn window_options(placement: Option<Placement>, cx: &mut App) -> (WindowOptions, Option<Record>) {
+    let ((bounds, display_id), record) = if let Some(placement) = placement {
+        (placement, None)
+    } else {
         // Cascade rather than stack windows exactly, so a new one is visible at once.
         let existing = cx
             .windows()
@@ -116,22 +120,24 @@ fn window_options(placement: Option<Placement>, cx: &mut App) -> WindowOptions {
         let step = px(28. * existing.min(6) as f32);
         let mut bounds = Bounds::centered(None, size(px(1200.), px(780.)), cx);
         bounds.origin += point(step, step);
-        crate::window_state::WindowState::placement(bounds, cx)
-    });
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        WindowState::placement(bounds, cx)
+    };
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(640.), px(400.))),
         titlebar: Some(titlebar::options(WINDOW_TITLE)),
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
         app_id: Some(crate::constants::LINUX_APP_ID.into()),
         ..Default::default()
-    }
+    };
+    (options, record)
 }
 
-/// Builds a main window's view onto `target`.
+/// Builds a main window's view onto `target`, continuing `record`.
 fn build_window(
     target: ConnectTarget,
+    record: Option<Record>,
     updater: updater::Updater,
     #[cfg(feature = "integration-test")] fixture: bool,
 ) -> impl FnOnce(&mut Window, &mut App) -> Entity<SheprdWindow> + 'static {
@@ -146,7 +152,11 @@ fn build_window(
                 fixture,
             );
             view.updater = updater;
-            crate::window_state::WindowState::observe(window, cx);
+            view.catalog.follow_record(
+                window.window_handle().window_id(),
+                &record.as_ref().map(Record::devices).unwrap_or_default(),
+            );
+            WindowState::observe(record, window, cx);
             view
         })
     }
@@ -371,6 +381,28 @@ pub(crate) fn open_additional_window(target: ConnectTarget, cx: &mut App) {
     open_additional_window_then(target, None, |_, _, _| {}, |_| {}, cx);
 }
 
+/// Opens the next window of the last session.
+pub(crate) fn restore_window(target: ConnectTarget, cx: &mut App) {
+    cx.defer(move |cx| {
+        crate::opening::restored(
+            move |cx| open_additional_window_now(target, None, |_, _, _| {}, |_| {}, cx),
+            cx,
+        );
+    });
+}
+
+/// The person's New Window onto `target`, from inside a window's own update.
+pub(crate) fn new_window(target: ConnectTarget, cx: &mut App) {
+    cx.defer(move |cx| {
+        let shown = target.clone();
+        crate::opening::new_window(
+            target,
+            move |cx| open_additional_window_now(shown, None, |_, _, _| {}, |_| {}, cx),
+            cx,
+        );
+    });
+}
+
 /// Opens another window at `placement` from inside a window's own update,
 /// then runs `then` on it before it is shown in front, or `failed` when it
 /// cannot be opened.
@@ -397,11 +429,12 @@ fn open_additional_window_now(
     failed: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
 ) {
-    let options = window_options(placement, cx);
+    let (options, record) = window_options(placement, cx);
     crate::opening::window(
         options,
         build_window(
             target,
+            record,
             updater::Updater::secondary(),
             #[cfg(feature = "integration-test")]
             false,
@@ -743,9 +776,10 @@ pub(crate) fn run() -> std::process::ExitCode {
             } else {
                 updater::Updater::default()
             };
-            let options = window_options(None, cx);
+            let (options, record) = window_options(None, cx);
             let build = build_window(
                 target.clone(),
+                record,
                 updater,
                 #[cfg(feature = "integration-test")]
                 {
@@ -769,7 +803,7 @@ pub(crate) fn run() -> std::process::ExitCode {
                                     }
                                 });
                                 for _ in 1..window_count {
-                                    open_additional_window(target.clone(), cx);
+                                    restore_window(target.clone(), cx);
                                 }
                             }
                             #[cfg(feature = "integration-test")]

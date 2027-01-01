@@ -413,7 +413,7 @@ impl SheprdWindow {
             layout.show(source, next);
         }
         self.reconcile_group_terminals(cx);
-        self.steer_primary_group(source, cx);
+        self.without_choosing(|view| view.steer_primary_group(source, cx));
         true
     }
 
@@ -485,11 +485,7 @@ impl SheprdWindow {
         if let Some(Pick::Herdr(tab)) = self.group_pick(group)
             && self.focused_herdr_tab() != Some(tab.as_str())
         {
-            if self.input_ready() && self.menu.page.is_none() {
-                self.navigate(NavigationTarget::Tab(&tab), cx);
-            } else {
-                self.pending_navigation = Some(NavigationTarget::Tab(tab));
-            }
+            self.choose_tab(tab, cx);
         }
     }
 

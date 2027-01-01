@@ -633,7 +633,7 @@ impl SheprdWindow {
                 self.front_watch
                     .retarget_workspace(self.selected_endpoint, front, target);
                 if kept
-                    && self.focus_kept_workspace(target, cx)
+                    && self.without_choosing(|view| view.focus_kept_workspace(target, cx))
                     && let Some(seen) = self.browser.workspaces.get_mut(scope)
                 {
                     seen.front = None;

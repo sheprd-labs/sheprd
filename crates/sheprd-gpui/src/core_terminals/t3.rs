@@ -89,6 +89,12 @@ pub(crate) struct T3 {
 
 impl Global for T3 {}
 
+/// Whether the server's projects are in the store.
+pub(super) fn listed(cx: &App) -> bool {
+    cx.try_global::<T3>()
+        .is_some_and(|state| state.listing.is_some())
+}
+
 impl T3 {
     /// Whether to sign in now without asking: an unpaired server on this
     /// computer is the user's own, so once per run Sheprd signs in itself.

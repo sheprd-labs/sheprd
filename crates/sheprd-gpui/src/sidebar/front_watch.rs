@@ -197,7 +197,8 @@ impl SheprdWindow {
             return true;
         }
         let id = self.endpoints[endpoint].id.clone();
-        if self.navigate_endpoint(&id, NavigationTarget::Workspace(next), cx) {
+        let next = NavigationTarget::Workspace(next);
+        if self.without_choosing(|view| view.navigate_endpoint(&id, next, cx)) {
             return true;
         }
         let now = Instant::now();

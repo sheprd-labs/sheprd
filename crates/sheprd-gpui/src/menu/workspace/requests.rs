@@ -560,6 +560,7 @@ impl SheprdWindow {
                 });
             }
             if action == WorkspaceAction::NewWorkspace {
+                self.workspace_chosen();
                 self.record_space_backend(crate::config::TerminalBackend::Herdr, cx);
             }
             Ok(Submission::Queued {

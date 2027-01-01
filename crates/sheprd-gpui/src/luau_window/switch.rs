@@ -29,7 +29,7 @@ fn window_file(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 
 /// Opens the first Luau window where the classic one was. The tabs, the
 /// sidebar's width and what is folded in it are already the same files.
-pub(super) fn carry_window(startup: &Startup) {
+pub(super) fn carry_window(startup: &mut Startup) {
     let Some(file) = window_file(|name| std::env::var_os(name)) else {
         return;
     };
@@ -38,6 +38,7 @@ pub(super) fn carry_window(startup: &Startup) {
         Ok(false) => {}
         Err(error) => tracing::warn!(%error, "Cannot carry the window's place over"),
     }
+    startup.read_full_screen(&file);
 }
 
 /// The person's own copies of the layout leave nothing to draw.

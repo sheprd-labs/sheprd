@@ -146,7 +146,7 @@ impl SheprdWindow {
         if let Some(result) = self.catalog.poll() {
             match result {
                 Ok(update) => {
-                    self.catalog.accept(&update);
+                    self.accept_catalog(&update, cx);
                     #[cfg(feature = "cloud")]
                     self.reconcile_devices(update.hosts, update.wsl, update.cloud, cx);
                     #[cfg(not(feature = "cloud"))]
@@ -432,6 +432,7 @@ impl SheprdWindow {
             }
             changed = Redraw::Window;
         }
+        self.follow_workspace(cx);
         self.recent_activation_started();
         // Held input precedes any deferred navigation.
         self.flush_pending_input(cx);
@@ -440,7 +441,9 @@ impl SheprdWindow {
             if let Some(id) = self.pending_toast {
                 self.navigate_toast(id, cx);
             } else if let Some(target) = self.pending_navigation.take() {
-                let queued = self.dispatch_navigation(target.as_deref(), cx);
+                // The user's own ended the wait as they asked for it.
+                let queued =
+                    self.without_choosing(|view| view.dispatch_navigation(target.as_deref(), cx));
                 self.recent_navigation_dispatched(&target, queued);
             }
         } else if self

@@ -14,7 +14,7 @@ impl SheprdWindow {
         if !self.switch_endpoint(id, cx) {
             return false;
         }
-        self.catalog.choose(id);
+        self.choose_endpoint(id, cx);
         if let Some(error) = self.catalog.poll_write() {
             self.local_error = Some(fl!(
                 "endpoint-save-selection-failed",
@@ -59,7 +59,7 @@ impl SheprdWindow {
         }
         // This is a deliberate move off any remote selection, which must not be
         // restored over it on the next launch.
-        self.catalog.choose(LOCAL);
+        self.choose_endpoint(LOCAL, cx);
         self.reconnect(cx);
         // After the reconnect: resetting the connection clears the error slot.
         if let Some(error) = self.catalog.poll_write() {
@@ -106,7 +106,7 @@ impl SheprdWindow {
         if self.selected_endpoint != index && !self.switch_endpoint(id, cx) {
             return;
         }
-        self.catalog.choose(id);
+        self.choose_endpoint(id, cx);
         // Only a session this device was not already on needs a new connection:
         // choosing the device itself keeps the transport it has, the way choosing
         // it from the picker does.
@@ -223,6 +223,7 @@ impl SheprdWindow {
         }
         self.pending_toast = None;
         self.pending_navigation = None;
+        self.workspace_chosen();
         // A workspace the app keeps for Herdr 2 needs no daemon to answer.
         if let NavigationTarget::Workspace(id) = target
             && self.focus_kept_workspace(id, cx)

@@ -50,6 +50,8 @@ struct HostRead {
     version: u64,
     spaces: Option<Spaces>,
     live: HashSet<String>,
+    /// Whether a read succeeded this run, so the store holds what it said.
+    listed: bool,
     read: Option<Instant>,
     pending: Option<Receiver<Outcome>>,
     /// What the store last took, so an unchanged read claims nothing:
@@ -204,6 +206,7 @@ impl SheprdWindow {
                             state.spaces = spaces;
                         }
                         state.live = answer.live;
+                        state.listed = true;
                         changed |= mirror(&mut state, &scope, cx);
                     }
                     // Kept as last read: a slow core says nothing of them.
@@ -222,6 +225,28 @@ impl SheprdWindow {
             self.sync_core_views(cx);
             cx.notify();
         }
+    }
+
+    /// Whether the store holds all there is to know of the workspace `id` on
+    /// `scope`'s host. The app's own are saved, so always; one another app
+    /// owns only once that app listed its own this run, or never can.
+    pub(crate) fn owner_listed(&self, id: &str, scope: &Scope, cx: &gpui::App) -> bool {
+        if !is_herdr_app(id) {
+            return true;
+        }
+        if crate::browser::is_t3(id) {
+            return super::t3::listed(cx);
+        }
+        if crate::browser::is_rex(id) {
+            #[cfg(feature = "rex")]
+            return !self.config.features.rex || super::rex::listed(cx);
+            #[cfg(not(feature = "rex"))]
+            return true;
+        }
+        let host = Host::of(scope);
+        let reads = cx.try_global::<HerdrApp>();
+        self.core_terminals.lacks_core(&host)
+            || reads.is_some_and(|app| app.hosts.get(&host).is_some_and(|read| read.listed))
     }
 
     /// Whether `purpose` would add a terminal to one of Herdr's spaces,
