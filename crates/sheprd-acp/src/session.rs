@@ -12,6 +12,7 @@ mod carry;
 mod checkpoint;
 mod clock;
 mod commands;
+mod commits;
 mod compact;
 mod component;
 mod delta;
@@ -272,6 +273,8 @@ struct Subscriber {
     /// Oldest entry id sent to a slim-tail subscriber; mutations to older
     /// entries are replaced with a no-op cursor advance until paged in.
     floor: Option<sheprd_chat_protocol::EntryId>,
+    /// Reads waiting for the saved IDs of a replay. Detaching drops them.
+    history_reads: Vec<(CommandId, Command)>,
     local: bool,
     media_budget: media::MediaBudget,
     shares: sharing::Shares,
@@ -383,9 +386,6 @@ pub(crate) struct Session<R: FnMut(Update)> {
     /// Prompts steered into the running turn, as sent, until the agent
     /// takes them or they go as the next prompt.
     steering: HashMap<CommandId, commands::Outgoing>,
-    /// An explicit Stop belongs to the conversation, even when a different
-    /// agent takes the next prompt or the current one restarts.
-    stop_note: bool,
     subscribers: Vec<Subscriber>,
     temporary: temporary::Temporary,
     thread: thread::Thread,
@@ -414,6 +414,7 @@ impl<R: FnMut(Update)> Session<R> {
         // The saved conversation keeps Sheprd's notes; the chat shows the
         // person's words only, and the notes say what not to tell again.
         let mut told = crate::context::Told::default();
+        let native_history = config.history.is_some();
         if let Some(mut history) = config.history.take() {
             told = crate::context::hide(&mut history);
             for entry in &mut history.entries {
@@ -432,40 +433,8 @@ impl<R: FnMut(Update)> Session<R> {
             current: config.harness,
         });
         known::seed(&config.known, config.harness, &mut transcript);
-        use sheprd_chat_protocol::continuation::{self, Fence};
-        let mut incoming = None;
-        if let Some(start) = &config.thread {
-            match continuation::read(&start.dir, start.id) {
-                Ok(None) => {}
-                Ok(Some(Fence::Receiving { history, job })) => {
-                    transcript.read_only = true;
-                    transcript.auto_accept = false;
-                    transcript.entries = history;
-                    incoming = Some(job);
-                }
-                Ok(Some(Fence::Arrived { history, job })) => {
-                    transcript.auto_accept = false;
-                    transcript.entries = history;
-                    incoming = Some(job);
-                }
-                _ => transcript.read_only = true,
-            }
-        }
         let budget = budget::State::new(config.thread.as_ref());
-        let mut thread = thread::Thread::new(config.harness, &transcript.entries);
-        if let Some(job) = incoming
-            && let Some(context) = sheprd_chat_protocol::handoff::build(
-                &transcript.entries,
-                sheprd_chat_protocol::handoff::Scope::Full {
-                    first_prompt: None,
-                    first_guest: None,
-                },
-                &[],
-                sheprd_chat_protocol::handoff::BUDGET,
-            )
-        {
-            thread.arrive(job, context.text);
-        }
+        let thread = thread::Thread::starting(&config, &mut transcript);
         let opened = config
             .thread
             .take()
@@ -475,6 +444,7 @@ impl<R: FnMut(Update)> Session<R> {
                     start,
                     agent,
                     config.load.as_deref(),
+                    thread.settled() && (native_history || config.load.is_some()),
                     &mut transcript.entries,
                     config.cwd.clone(),
                 )
@@ -587,7 +557,6 @@ impl<R: FnMut(Update)> Session<R> {
             seq: 0,
             shared: library::Shared::default(),
             steering: HashMap::new(),
-            stop_note: false,
             subscribers: Vec::new(),
             temporary: temporary::Temporary::default(),
             thread,
@@ -871,7 +840,7 @@ impl<R: FnMut(Update)> Session<R> {
         if let Some(last) = clipped.last() {
             // The kept thread holds every entry whole: those still waiting
             // to be written go before their output is clipped.
-            self.keep_before_truncate(sheprd_chat_protocol::EntryId(last.id.0 + 1));
+            self.keep_before_clip(sheprd_chat_protocol::EntryId(last.id.0 + 1));
             self.compacting = true;
             for entry in clipped {
                 self.emit(Change::Replace { entry });
@@ -901,6 +870,12 @@ impl<R: FnMut(Update)> Session<R> {
     fn status(&mut self, status: Status) {
         if self.transcript.status != status {
             self.emit(Change::Status { status });
+            if matches!(
+                self.transcript.status,
+                Status::Failed { .. } | Status::Exited { .. }
+            ) {
+                self.finish_history_reads(Err(Rejection::NotReady));
+            }
         }
     }
 
@@ -915,7 +890,7 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     fn detach(&mut self, conn: ConnId) {
-        self.guests.detached(conn);
+        self.guest_left(conn);
         self.briefs.children.detached(conn);
         let before = self.remote_clients();
         self.subscribers
