@@ -12447,6 +12447,7 @@ dependencies = [
  "sheprd-client",
  "sheprd-core-client",
  "sheprd-daemon",
+ "sheprd-harness",
  "sheprd-library",
  "sheprd-mcp",
  "sheprd-memory",
@@ -12936,6 +12937,29 @@ dependencies = [
  "x11rb",
  "zed-font-kit 0.3.0",
  "zeroize",
+]
+
+[[package]]
+name = "sheprd-harness"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "crossbeam-channel",
+ "getrandom 0.4.3",
+ "ignore",
+ "regex",
+ "rustix",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sheprd-client",
+ "sheprd-credentials",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
+ "url",
+ "uuid",
 ]
 
 [[package]]

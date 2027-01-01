@@ -130,6 +130,9 @@ pub(crate) enum Parsed {
     Library(crate::library::Command),
     /// This host's index of agent sessions.
     Traces(crate::traces::Command),
+    /// Sheprd's built-in agent: a chat with it, its ACP server, or its
+    /// ChatGPT sign-in.
+    Builtin(crate::builtin::Command),
     /// Serve a thread's transcript file to its agent over MCP on stdio.
     ThreadMcp(sheprd_chat_protocol::thread::ThreadId),
     /// Serve right-sidebar panel tools for a chat endpoint over MCP on stdio.
@@ -280,6 +283,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("session-report" | "session-discover" | "session-convert" | "session-install") => {
             return session_helpers::parse(args);
+        }
+        Some("builtin") => {
+            let Some(args) = unless_help(args) else {
+                return Ok(Parsed::Help);
+            };
+            let args = args.skip(1).map(|arg| arg.to_string_lossy().into_owned());
+            return crate::builtin::parse(args).map(Parsed::Builtin);
         }
         Some("chat-state" | "chat-export" | "chat-import" | "chat-moved" | "chat-tell") => {
             let Some(args) = unless_help(args) else {

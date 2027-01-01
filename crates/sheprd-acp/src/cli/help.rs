@@ -34,6 +34,12 @@ Usage:
                         Push SHFM JPEG frames on stdout and read SHCF control on stdin.
   sheprd-acp display frame --target host[:ID]|android:SERIAL [--width W] [--quality Q] [--since HASH]
                         Capture one conditional scaled JPEG frame as JSON.
+  sheprd-acp builtin [--model MODEL] [--headless]
+                         Chat with Sheprd's built-in agent, which uses your
+                         ChatGPT plan directly with Sheprd's own tools
+  sheprd-acp builtin login | status [--json] | logout
+                         Sign in to ChatGPT in the browser, show the sign-in,
+                         or sign out
   sheprd-acp agents [--json]
                          List the agents installed here (one per line, or JSON
                          with cached models, thinking levels, modes, and picks)
