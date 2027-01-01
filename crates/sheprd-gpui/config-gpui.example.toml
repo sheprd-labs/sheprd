@@ -53,6 +53,9 @@ contrast = "standard"
 # Linux's Freedesktop Settings portal (org.freedesktop.appearance accent-color).
 # Other platforms keep the theme's. Terminal colors never change with it.
 accent = "theme"
+# A PNG, JPEG, or ICNS file, as an absolute or ~/ path, to show as Sheprd's
+# icon in the Dock and the app switcher while it runs (macOS).
+# app_icon = "~/Pictures/sheprd.png"
 # The language of the app's own text: "system" follows the OS's preferred
 # languages, or a BCP 47 tag such as "fr-CA". Only English ships so far, so
 # any other language shows English. "en-XA" (accented and longer) and "en-XB"

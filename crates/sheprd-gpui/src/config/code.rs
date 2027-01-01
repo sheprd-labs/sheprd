@@ -188,7 +188,7 @@ fn valid_token(token: &str) -> bool {
 }
 
 /// `path` with a leading `~` component replaced by `home`.
-fn expand(path: &Path, home: Option<&Path>) -> PathBuf {
+pub(super) fn expand(path: &Path, home: Option<&Path>) -> PathBuf {
     match (path.strip_prefix("~"), home) {
         (Ok(rest), Some(home)) => home.join(rest),
         _ => path.to_owned(),

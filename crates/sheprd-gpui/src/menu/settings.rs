@@ -185,6 +185,7 @@ impl SheprdWindow {
                         crate::caffeine::configure(&config.status_bar, cx);
                         crate::motion::set_power_policy(config.power.still_motion, cx);
                         crate::i18n::follow_config(&config.language, cx);
+                        crate::app_icon::follow(config.app_icon.as_deref(), cx);
                         let menus_changed = crate::menus::changed(&this.config, &config);
                         if config.keybindings != this.config.keybindings {
                             crate::actions::rebind_keys(cx);

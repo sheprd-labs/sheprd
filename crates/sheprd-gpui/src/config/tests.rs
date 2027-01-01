@@ -8,6 +8,7 @@ mod activity_bar;
 mod agent_skill;
 mod agents_header;
 mod agents_placement;
+mod app_icon;
 mod auto_pull;
 mod backdrop;
 mod bitmap_fonts;

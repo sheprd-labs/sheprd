@@ -212,6 +212,8 @@ pub struct Config {
     pub agent_skill: AgentSkillConfig,
     /// Where the sidebar lists agents while `show_agents` is on.
     pub agents_placement: AgentsPlacement,
+    /// The image file macOS shows as the app's icon, in place of its own.
+    pub app_icon: Option<PathBuf>,
     /// Periodically fetch remotes and fast-forward the main branch and all
     /// other local branches with a configured upstream when clean and idle.
     pub auto_pull: bool,
@@ -469,6 +471,7 @@ impl Default for Config {
             agent_checkpoints: true,
             agent_skill: AgentSkillConfig::default(),
             agents_placement: AgentsPlacement::default(),
+            app_icon: None,
             auto_pull: false,
             automations: AutomationsConfig::default(),
             azure: AzureConfig::default(),
@@ -955,6 +958,8 @@ impl Config {
         config.accent = settings.accent;
         config.contrast = settings.contrast;
         config.agents_placement = settings.agents_placement;
+        config.app_icon =
+            (settings.app_icon.as_deref()).map(|path| code::expand(path, home().ok().as_deref()));
         config.agent_skill = settings.agent_skill;
         config.traces = settings.traces;
         config.usage = settings.usage;

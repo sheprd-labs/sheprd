@@ -272,8 +272,9 @@ impl SettingsWindow {
                     .as_ref()
                     .map(|_| (self.config.theme.clone(), self.theme.clone()));
                 crate::caffeine::configure(&loaded.config.status_bar, cx);
-                // Settings may outlive every main window, whose reload also follows it.
+                // Settings may outlive every main window, whose reload also follows these.
                 crate::i18n::follow_config(&loaded.config.language, cx);
+                crate::app_icon::follow(loaded.config.app_icon.as_deref(), cx);
                 // The language list's choices follow the setting (a tag
                 // without messages is listed), so a list opened before the
                 // setting changed would pick by stale positions.
