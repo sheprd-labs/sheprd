@@ -23,26 +23,19 @@ pub struct PrivateNote {
 }
 
 impl crate::Transcript {
-    /// Use the nearest retained row if the entry was trimmed, and follow
-    /// the saved-to-live id mapping when a resumed agent replayed it.
+    /// The row immediately preceding the note, or None for a note before
+    /// all retained entries. Follow saved IDs through session replay.
     pub fn note_row(&self, note: &PrivateNote) -> Option<usize> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let Some(after) = note.after else {
-            return Some(0);
-        };
+        let after = note.after?;
         let shown = self
             .session
             .as_ref()
             .and_then(|s| s.restored_entries.get(&after))
             .copied()
             .unwrap_or(after);
-        Some(
-            self.entries
-                .partition_point(|e| e.id <= shown)
-                .saturating_sub(1),
-        )
+        self.entries
+            .partition_point(|e| e.id <= shown)
+            .checked_sub(1)
     }
 }
 
@@ -118,6 +111,25 @@ mod tests {
             pinned: true,
             text: "All findings fixed".into(),
         }
+    }
+
+    #[test]
+    fn a_note_before_the_first_visible_entry_has_no_preceding_row() {
+        let mut t = Transcript::default();
+        let mut n = note();
+        n.after = None;
+        assert_eq!(t.note_row(&n), None);
+        t.entries.push(crate::Entry {
+            id: EntryId(7),
+            kind: crate::EntryKind::Agent {
+                text: "Ready".into(),
+            },
+        });
+        assert_eq!(t.note_row(&n), None);
+        n.after = Some(EntryId(6));
+        assert_eq!(t.note_row(&n), None);
+        n.after = Some(EntryId(7));
+        assert_eq!(t.note_row(&n), Some(0));
     }
 
     #[test]

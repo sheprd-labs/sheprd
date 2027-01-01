@@ -87,7 +87,8 @@ impl ChatPane {
             .private_notes
             .iter()
             .filter_map(|n| {
-                let row = transcript.note_row(n)?;
+                // The first list item also hosts any notes above the chat.
+                let row = transcript.note_row(n).unwrap_or(0);
                 Some((n.id, transcript.entries.get(row)?.id))
             })
             .collect();
