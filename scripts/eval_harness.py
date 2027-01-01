@@ -47,6 +47,8 @@ def parser(catalog):
 
 
 def validate(args):
+    if args.live and "fx" in (args.agent or []):
+        raise ValueError("fx is an offline benchmark only")
     if args.live and args.openai_fixture:
         raise ValueError("--openai-fixture is offline only")
     live.validate(args)
@@ -73,6 +75,8 @@ def validate(args):
 
 
 def skip_reason(agent, installed, program, task, live_mode):
+    if agent == "fx":
+        return None if program else "Vercel Labs fx missing from PATH"
     if agent not in installed:
         return "not installed or disabled"
     if agent != "lumen" and not program:
@@ -91,7 +95,8 @@ def skip_reason(agent, installed, program, task, live_mode):
 def matrix(args, catalog, installed, directory):
     helper, revision = isolation.snapshot(args.helper, directory)
     fixed = [(helper, "/bench/bin/sheprd-acp"), *live.mounts(args)]
-    selected = args.agent or list(catalog)
+    # fx is a custom ACP command. Never auto-run an unrelated fx from PATH.
+    selected = args.agent or [a for a in catalog if a != "fx"]
     programs = {a: isolation.executable(catalog[a]) for a in selected}
     prepared = {}
     for run in range(1, args.runs + 1):
@@ -104,7 +109,7 @@ def matrix(args, catalog, installed, directory):
                     row.update(model=args.model, reasoning=args.reasoning)
                 elif task == "startup":
                     row.update(model="unconfigured")
-                elif agent in fixture.CORE or agent in extra.AGENTS:
+                elif agent in (*fixture.CORE, *extra.AGENTS, "fx"):
                     row.update(fixture.configuration(agent, args.openai_fixture))
                 program = programs[agent]
                 reason = skip_reason(agent, installed, program, task, args.live)
@@ -155,7 +160,7 @@ def baseline_rows(path, disk):
 
 
 def main():
-    catalog = isolation.catalog()
+    catalog = isolation.catalog() | {"fx": ["fx"]}
     p = parser(catalog)
     args = p.parse_args()
     try:
@@ -165,7 +170,8 @@ def main():
             for agent, candidates in catalog.items():
                 reason = skip_reason(agent, installed, isolation.executable(candidates),
                                      "stream", False)
-                print(agent, reason or "offline + live")
+                mode = "offline only (explicit --agent fx)" if agent == "fx" else "offline + live"
+                print(agent, reason or mode)
             return 0
         baseline = baseline_rows(args.baseline, args.disk)
         data = dict(schema=SCHEMA, platform=platform.machine(), kernel=platform.release(),

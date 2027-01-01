@@ -167,8 +167,10 @@ def chat(agent, env, flags, deadline, row, resume=None):
         args += ["--resume", resume]
     start = time.monotonic()
     # This spelling also runs helpers from before the public rename.
-    command = "moltis" if agent == "lumen" else agent
-    with subprocess.Popen([*args, command], env=dict(env, HERDR_ACP_ENDPOINT=endpoint),
+    command = ["moltis" if agent == "lumen" else agent]
+    if agent == "fx":
+        command = ["--name", "fx", "--", "/bench/bin/fx", "acp"]
+    with subprocess.Popen([*args, *command], env=dict(env, HERDR_ACP_ENDPOINT=endpoint),
                           cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, start_new_session=True) as proc:
         try:

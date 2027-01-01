@@ -73,6 +73,23 @@ chat, including its Codex writer if that process started a separate group.
 The benchmark measures harness overhead. Each client still builds its own
 system prompt, tool definitions and history.
 
+## Include Vercel Labs fx
+
+The offline-only `--agent fx` uses Sheprd's custom ACP command path to
+launch `fx acp`. Use the [Vercel Labs v0.0.21 release](https://github.com/vercel-labs/fx/releases/tag/v0.0.21)
+for Linux x86-64. Check the native executable before running it. Its SHA-256
+is `eb30e1246d8dd1b3a14441ae27c9c5584b9ff33d54a5ecfea904532090c35e9f`.
+Other programs also use the name `fx`, so automatic agent selection skips it.
+The sandbox configures a local Responses provider without credentials,
+turns off upgrades and selects ask mode. No desktop agent registration is needed.
+
+```sh
+python3 -B scripts/eval_harness.py --helper "$helper" --openai-fixture \
+  --agent lumen --agent pi --agent codex --agent claude --agent opencode --agent fx \
+  --task long --runs 5 --timeout 120 --json six.json > six.md
+python3 -B scripts/eval_harness.py --helper "$helper" --agent fx
+```
+
 ## Compare Lumen with Pi
 
 Use the release helper for both agents and alternate the same 100-turn task.

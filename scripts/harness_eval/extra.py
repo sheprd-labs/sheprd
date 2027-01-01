@@ -35,13 +35,23 @@ def mounts(agent: str, executable: Path) -> list[tuple[Path, str]]:
 
 def setup(agent: str, home: Path, env: dict, url: str, *, responses=False) -> list[str]:
     """Point an agent with an empty sandbox home at the local provider."""
-    model = MODEL if responses else MODELS[agent]
+    model = MODEL if responses or agent == "fx" else MODELS[agent]
     port = urlsplit(url).port
     if not port or url != f"http://127.0.0.1:{port}/v1":
         raise ValueError("expected the loopback fixture URL")
     # The Messages clients for Claude and Pi append /v1 themselves.
     root = url.removesuffix("/v1")
-    if agent == "claude":
+    if agent == "fx":
+        directory = home / ".fx"
+        directory.mkdir(mode=0o700)
+        metadata = dict(context_window=262144, max_output_tokens=8192, supports_tool_use=True)
+        provider = dict(protocol="openai-responses", base_url=url, auth=dict(type="none"),
+                        model_metadata={MODEL: metadata})
+        config = dict(provider="local", auto_upgrade=False, permission_mode="ask",
+                      providers=dict(local=provider), models=dict(local=MODEL))
+        (directory / "settings.json").write_text(json.dumps(config))
+        env.update(FX_AUTO_UPGRADE="0", FX_SOUND="0", NO_COLOR="1")
+    elif agent == "claude":
         env.update(ANTHROPIC_BASE_URL=root, ANTHROPIC_MODEL=model,
                    ANTHROPIC_API_KEY="sk-ant-offline",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")

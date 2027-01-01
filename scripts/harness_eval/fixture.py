@@ -17,7 +17,7 @@ WORDS = 128
 
 
 def configuration(agent, openai):
-    if agent in CORE or (openai and agent in ("pi", "opencode")):
+    if agent in (*CORE, "fx") or (openai and agent in ("pi", "opencode")):
         return dict(model=MODEL, wire="responses")
     if openai and agent == "claude":
         return dict(model=extra.MODELS[agent], wire="messages-adapter")
@@ -65,6 +65,7 @@ def responses_writer(handler):
 
 def read_call(agent, tools):
     name, args = {
+        "fx": ("read_file", {"path": "note.txt"}),
         "lumen": ("read_file", {"path": "note.txt"}),
         "codex": ("exec_command", {"cmd": "cat note.txt"}),
         "claude": ("Read", {"file_path": "note.txt"}),

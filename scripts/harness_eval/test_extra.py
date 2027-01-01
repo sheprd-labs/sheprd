@@ -40,6 +40,19 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extra.setup("claude", self.home, self.env, "http://127.0.0.1:80@example.org/v1")
 
+    def test_fx_uses_local_responses_without_credentials(self):
+        extra.setup("fx", self.home, self.env, URL)
+        config = json.loads((self.home / ".fx/settings.json").read_text())
+        provider = config["providers"][config["provider"]]
+        self.assertEqual(provider["protocol"], "openai-responses")
+        self.assertEqual(provider["base_url"], URL)
+        self.assertEqual(provider["auth"], {"type": "none"})
+        self.assertIn(extra.MODEL, provider["model_metadata"])
+        self.assertEqual(config["permission_mode"], "ask")
+        self.assertFalse(config["auto_upgrade"])
+        with self.assertRaises(ValueError):
+            extra.setup("fx", self.home, self.env, "https://example.com/v1")
+
     def test_claude(self):
         self.assertEqual(extra.setup("claude", self.home, self.env, URL), [])
         self.assertEqual(self.env["ANTHROPIC_MODEL"], extra.MODELS["claude"])

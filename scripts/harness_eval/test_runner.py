@@ -148,6 +148,20 @@ class DriverTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cli.baseline_rows(path, False)
 
+    def test_fx_is_an_explicit_offline_custom_command(self):
+        self.assertIsNone(cli.skip_reason("fx", set(), Path("/bin/fx"), "stream", False))
+        self.assertIn("missing", cli.skip_reason("fx", set(), None, "long", False))
+        self.assertEqual(fixture.configuration("fx", False)["wire"], "responses")
+        args = cli.parser(["fx"]).parse_args(["--helper", "/bin/true", "--agent", "fx", "--live"])
+        with self.assertRaisesRegex(ValueError, "offline benchmark"):
+            cli.validate(args)
+        with patch.object(isolation, "snapshot", return_value=(args.helper, "id")), \
+                patch.object(isolation, "executable") as resolve:
+            args.agent = None
+            args.live = False
+            self.assertEqual(list(cli.matrix(args, {"fx": ["fx"]}, set(), ".")), [])
+            resolve.assert_not_called()
+
     def test_catalog_and_skips(self):
         catalog = isolation.catalog()
         self.assertTrue(set(fixture.CORE + cli.extra.AGENTS) <= catalog.keys())
