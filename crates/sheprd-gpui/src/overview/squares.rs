@@ -245,11 +245,15 @@ impl Squares {
         stale
     }
 
-    /// The agent the line is about: the one under the pointer while it still
-    /// calls, else the one that just called, else the one waiting.
+    /// The agent the line is about: the one whose answer can still be taken
+    /// back, else the one under the pointer while it still calls, else the one that just called, else the one waiting.
     fn subject(&self) -> Option<&Square> {
         let calling = |pick: &Pick| self.find(pick).filter(|square| square.phase.calls());
-        self.held
+        let undoable = matches!(
+            &self.line,
+            Line::Needs { given: Some(given), .. } if given.held
+        );
+        (self.held || undoable)
             .then(|| self.line.pick().and_then(calling))
             .flatten()
             .or_else(|| calling(&self.news.as_ref()?.0))
@@ -303,6 +307,7 @@ impl SheprdWindow {
             .chain(&listed)
             .map(|row| {
                 let held = row.muted
+                    || self.square_silenced(row, cx)
                     || marks
                         .and_then(|marks| marks.get(&row.key))
                         .is_some_and(|mark| mark.hold(row.state, now).is_some());
@@ -434,7 +439,9 @@ impl SheprdWindow {
         was
     }
 
-    /// Whether the list draws over the window.
+    /// Whether the list draws over the window. Windows and Linux hide pages
+    /// under it.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) fn squares_open(&self) -> bool {
         self.overview.squares.open && self.squares_shown()
     }

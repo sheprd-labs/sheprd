@@ -96,7 +96,7 @@ impl SheprdWindow {
             .status_overflow
             .bar_width()
             .unwrap_or(window.viewport_size().width);
-        let squares = self.render_squares(bar, cx);
+        let squares = self.render_squares(bar, window.viewport_size(), cx);
         let line = self.render_squares_line(cx);
         // The line takes the room usage would otherwise fill.
         let usage = self

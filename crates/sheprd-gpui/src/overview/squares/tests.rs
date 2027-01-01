@@ -331,3 +331,46 @@ fn answers_the_bar_has_no_room_for_give_way_to_open(cx: &mut TestAppContext) {
     );
     assert!((list.bottom() - strip.top()).abs() <= px(8.));
 }
+
+#[test]
+fn an_answer_that_can_be_taken_back_keeps_the_line() {
+    let mut squares = Squares::default();
+    let now = Instant::now();
+    let rows = |b| {
+        vec![
+            (row("a", State::Blocked), Phase::Needs),
+            (row("b", State::Idle), b),
+        ]
+    };
+    observe(&mut squares, rows(Phase::Working), now);
+    let line = |held| Line::Needs {
+        pick: row("a", State::Blocked).pick(),
+        title: String::new(),
+        waiting: 1,
+        waited: None,
+        request: None,
+        given: Some(Given {
+            label: "Allow".into(),
+            index: 0,
+            held,
+        }),
+    };
+    squares.line = line(true);
+    // Another agent calls while the answer waits to go out.
+    observe(&mut squares, rows(Phase::Finished), now);
+    assert_eq!(squares.subject().unwrap().row.title, "a task");
+    squares.line = line(false);
+    assert_eq!(squares.subject().unwrap().row.title, "b task");
+}
+
+#[gpui::test]
+fn the_list_stays_inside_the_smallest_window(cx: &mut TestAppContext) {
+    let (view, cx) = asking(cx);
+    cx.simulate_resize(size(px(640.), px(400.)));
+    draw(cx);
+    view.update(cx, |view, cx| assert!(view.open_squares(cx)));
+    draw(cx);
+    let list = bounds(cx, "squares-list").unwrap();
+    assert!(list.left() >= px(0.) && list.right() <= px(640.));
+    assert!(list.top() >= px(0.) && list.bottom() <= px(400.));
+}

@@ -2,7 +2,7 @@
 //! beside them.
 // i18n: migrated
 
-use super::{Line, Measured, Phase, Square, fits};
+use super::{Line, Measured, Phase, Square, fits, panel::MARGIN};
 use crate::{
     SheprdWindow,
     agent_answers::Request,
@@ -102,7 +102,12 @@ impl SheprdWindow {
 
     /// The squares, and their list while it is open. `bar` is the bar's
     /// width, which decides whether they fold into counts.
-    pub(crate) fn render_squares(&self, bar: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_squares(
+        &self,
+        bar: Pixels,
+        window: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.squares_shown() {
             return None;
         }
@@ -182,8 +187,11 @@ impl SheprdWindow {
                     let list = deferred(
                         anchored()
                             .anchor(Anchor::BottomLeft)
-                            .snap_to_window_with_margin(px(8.))
-                            .child(motion::pop_in(self.squares_list(cx), "squares-list")),
+                            .snap_to_window_with_margin(px(MARGIN))
+                            .child(motion::pop_in(
+                                self.squares_list(window, cx),
+                                "squares-list",
+                            )),
                     )
                     .with_priority(1);
                     // Hung from the strip's top, not centered as its squares.

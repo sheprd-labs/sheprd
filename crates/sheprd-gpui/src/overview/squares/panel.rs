@@ -25,6 +25,10 @@ const CELL_GAP: f32 = 2.;
 const CELL_HEIGHT: f32 = 12.;
 const WIDTH: f32 = 700.;
 const HEIGHT: f32 = 380.;
+/// What the list keeps clear of the window's edges.
+pub(super) const MARGIN: f32 = 8.;
+/// Its heading, footer, and the bar below it, in a short window.
+const CHROME: f32 = 120.;
 
 /// Five minutes of an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +83,11 @@ pub(super) fn cells(
 }
 
 impl SheprdWindow {
-    pub(super) fn squares_list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn squares_list(
+        &self,
+        window: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = &self.theme;
         let squares = &self.overview.squares;
         let mut listed: Vec<&Square> = squares.waiting();
@@ -100,7 +108,7 @@ impl SheprdWindow {
             .relative()
             .children(self.overlay_probe(crate::browser::Overlay::Agents))
             .mb_1()
-            .w(px(WIDTH))
+            .w(px(WIDTH).min(window.width - px(MARGIN * 2.)))
             .p_2()
             .flex()
             .flex_col()
@@ -135,7 +143,7 @@ impl SheprdWindow {
                     .id("squares-list-rows")
                     .flex()
                     .flex_col()
-                    .max_h(px(HEIGHT))
+                    .max_h(px(HEIGHT).min(window.height - px(CHROME)))
                     .track_scroll(&squares.scroll)
                     .overflow_y_scroll()
                     .children(rows),

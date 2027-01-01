@@ -5,11 +5,13 @@
 
 use crate::{
     SheprdWindow,
+    core_terminals::Host,
     notifications::safe_text,
     overview::{Key, Open, Row, State, core::ENDPOINT, place::Place},
     sidebar::{AgentTarget, Listed},
 };
 use gpui::App;
+use sheprd_backend::TerminalId;
 use std::{collections::HashSet, time::SystemTime};
 
 /// Untrusted titles are cut here, as the page's are.
@@ -41,6 +43,24 @@ impl SheprdWindow {
             .map(|core| (index, Listed::Core(core)))
     }
 
+    /// Whether `row` is a Herdr 2 agent in a muted tab, workspace or device;
+    /// a Herdr 1 row carries its own mute.
+    pub(crate) fn square_silenced(&self, row: &Row, cx: &App) -> bool {
+        let terminal = match &row.open {
+            Open::Pane { .. } => return false,
+            Open::Core { terminal, .. } => Some(terminal.clone()),
+            Open::Listed { terminal, .. } => TerminalId::new(terminal.as_str()).ok(),
+        };
+        let host = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == row.endpoint)
+            .map(|endpoint| Host::of(&crate::browser::scope(endpoint)));
+        terminal
+            .zip(host)
+            .is_some_and(|(terminal, host)| self.core_terminal_silenced(&host, &terminal, cx))
+    }
+
     /// A row for every Herdr 2 agent `rows`, the page's, has none for.
     pub(super) fn listed_square_rows(&self, rows: &[Row], now: SystemTime, cx: &App) -> Vec<Row> {
         // The page has only this computer's.
@@ -51,7 +71,6 @@ impl SheprdWindow {
                 _ => None,
             })
             .collect();
-        let mutes = crate::notification_mutes::Mutes::any(cx);
         let mut listed = Vec::new();
         for (index, endpoint) in self.endpoints.iter().enumerate() {
             let Some(cores) = self
@@ -62,7 +81,6 @@ impl SheprdWindow {
             };
             let local = !endpoint.connection.target.is_remote();
             let owner = if local { ENDPOINT } else { &endpoint.id };
-            let muted = mutes.is_some_and(|mutes| mutes.host(&endpoint.id));
             for core in cores.agents {
                 if local && known.contains(core.agent.pane.as_str()) {
                     continue;
@@ -112,7 +130,8 @@ impl SheprdWindow {
                         terminal,
                         workspace,
                     },
-                    muted,
+                    // `square_silenced` tells, for the page's rows too.
+                    muted: false,
                 };
                 // The page's clock knows only its own rows.
                 row.since = match self.overview.squares.find(&row.pick()) {
