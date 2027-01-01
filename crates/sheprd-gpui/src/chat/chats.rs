@@ -199,6 +199,7 @@ pub(crate) struct ChatPane {
     /// Shortcut IDs staged while the palette stays open, recorded
     /// once it closes so MostUsed ordering does not jump rows mid-selection.
     pub(crate) pending_shortcut_uses: Vec<String>,
+    pub(super) pending_command: Option<crate::chat::window::submit::PendingCommand>,
     /// Whether the steps running now show in full under the working row.
     pub(crate) steps: crate::motion::Toggle,
     /// Multiplexed stream scheduling priority for this chat.
@@ -372,6 +373,7 @@ impl ChatPane {
             shortcuts: Default::default(),
             drafts_menu: Default::default(),
             pending_shortcut_uses: Vec::new(),
+            pending_command: None,
             steps: Default::default(),
             stream_priority: sheprd_chat_protocol::mux::Priority::Background,
             syncing: false,
@@ -606,17 +608,6 @@ impl ChatPane {
         let loading_changed = self.loading_shown != now_loading;
         self.loading_shown = now_loading;
         self.follow_arrival(now, shown) | changed | caught_up | loading_changed
-    }
-
-    /// What takes the user's typing for this chat.
-    pub(crate) fn input(&self) -> ChatInput {
-        if self.target.existing.is_some() {
-            ChatInput::Terminal
-        } else if self.session.transcript().read_only {
-            ChatInput::ReadOnly
-        } else {
-            ChatInput::Composer
-        }
     }
 }
 
