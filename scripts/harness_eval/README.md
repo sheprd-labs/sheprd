@@ -90,6 +90,96 @@ python3 -B scripts/eval_harness.py --helper "$helper" --openai-fixture \
 python3 -B scripts/eval_harness.py --helper "$helper" --agent fx
 ```
 
+## Resumable 100-turn studies
+
+Use `--study DIR` for large, offline comparisons. The ordinary command and
+live mode keep their 100-run limit. Studies take up to 10,000 rounds and
+always use the shared Responses fixture with Claude's Messages adapter.
+Select each agent explicitly. A missing binary stops setup. For fx use the
+exact build above. Plan for about 1.2 GiB of temporary executable snapshots
+and several hours for 1,000 six-agent rounds.
+
+```sh
+cargo build --locked --release -p sheprd-acp --features lumen
+export TMPDIR="$HOME/.cache"
+mkdir -p "$TMPDIR"
+python3 -B scripts/eval_harness.py --helper target/release/sheprd-acp \
+  --study ./study --agent lumen --agent pi --agent codex --agent claude \
+  --agent opencode --agent fx --runs 1000 --seed 377 --batch-rounds 50 \
+  --disk --timeout 120
+```
+
+Run the command once for each batch, retaining the study directory. For
+20 distinct guest boots, restart the disposable VM between the 20
+batches. The evaluator itself never reboots a machine. Omit
+`--batch-rounds` to run continuously. The seed shuffles the agents and
+rotation order for each block of six rounds. Each agent visits every
+position once per full block. Run one chat at a time on the same machine.
+A fresh launch uses a new process, HOME and workspace. OS caches can be warm.
+
+The driver stores completed attempts, including failures, in
+`trials.sqlite` with WAL and NORMAL synchronization. An interruption
+resumes from the next unrecorded attempt. Power loss may discard recent
+transactions. One writer holds the directory lock. Changes to executable
+or measurement source hashes, hardware configuration recorded in the
+manifest, Python, kernel, seed, selected agents, storage, timeout or total
+rounds require a fresh directory. An already completed journal can be
+reported again without running the agents.
+
+The final batch produces `summary.md`, `summary.json`, `runs.csv`,
+`trials.jsonl.gz` with all per-turn observations and an interactive
+`index.html`. Open it directly in a browser. The charts need no network.
+Select an agent to zoom, or inspect a round by touch, pointer or keyboard.
+In the memory table, switch between idle readings by round and median
+checkpoints by turn. Each sparkline has its own scale. The main chart
+uses a common scale until you select an agent.
+
+To take a snapshot of
+a running study without reserving the writer lock, use a new output directory.
+
+```sh
+(cd scripts && python3 -B -m harness_eval.statistics_report ../study ../snapshot)
+```
+
+Use `--first-rounds 100` on the snapshot command to report only the
+first 100 rounds in order. The export preserves the scheduled count,
+includes all failures in that prefix and leaves the journal unchanged.
+It stays partial until every requested round is present.
+
+To check a downloaded study, put the exported files together and run
+the command below from the matching evaluator checkout. It checks the
+schedule and turn totals and recomputes the CSV, HTML (if present) and summaries without
+the SQLite journal, agent binaries or network access. A consistent archive
+can include failed attempts. Verify the file hashes separately for provenance.
+
+```sh
+(cd scripts && python3 -B -m harness_eval.statistics_report --verify ../study)
+```
+
+Intermediate batches exit zero on successful collection. The final report
+and snapshot command return nonzero for partial studies, any failed attempt
+or an agent without usable trials. Inspect failure counts before comparing
+times. Swapped trials and unknown swap status remain in the raw data but
+do not contribute to performance estimates. Missing counters stay blank.
+
+- The sampling unit is one 100-turn chat. The primary measure adds ACP startup
+  to all prompt-to-idle intervals. `wall_ms` includes setup, sampling and teardown.
+- First-turn latency and time to visible text start at prompt submission.
+  Warm figures are medians of turns 2–100 within a chat. Growth subtracts
+  the turn 1 PSS from turn 100 PSS. Post-settle idle PSS is separate.
+- Each metric reports its sample count, median, nearest-rank p95 and p99.
+  The 95% percentile intervals for median total time and paired differences
+  resample whole boot groups 2,000 times. The first agent is the reference.
+  Pairs require the same round and boot. A single boot gives no interval.
+  Few boots, host contention and rare tails limit precision.
+- Use `--disk` with TMPDIR on a real guest disk for I/O. The counters measure
+  Linux process-tree storage accounting. File caches, writeback and the
+  hypervisor affect physical I/O. Keep disk and tmpfs comparisons separate.
+- Request bytes include serialized histories and tool definitions. Token
+  counters come from scripted usage. They test accounting only. Publish
+  source revisions, hashes, machine specs, storage mode and raw results
+  together. Evaluate quality and actual token consumption separately.
+
 ## Compare Lumen with Pi
 
 Use the release helper for both agents and alternate the same 100-turn task.

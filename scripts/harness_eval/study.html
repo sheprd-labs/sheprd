@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumen · Harness benchmarks</title>
+<style>
+:root{--ink:#242821;--muted:#66685e;--line:#d9d8ca;--paper:#f8f6ef;--card:#fffef9;--rust:#b44223;--mono:ui-monospace,"JetBrains Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1200px,92%);margin:auto;padding-bottom:32px}
+header,.brand,.tools,.title,.tabs,.bottom,.label,.meta,.axis,footer{display:flex;align-items:center}
+header,.title,.tools,.bottom,footer{justify-content:space-between;gap:18px}
+header{padding:16px 0;border-bottom:1px solid var(--ink)}
+.brand{font:600 26px Georgia,serif;letter-spacing:-1px;gap:9px}
+.brand svg{width:32px;height:32px;color:var(--rust)}
+.small,.hint,.axis,footer{font:500 11px/1.5 var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.brand .small{margin-left:10px;padding-left:18px;border-left:1px solid #aaa897}
+a,button{font:inherit;color:inherit;text-decoration:none;cursor:pointer}
+button{border:0;background:none;padding:0}
+a:hover,button:hover{text-decoration:underline;text-underline-offset:4px}
+:focus-visible{outline:2px solid var(--rust);outline-offset:4px}
+header a,footer a{font-size:13px;font-weight:600}
+header a{display:flex;align-items:center;gap:9px}
+.title{padding:29px 0 26px;flex-wrap:wrap}
+h1,h2{font:normal clamp(40px,4.7vw,68px)/1.06 Georgia,serif;letter-spacing:-.056em;margin:0}
+i{color:var(--rust)}
+h2{font-size:clamp(29px,3vw,42px)}
+p{color:var(--muted);margin:8px 0 0;font-size:14px}
+.meta{gap:22px}
+.meta div{display:grid;gap:1px;border-left:1px solid var(--line);padding-left:22px}
+.meta b{font:normal 31px Georgia,serif;letter-spacing:-.04em}
+.meta div:first-child b{color:#19624e}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:15px;box-shadow:0 3px 6px #36271105;padding:22px 26px}
+.tabs{gap:3px;border-radius:9px;background:#efeee6;padding:4px}
+.tabs button{font-size:13px;font-weight:550;padding:8px 15px;color:#57594e;border-radius:6px;white-space:nowrap}
+.tabs [aria-pressed=true]{color:#fffef6;background:var(--ink)}
+.hint{color:#375649;display:flex;align-items:center;gap:6px}
+.hint::before{content:"↓";font:18px system-ui}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:30px;align-items:center;margin:23px 0 12px}
+#plot{position:relative;min-width:0;touch-action:pan-y}
+#graph{display:block;height:314px;width:100%;overflow:visible}
+svg text{font:11px var(--mono);fill:var(--muted);user-select:none}
+.axis{justify-content:space-between;margin:0 0 5px;letter-spacing:.04em}
+table{width:100%;border-collapse:collapse;text-align:right;font-size:14px}
+th{font-weight:500;text-align:inherit}
+thead th{font:500 11px var(--mono);text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:0 0 12px}
+th:first-child{text-align:left}
+tbody tr{border-top:1px solid var(--line)}
+tbody th,td{height:44px;padding:0}
+td{font:13px var(--mono)}
+td:nth-child(2){font-weight:650}
+.label{font-weight:550;gap:9px;white-space:nowrap}
+.dot{height:10px;width:10px;background:var(--color);border-radius:50%;display:inline-block}
+.dim{opacity:.48}
+.label[aria-pressed=true]{text-decoration:underline;text-underline-offset:5px}
+#reset{font:12px system-ui;color:var(--rust);float:right}
+.tip{font-size:12px;color:var(--muted);margin:8px 0 0}
+.bottom{padding-top:13px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+#round{flex-shrink:0;color:#424a3a;font:12px var(--mono)}
+section{margin:34px 0}
+section .tools{margin-bottom:17px}
+#ram{padding:4px 24px 9px}
+#ram thead th{padding:15px 0}
+#ram td{height:58px}
+#ram td:nth-child(2){width:25%;padding:0 28px 0 16px}
+#ram svg{display:block;width:100%;height:34px;overflow:visible}
+#ram td:nth-child(2){padding-block:8px}
+#ram .range{display:flex;justify-content:space-between;font:10px var(--mono);color:var(--muted)}
+.series button{font:inherit;text-transform:inherit;letter-spacing:inherit;color:var(--rust);text-decoration:underline;text-underline-offset:3px}
+#ram .series{white-space:nowrap}
+#ram .delta{font-weight:bold}
+#ram .label{font-size:15px}
+#ram .series{text-align:left;padding-left:16px}
+#ram small{font:11px var(--mono);color:var(--muted)}
+aside{margin-top:12px;color:var(--muted);font-size:13px;max-width:110ch}
+footer{border-top:1px solid var(--line);padding-top:18px;flex-wrap:wrap}
+footer a{color:var(--rust);text-transform:none;letter-spacing:0;font-family:system-ui}
+@media(max-width:1000px){
+.layout{grid-template-columns:1fr;gap:14px}.tabs{flex-wrap:wrap}.tools{flex-wrap:wrap;gap:9px}
+.tabs button{padding:8px 10px}#graph{height:280px}#ram td:nth-child(2){padding:0 15px}
+.meta div:first-child{border:0;padding:0}.title{padding:18px 0}
+}
+@media(max-width:680px){
+main{width:93%}.brand .small{display:none}.panel{padding:14px}
+.meta{justify-content:space-between;width:100%;gap:8px}.meta b{font-size:24px}
+.meta div{padding-left:14px}.meta .small{font-size:10px}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);width:100%}
+.tabs button{font-size:12px;padding:8px 1px}
+.layout{margin-top:12px}.bottom{display:block}.bottom span{display:block;margin-top:7px}
+#ram{padding:0 12px 5px}#ram .mid{display:none}
+#ram td{font-size:11px}#ram .label{font-size:12px;gap:5px}
+#ram td:nth-child(2){width:28%;padding:0 8px}
+#ram .series{padding-left:6px}
+#ram thead th{font-size:10px;letter-spacing:0}#ram small{display:block;font-size:10px}
+#graph{height:248px}.axis,.hint{font-size:10px}.label{gap:6px}
+p,aside{font-size:13px}section{margin:26px 0}footer{gap:8px}
+}
+@media(max-width:400px){#ram .start{display:none}.brand{font-size:23px}#ram td:nth-child(2){width:30%}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand">
+    <svg viewBox="-21 -21 42 42" aria-hidden="true" fill="none" stroke="currentColor">
+      <g id="beam"><path d="M0-20V-5M0 5V20M-20 0H-5M5 0H20" stroke-width="2.3"/></g>
+      <use href="#beam" transform="rotate(45)"/><use href="#beam" transform="rotate(22.5) scale(.8)"/><use href="#beam" transform="rotate(67.5) scale(.8)"/>
+      <circle r="2" fill="currentColor"/>
+    </svg>
+    Lumen <span class="small">Harness benchmarks</span>
+  </div>
+  <a href="runs.csv" download>Download CSV <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1v9m-4-4 4 4 4-4M2 10v4h12v-4"/></svg></a>
+</header>
+<noscript>Enable JavaScript to view these charts, or download the CSV above.</noscript>
+<div class="title">
+  <div><h1 id="title">Harness benchmarks</h1><p id="subtitle"></p></div>
+  <div class="meta" id="meta"></div>
+</div>
+<div class="panel">
+  <div class="tools">
+    <div class="tabs" role="group" aria-label="Measurement"></div>
+    <span class="hint">Less is better</span>
+  </div>
+  <div class="layout">
+    <div>
+      <div class="axis"><span id="unit"></span><span>Round →</span></div>
+      <div id="plot" role="slider" aria-label="Inspect round" aria-valuemin="1" tabindex="0">
+        <svg id="graph" aria-hidden="true"></svg>
+      </div>
+    </div>
+    <div>
+      <table aria-label="Results by agent">
+        <thead><tr><th scope="col">Agent</th><th scope="col">Median</th><th scope="col" id="last">p95</th></tr></thead>
+        <tbody id="ranking"></tbody>
+      </table>
+      <p class="tip"><button id="reset" hidden>Show all</button><span id="pick">Select an agent to zoom in.</span></p>
+    </div>
+  </div>
+  <div class="bottom"><span id="note"></span><span id="round">Tap, hover or use arrow keys</span></div>
+</div>
+<section>
+  <div class="tools">
+    <div><h2>Memory <i>over time</i></h2><p>Compare idle RAM across fresh chats or track median usage from turn 1 to 100. All values in MiB.</p></div>
+    <span class="hint">Less is better</span>
+  </div>
+  <div class="panel" id="ram">
+    <table aria-label="Process tree memory in MiB">
+      <thead><tr><th>Agent</th><th class="series"><button id="switch" aria-pressed="false">Idle RAM ⇄</button></th><th class="start">Turn 1</th><th class="mid">Turn 10</th><th class="mid">Turn 50</th><th>Turn 100</th><th>Growth</th></tr></thead>
+      <tbody id="memory"></tbody>
+    </table>
+  </div>
+  <aside><span id="detail">Each line shows idle RAM by round on its own scale, with the minimum and maximum below. Select Idle RAM ⇄ to see the four turn checkpoints.</span> Growth is the median change from turn 1 to 100 for chats with both readings. The count shows how many pairs were available. Idle RAM is sampled 150 ms after the last turn.</aside>
+</section>
+<footer><span id="foot"></span><a href="summary.json" download>Download summary ↓</a></footer>
+<aside>Scripted replies measure harness overhead. No live inference or billing took place. Only successful chats with confirmed zero swap enter the charts. Gaps indicate missing or excluded observations. A dashed rule marks a new boot. With few boots, confidence intervals and tail estimates are imprecise.</aside>
+</main>
+<script type="application/json" id="study">{{STUDY}}</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const data = JSON.parse($("study").textContent);
+const names = {lumen:"Lumen",pi:"Pi",claude:"Claude Code",fx:"fx",codex:"Codex",opencode:"OpenCode"};
+const colors = {lumen:"#ce4120",pi:"#14726a",claude:"#436ede",fx:"#a66c02",codex:"#9852af",opencode:"#34445b"};
+const ids = Object.keys(data.agents);
+const n = data.rounds;
+const fmt = (v, decimals=0) => v == null ? "—" : v.toLocaleString("en-US",{minimumFractionDigits:decimals,maximumFractionDigits:decimals});
+const metrics = [
+  ["total_ms","Total time","ms",1,"Startup plus 100 prompt-to-idle intervals. Each round starts a fresh chat."],
+  ["idle_mib","Idle RAM","MiB",1,"Memory after a 150 ms pause. Shared pages are divided among processes (PSS)."],
+  ["peak_mib","Peak RAM","MiB",1,"Highest sampled process tree PSS per chat. Short spikes may fall between samples."],
+  ["cpu_ms","CPU time","ms",1,"CPU time across the agent process tree, including startup."],
+  ["write_bytes","Disk writes","MiB",1048576,"Storage writes charged by Linux to the process tree. Physical disk activity can differ."],
+  ["prompt_bytes","Requests","MiB",1048576,"Request bodies sent over 100 turns, including tool definitions and history."]
+];
+const plot = $("plot"), graph = $("graph");
+let metric=0, focusAgent=null, cursor=null, geometry;
+function node(tag, parent, text, className) {
+  const el=document.createElement(tag);
+  if (text!=null) el.textContent=text;
+  if (className) el.className=className;
+  parent.append(el);
+  return el;
+}
+function svg(tag,parent,attrs,text) {
+  const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+  for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+  if (text!=null) el.textContent=text;
+  parent.append(el);
+  return el;
+}
+const count = (x,s) => fmt(x)+" "+s+(x===1?"":"s");
+$("title").textContent=count(ids.length,"agent")+", ";
+node("i",$("title"),count(n,"round")+".");
+const storage=data.storage==="disk"?"disk storage":"tmpfs";
+$("subtitle").textContent=(data.complete?"":"Partial study · ")+"100 turns per chat · Scripted provider · Linux · "+storage;
+if(data.planned) $("subtitle").textContent+=" · First "+fmt(n)+" of "+fmt(data.planned)+" planned rounds";
+for (const [v,k] of [[fmt(data.passed)+" / "+fmt(data.attempts),"Chats passed"],[fmt(data.passed*100),"Turns passed"],[data.boots.length,data.boots.length===1?"Linux boot":"Linux boots"]]) {
+  const tile=node("div",$("meta"));
+  node("b",tile,v); node("span",tile,k,"small");
+}
+$("foot").textContent=fmt(ids.reduce((sum,a)=>sum+data.agents[a].eligible,0))+" eligible chats · "+storage+" · offline";
+plot.setAttribute("aria-valuemax",n);
+const tabs=metrics.map((m,i)=>{
+  const el=node("button",document.querySelector(".tabs"),m[1]);
+  el.onclick=()=>{metric=i;render()};
+  return el;
+});
+function label(el,id) {
+  el.className="label";
+  el.style.setProperty("--color",colors[id]);
+  node("span",el,null,"dot"); el.append(names[id]||id);
+}
+const buttons={}, lines={}, cells={};
+for (const id of ids) {
+  const tr=node("tr",$("ranking"));
+  lines[id]=tr;
+  const btn=node("button",node("th",tr));
+  buttons[id]=btn;
+  label(btn,id);
+  btn.onclick=()=>{focusAgent=focusAgent===id?null:id;render();btn.focus({preventScroll:true})};
+  cells[id]=[node("td",tr),node("td",tr)];
+}
+$("reset").onclick=()=>{focusAgent=null;render()};
+function path(parent,series,x,y,color,width) {
+  let d="",moving=false;
+  series.forEach((v,i)=>{
+    if (v==null) {moving=false;return}
+    d+=(moving?"L":"M")+x(i).toFixed(2)+" "+y(v).toFixed(2);
+    if (!moving && series[i+1]==null) svg("circle",parent,{cx:x(i),cy:y(v),r:2,fill:color});
+    moving=true;
+  });
+  svg("path",parent,{d,stroke:color,"stroke-width":width,fill:"none","stroke-linejoin":"round","stroke-linecap":"round"});
+}
+function bounds(values,zoom) {
+  const highest=Math.max(...values,0);
+  const pad=Math.max(highest*.002,(highest-Math.min(...values,highest))*.08,.001);
+  const low=zoom?Math.max(0,Math.min(...values,highest)-pad):0;
+  const rough=(highest+pad-low)/5;
+  const base=10**Math.floor(Math.log10(rough));
+  const step=[1,1.5,2,2.5,3,4,5,6,8,10].find(x=>x*base>=rough)*base;
+  return [Math.floor(low/step)*step,Math.ceil((highest+pad)/step)*step,step];
+}
+function render() {
+  const [key,title,unit,scale,note]=metrics[metric];
+  const active=focusAgent?[focusAgent]:ids;
+  const measure=v=>v==null?"—":fmt(v/scale,unit==="ms"?0:2);
+  tabs.forEach((t,i)=>t.setAttribute("aria-pressed",i===metric));
+  $("note").textContent=note;
+  $("unit").textContent=(focusAgent?names[focusAgent]+" · ":"")+title+" ("+unit+")";
+  $("pick").textContent=focusAgent?"Scale fits selected agent.":"Select an agent to zoom in.";
+  $("reset").hidden=!focusAgent;
+  const sorted=[...ids].sort((a,b)=>(data.agents[a].medians[metric]??Infinity)-(data.agents[b].medians[metric]??Infinity));
+  for(const id of sorted) {
+    $("ranking").append(lines[id]);
+    lines[id].classList.toggle("dim",!!focusAgent && focusAgent!==id);
+    buttons[id].setAttribute("aria-pressed",focusAgent===id);
+    cells[id][0].textContent=measure(data.agents[id].medians[metric]);
+  }
+  const series=id=>data.agents[id].series[key];
+  const values=active.flatMap(series).filter(Number.isFinite).map(v=>v/scale);
+  const [lo,hi,step]=bounds(values,!!focusAgent);
+  const w=graph.clientWidth,h=graph.clientHeight;
+  let decimals=0;
+  while(decimals<6 && Math.abs(step*10**decimals-Math.round(step*10**decimals))>1e-7) decimals++;
+  const left=12+fmt(hi,decimals).length*7,right=w-12,top=24,bottom=h-26;
+  const x=i=>n===1?(left+right)/2:left+i*(right-left)/(n-1);
+  const y=v=>bottom-(v/scale-lo)*(bottom-top)/(hi-lo);
+  graph.replaceChildren();
+  const line=(x1,y1,x2,y2,color,dash="")=>svg("line",graph,{x1,y1,x2,y2,stroke:color,"stroke-dasharray":dash});
+  for(let j=0;j<=Math.round((hi-lo)/step);j++) {
+    const v=lo+j*step,py=y(v*scale);
+    line(left,py,right,py,"#e3e3d9");
+    svg("text",graph,{x:left-9,y:py+4,"text-anchor":"end"},fmt(v,decimals));
+  }
+  const ticks=Math.min(n-1,Math.max(2,Math.floor((right-left)/65)));
+  const stride=[1,2,5,10,20,25,50,100,200,250,500,1000,2000,2500,5000,10000].find(t=>t*ticks>=n)||n;
+  for(let round=1;round<=n;round=round===1?Math.max(2,stride):round+stride) {
+    if(round!==1 && (x(round-1)-x(0)<28 || (round!==n && x(n-1)-x(round-1)<32))) continue;
+    line(x(round-1),bottom,x(round-1),bottom+4,"#959588");
+    svg("text",graph,{x:x(round-1),y:h-6,"text-anchor":"middle"},round);
+  }
+  if(n>1 && n%stride) svg("text",graph,{x:right,y:h-6,"text-anchor":"middle"},n);
+  const boots=data.boots.slice(1);
+  for(const start of boots) {
+    const px=x(start-1.5);
+    line(px,top-5,px,bottom,"#969482","4 4");
+    if(boots.length===1) svg("text",graph,{x:Math.min(right-35,Math.max(left+35,px)),y:12,"text-anchor":"middle"},"VM reboot");
+  }
+  for(const id of [...active].reverse()) {
+    const a=series(id);
+    path(graph,a,x,y,colors[id],id==="lumen"?2.6:1.8);
+    if(a[n-1]!=null)svg("circle",graph,{cx:x(n-1),cy:y(a[n-1]),r:3.5,fill:colors[id],stroke:"white"});
+  }
+  if(!values.length)svg("text",graph,{x:(left+right)/2,y:h/2,"text-anchor":"middle"},"No eligible samples");
+  geometry={left,right,x,y,top,bottom,series,measure,active};
+  inspect(cursor);
+}
+function inspect(i) {
+  const {x,y,top,bottom,series,measure,active}=geometry;
+  cursor=i;
+  $("cursor")?.remove();
+  $("last").textContent=i==null?"p95":"Round "+(i+1);
+  $("round").textContent=i==null?"Tap, hover or use arrow keys":"Round "+(i+1)+" of "+n;
+  let text="Round "+((i??0)+1);
+  for(const id of ids) {
+    const v=i==null?data.agents[id].tails[metric]:series(id)[i];
+    cells[id][1].textContent=measure(v);
+    if(i!=null && active.includes(id))text+=", "+names[id]+" "+measure(v);
+  }
+  plot.setAttribute("aria-valuenow",(i??0)+1);
+  plot.setAttribute("aria-valuetext",text);
+  if(i==null)return;
+  const group=svg("g",graph,{id:"cursor"});
+  svg("line",group,{x1:x(i),x2:x(i),y1:top,y2:bottom,stroke:"#39382e"});
+  for(const id of active) {
+    const v=series(id)[i];
+    if(v!=null)svg("circle",group,{cx:x(i),cy:y(v),r:4.5,fill:colors[id],stroke:"white","stroke-width":1.5});
+  }
+}
+plot.onpointerdown=plot.onpointermove=e=>{
+  const {left,right}=geometry;
+  const t=(e.clientX-plot.getBoundingClientRect().left-left)/(right-left);
+  inspect(Math.min(n-1,Math.max(0,Math.round(t*(n-1)))));
+};
+plot.onpointerleave=e=>{if(e.pointerType==="mouse")inspect(null)};
+plot.onblur=()=>inspect(null);
+plot.onkeydown=e=>{
+  const keys={ArrowLeft:Math.max(0,(cursor??1)-1),ArrowRight:Math.min(n-1,(cursor??-1)+1),Home:0,End:n-1,Escape:null};
+  if(Object.hasOwn(keys,e.key)){e.preventDefault();inspect(keys[e.key])}
+};
+function memory() {
+  $("memory").replaceChildren();
+  for(const id of [...ids].sort((a,b)=>(data.agents[a].growth.median??Infinity)-(data.agents[b].growth.median??Infinity))) {
+    const a=data.agents[id], row=node("tr",$("memory"));
+    label(node("div",node("th",row)),id);
+    const turnView=$("switch").getAttribute("aria-pressed")==="true";
+    const points=turnView?a.memory.map(m=>m.median):a.series.idle_mib;
+    const values=points.filter(Number.isFinite);
+    const chart=svg("svg",node("td",row),{viewBox:"0 0 240 40",preserveAspectRatio:"none",role:"img"});
+    const min=Math.min(...values),max=Math.max(...values);
+    const desc=values.length?(turnView?"Checkpoint range ":"Idle range ")+fmt(min,2)+" to "+fmt(max,2)+" MiB":"No memory samples";
+    chart.setAttribute("aria-label",desc);
+    svg("title",chart,{},desc);
+    const x=i=>turnView?240*[0,9,49,99][i]/99:n===1?120:240*i/(n-1);
+    const y=v=>max===min?20:36-32*(v-min)/(max-min);
+    if(!turnView)for(const start of data.boots.slice(1))svg("path",chart,{d:"M"+x(start-1.5)+" 0v40",stroke:"#babab1","stroke-dasharray":"3 3"});
+    path(chart,points,x,y,colors[id],1.6);
+    if(turnView)points.forEach((v,i)=>{
+      if(v!=null)svg("circle",chart,{cx:x(i),cy:y(v),r:4,fill:colors[id]});
+    });
+    const range=node("div",chart.parentNode,null,"range");
+    for(const v of [min,max])node("span",range,values.length?fmt(v,1):"—");
+    a.memory.forEach((m,i)=>{
+      const cell=node("td",row,fmt(m.median,1),["start","mid","mid","end"][i]);
+      cell.title=fmt(m.n)+" samples";
+    });
+    const growth=a.growth.median;
+    const delta=node("td",row,(growth>0?"+":"")+fmt(growth,2),"delta");
+    node("small",delta," n="+a.growth.n);
+  }
+}
+const idleDetail=$("detail").textContent;
+$("switch").onclick=()=>{
+  const turnView=$("switch").getAttribute("aria-pressed")==="false";
+  $("switch").setAttribute("aria-pressed",turnView);
+  $("switch").textContent=turnView?"By turn ⇄":"Idle RAM ⇄";
+  $("detail").textContent=turnView
+    ?"Dots show median RAM at turns 1, 10, 50 and 100 on each agent’s own scale. Values between dots were not measured. Select By turn ⇄ to see idle RAM by round."
+    :idleDetail;
+  memory();
+};
+memory();
+render();
+new ResizeObserver(()=>render()).observe(plot);
+</script>
+</body>
+</html>

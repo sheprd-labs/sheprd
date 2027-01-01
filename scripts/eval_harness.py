@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from harness_eval import extra, fixture, isolation, live, report, tasks
+from harness_eval import extra, fixture, isolation, live, report, study, tasks
 
 SCHEMA = 1
 
@@ -26,7 +26,7 @@ def parser(catalog):
     p.add_argument("--list", action="store_true", help="show installed and supported agents")
     p.add_argument("--task", action="append", choices=(*fixture.NAMES, *tasks.NAMES),
                    help="repeat to select tasks (offline default: stream, cancel, tool, resume)")
-    p.add_argument("--runs", type=int, default=1, help="repetitions, alternating order")
+    p.add_argument("--runs", type=int, default=1, help="repetitions (up to 100, or 10000 in an offline study)")
     p.add_argument("--timeout", type=float, default=60, help="seconds per task after setup")
     p.add_argument("--openai-fixture", action="store_true",
                    help="use the offline Responses fixture with a Messages adapter for Claude")
@@ -42,6 +42,7 @@ def parser(catalog):
                    help="allow Lumen read_file and edit_file on named live task files only")
     p.add_argument("--rates", type=float, nargs=3, metavar=("INPUT", "CACHED", "OUTPUT"),
                    help="estimated USD per million live tokens in each category")
+    study.options(p)
     live.add_arguments(p)
     return p
 
@@ -51,6 +52,7 @@ def validate(args):
         raise ValueError("fx is an offline benchmark only")
     if args.live and args.openai_fixture:
         raise ValueError("--openai-fixture is offline only")
+    study.validate(args)
     live.validate(args)
     if args.live and args.disk:
         raise ValueError("--disk is offline only")
@@ -66,8 +68,9 @@ def validate(args):
     for items in (args.task, args.agent):
         if items and len(set(items)) != len(items):
             raise ValueError("duplicate tasks or agents, use --runs to repeat")
-    if not (1 <= args.runs <= 100 and math.isfinite(args.timeout) and 0 < args.timeout <= 3600):
-        raise ValueError("expected 1–100 runs and a timeout within 3600 seconds")
+    limit = 10000 if args.study else 100
+    if not (1 <= args.runs <= limit and math.isfinite(args.timeout) and 0 < args.timeout <= 3600):
+        raise ValueError(f"expected 1–{limit} runs and a timeout within 3600 seconds")
     if not args.helper.is_file() or not os.access(args.helper, os.X_OK):
         raise ValueError("--helper must be executable")
     if not args.list and (platform.system() != "Linux" or not shutil.which("bwrap")):
@@ -166,6 +169,8 @@ def main():
     try:
         validate(args)
         installed = isolation.installed(args.helper.resolve())
+        if args.study:
+            return study.run(args, catalog, installed)
         if args.list:
             for agent, candidates in catalog.items():
                 reason = skip_reason(agent, installed, isolation.executable(candidates),
