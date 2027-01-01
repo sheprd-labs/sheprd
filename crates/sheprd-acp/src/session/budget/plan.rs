@@ -74,11 +74,11 @@ impl Default for Plan {
     }
 }
 
-/// The service whose plan `agent` spends. OpenCode and Pi run models of many
+/// The service whose plan `agent` spends. OMP, OpenCode and Pi run models of many
 /// providers, so none of them is theirs to judge by.
 pub(in crate::session) fn provider(agent: Agent) -> Option<Provider> {
     match agent {
-        Agent::Moltis | Agent::Opencode | Agent::Pi => None,
+        Agent::Moltis | Agent::Omp | Agent::Opencode | Agent::Pi => None,
         Agent::Antigravity
         | Agent::Claude
         | Agent::Codex

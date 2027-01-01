@@ -59,14 +59,14 @@ fn choices(
         })
         .collect();
     models.sort_by_key(|(_, m)| !m.favorite);
-    let Some((_, first)) = models.first() else {
+    if models.is_empty() {
         return Vec::new();
-    };
-    let current = current
+    }
+    // Match routing even when removing a default leaves other models available.
+    let selected = current
         .or(snapshot.default_choice.as_deref())
-        .unwrap_or(&first.choice);
-    let selected = models.iter().position(|(_, m)| m.choice == current);
-    let current = if selected.is_some() { current } else { "" };
+        .and_then(|choice| models.iter().position(|(_, m)| m.choice == choice));
+    let current = selected.map_or("", |i| models[i].1.choice.as_str());
     let disabled = selected.is_some_and(|i| models[i].1.tuning.tool_mode.as_deref() == Some("off"));
     let mode = if disabled { ToolMode::Off } else { mode };
     let mut counts = std::collections::HashMap::new();
@@ -646,6 +646,18 @@ mod tests {
         for omitted in ["c", "disabled", "unsupported"] {
             assert!(values[0].find_choice(omitted).is_none());
         }
+
+        snapshot.default_choice = None;
+        let unselected = json!(choices(&snapshot, None, None, ToolMode::Auto));
+        assert_eq!(unselected[0]["currentValue"], "");
+        assert!(
+            project::options(Some(&unselected))[0]
+                .find_choice("a")
+                .is_some()
+        );
+        let explicit = json!(choices(&snapshot, Some("a"), None, ToolMode::Auto));
+        assert_eq!(explicit[0]["currentValue"], "a");
+        snapshot.default_choice = Some("b".into());
 
         for provider in &mut snapshot.providers {
             provider.endpoint = format!("https://{}.invalid", provider.alias);

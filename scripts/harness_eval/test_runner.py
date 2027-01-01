@@ -152,7 +152,10 @@ class DriverTests(unittest.TestCase):
         catalog = isolation.catalog()
         self.assertTrue(set(fixture.CORE + cli.extra.AGENTS) <= catalog.keys())
         self.assertFalse(any("npx" in items for items in catalog.values()))
-        self.assertIn("agy", catalog["antigravity"])
+        self.assertEqual(catalog["antigravity"], ["agy"])
+        self.assertEqual(catalog["moltis"], [])
+        self.assertEqual(catalog["codex"], ["codex", "codex-acp"])
+        self.assertEqual(catalog["omp"], ["omp"])
         for agent in catalog:
             self.assertTrue(cli.skip_reason(agent, set(), None, "stream", False))
             exe = Path("/bin") / agent

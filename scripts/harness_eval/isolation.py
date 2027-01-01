@@ -18,14 +18,19 @@ def catalog():
     """Read the protocol's agent names and local (never npx) command candidates."""
     source = SCRIPTS.parent / "crates/sheprd-chat-protocol/src/agents.rs"
     table = source.read_text().split("agents! {", 1)[1].split("\n}", 1)[0]
+    # The registry now delegates launch recipes to Moonkit. Only mount
+    # standalone programs the evaluation sandbox can run, never fetchers.
+    programs = {
+        "antigravity": ["agy"],
+        "claude": ["claude", "claude-agent-acp"],
+        "codex": ["codex", "codex-acp"],
+        "moltis": [],
+        "pi": ["pi", "pi-bolt", "pig", "pi-acp"],
+    }
     result = {}
-    for line in table.splitlines():
-        if "=>" not in line:
-            continue
-        name = line.split('"')[1]
-        candidates = re.findall(r'\("([^"]+)"', line.split(", [", 1)[1])
-        native = [name] if name in ("claude", "codex", "pi") else []
-        result[name] = native + [cmd for cmd in candidates if cmd != "npx"]
+    for variant in re.findall(r"^\s*(\w+)\s*=>", table, re.MULTILINE):
+        name = variant.lower()
+        result[name] = programs.get(name, [name])
     if not result:
         raise ValueError("Cannot read the chat protocol catalog")
     return result

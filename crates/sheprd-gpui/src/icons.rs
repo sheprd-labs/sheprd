@@ -380,6 +380,7 @@ embedded_icons! {
     "sessions.svg",
     "settings.svg",
     "shield.svg",
+    "signature.svg",
     "sparkles.svg",
     "split.svg",
     "star-full.svg",

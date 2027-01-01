@@ -346,9 +346,12 @@ pub fn unix_update_script(agent: Agent) -> Option<String> {
     let npm_pkg = npm_package(agent).unwrap_or("");
     let self_cmd = match agent {
         Agent::Moltis => return None,
-        Agent::Antigravity | Agent::Claude | Agent::Codex | Agent::Copilot | Agent::Muse => {
-            "\"$BIN\" update".to_owned()
-        }
+        Agent::Antigravity
+        | Agent::Claude
+        | Agent::Codex
+        | Agent::Copilot
+        | Agent::Muse
+        | Agent::Omp => "\"$BIN\" update".to_owned(),
         Agent::Opencode => "\"$BIN\" upgrade".to_owned(),
         Agent::Pi => "\"$BIN\" update --self".to_owned(),
         Agent::Kimi => "uv tool install kimi-cli@latest".to_owned(),

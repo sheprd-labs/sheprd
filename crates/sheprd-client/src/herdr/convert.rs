@@ -52,6 +52,7 @@ pub fn convertible(agent: Agent) -> bool {
         | Agent::Kimi
         | Agent::Moltis
         | Agent::Muse
+        | Agent::Omp
         | Agent::Pi => false,
     }
 }

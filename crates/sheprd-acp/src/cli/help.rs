@@ -174,6 +174,7 @@ Agents:
   moltis     built-in worker (moltis builds, configure in Settings > Models)
              Set SHEPRD_DISABLE_MOLTIS=1 on the host to hide it and block new starts.
   muse       muse acp
+  omp        omp acp (Oh My Pi)
   opencode   opencode acp
   pi         pi-family --mode rpc: the one SHEPRD_PI_PROGRAM names
              (Sheprd's Settings > Chat > Pi program picks it, default

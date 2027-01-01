@@ -157,7 +157,8 @@ pub(crate) struct ChatPane {
     /// Trying again cannot help: the program speaks another version.
     permanent: bool,
     pub(crate) prepared: Prepared,
-    #[cfg(feature = "integration-test")]
+    /// Connected without a program, for fixtures.
+    #[cfg(any(test, feature = "integration-test"))]
     preview: bool,
     /// Whether the rail shows beside the entries.
     pub(crate) rail: bool,
@@ -350,7 +351,7 @@ impl ChatPane {
             pending_agent: None,
             permanent: false,
             prepared,
-            #[cfg(feature = "integration-test")]
+            #[cfg(any(test, feature = "integration-test"))]
             preview: false,
             rail: true,
             place: None,
@@ -402,7 +403,7 @@ impl ChatPane {
     }
 
     pub(crate) fn attached(&self) -> bool {
-        #[cfg(feature = "integration-test")]
+        #[cfg(any(test, feature = "integration-test"))]
         if self.preview {
             return self.session.live();
         }

@@ -72,6 +72,7 @@ impl TryFrom<Agent> for TranscriptAgent {
             | Agent::Kimi
             | Agent::Moltis
             | Agent::Muse
+            | Agent::Omp
             | Agent::Opencode
             | Agent::Pi => Err(agent),
         }

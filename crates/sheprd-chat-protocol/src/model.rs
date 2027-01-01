@@ -414,7 +414,9 @@ pub struct HandedOver {
 }
 
 impl HandedOver {
-    /// What a client before revision 5 shows instead, as a notice.
+    /// What a client before revision 5 and the phone apps show instead, as
+    /// a notice. The phone apps offer to continue by its words (`NextStep`
+    /// in each), so keep them.
     pub fn notice_text(&self) -> String {
         let what = if self.resumed {
             "what happened since it last took part"
@@ -555,6 +557,21 @@ pub struct Permission {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest: Option<Box<crate::GuestPrompt>>,
     pub title: String,
+}
+
+impl Permission {
+    /// Whether it is a commit waiting to be signed.
+    pub fn is_commit(&self) -> bool {
+        self.options
+            .iter()
+            .any(|option| option.id == crate::COMMIT_SIGN)
+    }
+
+    /// Whether only the person answers it: accepting requests by themselves
+    /// leaves a guest's prompt and a commit waiting.
+    pub fn waits_for_person(&self) -> bool {
+        self.guest.is_some() || self.is_commit()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

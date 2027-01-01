@@ -15,7 +15,9 @@ Chats run through `sheprd-acp`, a program shipped beside the app. It talks to th
 
 `sheprd-acp` is the agent's only client, so the Herdr TUI, a plain terminal, and every Sheprd window see one conversation. Both views stay live: a prompt or an answer from either shows in both, and the first answer to a permission request wins. Closing Sheprd leaves the chat running in its pane.
 
-The built-in agents are Antigravity, Claude, Codex, Copilot, Gemini, Kimi Code, Muse Code, OpenCode, and Pi. Each has to be installed: `agy acp`, `claude`, `codex` and `pi` (which `sheprd-acp` drives without an ACP adapter), `copilot --acp`, `gemini --acp`, `kimi acp`, `muse acp`, or `opencode acp`. For Antigravity, verify `agy acp --help` shows ACP usage; an IDE launcher also named `agy` may not provide ACP. Sign in through the native ACP flow or `agy acp --login`. Use it as the interactive agent, not as another agent's backend or an automated outer loop. See Google's [ACP guide](https://antigravity.google/docs/ide/extensions/acp/) and [Terms](https://antigravity.google/terms/). The model picker shows the models Antigravity makes available to your account and plan, including Gemini 4 Neon when offered by your `agy` version and entitlement.
+The built-in agents are Antigravity, Claude, Codex, Copilot, Gemini, Kimi Code, Muse Code, OMP, OpenCode, and Pi. Each has to be installed: `agy acp`, `claude`, `codex` and `pi` (which `sheprd-acp` drives without an ACP adapter), `copilot --acp`, `gemini --acp`, `kimi acp`, `muse acp`, `omp acp`, or `opencode acp`. For Antigravity, verify `agy acp --help` shows ACP usage; an IDE launcher also named `agy` may not provide ACP. Sign in through the native ACP flow or `agy acp --login`. Use it as the interactive agent, not as another agent's backend or an automated outer loop. See Google's [ACP guide](https://antigravity.google/docs/ide/extensions/acp/) and [Terms](https://antigravity.google/terms/). The model picker shows the models Antigravity makes available to your account and plan, including Gemini 4 Neon when offered by your `agy` version and entitlement.
+
+For [Oh My Pi](https://github.com/can1357/oh-my-pi), install `omp` on the chat host and run `omp login` to connect a provider. Choose **OMP** in **New Chat** or run `sheprd chat new omp`. Sheprd starts `omp acp` directly. The **Pi program** setting only applies to Pi chats.
 
 For Muse Code, run `muse acp --help` on the chat host to verify that the installed build supports ACP, then sign in with `muse login`. Choose **Muse Code** in **New Chat** or run `sheprd chat new muse`. The chat uses the models, reasoning levels, and approval modes that Muse offers for the session. [Meta’s ACP guide](https://meta-models.github.io/muse-code-sdk/1.4/guides/editors-acp/)
 
@@ -175,6 +177,10 @@ Limits:
 
 The header shows how long the running turn has taken, how full the context window is (yellow past 75%, red past 90%), and what the session has cost when the agent reports it. It also stops a turn and switches back to the pane's terminal. Buttons under it pick the agent's model, thinking level, and mode; the gear lists the rest. In the prompt box, `/` completes the agent's commands and Up recalls earlier prompts. During a turn, Enter or Send queues your message for the next turn. To steer an agent that supports it, click the curved arrow on the queued message. Hover over the arrow to see what it does, or click × to withdraw the message.
 
+After **Stop** cancels a turn, choose **Edit prompt** above the empty composer to revise your last message on desktop or mobile. Reattach any files and press **Send** when ready. Choose **×** to leave the turn stopped, or **Continue** to resume. The original turn stays in the chat. Queued follow-ups stay on hold.
+
+With the next ordinary prompt, Sheprd tells the agent to leave the cancelled request and its edits out of future commits unless you explicitly resume it. Stopping doesn’t undo actions the agent already took. Files and staged changes stay in place. Review the diff before committing manually.
+
 In the prompt box, press **Cmd-Z** to undo and **Cmd-Shift-Z** to redo (use **Ctrl** on Linux and Windows), or choose **Edit → Undo** or **Edit → Redo**. Undo after sending brings the draft back for editing. It leaves sent and queued messages alone. If a long paste became a `.txt` attachment, undo once to put the text in the box and again to restore the previous draft. If both steps won’t fit in the 4 MiB undo history, undo removes the attachment and keeps the draft.
 
 When a turn finishes, its divider shows how long it took. If the chat recorded a finish time, the divider also shows that time in your local time zone and how long ago it was, such as `1h01 ago`.
@@ -188,6 +194,8 @@ While a turn runs, the row above the composer says what the agent is doing, such
 A folded tool call says what it did: the command, file, search, or sub-agent task. Click its header to open it. Commands show as shell, arguments as JSON, and edits as a red and green diff. **Copy diff** or **Copy code** copies what is drawn, and **Copy original** gives the exact payload. A diff compares only the text the agent reported, so its line numbers are not the file's.
 
 ### Sub-agents and background shells
+
+Open **Sub-agents** in the desktop **Context** rail or in **Activity** on iOS and Android to see chats this agent started. Select a worker to open its chat and steer it. Workers stay listed after they finish, until you close their chats. If a worker starts another agent, open that worker’s **Sub-agents** to find it.
 
 When the agent hands work to a sub-agent or leaves a command running in the background, the row says so, such as `Writing… 12s · 2 sub-agents · 1 shell`. Once the agent is idle it keeps saying what still runs until everything ends. Click it for a table of each one and its state. A sub-agent's call is marked **Sub-agent**, with its steps inside its card.
 

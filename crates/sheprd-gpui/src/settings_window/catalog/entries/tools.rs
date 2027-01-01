@@ -422,6 +422,13 @@ pub(super) const TOOLS: &[Entry] = &[
         "settings-machines-external-menubar",
         "settings-machines-external-menubar-description",
     ),
+    #[cfg(target_os = "macos")]
+    entry(
+        Section::Machines,
+        "machine-host-sharing",
+        "settings-machines-host-sharing",
+        "settings-machines-host-sharing-description",
+    ),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     entry(
         Section::Machines,
@@ -546,10 +553,10 @@ pub(super) const TOOLS: &[Entry] = &[
         "settings-vault-entries-search",
     ),
     entry(
-        Section::Vault,
-        "vault-commit-key",
-        "settings-vault-commit",
-        "settings-vault-commit-description",
+        Section::CommitSigning,
+        "signing-key",
+        "settings-signing-key",
+        "settings-signing-description",
     ),
     entry(
         Section::Vault,

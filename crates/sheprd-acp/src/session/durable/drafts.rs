@@ -80,6 +80,7 @@ impl Drafts {
         let mut state = loaded.unwrap_or_else(|| Snapshot {
             version: 1,
             thread: file.thread,
+            withdrawn: false,
             active: None,
             waiting: Vec::new(),
             accepted: VecDeque::new(),
