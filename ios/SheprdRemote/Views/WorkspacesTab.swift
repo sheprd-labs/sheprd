@@ -223,13 +223,14 @@ private struct WorkspacesTable: UIViewControllerRepresentable, Equatable {
 
 /// Where the phone stands with a computer, after its name.
 struct MachineStatus: View {
+    @Environment(AppModel.self) private var model
     var machine: Fleet.Machine
 
     var body: some View {
         switch machine.presentedStatus {
         case .online:
             HStack(spacing: 6) {
-                if let waiting = machine.home?.waiting, waiting > 0 {
+                if let waiting = machine.home?.requestCount(on: machine.computer, pending: model.fleet.pending), waiting > 0 {
                     Text(waiting == 1 ? "1 needs you" : "\(waiting) need you").font(.caption.weight(.semibold)).foregroundStyle(.white)
                         // Squeezed by a long name, the pill broke "need you"
                         // across two lines; the name truncates instead.

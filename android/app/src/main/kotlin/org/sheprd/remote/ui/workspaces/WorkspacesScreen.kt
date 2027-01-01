@@ -833,7 +833,7 @@ private fun MachineHeaderItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            MachineStatusBadge(machine.presentedStatus, machine.home?.waiting ?: 0, onWaiting)
+            MachineStatusBadge(machine.presentedStatus, machine.requestCount, onWaiting)
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.MoreVert, contentDescription = "Computer actions")

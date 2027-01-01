@@ -146,7 +146,7 @@ internal fun ComputersSettingsPage(
                                 )
                             }
                         }
-                        MachineStatusBadge(status = status, waiting = machine.home?.waiting ?: 0)
+                        MachineStatusBadge(status = status, waiting = machine.requestCount)
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,

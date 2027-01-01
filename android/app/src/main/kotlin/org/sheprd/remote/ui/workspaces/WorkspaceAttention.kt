@@ -61,13 +61,11 @@ internal fun WorkspaceAttentionList(
             ),
             verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
         ) {
-            if (attention.requests.isEmpty() && attention.replies.isEmpty()) {
-                item { EmptyStateView("Nothing needs you", "Requests and unread replies appear here.") }
-            }
-            for ((heading, rows) in listOf("Waiting for you" to attention.requests, "Unread replies" to attention.replies)) {
-                if (rows.isEmpty()) continue
-                item(key = heading) { Text(heading, style = MaterialTheme.typography.titleSmall) }
-                items(rows, key = { "${it.id}:${it.paneKey?.pane}" }) { row ->
+            if (attention.requests.isEmpty()) {
+                item { EmptyStateView("Nothing needs you", "Agents waiting for your input appear here.") }
+            } else {
+                item { Text("Waiting for you", style = MaterialTheme.typography.titleSmall) }
+                items(attention.requests, key = { "${it.id}:${it.paneKey?.pane}" }) { row ->
                     when (row) {
                         is HomeRow.Chat -> ChatAgentRow(row.item, title, detail,
                             onClick = { onOpenChat(row.item.key, row.item.chat.title) })

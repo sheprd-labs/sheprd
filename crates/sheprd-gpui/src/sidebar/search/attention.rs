@@ -1,10 +1,13 @@
-//! The same two reasons as a phone's workspace badge. Count only rows this
-//! window can open. A host fold hides its workspaces, never its requests.
-use super::{Hit, Kind, Target};
+//! Count only agents waiting for input that this window can open.
+//! A host fold hides its workspaces, never its requests.
 use crate::{
     SheprdWindow,
     i18n::fl,
-    sidebar::{agents::listed::Listed, line_height, scaled},
+    sidebar::{
+        agents::listed::Listed,
+        line_height, scaled,
+        search::{Hit, Kind, Target, sessions},
+    },
 };
 use gpui::{prelude::*, *};
 use sheprd_client::protocol::AgentStatus;
@@ -29,7 +32,6 @@ impl SheprdWindow {
             counts: vec![0; self.endpoints.len()],
             ..Attention::default()
         };
-        let mut replies = Vec::new();
         for (index, live) in self.listed_lives() {
             let endpoint = &self.endpoints[index];
             let include = match &self.sidebar_search.attention {
@@ -37,17 +39,8 @@ impl SheprdWindow {
                 Some(Scope::All) => true,
                 Some(Scope::Host(id)) => id == &endpoint.id,
             };
-            let has_marks = self.agent_read.has_attention(&endpoint.id);
+            let has_requests = self.agent_read.has_requests(&endpoint.id);
             let mut visit = |agent: Listed<'_>| {
-                let key = if has_marks {
-                    self.read_agent(index, &agent).map(|agent| agent.key)
-                } else {
-                    None
-                };
-                let reported = agent.status() == AgentStatus::Blocked
-                    || key
-                        .as_ref()
-                        .is_some_and(|key| self.agent_read.requests_input(&endpoint.id, key));
                 // An attached chat knows about a question or its answer
                 // before the next read-mark exchange with the host.
                 let request = self
@@ -55,14 +48,17 @@ impl SheprdWindow {
                     .filter(|chat| {
                         chat.attached() && matches!(chat.input(), crate::chat::ChatInput::Composer)
                     })
-                    .map_or(reported, |chat| {
-                        chat.session.transcript().standing().needs_user()
-                    });
-                if !request
-                    && !key
-                        .as_ref()
-                        .is_some_and(|key| self.agent_read.active_reply(&endpoint.id, key))
-                {
+                    .map_or_else(
+                        || {
+                            agent.status() == AgentStatus::Blocked
+                                || (has_requests
+                                    && self.read_agent(index, &agent).is_some_and(|agent| {
+                                        self.agent_read.requests_input(&endpoint.id, &agent.key)
+                                    }))
+                        },
+                        |chat| chat.session.transcript().standing().needs_user(),
+                    );
+                if !request {
                     return;
                 }
                 attention.counts[index] += 1;
@@ -72,7 +68,7 @@ impl SheprdWindow {
                 let text = self
                     .listed_pane_name(&agent, cx)
                     .or_else(|| {
-                        super::sessions::agent_titles(&agent)
+                        sessions::agent_titles(&agent)
                             .first()
                             .map(|title| (*title).to_owned())
                     })
@@ -87,8 +83,8 @@ impl SheprdWindow {
                 .filter(|s| !s.is_empty() && *s != text)
                 .collect::<Vec<_>>()
                 .join(" · ");
-                let hit = Hit {
-                    kind: if request { Kind::Request } else { Kind::Unread },
+                attention.hits.push(Hit {
+                    kind: Kind::Request,
                     target: Target::Session {
                         endpoint: endpoint.id.clone(),
                         target: agent.target(),
@@ -96,17 +92,8 @@ impl SheprdWindow {
                     text,
                     range: 0..0,
                     context,
-                    status: Some(if request {
-                        AgentStatus::Blocked
-                    } else {
-                        agent.status()
-                    }),
-                };
-                if request {
-                    attention.hits.push(hit);
-                } else {
-                    replies.push(hit);
-                }
+                    status: Some(AgentStatus::Blocked),
+                });
             };
             if let Some(snapshot) = live
                 .snapshot
@@ -125,7 +112,6 @@ impl SheprdWindow {
                 }
             }
         }
-        attention.hits.append(&mut replies);
         attention
     }
 

@@ -21,6 +21,7 @@ import org.sheprd.model.TermScreen
 import org.sheprd.model.TermSize
 import org.sheprd.model.TerminalItem
 import org.sheprd.model.Transcript
+import org.sheprd.model.requestCount
 import org.sheprd.voice.VoiceCatalog
 
 enum class MachineLinkState {
@@ -41,6 +42,8 @@ data class MachineState(
     /** Whether the computer has sent this home since it last connected. */
     val homeLive: Boolean = false,
 ) {
+    val requestCount: Int by lazy(LazyThreadSafetyMode.NONE) { home?.requestCount(computer) ?: 0 }
+
     val presentedStatus: MachineLinkState
         get() = if (home?.needsUpdate == true) MachineLinkState.OUTDATED else status
 }

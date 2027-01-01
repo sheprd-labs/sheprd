@@ -136,7 +136,7 @@ extension AppModel {
                 stale: machine?.stale ?? true,
                 needsUpdate: machine?.needsUpdate == true,
                 working: machine?.home?.workingAgents ?? 0,
-                waiting: machine?.home?.waiting ?? 0
+                waiting: machine?.home?.requestCount(on: computer, pending: fleet.pending) ?? 0
             )
         }
         return FleetHealth.Summary(entries: entries)
@@ -328,7 +328,7 @@ private struct ComputerHealthRow: View {
     @ViewBuilder
     private var onlineDetails: some View {
         let load = liveHome?.load
-        let waiting = liveHome?.waiting ?? 0
+        let waiting = liveHome?.requestCount(on: computer, pending: model.fleet.pending) ?? 0
         let working = liveHome?.workingAgents ?? 0
 
         if needsUpdate {
