@@ -11,6 +11,7 @@ mod error;
 mod fsio;
 mod merge;
 mod model;
+mod prefs_seal;
 mod seal;
 mod store;
 mod sync;
@@ -27,6 +28,10 @@ pub use model::{
     CredentialOrigin, DeliveryRecord, DeliveryState, DeliveryTarget, Entry, MAX_ENTRIES, MAX_LABEL,
     MAX_NOTE, Records, Scope, SyncMode, validate_label, validate_name, validate_note,
     validate_value,
+};
+pub use prefs_seal::{
+    MAX_DOCUMENT_BYTES as MAX_PREFS_DOCUMENT_BYTES, PREFS_INFO, PrefsSeal, open_document,
+    seal_document,
 };
 pub use seal::{NONCE_LEN, TAG_LEN, VaultKey, open_value, seal_value, seal_value_with_nonce};
 pub use store::{Absorbed, MetadataKey, NewEntry, PendingSeal, VaultStore};

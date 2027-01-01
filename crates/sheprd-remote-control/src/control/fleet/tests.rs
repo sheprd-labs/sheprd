@@ -199,6 +199,31 @@ impl Log {
         act(&mut log, &founder, remove_body(&phones[2]));
         (log, phones.map(|phone| phone.bundle))
     }
+
+    /// Two live computers and one removed computer for the preferences
+    /// sync HTTP tests: mailboxes are computer members' only.
+    pub(crate) fn preferences_test_fleet() -> (Self, [Bundle; 3]) {
+        let founder = computer(1);
+        let mut log = found(&founder);
+        let computers = [computer(2), computer(3), computer(4)];
+        for computer in &computers {
+            admit(&mut log, &founder, computer);
+        }
+        act(&mut log, &founder, remove_body(&computers[2]));
+        (log, computers.map(|computer| computer.bundle))
+    }
+
+    /// A fleet with one live computer member whose relay keys are `dial`
+    /// and `tunnel`, as a relay test that holds their private halves needs.
+    pub(crate) fn preferences_test_member(dial: [u8; 33], tunnel: [u8; 32]) -> (Self, Bundle) {
+        let founder = computer(1);
+        let mut log = found(&founder);
+        let mut member = computer(2);
+        member.bundle.dial = dial;
+        member.bundle.tunnel = tunnel;
+        admit(&mut log, &founder, &member);
+        (log, member.bundle)
+    }
 }
 
 /// Signs `body` as `by` on top of everything `log` holds.

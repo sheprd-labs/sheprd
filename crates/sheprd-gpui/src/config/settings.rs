@@ -34,6 +34,7 @@ pub(super) struct Settings {
     pub(super) editor_command: Option<crate::editor::EditorCommand>,
     pub(super) favorite_themes: Vec<String>,
     pub(super) features: Features,
+    pub(super) fleet: FleetConfig,
     pub(super) focus_follows_mouse: Option<bool>,
     pub(super) github: GitHubConfig,
     pub(super) gitlab: GitLabConfig,

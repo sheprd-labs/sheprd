@@ -18,7 +18,7 @@ fn fleet_state(dir: &std::path::Path) -> (Shared, [Bundle; 3]) {
     (state, phones)
 }
 
-fn paired(state: &Shared, seed: u8, bundle: &Bundle) -> String {
+fn paired(state: &Shared, seed: u8, bundle: &Bundle) -> Caller {
     let (device, token) = signed_in(state, seed);
     let keys = RelayKeys {
         dial: text(&bundle.dial),
@@ -31,7 +31,45 @@ fn paired(state: &Shared, seed: u8, bundle: &Bundle) -> String {
             .set_relay(&device, keys, now_ms())
             .unwrap()
     );
-    token
+    Caller {
+        token,
+        tunnel: Some(bundle.tunnel),
+    }
+}
+
+/// A signed-in device, and the tunnel key its relay session proved, as
+/// `relay::serve` marks every request the session carries; `None` for one
+/// that reaches the API over the network.
+#[derive(Clone)]
+struct Caller {
+    token: String,
+    tunnel: Option<[u8; 32]>,
+}
+
+impl Caller {
+    /// The same device over the network, which proves no tunnel key.
+    fn direct(&self) -> Self {
+        Self {
+            token: self.token.clone(),
+            tunnel: None,
+        }
+    }
+
+    /// The same device through a tunnel that proved `bundle`'s key.
+    fn through(&self, bundle: &Bundle) -> Self {
+        Self {
+            token: self.token.clone(),
+            tunnel: Some(bundle.tunnel),
+        }
+    }
+}
+
+/// A signed-in device with no relay keys at all.
+fn unpaired(state: &Shared, seed: u8) -> Caller {
+    Caller {
+        token: signed_in(state, seed).1,
+        tunnel: None,
+    }
 }
 
 fn envelope(sender: MemberId, recipient: MemberId, seq: u64) -> Value {
@@ -46,11 +84,16 @@ fn envelope(sender: MemberId, recipient: MemberId, seq: u64) -> Value {
     })
 }
 
-fn authorized(mut request: HttpRequest<Body>, token: &str) -> HttpRequest<Body> {
+fn authorized(mut request: HttpRequest<Body>, caller: &Caller) -> HttpRequest<Body> {
     request.headers_mut().insert(
         header::AUTHORIZATION,
-        format!("Bearer {token}").parse().unwrap(),
+        format!("Bearer {}", caller.token).parse().unwrap(),
     );
+    if let Some(tunnel) = caller.tunnel {
+        request
+            .extensions_mut()
+            .insert(crate::fleet::member::ProvenTunnel(tunnel));
+    }
     request
 }
 
@@ -199,7 +242,7 @@ async fn another_phone_cannot_read_or_acknowledge_a_mailbox() {
     );
 }
 
-async fn assert_unmapped(state: &Shared, token: &str, id: MemberId) {
+async fn assert_unmapped(state: &Shared, token: &Caller, id: MemberId) {
     for (path, body) in [
         (
             "/api/v2/vault/sync",
@@ -228,7 +271,7 @@ async fn assert_unmapped(state: &Shared, token: &str, id: MemberId) {
 async fn a_mailbox_and_a_lease_require_both_keys_of_one_live_member() {
     let dir = tempfile::tempdir().unwrap();
     let (state, [a, b, removed]) = fleet_state(dir.path());
-    let (_, missing) = signed_in(&state, 5);
+    let missing = unpaired(&state, 5);
     assert_unmapped(&state, &missing, a.id()).await;
     let mixed = Bundle {
         tunnel: b.tunnel,
@@ -316,7 +359,7 @@ mod lease {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    async fn ask(state: &Shared, token: &str, body: Value) -> (StatusCode, Value) {
+    async fn ask(state: &Shared, token: &Caller, body: Value) -> (StatusCode, Value) {
         let (status, _, body) =
             send(state, authorized(post("/api/v2/vault/lease", body), token)).await;
         (status, serde_json::from_str(&body).unwrap())
@@ -518,6 +561,45 @@ mod lease {
                 .lease("gh-1", None, Some(&id), Some(&members), 1_000)
                 .unwrap_err(),
             LeaseError::Refresh
+        );
+    }
+}
+
+/// A paired device can enroll any relay keys no other device holds
+/// (`POST /api/relay`), a member's public keys included. Enrolling them
+/// must not make it that member: nothing it sent proves it holds their
+/// private keys.
+#[tokio::test]
+async fn enrolling_a_members_relay_keys_does_not_make_a_device_that_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, [a, b, _]) = fleet_state(dir.path());
+    let sender = paired(&state, 6, &a);
+    let sent = json!([envelope(a.id(), b.id(), 1)]);
+    let push = post("/api/v2/vault/sync", json!({ "envelopes": sent }));
+    assert_eq!(
+        send(&state, authorized(push, &sender)).await.0,
+        StatusCode::OK
+    );
+    let impostor = paired(&state, 9, &b);
+    // Over the network its enrolled keys prove nothing.
+    assert_unmapped(&state, &impostor.direct(), b.id()).await;
+    // Still nothing for it when it claims to come through a tunnel that
+    // proved another member's key.
+    for (path, body) in [
+        (
+            "/api/v2/vault/sync/pull",
+            json!({ "recipient": b.id().to_string() }),
+        ),
+        (
+            "/api/v2/vault/sync/ack",
+            json!({ "recipient": b.id().to_string(), "through_seq": { a.id().to_string(): 1 } }),
+        ),
+    ] {
+        let request = authorized(post(path, body), &impostor.through(&a));
+        assert_eq!(
+            send(&state, request).await.0,
+            StatusCode::FORBIDDEN,
+            "{path}"
         );
     }
 }

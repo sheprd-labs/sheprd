@@ -36,6 +36,7 @@ mod error;
 pub(crate) mod favorite_themes;
 mod features;
 mod files;
+mod fleet;
 mod font_weight;
 mod fonts;
 mod github;
@@ -113,6 +114,7 @@ pub(crate) use edit::parse_value;
 pub(crate) use error::{Error, ThemeParseError};
 pub use features::{Feature, Features};
 use files::write_config;
+pub use fleet::FleetConfig;
 pub use font_weight::bold as bold_font_weight;
 pub(crate) use fonts::FontFace;
 use fonts::FontSettings;
@@ -257,6 +259,7 @@ pub struct Config {
     /// Themes starred in the Color Scheme picker, which lists them first.
     pub favorite_themes: Vec<String>,
     pub features: Features,
+    pub fleet: FleetConfig,
     /// Focus the split terminal pane under the pointer without clicking.
     pub focus_follows_mouse: bool,
     pub github: GitHubConfig,
@@ -495,6 +498,7 @@ impl Default for Config {
             editor_command: None,
             favorite_themes: Vec::new(),
             features: Features::default(),
+            fleet: FleetConfig::default(),
             focus_follows_mouse: true,
             github: GitHubConfig::default(),
             gitlab: GitLabConfig::default(),
@@ -856,6 +860,7 @@ impl Config {
             .favorite_themes
             .retain(|name| starred.insert(name.clone()));
         config.features = settings.features;
+        config.fleet = settings.fleet;
         config.notification_overrides = settings.notifications.with_legacy(base.legacy_delivery);
         config.notifications = notifications::resolve(&config.notification_overrides);
         config.clipboard_overrides = settings.clipboard_toast;

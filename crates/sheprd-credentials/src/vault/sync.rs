@@ -32,7 +32,7 @@ pub const TOMBSTONE_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 /// How long a daemon's outbox keeps an update for an absent recipient.
 pub const OUTBOX_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const TAG_LEN: usize = 16;
-const PREFIX_LEN: usize = 19;
+pub(crate) const PREFIX_LEN: usize = 19;
 /// The most recipients one update is wrapped for.
 const MAX_RECIPIENTS: usize = 64;
 
