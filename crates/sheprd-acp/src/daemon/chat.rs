@@ -835,18 +835,7 @@ impl WorkerTracker {
     }
 
     fn apply_snapshot(&mut self, transcript: &Transcript) -> ChatStateUpdate {
-        self.agent = transcript
-            .harnesses
-            .as_ref()
-            .and_then(|h| h.current)
-            .or_else(|| {
-                transcript
-                    .thread
-                    .as_ref()?
-                    .current()
-                    .map(|segment| segment.agent)
-            });
-        self.session_id = transcript.session.as_ref().map(|s| s.id.clone());
+        (self.agent, self.session_id) = identity::snapshot(transcript);
         self.title = transcript.session.as_ref().and_then(|s| s.title.clone());
         self.permissions_count = transcript.permissions.len();
         self.blocked_reason = transcript.permissions.first().map(|p| p.title.clone());
@@ -991,3 +980,6 @@ pub(crate) const REBOOT_CONTINUE_MARKER: &str = "[Sheprd RebootContinue]";
 pub(crate) fn is_reboot_continue_prompt(text: &str) -> bool {
     text.trim_start().starts_with(REBOOT_CONTINUE_MARKER)
 }
+
+#[cfg(test)]
+mod tests;

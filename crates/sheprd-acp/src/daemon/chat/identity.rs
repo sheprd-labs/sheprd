@@ -2,10 +2,25 @@
 
 use std::{io, path::Path};
 
-use sheprd_chat_protocol::{Agent, thread};
+use sheprd_chat_protocol::{Agent, Transcript, thread};
 use sheprd_daemon::protocol::ChatRecord;
 
 use super::{Error, Result};
+
+/// A one-off answer temporarily changes the displayed harness. The thread
+/// still owns the session that a daemon restart must continue.
+pub(super) fn snapshot(transcript: &Transcript) -> (Option<Agent>, Option<String>) {
+    let current = transcript.thread.as_ref().and_then(thread::Thread::current);
+    let agent = current
+        .map(|segment| segment.agent)
+        .or_else(|| transcript.harnesses.as_ref()?.current);
+    let session = transcript
+        .session
+        .as_ref()
+        .map(|session| session.id.clone())
+        .or_else(|| current?.session.clone());
+    (agent, session)
+}
 
 /// A reboot can fall between the worker's thread write and the daemon's
 /// SQLite update. Never borrow the ID of an earlier agent or another folder.
@@ -41,6 +56,30 @@ pub(in crate::daemon) fn recover(record: &mut ChatRecord, dir: Option<&Path>) ->
 mod tests {
     use super::super::WorkerTracker;
     use sheprd_chat_protocol::{Agent, Change, Harnesses, SessionInfo, Transcript, thread};
+
+    #[test]
+    fn one_off_agent_cannot_take_over_the_chats_resume_id() {
+        let id = thread::ThreadId::random();
+        let mut tracker = WorkerTracker::new(id);
+        let mut transcript = Transcript::new("Lumen");
+        let mut thread = thread::Thread::new(id, Agent::Moltis);
+        thread.opened("lumen-session");
+        transcript.thread = Some(thread);
+        transcript.harnesses = Some(Harnesses {
+            current: Some(Agent::Codex),
+            available: vec![Agent::Codex, Agent::Moltis],
+        });
+        let between = tracker.apply_snapshot(&transcript);
+        assert_eq!(between.agent, Some(Agent::Moltis));
+        assert_eq!(between.session_id.as_deref(), Some("lumen-session"));
+        let Some(thread) = &mut transcript.thread else {
+            panic!("missing thread")
+        };
+        thread.switch(Agent::Codex, None);
+        let switched = tracker.apply_snapshot(&transcript);
+        assert_eq!(switched.agent, Some(Agent::Codex));
+        assert!(switched.session_id.is_none());
+    }
 
     #[test]
     fn switching_agents_cannot_carry_the_previous_session_id() {

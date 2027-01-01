@@ -27,6 +27,7 @@ fn cli_reports_only_public_turn_metadata() {
         active: Some(Saved {
             origin: None,
             row: Queued {
+                once: None,
                 attachments: vec![sheprd_chat_protocol::Attachment {
                     path: "/private/chat.txt".into(),
                 }],
@@ -65,6 +66,7 @@ fn staged_receipt_cannot_retire_a_dispatch_or_overwrite_a_late_change() -> anyho
         active: Some(Saved {
             origin: None,
             row: Queued {
+                once: None,
                 attachments: vec![],
                 edit_token: None,
                 guest: None,

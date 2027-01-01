@@ -11,16 +11,6 @@ use sheprd_chat_protocol::{
 use super::{Asked, Pending, Session, Update, now_ms};
 use crate::{harness::steer, project, rpc::Inbound};
 
-/// A configured ACP auth method. Never read or copy the agent's credential store.
-fn auth_method(methods: &[wire::AuthMethod], requested: &str) -> Option<wire::AuthMethodId> {
-    methods.iter().find_map(|method| match method {
-        wire::AuthMethod::Agent(method) if method.id.0.as_ref() == requested => {
-            Some(method.id.clone())
-        }
-        _ => None,
-    })
-}
-
 impl<R: FnMut(Update)> Session<R> {
     pub(super) fn agent(&mut self, inbound: Inbound) {
         match inbound {
@@ -95,16 +85,25 @@ impl<R: FnMut(Update)> Session<R> {
             Pending::Steer(prompt) => self.steer_answered(prompt, &result),
             Pending::SetOption => {
                 self.option_set(result);
-                self.carry_next();
+                self.setting_answered();
             }
             Pending::SetMode(mode) => {
                 self.mode_set(mode, result);
-                self.carry_next();
+                self.setting_answered();
             }
             Pending::SetModel(model) => {
                 self.model_set(model, result);
-                self.carry_next();
+                self.setting_answered();
             }
+        }
+    }
+
+    /// The agent answered a change of a setting: the next one goes, or the
+    /// prompt that waited for it ([`Self::next_row`]).
+    fn setting_answered(&mut self) {
+        self.carry_next();
+        if !self.setting_pending() {
+            self.next_queued();
         }
     }
 
@@ -161,29 +160,6 @@ impl<R: FnMut(Update)> Session<R> {
                 );
                 self.emit(notice);
             }
-        }
-    }
-
-    fn auth_method_for(&self, agent: Agent) -> Option<wire::AuthMethodId> {
-        let requested = match agent {
-            Agent::Antigravity => self.config.antigravity_auth_method.as_deref(),
-            Agent::Gemini => self.config.gemini_auth_method.as_deref(),
-            _ => None,
-        }?;
-        auth_method(&self.auth_methods, requested)
-    }
-
-    fn auth_failed_message(&self, error: &wire::Error) -> String {
-        let base = match &self.config.login_hint {
-            Some(hint) => format!("{} needs you to sign in: {hint}", self.config.agent),
-            None => format!("{} needs you to sign in first.", self.config.agent),
-        };
-        let detail = error.message.trim();
-        let plain = detail.trim_end_matches('.');
-        if plain.is_empty() || plain.eq_ignore_ascii_case("Authentication required") {
-            base
-        } else {
-            format!("{base} ({detail})")
         }
     }
 
@@ -394,7 +370,8 @@ impl<R: FnMut(Update)> Session<R> {
             return;
         };
         let waking = self.idle.waking.is_some();
-        if !waking {
+        let lent = self.lent();
+        if !waking && !lent {
             self.open_history(&id.0, loaded);
         }
         if loaded && !waking {
@@ -418,9 +395,13 @@ impl<R: FnMut(Update)> Session<R> {
                 self.emit(Change::Commands { commands });
             }
         }
-        (self.report)(Update::Opened(id.0.to_string()));
-        self.keep_opened(id.0.as_ref());
-        self.recover_draft(loaded);
+        if lent {
+            self.keep_entries();
+        } else {
+            (self.report)(Update::Opened(id.0.to_string()));
+            self.keep_opened(id.0.as_ref());
+            self.recover_draft(loaded);
+        }
         let continued = self.continued(loaded);
         self.emit(Change::Session {
             session: Some(sheprd_chat_protocol::SessionInfo {
@@ -428,7 +409,8 @@ impl<R: FnMut(Update)> Session<R> {
                 can_steer: self.can_steer,
                 continued,
                 cwd: Some(self.config.cwd.display().to_string()),
-                id: id.0.to_string(),
+                // What a later start continues: never a session lent to.
+                id: self.once_session().unwrap_or_else(|| id.0.to_string()),
                 title: None,
             }),
         });
@@ -454,6 +436,7 @@ impl<R: FnMut(Update)> Session<R> {
             // Restore this pane's choices before draining its wake-up queue.
             self.config.settings = self.idle.waking.take();
         }
+        self.once_settings();
         self.carry_picks(loaded);
         // Only a matching built-in agent can inherit settings. Filter before
         // adding this session's own picks, which custom agents can take too.
@@ -467,7 +450,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.carry_deferred();
         if waking {
             self.idle.waking.clone_from(&self.config.settings);
-        } else {
+        } else if !self.once_expects() {
             self.note_carried();
         }
         // An idle snapshot promises that the first prompt can run with
@@ -532,10 +515,15 @@ impl<R: FnMut(Update)> Session<R> {
         };
         let Some((joining, handoff)) = self.thread.opened(agent, loaded, entries, tool, trimmed)
         else {
+            self.sync_unheard();
             return;
         };
+        if self.once_handed(handoff.kept, handoff.omitted) {
+            return;
+        }
         let from = self.thread.before();
         let handoff = self.projector.handoff(sheprd_chat_protocol::HandedOver {
+            once: None,
             from,
             kept: handoff.kept,
             omitted: handoff.omitted,
@@ -802,7 +790,10 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.watchdog.clear();
         // Capture unresolved questions before the normal end-of-turn cleanup.
-        let quota = self.quota_failure(result.as_ref().err());
+        // The limit of an agent that answers once is not the chat's.
+        let quota = (!self.lent())
+            .then(|| self.quota_failure(result.as_ref().err()))
+            .flatten();
         // During shutdown the provider can disappear before the daemon.
         // Advancing the queue would overwrite the interrupted reply.
         let interrupted = self.config.harness == Some(Agent::Moltis)
@@ -864,6 +855,7 @@ impl<R: FnMut(Update)> Session<R> {
         // carried, so the next prompt carries it again.
         let arrived = self.thread.turn_ended(id, end);
         self.sync_withdrawals();
+        self.sync_unheard();
         if let Some(error) = error {
             if needs_auth {
                 self.offer_agent_auth(error.clone());
@@ -877,6 +869,10 @@ impl<R: FnMut(Update)> Session<R> {
             .map_or_else(now_ms, |turn| turn.started_ms);
         let ended = now_ms();
         let summary = TurnSummary {
+            model: self
+                .answering
+                .take()
+                .or_else(|| self.transcript.model_label()),
             patch,
             duration_ms: ended.saturating_sub(started),
             ended_ms: Some(ended),
@@ -888,6 +884,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.idle.finished(end);
         self.emit(summary);
         if end == TurnEnd::Done
+            && !self.lent()
             && self.config.harness == Some(Agent::Codex)
             && let Some(turn) = codex_turn
             && let Some(through) = self.transcript.last_entry_id()
