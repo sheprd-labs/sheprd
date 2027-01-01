@@ -7,6 +7,13 @@ use sheprd_chat_protocol::{
 use std::ffi::OsString;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkSelector {
+    Current,
+    Pane(String),
+    Thread(sheprd_chat_protocol::thread::ThreadId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatCommand {
     Inbox {
         pane: Option<String>,
@@ -15,6 +22,7 @@ pub enum ChatCommand {
     },
     /// The window's chat panes and how each shows.
     Status,
+    Link(LinkSelector),
     /// Open a tab running a chat with `agent`, else the caller's own
     /// chat's agent with that chat's settings.
     New {
@@ -43,6 +51,10 @@ pub enum ChatCommand {
         /// The pane it runs in, or its endpoint id.
         pane: String,
         text: BriefSource,
+    },
+    Fork {
+        pane: Option<String>,
+        entry: u64,
     },
     /// List the earlier sessions of a project a chat can continue, or
     /// continue one, by its session id, in a new chat tab.
@@ -252,6 +264,18 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
             });
         }
         Some("shortcuts") => return Ok(ChatCommand::Shortcuts),
+        Some("link") => {
+            let pane = args.text_option("--pane")?;
+            let thread = args.text_option("--thread")?;
+            return Ok(ChatCommand::Link(match (pane, thread) {
+                (Some(_), Some(_)) => return Err(CliError::Conflicting("--pane", "--thread")),
+                (None, Some(id)) => LinkSelector::Thread(
+                    id.parse().map_err(|_| CliError::InvalidValue("--thread"))?,
+                ),
+                (Some(pane), None) => LinkSelector::Pane(pane),
+                (None, None) => LinkSelector::Current,
+            }));
+        }
         Some("commands") => {
             return Ok(ChatCommand::Commands {
                 pane: args.text_option("--pane")?,
@@ -325,6 +349,18 @@ pub(super) fn chat(args: &mut Args) -> Result<ChatCommand, CliError> {
             let pane = args.text_option("--pane")?.ok_or(missing("--pane ID"))?;
             let text = brief(args)?.ok_or(missing("--prompt or --prompt-file"))?;
             return Ok(ChatCommand::Message { pane, text });
+        }
+        Some("fork") => {
+            let pane = args.text_option("--pane")?;
+            let entry = args
+                .optional_text()?
+                .ok_or(CliError::MissingArgument {
+                    command: "chat fork",
+                    what: "PROMPT_ENTRY",
+                })?
+                .parse()
+                .map_err(|_| CliError::InvalidValue("PROMPT_ENTRY"))?;
+            return Ok(ChatCommand::Fork { pane, entry });
         }
         Some("resume") => {
             let pane = args.text_option("--pane")?;

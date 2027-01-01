@@ -12995,6 +12995,7 @@ dependencies = [
  "libc",
  "objc2-foundation 0.3.2",
  "rcgen",
+ "regex",
  "rusqlite",
  "rustix",
  "rustls",
@@ -13433,6 +13434,7 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.62.2",
+ "windows-registry 0.100.0",
  "x509-parser",
  "zeroize",
 ]

@@ -380,6 +380,7 @@ impl<R: FnMut(Update)> Session<R> {
             self.open_history(&id.0, loaded);
         }
         if loaded && !waking {
+            self.restore_stopped_turn();
             if self.thread.replaying() {
                 self.context.resumed_agent();
             } else {
@@ -412,6 +413,7 @@ impl<R: FnMut(Update)> Session<R> {
                 title: None,
             }),
         });
+        self.finish_history_reads(Ok(()));
         // The session's answer replaces whatever the chat showed while it
         // started, the agent's known settings included, even when it
         // offers none.
@@ -832,7 +834,8 @@ impl<R: FnMut(Update)> Session<R> {
         self.emit_all(ended);
         // A turn the agent rejected may not have read the handoff it
         // carried, so the next prompt carries it again.
-        let arrived = self.thread.turn_ended(end);
+        let arrived = self.thread.turn_ended(id, end);
+        self.sync_withdrawals();
         if let Some(error) = error {
             if needs_auth {
                 self.offer_agent_auth(error.clone());
