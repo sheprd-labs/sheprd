@@ -5,6 +5,7 @@
 
 pub(super) mod first_prompt;
 mod idle;
+pub(crate) mod notifications;
 mod revisions;
 
 use super::{Error, MAX_PENDING, Result};
@@ -90,6 +91,8 @@ pub(crate) struct Session {
     /// Earliest instant the next `Command::LoadMedia` may be sent after a
     /// temporary server refusal (e.g. per-second media rate limit).
     media_backoff_until: Option<Instant>,
+    /// Live notification decisions produced by `ServerMessage::Change` frames.
+    notify: notifications::Tracker,
     /// The prompts before the first entry held.
     outline: super::outline::Outline,
     pending: Vec<Pending>,
@@ -125,6 +128,11 @@ pub(crate) struct Session {
     pub(super) turn_prompt: Option<EntryId>,
     /// Whether the current connection has greeted.
     welcomed: bool,
+}
+
+/// Whether `command` has an agent answer the person, the chat's own or not.
+fn is_prompt(command: &Command) -> bool {
+    matches!(command, Command::Prompt { .. } | Command::PromptOnce { .. })
 }
 
 impl Session {
@@ -235,7 +243,7 @@ impl Session {
     pub(super) fn sending_prompt(&self) -> bool {
         self.pending
             .iter()
-            .any(|pending| matches!(pending.command, Command::Prompt { .. }))
+            .any(|pending| is_prompt(&pending.command))
     }
 
     /// A prompt can be in flight before either daemon reports work, and a
@@ -625,6 +633,7 @@ impl Session {
                     .then(super::now_ms);
                 let same_epoch = self.cursor.is_some_and(|held| held.epoch == cursor.epoch);
                 let preserved = self.preserve_loaded_history(cursor, &mut transcript);
+                self.notify.carried(&self.transcript, &transcript);
                 self.seen.carry(&self.transcript, &transcript, same_epoch);
                 self.transcript = *transcript;
                 self.cursor = Some(cursor);
@@ -755,6 +764,13 @@ impl Session {
                     // in flight so the returning page joins without a gap.
                     self.transcript.truncated = true;
                 } else {
+                    self.notify.observe(
+                        &self.agent,
+                        &self.transcript,
+                        &change,
+                        cursor.epoch,
+                        self.catch_up.current(),
+                    );
                     if let Change::Truncate { before } = &change {
                         self.outline.keep(&self.transcript, *before);
                     }
@@ -859,7 +875,7 @@ impl Session {
                     if pending.id != id {
                         return true;
                     }
-                    if rejected.is_none() && matches!(pending.command, Command::Prompt { .. }) {
+                    if rejected.is_none() && is_prompt(&pending.command) {
                         self.conversation_started = true;
                     }
                     mode_changed =

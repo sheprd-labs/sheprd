@@ -6,7 +6,7 @@ use super::{
     pull_requests::{self, Result},
     rail_target,
 };
-use sheprd_chat_protocol::{Command, WorkerMessage};
+use sheprd_chat_protocol::{Command, Once, WorkerMessage};
 use std::ffi::OsStr;
 
 /// Sends `text` from the chat `own` names to the one in `pane`.
@@ -41,6 +41,22 @@ fn deliver(
         text,
     };
     pull_requests::send(&worker, command(Box::new(message)))
+}
+
+/// `sheprd chat once`: queues `text` in the chat `own` names, for the agent
+/// or model `once` names to answer. It shows as the agent's words, never as
+/// the person's.
+pub(crate) fn send_once(own: Option<&OsStr>, once: Once, text: String) -> Result<()> {
+    pull_requests::send(
+        &pull_requests::address(own)?,
+        Command::PromptOnce {
+            text,
+            attachments: Vec::new(),
+            origin: None,
+            once,
+            relayed: true,
+        },
+    )
 }
 
 #[cfg(all(test, unix))]

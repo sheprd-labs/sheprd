@@ -190,8 +190,12 @@ as the remote control daemon does for the phones that read them. Revision 12
 adds `PullRequestAction::Viewed`: a client before it, which could take a pull
 request the agent only read for one it works on, is not sent those, unless
 `Hello::viewed` asks for them. Revision 13 adds the outline:
-`Command::LoadOutline` and `ServerMessage::Outline`. A client
-that sends no revision always starts from a
+`Command::LoadOutline` and `ServerMessage::Outline`. Revision 23 adds prompts
+another agent or model answers once: `Command::PromptOnce`, `Queued::once`,
+`HandedOver::once`, and `TurnSummary::model`; a client before it gets each
+divider around such a prompt as a `Notice`. Revision 24 adds private notes
+for desktop readers. The phone bridge opts in with `Hello::private_notes`
+independently of its revision. A client that sends no revision always starts from a
 snapshot, and each change it could not read reaches it as `Change::Clients`
 with the count it already holds, so its cursor still moves one step at a time.
 A client before revision 5 gets each handoff entry as the `Notice` it stands

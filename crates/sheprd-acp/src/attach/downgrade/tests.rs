@@ -149,12 +149,14 @@ fn a_client_before_pull_requests_gets_the_count_in_their_place() {
 mod briefs;
 mod delta;
 mod live_buttons;
+mod once;
 mod roles;
 
 fn handoff_entry() -> Entry {
     Entry {
         id: sheprd_chat_protocol::EntryId(4),
         kind: EntryKind::Handoff(sheprd_chat_protocol::HandedOver {
+            once: None,
             from: Some(sheprd_chat_protocol::Agent::Claude),
             kept: 3,
             omitted: 0,
@@ -506,7 +508,7 @@ fn private_notes_require_an_owner_view_and_a_capable_reader() {
     }];
     transcript.private_notes = notes.clone();
     let posted = change(Change::PrivateNotes { notes }, 1, epoch);
-    for revision in [15, 22, REVISION] {
+    for revision in [15, 22, 23, REVISION] {
         let mut reader = Downgrade::new(revision, false, false, false);
         assert_eq!(reader.message(initial.clone()), Some(snapshot(2, epoch)));
         let hidden = if revision < PRIVATE_NOTES {
