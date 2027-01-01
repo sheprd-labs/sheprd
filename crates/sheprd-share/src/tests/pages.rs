@@ -203,9 +203,14 @@ fn a_card_sees_every_shared_entry_through_the_same_filter_and_boundary() {
     }
     let view =
         crate::projection::shared(&f.transcript, Some(EntryId(14)), Content { tools: false });
-    assert_eq!(view.entries.len(), 700);
+    let expected: Vec<_> = (0..700).map(|n| format!("after {n}")).collect();
+    assert_eq!(texts(&view.entries), expected);
     assert!(view.session.is_none());
-    assert!(!format!("{view:?}").contains("private"));
+    assert!(view.private_notes.is_empty());
+    let payload = serde_json::to_string(&view).unwrap();
+    assert!(!payload.contains("private thought"));
+    assert!(!payload.contains("private-folder"));
+    assert!(!payload.contains("private-title"));
 }
 
 #[test]
