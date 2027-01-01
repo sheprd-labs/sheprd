@@ -622,6 +622,7 @@ impl Chat {
             viewed: true,
             reports: true,
             roles: true,
+            time_limits: true,
             private_notes: true,
         };
         if thread::Builder::new()

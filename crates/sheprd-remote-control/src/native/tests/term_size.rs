@@ -16,6 +16,7 @@ pub(super) fn term(size: Option<TermSize>) -> ClientMessage {
         drafts: false,
         auth: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
         rail: false,
         changes: false,

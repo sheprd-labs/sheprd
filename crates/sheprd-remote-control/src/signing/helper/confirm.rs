@@ -102,6 +102,7 @@ pub(super) fn asked(
         viewed: false,
         reports: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
     };
     write_frame(&mut writer, &hello)?;

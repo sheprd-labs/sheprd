@@ -76,6 +76,7 @@ sealed class LiveRequest {
                 if (view is LiveView.Chat) {
                     put("auth", true)
                     put("roles", true)
+                    put("time_limits", true)
                     put("private_notes", true)
                     // The panels beside the chat, which come as `chat_rail`.
                     put("rail", true)
@@ -296,6 +297,10 @@ sealed class ChatCommand {
     data object CancelAuth : ChatCommand()
     /** Has the agent act as [role] from the next prompt on, or as itself; only for a chat with [Transcript.roles]. */
     data class SetRole(val role: RoleBrief?) : ChatCommand()
+    /** Stops the agent [seconds] from now, whatever it is doing, or never; only for a chat with [Transcript.offersTimeLimit]. */
+    data class SetTimeLimit(val seconds: Long?) : ChatCommand()
+    /** Moves the end of a running limit [seconds] later. The computer counts from the end it keeps, as this phone's clock may differ. */
+    data class ExtendTimeLimit(val seconds: Long) : ChatCommand()
     data class PinPrivateNote(val id: String, val pinned: Boolean) : ChatCommand()
 
     /** Starts a failed agent again; only for a chat whose status says it restarts. */
@@ -439,6 +444,18 @@ sealed class ChatCommand {
             is SetRole -> {
                 put("command", "set_role")
                 if (role != null) put("role", SheprdJson.encodeToJsonElement(RoleBrief.serializer(), role))
+            }
+
+            is SetTimeLimit -> {
+                put("command", "set_time_limit")
+                if (seconds != null) put("seconds", seconds)
+                // The person asked, who may also push the end back or lift it.
+                put("loosen", true)
+            }
+
+            is ExtendTimeLimit -> {
+                put("command", "extend_time_limit")
+                put("seconds", seconds)
             }
 
             is Restart -> put("command", "restart")

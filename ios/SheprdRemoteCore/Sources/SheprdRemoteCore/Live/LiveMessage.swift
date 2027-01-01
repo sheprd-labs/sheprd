@@ -29,7 +29,8 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
     /// followed with its shared draft (`"drafts": true`): without it the
     /// computer turns each draft change into a `clients` one, which older
     /// builds of this app, unable to read a draft, decode; `"roles": true` does
-    /// the same for the agent's role. Home is always
+    /// the same for the agent's role, and `"time_limits": true` for when
+    /// Sheprd stops the agent. Home is always
     /// followed with `"changes": true`, so after the first `home` the
     /// computer sends only what changed, which `LiveHome` reads back as
     /// whole homes.
@@ -55,6 +56,7 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case type, view, pane, since, size, lines, columns, rows, seq, background, drafts, auth, roles, rail, changes
         case allowed, id, outcome, state, reason, report, upload, links
+        case timeLimits = "time_limits"
         case privateNotes = "private_notes"
     }
 
@@ -72,6 +74,7 @@ public enum LiveRequest: Encodable, Hashable, Sendable {
                 try c.encode(true, forKey: .drafts)
                 try c.encode(true, forKey: .auth)
                 try c.encode(true, forKey: .roles)
+                try c.encode(true, forKey: .timeLimits)
                 try c.encode(true, forKey: .privateNotes)
                 try c.encode(true, forKey: .rail)
             }

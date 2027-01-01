@@ -303,6 +303,7 @@ pub(crate) fn connect(address: &Path) -> Result<(impl Read, impl Write), String>
         viewed: false,
         reports: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
         client: ClientKind::Cli,
         drafts: false,

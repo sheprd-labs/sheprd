@@ -245,6 +245,7 @@ fn handle(
             drafts,
             auth,
             roles,
+            time_limits,
             rail,
             private_notes,
             changes,
@@ -255,6 +256,7 @@ fn handle(
                 drafts,
                 auth,
                 roles,
+                time_limits,
                 private_notes,
                 rail: rail && !background,
             };
@@ -468,6 +470,7 @@ struct Reads {
     drafts: bool,
     auth: bool,
     roles: bool,
+    time_limits: bool,
     private_notes: bool,
     rail: bool,
 }
@@ -491,7 +494,8 @@ fn for_phone(event: Event, reads: Reads, link: &Chat) -> Event {
                 || (!reads.drafts && matches!(*change, Change::Draft { .. }))
                 || (!reads.auth && matches!(*change, Change::Auth { .. }))
                 || (!reads.private_notes && matches!(*change, Change::PrivateNotes { .. }))
-                || (!reads.roles && matches!(*change, Change::Roles { .. })) =>
+                || (!reads.roles && matches!(*change, Change::Roles { .. }))
+                || (!reads.time_limits && matches!(*change, Change::TimeLimit { .. })) =>
         {
             let count = link.read(|transcript| transcript.clients);
             Event::Change {

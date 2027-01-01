@@ -155,6 +155,10 @@ pub enum Change {
     ReportsTo {
         target: Option<String>,
     },
+    /// The chat's time limit was set, changed, reached, or lifted (revision 24).
+    TimeLimit {
+        limit: Option<crate::time_limit::TimeLimit>,
+    },
 }
 
 impl Transcript {
@@ -312,6 +316,7 @@ impl Transcript {
             Change::RailTabsOn { on } => self.rail_tabs.on = *on,
             Change::Asleep { on } => self.asleep = *on,
             Change::IdleSleep { minutes } => self.idle_sleep = Some(*minutes),
+            Change::TimeLimit { limit } => self.time_limit = *limit,
             Change::ReportsTo { target } => self.reports_to.clone_from(target),
         }
         Ok(())

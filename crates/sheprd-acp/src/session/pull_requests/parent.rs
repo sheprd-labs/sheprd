@@ -118,6 +118,7 @@ pub(crate) fn ask(
         viewed: false,
         reports: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
     };
     let command = ClientMessage::Command { command, id };

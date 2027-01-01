@@ -42,6 +42,7 @@ fn snapshot(cursor: Cursor) -> ServerMessage {
 fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
     for (client, revision, private_notes, visible) in [
         (ClientKind::Gui, REVISION, false, true),
+        (ClientKind::Gui, 24, true, false),
         (ClientKind::Gui, 23, true, false),
         (ClientKind::Gui, 22, true, false),
         (ClientKind::RemoteInbox, 15, true, true),
@@ -58,6 +59,7 @@ fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
                 client,
                 revision,
                 private_notes,
+                time_limits: false,
                 version: VERSION,
                 since: None,
                 drafts: false,
@@ -75,6 +77,11 @@ fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
         };
         let note = CommandId::random();
         let mut transcript = Transcript::new("Claude");
+        let limit = sheprd_chat_protocol::time_limit::TimeLimit {
+            ends_ms: 9_000,
+            reached: false,
+        };
+        transcript.time_limit = Some(limit);
         transcript
             .private_notes
             .push(sheprd_chat_protocol::PrivateNote {
@@ -118,6 +125,7 @@ fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
             panic!("expected snapshot");
         };
         assert_eq!(!transcript.private_notes.is_empty(), visible);
+        assert_eq!(transcript.time_limit, (revision >= 24).then_some(limit));
         let id = CommandId::random();
         write_frame(
             &mut writer,

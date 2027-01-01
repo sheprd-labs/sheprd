@@ -508,7 +508,7 @@ fn private_notes_require_an_owner_view_and_a_capable_reader() {
     }];
     transcript.private_notes = notes.clone();
     let posted = change(Change::PrivateNotes { notes }, 1, epoch);
-    for revision in [15, 22, 23, REVISION] {
+    for revision in [15, 22, 23, TIME_LIMIT, REVISION] {
         let mut reader = Downgrade::new(revision, false, false, false);
         assert_eq!(reader.message(initial.clone()), Some(snapshot(2, epoch)));
         let hidden = if revision < PRIVATE_NOTES {

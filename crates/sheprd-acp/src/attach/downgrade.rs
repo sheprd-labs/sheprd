@@ -59,8 +59,11 @@ const ROLES: u32 = 22;
 /// The revision that added dividers around a prompt another agent answered
 /// once, which an earlier client reads as the chat changing agents.
 const ONCE: u32 = 23;
+/// The revision that added time limits: `Transcript::time_limit` and
+/// `Change::TimeLimit`.
+const TIME_LIMIT: u32 = 24;
 /// The first desktop revision that can display and pin private notes.
-pub(super) const PRIVATE_NOTES: u32 = 24;
+pub(super) const PRIVATE_NOTES: u32 = 25;
 
 #[derive(Debug)]
 pub(crate) struct Downgrade {
@@ -76,6 +79,7 @@ pub(crate) struct Downgrade {
     /// The client asked for `Change::ReportsTo` whatever its revision.
     pub(super) reports: bool,
     pub(super) roles: bool,
+    pub(super) time_limits: bool,
     pub(super) private_notes: bool,
     revision: u32,
     /// The client asked for pull requests only read whatever its revision.
@@ -92,6 +96,7 @@ impl Downgrade {
             lazy_media: false,
             reports: false,
             roles: false,
+            time_limits: false,
             private_notes: false,
             revision,
             viewed: viewed || revision >= VIEWED,
@@ -144,6 +149,9 @@ impl Downgrade {
                 self.clients = Some(transcript.clients);
                 if !self.inbox {
                     transcript.inbox = None;
+                }
+                if self.revision < TIME_LIMIT && !self.time_limits {
+                    transcript.time_limit = None;
                 }
                 if self.revision < THREADS {
                     before_threads(&mut transcript);
@@ -207,6 +215,7 @@ impl Downgrade {
                     change @ Change::Auth { .. } if self.auth => change,
                     change @ Change::ReportsTo { .. } if self.reports => change,
                     change @ Change::Roles { .. } if self.roles => change,
+                    change @ Change::TimeLimit { .. } if self.time_limits => change,
                     change @ Change::PrivateNotes { .. } if self.private_notes => change,
                     change if self.revision < since(&change) => Change::Clients {
                         count: self.clients?,
@@ -289,6 +298,7 @@ fn since(change: &Change) -> u32 {
         Change::Asleep { .. } | Change::IdleSleep { .. } => ASLEEP,
         Change::ReportsTo { .. } => REPORTS_TO,
         Change::Roles { .. } => ROLES,
+        Change::TimeLimit { .. } => TIME_LIMIT,
         Change::PrivateNotes { .. } => PRIVATE_NOTES,
         _ => 0,
     }

@@ -90,6 +90,7 @@ fn chat(since: Option<Cursor>) -> ClientMessage {
         drafts: false,
         auth: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
         rail: false,
         changes: false,
@@ -111,6 +112,7 @@ async fn a_chat_followed_in_the_background_is_not_opened_until_a_screen_shows_it
         drafts: false,
         auth: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
         rail: false,
         changes: false,
@@ -203,6 +205,7 @@ async fn only_a_phone_that_reads_drafts_is_sent_them() {
         drafts: true,
         auth: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
         rail: false,
         changes: false,
@@ -275,6 +278,7 @@ async fn only_capable_phones_receive_roles_and_private_notes() {
             auth: false,
             roles: reads && matches!(picked, Change::Roles { .. }),
             private_notes: reads && matches!(picked, Change::PrivateNotes { .. }),
+            time_limits: false,
             rail: false,
             changes: false,
             view: View::Chat { pane: "p1".into() },
@@ -292,6 +296,48 @@ async fn only_capable_phones_receive_roles_and_private_notes() {
         };
         assert_eq!(changes[0].cursor.seq, held.seq + 1);
         assert_eq!(changes[0].change == picked, reads);
+        assert_eq!(matches!(changes[0].change, Change::Clients { .. }), !reads);
+        held = changes[0].cursor;
+    }
+}
+
+/// An app that cannot decode a time limit must not lose the chat to one.
+#[tokio::test]
+async fn only_a_phone_that_reads_time_limits_is_sent_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let cursor = Cursor::new_epoch();
+    let (mut session, burst) = linked(dir.path(), cursor).await;
+    let set = Change::TimeLimit {
+        limit: Some(sheprd_chat_protocol::time_limit::TimeLimit {
+            ends_ms: 9_000,
+            reached: false,
+        }),
+    };
+    let mut held = cursor;
+    for reads in [true, false] {
+        let subscribe = ClientMessage::Subscribe {
+            background: false,
+            drafts: false,
+            auth: false,
+            roles: false,
+            time_limits: reads,
+            private_notes: false,
+            rail: false,
+            changes: false,
+            view: View::Chat { pane: "p1".into() },
+            since: Some(held),
+            size: None,
+        };
+        session.send(subscribe).await;
+        assert!(matches!(
+            session.next().await,
+            ServerMessage::ChatResumed { .. }
+        ));
+        burst.send(vec![set.clone()]).unwrap();
+        let ServerMessage::ChatChanges { changes, .. } = session.next().await else {
+            panic!("not changes");
+        };
+        assert_eq!(changes[0].change == set, reads);
         assert_eq!(matches!(changes[0].change, Change::Clients { .. }), !reads);
         held = changes[0].cursor;
     }

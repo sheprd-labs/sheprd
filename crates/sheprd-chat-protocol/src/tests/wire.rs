@@ -16,6 +16,7 @@ fn messages_use_stable_tagged_json() {
         viewed: false,
         reports: false,
         roles: false,
+        time_limits: false,
         private_notes: false,
     };
     assert_eq!(
