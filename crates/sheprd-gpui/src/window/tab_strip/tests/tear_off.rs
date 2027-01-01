@@ -53,7 +53,9 @@ fn a_tab_dropped_outside_the_window_opens_in_a_new_one(cx: &mut TestAppContext) 
     assert_eq!(torn[0].pick, Pick::Herdr("c".into()));
     // The new window opens on the same display, carried as far as the tab.
     let (bounds, _) = torn[0].placement;
-    assert!(bounds.size.width >= px(640.) && bounds.size.height >= px(400.));
+    assert!(
+        bounds.get_bounds().size.width >= px(640.) && bounds.get_bounds().size.height >= px(400.)
+    );
     view.read_with(cx, |view, _| {
         assert!(view.tab_drag.is_none());
         // The daemon keeps every tab; nothing was moved or closed.

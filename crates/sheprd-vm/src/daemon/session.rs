@@ -6,7 +6,7 @@ use objc2_foundation::{NSDictionary, NSNumber, NSString, ns_string};
 
 /// Whether the screen is locked. A session that cannot be read counts as
 /// unlocked.
-pub(super) fn is_locked() -> bool {
+pub fn is_locked() -> bool {
     let Some(session) = CGSessionCopyCurrentDictionary() else {
         return false;
     };

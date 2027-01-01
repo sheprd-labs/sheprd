@@ -16,7 +16,7 @@ use crate::{
     log_window,
     menu::{WorkspaceAction, WorktreeShortcut},
     navigation::{NavigationTarget, OwnedNavigationTarget},
-    open_additional_window, state,
+    state,
 };
 use gpui::{Context, Window};
 use std::time::Duration;
@@ -387,7 +387,7 @@ impl SheprdWindow {
             }
             Command::NewWindow => {
                 // Another client of the same launch target, not another daemon.
-                open_additional_window(self.endpoints[0].connection.target.clone(), cx);
+                crate::app::new_window(self.endpoints[0].connection.target.clone(), cx);
                 return;
             }
             // A page has no panes, so either close closes its tab, as in

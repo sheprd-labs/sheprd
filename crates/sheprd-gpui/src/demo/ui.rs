@@ -4,7 +4,7 @@
 
 use crate::{
     i18n::{Localize, fl},
-    window::{Flash, main_window::MainWindow},
+    window::{Flash, flash_all},
 };
 use gpui::{prelude::*, *};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,14 +132,6 @@ fn preset_label(preset: sheprd_demo::Preset) -> String {
         sheprd_demo::Preset::Team => fl!("demo-preset-team-item"),
         sheprd_demo::Preset::Warrior => fl!("demo-preset-warrior-item"),
         sheprd_demo::Preset::Stress => fl!("demo-preset-stress-item"),
-    }
-}
-
-/// Shows `flash` in every main window.
-fn flash_all(flash: &Flash, cx: &mut App) {
-    for window in MainWindow::all(cx) {
-        let flash = flash.clone();
-        let _ = window.update(cx, |view, _, cx| view.show_flash(flash, cx));
     }
 }
 

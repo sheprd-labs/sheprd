@@ -228,6 +228,7 @@ impl Request {
             Self::Share(call) => call.op.wait_seconds(),
             Self::Work(call) => call.op.wait_seconds(),
             Self::Display(call) => call.op.wait_seconds(),
+            Self::Ui(call) => call.op.wait_seconds(),
             _ => 0,
         };
         wait.min(MAX_WAIT_SECONDS)

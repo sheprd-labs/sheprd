@@ -146,7 +146,7 @@ impl SheprdWindow {
         if let Some(result) = self.catalog.poll() {
             match result {
                 Ok(update) => {
-                    self.catalog.accept(&update);
+                    self.accept_catalog(&update, cx);
                     #[cfg(feature = "cloud")]
                     self.reconcile_devices(update.hosts, update.wsl, update.cloud, cx);
                     #[cfg(not(feature = "cloud"))]

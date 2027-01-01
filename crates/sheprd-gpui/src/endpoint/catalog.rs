@@ -5,10 +5,16 @@
 //! own list beside it, which upstream never reads.
 use super::{
     Endpoint, LOCAL, SAVED_PREFIX, WSL_PREFIX,
+    online::backend_host,
     routes::{HostRoutes, MergedProfile, dedup::GroupedHost},
 };
-use crate::{Error, Result, SheprdWindow, storage_warning::StorageFailure};
-use gpui::Context;
+use crate::{
+    Error, Result, SheprdWindow,
+    core_terminals::Host,
+    storage_warning::StorageFailure,
+    window_state::{Devices, WindowState},
+};
+use gpui::{Context, WindowId};
 #[cfg(test)]
 use sheprd_client::SavedHost;
 use sheprd_client::{ConnectTarget, WslHost};
@@ -16,6 +22,9 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+/// Marks the endpoint ID of one of the demo's other hosts.
+const DEMO_PREFIX: &str = "demo:";
 
 pub(crate) struct Catalog {
     development: Option<bool>,
@@ -30,6 +39,12 @@ pub(crate) struct Catalog {
     /// The storage failure last warned about. Loads retry every two seconds,
     /// so each distinct failure warns once until a load succeeds.
     last_failure: Option<StorageFailure>,
+    /// The window whose record keeps the choice; `None` when none does.
+    pub(super) window: Option<WindowId>,
+    /// The endpoint ID in that record, `LOCAL` included, until the first load
+    /// restores it. `None` when the window has none yet and so starts on the
+    /// device chosen last in any window.
+    recorded: Option<String>,
     /// Foreground push-wake shared by every Herdr 1 connection in this window.
     surface_wake: Option<crate::wake::WakeSender>,
 }
@@ -38,7 +53,7 @@ pub(super) struct CatalogUpdate {
     pub(super) hosts: Vec<GroupedHost>,
     pub(super) wsl: Vec<WslHost>,
     /// The endpoint ID the stored selection names, read only at startup.
-    selection: Option<Option<String>>,
+    pub(super) selection: Option<Option<String>>,
     /// The GUI's saved cloud devices, or `None` when that list could not be read.
     #[cfg(feature = "cloud")]
     pub(super) cloud: Option<Vec<crate::cloud::SavedDevice>>,
@@ -62,9 +77,34 @@ impl CatalogUpdate {
                     .then(|| format!("{SAVED_PREFIX}{}", group.canonical.id))
             });
         }
-        id.strip_prefix(WSL_PREFIX)
-            .filter(|distro| self.wsl.iter().any(|host| host.distro == *distro))
-            .map(|_| id.to_owned())
+        let offered = if let Some(distro) = id.strip_prefix(WSL_PREFIX) {
+            self.wsl.iter().any(|host| host.distro == distro)
+        } else if let Some(host) = id.strip_prefix(DEMO_PREFIX) {
+            crate::demo::remote_hosts().contains(&host)
+        } else {
+            self.offers_cloud(id)
+        };
+        offered.then(|| id.to_owned())
+    }
+
+    /// Whether `id` is a cloud device in use. A list that cannot be read now
+    /// drops none, as in [`SheprdWindow::reconcile_devices`].
+    #[cfg(feature = "cloud")]
+    fn offers_cloud(&self, id: &str) -> bool {
+        let Some(devices) = &self.cloud else {
+            let provider = id.split_once(':').map(|(provider, _)| provider);
+            return crate::cloud::CloudProvider::ALL
+                .iter()
+                .any(|known| Some(known.key()) == provider);
+        };
+        devices
+            .iter()
+            .any(|device| device.enabled && device.endpoint_id() == id)
+    }
+
+    #[cfg(not(feature = "cloud"))]
+    fn offers_cloud(&self, _: &str) -> bool {
+        false
     }
 }
 
@@ -150,7 +190,19 @@ impl Catalog {
             queued_write: None,
             writing: None,
             last_failure: None,
+            window: None,
+            recorded: None,
             surface_wake: None,
+        }
+    }
+
+    /// Keeps the choice in the record of `window` from now on, starting on the
+    /// one of `devices` this catalog lists. Call it before the first poll.
+    pub(crate) fn follow_record(&mut self, window: WindowId, devices: &Devices) {
+        // An explicit socket has no other devices, and leaves the record alone.
+        if let Some(development) = self.development {
+            self.window = Some(window);
+            self.recorded = devices.get(development).map(str::to_owned);
         }
     }
 
@@ -223,7 +275,10 @@ impl Catalog {
 
     pub(super) fn accept(&mut self, update: &CatalogUpdate) {
         if !self.initialized {
-            self.desired = update.selection.clone().flatten();
+            self.desired = match self.recorded.take() {
+                Some(id) => (id != LOCAL).then_some(id),
+                None => update.selection.clone().flatten(),
+            };
             self.restore_pending = self.desired.is_some();
             self.initialized = true;
         }
@@ -277,26 +332,107 @@ impl Catalog {
     }
 }
 
+fn herdr_1_connected(endpoint: &Endpoint) -> bool {
+    endpoint.connection.handle.is_some() && endpoint.live.status.is_connected()
+}
+
+/// Whether the device's Herdr 1 was tried and does not answer.
+fn lacks_herdr_1(endpoint: &Endpoint) -> bool {
+    !herdr_1_connected(endpoint)
+        && (endpoint.live.missing_installation || endpoint.outage().is_some())
+}
+
 impl SheprdWindow {
-    pub(super) fn restore_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.catalog.restore_pending {
-            return;
+    /// Takes over a load of the saved devices. A window without a device in
+    /// its record gets the one it starts on, so that a choice in another
+    /// window does not move it at the next start.
+    pub(super) fn accept_catalog(&mut self, update: &CatalogUpdate, cx: &mut Context<Self>) {
+        let unrecorded = !self.catalog.initialized && self.catalog.recorded.is_none();
+        self.catalog.accept(update);
+        if unrecorded {
+            self.record_device(cx);
         }
-        let Some(id) = self.catalog.desired.clone() else {
-            return;
-        };
-        if self.endpoints.iter().any(|endpoint| {
-            endpoint.id == id
-                && endpoint.enabled
-                && endpoint.connection.handle.is_some()
-                && endpoint.live.status.is_connected()
-                && endpoint.live.snapshot.is_some()
-        }) {
+    }
+
+    /// Makes `id` the device this window comes back to, and the one a new
+    /// window starts on when the shared choice can name it ([`store`]): an
+    /// SSH host or a WSL distribution, else Local.
+    pub(super) fn choose_endpoint(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.catalog.choose(id);
+        self.record_device(cx);
+    }
+
+    /// Only a choice is recorded: a fallback to Local, as the device is
+    /// offline or gone, leaves the record as it is.
+    fn record_device(&self, cx: &mut Context<Self>) {
+        if let Some(window) = self.catalog.window {
+            let device = self.catalog.desired.as_deref().unwrap_or(LOCAL);
+            let development = self.catalog.development.unwrap_or_default();
+            WindowState::set_device(window, development, device, cx);
+        }
+    }
+
+    pub(super) fn restore_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.awaited_device()
+            && self.can_come_back(index)
+        {
             // One handoff attempt: activation failure may fall back to Local,
             // but must neither overwrite the preference nor loop on every tick.
             self.catalog.restore_pending = false;
+            let id = self.endpoints[index].id.clone();
             self.switch_endpoint(&id, cx);
         }
+    }
+
+    /// The endpoint the window waits for since its start, to move to it.
+    fn awaited_device(&self) -> Option<usize> {
+        if !self.catalog.restore_pending {
+            return None;
+        }
+        let id = self.catalog.desired.as_ref()?;
+        let mut endpoints = self.endpoints.iter();
+        endpoints.position(|endpoint| endpoint.id == *id && endpoint.enabled)
+    }
+
+    /// The host of the device the window waits for, once its Herdr 1 is known
+    /// not to answer. Nothing else looks for another backend there while the
+    /// window is on Local, so the caller must, or the wait never ends.
+    pub(crate) fn awaited_host(&self) -> Option<Host> {
+        self.host_without_herdr_1(self.awaited_device()?)
+    }
+
+    /// The host of the shown remote device, while its Herdr 1 does not answer.
+    pub(crate) fn shown_host_without_herdr_1(&self) -> Option<Host> {
+        let shown = self.selected_endpoint;
+        let remote = self.endpoints[shown].connection.target.is_remote();
+        remote.then(|| self.host_without_herdr_1(shown))?
+    }
+
+    fn host_without_herdr_1(&self, index: usize) -> Option<Host> {
+        let endpoint = &self.endpoints[index];
+        if !endpoint.enabled || endpoint.suspended() || !lacks_herdr_1(endpoint) {
+            return None;
+        }
+        backend_host(endpoint)
+    }
+
+    /// Waits for the device `id`, as a window that was on it does at its start.
+    #[cfg(test)]
+    pub(crate) fn await_device_for_test(&mut self, id: &str) {
+        self.catalog.initialized = true;
+        self.catalog.desired = Some(id.to_owned());
+        self.catalog.restore_pending = true;
+    }
+
+    /// Whether the window can move to the device at `index` without a wait:
+    /// its Herdr 1 has said what it shows or, where that is known not to
+    /// answer, as on a device with only herdr-core, another backend does.
+    fn can_come_back(&self, index: usize) -> bool {
+        let endpoint = &self.endpoints[index];
+        if herdr_1_connected(endpoint) {
+            return endpoint.live.snapshot.is_some();
+        }
+        lacks_herdr_1(endpoint) && self.endpoint_online(index)
     }
 
     /// SSH hosts and WSL distributions only, keeping the current cloud
@@ -336,7 +472,7 @@ impl SheprdWindow {
         let mut devices = devices(hosts, wsl);
         // The demo's other hosts, which no file saves.
         devices.extend(crate::demo::remote_hosts().into_iter().map(|host| Device {
-            id: format!("demo:{host}"),
+            id: format!("{DEMO_PREFIX}{host}"),
             label: host.to_owned(),
             target: ConnectTarget::Demo {
                 host: host.to_owned(),

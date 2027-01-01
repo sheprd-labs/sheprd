@@ -146,3 +146,64 @@ fn cloud_devices_follow_ssh_hosts_and_survive_an_unreadable_list(cx: &mut gpui::
 
 mod storage_warning;
 mod wsl;
+
+#[test]
+fn a_record_wins_over_the_device_chosen_last_in_any_window() {
+    let shared = || CatalogUpdate {
+        hosts: vec![grouped("a", true), grouped("b", true)],
+        wsl: Vec::new(),
+        selection: Some(Some("ssh:b".into())),
+        #[cfg(feature = "cloud")]
+        cloud: None,
+    };
+    for (recorded, desired) in [
+        (Some("ssh:a"), Some("ssh:a")),
+        (Some(LOCAL), None),
+        (Some("ssh:gone"), None),
+        (Some("wsl:Gone"), None),
+        (Some("unknown:kind"), None),
+        (None, Some("ssh:b")),
+    ] {
+        let mut catalog = Catalog::new(&ConnectTarget::Local);
+        catalog.follow_record(WindowId::from(1), &Devices::normal(recorded));
+        catalog.accept(&shared());
+        assert_eq!(catalog.desired.as_deref(), desired, "{recorded:?}");
+        assert_eq!(catalog.restore_pending, desired.is_some());
+    }
+    // An explicit socket has no other devices to come back to.
+    let mut socket = Catalog::new(&ConnectTarget::Socket("/unused.sock".into()));
+    socket.follow_record(WindowId::from(1), &Devices::normal(Some("ssh:a")));
+    assert_eq!(socket.window, None);
+}
+
+#[cfg(feature = "coder")]
+#[test]
+fn a_cloud_device_comes_back_unless_it_is_gone_or_paused() {
+    let device = |enabled| crate::cloud::SavedDevice {
+        provider: crate::cloud::CloudProvider::Coder,
+        id: "one".into(),
+        label: "Coder".into(),
+        account: "https://coder.example.com".into(),
+        machine: "herdr".into(),
+        session: "default".into(),
+        enabled,
+    };
+    let id = device(true).endpoint_id();
+    for (cloud, waits) in [
+        (Some(vec![device(true)]), true),
+        // The list cannot be read right now.
+        (None, true),
+        (Some(vec![device(false)]), false),
+        (Some(Vec::new()), false),
+    ] {
+        let mut catalog = Catalog::new(&ConnectTarget::Local);
+        catalog.follow_record(WindowId::from(1), &Devices::normal(Some(&id)));
+        catalog.accept(&CatalogUpdate {
+            hosts: Vec::new(),
+            wsl: Vec::new(),
+            selection: Some(None),
+            cloud,
+        });
+        assert_eq!(catalog.restore_pending, waits);
+    }
+}

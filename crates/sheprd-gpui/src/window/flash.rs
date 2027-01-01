@@ -7,14 +7,14 @@
 //! stays until they close it or a newer flash takes its place.
 // i18n: migrated
 
-use super::SheprdWindow;
+use super::{SheprdWindow, main_window::MainWindow};
 use crate::{
     config::{ClipboardToastPosition, Theme, corners, mix},
     fonts::StyledFont,
     i18n::fl,
     motion::{self, ENTER, LEAVE},
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px, rgb, svg};
+use gpui::{AnyElement, App, Context, FontWeight, SharedString, div, prelude::*, px, rgb, svg};
 use std::time::{Duration, Instant};
 
 /// How long a brief flash stays up, matching herdr's own clipboard feedback.
@@ -210,6 +210,25 @@ impl Motion {
     fn clear_hover(&mut self) {
         self.hovered = false;
         self.paused_remaining = None;
+    }
+}
+
+/// Shows `flash` in every main window.
+pub(crate) fn flash_all(flash: &Flash, cx: &mut App) {
+    for window in MainWindow::all(cx) {
+        let flash = flash.clone();
+        let _ = window.update(cx, |view, _, cx| view.show_flash(flash, cx));
+    }
+}
+
+/// Retires the flash saying `text` in every main window that still shows it.
+pub(crate) fn dismiss_all(text: &str, cx: &mut App) {
+    for window in MainWindow::all(cx) {
+        let _ = window.update(cx, |view, _, cx| {
+            if view.flash.as_ref().is_some_and(|(up, _)| up.text == text) {
+                view.dismiss_flash(cx);
+            }
+        });
     }
 }
 

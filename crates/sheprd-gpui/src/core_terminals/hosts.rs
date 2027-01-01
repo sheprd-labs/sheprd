@@ -170,14 +170,16 @@ impl CoreTerminals {
 
     /// Whether `host`'s core is connected now.
     pub(crate) fn answers(&self, host: &Host) -> bool {
+        self.answers_without_tmux(host) || self.infos_of(host).is_some_and(Infos::tmux_available)
+    }
+
+    /// Whether another backend than tmux answers on `host` now.
+    pub(crate) fn answers_without_tmux(&self, host: &Host) -> bool {
         #[cfg(feature = "rex")]
         let rex = self.infos_of(host).is_some_and(Infos::rex_available);
         #[cfg(not(feature = "rex"))]
         let rex = false;
-        self.backend_of(host).is_some()
-            || self.sheprd_backend_of(host).is_some()
-            || self.infos_of(host).is_some_and(Infos::tmux_available)
-            || rex
+        self.backend_of(host).is_some() || self.sheprd_backend_of(host).is_some() || rex
     }
 
     /// What `host`'s backend last reported of `terminal`, while it answers. A
@@ -500,6 +502,7 @@ impl CoreTerminals {
         for host in self.hosts() {
             let poll_tmux = cfg!(feature = "tmux")
                 && ((host == Host::Local && tmux_preferred)
+                    || self.infos_of(&host).is_some_and(Infos::seeks_tmux)
                     || self.tabs.values().any(|shown| {
                         shown.host == host
                             && shown.panes.terminals().into_iter().any(TerminalId::is_tmux)
@@ -733,10 +736,34 @@ impl SheprdWindow {
         }
         // A host whose spaces hold Herdr 2 tabs is joined from the start, as
         // a Herdr 1 host connects, so it shows online with its load before
-        // one of its tabs is opened. A failed join waits its retry.
-        for host in self.saved_core_hosts(cx) {
+        // one of its tabs is opened. So is the host the window waits for to
+        // come back to, whose core nothing else asks for while the window is
+        // on Local. A failed join waits its retry.
+        let awaited = self.awaited_host();
+        for host in self.saved_core_hosts(cx).into_iter().chain(awaited.clone()) {
             if let Some(hub) = self.core_hub(&host) {
                 hub.connect(super::Start::Join);
+            }
+        }
+        // Its tmux is looked for too, as any backend may be the only one there,
+        // and still while the device is shown: it is online as long as its tmux
+        // answers, also with no tmux tab open. Where another backend answers,
+        // the device is online without that look.
+        // The device waited for and the shown one are two when a daemon's focus
+        // request moved the window meanwhile.
+        let sought: Vec<_> = [awaited, self.shown_host_without_herdr_1()]
+            .into_iter()
+            .flatten()
+            .filter(|host| !self.answers_beside_tmux(host))
+            .collect();
+        for host in &sought {
+            // The result needs an entry of the host, which this makes.
+            self.core_hub(host);
+        }
+        for host in self.core_terminals.hosts() {
+            let seek = sought.contains(&host);
+            if let Some(infos) = self.core_terminals.infos_of_mut(&host) {
+                infos.seek_tmux(seek);
             }
         }
         self.look_for_core_on_shown_host();
