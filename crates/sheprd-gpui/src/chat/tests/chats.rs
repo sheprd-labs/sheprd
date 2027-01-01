@@ -466,3 +466,94 @@ fn a_chat_in_the_background_dates_messages_again_after_a_reconnect() {
     assert_eq!(seen.at(EntryId(1)), None, "missed while away");
     assert!(seen.at(EntryId(2)).is_some(), "came live");
 }
+
+#[test]
+fn offscreen_moltis_child_completion_survives_resume_without_restarting_it() {
+    use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState};
+    let mut harness = Harness::new();
+    harness.reconcile(vec![target("p1", A)]);
+    let (mut stream, _) = harness.program.accept();
+    send(&mut stream, &welcome());
+    let mut message = snapshot(cursor(1, 0), vec![agent(1, "Started.")]);
+    if let ServerMessage::Snapshot { transcript, .. } = &mut message {
+        transcript.agent = "Moltis".into();
+    }
+    send(&mut stream, &message);
+    let mut job = Activity {
+        call_id: "background".into(),
+        detail: Some("Running · Sample model".into()),
+        finished_ms: None,
+        hidden_steps: vec![],
+        kind: ActivityKind::Subagent,
+        label: "Background · Check examples".into(),
+        started_ms: 1,
+        state: ActivityState::Running,
+        stoppable: true,
+    };
+    send(
+        &mut stream,
+        &change(
+            Change::Activity {
+                activity: job.clone(),
+            },
+            cursor(1, 1),
+        ),
+    );
+    let hidden_until = |h: &mut Harness, at, attached| {
+        wait_until(|| {
+            h.chats.poll(h.now, |_| false);
+            let pane = h.chats.pane("p1").unwrap();
+            pane.session.since() == Some(at) && pane.attached() == attached
+        });
+    };
+    hidden_until(&mut harness, cursor(1, 1), true);
+    drop(stream);
+    hidden_until(&mut harness, cursor(1, 1), false);
+    harness.later();
+    harness.reconcile(vec![target("p1", A)]);
+    let (mut stream, greeting) = harness.program.accept();
+    assert_eq!(greeting, hello(Some(cursor(1, 1))));
+    send(&mut stream, &welcome());
+    hidden_until(&mut harness, cursor(1, 1), true);
+    let pane = harness.chats.pane("p1").unwrap();
+    assert!(
+        !pane.can_stop_activity(&job),
+        "the greeting precedes missed changes"
+    );
+    let Some(ClientMessage::Command {
+        id,
+        command: Command::LoadOutline { .. },
+    }) = read(&mut stream)
+    else {
+        panic!("expected a catch-up request");
+    };
+    send(&mut stream, &ServerMessage::Ack { id, rejected: None });
+    harness.poll_until(|chats| chats.pane("p1").unwrap().can_stop_activity(&job));
+    job.state = ActivityState::Failed;
+    job.stoppable = false;
+    job.detail = Some("Interrupted".into());
+    job.finished_ms = Some(101);
+    send(
+        &mut stream,
+        &change(
+            Change::Activity {
+                activity: job.clone(),
+            },
+            cursor(1, 2),
+        ),
+    );
+    hidden_until(&mut harness, cursor(1, 2), true);
+    let pane = harness.chats.pane("p1").unwrap();
+    assert_eq!(
+        pane.stream_priority(),
+        sheprd_chat_protocol::mux::Priority::Background
+    );
+    assert_eq!(pane.session.transcript().running().total(), 0);
+    assert!(harness.chats.poll(harness.now, |_| true));
+    let pane = harness.chats.pane("p1").unwrap();
+    assert_eq!(
+        pane.stream_priority(),
+        sheprd_chat_protocol::mux::Priority::High
+    );
+    assert_eq!(pane.session.transcript().activities, vec![job]);
+}

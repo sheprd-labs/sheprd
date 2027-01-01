@@ -90,10 +90,11 @@ pub fn naming_agent(name: &str) -> Option<Agent> {
     })
 }
 
-/// Phone summaries try Codex for Codex chats and otherwise use Claude.
+/// Phone summaries try Codex for Codex chats and Claude for other
+/// external agents. Keep a Moltis chat bound to its chosen destination.
 pub fn summary_agent(name: &str) -> Agent {
     naming_agent(name)
-        .filter(|agent| *agent == Agent::Codex)
+        .filter(|agent| matches!(agent, Agent::Codex | Agent::Moltis))
         .unwrap_or(Agent::Claude)
 }
 
@@ -103,6 +104,13 @@ pub fn ask_summary(
     prompt: &str,
     cancelled: &AtomicBool,
 ) -> Result<String, Unanswered> {
+    // A summary request carries no Moltis profile or provider grant.
+    if agent == Agent::Moltis {
+        return Err(Unanswered {
+            agent,
+            error: Error::NoAgent,
+        });
+    }
     run_candidates(summary_candidates(agent), prompt, WAIT, cancelled)
 }
 

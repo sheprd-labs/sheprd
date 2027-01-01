@@ -27,9 +27,11 @@ fn every_supported_harness_projects_standard_shell_calls_and_status_only_results
                 kimi::normalize(&mut event);
                 event
             }
-            Agent::Claude | Agent::Codex | Agent::Pi => json!({"sessionUpdate":"tool_call",
+            Agent::Claude | Agent::Codex | Agent::Moltis | Agent::Pi => {
+                json!({"sessionUpdate":"tool_call",
                 "toolCallId":"run", "title":"`pwd`", "kind":"execute", "status":"in_progress",
-                "rawInput":{"command":"pwd"}}),
+                "rawInput":{"command":"pwd"}})
+            }
         };
         apply(&mut p, &mut t, start);
         let shell = t.activity("run").unwrap();

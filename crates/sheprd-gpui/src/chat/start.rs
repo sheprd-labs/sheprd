@@ -29,6 +29,31 @@ use std::{
 
 /// The environment variable the typed line runs the program from.
 pub(crate) const PROGRAM_ENV: &str = "HERDR_ACP";
+/// Profile managed by the desktop Models page, independent of the
+/// environment inherited from a parent shell or another app.
+pub(super) const PROFILE_ENV: &str = "SHEPRD_PROVIDER_PROFILE";
+pub(super) const PROFILE: &str = "sheprd";
+
+fn profile_assignment(agent: Agent) -> String {
+    if agent == Agent::Moltis {
+        format!("{PROFILE_ENV}={PROFILE} ")
+    } else {
+        String::new()
+    }
+}
+
+pub(super) fn launch_env(
+    agent: Agent,
+    extra: &BTreeMap<String, String>,
+) -> impl Iterator<Item = (&str, &str)> {
+    let moltis = agent == Agent::Moltis;
+    extra
+        .iter()
+        .filter(move |(key, _)| !moltis || !key.eq_ignore_ascii_case(PROFILE_ENV))
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .chain(moltis.then_some((PROFILE_ENV, PROFILE)))
+}
+
 /// The program's file name on this platform.
 const PROGRAM: &str = if cfg!(windows) {
     "herdr-acp.exe"
@@ -164,7 +189,9 @@ pub(crate) fn command_line(
     if cfg!(windows) {
         format!("& $env:{PROGRAM_ENV} {options}{agent}")
     } else {
-        format!(" sh -c 'exec \"${PROGRAM_ENV}\" {options}{agent}'")
+        // An interactive shell startup file may have changed the tab's env.
+        let profile = profile_assignment(agent);
+        format!(" sh -c '{profile}exec \"${PROGRAM_ENV}\" {options}{agent}'")
     }
 }
 
@@ -198,9 +225,9 @@ pub(crate) fn shell_words(
     env: &BTreeMap<String, String>,
 ) -> Option<Vec<String>> {
     let mut words = Vec::with_capacity(env.len() + 4);
-    if !env.is_empty() {
+    if agent == Agent::Moltis || !env.is_empty() {
         words.push("env".to_owned());
-        words.extend(env.iter().map(|(name, value)| format!("{name}={value}")));
+        words.extend(launch_env(agent, env).map(|(name, value)| format!("{name}={value}")));
     }
     words.push(program.to_str()?.to_owned());
     words.extend(choice.option().map(str::to_owned));
@@ -224,8 +251,9 @@ pub(crate) fn remote_command_line(
         "{}{agent}",
         brief.map_or_else(String::new, super::brief::Brief::remote_words)
     );
+    let profile = profile_assignment(agent);
     format!(
-        " env {}={} sh -c {}",
+        " env {profile}{}={} sh -c {}",
         sheprd_chat_protocol::PI_PROGRAM_ENV,
         pi_program.name(),
         sheprd_client::shell_quote(&super::remote_program_script(&args))
@@ -260,9 +288,8 @@ pub(crate) fn tab_params(
         "label": agent.display_name(),
         "focus": focus,
     });
-    let mut env: serde_json::Map<String, serde_json::Value> = extra
-        .iter()
-        .map(|(name, value)| (name.clone(), json!(value)))
+    let mut env: serde_json::Map<String, serde_json::Value> = launch_env(agent, extra)
+        .map(|(name, value)| (name.to_owned(), json!(value)))
         .collect();
     if let Some(program) = program {
         env.insert(PROGRAM_ENV.to_owned(), json!(program.to_string_lossy()));

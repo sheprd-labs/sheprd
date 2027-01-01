@@ -7,7 +7,7 @@ fn names_round_trip_and_are_unique() {
         assert_eq!(agent.to_string(), agent.name());
         assert!(!agent.display_name().is_empty());
         assert!(!agent.login_hint().is_empty());
-        assert!(!agent.candidates().is_empty());
+        assert_eq!(agent.candidates().is_empty(), *agent == Agent::Moltis);
     }
     let mut names: Vec<_> = Agent::ALL.iter().map(|agent| agent.name()).collect();
     names.sort_unstable();

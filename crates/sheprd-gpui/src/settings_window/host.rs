@@ -143,9 +143,8 @@ const HERE_ONLY: &[&str] = &[
 ];
 
 impl Section {
-    /// Whether the page only edits the settings files, so it can edit a
-    /// host's. The others show sign-ins, services, and devices of the
-    /// computer the app runs on.
+    /// Pages for a host's mirrored settings or an explicitly authorized
+    /// host service. Models requests never go through the mirror.
     pub(super) const fn for_hosts(self) -> bool {
         matches!(
             self,
@@ -157,6 +156,7 @@ impl Section {
                 | Self::StatusBar
                 | Self::Indicators
                 | Self::Chat
+                | Self::Models
                 | Self::Notifications
                 | Self::Sound
                 | Self::Labs
@@ -597,7 +597,11 @@ impl SettingsWindow {
                 .text_size(px(11.))
                 .line_height(px(15.))
                 .text_color(rgb(self.theme.subtext()))
-                .child(fl!("settings-place-note")),
+                .child(if self.section == Section::Models {
+                    fl!("settings-models-place-note")
+                } else {
+                    fl!("settings-place-note")
+                }),
         )
     }
 

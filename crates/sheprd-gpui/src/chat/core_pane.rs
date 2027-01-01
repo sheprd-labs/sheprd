@@ -141,10 +141,9 @@ pub(super) fn spawn(
     endpoint: &EndpointId,
     extra: &BTreeMap<String, String>,
 ) -> Spawn {
-    let mut env: Vec<(String, String)> = extra
-        .iter()
-        .filter(|(name, _)| name.as_str() != ENDPOINT_ENV && name.as_str() != PANE_ENV)
-        .map(|(name, value)| (name.clone(), value.clone()))
+    let mut env: Vec<(String, String)> = super::start::launch_env(agent, extra)
+        .filter(|(name, _)| *name != ENDPOINT_ENV && *name != PANE_ENV)
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     env.push((ENDPOINT_ENV.to_owned(), endpoint.to_string()));
     // A core started from a Herdr pane passes that pane on; the chat must

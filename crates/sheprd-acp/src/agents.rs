@@ -66,6 +66,8 @@ fn search_path_with(
 /// How an agent is reached.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Launch {
+    /// Private ACP mode of this executable.
+    Worker,
     /// The agent's own program, through a translator of its protocol
     /// ([`crate::claude`], [`crate::codex`], [`crate::pi`]).
     Native(PathBuf),
@@ -91,8 +93,10 @@ pub(crate) fn launch(
     {
         return Launch::Native(found);
     }
-    let (program, args) = command(agent, path);
-    Launch::Acp(program, args)
+    match command(agent, path) {
+        Some((program, args)) => Launch::Acp(program, args),
+        None => Launch::Worker,
+    }
 }
 
 /// The agent's own programs, most preferred first, for an agent
@@ -108,9 +112,21 @@ fn native(agent: Agent, pi_program: Option<PiProgram>) -> Option<Vec<&'static st
         | Agent::Copilot
         | Agent::Gemini
         | Agent::Kimi
+        | Agent::Moltis
         | Agent::Muse
         | Agent::Opencode => None,
     }
+}
+
+/// The host can withdraw Moltis between launches without removing profiles.
+pub(crate) fn require_moltis() -> Result<(), crate::cli::Error> {
+    if !cfg!(feature = "moltis") {
+        return Err(crate::cli::Error::MoltisDisabled);
+    }
+    if std::env::var_os("SHEPRD_DISABLE_MOLTIS").as_deref() == Some(OsStr::new("1")) {
+        return Err(crate::cli::Error::MoltisPaused);
+    }
+    Ok(())
 }
 
 /// The agents whose own program or ACP command is on `path`, in table
@@ -122,6 +138,9 @@ pub(crate) fn installed(path: Option<&OsStr>) -> Vec<Agent> {
         .iter()
         .copied()
         .filter(|agent| {
+            if *agent == Agent::Moltis {
+                return require_moltis().is_ok();
+            }
             if *agent == Agent::Antigravity {
                 return antigravity_program(path, home.as_deref()).is_some();
             }
@@ -140,8 +159,9 @@ pub(crate) fn installed(path: Option<&OsStr>) -> Vec<Agent> {
 
 /// The first of `agent`'s commands found on `path`, or the last one by name
 /// so that starting it fails with a message naming what to install.
-pub(crate) fn command(agent: Agent, path: Option<&OsStr>) -> (OsString, Vec<OsString>) {
+fn command(agent: Agent, path: Option<&OsStr>) -> Option<(OsString, Vec<OsString>)> {
     let candidates = agent.candidates();
+    let &(fallback, fallback_args) = candidates.last()?;
     let found = if agent == Agent::Antigravity {
         antigravity_program(path, std::env::home_dir().as_deref())
             .map(|found| (found, candidates[0].1))
@@ -152,12 +172,9 @@ pub(crate) fn command(agent: Agent, path: Option<&OsStr>) -> (OsString, Vec<OsSt
     };
     let (program, args) = match found {
         Some((found, args)) => (found.into_os_string(), args),
-        None => {
-            let (program, args) = candidates[candidates.len() - 1];
-            (OsString::from(program), args)
-        }
+        None => (OsString::from(fallback), fallback_args),
     };
-    (program, args.iter().map(OsString::from).collect())
+    Some((program, args.iter().map(OsString::from).collect()))
 }
 
 /// Looks `program` up in a `PATH`-style list of directories.

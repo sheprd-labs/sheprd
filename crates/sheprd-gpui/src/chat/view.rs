@@ -331,6 +331,7 @@ impl SheprdWindow {
     ) -> AnyElement {
         let bounds = place.bounds();
         let rail_shows = self.chat_rail_shows(chat, bounds);
+        let activity_visible = rail_shows && self.chat_rail_shows_activity(chat);
         let theme = &self.theme;
         let pane_id = chat.target.pane_id.clone();
         chat.text_geometry.begin_frame();
@@ -546,7 +547,7 @@ impl SheprdWindow {
                                 self.chat_column(self.render_tool_pane(chat, key, true, cx))
                             }))
                             .children(
-                                self.render_chat_working(chat, rail_shows, cx)
+                                self.render_chat_working(chat, activity_visible, cx)
                                     .map(|content| self.chat_column(content)),
                             )
                             .children(
@@ -554,7 +555,7 @@ impl SheprdWindow {
                                     .map(|content| self.chat_column(content)),
                             )
                             .children(
-                                self.render_chat_running_table(chat, rail_shows)
+                                self.render_chat_running_table(chat, activity_visible, cx)
                                     .map(|content| self.chat_column(content)),
                             )
                             .children(

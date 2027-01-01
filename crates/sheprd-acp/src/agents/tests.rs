@@ -21,11 +21,11 @@ fn the_direct_adapter_wins_over_npx() {
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), "npx");
     let path = dir.path().as_os_str();
-    let (program, args) = command(Agent::Claude, Some(path));
+    let (program, args) = command(Agent::Claude, Some(path)).unwrap();
     assert_eq!(program, dir.path().join("npx").into_os_string());
     assert_eq!(args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
     install(dir.path(), "claude-agent-acp");
-    let (program, args) = command(Agent::Claude, Some(path));
+    let (program, args) = command(Agent::Claude, Some(path)).unwrap();
     assert_eq!(
         program,
         dir.path().join("claude-agent-acp").into_os_string()
@@ -43,7 +43,7 @@ fn non_executable_files_are_not_programs() {
 
 #[test]
 fn a_missing_agent_is_named_by_its_last_candidate() {
-    let (program, args) = command(Agent::Opencode, None);
+    let (program, args) = command(Agent::Opencode, None).unwrap();
     assert_eq!(program, "opencode");
     assert_eq!(args, ["acp"]);
 }

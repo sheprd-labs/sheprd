@@ -216,8 +216,10 @@ impl Outbox {
 
     /// Queues one message as a line.
     pub(crate) fn send(&self, message: &Value) -> Result<()> {
-        let mut line = serde_json::to_vec(message).map_err(Error::Encode)?;
-        line.push(b'\n');
+        self.enqueue(line(message)?)
+    }
+
+    fn enqueue(&self, line: Vec<u8>) -> Result<()> {
         match self.0.try_send(line) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => Err(Error::AgentStalled),
@@ -225,13 +227,11 @@ impl Outbox {
     }
 
     pub(crate) fn request(&self, id: i64, method: &str, params: &impl Serialize) -> Result<()> {
-        let params = serde_json::to_value(params).map_err(Error::Encode)?;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        self.enqueue(request_line(id, method, params)?)
     }
 
     pub(crate) fn notify(&self, method: &str, params: &impl Serialize) -> Result<()> {
-        let params = serde_json::to_value(params).map_err(Error::Encode)?;
-        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+        self.enqueue(notify_line(method, params)?)
     }
 
     pub(crate) fn respond(
@@ -239,12 +239,36 @@ impl Outbox {
         id: &wire::RequestId,
         result: std::result::Result<Value, wire::Error>,
     ) -> Result<()> {
-        let message = match result {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-            Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
-        };
-        self.send(&message)
+        self.enqueue(response_line(id, result)?)
     }
+}
+
+// Both the nonblocking client and the built-in worker use the same wire format.
+fn line(message: &Value) -> Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(message).map_err(Error::Encode)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+pub(crate) fn request_line(id: i64, method: &str, params: &impl Serialize) -> Result<Vec<u8>> {
+    let params = serde_json::to_value(params).map_err(Error::Encode)?;
+    line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+}
+
+pub(crate) fn notify_line(method: &str, params: &impl Serialize) -> Result<Vec<u8>> {
+    let params = serde_json::to_value(params).map_err(Error::Encode)?;
+    line(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+}
+
+pub(crate) fn response_line(
+    id: &wire::RequestId,
+    result: std::result::Result<Value, wire::Error>,
+) -> Result<Vec<u8>> {
+    let message = match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+    };
+    line(&message)
 }
 
 #[cfg(test)]

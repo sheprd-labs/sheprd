@@ -85,7 +85,7 @@ local function activity_row(item, icon_name, running_word, read_only, labels)
 			})
 		)
 	end
-	local sub = if item.state == "running" then running_subtext(item) else nil
+	local sub = if item.state == "running" then running_subtext(item) else item.detail
 	if sub then
 		return ui.column({
 			gap = "none",

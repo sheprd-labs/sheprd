@@ -671,6 +671,7 @@ pub fn methods_for(agent: Agent) -> Vec<AuthOption> {
             description: Some("Opens Antigravity sign-in.".to_owned()),
             kind: AuthMethodKind::OAuth,
         }],
+        Agent::Moltis => Vec::new(),
         Agent::Muse => vec![
             AuthOption {
                 id: "oauth".to_owned(),

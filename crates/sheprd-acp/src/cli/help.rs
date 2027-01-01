@@ -34,6 +34,8 @@ Usage:
                         Push SHFM JPEG frames on stdout and read SHCF control on stdin.
   sheprd-acp display frame --target host[:ID]|android:SERIAL [--width W] [--quality Q] [--since HASH]
                         Capture one conditional scaled JPEG frame as JSON.
+  sheprd-acp providers --json
+                         Manage Models via private JSON lines on stdin/stdout (moltis builds).
   sheprd-acp agents [--json]
                          List the agents installed here (one per line, or JSON
                          with cached models, thinking levels, modes, and picks)
@@ -169,6 +171,8 @@ Agents:
   copilot    copilot --acp
   gemini     gemini --acp
   kimi       kimi acp
+  moltis     built-in worker (moltis builds, configure in Settings > Models)
+             Set SHEPRD_DISABLE_MOLTIS=1 on the host to hide it and block new starts.
   muse       muse acp
   opencode   opencode acp
   pi         pi-family --mode rpc: the one SHEPRD_PI_PROGRAM names

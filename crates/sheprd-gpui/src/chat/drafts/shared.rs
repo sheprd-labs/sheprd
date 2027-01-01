@@ -40,7 +40,7 @@ impl SheprdWindow {
             let Some(composer) = pane.composer.clone() else {
                 continue;
             };
-            if !pane.attached() {
+            if !pane.attached() || !pane.draft_matches_thread() {
                 continue;
             }
             let input = composer.read(cx);

@@ -16,6 +16,168 @@ sheprd-acp restore ENDPOINT  # recover the chat in its kept Herdr 2 shell
 
 `sheprd-acp --help` lists every option and key.
 
+## Compare harnesses
+
+On Linux, run `python3 scripts/eval_harness.py --helper target/debug/sheprd-acp`
+from the repository root. The [evaluation guide](../../scripts/harness_eval/README.md)
+covers the offline fixtures, opt-in graded tasks, resource measurements,
+usage accounting and baseline comparisons.
+
+## Built-in Moltis chat
+
+Build the helper with `cargo build --locked -p sheprd-acp --features moltis`.
+The workspace pins the shared Moonkit harness and providers to one Git revision.
+`sheprd-acp agents --json` lists `moltis` when this build supports it, even
+before setup. Connect a provider in Settings → Models, then start
+`sheprd-acp moltis`. The agent uses the same chat, permissions, cancellation
+and resume protocol as external ACP agents. No Moltis gateway is required.
+
+For a temporary rollback set `SHEPRD_DISABLE_MOLTIS=1` in the environment
+of the helper on the host that runs the chat. Restart the launcher or
+daemon if it inherited its environment earlier. Fresh helpers omit Moltis
+from inventory and refuse new chats, resumes, provider management and
+local model host startup. Existing processes keep running. Remove the
+variable and relaunch to use the same profiles and history again. This
+switch controls rollout, and anyone able to change the environment can
+override it. Set it separately on remote hosts.
+
+The host launches its own executable as a private ACP worker. A chat pins
+a provider-specific model choice and keeps continuation state in the user's
+private state directory. Changing the default affects new chats. A removed
+choice requires an explicit selection. Each tool requests one approval.
+File tools stay within the workspace. Set Tools to Off for a chat without
+tools.
+
+For a daemon-managed chat use `sheprd-acp new moltis`. SheprdBackend can
+create the same chat with `Agent::Moltis` and reattach through its thread
+ID. The daemon uses the Sheprd provider profile. A daemon restart reconnects
+to surviving workers. After a reboot, active Moltis chats with automatic
+recovery enabled reopen their saved session without waiting for the public
+network or issuing a new model request. Idle chats and chats waiting for
+approval reopen on demand. A failed resume keeps the original session
+available for retry. Review interrupted and queued prompts before sending
+them. Check the workspace for effects of an interrupted tool first.
+
+The daemon keeps SQLite in WAL mode with asynchronous commits
+(`synchronous=NORMAL`). It requests a passive checkpoint when it creates
+a Moltis chat and when the chat enters an approval wait. Ordinary turns
+and streamed text do not trigger these checkpoints. After an unexpected
+reboot, the daemon also checks the turn journal for interrupted work in
+chats still listed as idle. Recovered prompts stay held for review. A
+power cut can still lose recent changes.
+
+To test on Linux, run `python3 scripts/test-moltis-reboot.py
+target/debug/sheprd-acp`. The test changes boot identity in a private
+database and restarts isolated processes. It requires Bubblewrap.
+Repeat with `--provider-first` to disconnect the model server during
+streaming. The active and queued prompts should both stay held through
+the restart, with the partial reply visible once.
+
+Moltis lists the thread and sidebar tools from the same code as the
+built-in MCP servers. A session reuses complete listings while every
+server is an unopened built-in. It starts each server only on its first
+approved call in a turn and checks its tool list before dispatch. External
+servers still start for discovery. All server processes close after the turn.
+
+The worker can reuse its HTTP pool and converted tool definitions within a
+provider configuration. It resolves credentials and checks the provider
+revision on each turn. See the [offline comparison with Pi](../../scripts/harness_eval/README.md#compare-moltis-with-pi)
+for timing and process-tree resource measurements.
+
+On Linux, run `python3 scripts/test-moltis-backpressure.py target/debug/sheprd-acp`
+from the repository root to check a slow ACP reader. The loopback provider
+waits for delivery of the first fragment. The fixture pauses reads, checks
+every text and reasoning chunk in order, then repeats with cancellation
+while the output pipe is full. A final prompt checks recovery in the same
+session. The test uses an empty profile and no provider credentials.
+
+To compare resident memory on Linux, run
+`python3 scripts/bench_moltis_memory.py target/debug/sheprd-acp "$(command -v codex)" --chats 4`
+from the repository root with a native Codex binary, Python 3 and Bubblewrap.
+The benchmark uses disposable profiles and a loopback-only Responses
+server. It measures the whole process tree at startup, during a held
+stream, after each reply and with all four chats open. The comparison
+uses proportional set size (PSS) in MiB so each chat pays its share of
+mapped files. Anonymous PSS helps distinguish heap growth. These
+measurements exclude GUI processes and local inference weights.
+
+An approved `run_command` uses a disposable workspace copy with networking
+disabled. Hidden files, symlinks and common credential files are excluded.
+Review commands carefully. Other project files may still contain sensitive
+data, and the model receives command output. The copy is discarded when the
+command ends. Use the file tools for persistent changes. The isolated
+shell requires Linux x86-64 or arm64, Bubblewrap, user namespaces and
+seccomp. If isolation cannot start, the command fails without running on
+the host.
+
+Fallbacks are off by default. When a model has an ordered fallback list,
+the chat asks before using that list and shows every endpoint and model.
+Approving permits conversation history, attachments and tool data to go to
+those destinations. Denying ends the turn without sending the prompt. The
+approval survives resume. A changed list needs fresh approval, and a new
+account or endpoint invalidates its previous choice. Only the primary's
+direct list applies. A fallback can take over when a request could not
+be sent or was explicitly rejected, such as a rate limit. A timeout,
+lost connection after delivery or generic server failure can leave the
+outcome unknown. In that case the chat stops, even if no text arrived.
+Sending the request again may incur another charge. Once a model answers, that
+turn stays with it, including follow-up requests after tools. The chat
+shows which provider answered. Tool approvals remain separate.
+
+With tools enabled, `spawn_agent` asks before running a foreground subagent
+on the current endpoint and model. Review the task and supplied context.
+The child starts with those inputs and can ask to read, list or search
+workspace files. Each operation needs separate permission. Stop a child
+from its activity or cancel the parent to stop its foreground children. A turn allows
+four children in total and two at once. A child cannot delegate and has a
+two-minute limit, eight iterations and twelve tool calls.
+
+For work that should continue after the current turn, `spawn_background`
+asks you to approve one task on the displayed model and endpoint. It may
+incur charges. The worker sends the task and a fixed instruction, with
+no parent history, tools or fallback. Each task can run for two minutes
+and return up to 16 KiB. A chat runs up to two at once with at most four
+launches per turn. **Stop a background task separately** from its activity,
+even while the chat is idle. Cancelling the parent leaves launched tasks
+running. Closing the worker interrupts unfinished tasks. Resuming a chat
+never reruns them.
+
+Ask the same chat and model to use `spawn_list`, or give a `task_id` to
+`spawn_status`, `spawn_result` or `cancel_spawn`. Each requires manual
+approval. Approving `spawn_result` shares the answer as a tool result in
+the conversation. The worker keeps up to 32 private records per session
+and expires completed records after 24 hours on access. Background
+completion never triggers an automatic model call.
+
+Optional auxiliary models require a separate grant for each use, naming
+the model, destination and data to share. Compaction shares older text
+and tool exchanges. A vision model can describe the current images for a
+text-only model. The chat history then uses the descriptions. A title model
+receives up to 1,000 characters of the first assistant answer. Declining
+a title keeps the answer. Auxiliary calls have no tools or fallback, and
+local model chats cannot use network auxiliaries.
+
+Streaming defaults to SSE. Custom providers explicitly configured for the
+Responses API also support WebSocket and automatic transport selection.
+Clients should hide routing controls unless the provider snapshot advertises
+`supports_routing`.
+
+Run `python3 scripts/test-provider-login.py target/debug/sheprd-acp` from
+the repository root on Linux to exercise automatic and pasted Codex
+callbacks without an account. Bubblewrap isolates the listener from other
+sign-ins and external networks. Both profiles must reject crossed states,
+handle cancellation, release the callback port and keep empty settings.
+
+Apps use `sheprd-acp providers --json` over private pipes. Send one
+versioned [request](../sheprd-chat-protocol/src/providers.rs) as a JSON
+line on stdin and keep it open while reading progress and a final result
+or error on stdout. Closing stdin cancels pending work. Never log requests
+or sign-in events. The default profile is `sheprd`. Simple uses the
+`simple` request profile and sets `SHEPRD_PROVIDER_PROFILE=simple` for
+inventory and headless chat processes. Sheprd terminal and daemon chats
+pin the `sheprd` profile even when switching agents in a session that
+inherited a different value.
+
 ## Virtual pods
 
 Virtual pods are off by default. Enable **Settings → Labs → Virtual pods**

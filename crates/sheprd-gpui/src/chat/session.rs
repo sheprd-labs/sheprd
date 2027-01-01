@@ -5,6 +5,7 @@
 
 pub(super) mod first_prompt;
 mod idle;
+mod retry;
 mod revisions;
 
 use super::{Error, MAX_PENDING, Result};
@@ -38,11 +39,13 @@ const MAX_RECEIVED_MEDIA: usize = 64;
 /// refusal (such as hitting the server's per-second `MediaBudget`).
 const MEDIA_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
-/// A command sent and not yet acknowledged, resent on a new connection.
+/// A command sent and not yet acknowledged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pending {
     command: Command,
     id: CommandId,
+    /// The provider and its approvals belong to this connection.
+    bound: bool,
     /// Greeted connections it went out on.
     sends: u8,
 }
@@ -114,6 +117,8 @@ pub(crate) struct Session {
     pub(super) seen: super::times::Seen,
     /// Snapshots applied, so the view starts its list over after one.
     snapshots: u64,
+    /// A model selection is effective only once updated options arrive.
+    pub(super) options_revision: u64,
     /// Bumped only when the agent's visible title or live activity summary may
     /// have changed (not on streaming token appends or unrelated metadata).
     summary_revision: u64,
@@ -493,35 +498,6 @@ impl Session {
         keys
     }
 
-    /// The commands to send again on a new connection, in order. The
-    /// program acknowledges one it already ran without running it twice.
-    /// One that reached [`SENDS`] greeted connections, each of which ended
-    /// without an answer, is given up and shown as refused.
-    pub(crate) fn resend(&mut self) -> Vec<ClientMessage> {
-        let mut dropped = Vec::new();
-        self.pending.retain(|pending| {
-            if pending.sends < SENDS {
-                true
-            } else {
-                dropped.push(pending.id);
-                false
-            }
-        });
-        if !dropped.is_empty() {
-            self.rejection = Some(Rejection::Unsupported);
-            for id in dropped {
-                self.record_ack(id, Some(Rejection::Unsupported));
-            }
-        }
-        self.pending
-            .iter()
-            .map(|pending| ClientMessage::Command {
-                command: pending.command.clone(),
-                id: pending.id,
-            })
-            .collect()
-    }
-
     /// The last mode requested, until the program accepts or rejects it.
     pub(super) fn pending_mode(&self) -> Option<&str> {
         self.pending
@@ -551,9 +527,14 @@ impl Session {
         if self.pending.len() >= MAX_PENDING {
             return Err(Error::Busy);
         }
+        let bound = super::models::is_moltis(&self.transcript);
+        if bound && (!self.live() || !self.catch_up.current()) {
+            return Err(Error::NotAttached);
+        }
         let id = CommandId::random();
         self.rejection = None;
         self.pending.push(Pending {
+            bound,
             command: command.clone(),
             id,
             // Out now on a greeted connection, else with the next one's resends.
@@ -710,6 +691,7 @@ impl Session {
                 {
                     self.history_state = HistoryState::Available;
                 }
+                self.options_revision += 1;
                 self.cursor = Some(delta.cursor);
                 self.catch_up = super::catch_up::CatchUp::Current;
                 Ok(true)
@@ -761,6 +743,9 @@ impl Session {
                     }
                 }
                 self.cursor = Some(cursor);
+                if matches!(change, Change::Options { .. }) {
+                    self.options_revision += 1;
+                }
                 self.record_activity(&change);
                 let current = self.catch_up.current();
                 self.seen
@@ -798,7 +783,14 @@ impl Session {
             ServerMessage::Outline { id, turns, gap } => Ok(self.outline.receive(id, turns, gap)),
             ServerMessage::Ack { id, rejected } => {
                 if self.catch_up.answered(id) {
-                    return Ok(false);
+                    // Missed activity changes have arrived. Re-enable Stop
+                    // only for the jobs that are still live.
+                    return Ok(!self.transcript.read_only
+                        && self
+                            .transcript
+                            .activities
+                            .iter()
+                            .any(|activity| activity.is_running() && activity.stoppable));
                 }
                 // A previous-version host can decline the optional feature
                 // without showing a rejection for the user's last prompt.

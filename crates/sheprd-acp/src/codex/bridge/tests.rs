@@ -13,6 +13,7 @@ mod mcp_approval;
 mod slash;
 mod steering;
 mod turn_patch;
+mod usage;
 
 const THREAD: &str = "01a160d5-4de7-7262-b413-0ce5180918ce";
 
@@ -154,6 +155,11 @@ fn the_session_opens_with_codexs_presets_and_models() {
 
 #[test]
 fn a_loaded_session_resumes_its_thread() {
+    let mut bridge = resumed();
+    assert!(start_with_title(&mut bridge, "Follow up").is_empty());
+}
+
+fn resumed() -> Bridge {
     let mut bridge = Bridge::default();
     let start = bridge.start();
     let id = harness(&start[0])["id"].clone();
@@ -168,7 +174,7 @@ fn a_loaded_session_resumes_its_thread() {
     assert_eq!(resume["params"]["threadId"], THREAD);
     bridge.on_harness(&answer(&harness(&outs[1])["id"], models()));
     bridge.on_harness(&answer(&resume["id"], json!({"thread": {"id": THREAD}})));
-    assert!(start_with_title(&mut bridge, "Follow up").is_empty());
+    bridge
 }
 
 fn start_with_title(bridge: &mut Bridge, title: &str) -> Vec<Out> {

@@ -63,6 +63,7 @@ fn agent(options: &Options, cwd: &std::path::Path, servers: &[crate::mcp::Server
                 Some(cwd),
                 (options.gateway, servers),
                 options.pi_program,
+                options.headless,
             );
             built.start.args.extend(extra.iter().cloned());
             if let Some(name) = &options.name {
@@ -116,6 +117,7 @@ fn builtin(
     history_dir: Option<&std::path::Path>,
     (gateway, servers): (bool, &[crate::mcp::Server]),
     pi_program: Option<PiProgram>,
+    headless: bool,
 ) -> Agent {
     use crate::mcp::Given;
     let servers = &crate::mcp::with_gateway(gateway, servers, agent.name());
@@ -126,6 +128,18 @@ fn builtin(
     let selected = pi_program.or_else(crate::pi::selected);
     let (program, args, reach): (_, _, Box<dyn Reach>) =
         match crate::agents::launch(agent, Some(&path), adapter, selected) {
+            Launch::Worker => {
+                if !headless {
+                    env.push(("SHEPRD_PROVIDER_PROFILE", "sheprd"));
+                }
+                given = in_session(servers);
+                // Resolve at spawn so a failed current_exe cannot fall back to PATH.
+                (
+                    Default::default(),
+                    vec!["moltis-worker".into()],
+                    Box::new(Acp),
+                )
+            }
             Launch::Native(program) => {
                 let (args, reach, launched) = native(agent, load, servers);
                 if launched {
@@ -193,17 +207,21 @@ fn choices_from(
 /// reach the session through `inputs`, marked as this harness's. The agent
 /// is told the endpoint of `chat`, the chat it runs in, when it listens.
 fn start(
-    start: Start,
+    mut start: Start,
     cwd: &std::path::Path,
     inputs: &Sender<Input>,
     harness: HarnessId,
     chat: Option<&EndpointId>,
     sheprd: Option<&std::path::Path>,
 ) -> crate::Result<Started> {
+    if start.builtin == Some(crate::agents::Agent::Moltis) {
+        start.program = std::env::current_exe()?.into_os_string();
+    }
     let lock_env = crate::locks::child_env(sheprd);
     let signing_env = crate::signing::agent_env(cwd);
     let saved_auth_env = start
         .builtin
+        .filter(|agent| *agent != crate::agents::Agent::Moltis)
         .map(crate::agent_auth::saved_env)
         .unwrap_or_default();
     let mut env = start.env.clone();
@@ -368,6 +386,7 @@ pub(crate) fn run_owned(
     claimed: Option<crate::restore::core::Claimed>,
     options: Options,
 ) -> anyhow::Result<()> {
+    options.check_availability()?;
     crate::memory::bound();
     let cwd = match options.cwd.clone() {
         Some(cwd) => cwd,
@@ -859,6 +878,7 @@ pub(crate) fn run_owned(
                             None, // The live chat already has its transcript.
                             (options.gateway, &servers),
                             options.pi_program,
+                            options.headless,
                         );
                         next.start.args.extend(relaunch.args(agent));
                         match start(

@@ -8,6 +8,14 @@ use gpui::{Entity, EntityInputHandler, Modifiers, TestAppContext, VisualTestCont
 use sheprd_chat_protocol::{AuthMethodKind, AuthOption, AuthPrompt, AuthState, Command};
 use sheprd_client::ConnectTarget;
 
+#[cfg(unix)]
+mod live;
+mod reconnect;
+mod refresh;
+#[cfg(unix)]
+pub(crate) use live::verify_moltis_chat;
+pub(super) use refresh::moltis_models;
+
 fn needs(state: AuthState) -> ServerMessage {
     let ServerMessage::Snapshot {
         cursor,
@@ -246,5 +254,81 @@ fn an_unsent_message_waits_aside_while_the_sign_in_asks(cx: &mut TestAppContext)
     view.read_with(cx, |view, _| {
         let pane = view.chats.panes().next().unwrap();
         assert!(pane.error.is_none(), "nothing was cleared");
+    });
+}
+
+#[gpui::test]
+fn moltis_setup_keeps_the_draft_and_partial_replies_draw_before_idle(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = overlay::open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut transcript = Transcript::new(sheprd_chat_protocol::Agent::Moltis.display_name());
+    transcript.status = Status::Idle;
+    let mut stream = overlay::attach_with(
+        &view,
+        &program,
+        ServerMessage::Snapshot {
+            cursor: cursor(1, 0),
+            transcript: Box::new(transcript),
+        },
+        cx,
+    );
+    assert!(cx.debug_bounds("chat-setup-models").is_some());
+    type_in(&view, "unsent draft", cx);
+    let mut saved = sheprd_client::providers::Snapshot {
+        profile: "sheprd".into(),
+        ..Default::default()
+    };
+    view.update(cx, |window, cx| window.models_changed(None, &saved, cx));
+    overlay::poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-setup-models").is_some());
+    saved.default_choice = Some("chosen".into());
+    saved.providers.push(sheprd_client::providers::Provider {
+        enabled: true,
+        ready: true,
+        models: vec![sheprd_client::providers::Model {
+            choice: "chosen".into(),
+            enabled: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    view.update(cx, |window, cx| window.models_changed(None, &saved, cx));
+    overlay::poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-setup-models").is_none());
+    assert_eq!(composer_text(&view, cx), "unsent draft");
+    view.update(cx, |view, cx| view.send_chat_composer("w1:p1", cx));
+    assert!(
+        matches!(read(&mut stream), Some(ClientMessage::Command {command: Command::Prompt { text,.. },..}) if text=="unsent draft")
+    );
+    send(
+        &mut stream,
+        &change(
+            Change::Status {
+                status: Status::Working,
+            },
+            cursor(1, 1),
+        ),
+    );
+    send(
+        &mut stream,
+        &change(
+            Change::Push {
+                entry: agent(1, "Checking"),
+            },
+            cursor(1, 2),
+        ),
+    );
+    wait_until(|| {
+        overlay::poll(&view, &program, cx);
+        cx.debug_bounds("chat-prose").is_some()
+    });
+    send(&mut stream, &change(append(1, " now"), cursor(1, 3)));
+    wait_until(|| {
+        overlay::poll(&view, &program, cx);
+        view.read_with(cx, |view, _| {
+            let transcript = view.chats.pane("w1:p1").unwrap().session.transcript();
+            transcript.status == Status::Working
+                && transcript.entries.last() == Some(&agent(1, "Checking now"))
+        })
     });
 }

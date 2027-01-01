@@ -46,6 +46,8 @@ pub(super) struct Snapshot {
     pub active: Option<Saved>,
     pub waiting: Vec<Saved>,
     pub accepted: VecDeque<CommandId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<super::drafts::Shared>,
 }
 
 impl Snapshot {
@@ -86,6 +88,7 @@ pub(super) trait TurnStore {
     fn replace(&self, next: &Snapshot) -> Result<(), Error>;
 }
 
+#[derive(Clone)]
 pub(super) struct FileStore {
     pub dir: PathBuf,
     pub thread: ThreadId,

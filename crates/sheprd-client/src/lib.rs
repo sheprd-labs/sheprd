@@ -46,6 +46,7 @@ pub mod private_endpoint;
 pub mod private_file;
 mod process;
 pub mod prompts;
+pub mod providers;
 mod queue;
 pub mod relay_host;
 mod remote_host;

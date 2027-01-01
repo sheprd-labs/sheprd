@@ -107,6 +107,11 @@ fn open_on_disk_enables_wal_and_rejects_newer_schema() {
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     assert!(mode.eq_ignore_ascii_case("wal"));
+    let synchronous: i64 = store
+        .connection
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 1, "use NORMAL to avoid a sync per WAL commit");
 
     let boot = BootId::new("boot-1").unwrap();
     store.set_boot_id(&boot).unwrap();

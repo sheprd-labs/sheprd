@@ -205,8 +205,12 @@ fn remote_key_script_uses_the_hosts_config_root() -> Result<(), Box<dyn std::err
 }
 
 #[test]
-fn every_builtin_agent_has_at_least_one_auth_method() {
+fn only_external_agents_have_cli_auth_methods() {
     for agent in Agent::ALL {
+        if *agent == Agent::Moltis {
+            assert!(methods_for(*agent).is_empty());
+            continue;
+        }
         assert!(
             !methods_for(*agent).is_empty(),
             "agent {} missing auth methods",

@@ -38,6 +38,7 @@ fn cli_reports_only_public_turn_metadata() {
         }),
         accepted: VecDeque::from([id]),
         waiting: vec![],
+        draft: None,
     };
     assert_eq!(
         summary(&state),

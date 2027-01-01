@@ -43,6 +43,7 @@ mod list;
 mod long_form;
 pub(crate) mod main_ci;
 pub(crate) mod message;
+pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod next_steps;
 #[cfg(feature = "mockup")]
@@ -96,6 +97,7 @@ pub(crate) mod view;
 pub(crate) mod visual;
 pub(crate) mod widgets;
 mod window;
+pub(crate) use window::sign_in::device_code;
 pub(crate) use window::space_title::first_prompt_label;
 
 pub(crate) use auto_convert::Typed;
@@ -460,3 +462,5 @@ pub(crate) fn remote_interactive_program_script(args: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+#[cfg(all(test, unix))]
+pub(crate) use tests::verify_moltis_chat;

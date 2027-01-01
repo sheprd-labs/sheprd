@@ -105,6 +105,8 @@ pub(crate) struct ChatPane {
     /// The version of the kept draft this composer restored or last wrote,
     /// the only one it may clear (`super::drafts`).
     pub(crate) draft_seen: super::drafts::Seen,
+    /// Stable local Moltis identity, bound only after live session confirmation.
+    pub(super) draft_thread: Option<super::drafts::Binding>,
     /// The composer's share of the draft the chat's program keeps.
     pub(crate) shared_draft: super::drafts::shared::SharedDraft,
     /// The message effects met and playing.
@@ -321,6 +323,7 @@ impl ChatPane {
             dialed: None,
             dictation: Default::default(),
             draft_seen: None,
+            draft_thread: None,
             shared_draft: Default::default(),
             effects: Default::default(),
             error: None,
@@ -434,23 +437,20 @@ impl ChatPane {
         self.generation
     }
 
-    /// Queues `command` for the program and returns its correlation id. It
-    /// waits for its acknowledgement either way, so a command sent while
-    /// reconnecting goes out with the next connection.
+    /// The delivery policy is recorded alongside the command, before the
+    /// link can detach or switch agents.
     pub(crate) fn send(&mut self, command: Command) -> Result<sheprd_chat_protocol::CommandId> {
-        let command = self.with_space(command);
-        let message = self.session.submit(command)?;
+        let message = self.session.submit(self.with_space(command))?;
         let ClientMessage::Command { id, .. } = &message else {
             return Err(Error::NotAttached);
         };
         let id = *id;
-        let Some((_, link)) = &self.link else {
-            return Ok(id);
-        };
-        match link.send(message) {
-            Err(Error::NotAttached) | Ok(()) => Ok(id),
-            Err(error) => Err(error),
-        }
+        let delivery = self
+            .link
+            .as_ref()
+            .ok_or(Error::NotAttached)
+            .and_then(|(_, link)| link.send(message));
+        self.session.delivery(id, delivery)
     }
 
     pub(super) fn start(

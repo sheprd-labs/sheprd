@@ -38,6 +38,21 @@ impl<R: FnMut(Update)> Session<R> {
                 if self.thread.replaying() || (!self.ready && self.idle.waking.is_some()) => {}
             Inbound::Notification { method, params } => match method.as_str() {
                 "session/update" => self.session_update(params),
+                // A stopped child can withdraw its outstanding permission
+                // while the parent and its siblings are still working.
+                "$/cancel_request" if self.config.harness == Some(Agent::Moltis) => {
+                    let Ok(cancel) =
+                        serde_json::from_value::<wire::CancelRequestNotification>(params)
+                    else {
+                        return;
+                    };
+                    let pending = self.asked.iter().find_map(|(&id, asked)| {
+                        (asked.request == cancel.request_id).then_some(id)
+                    });
+                    if let Some(id) = pending {
+                        self.resolve(id, None);
+                    }
+                }
                 "sheprd/codexLimit"
                     if self.config.harness == Some(Agent::Codex) && self.turn.is_none() =>
                 {
@@ -401,6 +416,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         (self.report)(Update::Opened(id.0.to_string()));
         self.keep_opened(id.0.as_ref());
+        self.recover_draft(loaded);
         let continued = self.continued(loaded);
         self.emit(Change::Session {
             session: Some(sheprd_chat_protocol::SessionInfo {
@@ -782,6 +798,15 @@ impl<R: FnMut(Update)> Session<R> {
         self.watchdog.clear();
         // Capture unresolved questions before the normal end-of-turn cleanup.
         let quota = self.quota_failure(result.as_ref().err());
+        // During shutdown the provider can disappear before the daemon.
+        // Advancing the queue would overwrite the interrupted reply.
+        let interrupted = self.config.harness == Some(Agent::Moltis)
+            && result.as_ref().is_err_and(|error| {
+                error
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| data["sheprd_moltis_interrupted"] == true)
+            });
         self.resolve_all();
         self.end_agent_text();
         self.projector.close();
@@ -893,7 +918,14 @@ impl<R: FnMut(Update)> Session<R> {
         if let Some(job) = arrived {
             self.finish_arrival(job);
         }
-        self.finish_dispatch();
+        if interrupted {
+            self.budget.plan.sending.clear();
+            if !self.interrupt_dispatch() {
+                self.hold_queue();
+            }
+        } else {
+            self.finish_dispatch();
+        }
         self.turn_ended_steering();
         if let Some(failure) = quota {
             // Queue changes wake the inbox. Publish the limit last so it
@@ -901,7 +933,7 @@ impl<R: FnMut(Update)> Session<R> {
             self.hold_queue();
             self.record_quota_failure(failure);
         }
-        if self.run_pending_switch(end == TurnEnd::Cancelled) || quota.is_some() {
+        if self.run_pending_switch(end == TurnEnd::Cancelled) || quota.is_some() || interrupted {
             return;
         }
         self.next_queued();

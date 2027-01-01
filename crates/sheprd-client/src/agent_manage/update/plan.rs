@@ -67,6 +67,7 @@ pub fn binary_name(agent: Agent) -> &'static str {
         Agent::Copilot => "copilot",
         Agent::Gemini => "gemini",
         Agent::Kimi => "kimi",
+        Agent::Moltis => "sheprd-acp",
         Agent::Muse => "muse",
         Agent::Opencode => "opencode",
         Agent::Pi => "pi",
@@ -82,7 +83,7 @@ pub fn npm_package(agent: Agent) -> Option<&'static str> {
         Agent::Gemini => Some("@google/gemini-cli"),
         Agent::Opencode => Some("opencode-ai"),
         Agent::Pi => Some("@mariozechner/pi-coding-agent"),
-        Agent::Antigravity | Agent::Kimi | Agent::Muse => None,
+        Agent::Antigravity | Agent::Kimi | Agent::Moltis | Agent::Muse => None,
     }
 }
 
@@ -94,7 +95,7 @@ fn self_update_args(agent: Agent) -> Option<&'static [&'static str]> {
         }
         Agent::Opencode => Some(&["upgrade"]),
         Agent::Pi => Some(&["update", "--self"]),
-        Agent::Gemini | Agent::Kimi => None,
+        Agent::Gemini | Agent::Kimi | Agent::Moltis => None,
     }
 }
 
@@ -131,6 +132,9 @@ pub fn find_agent_binary(
     path: Option<&OsStr>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
+    if agent == Agent::Moltis {
+        return None;
+    }
     let path = path?;
     if agent == Agent::Antigravity {
         let directories: Vec<PathBuf> = std::env::split_paths(path).collect();

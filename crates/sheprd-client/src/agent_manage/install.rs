@@ -292,7 +292,7 @@ if ! command -v agy >/dev/null 2>&1; then
 fi
 "#
         }
-        Agent::Muse => return None,
+        Agent::Moltis | Agent::Muse => return None,
     };
 
     Some(format!("{preamble}{body}"))
@@ -329,7 +329,7 @@ pub fn install_agent_local(
             Agent::Gemini => &["@google/gemini-cli@0.72.0"],
             Agent::Pi => &["@mariozechner/pi-coding-agent@0.73.1", "pi-acp@0.0.35"],
             Agent::Opencode => &["opencode-ai@1.19.6"],
-            Agent::Claude | Agent::Kimi | Agent::Antigravity | Agent::Muse => {
+            Agent::Claude | Agent::Kimi | Agent::Antigravity | Agent::Moltis | Agent::Muse => {
                 return Err(Error::CannotInstall(agent.name()));
             }
         };

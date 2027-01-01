@@ -237,12 +237,29 @@ fn lists_host<'a>(name: &str, files: impl IntoIterator<Item = &'a PathBuf>) -> R
 pub fn known_host_keys(target: &str) -> Result<Vec<String>> {
     validate_target(target)?;
     strictly_checked(target)?;
-    let known = known_hosts(target)?;
+    keys_from_files(&known_hosts(target)?, || false)
+}
+
+/// Bind the destination and its accepted keys to the very same ssh -G
+/// output, even if the user's aliases change between operations.
+pub(super) fn checked_destination(
+    target: &str,
+    config: &[u8],
+    cancelled: impl Fn() -> bool,
+) -> Result<(super::Destination, Vec<String>)> {
+    strictly_checked(target)?;
+    let destination = super::parse_destination(config).ok_or(crate::Error::RemoteOutput)?;
+    let known = parse_known_hosts(config).ok_or(Error::KnownHostsUnavailable)?;
+    let keys = keys_from_files(&known, cancelled)?;
+    Ok((destination, keys))
+}
+
+fn keys_from_files(known: &KnownHosts, cancelled: impl Fn() -> bool) -> Result<Vec<String>> {
     let (mut keys, mut revoked) = (Vec::new(), Vec::new());
     for file in known.files().filter(|file| file.is_file()) {
         let mut command = crate::environment::command("ssh-keygen");
         command.args(["-F", &known.name, "-f"]).arg(file);
-        let (status, output) = super::run(&mut command, Duration::from_secs(5), || false)?;
+        let (status, output) = super::run(&mut command, Duration::from_secs(5), &cancelled)?;
         match status.code() {
             Some(0) => {
                 let found = found_keys(&output);

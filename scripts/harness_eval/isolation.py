@@ -1,0 +1,109 @@
+"""Keep each attempt separate from personal agents, services, accounts and files."""
+from contextlib import nullcontext
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from . import extra
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+
+
+def catalog():
+    """Read the protocol's agent names and local (never npx) command candidates."""
+    source = SCRIPTS.parent / "crates/sheprd-chat-protocol/src/agents.rs"
+    table = source.read_text().split("agents! {", 1)[1].split("\n}", 1)[0]
+    result = {}
+    for line in table.splitlines():
+        if "=>" not in line:
+            continue
+        name = line.split('"')[1]
+        candidates = re.findall(r'\("([^"]+)"', line.split(", [", 1)[1])
+        native = [name] if name in ("claude", "codex", "pi") else []
+        result[name] = native + [cmd for cmd in candidates if cmd != "npx"]
+    if not result:
+        raise ValueError("Cannot read the chat protocol catalog")
+    return result
+
+
+def executable(programs):
+    for program in programs:
+        binary = shutil.which(program)
+        if binary:
+            return Path(binary).absolute()
+    return None
+
+
+def installed(helper):
+    with tempfile.TemporaryDirectory() as root:
+        proc = subprocess.run([helper, "agents", "--json"], cwd=root,
+                              env={"PATH": os.environ["PATH"], "HOME": root},
+                              capture_output=True, timeout=10, check=True)
+    return {item["agent"] for item in json.loads(proc.stdout)["agents"]}
+
+
+def bindings(agent, program):
+    if not program:
+        return []
+    if agent in extra.AGENTS and program.name == agent:
+        return extra.mounts(agent, program)
+    return [(program, "/bench/bin/" + program.name)]
+
+
+def snapshot(source, directory):
+    """New inode so unrelated running agents do not lower the measured PSS."""
+    target = Path(directory) / str(len(list(Path(directory).iterdir())))
+    shutil.copy(source, target)
+    digest = hashlib.sha256()
+    with target.open("rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return target, digest.hexdigest()[:16]
+
+
+def sandbox(mounts, live, scratch=None):
+    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+           "--proc", "/proc", "--dev", "/dev", "--chdir", "/bench"]
+    if scratch:
+        cmd.extend(["--bind", str(scratch), "/tmp"])
+    else:
+        cmd.extend(["--tmpfs", "/tmp"])
+    if live:
+        cmd.append("--share-net")
+    files = ["/usr", "/bin", "/lib", "/lib64", "/etc/ssl", "/etc/passwd"]
+    if live:
+        files.extend(["/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf"])
+    for name in files:
+        if Path(name).exists():
+            cmd.extend(["--ro-bind", name, name])
+    for name in ("harness_eval", "bench_moltis_memory.py"):
+        cmd.extend(["--ro-bind", str(SCRIPTS / name), "/bench/" + name])
+    for source, target in mounts:
+        cmd.extend(["--ro-bind", str(source), target])
+    cmd.extend(["--symlink", "bin/sheprd-acp", "/bench/sheprd-acp"])
+    return cmd + ["/usr/bin/python3", "-B", "-c", "from harness_eval.runner import main; main()"]
+
+
+def attempt(args, agent, task, mounts):
+    options = dict(live=args.live, timeout=args.timeout, model=args.model,
+                   allow_task_files=args.allow_task_files,
+                   reasoning=args.reasoning, live_env=bool(args.live_env),
+                   live_home=bool(args.live_home))
+    payload = json.dumps([options, agent, task], default=str)
+    try:
+        with (tempfile.TemporaryDirectory() if args.disk else nullcontext()) as scratch:
+            proc = subprocess.run(sandbox(mounts, args.live, scratch), input=payload,
+                                  env={"PATH": "/bench/bin:/usr/bin:/bin"}, text=True,
+                                  capture_output=True, timeout=args.timeout + 10)
+        if proc.returncode == 0:
+            return json.loads(proc.stdout)
+    except subprocess.TimeoutExpired:
+        return dict(status="fail", reason="sandbox timeout")
+    except json.JSONDecodeError:
+        pass
+    return dict(status="fail", reason="sandbox or helper setup failed")

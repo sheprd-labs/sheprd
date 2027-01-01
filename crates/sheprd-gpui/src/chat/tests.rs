@@ -120,6 +120,8 @@ mod shared_drafts;
 mod shortcut_marks;
 mod shortcuts;
 mod sign_in;
+#[cfg(unix)]
+pub(crate) use sign_in::verify_moltis_chat;
 mod slash_menu;
 mod space_title;
 mod start;
@@ -222,6 +224,7 @@ fn append(id: u64, text: &str) -> Change {
 }
 
 /// Polls until `done` holds, at most [`WAIT`].
+#[track_caller]
 fn wait_until(mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
     while !done() {

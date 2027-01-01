@@ -13,6 +13,7 @@ mod labs;
 mod language;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(in crate::settings_window) mod machines;
+pub(in crate::settings_window) mod models;
 pub(in crate::settings_window) mod notifications;
 pub(in crate::settings_window) mod remote_control;
 pub(in crate::settings_window) mod roles;

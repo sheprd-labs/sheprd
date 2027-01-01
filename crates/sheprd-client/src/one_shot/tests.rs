@@ -119,6 +119,13 @@ fn claude_answers_for_agents_that_cannot_run_alone_and_backs_codex() {
         ]
     );
     for agent in Agent::ALL.iter().copied() {
+        if agent == Agent::Moltis {
+            assert_eq!(summary_agent(agent.display_name()), agent);
+            let failure = ask_summary(agent, "private", &AtomicBool::new(false)).unwrap_err();
+            assert_eq!(failure.agent, agent);
+            assert!(matches!(failure.error, Error::NoAgent));
+            continue;
+        }
         if agent != Agent::Codex {
             assert_eq!(programs(agent), [(Agent::Claude, "claude".into())]);
         }

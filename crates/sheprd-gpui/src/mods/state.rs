@@ -11,7 +11,7 @@ use crate::{
         chats::ChatPane,
         rail_folds::RailSection,
         view::rail::{
-            activity::{Group, elapsed, running_detail},
+            activity::{Group, elapsed, ended_detail, running_detail},
             short_path,
         },
     },
@@ -178,7 +178,7 @@ impl SheprdWindow {
                 .into_iter()
                 .chain(group.ended)
                 .take(MAX_CHAT_ITEMS)
-                .map(|item| chat_activity(item, transcript, now_ms))
+                .map(|item| chat_activity(item, chat, now_ms))
                 .collect();
             (items, summary, ended_label, more_label)
         };
@@ -425,20 +425,18 @@ fn more_label(count: usize) -> String {
     }
 }
 
-fn chat_activity(
-    activity: &Activity,
-    transcript: &sheprd_chat_protocol::Transcript,
-    now_ms: u64,
-) -> ChatActivity {
+fn chat_activity(activity: &Activity, chat: &ChatPane, now_ms: u64) -> ChatActivity {
+    let transcript = chat.session.transcript();
     let label = safe_text(&activity.label, 200);
     let stop_label = fl!("chat-rail-stop", what = label.as_str());
     ChatActivity {
         call_id: activity.call_id.clone(),
         label,
-        detail: activity
-            .is_running()
-            .then(|| running_detail(activity, transcript))
-            .flatten(),
+        detail: if activity.is_running() {
+            running_detail(activity, transcript)
+        } else {
+            ended_detail(activity)
+        },
         state: match activity.state {
             ActivityState::Running => ChatActivityState::Running,
             ActivityState::Finished => ChatActivityState::Finished,
@@ -446,7 +444,7 @@ fn chat_activity(
             ActivityState::Killed => ChatActivityState::Killed,
         },
         elapsed: elapsed(activity, now_ms),
-        stoppable: activity.stoppable,
+        stoppable: chat.can_stop_activity(activity),
         stop_label,
     }
 }

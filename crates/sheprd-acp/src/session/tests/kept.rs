@@ -11,6 +11,8 @@ use crate::session::tests::*;
 
 mod budget;
 mod continuation;
+#[cfg(feature = "moltis")]
+mod drafts;
 mod durable;
 mod shelf;
 mod space_title;

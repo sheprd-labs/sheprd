@@ -4,7 +4,7 @@
 //! Shells outlive turns, so the row stays while anything still runs after
 //! the agent goes idle, and clears once everything is done.
 
-use super::layout::Look;
+use super::{layout::Look, rail::activity::elapsed};
 use crate::{SheprdWindow, chat::chats::ChatPane, i18n::fl, motion};
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, Transcript};
@@ -12,72 +12,40 @@ use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, Transcript};
 /// Rows the table shows before it scrolls.
 const ROWS: usize = 8;
 
-/// What runs beside the conversation, while anything does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Running {
-    /// What still runs, such as "2 sub-agents · 1 background shell".
-    pub(crate) summary: String,
-    /// Every activity the transcript keeps: what runs first, in the order it
-    /// started, then what ended, most recent first.
-    pub(crate) rows: Vec<RunningRow>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RunningRow {
-    pub(crate) detail: Option<String>,
-    /// How long it has run, or ran.
-    pub(crate) elapsed: String,
-    pub(crate) kind: ActivityKind,
-    pub(crate) label: String,
-    pub(crate) state: ActivityState,
-}
-
-impl Running {
-    /// What `transcript` has running at `now_ms`, or `None` once nothing
-    /// does.
-    pub(crate) fn of(transcript: &Transcript, now_ms: u64) -> Option<Self> {
-        let running = transcript.running();
-        if running.total() == 0 {
-            return None;
-        }
-        let summary = [
-            (running.subagents > 0)
-                .then(|| fl!("chat-running-subagents", count = running.subagents)),
-            (running.shells > 0).then(|| fl!("chat-running-shells", count = running.shells)),
-            (running.monitors > 0).then(|| fl!("chat-running-monitors", count = running.monitors)),
-            (running.other > 0).then(|| fl!("chat-running-tasks", count = running.other)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-        let row = |activity: &Activity| RunningRow {
-            detail: activity.detail.clone(),
-            elapsed: crate::chat::text::duration(
-                activity
-                    .finished_ms
-                    .unwrap_or(now_ms)
-                    .saturating_sub(activity.started_ms),
-            ),
-            kind: activity.kind,
-            label: activity.label.clone(),
-            state: activity.state,
-        };
-        let mut ended: Vec<&Activity> = transcript
-            .activities
-            .iter()
-            .filter(|activity| !activity.is_running())
-            .collect();
-        ended.sort_by_key(|activity| std::cmp::Reverse(activity.finished_ms));
-        let rows = transcript
-            .activities
-            .iter()
-            .filter(|activity| activity.is_running())
-            .chain(ended)
-            .map(row)
-            .collect();
-        Some(Self { summary, rows })
+/// The working row needs only counts, even for a long list of finished jobs.
+fn summary(transcript: &Transcript) -> Option<String> {
+    let running = transcript.running();
+    if running.total() == 0 {
+        return None;
     }
+    let summary = [
+        (running.subagents > 0).then(|| fl!("chat-running-subagents", count = running.subagents)),
+        (running.shells > 0).then(|| fl!("chat-running-shells", count = running.shells)),
+        (running.monitors > 0).then(|| fl!("chat-running-monitors", count = running.monitors)),
+        (running.other > 0).then(|| fl!("chat-running-tasks", count = running.other)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" \u{b7} ");
+    Some(summary)
+}
+
+/// Keep each row tied to its activity, even as newly finished jobs change
+/// the order. The launching tool can finish before a background job does.
+fn rows(transcript: &Transcript) -> Vec<&Activity> {
+    let mut ended: Vec<&Activity> = transcript
+        .activities
+        .iter()
+        .filter(|activity| !activity.is_running())
+        .collect();
+    ended.sort_by_key(|activity| std::cmp::Reverse(activity.finished_ms));
+    transcript
+        .activities
+        .iter()
+        .filter(|activity| activity.is_running())
+        .chain(ended)
+        .collect()
 }
 
 /// The word for how an activity stands, and the color it is shown in.
@@ -122,16 +90,16 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let look = self.chat_look();
-        let Some(running) = Running::of(chat.session.transcript(), crate::chat::now_ms()) else {
+        let Some(summary) = summary(chat.session.transcript()) else {
             return working;
         };
         let theme = look.theme;
         let open = chat.running.is_open();
         let pane = chat.target.pane_id.clone();
         let text = if idle {
-            fl!("chat-running-still", summary = running.summary)
+            fl!("chat-running-still", summary = summary)
         } else {
-            running.summary
+            summary
         };
         let words = div()
             .id("chat-running")
@@ -198,27 +166,32 @@ impl SheprdWindow {
         &self,
         chat: &ChatPane,
         rail_shows: bool,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if rail_shows {
             return None;
         }
         let look = self.chat_look();
         let now = motion::now();
-        let running = Running::of(chat.session.transcript(), crate::chat::now_ms());
-        let shown = if running.is_some() {
-            chat.running.shown(now)
-        } else {
-            0.
-        };
-        let running = running.filter(|_| shown > 0.)?;
+        let shown = chat.running.shown(now);
+        let transcript = chat.session.transcript();
+        if shown <= 0. || !transcript.activities.iter().any(Activity::is_running) {
+            return None;
+        }
+        let activities = rows(transcript);
+        let now_ms = crate::chat::now_ms();
+        let controls = activities
+            .iter()
+            .any(|activity| chat.can_stop_activity(activity));
+        let slot = || div().flex_none().w(px(18.));
         let theme = look.theme;
         let size = small(&look);
         let line = row_height(&look);
-        let visible = running.rows.len().min(ROWS);
+        let visible = activities.len().min(ROWS);
         let full = line * (visible as f32 + 1.) + 6.;
         let header = |label: String| div().text_color(rgb(theme.muted)).child(label);
         let status = px(64.);
-        let rows = running.rows.iter().enumerate().map(|(index, row)| {
+        let rows = activities.into_iter().enumerate().map(|(index, row)| {
             let (word, color) = outcome(row.state, &look);
             div()
                 .debug_selector(move || format!("chat-running-row-{index}"))
@@ -245,9 +218,10 @@ impl SheprdWindow {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(rgb(theme.foreground))
-                                .child(row.label.clone()),
+                                .child(crate::notifications::safe_text(&row.label, 200)),
                         )
-                        .children(row.detail.clone().map(|detail| {
+                        .children(row.detail.as_ref().map(|detail| {
+                            let detail = crate::notifications::safe_text(detail, 200);
                             div()
                                 .flex_1()
                                 .min_w_0()
@@ -260,7 +234,7 @@ impl SheprdWindow {
                     div()
                         .flex_none()
                         .text_color(rgb(theme.muted))
-                        .child(row.elapsed.clone()),
+                        .child(elapsed(row, now_ms)),
                 )
                 .child(
                     div()
@@ -271,6 +245,11 @@ impl SheprdWindow {
                         .text_color(rgb(color))
                         .child(word),
                 )
+                .when(controls, |line| {
+                    line.child(slot().when(chat.can_stop_activity(row), |slot| {
+                        slot.child(self.chat_rail_stop(chat, row, cx))
+                    }))
+                })
         });
         let table = div()
             .debug_selector(|| "chat-running-table".into())
@@ -297,7 +276,8 @@ impl SheprdWindow {
                             .flex()
                             .justify_end()
                             .child(header(fl!("chat-running-status"))),
-                    ),
+                    )
+                    .when(controls, |header| header.child(slot())),
             )
             .child(
                 div()

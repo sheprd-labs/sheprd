@@ -5,7 +5,7 @@
 use std::{fmt, str::FromStr};
 
 macro_rules! agents {
-    ($($variant:ident => $name:literal, $display:literal, $login:literal, [$(($program:literal $(, $arg:literal)*)),+ $(,)?];)+) => {
+    ($($variant:ident => $name:literal, $display:literal, $login:literal, [$(($program:literal $(, $arg:literal)*)),* $(,)?];)+) => {
         /// An agent `herdr-acp` starts by name.
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum Agent {
@@ -41,7 +41,7 @@ macro_rules! agents {
             /// Commands that start the agent's ACP server, most direct first.
             pub fn candidates(self) -> &'static [(&'static str, &'static [&'static str])] {
                 match self {
-                    $(Self::$variant => &[$(($program, &[$($arg),*])),+],)+
+                    $(Self::$variant => &[$(($program, &[$($arg),*])),*],)+
                 }
             }
         }
@@ -56,6 +56,7 @@ agents! {
     Copilot => "copilot", "Copilot", "run `copilot` and use /login, or for GitHub Enterprise `copilot login --host HOST` with GH_HOST set", [("copilot", "--acp")];
     Gemini => "gemini", "Gemini", "run `gemini` once to sign in", [("gemini", "--acp")];
     Kimi => "kimi", "Kimi Code", "run `kimi login`", [("kimi", "acp")];
+    Moltis => "moltis", "Moltis", "connect a provider in Settings > Models", [];
     Muse => "muse", "Muse Code", "run `muse login`", [("muse", "acp")];
     Opencode => "opencode", "OpenCode", "run `opencode auth login`", [("opencode", "acp")];
     Pi => "pi", "Pi", "run `pi` and use /login, or set your provider's API key", [("pi-acp"), ("npx", "-y", "pi-acp")];

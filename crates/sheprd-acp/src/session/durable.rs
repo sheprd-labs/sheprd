@@ -1,6 +1,7 @@
 //! Acceptance and dispatch are separate commits for waiting turns. For an
 //! idle chat a single commit does both. No provider call precedes its fence.
 
+mod drafts;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ pub(super) struct Journal {
     active: Option<Saved>,
     accepted: VecDeque<CommandId>,
     blocked: bool,
+    drafts: drafts::Drafts,
 }
 
 impl Journal {
@@ -60,6 +62,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.journal.store = Some(Box::new(store));
         match loaded {
             Ok(Some(state)) => {
+                self.stage_recovery(state.draft);
                 self.journal.accepted = state.accepted;
                 for saved in state.active.into_iter().chain(state.waiting) {
                     let mut row = saved.row;
@@ -111,6 +114,7 @@ impl<R: FnMut(Update)> Session<R> {
 
     pub(super) fn accepted_turn_command(&self, id: CommandId) -> bool {
         self.journal.accepted.contains(&id)
+            || self.journal.drafts.accepted(id)
             || self.journal.active.as_ref().is_some_and(|s| s.row.id == id)
             || self.transcript.queued.iter().any(|q| q.id == id)
     }
@@ -150,6 +154,7 @@ impl<R: FnMut(Update)> Session<R> {
                 })
                 .collect(),
             accepted,
+            draft: self.journal.drafts.snapshot(receipt),
         }
     }
 
@@ -159,6 +164,8 @@ impl<R: FnMut(Update)> Session<R> {
         active: Option<Saved>,
         receipt: Option<CommandId>,
     ) -> Result<(), Rejection> {
+        // A background draft writer can never replace a later dispatch fence.
+        self.finish_draft_write();
         let Some(store) = &self.journal.store else {
             return Ok(());
         };
@@ -179,7 +186,14 @@ impl<R: FnMut(Update)> Session<R> {
             Ok(()) => {
                 self.journal.accepted = next.accepted;
                 self.journal.active = next.active;
+                self.committed_draft(next.draft, receipt);
                 Ok(())
+            }
+            Err(Error::Full) if self.journal.drafts.has_pending() => {
+                // Separate the two admissions. A large new turn must not
+                // lose an edit, nor may an oversized edit prevent Stop.
+                self.flush_drafts();
+                self.commit_turns(waiting, next.active, receipt)
             }
             Err(Error::Full) => Err(Rejection::QueueFull),
             Err(error) => {
@@ -240,7 +254,7 @@ impl<R: FnMut(Update)> Session<R> {
     }
 
     /// A broken transport cannot tell us whether the agent acted.
-    fn interrupt_dispatch(&mut self) -> bool {
+    pub(super) fn interrupt_dispatch(&mut self) -> bool {
         if self.journal.store.is_none() {
             return false;
         }

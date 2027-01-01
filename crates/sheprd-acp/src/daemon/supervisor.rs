@@ -284,17 +284,27 @@ fn handle_chat_event(daemon: &Arc<SharedDaemon>, event: ChatEvent) {
                 if let Ok(Some(mut record)) = state.store.get_chat(&update.thread_id)
                     && !record.archived
                 {
+                    let was_blocked = record.run_state == RunState::Blocked;
                     let prev_queued_len = record.queued_prompts.len();
                     update.apply_to(&mut record);
                     record.updated_at = now_unix_ms();
                     let space_opened = record.run_state == RunState::Idle
                         || record.queued_prompts.len() < prev_queued_len;
                     let can_flush = space_opened
+                        && record.agent != sheprd_chat_protocol::Agent::Moltis
                         && daemon.auto_continue_on_reboot
                         && record.auto_continue
                         && record.run_state != RunState::Blocked
                         && recovery_queue::has_claimed(&state.store, &record.thread_id);
                     let _ = state.store.upsert_chat(&record);
+                    // A prompt journal alone cannot distinguish a streaming
+                    // turn from one that must stay dormant for approval.
+                    if !was_blocked
+                        && record.run_state == RunState::Blocked
+                        && record.agent == sheprd_chat_protocol::Agent::Moltis
+                    {
+                        let _ = state.store.wal_checkpoint_passive();
+                    }
                     let ev = state
                         .events
                         .publish(EventKind::ChatUpserted(Box::new(record)));
