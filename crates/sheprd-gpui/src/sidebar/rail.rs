@@ -524,7 +524,11 @@ impl SheprdWindow {
                     format!("rail-dot-{key}"),
                     columns.dot,
                     columns.height,
-                    indicator(shown, font, indicators.marked(reading.row_mark())),
+                    indicator(
+                        shown,
+                        font,
+                        indicators.marked(reading.row_mark(self.config.chat.long_turn_alert_ms())),
+                    ),
                 ));
             agents = agents.child(
                 aligned_row(

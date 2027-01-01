@@ -21,6 +21,7 @@
 //! usage_suggestions = true
 //! wrap_code = false
 //! sleep_after = 30 # idle minutes before a chat's agent sleeps; 0 keeps it running
+//! long_turn_alert_minutes = 20 # minutes before a running turn alerts in red; 0 disables it
 //! wizz_shake = 30 # percent; 0 holds the chat still when an agent asks for attention
 //! long_paste_as_file = true
 //! long_paste_chars = 800
@@ -121,6 +122,10 @@ pub(crate) const LONG_TEXT_LINES: std::ops::RangeInclusive<u32> = 1..=999;
 /// The most idle minutes before an agent sleeps: a week.
 pub(crate) const MAX_SLEEP_AFTER: u32 = 7 * 24 * 60;
 pub(crate) const DEFAULT_SLEEP_AFTER: u32 = 30;
+/// Default minutes a running turn may take before the red timer alert shows.
+pub(crate) const DEFAULT_LONG_TURN_ALERT_MINUTES: u32 = 20;
+/// The longest configurable long-turn alert threshold: a week.
+pub(crate) const MAX_LONG_TURN_ALERT_MINUTES: u32 = 7 * 24 * 60;
 /// The strongest wizz shake, in percent; a larger value is refused.
 pub(crate) const MAX_WIZZ_SHAKE: u8 = 100;
 /// A nudge that reads at a glance without throwing the text around.
@@ -196,6 +201,9 @@ pub struct ChatConfig {
     /// Idle minutes before a chat's agent sleeps; zero never.
     #[serde(deserialize_with = "deserialize_sleep_after")]
     pub sleep_after: u32,
+    /// Minutes a running turn may take before the chat timer and sidebar alert in red; zero disables it.
+    #[serde(deserialize_with = "deserialize_long_turn_alert_minutes")]
+    pub long_turn_alert_minutes: u32,
     /// How far a `::wizz` shakes the chat, in percent of the widest shake.
     #[serde(deserialize_with = "deserialize_wizz_shake")]
     pub wizz_shake: u8,
@@ -262,6 +270,7 @@ impl Default for ChatConfig {
             usage_suggestions: true,
             wrap_code: false,
             sleep_after: DEFAULT_SLEEP_AFTER,
+            long_turn_alert_minutes: DEFAULT_LONG_TURN_ALERT_MINUTES,
             wizz_shake: DEFAULT_WIZZ_SHAKE,
             long_paste_as_file: true,
             long_paste_chars: 800,
@@ -300,6 +309,12 @@ impl ChatConfig {
             chars: self.long_message_chars,
             lines: self.long_message_lines,
         })
+    }
+
+    /// Elapsed milliseconds before a running turn triggers the red timer and
+    /// sidebar alert, or `None` when `long_turn_alert_minutes` is `0`.
+    pub(crate) fn long_turn_alert_ms(&self) -> Option<u64> {
+        (self.long_turn_alert_minutes > 0).then(|| u64::from(self.long_turn_alert_minutes) * 60_000)
     }
 }
 
@@ -359,6 +374,22 @@ pub(super) fn check_sleep_after(minutes: u32) -> crate::Result<()> {
         Ok(())
     } else {
         Err(super::Error::InvalidSleepAfter.into())
+    }
+}
+
+fn deserialize_long_turn_alert_minutes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let minutes = u32::try_from(u64::deserialize(deserializer)?).unwrap_or(u32::MAX);
+    check_long_turn_alert_minutes(minutes).map_err(serde::de::Error::custom)?;
+    Ok(minutes)
+}
+
+pub(super) fn check_long_turn_alert_minutes(minutes: u32) -> crate::Result<()> {
+    if minutes <= MAX_LONG_TURN_ALERT_MINUTES {
+        Ok(())
+    } else {
+        Err(super::Error::InvalidLongTurnAlertMinutes.into())
     }
 }
 

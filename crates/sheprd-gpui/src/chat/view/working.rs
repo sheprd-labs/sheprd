@@ -165,15 +165,17 @@ impl Working {
     /// on a turn.
     #[cfg(test)]
     pub(super) fn of(transcript: &Transcript, now_ms: u64) -> Option<Self> {
-        Self::of_at(transcript, now_ms, None)
+        Self::of_at(transcript, now_ms, None, Some(crate::chat::LONG_TURN_MS))
     }
 
     /// What `transcript` shows the agent doing as of `now_ms`, given when the
-    /// turn last received a live update (`last_activity_ms`).
+    /// turn last received a live update (`last_activity_ms`) and the configured
+    /// long-turn alert threshold (`long_turn_ms`, or `None` when disabled).
     pub(super) fn of_at(
         transcript: &Transcript,
         now_ms: u64,
         last_activity_ms: Option<u64>,
+        long_turn_ms: Option<u64>,
     ) -> Option<Self> {
         if transcript.status != Status::Working {
             return None;
@@ -216,11 +218,14 @@ impl Working {
         };
         let turn_elapsed_ms = transcript
             .turn
-            .map(|turn| now_ms.saturating_sub(turn.started_ms));
+            .map(|turn| turn.started_ms)
+            .filter(|&started_ms| started_ms > 0)
+            .map(|started_ms| now_ms.saturating_sub(started_ms));
         Some(Self {
             doing,
             elapsed: turn_elapsed_ms.and_then(|ms| since(0, ms)),
-            long_running: turn_elapsed_ms.is_some_and(crate::chat::is_long_turn),
+            long_running: turn_elapsed_ms
+                .is_some_and(|ms| crate::chat::is_long_turn(ms, long_turn_ms)),
             more: running
                 .iter()
                 .filter(|tool| tool.kind != ToolKind::Subagent)
@@ -536,7 +541,12 @@ impl SheprdWindow {
         }
         let transcript = chat.session.transcript();
         let now_ms = crate::chat::now_ms();
-        let working = Working::of_at(transcript, now_ms, chat.session.last_activity_ms())?;
+        let working = Working::of_at(
+            transcript,
+            now_ms,
+            chat.session.last_activity_ms(),
+            self.config.chat.long_turn_alert_ms(),
+        )?;
         let look = self.chat_look();
         let theme = look.theme;
         let size = (look.text - 1.).max(10.);

@@ -68,7 +68,10 @@ impl Said {
                 .first()
                 .is_some_and(|asked| asked.question.is_some()),
             standing,
-            started_ms: transcript.turn.map(|turn| turn.started_ms),
+            started_ms: transcript
+                .turn
+                .map(|turn| turn.started_ms)
+                .filter(|&ms| ms > 0),
         }
     }
 }
@@ -138,20 +141,26 @@ impl Reading {
         }
     }
 
-    /// How long this agent's active turn has run once it passes the long-turn
-    /// alert threshold, in milliseconds.
-    pub(crate) fn long_running_ms(self, now_ms: u64) -> Option<u64> {
+    /// How long this agent's active turn has run once it passes `threshold_ms`,
+    /// in milliseconds. `None` when `threshold_ms` is `None` (disabled).
+    pub(crate) fn long_running_ms(self, now_ms: u64, threshold_ms: Option<u64>) -> Option<u64> {
         let said = self.said?;
         if !matches!(said.standing, Standing::Working) {
             return None;
         }
-        let elapsed = now_ms.saturating_sub(said.started_ms?);
-        crate::chat::is_long_turn(elapsed).then_some(elapsed)
+        let started_ms = said.started_ms.filter(|&ms| ms > 0)?;
+        let elapsed = now_ms.saturating_sub(started_ms);
+        crate::chat::is_long_turn(elapsed, threshold_ms).then_some(elapsed)
     }
 
     /// The mark to draw for `shown`, one of this reading's statuses, when
     /// the status's own would say less.
-    fn mark_for(self, shown: AgentStatus, now_ms: u64) -> Option<ChatMark> {
+    fn mark_for(
+        self,
+        shown: AgentStatus,
+        now_ms: u64,
+        threshold_ms: Option<u64>,
+    ) -> Option<ChatMark> {
         match self.said.map(|said| said.standing) {
             Some(Standing::Failed) => Some(ChatMark::Failed),
             Some(Standing::Starting)
@@ -162,19 +171,21 @@ impl Reading {
             _ if shown == AgentStatus::Working && self.turn != AgentStatus::Working => {
                 Some(ChatMark::Background)
             }
-            _ if shown == AgentStatus::Working && self.long_running_ms(now_ms).is_some() => {
+            _ if shown == AgentStatus::Working
+                && self.long_running_ms(now_ms, threshold_ms).is_some() =>
+            {
                 Some(ChatMark::LongRunning)
             }
             _ => None,
         }
     }
 
-    pub(crate) fn row_mark(self) -> Option<ChatMark> {
-        self.row_mark_at(now_ms())
+    pub(crate) fn row_mark(self, threshold_ms: Option<u64>) -> Option<ChatMark> {
+        self.row_mark_at(now_ms(), threshold_ms)
     }
 
-    pub(crate) fn row_mark_at(self, now_ms: u64) -> Option<ChatMark> {
-        self.mark_for(self.row(), now_ms)
+    pub(crate) fn row_mark_at(self, now_ms: u64, threshold_ms: Option<u64>) -> Option<ChatMark> {
+        self.mark_for(self.row(), now_ms, threshold_ms)
     }
 
     /// What the agent's row says at its end, at `now_ms`: none without a
@@ -289,12 +300,18 @@ fn tab_status(
     reported: AgentStatus,
     agents: impl Iterator<Item = (AgentStatus, Reading)> + Clone,
     now_ms: u64,
+    threshold_ms: Option<u64>,
 ) -> (AgentStatus, Option<ChatMark>) {
     let status = rollup(
         reported,
         agents.clone().map(|(told, reading)| (told, reading.tab())),
     );
-    let marks = agents.map(|(_, reading)| (reading.tab(), reading.mark_for(reading.tab(), now_ms)));
+    let marks = agents.map(|(_, reading)| {
+        (
+            reading.tab(),
+            reading.mark_for(reading.tab(), now_ms, threshold_ms),
+        )
+    });
     (status, shared_mark(status, marks))
 }
 
@@ -429,7 +446,12 @@ impl SheprdWindow {
                 let reading = self.herdr_reading(self.selected_endpoint, agent);
                 (agent.agent_status, reading)
             });
-        tab_status(tab.agent_status, agents, now_ms())
+        tab_status(
+            tab.agent_status,
+            agents,
+            now_ms(),
+            self.config.chat.long_turn_alert_ms(),
+        )
     }
 
     /// The status a tab of `host`'s herdr-core shows, whose core reports
@@ -444,7 +466,12 @@ impl SheprdWindow {
             .iter()
             .filter_map(|terminal| self.core_terminals.reported(host, terminal))
             .map(|info| (info.agent, self.core_reading(host, info)));
-        tab_status(reported, agents, now_ms())
+        tab_status(
+            reported,
+            agents,
+            now_ms(),
+            self.config.chat.long_turn_alert_ms(),
+        )
     }
 
     /// [`Self::sessions`] as the window shows them: for looks only, as what
@@ -460,6 +487,7 @@ impl SheprdWindow {
         };
         let host = Host::of(&crate::browser::scope(endpoint));
         let now = now_ms();
+        let threshold_ms = self.config.chat.long_turn_alert_ms();
         let read = |keeper: Keeper, session: &sheprd_session::Session| -> Vec<Reading> {
             session
                 .agents
@@ -492,7 +520,7 @@ impl SheprdWindow {
             .as_deref()
             .map(|session| read(Keeper::App, session));
         let marks = &mut sessions.marks;
-        let overdue = &mut sessions.overdue;
+        let mut overdue_ms: HashMap<String, u64> = HashMap::new();
         if let (Some(herdr_1), Some(readings)) = (&mut sessions.herdr_1, &herdr_readings) {
             // A Herdr 2 tab opened in a Herdr 1 workspace keeps its agent in
             // `core` while the workspace itself lives in `herdr_1`.
@@ -522,8 +550,9 @@ impl SheprdWindow {
                     readings,
                     &extra,
                     now,
+                    threshold_ms,
                     marks,
-                    overdue,
+                    &mut overdue_ms,
                 );
             }
         }
@@ -534,9 +563,21 @@ impl SheprdWindow {
                 .zip(readings)
                 .all(|(agent, reading)| *reading == Reading::reported(agent.status));
             if !as_told {
-                show(Arc::make_mut(core), readings, &[], now, marks, overdue);
+                show(
+                    Arc::make_mut(core),
+                    readings,
+                    &[],
+                    now,
+                    threshold_ms,
+                    marks,
+                    &mut overdue_ms,
+                );
             }
         }
+        sessions.overdue = overdue_ms
+            .into_iter()
+            .map(|(id, ms)| (id, running_for(ms)))
+            .collect();
         sessions
     }
 
@@ -546,6 +587,7 @@ impl SheprdWindow {
     /// poll, so it allocates nothing.
     pub(crate) fn chat_marks_stamp(&self) -> u64 {
         let now_ms = now_ms();
+        let threshold_ms = self.config.chat.long_turn_alert_ms();
         let roles = self.chats.roles().map(|(pane, role)| {
             let mut hasher = DefaultHasher::new();
             (pane, Badge::from(role), &role.name).hash(&mut hasher);
@@ -559,13 +601,13 @@ impl SheprdWindow {
                 let said = Said::of(transcript);
                 let minutes = |then: Option<u64>| then.map(|at| now_ms.saturating_sub(at) / 60_000);
                 let long_running = said.standing == Standing::Working
-                    && said
-                        .started_ms
-                        .is_some_and(|at| crate::chat::is_long_turn(now_ms.saturating_sub(at)));
+                    && said.started_ms.is_some_and(|at| {
+                        crate::chat::is_long_turn(now_ms.saturating_sub(at), threshold_ms)
+                    });
                 let mut hasher = DefaultHasher::new();
                 (
                     &chat.target.pane_id,
-                    (said.standing, said.question, long_running),
+                    (said.standing, said.question, long_running, threshold_ms),
                     minutes(said.started_ms),
                     // After an hour the word counts hours, then days.
                     minutes(said.ended_ms).map(|minutes| match minutes {
@@ -595,16 +637,18 @@ pub(crate) fn now_ms() -> u64 {
 
 /// Puts the `readings` of `session`'s agents, in their order, on the agents,
 /// their tabs, and their workspaces, whose marks go to `marks` by id and
-/// long-running durations to `overdue`. `extra` carries agents kept by another
-/// keeper (such as herdr-core tabs opened in a Herdr 1 workspace) so workspace
-/// status, marks, and overdue durations include them too.
+/// longest long-running durations (in ms) to `overdue_ms`. `extra` carries
+/// agents kept by another keeper (such as herdr-core tabs opened in a Herdr 1
+/// workspace) so workspace status, marks, and overdue durations include them
+/// too.
 fn show(
     session: &mut sheprd_session::Session,
     readings: &[Reading],
     extra: &[(&sheprd_session::Agent, Reading)],
     now_ms: u64,
+    threshold_ms: Option<u64>,
     marks: &mut HashMap<String, ChatMark>,
-    overdue: &mut HashMap<String, String>,
+    overdue_ms: &mut HashMap<String, u64>,
 ) {
     let agents = &session.agents;
     for workspace in &mut session.workspaces {
@@ -630,19 +674,29 @@ fn show(
             status,
             inside().map(|(_, reading)| {
                 let shown = reading.workspace();
-                (shown, reading.mark_for(shown, now_ms))
+                (shown, reading.mark_for(shown, now_ms, threshold_ms))
             }),
         );
         if let Some(mark) = mark {
-            marks.insert(workspace.id.clone(), mark);
+            marks
+                .entry(workspace.id.clone())
+                .and_modify(|existing| {
+                    if mark == ChatMark::LongRunning {
+                        *existing = ChatMark::LongRunning;
+                    }
+                })
+                .or_insert(mark);
         }
         if status == AgentStatus::Working {
             let longest = inside()
                 .filter(|(_, reading)| reading.workspace() == AgentStatus::Working)
-                .filter_map(|(_, reading)| reading.long_running_ms(now_ms))
+                .filter_map(|(_, reading)| reading.long_running_ms(now_ms, threshold_ms))
                 .max();
             if let Some(ms) = longest {
-                overdue.insert(workspace.id.clone(), running_for(ms));
+                overdue_ms
+                    .entry(workspace.id.clone())
+                    .and_modify(|best| *best = (*best).max(ms))
+                    .or_insert(ms);
             }
         }
         workspace.status = status;
