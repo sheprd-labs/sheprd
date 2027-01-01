@@ -15,14 +15,7 @@ mod refresh;
 pub(super) use refresh::{Update, refresh_option};
 
 pub(super) fn is_moltis(transcript: &Transcript) -> bool {
-    transcript
-        .harnesses
-        .as_ref()
-        .and_then(|h| h.current)
-        .map_or_else(
-            || transcript.agent == Agent::Moltis.display_name(),
-            |agent| agent == Agent::Moltis,
-        )
+    SheprdWindow::home_agent(transcript) == Some(Agent::Moltis)
 }
 
 /// A permission ID can be reused on restart. Keep the question and

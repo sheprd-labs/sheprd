@@ -81,12 +81,20 @@ impl Agent {
     pub const fn name(self) -> &'static str {
         match self.identity() {
             Some(identity) => identity.name(),
-            None => "moltis",
+            None => "lumen",
+        }
+    }
+
+    /// Stable identifier for transcripts and settings exchanged with older clients.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Moltis => "moltis",
+            _ => self.name(),
         }
     }
 
     pub fn display_name(self) -> &'static str {
-        self.entry().map_or("Moltis", Entry::display_name)
+        self.entry().map_or("Lumen", Entry::display_name)
     }
 
     pub fn updater_identity(value: &str) -> Option<Self> {
@@ -103,7 +111,7 @@ impl FromStr for Agent {
     type Err = UnknownAgent;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        if name == Self::Moltis.name() {
+        if name == Self::Moltis.name() || name == "moltis" {
             return Ok(Self::Moltis);
         }
         Catalog::Sheprd
@@ -119,10 +127,11 @@ impl fmt::Display for Agent {
     }
 }
 
-/// On the wire an agent is its name, as on `herdr-acp`'s command line.
+/// Keep the original ID in saved threads and ACP frames. Older clients
+/// reject an entire transcript when they encounter an unknown agent.
 impl serde::Serialize for Agent {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.name())
+        serializer.serialize_str(self.wire_name())
     }
 }
 

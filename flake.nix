@@ -136,8 +136,8 @@
             # pinned Git checkout, including when optional features are off.
             outputHashes."moonframe-${moonframePackage.version}" = moonframeHash;
             outputHashes."moonkit-luau-${moonkitPackage.version}" = moonkitHash;
-            # The optional Moltis crates share Moonkit's harness revision.
-            outputHashes."moonkit-harness-0.1.0" = "sha256-o7lZHh/jbUWG5zw9IyHqf39IXl7+swydSmvLXAuH88c=";
+            # The optional Lumen crates share Moonkit's harness revision.
+            outputHashes."moonkit-harness-0.1.0" = "sha256-bRlMAFWfs+RqdoTPvuybWMi0iaHCISR40FDXuj0ltBU=";
             # Sheprd's AccessKit fork, pinned in Cargo.toml's [patch.crates-io].
             outputHashes."accesskit_macos-0.26.3" = "sha256-aBhgu63Zq/jiEEW/Tu0iiQr3srZfTjLMnAgohTMqUUk=";
           };

@@ -26,7 +26,7 @@ pub(in crate::daemon) fn recover(record: &mut ChatRecord, dir: Option<&Path>) ->
         || (saved.cwd != cwd && cwd.canonicalize().as_ref().ok() != Some(&saved.cwd))
     {
         return Err(Error::Handshake(
-            "saved Moltis thread does not match this workspace".into(),
+            "saved Lumen thread does not match this workspace".into(),
         ));
     }
     if let Some(current) = saved.thread.current()

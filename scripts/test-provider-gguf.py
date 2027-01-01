@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in Unix smoke test for a helper built with --features moltis-local.
+"""Opt-in Unix smoke test for a helper built with --features lumen-local.
 
 python3 scripts/test-provider-gguf.py target/debug/sheprd-acp --synthetic --exhaust-context
 
@@ -212,7 +212,7 @@ def exercise(binary, home, exhaust_context):
         host.stdin.write(PROFILE)
         host.stdin.close()
         if host.stdout.read(1) != "\x01":
-            raise RuntimeError("Expected a local host built with --features moltis-local")
+            raise RuntimeError("Expected a local host built with --features lumen-local")
         snapshot = local("download", consent=True, **MODEL)
         [target] = (home / "s").rglob("stories260K.gguf")
         if target.stat().st_size != 1185376 or hashlib.sha256(target.read_bytes()).hexdigest() != DIGEST:

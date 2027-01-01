@@ -239,7 +239,7 @@ fn failure(error: Error) -> wire::Error {
         Error::IterationLimit(_) => "The tool iteration limit was reached.",
         Error::Timeout => "The turn timed out.",
         Error::VisionUnsupported => "The selected model does not support images.",
-        _ => "Moltis could not complete the turn. Check the model and connection in Settings.",
+        _ => "Lumen could not complete the turn. Check the model and connection in Settings.",
     });
     if interrupted {
         return failure.data(json!({"sheprd_moltis_interrupted": true}));

@@ -656,7 +656,7 @@ impl SettingsWindow {
                     if this.place().same(&place) {
                         this.select_section(section, window, cx);
                     } else {
-                        this.request_place(place.clone(), section, window, cx);
+                        this.request_place(place.clone(), section, false, window, cx);
                     }
                 }))
             });

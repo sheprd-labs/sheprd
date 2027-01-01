@@ -23,18 +23,24 @@ from the repository root. The [evaluation guide](../../scripts/harness_eval/READ
 covers the offline fixtures, opt-in graded tasks, resource measurements,
 usage accounting and baseline comparisons.
 
-## Built-in Moltis chat
+## Built-in Lumen chat
 
-Build the helper with `cargo build --locked -p sheprd-acp --features moltis`.
-The workspace pins the shared Moonkit harness and providers to one Git revision.
-`sheprd-acp agents --json` lists `moltis` when this build supports it, even
+Build the helper with `cargo build --locked -p sheprd-acp --features lumen`.
+Use `--features lumen-local` to include local inference. Lumen uses the
+harness and providers extracted from Moltis into Moonkit. The workspace
+pins those crates to one Git revision.
+`sheprd-acp agents --json` lists `lumen` when this build supports it, even
 before setup. Connect a provider in Settings → Models, then start
-`sheprd-acp moltis`. The agent uses the same chat, permissions, cancellation
+`sheprd-acp lumen`. The agent uses the same chat, permissions, cancellation
 and resume protocol as external ACP agents. No Moltis gateway is required.
 
-For a temporary rollback set `SHEPRD_DISABLE_MOLTIS=1` in the environment
+Older commands can still use `moltis`. Both names select the same agent,
+saved sessions and provider profiles. The original `moltis` and `moltis-local`
+build features and `SHEPRD_DISABLE_MOLTIS=1` remain supported.
+
+For a temporary rollback set `SHEPRD_DISABLE_LUMEN=1` in the environment
 of the helper on the host that runs the chat. Restart the launcher or
-daemon if it inherited its environment earlier. Fresh helpers omit Moltis
+daemon if it inherited its environment earlier. Fresh helpers omit Lumen
 from inventory and refuse new chats, resumes, provider management and
 local model host startup. Existing processes keep running. Remove the
 variable and relaunch to use the same profiles and history again. This
@@ -48,10 +54,10 @@ choice requires an explicit selection. Each tool requests one approval.
 File tools stay within the workspace. Set Tools to Off for a chat without
 tools.
 
-For a daemon-managed chat use `sheprd-acp new moltis`. SheprdBackend can
+For a daemon-managed chat use `sheprd-acp new lumen`. SheprdBackend can
 create the same chat with `Agent::Moltis` and reattach through its thread
 ID. The daemon uses the Sheprd provider profile. A daemon restart reconnects
-to surviving workers. After a reboot, active Moltis chats with automatic
+to surviving workers. After a reboot, active Lumen chats with automatic
 recovery enabled reopen their saved session without waiting for the public
 network or issuing a new model request. Idle chats and chats waiting for
 approval reopen on demand. A failed resume keeps the original session
@@ -60,7 +66,7 @@ them. Check the workspace for effects of an interrupted tool first.
 
 The daemon keeps SQLite in WAL mode with asynchronous commits
 (`synchronous=NORMAL`). It requests a passive checkpoint when it creates
-a Moltis chat and when the chat enters an approval wait. Ordinary turns
+a Lumen chat and when the chat enters an approval wait. Ordinary turns
 and streamed text do not trigger these checkpoints. After an unexpected
 reboot, the daemon also checks the turn journal for interrupted work in
 chats still listed as idle. Recovered prompts stay held for review. A
@@ -73,7 +79,7 @@ Repeat with `--provider-first` to disconnect the model server during
 streaming. The active and queued prompts should both stay held through
 the restart, with the partial reply visible once.
 
-Moltis lists the thread and sidebar tools from the same code as the
+Lumen lists the thread and sidebar tools from the same code as the
 built-in MCP servers. A session reuses complete listings while every
 server is an unopened built-in. It starts each server only on its first
 approved call in a turn and checks its tool list before dispatch. External
@@ -81,7 +87,7 @@ servers still start for discovery. All server processes close after the turn.
 
 The worker can reuse its HTTP pool and converted tool definitions within a
 provider configuration. It resolves credentials and checks the provider
-revision on each turn. See the [offline comparison with Pi](../../scripts/harness_eval/README.md#compare-moltis-with-pi)
+revision on each turn. See the [offline comparison with Pi](../../scripts/harness_eval/README.md#compare-lumen-with-pi)
 for timing and process-tree resource measurements.
 
 On Linux, run `python3 scripts/test-moltis-backpressure.py target/debug/sheprd-acp`

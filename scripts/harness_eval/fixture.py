@@ -6,13 +6,22 @@ import threading
 import time
 
 from bench_moltis_memory import MODEL
+from . import extra
 
 # Short cases run by default. Keep the soak explicit for local iteration.
 SHORT = ("stream", "cancel", "tool", "resume")
 NAMES = (*SHORT, "long", "startup")
-CORE = ("moltis", "codex")
+CORE = ("lumen", "codex")
 NOTE = "bench-read-7a92"
 WORDS = 128
+
+
+def configuration(agent, openai):
+    if agent in CORE or (openai and agent in ("pi", "opencode")):
+        return dict(model=MODEL, wire="responses")
+    if openai and agent == "claude":
+        return dict(model=extra.MODELS[agent], wire="messages-adapter")
+    return dict(model=extra.MODELS[agent], wire="messages")
 
 
 def prompts(name):
@@ -27,13 +36,21 @@ def fragments(n):
 
 
 def responses(handler, data, first, tail, gate, tool):
-    if handler.path != "/v1/responses" or not data.get("stream") or data.get("model") != MODEL:
-        raise ValueError("unexpected Responses request")
+    if handler.server.wire == "messages-adapter":
+        emit = extra.messages_adapter(handler, data)
+    else:
+        if (handler.path != "/v1/responses" or data.get("stream") is not True
+                or data.get("model") != MODEL):
+            raise ValueError("unexpected Responses request")
+        emit = responses_writer(handler)
+    read = read_call(handler.server.agent, data.get("tools", [])) if tool else None
+    generate(emit, handler.server.count, first, tail, gate, read)
+
+
+def responses_writer(handler):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
-    number = handler.server.count
-    response = dict(id=f"resp_{number}", model=MODEL, status="in_progress", output=[])
     seq = 0
 
     def emit(kind, **fields):
@@ -43,15 +60,26 @@ def responses(handler, data, first, tail, gate, tool):
         handler.wfile.flush()
         seq += 1
 
+    return emit
+
+
+def read_call(agent, tools):
+    name, args = {
+        "lumen": ("read_file", {"path": "note.txt"}),
+        "codex": ("exec_command", {"cmd": "cat note.txt"}),
+        "claude": ("Read", {"file_path": "note.txt"}),
+    }.get(agent, ("read", {"path": "note.txt"}))
+    if not any(t.get("name") == name for t in tools):
+        raise ValueError("read capability unavailable")
+    return name, args
+
+
+def generate(emit, number, first, tail, gate, read):
+    """Same Responses events and first-delta gate for direct and adapted clients."""
+    response = dict(id=f"resp_{number}", model=MODEL, status="in_progress", output=[])
     emit("response.created", response=response)
-    if tool:
-        offered = {t.get("name") for t in data.get("tools", [])}
-        if "read_file" in offered:
-            name, args = "read_file", {"path": "note.txt"}
-        elif "exec_command" in offered:
-            name, args = "exec_command", {"cmd": "cat note.txt"}
-        else:
-            raise ValueError("read capability unavailable")
+    if read:
+        name, args = read
         item = dict(id="fc_eval", type="function_call", name=name,
                     call_id="call_read", arguments="", status="in_progress")
         emit("response.output_item.added", output_index=0, item=item)
@@ -114,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.read_ok = any(isinstance(i, dict) and i.get("type") == "function_call_output"
                                 and i.get("call_id") == "call_read" and NOTE in str(i.get("output"))
                                 for i in data.get("input", []))
-                if s.agent not in CORE:
+                if s.wire != "responses":
                     s.read_ok = any(
                         isinstance(part, dict) and part.get("type") == "tool_result"
                         and part.get("tool_use_id") == "call_read"
@@ -124,10 +152,9 @@ class Handler(BaseHTTPRequestHandler):
             if s.task == "resume" and n == 2:
                 s.history_ok = fragments(1)[0].encode() in body
             first, tail = fragments(n)
-            if s.agent in CORE:
+            if s.wire in ("responses", "messages-adapter"):
                 responses(self, data, first, tail, gate, tool and n == 1)
             else:
-                from . import extra
                 handled = (extra.read_tool(self, data, s.agent) if tool and n == 1
                            else extra.respond(self, data, first, tail, gate))
                 if not handled:
@@ -140,8 +167,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def provider(agent, task, model):
+def provider(agent, task, model, wire=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.wire = wire or configuration(agent, False)["wire"]
         server.agent, server.task, server.model = agent, task, model
         server.count, server.sizes = 0, []
         server.invalid = server.history_ok = server.read_ok = False

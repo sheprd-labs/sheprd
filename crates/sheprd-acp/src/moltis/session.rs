@@ -196,7 +196,7 @@ pub(super) struct Session {
 }
 
 fn storage_error<T>(_: T) -> wire::Error {
-    out::failure("Could not open or save the private Moltis session")
+    out::failure("Could not open or save the private Lumen session")
 }
 
 impl Session {
@@ -234,7 +234,7 @@ impl Session {
             .open(lock_path)
             .map_err(storage_error)?;
         lock.try_lock()
-            .map_err(|_| out::failure("This Moltis session is already open"))?;
+            .map_err(|_| out::failure("This Lumen session is already open"))?;
         let lock = Arc::new(lock);
         let effects = Arc::new(super::effects::Effects::open(&path, lock.clone(), load)?);
         let state = if load {
@@ -342,7 +342,7 @@ impl Session {
             .map_err(storage_error)?;
         if file.as_file().metadata().map_err(storage_error)?.len() > MAX_HISTORY {
             return Err(out::failure(
-                "Moltis session exceeds its private history limit",
+                "Lumen session exceeds its private history limit",
             ));
         }
         file.as_file().sync_all().map_err(storage_error)?;

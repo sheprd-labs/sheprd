@@ -15,10 +15,10 @@ def _turn(agent, raw):
         value = raw.get(key)
         counts[key] = value if type(value) is int and value >= 0 else None
 
-    # Moltis includes reads in input. The Codex, Pi and Claude bridges
+    # Lumen includes reads in input. The Codex, Pi and Claude bridges
     # already separate them, with cache writes counted as fresh input.
     fresh, cached = counts["input"], counts["cached"]
-    if agent == "moltis":
+    if agent == "lumen":
         counts["input"] = (
             fresh - cached
             if fresh is not None and cached is not None and fresh >= cached
@@ -36,7 +36,7 @@ def _turn(agent, raw):
 
     # ACP projection defaults missing thought counts to zero. Neither of
     # these bridges sends a thinking breakdown.
-    if agent in ("moltis", "pi") and counts["thought"] == 0:
+    if agent in ("lumen", "pi") and counts["thought"] == 0:
         counts["thought"] = None
     return counts
 
@@ -90,7 +90,8 @@ def _table(lines, title, columns, rows, *, compact=False, left=2):
 def _group(rows):
     groups = defaultdict(lambda: defaultdict(list))
     for row in rows:
-        section = (row["lane"], row.get("model") or "", row.get("reasoning") or "")
+        section = (row["lane"], row.get("model") or "", row.get("reasoning") or "",
+                   row.get("wire") or "")
         groups[section][row["task"], row["agent"]].append(row)
     return groups
 
@@ -320,9 +321,11 @@ def markdown(rows: list[dict], baseline: list[dict] | None = None) -> str:
                     if all(r["status"] == "skip" for group in groups.values() for r in group)}
     for section in sorted(sections, key=lambda key: (key in skipped_only, key)):
         groups = sections[section]
-        lane, model, reasoning = section
+        lane, model, reasoning, wire = section
         label = "Offline · simulated usage" if lane == "offline" else "Live · model usage"
         heading = f"## {label} · {_cell(model or 'unknown model')}"
+        if wire:
+            heading += f" · {_cell(wire)}"
         if reasoning:
             heading += f" · reasoning {_cell(reasoning)}"
         lines.extend([heading, ""])

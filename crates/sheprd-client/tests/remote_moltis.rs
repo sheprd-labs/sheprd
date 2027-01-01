@@ -1,5 +1,5 @@
-//! Real OpenSSH, provider management and headless Moltis chat. Build the
-//! Moltis helper, then run with SHEPRD_TEST_REMOTE_ACP set to its absolute
+//! Real OpenSSH, provider management and headless Lumen chat. Build the
+//! Lumen helper, then run with SHEPRD_TEST_REMOTE_ACP set to its absolute
 //! path and cargo test -p sheprd-client --test remote_moltis -- --ignored.
 //! No system SSH configuration, user home, credential store or external
 //! network is mounted in the fixture.
@@ -31,7 +31,7 @@ const WAIT: Duration = Duration::from_secs(15);
 const MODEL: &str = "z-selected";
 
 #[test]
-#[ignore = "requires Linux user namespaces, Bubblewrap, OpenSSH server and a Moltis helper"]
+#[ignore = "requires Linux user namespaces, Bubblewrap, OpenSSH server and a Lumen helper"]
 fn approved_ssh_stream() {
     let suite = env::current_exe().unwrap();
     if suite == Path::new("/suite") {
@@ -39,7 +39,7 @@ fn approved_ssh_stream() {
         assert!(Path::new("/client/isolated").is_file());
         return exercise();
     }
-    let binary = env::var_os("SHEPRD_TEST_REMOTE_ACP").expect("provide a Moltis helper path");
+    let binary = env::var_os("SHEPRD_TEST_REMOTE_ACP").expect("provide a Lumen helper path");
     let binary = Path::new(&binary);
     assert!(binary.is_absolute() && binary.is_file());
     let private = tempfile::Builder::new()
@@ -398,7 +398,7 @@ until test -S '{path}'; do kill -0 "$worker"; sleep 0.02; done
         },
     )
     .unwrap();
-    let mut transcript = chat::Transcript::new("Moltis");
+    let mut transcript = chat::Transcript::new("Lumen");
     until(&mut reader, &mut transcript, |t| {
         t.status == Status::Idle && t.session.is_some()
     });

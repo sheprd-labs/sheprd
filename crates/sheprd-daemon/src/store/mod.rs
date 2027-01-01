@@ -515,7 +515,7 @@ impl Store {
             record.endpoint_id.as_str(),
             record.workspace_id,
             record.cwd,
-            record.agent.name(),
+            record.agent.wire_name(),
             i64::from(record.adapter),
             record.session_id,
             record.title,

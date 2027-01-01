@@ -71,3 +71,22 @@ fn external_agents_match_the_sheprd_catalog() {
         assert!(serde_json::from_value::<Agent>(serde_json::json!(name)).is_err());
     }
 }
+
+#[test]
+fn lumen_advertises_one_name_and_keeps_saved_threads_readable() {
+    let agent = Agent::Moltis;
+    assert_eq!(agent.name(), "lumen");
+    assert_eq!(agent.display_name(), "Lumen");
+    assert_eq!(serde_json::to_value(agent).unwrap(), "moltis");
+    for name in ["moltis", "lumen"] {
+        assert_eq!(name.parse(), Ok(agent));
+        let raw = serde_json::json!({"agents": [{"agent": name}]});
+        let report = HostAgents::parse(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(report.agent_list(), [agent]);
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["agents"][0]["agent"],
+            "lumen"
+        );
+    }
+    assert!(!Agent::NAMES.contains(&"moltis"));
+}

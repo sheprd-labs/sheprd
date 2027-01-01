@@ -84,7 +84,10 @@ pub(crate) fn require_moltis() -> Result<(), crate::cli::Error> {
     if !cfg!(feature = "moltis") {
         return Err(crate::cli::Error::MoltisDisabled);
     }
-    if std::env::var_os("SHEPRD_DISABLE_MOLTIS").as_deref() == Some(OsStr::new("1")) {
+    if ["SHEPRD_DISABLE_LUMEN", "SHEPRD_DISABLE_MOLTIS"]
+        .iter()
+        .any(|key| std::env::var_os(key).as_deref() == Some(OsStr::new("1")))
+    {
         return Err(crate::cli::Error::MoltisPaused);
     }
     Ok(())

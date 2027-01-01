@@ -2,11 +2,11 @@
 """Compare complete Linux chat trees against one gated Responses fixture.
 
 Run python3 scripts/bench_moltis_memory.py target/debug/sheprd-acp /path/to/codex
-with a Moltis-enabled helper, native Codex executable and Bubblewrap. No accounts
+with a Lumen-enabled helper, native Codex executable and Bubblewrap. No accounts
 or network access needed. Both arms use the same private copy of the helper.
 Use --chats 3 to keep three sessions open and report the shared cost per chat.
 Samples follow session startup, a visible delta with the tail withheld and
-turn completion. Fail when Moltis median resident or anonymous PSS reaches
+turn completion. Fail when Lumen median resident or anonymous PSS reaches
 Codex in any of those phases. Use a quiet host with no swap pressure.
 PSS includes resident executable pages. Fresh inodes avoid sharing those pages
 with the user's other running chats. Anonymous PSS separates per-chat growth.
@@ -107,7 +107,7 @@ def manage(env, **operation):
                     return event["snapshot"]
                 if event["event"] != "progress":
                     raise RuntimeError(event)
-            raise RuntimeError("Provider setup timed out or Moltis support is missing")
+            raise RuntimeError("Provider setup timed out or Lumen support is missing")
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -117,7 +117,7 @@ def prepare(home, url, agent):
     env = dict(HOME=str(home), PATH="/bench:/usr/bin:/bin", LANG="C.UTF-8",
                HERDR_ACP_ENDPOINT=uuid.uuid4().hex, XDG_STATE_HOME=str(home / "s"),
                XDG_CONFIG_HOME=str(home / "cfg"), CODEX_HOME=str(home / ".codex"))
-    if agent == "moltis":
+    if agent == "lumen":
         snapshot = manage(env, op="save", revision=0,
                           draft=dict(kind="custom", alias="Fixture", endpoint=url))
         manage(env, op="tune", revision=snapshot["revision"], choice=snapshot["default_choice"],
@@ -204,7 +204,8 @@ def until(reader, target, required=None):
 def chat(agent, home, server, turns):
     server.count = 0
     env = prepare(home, f"http://127.0.0.1:{server.server_port}/v1", agent)
-    with subprocess.Popen(["sheprd-acp", "--headless", "--no-gateway", agent],
+    command = "moltis" if agent == "lumen" else agent
+    with subprocess.Popen(["sheprd-acp", "--headless", "--no-gateway", command],
                           cwd=home, env=env, stdin=subprocess.DEVNULL,
                           start_new_session=True) as proc, socket.socket(socket.AF_UNIX) as sock:
         try:
@@ -270,7 +271,7 @@ def measure(agent, server, args):
 def run(args):
     if socket.if_nameindex() != [(1, "lo")]:
         raise RuntimeError("Expected private loopback")
-    results = {"moltis": [], "codex": []}
+    results = {"lumen": [], "codex": []}
     with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
         server.gate = threading.Event()
         server.words = args.words
@@ -291,8 +292,8 @@ def run(args):
             med = {a: round(statistics.median(r[phase][field] for r in rows), 3)
                    for a, rows in results.items()}
             print(field, phase, med)
-            if med["moltis"] >= med["codex"]:
-                raise SystemExit("Moltis memory regression")
+            if med["lumen"] >= med["codex"]:
+                raise SystemExit("Lumen memory regression")
 
 
 def main():

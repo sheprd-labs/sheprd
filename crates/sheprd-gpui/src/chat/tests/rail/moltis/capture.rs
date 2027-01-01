@@ -13,7 +13,7 @@ fn isolated_activity_window() {
         std::env::var("DISPLAY").unwrap(),
         std::env::var("SHEPRD_ACTIVITY_XVFB").unwrap()
     );
-    const TITLE: &str = "Moltis activity";
+    const TITLE: &str = "Lumen activity";
     let models = std::env::var_os("SHEPRD_MODELS_PICKER_CAPTURE").is_some();
     let light = std::env::var_os("SHEPRD_MODELS_LIGHT").is_some();
     let mut program = Program::new();
@@ -23,7 +23,7 @@ fn isolated_activity_window() {
         send(
             &mut stream,
             &ServerMessage::Welcome {
-                agent: "Moltis".into(),
+                agent: "Lumen".into(),
                 pane: Some("w1:p1".into()),
                 version: VERSION,
             },
@@ -67,7 +67,7 @@ fn isolated_activity_window() {
                         pane.rect.height = surface.frame.height;
                         pane.inner_rect = pane.rect;
                         let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
-                        snapshot.agents[0].display_agent = Some("Moltis".into());
+                        snapshot.agents[0].display_agent = Some("Lumen".into());
                         snapshot.agents[0].name = Some("Review release notes".into());
                         view
                     })

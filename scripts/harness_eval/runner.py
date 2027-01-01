@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import struct
@@ -165,7 +166,9 @@ def chat(agent, env, flags, deadline, row, resume=None):
     if resume:
         args += ["--resume", resume]
     start = time.monotonic()
-    with subprocess.Popen([*args, agent], env=dict(env, HERDR_ACP_ENDPOINT=endpoint),
+    # This spelling also runs helpers from before the public rename.
+    command = "moltis" if agent == "lumen" else agent
+    with subprocess.Popen([*args, command], env=dict(env, HERDR_ACP_ENDPOINT=endpoint),
                           cwd=WORK, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, start_new_session=True) as proc:
         try:
@@ -195,6 +198,33 @@ def chat(agent, env, flags, deadline, row, resume=None):
             except ProcessLookupError:
                 pass
             proc.wait(timeout=3)
+            if agent == "codex" and row.get("task") == "resume" and not resume:
+                stop_session_writer(proc.pid)
+
+
+def stop_session_writer(session):
+    """Codex starts its own process group and can retain the session's writer lock."""
+    # This runs only in the benchmark's private PID namespace, after killing
+    # the helper's group and before starting the replacement chat.
+    for path in Path("/proc").glob("[0-9]*/exe"):
+        pid = int(path.parent.name)
+        try:
+            # Pin identity before checking membership in our isolated chat session.
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            continue
+        try:
+            if os.getsid(pid) != session or path.readlink() != Path("/bench/bin/codex"):
+                continue
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            if not poll.poll(3000):
+                raise Failure("previous Codex session still active")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        finally:
+            os.close(fd)
 
 
 def check_setting(settings, category, expected):
@@ -208,7 +238,7 @@ def check_setting(settings, category, expected):
         labels = [current]
         for choice in kind.get("choices", []):
             if choice["id"] == current:
-                # Moltis displays the provider alias before the selected model.
+                # Lumen displays the provider alias before the selected model.
                 labels.extend([choice["name"], choice["name"].rsplit(" · ", 1)[-1]])
         if expected.casefold() not in {label.casefold() for label in labels}:
             raise Failure("live configuration does not match " + category)
@@ -241,7 +271,7 @@ def exercise(args, agent, task, row, server):
                 config.write_text('sandbox_mode = "danger-full-access"\n' + config.read_text())
         else:
             from . import extra
-            flags = extra.setup(agent, HOME, env, server.url)
+            flags = extra.setup(agent, HOME, env, server.url, responses=server.wire == "responses")
         prompts = fixture.prompts(task)
         if task == "tool":
             (WORK / "note.txt").write_text(fixture.NOTE)
@@ -253,7 +283,7 @@ def exercise(args, agent, task, row, server):
         with chat(agent, env, flags, deadline, row, resume) as (client, monitor):
             if args.live:
                 client.task_allows_tools = bool(initial_files)
-                if agent == "moltis" and args.allow_task_files:
+                if agent == "lumen" and args.allow_task_files:
                     client.task_files = initial_files
                 row["model_verified"] = check_setting(client.settings, "model", args.model)
                 row["reasoning_verified"] = check_setting(
@@ -305,18 +335,14 @@ def exercise(args, agent, task, row, server):
 def run(args, agent, task):
     HOME.mkdir(mode=0o700)
     WORK.mkdir(mode=0o700)
-    row = dict(status="fail", turns=0, samples=[], tool_calls=0, output_bytes=0)
+    row = dict(task=task, status="fail", turns=0, samples=[], tool_calls=0, output_bytes=0)
     scripted = not args.live and task != "startup"
     if not args.live and socket.if_nameindex() != [(1, "lo")]:
         raise Failure("offline network isolation missing")
     if scripted:
-        if agent in fixture.CORE:
-            model = fixture.MODEL
-        else:
-            from . import extra
-            model = extra.MODELS[agent]
-        row["model"] = model
-    with (fixture.provider(agent, task, model) if scripted else nullcontext()) as server:
+        config = fixture.configuration(agent, getattr(args, "openai_fixture", False))
+        row.update(config)
+    with (fixture.provider(agent, task, **config) if scripted else nullcontext()) as server:
         try:
             exercise(args, agent, task, row, server)
             row.update(status="pass")

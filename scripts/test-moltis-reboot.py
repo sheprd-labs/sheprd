@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Black-box Linux reboot test for daemon-managed Moltis chats.
+"""Black-box Linux reboot test for daemon-managed Lumen chats.
 
 Run python3 scripts/test-moltis-reboot.py /path/to/sheprd-acp with a
---features moltis build, Bubblewrap and Python 3.11+. Only the private
+--features lumen build, Bubblewrap and Python 3.11+. Only the private
 fixture database is edited. No host boot changes, accounts or inference.
 """
 

@@ -123,7 +123,10 @@ impl Chat {
         if let Some(id) = session {
             command.args(["--resume", id]);
         }
-        let mut child = Process(command.arg("moltis").stdin(Stdio::null()).spawn().unwrap());
+        // Start with the legacy spelling (also accepted by the previous
+        // helper) and resume that same session through the public name.
+        let agent = if session.is_some() { "lumen" } else { "moltis" };
+        let mut child = Process(command.arg(agent).stdin(Stdio::null()).spawn().unwrap());
         let start = Instant::now();
         let conn = loop {
             if let Ok(conn) = Connection::connect(&path, WAIT) {

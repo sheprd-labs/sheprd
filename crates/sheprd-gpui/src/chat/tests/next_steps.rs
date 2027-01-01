@@ -105,6 +105,21 @@ fn handed_over(id: u64, kept: usize) -> Entry {
 }
 
 #[test]
+fn lumen_recognizes_handoffs_from_before_the_rename() {
+    let mut entry = handed_over(1, 2);
+    let EntryKind::Handoff(handoff) = &mut entry.kind else {
+        panic!("expected a handoff")
+    };
+    handoff.to = sheprd_chat_protocol::Agent::Moltis;
+    let mut chat = idle(vec![entry]);
+    for name in ["Moltis", "Lumen"] {
+        chat.agent = name.into();
+        assert!(crate::chat::models::is_moltis(&chat));
+        assert!(offer(&chat, None).is_some_and(|offer| offer.continues));
+    }
+}
+
+#[test]
 fn an_agent_that_took_over_offers_to_continue_until_prompted() {
     let reply = agent(1, "Working on it.\n::next Commit");
     let switched = Entry {

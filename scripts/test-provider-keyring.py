@@ -2,7 +2,7 @@
 """Exercise sheprd-acp providers with a disposable Linux Secret Service.
 
 Run python3 scripts/test-provider-keyring.py /path/to/sheprd-acp built with
---features moltis. Requires dbus-daemon, gnome-keyring-daemon and gdbus.
+--features lumen. Requires dbus-daemon, gnome-keyring-daemon and gdbus.
 Only the ephemeral session bus, home and loopback server are used.
 """
 

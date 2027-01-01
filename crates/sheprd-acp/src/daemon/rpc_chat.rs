@@ -30,7 +30,7 @@ fn open_worker(
         worker.handle.detach_preserving_worker();
         return Err(RpcError::new(
             RpcErrorCode::Unavailable,
-            "Could not open the Moltis session. Retry from the original chat.",
+            "Could not open the Lumen session. Retry from the original chat.",
         ));
     }
     Ok(worker)
@@ -120,7 +120,7 @@ impl SharedDaemon {
             Some(_) => {
                 return Err(RpcError::new(
                     RpcErrorCode::InvalidRequest,
-                    "a pending Moltis prompt cannot move to another agent",
+                    "a pending Lumen prompt cannot move to another agent",
                 ));
             }
             None => resume_session_id,
@@ -228,7 +228,7 @@ impl SharedDaemon {
                 // if the daemon never received the first acknowledgement.
                 let id = if agent == Agent::Moltis {
                     let session = handshaken.initial_state.session_id.clone().ok_or_else(|| {
-                        RpcError::new(RpcErrorCode::Unavailable, "missing Moltis session identity")
+                        RpcError::new(RpcErrorCode::Unavailable, "missing Lumen session identity")
                     })?;
                     claim.moltis_prompt_session = Some(session);
                     let state = self.lock_state();
@@ -354,7 +354,7 @@ impl SharedDaemon {
                 if record.agent == Agent::Moltis && record.session_id.is_none() {
                     return Err(RpcError::new(
                         RpcErrorCode::Unavailable,
-                        "Missing saved Moltis session ID. Restore the original thread and retry.",
+                        "Missing saved Lumen session ID. Restore the original thread and retry.",
                     ));
                 }
                 let spec = SpawnChatSpec {

@@ -23,9 +23,9 @@ mod traces;
 pub enum Error {
     #[error("name an agent ({}) or give a command after `--`", Agent::names())]
     MissingAgent,
-    #[error("this build does not include Moltis")]
+    #[error("this build does not include Lumen")]
     MoltisDisabled,
-    #[error("Moltis is disabled on this host (SHEPRD_DISABLE_MOLTIS=1)")]
+    #[error("Lumen is disabled on this host (SHEPRD_DISABLE_LUMEN=1 or SHEPRD_DISABLE_MOLTIS=1)")]
     MoltisPaused,
     #[error("unknown agent `{0}`; known agents are {names}", names = Agent::names())]
     UnknownAgent(String),

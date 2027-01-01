@@ -11,7 +11,7 @@ Use Linux, Bubblewrap, Python 3.10+ from the system, trusted agent binaries
 on PATH and an executable temporary filesystem. From the Sheprd checkout:
 
 ```sh
-cargo build --locked -p sheprd-acp --features moltis
+cargo build --locked -p sheprd-acp --features lumen
 export TMPDIR="$HOME/.cache"
 helper="$PWD/target/debug/sheprd-acp"
 python3 -B scripts/eval_harness.py --helper "$helper" --list
@@ -37,7 +37,7 @@ work best. Shims needing other files outside /usr may fail to launch.
 | long | 100 sequential prompts in one session, one exact streamed answer per request. Capture checkpoints on turns 1, 10, 50 and 100. |
 | startup | Reach idle without prompting, from an unconfigured profile. An agent requiring login may fail. |
 
-The first four run by default. Moltis and Codex use the Responses fixture.
+The first four run by default. Lumen and Codex use the Responses fixture.
 Claude, Pi and OpenCode use Anthropic Messages. The output fragments are
 identical across both fixtures. Antigravity, Copilot, Gemini, Kimi and Muse
 can use startup or the live lane when available. The whole offline namespace
@@ -51,7 +51,29 @@ fails the task. Missing counts stay unknown. Cancellation has no fixed usage
 target. Request bytes include serialized tools, metadata and history, so use
 them to investigate prompt growth. They do not measure billable tokens.
 
-## Compare Moltis with Pi
+## Use the same scripted Responses provider
+
+Pass `--openai-fixture` to send Lumen, Pi, Codex and OpenCode to the same
+OpenAI-compatible `/v1/responses` implementation. Each attempt starts a fresh
+loopback server inside its sandbox. Claude sends `/v1/messages` and receives
+the same scripted Responses events through an in-process Messages adapter.
+The adapter adds no second HTTP request. The report labels this path
+`messages-adapter` and keeps its baseline separate. Model names select the
+client protocol and behavior. No model is loaded or billed.
+
+```sh
+python3 -B scripts/eval_harness.py --helper "$helper" --openai-fixture \
+  --agent lumen --agent pi --agent codex --agent claude --agent opencode \
+  --task long --runs 5 --timeout 120 --json shared.json > shared.md
+```
+
+Omit `--task long --runs 5` and use new output names to check streaming,
+cancellation, file reads and resume once each. Resume shuts down the previous
+chat, including its Codex writer if that process started a separate group.
+The benchmark measures harness overhead. Each client still builds its own
+system prompt, tool definitions and history.
+
+## Compare Lumen with Pi
 
 Use the release helper for both agents and alternate the same 100-turn task.
 Pi is the time target. Compare the medians for both **Total ms** (including
@@ -60,9 +82,9 @@ run, then compare process-tree CPU and idle PSS. The two wire protocols use
 different request sizes. This measures harness overhead with scripted replies.
 
 ```sh
-cargo build --locked --release -p sheprd-acp --bin sheprd-acp --features moltis
+cargo build --locked --release -p sheprd-acp --bin sheprd-acp --features lumen
 TMPDIR="$HOME/.cache" python3 -B scripts/eval_harness.py \
-  --helper target/release/sheprd-acp --agent moltis --agent pi --task long --runs 7
+  --helper target/release/sheprd-acp --agent lumen --agent pi --task long --runs 7
 ```
 
 ## Run graded tasks with a model
@@ -107,7 +129,7 @@ It rejects unexpected files and links and interprets a restricted syntax tree
 for the interval task without executing submitted code. The fixtures are
 public and intended for cooperative evaluation.
 
-Unexpected interactive approvals fail a task. For Moltis file tasks,
+Unexpected interactive approvals fail a task. For Lumen file tasks,
 `--allow-task-files` opts into up to 16 one-time read_file or edit_file
 approvals naming the original fixture files. Other agent permissions depend on
 their template. The driver never answers live shell or network approvals.
@@ -146,6 +168,6 @@ python3 -B -m unittest discover -s scripts/harness_eval -t scripts -v
 ```
 
 CI runs the credential-free unit and protocol checks. The second command
-runs every graded task through a real Moltis helper with scripted replies
+runs every graded task through a real Lumen helper with scripted replies
 and tools in an offline namespace. It checks wiring and grading, without
 making a model-quality claim.

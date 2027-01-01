@@ -143,7 +143,7 @@ fn main() -> ExitCode {
         Ok(cli::Parsed::MoltisWorker) => run_moltis(moltis::run),
         #[cfg(not(feature = "moltis"))]
         Ok(cli::Parsed::Providers | cli::Parsed::MoltisWorker) => {
-            eprintln!("sheprd-acp: this build does not include Moltis");
+            eprintln!("sheprd-acp: this build does not include Lumen");
             ExitCode::FAILURE
         }
         Ok(cli::Parsed::Agents { json }) => {

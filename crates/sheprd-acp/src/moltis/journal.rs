@@ -53,7 +53,7 @@ pub(super) fn sync_parent(path: &Path) -> io::Result<()> {
 }
 
 fn storage<T>(_: T) -> wire::Error {
-    out::failure("Could not save the active Moltis turn. Check private session storage.")
+    out::failure("Could not save the active Lumen turn. Check private session storage.")
 }
 
 #[derive(Default)]
@@ -234,7 +234,7 @@ impl Delta {
         } else if let Err(mpsc::error::TrySendError::Closed(())) = segment.dirty.try_send(())
             && !segment.retired.is_cancelled()
         {
-            return Err(io::Error::other("Moltis turn sync failed"));
+            return Err(io::Error::other("Lumen turn sync failed"));
         }
         Ok(())
     }

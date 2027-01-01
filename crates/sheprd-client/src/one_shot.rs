@@ -87,11 +87,12 @@ pub fn naming_agent(name: &str) -> Option<Agent> {
     Agent::ALL.iter().copied().find(|agent| {
         agent.display_name().eq_ignore_ascii_case(name.trim())
             || agent.name().eq_ignore_ascii_case(name.trim())
+            || agent.wire_name().eq_ignore_ascii_case(name.trim())
     })
 }
 
 /// Phone summaries try Codex for Codex chats and Claude for other
-/// external agents. Keep a Moltis chat bound to its chosen destination.
+/// external agents. Keep a Lumen chat bound to its chosen destination.
 pub fn summary_agent(name: &str) -> Agent {
     naming_agent(name)
         .filter(|agent| matches!(agent, Agent::Codex | Agent::Moltis))
@@ -104,7 +105,7 @@ pub fn ask_summary(
     prompt: &str,
     cancelled: &AtomicBool,
 ) -> Result<String, Unanswered> {
-    // A summary request carries no Moltis profile or provider grant.
+    // A summary request carries no Lumen profile or provider grant.
     if agent == Agent::Moltis {
         return Err(Unanswered {
             agent,

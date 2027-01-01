@@ -28,6 +28,7 @@ macro_rules! agent_icons {
             pub(crate) fn from_identity(identity: Option<&str>) -> Self {
                 match identity {
                     Some("antigravity") => Self::Antigravity,
+                    Some("moltis") => Self::Moltis,
                     $(Some($label) => Self::$variant,)+
                     _ => Self::Generic,
                 }
@@ -96,7 +97,7 @@ agent_icons! {
     Maki => "maki", "svg",
     Muse => "muse", "svg",
     // A chat-only agent bundled with Sheprd.
-    Moltis => "moltis", "svg" => "icons/moltis.svg",
+    Moltis => "lumen", "svg" => "icons/moltis.svg",
 }
 
 /// Raster marks retain their source colors; SVG glyphs use the caller's ink.
@@ -525,6 +526,7 @@ mod tests {
             assert!(!seen.contains(&icon), "{label}");
             seen.push(icon);
         }
+        assert_eq!(AgentIcon::from_identity(Some("lumen")), AgentIcon::Moltis);
         assert_eq!(AgentIcon::from_identity(Some("moltis")), AgentIcon::Moltis);
         assert!(Icons.load(AgentIcon::Moltis.path()).unwrap().is_some());
         assert_eq!(listed.len(), AgentIcon::ALL.len());

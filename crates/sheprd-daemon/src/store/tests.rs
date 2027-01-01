@@ -61,6 +61,28 @@ fn sample_chat(boot: Option<&str>, run_state: RunState, auto_continue: bool) -> 
 }
 
 #[test]
+fn lumen_preserves_the_agent_id_for_older_daemons() {
+    let store = Store::open_in_memory().unwrap();
+    let mut chat = sample_chat(None, RunState::Idle, true);
+    chat.agent = Agent::Moltis;
+    store.upsert_chat(&chat).unwrap();
+    let id: String = store
+        .connection
+        .query_row("SELECT agent FROM chats", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "moltis");
+    assert_eq!(
+        store
+            .get_chat(&chat.thread_id)
+            .unwrap()
+            .unwrap()
+            .agent
+            .name(),
+        "lumen"
+    );
+}
+
+#[test]
 fn chat_pi_program_persists_across_upsert_and_reload() {
     let store = Store::open_in_memory().unwrap();
     let mut chat = sample_chat(None, RunState::Idle, true);

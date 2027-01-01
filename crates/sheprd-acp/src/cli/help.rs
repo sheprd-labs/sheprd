@@ -35,7 +35,7 @@ Usage:
   sheprd-acp display frame --target host[:ID]|android:SERIAL [--width W] [--quality Q] [--since HASH]
                         Capture one conditional scaled JPEG frame as JSON.
   sheprd-acp providers --json
-                         Manage Models via private JSON lines on stdin/stdout (moltis builds).
+                         Manage Models via private JSON lines on stdin/stdout (Lumen builds).
   sheprd-acp agents [--json]
                          List the agents installed here (one per line, or JSON
                          with cached models, thinking levels, modes, and picks)
@@ -171,8 +171,8 @@ Agents:
   copilot    copilot --acp
   gemini     gemini --acp
   kimi       kimi acp
-  moltis     built-in worker (moltis builds, configure in Settings > Models)
-             Set SHEPRD_DISABLE_MOLTIS=1 on the host to hide it and block new starts.
+  lumen      built-in Lumen agent (configure in Settings > Models, alias: moltis)
+             Set SHEPRD_DISABLE_LUMEN=1 on the host to hide it and block new starts.
   muse       muse acp
   omp        omp acp (Oh My Pi)
   opencode   opencode acp

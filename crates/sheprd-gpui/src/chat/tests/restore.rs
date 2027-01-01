@@ -472,7 +472,7 @@ fn the_typed_line_resumes_the_exact_session_and_quotes_each_word() {
     let restored = plan::line(program, &chat).unwrap();
     assert!(restored.contains("'env' 'SHEPRD_PROVIDER_PROFILE=sheprd'"));
     assert!(restored.ends_with(&format!(
-        "'--resume' '{}' '--thread' '{thread}' 'moltis'",
+        "'--resume' '{}' '--thread' '{thread}' 'lumen'",
         chat.session
     )));
     // Nothing that could break out of its quotes is typed.

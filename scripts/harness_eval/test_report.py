@@ -12,8 +12,8 @@ class UsageTests(unittest.TestCase):
         for agent, counts in (("codex", codex), ("claude", claude)):
             with self.subTest(agent=agent):
                 self.assertEqual(report.usage(agent, [counts]), counts)
-        # Moltis counts cached reads in input. Pi, like Claude, separates them.
-        for agent, raw_input in (("moltis", 1000), ("pi", 600)):
+        # Lumen counts cached reads in input. Pi, like Claude, separates them.
+        for agent, raw_input in (("lumen", 1000), ("pi", 600)):
             with self.subTest(agent=agent):
                 raw = dict(codex, input=raw_input, thought=0)
                 self.assertEqual(report.usage(agent, [raw]), dict(codex, thought=None))
@@ -23,7 +23,7 @@ class UsageTests(unittest.TestCase):
         first = dict(total=13, input=10, cached=3, output=3, thought=0)
         second = dict(total=9, input=8, cached=0, output=1, thought=0)
         self.assertEqual(
-            report.usage("moltis", [first, second]),
+            report.usage("lumen", [first, second]),
             dict(total=22, input=15, output=4, cached=3, thought=None),
         )
         self.assertEqual(report.usage("codex", [second, second])["thought"], 0)
@@ -39,7 +39,7 @@ class UsageTests(unittest.TestCase):
         )
         broken = dict(total=5, input=3, cached=4, output=2, thought=False)
         self.assertEqual(
-            report.usage("moltis", [broken]),
+            report.usage("lumen", [broken]),
             dict(total=5, input=None, cached=4, output=2, thought=None),
         )
 

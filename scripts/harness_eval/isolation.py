@@ -14,6 +14,10 @@ from . import extra
 SCRIPTS = Path(__file__).resolve().parent.parent
 
 
+def canonical_agent(name):
+    return "lumen" if name == "moltis" else name
+
+
 def catalog():
     """Read the protocol's agent names and local (never npx) command candidates."""
     source = SCRIPTS.parent / "crates/sheprd-chat-protocol/src/agents.rs"
@@ -24,12 +28,12 @@ def catalog():
         "antigravity": ["agy"],
         "claude": ["claude", "claude-agent-acp"],
         "codex": ["codex", "codex-acp"],
-        "moltis": [],
+        "lumen": [],
         "pi": ["pi", "pi-bolt", "pig", "pi-acp"],
     }
     result = {}
     for variant in re.findall(r"^\s*(\w+)\s*=>", table, re.MULTILINE):
-        name = variant.lower()
+        name = canonical_agent(variant.lower())
         result[name] = programs.get(name, [name])
     if not result:
         raise ValueError("Cannot read the chat protocol catalog")
@@ -49,7 +53,7 @@ def installed(helper):
         proc = subprocess.run([helper, "agents", "--json"], cwd=root,
                               env={"PATH": os.environ["PATH"], "HOME": root},
                               capture_output=True, timeout=10, check=True)
-    return {item["agent"] for item in json.loads(proc.stdout)["agents"]}
+    return {canonical_agent(item["agent"]) for item in json.loads(proc.stdout)["agents"]}
 
 
 def bindings(agent, program):
@@ -95,7 +99,7 @@ def sandbox(mounts, live, scratch=None):
 
 
 def attempt(args, agent, task, mounts):
-    options = dict(live=args.live, timeout=args.timeout, model=args.model,
+    options = dict(live=args.live, openai_fixture=args.openai_fixture, timeout=args.timeout, model=args.model,
                    allow_task_files=args.allow_task_files,
                    reasoning=args.reasoning, live_env=bool(args.live_env),
                    live_home=bool(args.live_home))

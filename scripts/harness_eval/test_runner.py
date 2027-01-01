@@ -153,7 +153,9 @@ class DriverTests(unittest.TestCase):
         self.assertTrue(set(fixture.CORE + cli.extra.AGENTS) <= catalog.keys())
         self.assertFalse(any("npx" in items for items in catalog.values()))
         self.assertEqual(catalog["antigravity"], ["agy"])
-        self.assertEqual(catalog["moltis"], [])
+        self.assertEqual(catalog["lumen"], [])
+        self.assertNotIn("moltis", catalog)
+        self.assertEqual(isolation.canonical_agent("moltis"), "lumen")
         self.assertEqual(catalog["codex"], ["codex", "codex-acp"])
         self.assertEqual(catalog["omp"], ["omp"])
         for agent in catalog:
@@ -168,7 +170,7 @@ class DriverTests(unittest.TestCase):
         self.assertIsNone(cli.estimate(dict(tokens, cached=None), (2, 1, 4)))
 
     def test_response_gate_and_token_contract(self):
-        with fixture.provider("moltis", "stream", fixture.MODEL) as server:
+        with fixture.provider("lumen", "stream", fixture.MODEL) as server:
             request = urllib.request.Request(server.url + "/responses", data=json.dumps(
                 dict(model=fixture.MODEL, stream=True)).encode())
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

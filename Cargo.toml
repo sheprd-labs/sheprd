@@ -172,15 +172,15 @@ keepawake            = { default-features = false, version = "0.6.1" }
 image                = { default-features = false, features = ["gif", "jpeg", "png", "webp"], version = "0.25.10" }
 # The sandboxed Luau interpreter behind automation scripts, built from source.
 mlua                 = { features = ["error-send", "luau"], version = "0.12.2" }
-# Shared model contracts and the opt-in Moltis harness.
+# Shared model contracts and the opt-in Lumen harness.
 async-stream         = "0.3"
 async-trait          = "0.1"
 cap-std              = "4.0.3"
-moonkit-harness      = { git = "https://github.com/moonframehq/moonkit", rev = "4a2eb6f4ee575b8bdfcf700cf0b5e8ed94275864" }
-moonkit-llm          = { git = "https://github.com/moonframehq/moonkit", rev = "4a2eb6f4ee575b8bdfcf700cf0b5e8ed94275864" }
-moonkit-local        = { git = "https://github.com/moonframehq/moonkit", rev = "4a2eb6f4ee575b8bdfcf700cf0b5e8ed94275864" }
-moonkit-provider-setup = { git = "https://github.com/moonframehq/moonkit", rev = "4a2eb6f4ee575b8bdfcf700cf0b5e8ed94275864" }
-moonkit-providers    = { git = "https://github.com/moonframehq/moonkit", rev = "4a2eb6f4ee575b8bdfcf700cf0b5e8ed94275864" }
+moonkit-harness      = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
+moonkit-llm          = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
+moonkit-local        = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
+moonkit-provider-setup = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
+moonkit-providers    = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
 # The `moonframe` feature of `sheprd-gpui` lays out the window in Luau, and
 # `moonframe-diagram` renders Mermaid and DOT fences in chat answers (its
 # GPUI `view` on the desktop, its SVG export on phones through

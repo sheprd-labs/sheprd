@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise a real Moltis worker against a slow ACP reader, offline on Linux.
+"""Exercise a real Lumen worker against a slow ACP reader, offline on Linux.
 
 Run python3 scripts/test-moltis-backpressure.py /path/to/sheprd-acp with
-a private --features moltis build. Test both normal completion and a
+a private --features lumen build. Test both normal completion and a
 cancellation while the worker's stdout pipe is full. No model is needed.
 """
 

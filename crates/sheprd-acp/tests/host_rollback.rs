@@ -51,13 +51,15 @@ fn disabled_host_refuses_new_and_resumed_work_before_reading_a_brief() -> anyhow
     for args in [
         &["--headless", "--brief-file", "brief", "moltis"][..],
         &["--headless", "--resume", "saved", "moltis"],
+        &["--headless", "--resume", "saved", "lumen"],
         &["--acp", "moltis"],
         &["providers", "--json"],
         &["moltis-worker"],
         #[cfg(feature = "moltis-local")]
         &["moltis-local-host"],
     ] {
-        let output = helper(home.path(), "simple", Some("1"))
+        let output = helper(home.path(), "simple", None)
+            .env("SHEPRD_DISABLE_LUMEN", "1")
             .args(args)
             .output()?;
         assert!(!output.status.success(), "{args:?}");
@@ -66,7 +68,7 @@ fn disabled_host_refuses_new_and_resumed_work_before_reading_a_brief() -> anyhow
         let expected = if cfg!(feature = "moltis") {
             "disabled on this host"
         } else {
-            "does not include Moltis"
+            "does not include Lumen"
         };
         assert!(stderr.contains(expected), "{args:?} {stderr}");
         assert!(!stderr.contains("unsent draft"));

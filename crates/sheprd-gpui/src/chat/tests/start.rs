@@ -566,7 +566,7 @@ printf '%s %s' "$SHEPRD_PROVIDER_PROFILE" "$*"
     )
     .unwrap();
     for (agent, expected) in [
-        (Agent::Moltis, "sheprd moltis"),
+        (Agent::Moltis, "sheprd lumen"),
         (Agent::Codex, "simple codex"),
     ] {
         for line in [

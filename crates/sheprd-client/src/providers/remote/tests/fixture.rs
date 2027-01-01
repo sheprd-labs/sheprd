@@ -230,7 +230,7 @@ fn exercise(root: &Path) -> Result {
 }
 
 #[test]
-#[ignore = "set SHEPRD_TEST_REMOTE_ACP to a locally built Moltis sheprd-acp"]
+#[ignore = "set SHEPRD_TEST_REMOTE_ACP to a sheprd-acp built with --features lumen"]
 fn installed_helper_over_isolated_ssh() -> Result {
     let path = std::env::var_os("SHEPRD_TEST_REMOTE_ACP").ok_or("missing helper path")?;
     let path = Path::new(&path);

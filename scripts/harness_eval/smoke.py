@@ -1,4 +1,4 @@
-"""Exercise live grading through a real Moltis helper, with no external network."""
+"""Exercise live grading through a real Lumen helper, with no external network."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -72,7 +72,7 @@ def exercise(task, server):
     server.steps = steps
     args = SimpleNamespace(live=True, live_home=True, live_env=False, allow_task_files=True,
                            timeout=15, model="fixture-chat", reasoning="default")
-    result = runner.run(args, "moltis", task)
+    result = runner.run(args, "lumen", task)
     calls = server.requests
     if (calls != expected or steps or result["status"] != "pass"
             or (result.get("tokens") or {}).get("total") != calls * 15):

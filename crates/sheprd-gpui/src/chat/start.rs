@@ -409,10 +409,13 @@ impl SheprdWindow {
             .as_ref()
             .and_then(|harnesses| harnesses.current)
             .or_else(|| {
-                Agent::ALL
-                    .iter()
-                    .copied()
-                    .find(|agent| agent.display_name() == transcript.agent)
+                // Older transcripts without a typed harness use the former
+                // display name, which is also the stable wire ID.
+                Agent::ALL.iter().copied().find(|agent| {
+                    agent.display_name() == transcript.agent
+                        || (*agent == Agent::Moltis
+                            && transcript.agent.eq_ignore_ascii_case(agent.wire_name()))
+                })
             })
     }
 

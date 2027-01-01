@@ -1,4 +1,4 @@
-"""Offline Anthropic Messages fixtures for the native ACP agent binaries."""
+"""Offline provider configuration and Messages framing for additional ACP agents."""
 
 from http.server import BaseHTTPRequestHandler
 import json
@@ -6,6 +6,8 @@ from pathlib import Path
 import threading
 from urllib.parse import urlsplit
 import uuid
+
+from bench_moltis_memory import MODEL
 
 
 AGENTS = (
@@ -31,13 +33,13 @@ def mounts(agent: str, executable: Path) -> list[tuple[Path, str]]:
     return [(binary, f"/bench/bin/{agent}")]
 
 
-def setup(agent: str, home: Path, env: dict, url: str) -> list[str]:
+def setup(agent: str, home: Path, env: dict, url: str, *, responses=False) -> list[str]:
     """Point an agent with an empty sandbox home at the local provider."""
-    model = MODELS[agent]
+    model = MODEL if responses else MODELS[agent]
     port = urlsplit(url).port
     if not port or url != f"http://127.0.0.1:{port}/v1":
         raise ValueError("expected the loopback fixture URL")
-    # Claude and Pi append /v1 themselves. OpenCode takes the versioned URL.
+    # The Messages clients for Claude and Pi append /v1 themselves.
     root = url.removesuffix("/v1")
     if agent == "claude":
         env.update(ANTHROPIC_BASE_URL=root, ANTHROPIC_MODEL=model,
@@ -46,7 +48,8 @@ def setup(agent: str, home: Path, env: dict, url: str) -> list[str]:
     elif agent == "pi":
         directory = home / ".pi/agent"
         directory.mkdir(parents=True, exist_ok=True)
-        provider = dict(baseUrl=root, api="anthropic-messages", apiKey="offline",
+        provider = dict(baseUrl=url if responses else root,
+                        api="openai-responses" if responses else "anthropic-messages", apiKey="offline",
                         models=[dict(id=model)])
         models = dict(providers=dict(fixture=provider))
         (directory / "models.json").write_text(json.dumps(models))
@@ -56,8 +59,9 @@ def setup(agent: str, home: Path, env: dict, url: str) -> list[str]:
     else:
         options = dict(baseURL=url, apiKey="offline")
         # Suppress background generations so one prompt owns one gate.
-        config = dict(model=f"anthropic/{model}", enabled_providers=["anthropic"],
-                      provider=dict(anthropic=dict(options=options)),
+        name = "openai" if responses else "anthropic"
+        config = dict(model=f"{name}/{model}", enabled_providers=[name],
+                      provider={name: dict(options=options)},
                       agent=dict(title=dict(disable=True), summary=dict(disable=True)),
                       autoupdate=False)
         env.update(OPENCODE_CONFIG_CONTENT=json.dumps(config),
@@ -91,10 +95,10 @@ def _start(handler, data, block):
     return emit
 
 
-def _finish(emit, reason):
+def _finish(emit, reason, output_tokens=20):
     emit("content_block_stop", index=0)
     emit("message_delta", delta=dict(stop_reason=reason, stop_sequence=None),
-         usage=dict(output_tokens=20))
+         usage=dict(output_tokens=output_tokens))
     emit("message_stop")
 
 
@@ -128,3 +132,30 @@ def read_tool(handler: BaseHTTPRequestHandler, data: dict, agent: str) -> bool:
     emit("content_block_delta", index=0, delta=dict(type="input_json_delta", partial_json=args))
     _finish(emit, "tool_use")
     return True
+
+
+def messages_adapter(handler, data):
+    """Translate the scripted Responses events Claude needs, without a proxy process."""
+    if not _generation(handler, data):
+        raise ValueError("unexpected Messages request")
+    send = None
+
+    def emit(kind, **fields):
+        nonlocal send
+        if kind == "response.output_item.added":
+            item = fields["item"]
+            block = dict(type="text", text="")
+            if item["type"] == "function_call":
+                block = dict(type="tool_use", id=item["call_id"], name=item["name"], input={})
+            send = _start(handler, data, block)
+        elif kind == "response.output_text.delta":
+            send("content_block_delta", index=0, delta=dict(type="text_delta", text=fields["delta"]))
+        elif kind == "response.function_call_arguments.delta":
+            send("content_block_delta", index=0,
+                 delta=dict(type="input_json_delta", partial_json=fields["delta"]))
+        elif kind == "response.completed":
+            response = fields["response"]
+            tool = response["output"][0]["type"] == "function_call"
+            _finish(send, "tool_use" if tool else "end_turn", response["usage"]["output_tokens"])
+
+    return emit

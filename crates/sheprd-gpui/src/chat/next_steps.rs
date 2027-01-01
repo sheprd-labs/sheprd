@@ -252,7 +252,8 @@ fn eligible(transcript: &Transcript, dismissed: Option<EntryId>, live: bool) -> 
             // another agent, and one with nothing in it has nothing to
             // continue.
             EntryKind::Handoff(handoff)
-                if handoff.kept > 0 && handoff.to.display_name() == transcript.agent =>
+                if handoff.kept > 0
+                    && crate::SheprdWindow::home_agent(transcript) == Some(handoff.to) =>
             {
                 return continuing(entry.id, dismissed);
             }

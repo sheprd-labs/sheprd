@@ -41,7 +41,7 @@ pub(super) fn run() -> ExitCode {
     match stdio() {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => {
-            eprintln!("Could not communicate with the Moltis worker");
+            eprintln!("Could not communicate with the Lumen worker");
             ExitCode::FAILURE
         }
     }

@@ -21,13 +21,15 @@ SCHEMA = 1
 def parser(catalog):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("--helper", type=Path, required=True, help="trusted sheprd-acp executable")
-    p.add_argument("--agent", action="append", choices=catalog,
+    p.add_argument("--agent", action="append", type=isolation.canonical_agent, choices=catalog,
                    help="repeat to select agents (offline default: whole catalog)")
     p.add_argument("--list", action="store_true", help="show installed and supported agents")
     p.add_argument("--task", action="append", choices=(*fixture.NAMES, *tasks.NAMES),
                    help="repeat to select tasks (offline default: stream, cancel, tool, resume)")
     p.add_argument("--runs", type=int, default=1, help="repetitions, alternating order")
     p.add_argument("--timeout", type=float, default=60, help="seconds per task after setup")
+    p.add_argument("--openai-fixture", action="store_true",
+                   help="use the offline Responses fixture with a Messages adapter for Claude")
     p.add_argument("--disk", action="store_true",
                    help="use private directories on TMPDIR for offline storage I/O measurements")
     p.add_argument("--json", type=Path, help="save a new JSON results file")
@@ -37,7 +39,7 @@ def parser(catalog):
     p.add_argument("--model", help="model configured in the live template")
     p.add_argument("--reasoning", help="reasoning level configured in the live template")
     p.add_argument("--allow-task-files", action="store_true",
-                   help="allow Moltis read_file and edit_file on named live task files only")
+                   help="allow Lumen read_file and edit_file on named live task files only")
     p.add_argument("--rates", type=float, nargs=3, metavar=("INPUT", "CACHED", "OUTPUT"),
                    help="estimated USD per million live tokens in each category")
     live.add_arguments(p)
@@ -45,6 +47,8 @@ def parser(catalog):
 
 
 def validate(args):
+    if args.live and args.openai_fixture:
+        raise ValueError("--openai-fixture is offline only")
     live.validate(args)
     if args.live and args.disk:
         raise ValueError("--disk is offline only")
@@ -71,7 +75,7 @@ def validate(args):
 def skip_reason(agent, installed, program, task, live_mode):
     if agent not in installed:
         return "not installed or disabled"
-    if agent != "moltis" and not program:
+    if agent != "lumen" and not program:
         return "executable missing from PATH"
     if live_mode or task == "startup":
         return None
@@ -101,7 +105,7 @@ def matrix(args, catalog, installed, directory):
                 elif task == "startup":
                     row.update(model="unconfigured")
                 elif agent in fixture.CORE or agent in extra.AGENTS:
-                    row["model"] = extra.MODELS.get(agent, fixture.MODEL)
+                    row.update(fixture.configuration(agent, args.openai_fixture))
                 program = programs[agent]
                 reason = skip_reason(agent, installed, program, task, args.live)
                 if reason:
@@ -140,6 +144,13 @@ def baseline_rows(path, disk):
         raise ValueError("different baseline architecture")
     if any(r.get("storage", "tmpfs") != ("disk" if disk else "tmpfs") for r in data["rows"]):
         raise ValueError("different baseline storage")
+    for row in data["rows"]:
+        if "agent" in row:
+            row["agent"] = isolation.canonical_agent(row["agent"])
+            if (row.get("lane") == "offline" and row.get("task") != "startup"
+                    and row["agent"] in (*fixture.CORE, *extra.AGENTS) and "wire" not in row):
+                # Older reports always used the original per-agent fixtures.
+                row["wire"] = fixture.configuration(row["agent"], False)["wire"]
     return data["rows"]
 
 

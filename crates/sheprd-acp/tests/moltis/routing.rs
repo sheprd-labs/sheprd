@@ -113,12 +113,11 @@ fn verified_responses_websocket_streams_a_fallback_before_completion() {
         let message = ws.read().unwrap();
         let frame: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
         assert_eq!(frame["type"], "response.create");
-        assert_eq!(frame["response"]["stream"], true);
-        assert!(
-            frame["response"]["tools"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-        );
+        assert_eq!(frame["store"], false);
+        assert!(frame.get("stream").is_none());
+        assert!(frame.get("response").is_none());
+        assert!(frame["input"].is_array());
+        assert!(frame["tools"].as_array().is_none_or(Vec::is_empty));
         assert!(frame.to_string().contains("use a fallback"));
         let mut send = |event: Value| {
             ws.send(tungstenite::Message::text(event.to_string()))

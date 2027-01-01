@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Codex callback handling in a packaged Moltis helper on Linux.
+"""Check Codex callback handling in a packaged Lumen helper on Linux.
 
 Run python3 scripts/test-provider-login.py /path/to/sheprd-acp. Bubblewrap
 gives the callback listener a private network and the helper an empty home.
