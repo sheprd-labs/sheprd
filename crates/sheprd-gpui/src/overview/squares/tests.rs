@@ -374,3 +374,29 @@ fn the_list_stays_inside_the_smallest_window(cx: &mut TestAppContext) {
     assert!(list.left() >= px(0.) && list.right() <= px(640.));
     assert!(list.top() >= px(0.) && list.bottom() <= px(400.));
 }
+
+#[gpui::test]
+fn the_keyboard_opens_and_closes_the_list(cx: &mut TestAppContext) {
+    let (view, cx) = asking(cx);
+    view.update(cx, |view, cx| {
+        view.chrome_region = Some(crate::window::chrome_focus::Region::StatusBar);
+        cx.notify();
+    });
+    draw(cx);
+    let enter = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        draw(cx);
+    };
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus_next(cx);
+    });
+    draw(cx);
+    enter(cx);
+    assert!(bounds(cx, "squares-list").is_some());
+    enter(cx);
+    assert!(bounds(cx, "squares-list").is_none());
+}

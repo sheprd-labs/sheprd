@@ -156,7 +156,13 @@ impl SheprdWindow {
                         this.open_squares(cx);
                     }
                 }),
-            );
+            )
+            // The pointer acted on press already.
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                if event.is_keyboard() && !this.close_squares(cx) {
+                    this.open_squares(cx);
+                }
+            }));
         let strip = if px(wide) > bar * MOST {
             strip.gap(px(8.)).children(
                 counts

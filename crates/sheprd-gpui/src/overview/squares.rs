@@ -246,7 +246,8 @@ impl Squares {
     }
 
     /// The agent the line is about: the one whose answer can still be taken
-    /// back, else the one under the pointer while it still calls, else the one that just called, else the one waiting.
+    /// back, else the one under the pointer while it still calls, else the one
+    /// that just called, else the one waiting.
     fn subject(&self) -> Option<&Square> {
         let calling = |pick: &Pick| self.find(pick).filter(|square| square.phase.calls());
         let undoable = matches!(
