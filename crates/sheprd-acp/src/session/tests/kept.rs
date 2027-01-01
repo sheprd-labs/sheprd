@@ -949,8 +949,21 @@ fn private_notes_return_with_a_saved_thread_but_never_enter_its_conversation_fil
     drop(h);
     let bytes = std::fs::read(thread::transcript_path(dir.path(), &thread)).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("All findings fixed"));
-    let h = kept(dir.path(), thread, Some("s1"));
+    let mut history = Transcript::new("Claude");
+    history.entries = vec![
+        user_entry(1, "Review"),
+        sheprd_chat_protocol::Entry {
+            id: EntryId(2),
+            kind: EntryKind::Agent {
+                text: "Two findings".into(),
+            },
+        },
+        user_entry(3, "Next task"),
+    ];
+    let h = kept_with(dir.path(), thread, Some("s1"), Some(history));
     let restored = &h.transcript().private_notes[0];
+    // The provider skipped the turn summary the note was originally attached to.
+    assert_eq!(h.transcript().note_row(restored), Some(1));
     assert_eq!(restored.id, note);
     assert!(restored.pinned);
     assert_eq!(restored.text, "All findings fixed");

@@ -672,7 +672,7 @@ impl<R: FnMut(Update)> Session<R> {
         let title = fields.title.clone();
         self.end_agent_text();
         let tool = self.projector.tool(&self.transcript, &call_id, |tool| {
-            project::apply_fields(tool, fields);
+            project::apply_permission_fields(tool, fields);
         });
         let title = title
             .or_else(|| match &tool {

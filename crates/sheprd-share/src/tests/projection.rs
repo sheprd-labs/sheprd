@@ -139,6 +139,23 @@ fn only_explicit_text_crosses_the_boundary() {
 }
 
 #[test]
+fn sharing_tools_omits_private_note_commands_even_from_old_transcripts() {
+    let mut f = Fixture::new();
+    let mut command = tool("confidential output");
+    if let EntryKind::Tool(call) = &mut command {
+        call.title = "`/usr/bin/sheprd chat note --pane p --text confidential`".into();
+    }
+    f.push(1, command);
+    f.push(2, tool("sheprd chat note --pane p --text confidential"));
+    f.push(3, tool("public output"));
+    let (_, guest) = f.share(History::All, Content { tools: true });
+    let (_, transcript) = snapshot(f.read(&guest, None, 0).unwrap());
+    let bytes = serde_json::to_string(&transcript).unwrap();
+    assert!(bytes.contains("public output"));
+    assert!(!bytes.contains("confidential"));
+}
+
+#[test]
 fn tools_require_opt_in_and_never_carry_local_file_or_terminal_handles() {
     let mut f = Fixture::new();
     let mut kind = tool("visible tool output");

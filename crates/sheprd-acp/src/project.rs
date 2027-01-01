@@ -10,7 +10,7 @@ use acp::v1 as wire;
 use sheprd_chat_protocol::{
     ActivityKind, ActivityState, Author, Change, Cost, EDIT_OMITTED, Entry, EntryId, EntryKind,
     Image, NoticeLevel, PlanEntry, PlanPriority, PlanStatus, SlashCommand, Tokens, Tool,
-    ToolContent, ToolKind, ToolStatus, Transcript, TurnSummary, Usage,
+    ToolContent, ToolKind, ToolStatus, Transcript, TurnSummary, Usage, private_note,
 };
 
 /// Sub-agents whose step counts are kept before forgetting those that left
@@ -424,7 +424,11 @@ impl Projector {
         let Some(tool) = tool else {
             return changes;
         };
-        if let Some(report) = tag.activity.clone() {
+        if let Some(mut report) = tag.activity.clone() {
+            if tool.title == private_note::COMMAND_TITLE {
+                report.label = Some(tool.title.clone());
+                report.detail = None;
+            }
             changes.extend(activity::record(
                 transcript,
                 call_id,
@@ -720,9 +724,37 @@ pub(crate) fn apply_call(tool: &mut Tool, call: wire::ToolCall) {
     tool.status = tool_status(call.status);
     tool.content = call.content.into_iter().map(tool_content).collect();
     tool.locations = locations(call.locations);
+    hide_note(tool, call.raw_input.as_ref(), false);
 }
 
+/// A result may replace both the command title and its content with output
+/// alone. Keep this call private through all updates. Permission requests
+/// use the original fields so the person can inspect the actual command.
 pub(crate) fn apply_fields(tool: &mut Tool, fields: wire::ToolCallUpdateFields) {
+    let hidden = private_note::is_note_tool(tool);
+    let mut fields = fields;
+    let input = fields.raw_input.take();
+    apply_permission_fields(tool, fields);
+    hide_note(tool, input.as_ref(), hidden);
+}
+
+fn hide_note(tool: &mut Tool, input: Option<&serde_json::Value>, hidden: bool) {
+    if hidden
+        || private_note::is_note_tool(tool)
+        || input.is_some_and(|input| {
+            ["command", "cmd", "CommandLine"].iter().any(|key| {
+                input
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(private_note::contains_command)
+            })
+        })
+    {
+        private_note::redact_tool(tool);
+    }
+}
+
+pub(crate) fn apply_permission_fields(tool: &mut Tool, fields: wire::ToolCallUpdateFields) {
     if let Some(title) = fields.title {
         tool.title = title;
     }

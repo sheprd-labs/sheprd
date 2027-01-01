@@ -56,7 +56,7 @@ extension ChatTableController {
         case roleSwitch(PromptRole)
         /// Over the answer to a prompt sent in a role.
         case roleByline(AgentRole, agent: String)
-        case privateNote(PrivateNote)
+        case privateNote(PrivateNote, readOnly: Bool)
         case update(turnId: EntryId, text: String, line: UpdateLine)
         case steps(turnId: EntryId, tools: [Tool], expanded: Bool)
         case tool(Tool)

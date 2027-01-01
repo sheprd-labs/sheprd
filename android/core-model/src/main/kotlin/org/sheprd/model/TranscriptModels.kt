@@ -74,9 +74,16 @@ data class Transcript(
     val notesForDisplay: List<PrivateNote>
         get() {
             val restored = session?.restoredEntries.orEmpty()
-            if (restored.isEmpty() || privateNotes.isEmpty()) return privateNotes
+            if (privateNotes.isEmpty()) return privateNotes
+            if (restored.isEmpty()) return privateNotes.sortedBy { it.after }
             return privateNotes.map { note ->
-                val display = note.after?.let { restored[it] }
+                val after = note.after ?: return@map note
+                // Replay can omit a turn summary. Its preceding message has a
+                // display ID above the saved tail. Keep live anchors unchanged.
+                val display = restored[after] ?: if (entry(after) == null) {
+                    restored.asSequence().filter { it.key < after }
+                        .maxByOrNull { it.key }?.value?.takeIf { it > after }
+                } else null
                 if (display == null) note else note.copy(after = display)
             }.sortedBy { it.after }
         }

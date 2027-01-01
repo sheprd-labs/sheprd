@@ -19,15 +19,11 @@ impl<R: FnMut(Update)> Session<R> {
             return Ok(());
         }
         self.unshelve();
-        // A provider can still be replaying history. Match pending entries
-        // before taking the anchor, while the saved IDs are available.
-        if !self.ready {
-            self.keep_entries();
-        }
+        let last = self.transcript.last_entry_id();
         let after = self
-            .transcript
-            .last_entry_id()
-            .map(|id| self.keep.as_ref().map_or(id, |keep| keep.saved_id(id)));
+            .keep
+            .as_ref()
+            .map_or(last, |keep| keep.note_anchor(last));
         let mut notes = self.transcript.private_notes.clone();
         if pinned {
             for note in &mut notes {
@@ -81,8 +77,10 @@ impl<R: FnMut(Update)> Session<R> {
             if keep.notes_unreadable {
                 return Err(Rejection::NoteStorage);
             }
-            private_note::write(&keep.dir, thread.id, &notes)
-                .map_err(|_| Rejection::NoteStorage)?;
+            private_note::write(&keep.dir, thread.id, &notes).map_err(|error| {
+                eprintln!("Cannot save private notes ({:?})", error.kind());
+                Rejection::NoteStorage
+            })?;
         }
         self.emit(Change::PrivateNotes { notes });
         Ok(())
@@ -94,9 +92,11 @@ pub(super) fn restore(
     opened: &mut super::keep::Opened,
 ) {
     // An unreadable sidecar must neither block the conversation nor be overwritten.
-    let Ok(notes) = private_note::read(&opened.keep.dir, opened.thread.id) else {
-        opened.keep.notes_unreadable = true;
-        return;
-    };
-    transcript.private_notes = notes;
+    match private_note::read(&opened.keep.dir, opened.thread.id) {
+        Ok(notes) => transcript.private_notes = notes,
+        Err(error) => {
+            eprintln!("Cannot restore private notes ({:?})", error.kind());
+            opened.keep.notes_unreadable = true;
+        }
+    }
 }

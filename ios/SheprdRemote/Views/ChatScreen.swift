@@ -196,7 +196,7 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 if let note = observer.pinnedNote, !LockState.shared.hidesNames {
-                    ChatNoteRow(note: note, key: key, banner: true).id(note.id)
+                    ChatNoteRow(note: note, key: key, readOnly: observer.composerTranscript?.readOnly != false, banner: true).id(note.id)
                 }
                 if !LockState.shared.hidesNames,
                    let origin = model.fleet.machines.first(where: { $0.id == key.device })?.home?.origin(of: key.pane) {

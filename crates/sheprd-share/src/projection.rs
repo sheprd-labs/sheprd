@@ -413,7 +413,9 @@ fn filter(kind: &EntryKind, content: Content) -> Option<EntryKind> {
                 text: text(&scrubbed, limit),
             })
         }
-        EntryKind::Tool(tool) if content.tools => {
+        EntryKind::Tool(tool)
+            if content.tools && !sheprd_chat_protocol::private_note::is_note_tool(tool) =>
+        {
             let mut remaining = MAX_TEXT;
             let mut visible = Vec::new();
             for item in &tool.content {

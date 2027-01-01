@@ -152,11 +152,15 @@ fn serve(connection: Connection, inputs: &Sender<Input>) -> Result<()> {
             downgrade.inbox = matches!(client, sheprd_chat_protocol::ClientKind::RemoteInbox);
             downgrade.reports = reports;
             downgrade.roles = roles;
+            // Client kind negotiates presentation within the OS user's private
+            // endpoint. It is not proof of identity against a same-user process.
             // CLI clients include the agent's own tools.
             downgrade.private_notes = match client {
                 sheprd_chat_protocol::ClientKind::Gui => revision >= downgrade::PRIVATE_NOTES,
                 sheprd_chat_protocol::ClientKind::RemoteInbox => private_notes,
-                _ => false,
+                sheprd_chat_protocol::ClientKind::Cli
+                | sheprd_chat_protocol::ClientKind::Remote
+                | sheprd_chat_protocol::ClientKind::Other => false,
             };
             // An older client starts from a snapshot, which tells its
             // downgrade what the client holds.
@@ -178,6 +182,7 @@ fn serve(connection: Connection, inputs: &Sender<Input>) -> Result<()> {
     };
     reader.get_mut().set_timeout(None)?;
     let delta = downgrade.supports_delta();
+    let can_pin = downgrade.private_notes;
     let conn = ConnId(NEXT_CONN.fetch_add(1, Ordering::Relaxed));
     let (outbox, queue) = crate::session::Outbox::new(CLIENT_QUEUE);
     let writer_closer = closer.try_clone()?;
@@ -239,7 +244,12 @@ fn serve(connection: Connection, inputs: &Sender<Input>) -> Result<()> {
             }
             Frame::Invalid => break,
         };
-        if inputs.send(Input::Command { command, conn, id }).is_err() {
+        let input = if !can_pin && matches!(command, Command::PinPrivateNote { .. }) {
+            Input::Unsupported { conn, id }
+        } else {
+            Input::Command { command, conn, id }
+        };
+        if inputs.send(input).is_err() {
             break;
         }
     }

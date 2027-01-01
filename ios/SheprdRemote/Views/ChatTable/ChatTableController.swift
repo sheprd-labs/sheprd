@@ -319,7 +319,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         // Who answers, over the answer's first row once there is one.
         var answering: (turnId: EntryId, role: AgentRole)?
         var hasReview = false
-        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.notesForDisplay)
+        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.notesForDisplay, readOnly: transcript.readOnly)
         for row in snapshot.rows {
             notes.insert(before: Self.entryID(from: row.id), append: append)
             switch row.kind {
@@ -580,8 +580,8 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             )
             return cell
 
-        case let .privateNote(note):
-            return hostedCell(table, indexPath, id: id) { ChatNoteRow(note: note, key: key) }
+        case let .privateNote(note, readOnly):
+            return hostedCell(table, indexPath, id: id) { ChatNoteRow(note: note, key: key, readOnly: readOnly) }
         case let .roleSwitch(prompt):
             return hostedCell(table, indexPath, id: id) { RoleSwitchLine(prompt: prompt) }
 

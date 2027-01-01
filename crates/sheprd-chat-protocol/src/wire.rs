@@ -137,6 +137,8 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         roles: bool,
         /// The phone bridge requests private notes at its older entry revision.
+        /// Client declarations select a view, not a security boundary between
+        /// programs running as the same local user.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         private_notes: bool,
         /// Maximum number of most-recent entries to send in an initial

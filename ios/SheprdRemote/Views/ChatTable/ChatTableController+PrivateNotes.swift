@@ -6,7 +6,10 @@ extension ChatTableController {
     struct NoteRows {
         private var remaining: ArraySlice<(note: PrivateNote, after: EntryId?)>
 
-        init(_ notes: [(note: PrivateNote, after: EntryId?)]) {
+        private let readOnly: Bool
+
+        init(_ notes: [(note: PrivateNote, after: EntryId?)], readOnly: Bool) {
+            self.readOnly = readOnly
             remaining = notes[...]
         }
 
@@ -14,7 +17,8 @@ extension ChatTableController {
             while let (note, after) = remaining.first {
                 if let entry, let after, after >= entry { break }
                 remaining.removeFirst()
-                append("private-note/\(note.id)", .privateNote(note), note.hashValue)
+                append("private-note/\(note.id)", .privateNote(note, readOnly: readOnly),
+                       [note.hashValue, readOnly.hashValue].hashValue)
             }
         }
     }
@@ -23,6 +27,7 @@ extension ChatTableController {
 struct ChatNoteRow: View {
     let note: PrivateNote
     let key: PaneKey
+    let readOnly: Bool
     var banner = false
     @Environment(AppModel.self) private var model
     @State private var saving = false
@@ -35,7 +40,7 @@ struct ChatNoteRow: View {
     }
 
     private func toggle() {
-        guard !saving else { return }
+        guard !readOnly, !saving else { return }
         saving = true
         problem = nil
         Task {
@@ -55,9 +60,11 @@ struct ChatNoteRow: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Button(action, action: toggle)
-                        .disabled(saving)
-                        .frame(minHeight: Tokens.Size.tapTargetIOS)
+                    if !readOnly {
+                        Button(action, action: toggle)
+                            .disabled(saving)
+                            .frame(minHeight: Tokens.Size.tapTargetIOS)
+                    }
                 }
                 .padding(.horizontal, Tokens.Space.m)
                 .background(Tokens.Tone.merged.opacity(Tokens.Opacity.bannerFill))
@@ -65,7 +72,7 @@ struct ChatNoteRow: View {
                 BannerCard(
                     symbol: "lock.fill", tint: Tokens.Tone.merged,
                     title: "Note for you only · \(time)", message: note.text,
-                    secondary: SurfaceAction(label: action, perform: toggle)
+                    secondary: readOnly ? nil : SurfaceAction(label: action, perform: toggle)
                 )
                 if let source {
                     let name = source.title.isEmpty ? (source.agent ?? "Chat") : source.title

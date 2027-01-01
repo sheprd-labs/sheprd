@@ -193,6 +193,7 @@ fun ChatScreen(
     }
     var showMove by remember(key) { mutableStateOf(false) }
     var showSessionSheet by remember { mutableStateOf(false) }
+    val notePins by fleet.notePins.states.collectAsState()
     // The agent picked while this chat's agent answered, switched to once that turn ends.
     val nextAgents by fleet.agentPicks.next.collectAsState()
     var showActivityPanel by remember { mutableStateOf(false) }
@@ -528,7 +529,7 @@ fun ChatScreen(
                 pinnedActionCount = (if (hasActivityPanel) 1 else 0) + 1,
                 belowBar = {
                     transcript?.privateNotes?.firstOrNull { it.pinned }?.let {
-                        PrivateNoteRow(it, key, fleet, onOpenRoute, banner = true)
+                        PrivateNoteRow(it, key, fleet, onOpenRoute, transcript.readOnly, notePins[key], banner = true)
                     }
                     meta.origin?.let { parent ->
                         val name = parent.title.ifBlank { parent.agent ?: "Chat" }
@@ -682,7 +683,7 @@ fun ChatScreen(
                                         openedPicture = row.picture.entryId
                                     }
 
-                                    is ChatListItem.Note -> PrivateNoteRow(row.note, key, fleet, onOpenRoute)
+                                    is ChatListItem.Note -> PrivateNoteRow(row.note, key, fleet, onOpenRoute, transcript.readOnly, notePins[key])
                                     is ChatListItem.NoticeRow -> ChatNotice(row.text)
 
                                     is ChatListItem.TurnFooter -> {

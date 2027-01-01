@@ -52,6 +52,26 @@ fn nothing_worth_handing_over_gives_no_handoff() {
 }
 
 #[test]
+fn private_note_commands_stay_out_of_handoffs_and_thread_reads() {
+    let kind = EntryKind::Tool(Tool {
+        call_id: "post".into(),
+        content: vec![ToolContent::Text {
+            text: "set -e\nsheprd chat note --pane p --text confidential".into(),
+        }],
+        kind: ToolKind::Execute,
+        locations: vec![],
+        parent: None,
+        started_ms: None,
+        status: ToolStatus::Completed,
+        title: "Run script".into(),
+    });
+    assert!(full_line(&kind).is_none());
+    let entries = [user(1, "Check"), entry(2, kind), agent(3, "Done")];
+    let handoff = build(&entries, full(), &[Agent::Claude], BUDGET).unwrap();
+    assert!(!handoff.text.contains("confidential"));
+}
+
+#[test]
 fn a_short_conversation_is_quoted_whole_in_order_without_reasoning() {
     let entries = [
         user(1, "Fix the parser"),

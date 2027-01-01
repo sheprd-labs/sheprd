@@ -393,6 +393,7 @@ pub(crate) fn full_line(kind: &EntryKind) -> Option<String> {
                 None => format!("{author}: [a picture]"),
             }
         }
+        EntryKind::Tool(tool) if crate::private_note::is_note_tool(tool) => return None,
         EntryKind::Tool(tool) => tool_line(tool),
         EntryKind::Thought { .. }
         | EntryKind::Turn(_)

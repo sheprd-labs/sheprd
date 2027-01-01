@@ -333,8 +333,25 @@ extension Transcript {
     /// intact and order the rows by the entries the person currently sees.
     public var notesForDisplay: [(note: PrivateNote, after: EntryId?)] {
         privateNotes.map { note in
-            (note: note, after: note.after.map { displayID(forSaved: $0) })
+            (note: note, after: note.after.map { noteAnchor($0) })
         }.sorted { ($0.after ?? 0) < ($1.after ?? 0) }
+    }
+
+    private func noteAnchor(_ id: EntryId) -> EntryId {
+        guard let restored = session?.restoredEntries else { return id }
+        if let exact = restored[String(id.value)] { return exact }
+        guard entry(id) == nil else { return id }
+
+        // Providers can omit turn summaries. Follow the preceding replayed
+        // message only when the anchor predates the new display IDs.
+        var previous: (saved: UInt64, display: EntryId)?
+        for (key, display) in restored {
+            guard let saved = UInt64(key), saved < id.value,
+                  previous.map({ saved > $0.saved }) ?? true else { continue }
+            previous = (saved, display)
+        }
+        guard let previous, previous.display > id else { return id }
+        return previous.display
     }
 }
 

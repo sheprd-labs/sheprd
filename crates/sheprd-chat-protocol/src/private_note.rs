@@ -6,6 +6,7 @@ use std::{io, path::Path};
 
 pub const MAX_NOTES: usize = 32;
 pub const MAX_TEXT: usize = 2048;
+const MAX_STORED_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PrivateNote {
@@ -22,16 +23,60 @@ pub struct PrivateNote {
     pub pinned: bool,
 }
 
+/// Also recognize the command in older saved tools, where the shell may
+/// have wrapped it in a title, a script or JSON-encoded arguments.
+pub fn contains_command(text: &str) -> bool {
+    let separator =
+        |c: char| c.is_ascii_whitespace() || matches!(c, '\'' | '"' | '\\' | '\x60' | ',');
+    text.match_indices("sheprd").any(|(at, _)| {
+        if text[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-')) {
+            return false;
+        }
+        let rest = &text[at + "sheprd".len()..];
+        let rest = rest.strip_prefix(".exe").unwrap_or(rest);
+        if !rest.starts_with(separator) {
+            return false;
+        }
+        let mut words = rest.split(separator).filter(|word| !word.is_empty());
+        words.next() == Some("chat") && words.next() == Some("note")
+    })
+}
+
+pub const COMMAND_TITLE: &str = "Send a private chat note";
+
+/// Preserve call identity and progress while dropping the command and any
+/// output that might echo it. Reuse the title as a marker for later updates.
+pub fn redact_tool(tool: &mut crate::Tool) {
+    tool.title = COMMAND_TITLE.to_owned();
+    tool.content.clear();
+    tool.locations.clear();
+}
+
+pub fn is_note_tool(tool: &crate::Tool) -> bool {
+    tool.title == COMMAND_TITLE
+        || contains_command(&tool.title)
+        || tool
+            .content
+            .iter()
+            .any(|part| matches!(part, crate::ToolContent::Text { text } if contains_command(text)))
+}
+
 impl crate::Transcript {
     /// The row immediately preceding the note, or None for a note before
     /// all retained entries. Follow saved IDs through session replay.
     pub fn note_row(&self, note: &PrivateNote) -> Option<usize> {
         let after = note.after?;
+        // A provider may omit turn summaries. Replay IDs start above the
+        // saved tail. Follow the preceding restored message for a missing
+        // saved row, but never move an existing entry or a new live anchor.
         let shown = self
             .session
             .as_ref()
-            .and_then(|s| s.restored_entries.get(&after))
-            .copied()
+            .and_then(|session| {
+                let (&saved, &display) = session.restored_entries.range(..=after).next_back()?;
+                (saved == after || (after < display && self.entry(after).is_none()))
+                    .then_some(display)
+            })
             .unwrap_or(after);
         self.entries
             .partition_point(|e| e.id <= shown)
@@ -48,7 +93,11 @@ impl std::fmt::Debug for PrivateNote {
 }
 
 pub fn valid_text(text: &str) -> bool {
-    text.len() <= MAX_TEXT && !text.trim().is_empty() && crate::shows_as_written(text)
+    text.len() <= MAX_TEXT
+        && crate::shows_as_written(text)
+        && text
+            .chars()
+            .any(|c| !c.is_whitespace() && !matches!(c, '\u{200d}' | '\u{fe0e}' | '\u{fe0f}'))
 }
 
 pub fn valid(notes: &[PrivateNote]) -> bool {
@@ -75,11 +124,17 @@ pub(crate) fn decode<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Priva
 // A thread has one writer, under its existing lock. Keep the sidecar out
 // of records and transcript exports, even when a thread is transferred.
 pub fn read(dir: &Path, id: ThreadId) -> io::Result<Vec<PrivateNote>> {
-    let bytes = match crate::private::read_up_to(&dir.join(format!("{id}.notes")), 256 * 1024) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        other => other?,
-    };
-    let notes: Vec<PrivateNote> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let bytes =
+        match crate::private::read_up_to(&dir.join(format!("{id}.notes")), MAX_STORED_BYTES as u64)
+        {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            other => other?,
+        };
+    if bytes.len() > MAX_STORED_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let notes: Vec<PrivateNote> = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     if !valid(&notes) {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -114,6 +169,22 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_wrapped_note_commands_but_not_other_chat_tools() {
+        assert!(contains_command(
+            "'/usr/bin/sheprd'  chat\tnote --text 'one\ntwo'"
+        ));
+        assert!(contains_command(
+            r#"{"cmd":"sheprd.exe chat note --pane t"}"#
+        ));
+        assert!(!contains_command(
+            "sheprd chat message --prompt 'take note'"
+        ));
+        assert!(!contains_command("sheprd chat notebook"));
+        assert!(!contains_command("other-sheprd chat note"));
+        assert!(!contains_command("sheprdchat note"));
+    }
+
+    #[test]
     fn a_note_before_the_first_visible_entry_has_no_preceding_row() {
         let mut t = Transcript::default();
         let mut n = note();
@@ -140,18 +211,49 @@ mod tests {
         })
         .unwrap();
         let original = t.clone();
-        for text in ["  ".into(), "a".repeat(MAX_TEXT + 1), "\x1b[1m".into()] {
+        assert!(valid_text("👩‍💻"));
+        for text in [
+            " \u{200d}\t\u{fe0e}\u{fe0f}".into(),
+            "  ".into(),
+            "a".repeat(MAX_TEXT + 1),
+            "\x1b[1m".into(),
+        ] {
             let mut bad = note();
             bad.text = text;
             assert!(t.apply(&Change::PrivateNotes { notes: vec![bad] }).is_err());
             assert_eq!(t, original);
         }
         assert!(!valid(&[note(), note()]));
-        assert!(!valid(&vec![note(); MAX_NOTES + 1]));
+        let mut full: Vec<_> = (0..MAX_NOTES)
+            .map(|_| PrivateNote {
+                pinned: false,
+                ..note()
+            })
+            .collect();
+        assert!(valid(&full));
+        full.push(note());
+        assert!(!valid(&full));
+        full.pop();
+        full[1].id = full[0].id;
+        assert!(!valid(&full));
         assert!(t.entries.is_empty());
         let mut other = Transcript::default();
         other.apply_meta(t.meta());
         assert_eq!(t, other);
+    }
+
+    #[test]
+    fn a_valid_json_prefix_cannot_hide_an_oversized_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::random();
+        let mut bytes = b"[]".to_vec();
+        bytes.resize(MAX_STORED_BYTES + 1, b' ');
+        bytes.extend_from_slice(b"corrupt");
+        std::fs::write(dir.path().join(format!("{id}.notes")), bytes).unwrap();
+        assert_eq!(
+            read(dir.path(), id).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
