@@ -6,6 +6,7 @@ use crate::{
     SheprdWindow,
     config::corners,
     device_tags::{Daemon, DeviceTags, Tags},
+    direction::Logical,
     i18n::fl,
 };
 use gpui::{prelude::*, *};
@@ -309,6 +310,14 @@ impl SheprdWindow {
             color
         };
         let height = line_height(font) + 4.;
+        // The scrollbar and resize grip lie over the list's end and take its
+        // clicks, so the button stops short of both.
+        let end = if pausable.is_empty() {
+            px(look.content_x())
+        } else {
+            let gutter = look.resize_inset + crate::scrollbar::grab_width(&self.config);
+            gutter.max(px(look.content_x()))
+        };
         let pause_button = (!pausable.is_empty()).then(|| {
             let size = scaled(font, 18.).min(height - 2.);
             let icon = scaled(font, 11.);
@@ -374,7 +383,8 @@ impl SheprdWindow {
             .flex_none()
             .items_center()
             .gap(px(look.density.host_gap()))
-            .px(px(look.content_x()))
+            .ps(px(look.content_x()))
+            .pe(end)
             .pt_1()
             .h(px(height))
             .text_size(px(font.size - 2.))

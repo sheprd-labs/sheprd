@@ -155,3 +155,30 @@ fn a_partially_paused_group_pauses_the_remaining_devices_first(cx: &mut gpui::Te
         assert!(!view.device_paused(WORK_B));
     });
 }
+
+#[gpui::test]
+fn a_tag_sections_pause_button_clears_the_scrollbar_in_both_directions(
+    cx: &mut gpui::TestAppContext,
+) {
+    use sheprd_i18n::{Locale, Pseudo};
+
+    let (view, cx) = pause_window(cx, &[(WORK_A, &["work"])], &[(WORK_A, true)]);
+    for locale in [Locale::FALLBACK, Pseudo::Bidi.locale()] {
+        crate::i18n::show(&locale);
+        for grab in [16, 48] {
+            view.update(cx, |view, _| {
+                view.config.scrollbar_grab_width = toml::Value::Integer(grab).try_into().unwrap();
+            });
+            cx.update(|window, cx| full_draw(window, cx).clear(cx));
+            let resize = cx.debug_bounds("sidebar-resize").unwrap();
+            let button = cx.debug_bounds("device-tag-pause-work").unwrap();
+            let clearance = if crate::direction::is_rtl() {
+                button.left() - resize.right()
+            } else {
+                resize.left() - button.right()
+            };
+            assert!(clearance >= px(grab as f32), "{grab}: {clearance:?}");
+        }
+    }
+    crate::i18n::show(&Locale::FALLBACK);
+}
