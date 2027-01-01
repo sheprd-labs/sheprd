@@ -38,10 +38,18 @@ use std::time::Duration;
 pub struct Startup {
     appearance: StartupAppearance,
     stores: Stores,
+    /// Whether the host opens its own window in full screen.
+    full_screen: bool,
 }
 
 #[cfg(feature = "moonframe")]
 impl Startup {
+    /// Notes whether the host will open its window in full screen, as its own
+    /// `file` says. Call it after [`Self::carry_window`] and before the host.
+    pub(crate) fn read_full_screen(&mut self, file: &std::path::Path) {
+        self.full_screen = crate::window_state::hosted_full_screen(file);
+    }
+
     /// Hands the classic main window's place to the host's own `file`, once.
     pub(crate) fn carry_window(&self, file: &std::path::Path) -> crate::Result<bool> {
         self.stores.carry_window(file)
@@ -70,6 +78,7 @@ pub fn prepare() -> std::io::Result<Startup> {
     Ok(Startup {
         appearance: StartupAppearance::load(Config::load_startup),
         stores: Stores::load(true)?,
+        full_screen: false,
     })
 }
 
@@ -192,14 +201,19 @@ impl Host {
         // The first host installs the app, and its view checks for updates
         // as the app's first window does.
         // A secondary app leaves updating to the primary (`instance.rs`).
+        let full_screen = startup.as_ref().is_some_and(|startup| startup.full_screen);
         let updater = startup.map(|startup| {
             install(startup, cx);
             // The windows New Window opened beside the main one come back
             // with it, as in the classic app, once this one is built.
             let others = crate::window_state::WindowState::host_main(window, cx);
+            // The host opened this one, so `opening` does not know of it.
+            if full_screen {
+                crate::opening::enter_full_screen(window, cx);
+            }
             cx.defer(move |cx| {
                 for _ in 0..others {
-                    crate::app::open_additional_window(ConnectTarget::Local, cx);
+                    crate::app::restore_window(ConnectTarget::Local, cx);
                 }
             });
             if crate::instance::is_secondary() {
@@ -220,6 +234,9 @@ impl Host {
                 false,
             );
             view.hosted = true;
+            if full_screen {
+                crate::window_state::WindowState::observe_hosted(window, cx);
+            }
             view.use_sound(sound);
             if let Some(updater) = updater {
                 view.updater = updater;

@@ -7,7 +7,7 @@ mod installs;
 mod leaving;
 mod machine;
 mod screen;
-mod session;
+pub mod session;
 mod viewer;
 
 use crate::{
