@@ -26,13 +26,23 @@ usage accounting and baseline comparisons.
 ## Built-in Lumen chat
 
 Build the helper with `cargo build --locked -p sheprd-acp --features lumen`.
-Use `--features lumen-local` to include local inference. Lumen uses the
-harness and providers extracted from Moltis into Moonkit. The workspace
-pins those crates to one Git revision.
+Use `--features lumen-local` to include local inference. The workspace pins
+`moonkit-lumen` for the ACP worker, provider control protocol, tools and
+session recovery. The helper supplies the runtime, private directories,
+OS credential storage, child process policy and trusted built-in MCP catalogs.
+Clients use the protocol through `sheprd_chat_protocol::providers`. They can
+manage models without linking the worker or the inference engine.
+
 `sheprd-acp agents --json` lists `lumen` when this build supports it, even
 before setup. Connect a provider in Settings → Models, then start
 `sheprd-acp lumen`. The agent uses the same chat, permissions, cancellation
 and resume protocol as external ACP agents. No Moltis gateway is required.
+
+On the desktop, turn on **Settings > Labs > Lumen** or set `lumen = true`
+under `[features]`. This switch defaults to off. It controls new chats,
+agent switching and the Models page for local and remote hosts. Turning it
+off keeps running chats and saved providers. The standalone `sheprd-acp`
+helper still follows its build options and host environment.
 
 Older commands can still use `moltis`. Both names select the same agent,
 saved sessions and provider profiles. The original `moltis` and `moltis-local`

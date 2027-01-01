@@ -23,14 +23,15 @@ impl SettingsWindow {
         let theme = &self.theme;
         let page = div().flex().flex_col();
         let shortcuts = super::super::Section::TextShortcuts;
-        let drill_section = self.offers(super::super::Section::Models).then(|| {
+        let models = super::super::Section::Models;
+        let drill_section = (self.offers(models) || self.offers(shortcuts)).then(|| {
             div()
                 .flex()
                 .flex_col()
                 .child(ui::section(theme, &fl!("settings-drill-agents-more"), None))
                 .child(self.drill_card(
                     &[
-                        ("chat-drill-models", super::super::Section::Models),
+                        ("chat-drill-models", models),
                         ("chat-drill-text-shortcuts", shortcuts),
                     ],
                     cx,

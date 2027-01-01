@@ -108,6 +108,8 @@ pub enum Error {
     FindUnsupported,
     #[error("the chat's command cannot be typed into a shell")]
     Line,
+    #[error("Enable Lumen in Settings > Labs to start a Lumen chat")]
+    LumenDisabled,
     #[error("Sheprd is not connected")]
     NotConnected,
     #[error("this pane has no supported chat route")]
@@ -290,6 +292,9 @@ impl SheprdWindow {
     pub(crate) fn chat_line(&self, agent: Agent) -> Result<String, Error> {
         if !self.config.features.acp_chats {
             return Err(Error::Disabled);
+        }
+        if !self.config.features.chat_agent_enabled(agent) {
+            return Err(Error::LumenDisabled);
         }
         if self.chat_agent_missing(agent) {
             return Err(Error::AgentMissing(agent));
@@ -525,6 +530,9 @@ impl SheprdWindow {
     ) -> Result<(), Error> {
         if !self.config.features.acp_chats {
             return Err(Error::Disabled);
+        }
+        if !self.config.features.chat_agent_enabled(agent) {
+            return Err(Error::LumenDisabled);
         }
         if self.chat_agent_missing_on(endpoint_index, agent) {
             return Err(Error::AgentMissing(agent));

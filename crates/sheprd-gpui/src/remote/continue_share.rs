@@ -267,7 +267,7 @@ impl SheprdWindow {
             return Some(Vec::new());
         }
         let agents = self.chats.agents.agents(LOCAL)?;
-        Some(self.config.chat.agents_for_host(None).filter(agents))
+        Some(self.config.chat_agents_for_host(None).filter(agents))
     }
 
     pub(crate) fn pick_share_agent(&mut self, agent: Agent, cx: &mut Context<Self>) {

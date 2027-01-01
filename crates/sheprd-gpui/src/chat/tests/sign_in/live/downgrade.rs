@@ -101,6 +101,7 @@ impl Drop for Daemon<'_> {
 fn inventory(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext, root: &Path, moltis: bool) {
     let host = view.update(cx, |w, cx| {
         let id = w.endpoints[w.selected_endpoint].id.clone();
+        w.config.features.lumen = true;
         w.chats.program = crate::chat::Program::Found(root.join("isolated"));
         w.probe_chat_agents_for(&id, true, cx);
         id

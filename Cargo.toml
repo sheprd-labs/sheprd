@@ -89,7 +89,6 @@ futures-lite         = "2"
 futures-util         = { default-features = false, features = ["sink"], version = "0.3" }
 getrandom            = "0.4.3"
 global-hotkey        = "0.11"
-globset              = "0.4.21"
 # Browser builds must enable the entropy backend for Snow's getrandom 0.3 as well.
 snow-getrandom       = { package = "getrandom", version = "0.3" }
 wasm-bindgen         = "0.2.128"
@@ -163,7 +162,6 @@ interprocess         = "2.4.2"
 # Local interface addresses, so Bonjour discovery skips this machine; the
 # version mdns-sd already uses.
 if-addrs             = "0.15"
-ignore               = "0.4.34"
 # ACME DNS-01 for web shares' certificates (`sheprd-remote-control`), on the
 # workspace's ring provider rather than its default aws-lc-rs.
 instant-acme         = { default-features = false, features = ["hyper-rustls", "rcgen", "ring"], version = "0.8.5" }
@@ -172,15 +170,8 @@ keepawake            = { default-features = false, version = "0.6.1" }
 image                = { default-features = false, features = ["gif", "jpeg", "png", "webp"], version = "0.25.10" }
 # The sandboxed Luau interpreter behind automation scripts, built from source.
 mlua                 = { features = ["error-send", "luau"], version = "0.12.2" }
-# Shared model contracts and the opt-in Lumen harness.
-async-stream         = "0.3"
-async-trait          = "0.1"
-cap-std              = "4.0.3"
-moonkit-harness      = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
-moonkit-llm          = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
-moonkit-local        = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
-moonkit-provider-setup = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
-moonkit-providers    = { git = "https://github.com/moonframehq/moonkit", rev = "b7705d5480a6738939e63494b5bb6f7bb53daf81" }
+# The default build only shares Lumen's provider control protocol.
+moonkit-lumen        = { git = "https://github.com/moonframehq/moonkit", rev = "032a011d24b55bec0dabdabdefff7decfa2d3d3e" }
 # The `moonframe` feature of `sheprd-gpui` lays out the window in Luau, and
 # `moonframe-diagram` renders Mermaid and DOT fences in chat answers (its
 # GPUI `view` on the desktop, its SVG export on phones through
@@ -246,7 +237,6 @@ rusqlite             = { features = ["bundled", "trace"], version = "0.41" }
 rodio                = { default-features = false, features = ["playback", "symphonia-mp3", "tracing"], version = "0.22.2" }
 rustix               = { features = ["event", "fs", "process", "pty", "termios"], version = "=1.1.6" }
 secrecy              = { features = ["serde"], version = "=0.10.3" }
-secrecy08            = { package = "secrecy", version = "0.8" }
 security-framework   = "=3.7.0"
 serde                = { features = ["derive"], version = "1" }
 serde_json           = "1"

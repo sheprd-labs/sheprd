@@ -261,6 +261,7 @@ fn an_unsent_message_waits_aside_while_the_sign_in_asks(cx: &mut TestAppContext)
 fn moltis_setup_keeps_the_draft_and_partial_replies_draw_before_idle(cx: &mut TestAppContext) {
     let (view, _peer, cx) = overlay::open(cx, ConnectTarget::Local);
     let program = Program::new();
+    view.update(cx, |view, _| view.config.features.lumen = true);
     let mut transcript = Transcript::new(sheprd_chat_protocol::Agent::Moltis.display_name());
     transcript.status = Status::Idle;
     let mut stream = overlay::attach_with(

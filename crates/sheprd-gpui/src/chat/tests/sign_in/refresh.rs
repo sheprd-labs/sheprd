@@ -151,6 +151,7 @@ fn refresh_and_explicit_endpoint_selection_each_wait_for_worker_options(cx: &mut
 #[gpui::test]
 fn changes_during_work_coalesce_and_signout_restores_setup(cx: &mut TestAppContext) {
     let (view, _peer, cx) = overlay::open(cx, ConnectTarget::Local);
+    view.update(cx, |view, _| view.config.features.lumen = true);
     let program = Program::new();
     let mut initial = moltis_models("opaque-east");
     if let ServerMessage::Snapshot { transcript, .. } = &mut initial {

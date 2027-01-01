@@ -139,6 +139,7 @@ fn check_host(cx: &mut TestAppContext, host: &Path, ssh: bool) {
     cx.simulate_resize(size(px(1050.), px(1800.)));
     let program = host.join(".herdr/bin/sheprd-acp");
     let id = main.update(cx, |main, _| {
+        main.config.features.lumen = true;
         main.chats.program = crate::chat::Program::Found(program.clone());
         let ep = &mut main.endpoints[main.selected_endpoint];
         ep.connection.target = ConnectTarget::Local;

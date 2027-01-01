@@ -23,16 +23,14 @@ mod herdr;
 mod history;
 mod known;
 mod library;
-#[cfg(all(unix, feature = "moltis-local"))]
-mod local_models;
 mod locks;
+#[cfg(feature = "moltis")]
+mod lumen;
 mod mcp;
 mod memory;
 mod mirror;
 #[cfg(feature = "integration-test")]
 mod mockup;
-#[cfg(feature = "moltis")]
-mod moltis;
 mod multiplex;
 mod observe;
 mod pi;
@@ -40,8 +38,6 @@ mod pictures;
 mod pod;
 mod process;
 mod project;
-#[cfg(feature = "moltis")]
-mod providers;
 mod pty;
 mod pull_requests;
 mod rail_mcp;
@@ -67,15 +63,6 @@ use std::{io::IsTerminal, process::ExitCode};
 
 pub(crate) use error::{Error, Result};
 
-#[cfg(feature = "moltis")]
-fn run_moltis(run: fn() -> ExitCode) -> ExitCode {
-    if let Err(error) = agents::require_moltis() {
-        eprintln!("sheprd-acp: {error}");
-        return ExitCode::FAILURE;
-    }
-    run()
-}
-
 fn main() -> ExitCode {
     // Detached holders and chat workers spawned by `sheprd-acp daemon` inherit
     // the daemon's blocked SIGTERM/SIGINT signal mask across `exec`. Clear it
@@ -89,7 +76,7 @@ fn main() -> ExitCode {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(all(unix, feature = "moltis-local"))]
     if raw_args.as_slice() == [std::ffi::OsStr::new("moltis-local-host")] {
-        return run_moltis(local_models::run);
+        return lumen::run(lumen::local);
     }
     if raw_args.is_empty() && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         return match terminal_ux::run(terminal_ux::ClientCommand::Attach {
@@ -138,9 +125,9 @@ fn main() -> ExitCode {
             }
         },
         #[cfg(feature = "moltis")]
-        Ok(cli::Parsed::Providers) => run_moltis(providers::run),
+        Ok(cli::Parsed::Providers) => lumen::run(lumen::providers),
         #[cfg(feature = "moltis")]
-        Ok(cli::Parsed::MoltisWorker) => run_moltis(moltis::run),
+        Ok(cli::Parsed::MoltisWorker) => lumen::run(lumen::worker),
         #[cfg(not(feature = "moltis"))]
         Ok(cli::Parsed::Providers | cli::Parsed::MoltisWorker) => {
             eprintln!("sheprd-acp: this build does not include Lumen");
@@ -155,7 +142,7 @@ fn main() -> ExitCode {
             if json {
                 let report = known::inventory(installed, known::dir().as_deref());
                 #[cfg(feature = "moltis")]
-                let report = moltis::inventory(report);
+                let report = lumen::inventory(report);
                 match serde_json::to_string(&report) {
                     Ok(text) => {
                         println!("{text}");

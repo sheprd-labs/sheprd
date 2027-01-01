@@ -88,6 +88,8 @@ pub(super) struct HostSettings {
     /// The window's own font: pages show the host's, which this computer may
     /// not have.
     ui: FontConfig,
+    /// The Models page belongs to this desktop, even while editing a host.
+    lumen: bool,
     /// A change is on its way to the host.
     pushing: bool,
     /// Something was saved since that push read the copy.
@@ -108,7 +110,7 @@ impl Drop for HostSettings {
 }
 
 impl HostSettings {
-    pub(super) fn new(place: HostPlace, ui: FontConfig, _cx: &App) -> Self {
+    pub(super) fn new(place: HostPlace, ui: FontConfig, lumen: bool, _cx: &App) -> Self {
         let io = HostIo::of(&place.host);
         #[cfg(test)]
         let io = _cx.try_global::<TestIo>().map_or(io, |io| io.0.clone());
@@ -117,6 +119,7 @@ impl HostSettings {
             state: State::Loading,
             io,
             ui,
+            lumen,
             pushing: false,
             push_again: false,
             failure: None,
@@ -193,7 +196,20 @@ impl SettingsWindow {
     }
 
     pub(super) fn offers(&self, section: Section) -> bool {
+        if section == Section::Models {
+            return self
+                .host
+                .as_ref()
+                .map_or(self.config.features.lumen, |host| host.lumen);
+        }
         self.host.is_none() || section.for_hosts()
+    }
+
+    pub(super) fn close_hidden_models(&mut self, cx: &mut Context<Self>) {
+        if self.section == Section::Models && !self.offers(Section::Models) {
+            self.close_models(cx);
+            self.section = Section::Chat;
+        }
     }
 
     pub(super) fn offers_row(&self, id: &str) -> bool {
@@ -250,7 +266,12 @@ impl SettingsWindow {
         self.loaded_config = Default::default();
         self.shared = None;
         self.error = None;
-        self.host = Some(HostSettings::new(place, config.ui, cx));
+        self.host = Some(HostSettings::new(
+            place,
+            config.ui,
+            config.features.lumen,
+            cx,
+        ));
     }
 
     /// Reads the host's files for the first time, or again after that failed.
@@ -354,6 +375,8 @@ impl SettingsWindow {
         let (font, theme) = (appearance.config.ui.clone(), appearance.theme.clone());
         if let Some(host) = &mut self.host {
             host.ui = font;
+            host.lumen = appearance.config.features.lumen;
+            self.close_hidden_models(cx);
         }
         self.theme = theme;
         self.sync_appearance(cx);

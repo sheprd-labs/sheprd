@@ -463,8 +463,7 @@ impl SheprdWindow {
             let host = crate::config::chat::host_key(&endpoint.connection.target);
             Some(
                 self.config
-                    .chat
-                    .agents_for_host(host.as_deref())
+                    .chat_agents_for_host(host.as_deref())
                     .filter(agents),
             )
         })

@@ -493,6 +493,34 @@ fn a_start_from_a_replaced_connection_types_nothing(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn lumen_requires_opt_in_before_and_after_discovery(cx: &mut gpui::TestAppContext) {
+    let peer = MockPeer::advertising(&["tab.create"]);
+    let (view, cx) = cx.add_window_view(fixture_window);
+    view.update(cx, |view, cx| {
+        local_window(view, &peer, cx);
+        assert!(matches!(
+            view.start_chat(Agent::Moltis, None, None),
+            Err(start::Error::LumenDisabled)
+        ));
+        let id = view.endpoints[0].id.clone();
+        view.chats
+            .agents
+            .record(&id, vec![Agent::Codex, Agent::Moltis]);
+        assert_eq!(view.probed_chat_agents().unwrap(), [Agent::Codex]);
+        assert!(matches!(
+            view.chat_line(Agent::Moltis),
+            Err(start::Error::LumenDisabled)
+        ));
+        view.config.features.lumen = true;
+        assert_eq!(
+            view.probed_chat_agents().unwrap(),
+            [Agent::Codex, Agent::Moltis]
+        );
+        assert!(view.chat_line(Agent::Moltis).is_ok());
+    });
+}
+
+#[gpui::test]
 fn an_agent_the_host_lacks_does_not_start(cx: &mut gpui::TestAppContext) {
     let peer = MockPeer::advertising(&["tab.create"]);
     let (view, cx) = cx.add_window_view(fixture_window);

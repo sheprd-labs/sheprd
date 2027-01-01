@@ -612,6 +612,9 @@ impl SheprdWindow {
         {
             return Err(super::StartError::NotConnected);
         }
+        if !self.config.features.chat_agent_enabled(agent) {
+            return Err(super::StartError::LumenDisabled);
+        }
         if self.core_chat_agent_missing(host, agent) {
             return Err(super::StartError::AgentMissing(agent));
         }

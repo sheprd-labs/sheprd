@@ -1141,7 +1141,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.11.0",
  "log",
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -8541,7 +8541,7 @@ dependencies = [
 [[package]]
 name = "moonkit-harness"
 version = "0.1.0"
-source = "git+https://github.com/moonframehq/moonkit?rev=b7705d5480a6738939e63494b5bb6f7bb53daf81#b7705d5480a6738939e63494b5bb6f7bb53daf81"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
 dependencies = [
  "async-trait",
  "futures",
@@ -8561,7 +8561,7 @@ dependencies = [
 [[package]]
 name = "moonkit-llm"
 version = "0.1.0"
-source = "git+https://github.com/moonframehq/moonkit?rev=b7705d5480a6738939e63494b5bb6f7bb53daf81#b7705d5480a6738939e63494b5bb6f7bb53daf81"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -8575,7 +8575,7 @@ dependencies = [
 [[package]]
 name = "moonkit-local"
 version = "0.1.0"
-source = "git+https://github.com/moonframehq/moonkit?rev=b7705d5480a6738939e63494b5bb6f7bb53daf81#b7705d5480a6738939e63494b5bb6f7bb53daf81"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -8603,6 +8603,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "moonkit-lumen"
+version = "0.1.0"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
+dependencies = [
+ "agent-client-protocol-schema",
+ "async-stream",
+ "async-trait",
+ "base64 0.23.1",
+ "cap-std",
+ "futures-util",
+ "globset",
+ "ignore",
+ "libc",
+ "moonkit-harness",
+ "moonkit-llm",
+ "moonkit-local",
+ "moonkit-provider-setup",
+ "moonkit-providers",
+ "regex",
+ "rustix",
+ "secrecy 0.10.3",
+ "secrecy 0.8.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "moonkit-machine"
 version = "0.1.0"
 source = "git+https://github.com/moonframehq/moonkit?branch=main#3d419227163110a1f9c6b1a15714afe80fa1e778"
@@ -8624,7 +8658,7 @@ dependencies = [
 [[package]]
 name = "moonkit-provider-setup"
 version = "0.1.0"
-source = "git+https://github.com/moonframehq/moonkit?rev=b7705d5480a6738939e63494b5bb6f7bb53daf81#b7705d5480a6738939e63494b5bb6f7bb53daf81"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -8648,7 +8682,7 @@ dependencies = [
 [[package]]
 name = "moonkit-providers"
 version = "0.1.0"
-source = "git+https://github.com/moonframehq/moonkit?rev=b7705d5480a6738939e63494b5bb6f7bb53daf81#b7705d5480a6738939e63494b5bb6f7bb53daf81"
+source = "git+https://github.com/moonframehq/moonkit?rev=032a011d24b55bec0dabdabdefff7decfa2d3d3e#032a011d24b55bec0dabdabdefff7decfa2d3d3e"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -12593,7 +12627,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8050abb251097357e24aff63ba2c52a6309ecb7d23a5474023df960a02694d8"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -12917,33 +12951,21 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
  "anyhow",
- "async-stream",
- "async-trait",
  "base64 0.23.1",
- "cap-std",
  "chrono",
  "crossbeam-channel",
  "crossterm",
- "futures-util",
- "globset",
- "ignore",
  "image",
  "moonkit-agents",
- "moonkit-harness",
  "moonkit-host",
- "moonkit-llm",
- "moonkit-local",
- "moonkit-provider-setup",
- "moonkit-providers",
+ "moonkit-lumen",
  "nix 0.32.0",
  "nucleo-matcher",
  "percent-encoding",
  "ratatui",
- "regex",
  "rusqlite",
  "rustix",
  "secrecy 0.10.3",
- "secrecy 0.8.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -12974,7 +12996,6 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
- "zeroize",
 ]
 
 [[package]]
@@ -13094,6 +13115,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "moonkit-agents",
+ "moonkit-lumen",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -17031,7 +17053,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

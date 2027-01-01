@@ -481,3 +481,31 @@ fn rejecting_a_large_queue_addition_still_commits_the_pending_draft() {
             .all(|q| q.id != rejected && q.held)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn warm_turn_stages_an_idle_receipt_without_retiring_the_active_prompt() -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir()?;
+    let id = ThreadId::random();
+    let mut h = settled(dir.path(), id);
+    let turn = prompt(&mut h, 1, "follow up");
+    let path = dir.path().join(format!("{id}.turns"));
+    let active = fs::read(&path)?;
+    h.session.agent(Inbound::Notification {
+        method: crate::session::durable::PREPARE_END.into(),
+        params: json!({"sessionId":"s1"}),
+    });
+    assert_eq!(active, fs::read(&path)?);
+    let staged = fs::read_dir(dir.path())?
+        .flatten()
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(".tmp"))
+        .context("staged receipt")?;
+    let inode = staged.metadata()?.ino();
+    h.respond(turn, json!({"stopReason":"end_turn"}));
+    assert_eq!(inode, fs::metadata(&path)?.ino());
+    assert!(!crate::session::durable::pending(dir.path(), id)?);
+    Ok(())
+}

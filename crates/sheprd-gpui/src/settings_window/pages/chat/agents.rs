@@ -347,7 +347,11 @@ impl SettingsWindow {
     /// models, thinking levels, and modes.
     pub(super) fn chat_agent_controls(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
-        let (hosts, selected_index) = self.chat_agent_hosts(cx);
+        let (mut hosts, selected_index) = self.chat_agent_hosts(cx);
+        let lumen = self.offers(crate::settings_window::Section::Models);
+        if !lumen && let Some(inventory) = &mut hosts[selected_index].inventory {
+            inventory.agents.retain(|info| info.agent != Agent::Moltis);
+        }
         let selected = &hosts[selected_index];
         let allowed = self
             .config
@@ -509,13 +513,18 @@ impl SettingsWindow {
                 );
             }
             None => {
-                let count = Agent::ALL.len();
-                for (index, &agent) in Agent::ALL.iter().enumerate() {
+                let agents: Vec<_> = Agent::ALL
+                    .iter()
+                    .copied()
+                    .filter(|&agent| lumen || agent != Agent::Moltis)
+                    .collect();
+                let count = agents.len();
+                for (index, &agent) in agents.iter().enumerate() {
                     let last = index + 1 == count;
                     let row = self.chat_agent_row(
                         agent,
                         None,
-                        Agent::ALL,
+                        &agents,
                         allowed,
                         selected.key.clone(),
                         selected.label.clone(),

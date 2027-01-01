@@ -43,7 +43,7 @@ pub mod outline;
 pub mod picks;
 mod private;
 pub mod proof;
-pub mod providers;
+pub use moonkit_lumen::protocol as providers;
 pub mod prs_ready;
 mod pull_author;
 pub mod pull_looks;

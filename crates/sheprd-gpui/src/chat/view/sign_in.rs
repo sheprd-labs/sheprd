@@ -45,8 +45,11 @@ impl SheprdWindow {
             );
         }
         if chat.needs_models() {
-            let manageable = self.models_place(&chat.target).is_some();
-            let message = if manageable {
+            let manageable =
+                self.config.features.lumen && self.models_place(&chat.target).is_some();
+            let message = if !self.config.features.lumen {
+                fl!("error-chat-start-lumen-disabled")
+            } else if manageable {
                 fl!("settings-models-setup")
             } else {
                 fl!("settings-models-remote")
@@ -234,7 +237,7 @@ impl SheprdWindow {
             .options
             .iter()
             .any(crate::chat::models::refresh_option);
-        let manage = self.models_place(&target).is_some();
+        let manage = self.config.features.lumen && self.models_place(&target).is_some();
         if !manage && !can_reload {
             return None;
         }

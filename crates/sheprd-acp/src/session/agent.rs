@@ -38,6 +38,9 @@ impl<R: FnMut(Update)> Session<R> {
                 if self.thread.replaying() || (!self.ready && self.idle.waking.is_some()) => {}
             Inbound::Notification { method, params } => match method.as_str() {
                 "session/update" => self.session_update(params),
+                super::durable::PREPARE_END if self.config.harness == Some(Agent::Moltis) => {
+                    self.prepare_end(&params);
+                }
                 // A stopped child can withdraw its outstanding permission
                 // while the parent and its siblings are still working.
                 "$/cancel_request" if self.config.harness == Some(Agent::Moltis) => {

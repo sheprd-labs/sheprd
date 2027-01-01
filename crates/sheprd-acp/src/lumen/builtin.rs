@@ -43,31 +43,11 @@ pub(super) fn listing(server: &McpServerStdio) -> Option<Vec<Value>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Server;
     use super::*;
     use crate::mcp::Server as Config;
     use acp::v1::{EnvVariable, McpServer};
     use anyhow::Context;
     use sheprd_chat_protocol::{EndpointId, thread::ThreadId};
-
-    #[tokio::test]
-    async fn reuse_requires_a_complete_unopened_builtin_listing() -> anyhow::Result<()> {
-        use super::super::Tools;
-
-        let server = Config::rail(&EndpointId::random()).context("rail")?.acp();
-        let cwd = std::env::temp_dir();
-        let tools = Tools::connect(&cwd, std::slice::from_ref(&server)).await;
-        let schemas = tools.schemas().collect::<Vec<_>>();
-        assert!(!schemas.is_empty());
-        let cached = tools.into_builtins().context("deferred built-in")?;
-        assert_eq!(cached.schemas().collect::<Vec<_>>(), schemas);
-
-        // A duplicate rejects part of the catalog. Discovery must retry.
-        let partial = Tools::connect(&cwd, &[server.clone(), server]).await;
-        assert!(partial.unavailable);
-        assert!(partial.into_builtins().is_none());
-        Ok(())
-    }
 
     #[test]
     fn builtins_advertise_without_starting_a_child() -> anyhow::Result<()> {
@@ -77,14 +57,11 @@ mod tests {
         let rail = Config::rail(&EndpointId::random())
             .context("rail server")?
             .acp();
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         for (config, expected) in [(thread, "thread_search"), (rail, "rail_list")] {
             let McpServer::Stdio(server) = config else {
                 panic!("expected stdio")
             };
-            let (state, tools) =
-                runtime.block_on(Server::discover(std::env::temp_dir(), server.clone()))?;
-            assert!(matches!(state, Server::Deferred(..)));
+            let tools = listing(&server).context("trusted built-in")?;
             assert!(tools.iter().any(|tool| tool["name"] == expected));
 
             let mut external = server.clone();
