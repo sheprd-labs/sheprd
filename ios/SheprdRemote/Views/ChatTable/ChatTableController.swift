@@ -87,15 +87,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         table.backgroundColor = .clear
         table.keyboardDismissMode = .interactive
         table.contentInset = UIEdgeInsets(top: headerInset, left: 0, bottom: 24, right: 0)
-        table.register(ChatDividerCell.self, forCellReuseIdentifier: ChatDividerCell.reuseID)
-        table.register(ChatLabelCell.self, forCellReuseIdentifier: ChatLabelCell.reuseID)
-        table.register(ChatTextBlockCell.self, forCellReuseIdentifier: ChatTextBlockCell.reuseID)
-        table.register(ChatQuoteCell.self, forCellReuseIdentifier: ChatQuoteCell.reuseID)
-        table.register(ChatPromptCell.self, forCellReuseIdentifier: ChatPromptCell.reuseID)
-        table.register(ChatCodeCell.self, forCellReuseIdentifier: ChatCodeCell.reuseID)
-        table.register(ChatStepsCell.self, forCellReuseIdentifier: ChatStepsCell.reuseID)
-        table.register(ChatChangesCollapsedCell.self, forCellReuseIdentifier: ChatChangesCollapsedCell.reuseID)
-        table.register(UITableViewCell.self, forCellReuseIdentifier: Self.hostedID)
+        registerCells()
 
         let source = UITableViewDiffableDataSource<Int, String>(tableView: table) { [unowned self] table, indexPath, id in
             makeCell(table, indexPath, id)
@@ -318,7 +310,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
                 append("archive/\(entry.id)", .prompt(
                     turnId: entry.id, text: text, isLatest: false, collapsedMeta: nil,
                     spoken: entry.spoken, brief: nil, peeked: false
-                ), signature: text.hashValue)
+                ), signature: [text.hashValue, transcript.readOnly.hashValue, transcript.session?.id.hashValue ?? 0].hashValue)
                 append("archive-divider/\(entry.id)", .divider, signature: 1)
             }
         }
@@ -361,6 +353,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
                 var h = Hasher()
                 h.combine(text); h.combine(isLatest); h.combine(collapsedMeta); h.combine(spoken)
                 h.combine(config.filter.promptsOnly); h.combine(peeked); h.combine(brief != nil)
+                h.combine(transcript.readOnly); h.combine(transcript.session?.id)
                 h.combine(openings[id])
                 append(id, .prompt(turnId: turnId, text: text, isLatest: isLatest, collapsedMeta: collapsedMeta, spoken: spoken, brief: brief, peeked: peeked), signature: h.finalize())
             case let .update(turnId, text, line):
@@ -567,13 +560,14 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
             (cell as? ChatDividerCell)?.show()
             return cell
 
-        case let .prompt(_, text, _, collapsedMeta, spoken, brief, peeked):
+        case let .prompt(turnId, text, _, collapsedMeta, spoken, brief, peeked):
             if let brief {
                 return hostedCell(table, indexPath, id: id) {
                     BriefCard(text: text, brief: brief)
                 }
             }
             let cell = table.dequeueReusableCell(withIdentifier: ChatPromptCell.reuseID, for: indexPath)
+            (cell as? ChatPromptCell)?.fork = promptAction(turnId)
             (cell as? ChatPromptCell)?.show(
                 text: text,
                 spoken: spoken,

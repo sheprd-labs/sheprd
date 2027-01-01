@@ -3,6 +3,29 @@ import UIKit
 
 /// What the chat table shows, and what its rows may ask for.
 extension ChatTableController {
+    func registerCells() {
+        table.register(ChatDividerCell.self, forCellReuseIdentifier: ChatDividerCell.reuseID)
+        table.register(ChatLabelCell.self, forCellReuseIdentifier: ChatLabelCell.reuseID)
+        table.register(ChatTextBlockCell.self, forCellReuseIdentifier: ChatTextBlockCell.reuseID)
+        table.register(ChatQuoteCell.self, forCellReuseIdentifier: ChatQuoteCell.reuseID)
+        table.register(ChatPromptCell.self, forCellReuseIdentifier: ChatPromptCell.reuseID)
+        table.register(ChatCodeCell.self, forCellReuseIdentifier: ChatCodeCell.reuseID)
+        table.register(ChatStepsCell.self, forCellReuseIdentifier: ChatStepsCell.reuseID)
+        table.register(ChatChangesCollapsedCell.self, forCellReuseIdentifier: ChatChangesCollapsedCell.reuseID)
+        table.register(UITableViewCell.self, forCellReuseIdentifier: Self.hostedID)
+    }
+
+    func promptAction(_ id: EntryId) -> (() -> Void)? {
+        guard let transcript = store.transcript, !transcript.readOnly, let session = transcript.session?.id,
+              let entry = transcript.entry(id) ?? store.history.entry(id),
+              let point = ResponsePoint.prompt(entry) else { return nil }
+        return { [weak self] in
+            guard let self, let current = self.store.transcript,
+                  current.session?.id == session, !current.readOnly else { return }
+            self.actions.fork(point)
+        }
+    }
+
     struct Actions {
         var fork: (ResponsePoint) -> Void = { _ in }
         var review: (EntryId) -> Void = { _ in }
