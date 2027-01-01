@@ -327,7 +327,7 @@ final class ChatTableController: UIViewController, UITableViewDelegate {
         // Who answers, over the answer's first row once there is one.
         var answering: (turnId: EntryId, role: AgentRole)?
         var hasReview = false
-        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.privateNotes)
+        var notes = NoteRows(config.filter.promptsOnly ? [] : transcript.notesForDisplay)
         for row in snapshot.rows {
             notes.insert(before: Self.entryID(from: row.id), append: append)
             switch row.kind {

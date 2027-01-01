@@ -70,6 +70,17 @@ data class Transcript(
     val answering: Boolean get() = status == TranscriptStatus.Working || turn != null
     val runningActivities: Int get() = activities.count { it.isRunning }
 
+    /** Resolve at display time because the session can arrive after the notes. */
+    val notesForDisplay: List<PrivateNote>
+        get() {
+            val restored = session?.restoredEntries.orEmpty()
+            if (restored.isEmpty() || privateNotes.isEmpty()) return privateNotes
+            return privateNotes.map { note ->
+                val display = note.after?.let { restored[it] }
+                if (display == null) note else note.copy(after = display)
+            }.sortedBy { it.after }
+        }
+
     /**
      * What the chat runs on, as its session sheet says it: the service owning
      * the conversation on the terminal [backend] its pane runs on, such as
@@ -265,6 +276,7 @@ data class SessionInfo(
     val cwd: String? = null,
     val id: String,
     val title: String? = null,
+    @SerialName("restored_entries") val restoredEntries: Map<Long, Long> = emptyMap(),
 )
 
 @Serializable

@@ -19,6 +19,15 @@ impl<R: FnMut(Update)> Session<R> {
             return Ok(());
         }
         self.unshelve();
+        // A provider can still be replaying history. Match pending entries
+        // before taking the anchor, while the saved IDs are available.
+        if !self.ready {
+            self.keep_entries();
+        }
+        let after = self
+            .transcript
+            .last_entry_id()
+            .map(|id| self.keep.as_ref().map_or(id, |keep| keep.saved_id(id)));
         let mut notes = self.transcript.private_notes.clone();
         if pinned {
             for note in &mut notes {
@@ -34,7 +43,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         notes.push(PrivateNote {
             id,
-            after: self.transcript.last_entry_id(),
+            after,
             from: message.from.chat_target(),
             thread: message.thread,
             agent: message.agent,
@@ -72,11 +81,7 @@ impl<R: FnMut(Update)> Session<R> {
             if keep.notes_unreadable {
                 return Err(Rejection::NoteStorage);
             }
-            let mut saved = notes.clone();
-            for note in &mut saved {
-                note.after = note.after.map(|id| keep.saved_id(id));
-            }
-            private_note::write(&keep.dir, thread.id, &saved)
+            private_note::write(&keep.dir, thread.id, &notes)
                 .map_err(|_| Rejection::NoteStorage)?;
         }
         self.emit(Change::PrivateNotes { notes });
@@ -94,14 +99,4 @@ pub(super) fn restore(
         return;
     };
     transcript.private_notes = notes;
-    for note in &mut transcript.private_notes {
-        if let Some(saved) = note.after
-            && let Some(entry) = transcript
-                .entries
-                .iter()
-                .find(|e| opened.keep.saved_id(e.id) == saved)
-        {
-            note.after = Some(entry.id);
-        }
-    }
 }

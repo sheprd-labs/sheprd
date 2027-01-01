@@ -4,15 +4,15 @@ import SwiftUI
 extension ChatTableController {
     /// Insert after the anchor's last block, even if its turn was folded.
     struct NoteRows {
-        private var remaining: ArraySlice<PrivateNote>
+        private var remaining: ArraySlice<(note: PrivateNote, after: EntryId?)>
 
-        init(_ notes: [PrivateNote]) {
+        init(_ notes: [(note: PrivateNote, after: EntryId?)]) {
             remaining = notes[...]
         }
 
         mutating func insert(before entry: EntryId?, append: (String, ItemKind, Int) -> Void) {
-            while let note = remaining.first {
-                if let entry, let anchor = note.after, anchor >= entry { break }
+            while let (note, after) = remaining.first {
+                if let entry, let after, after >= entry { break }
                 remaining.removeFirst()
                 append("private-note/\(note.id)", .privateNote(note), note.hashValue)
             }

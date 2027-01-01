@@ -324,6 +324,14 @@ extension Transcript {
     public func displayID(forSaved id: EntryId) -> EntryId {
         session?.restoredEntries?[String(id.value)] ?? id
     }
+
+    /// The session can arrive after the notes. Keep their saved anchors
+    /// intact and order the rows by the entries the person currently sees.
+    public var notesForDisplay: [(note: PrivateNote, after: EntryId?)] {
+        privateNotes.map { note in
+            (note: note, after: note.after.map { displayID(forSaved: $0) })
+        }.sorted { ($0.after ?? 0) < ($1.after ?? 0) }
+    }
 }
 
 public struct SlashCommand: Codable, Hashable, Sendable {

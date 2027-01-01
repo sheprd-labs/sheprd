@@ -10,7 +10,8 @@ pub const MAX_TEXT: usize = 2048;
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PrivateNote {
     pub id: CommandId,
-    /// Last entry when posted. None means before the first entry.
+    /// Saved ID of the last entry when posted. Resolve through the session's
+    /// restored entries only for display. None means before the first entry.
     pub after: Option<EntryId>,
     /// Opaque chat target, never the sender's socket address.
     pub from: String,

@@ -424,7 +424,7 @@ fun ChatScreen(
         if (prefix.isEmpty() && archive.isEmpty()) live else archive + prefix + live
     }
     val openedRuns = remember(key) { mutableStateOf(emptySet<Long>()) }
-    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns, transcript?.roles, transcript?.privateNotes.orEmpty())
+    val flatItems = rememberChatRows(fleet, key, listState, displayed, promptsOnly, history?.entries?.firstOrNull()?.id, headerCount, openedRuns, transcript?.roles, transcript?.notesForDisplay.orEmpty())
 
     // Components whose message went stop; "prompts only" hides them without ending them.
     LaunchedEffect(flatItems, transcript?.entries?.isEmpty()) {
