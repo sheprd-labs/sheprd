@@ -290,6 +290,8 @@ impl Host {
             || view.menu.application.is_some()
         {
             view.menu.focus.clone()
+        } else if let Some(first) = view.first_screen_focus(cx) {
+            first
         } else {
             view.focus.clone()
         }
