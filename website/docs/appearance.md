@@ -86,7 +86,8 @@ size = 12
 size = 12
 ```
 
-- Defaults are Menlo on macOS, Cascadia Mono on Windows, and DejaVu Sans Mono on Linux; the interface uses the system font on macOS and Windows and DejaVu Sans on Linux.
+- Terminal text defaults to Menlo on macOS, Cascadia Mono on Windows, and DejaVu Sans Mono on Linux. macOS and Windows use their system interface fonts.
+- Linux uses Adwaita Sans for the interface, sidebar, and tabs when installed. Otherwise the interface prefers DejaVu Sans and the sidebar and tabs use the default monospace font. Choose each family separately in **Settings > Fonts**.
 - Nerd Font icons fall back to installed "Nerd Font" families automatically; `fallback` chooses them yourself. With none installed, a pane showing an icon offers a card naming one to install.
 - `padding_x` and `padding_y` keep blank space around the terminal's cells, also under **Settings > Theme > Terminal padding**.
 - `cmd-=`, `cmd--`, and `cmd-0` resize the terminal for this session only, and `sheprd font set NAME` changes the family.

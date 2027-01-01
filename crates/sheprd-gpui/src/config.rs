@@ -456,6 +456,11 @@ impl Default for Config {
             sans: ui,
             ..
         } = fonts::PLATFORM_FONTS;
+        let navigation = if cfg!(target_os = "linux") {
+            ui
+        } else {
+            monospace
+        };
         let font = |family: &str, size| FontConfig {
             family: family.into(),
             size,
@@ -550,7 +555,7 @@ impl Default for Config {
             show_sidebar_search: true,
             show_system_load: true,
             show_window_controls: cfg!(target_os = "linux"),
-            sidebar: font(monospace, 12.0),
+            sidebar: font(navigation, 12.0),
             sidebar_layout: SidebarLayout::default(),
             sidebar_load: status_bar::Detail::Compact,
             sidebar_style: SidebarStyle::default(),
@@ -563,9 +568,7 @@ impl Default for Config {
             suggestions: crate::suggestions::SuggestionsConfig::default(),
             tab_labels: TabLabels::default(),
             tab_layout: TabLayoutMode::default(),
-            // Tabs are terminal chrome, so they read in the monospace face the
-            // sidebar and terminal use, as they do in the reference UI.
-            tabs: font(monospace, 12.0),
+            tabs: font(navigation, 12.0),
             teleport: TeleportConfig::default(),
             terminal: font(monospace, 14.0),
             terminal_backend: herdr_2::DEFAULT_BACKEND,

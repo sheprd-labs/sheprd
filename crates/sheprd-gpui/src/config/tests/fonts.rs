@@ -257,13 +257,13 @@ fn fallback_lists_are_validated_per_face() {
 
 #[test]
 fn defaults_and_partial_settings() -> anyhow::Result<()> {
-    // Sidebar, tabs, terminal, ui: only the status bar and modals are sans.
+    // Sidebar, tabs, terminal, interface.
     #[cfg(target_os = "linux")]
     let families = [
+        "Adwaita Sans",
+        "Adwaita Sans",
         "DejaVu Sans Mono",
-        "DejaVu Sans Mono",
-        "DejaVu Sans Mono",
-        "DejaVu Sans",
+        "Adwaita Sans",
     ];
     #[cfg(windows)]
     let families = [

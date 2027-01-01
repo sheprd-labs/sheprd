@@ -8,11 +8,43 @@ fn installed(families: &[&str]) -> BTreeSet<String> {
 
 #[test]
 fn installed_defaults_are_kept() {
-    let fonts = installed(&["DejaVu Sans Mono", "DejaVu Sans", "Noto Sans Mono"]);
+    let fonts = installed(&["DejaVu Sans Mono", "Adwaita Sans", "Noto Sans Mono"]);
     assert_eq!(LINUX_FONTS.substitute("DejaVu Sans Mono", &fonts), None);
-    assert_eq!(LINUX_FONTS.substitute("DejaVu Sans", &fonts), None);
+    assert_eq!(LINUX_FONTS.substitute("Adwaita Sans", &fonts), None);
     let fonts = installed(&["Cascadia Mono", "Consolas"]);
     assert_eq!(WINDOWS_FONTS.substitute("Cascadia Mono", &fonts), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_prefers_adwaita_for_navigation_and_ui_only() -> anyhow::Result<()> {
+    let mut config = Config::parse("")?;
+    let fonts = ["Adwaita Sans", "DejaVu Sans", "DejaVu Sans Mono"];
+    config.resolve_fonts_with(|| fonts.map(str::to_owned), |_| false);
+    assert_eq!(config.sidebar.family, "Adwaita Sans");
+    assert_eq!(config.tabs.family, "Adwaita Sans");
+    assert_eq!(config.ui.family, "Adwaita Sans");
+    assert_eq!(config.terminal.family, "DejaVu Sans Mono");
+
+    let mut custom =
+        Config::parse("[sidebar]\nfamily = 'DejaVu Sans Mono'\n[ui]\nfamily = 'DejaVu Sans'")?;
+    custom.resolve_fonts_with(|| fonts.map(str::to_owned), |_| false);
+    assert_eq!(custom.sidebar.family, "DejaVu Sans Mono");
+    assert_eq!(custom.ui.family, "DejaVu Sans");
+    assert_eq!(custom.tabs.family, "Adwaita Sans");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_without_adwaita_keeps_dejavu_defaults() {
+    let mut config = Config::default();
+    let fonts = ["DejaVu Sans", "DejaVu Sans Mono", "Noto Sans"];
+    config.resolve_fonts_with(|| fonts.map(str::to_owned), |_| false);
+    assert_eq!(config.sidebar.family, "DejaVu Sans Mono");
+    assert_eq!(config.tabs.family, "DejaVu Sans Mono");
+    assert_eq!(config.ui.family, "DejaVu Sans");
+    assert!(config.missing_fonts.is_empty());
 }
 
 #[test]
@@ -25,7 +57,7 @@ fn missing_linux_defaults_take_the_first_known_alternative() {
         Some("Liberation Mono")
     );
     assert_eq!(
-        LINUX_FONTS.substitute("DejaVu Sans", &fonts).as_deref(),
+        LINUX_FONTS.substitute("Adwaita Sans", &fonts).as_deref(),
         Some("Noto Sans")
     );
 }
@@ -48,7 +80,7 @@ fn omarchy_gets_its_jetbrains_mono_nerd_font() {
         Some("JetBrainsMono Nerd Font")
     );
     assert_eq!(
-        LINUX_FONTS.substitute("DejaVu Sans", &fonts).as_deref(),
+        LINUX_FONTS.substitute("Adwaita Sans", &fonts).as_deref(),
         Some("Noto Sans")
     );
 }
@@ -70,7 +102,7 @@ fn missing_linux_monospace_falls_back_to_an_installed_text_mono_family() {
     );
     // With no sans family, the UI reads in monospace text, not a missing face.
     assert_eq!(
-        LINUX_FONTS.substitute("DejaVu Sans", &fonts).as_deref(),
+        LINUX_FONTS.substitute("Adwaita Sans", &fonts).as_deref(),
         Some("Iosevka Nerd Font Mono")
     );
 }

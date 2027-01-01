@@ -150,7 +150,7 @@ pub(super) struct DefaultFonts {
 /// over the Noto fonts it also ships; the Nerd Font build also covers icons.
 pub(super) const LINUX_FONTS: DefaultFonts = DefaultFonts {
     monospace: "DejaVu Sans Mono", // i18n: data
-    sans: "DejaVu Sans",           // i18n: data
+    sans: "Adwaita Sans",          // i18n: data
     monospace_alternatives: &[
         "JetBrainsMono Nerd Font", // i18n: data
         "JetBrains Mono",          // i18n: data
@@ -163,6 +163,7 @@ pub(super) const LINUX_FONTS: DefaultFonts = DefaultFonts {
         "Hack",                    // i18n: data
     ],
     sans_alternatives: &[
+        "DejaVu Sans",     // i18n: data
         "Noto Sans",       // i18n: data
         "Cantarell",       // i18n: data
         "Ubuntu",          // i18n: data
@@ -531,6 +532,15 @@ impl Config {
         }
         let installed: BTreeSet<String> = installed().into_iter().collect();
         self.missing_fonts = missing_families(requested, &installed, resolves_alias);
+        // Keep the previous monospace navigation on Linux without Adwaita.
+        // Resolve its usual alternatives in the same pass as the terminal.
+        if cfg!(target_os = "linux") && !installed.contains(PLATFORM_FONTS.sans) {
+            for face in [&mut self.sidebar, &mut self.tabs] {
+                if face.family == PLATFORM_FONTS.sans {
+                    face.family = PLATFORM_FONTS.monospace.into();
+                }
+            }
+        }
         let mut faces = [
             &mut self.sidebar,
             &mut self.tabs,
