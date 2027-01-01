@@ -6,8 +6,7 @@ fn workspace(dir: &Dir, name: &str, args: &Value) -> io::Result<Value> {
 
 #[test]
 fn workspace_edit_requires_a_unique_match_and_cannot_overwrite_on_create() -> io::Result<()> {
-    let temp = tempfile::tempdir()?;
-    let dir = Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority())?;
+    let (_temp, dir) = fixture()?;
     let create = json!({"path":"note","content":"one one"});
     workspace(&dir, "write_file", &create)?;
     assert!(workspace(&dir, "write_file", &create).is_err());
@@ -49,7 +48,7 @@ fn workspace_rejects_parent_paths_and_symlink_escape() -> io::Result<()> {
     let outside = temp.path().join("outside");
     std::fs::write(&outside, "outside")?;
     std::os::unix::fs::symlink(temp.path(), workspace_dir.join("escape"))?;
-    let dir = Dir::open_ambient_dir(workspace_dir, cap_std::ambient_authority())?;
+    let dir = files::open_root(&workspace_dir)?;
     for path in ["../outside", "escape/outside"] {
         assert!(workspace(&dir, "read_file", &json!({"path":path})).is_err());
         assert!(
@@ -76,7 +75,7 @@ fn workspace_rejects_parent_paths_and_symlink_escape() -> io::Result<()> {
 
 fn fixture() -> io::Result<(tempfile::TempDir, Dir)> {
     let temp = tempfile::tempdir()?;
-    let dir = Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority())?;
+    let dir = files::open_root(temp.path())?;
     Ok((temp, dir))
 }
 
@@ -448,6 +447,38 @@ fn cancellation_at_publication_discards_the_staged_result() -> io::Result<()> {
         );
         assert_eq!(dir.read_to_string("original")?, "one");
         assert_eq!(dir.entries()?.count(), 1);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unsyncable_parent_keeps_published_changes_uncertain() -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let (tmp, dir) = fixture()?;
+    // O_PATH permits relative link/rename but rejects fsync. This exercises
+    // the real publication path without injecting errors into other tests.
+    let parent = Dir::from(open(
+        tmp.path(),
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    for (tool, args, expected) in [
+        ("write_file", json!({"path":"file","content":"a"}), "a"),
+        ("edit_file", json!({"path":"file","old":"a","new":"b"}), "b"),
+        (
+            "multi_edit",
+            json!({"path":"file","edits":[{"old":"b","new":"c"}]}),
+            "c",
+        ),
+    ] {
+        let result = workspace(&parent, tool, &args);
+        assert_eq!(dir.read_to_string("file")?, expected);
+        assert_eq!(dir.entries()?.count(), 1);
+        assert!(
+            matches!(result, Err(e) if e.get_ref().is_some_and(|cause| cause.is::<Uncertain>()))
+        );
     }
     Ok(())
 }

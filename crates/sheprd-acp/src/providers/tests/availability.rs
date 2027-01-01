@@ -210,8 +210,7 @@ async fn independent_helper_processes_merge_results_but_reject_new_stale_request
     let first = create(&host, &a).await?;
     let second = create(&host, &b).await?;
     let saved = host.load()?.snapshot("simple");
-    let binary = root.path().join("probe-test");
-    std::fs::copy(std::env::current_exe()?, &binary)?;
+    let binary = test_binary()?;
     let launch = |id: &str| {
         Command::from(sheprd_client::new_command(&binary))
             .args(["--exact","providers::tests::availability::independent_helper_processes_merge_results_but_reject_new_stale_requests"])

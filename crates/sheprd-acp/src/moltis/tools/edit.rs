@@ -126,11 +126,24 @@ fn stage(
         }
         publish(Path::new(&temp))
     })();
-    drop(file);
-    if result.is_err() || original.is_none() {
+    if let Err(error) = result {
+        drop(file);
         let _ = dir.remove_file(&temp);
+        return Err(error);
     }
-    result
+    // The data flush predates the link/rename. Flush the pinned parent
+    // after publication and removal of the temporary link, before the
+    // conversation can checkpoint this action as complete.
+    let uncertain = |error| io::Error::other(super::Uncertain(error));
+    if original.is_none() {
+        dir.remove_file(&temp).map_err(uncertain)?;
+    }
+    #[cfg(unix)]
+    rustix::fs::fsync(dir).map_err(|error| uncertain(error.into()))?;
+    // Windows has no POSIX directory fsync. Flush the published handle.
+    #[cfg(not(unix))]
+    file.sync_all().map_err(uncertain)?;
+    Ok(())
 }
 
 fn same_file(left: &Metadata, right: &Metadata) -> bool {

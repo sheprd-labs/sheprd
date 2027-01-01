@@ -18,6 +18,17 @@ use tokio::{
 const MODELS: &str = r#"{"data":[{"id":"first"},{"id":"second"}]}"#;
 const PROBE: &str = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
 
+#[cfg(unix)]
+pub(super) fn test_binary() -> io::Result<std::path::PathBuf> {
+    // Re-exec the running inode on Linux. Copying it for each test can
+    // leave a writable descriptor in a concurrent fork and fail with ETXTBSY.
+    if cfg!(target_os = "linux") {
+        Ok("/proc/self/exe".into())
+    } else {
+        std::env::current_exe()
+    }
+}
+
 fn host(root: &TempDir, profile: &str) -> Host {
     Host {
         profile: profile.into(),

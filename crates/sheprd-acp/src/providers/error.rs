@@ -54,6 +54,8 @@ pub(super) enum Error {
     Setup(#[from] moonkit_provider_setup::Error),
     #[error("Provider settings changed. Reload them and try again.")]
     Stale,
+    #[error("Provider settings changed but could not be synced. Reload settings before retrying.")]
+    Sync(#[source] std::io::Error),
     #[error("Provider operation timed out")]
     Timeout,
     #[error("Provider settings exceed the size limit")]

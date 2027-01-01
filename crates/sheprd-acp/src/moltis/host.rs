@@ -801,6 +801,12 @@ impl moonkit_harness::Host for Host<'_> {
                     ToolOutcome::Failure(value.to_string())
                 }
                 Ok(value) => ToolOutcome::Success(value),
+                Err(error) if error.get_ref().is_some_and(|e| e.is::<tools::Uncertain>()) => {
+                    // Keep this action outstanding until the user reviews
+                    // the workspace. A failed tool result alone would let
+                    // the next checkpoint retire the pending record.
+                    return ToolOutcome::Failure(error.to_string());
+                }
                 Err(error) => ToolOutcome::Failure(error.to_string()),
             }
         };

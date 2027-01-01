@@ -17,6 +17,11 @@ use serde_json::{Value, json};
 
 const LIMIT: usize = 48 * 1024;
 
+/// Publication succeeded, but a crash could still undo the directory change.
+#[derive(Debug, thiserror::Error)]
+#[error("The file changed but could not be synced. Check the workspace before retrying.")]
+pub(super) struct Uncertain(#[source] io::Error);
+
 fn schema(name: &str, description: &str, required: &[&str], properties: Value) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,
         "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}})

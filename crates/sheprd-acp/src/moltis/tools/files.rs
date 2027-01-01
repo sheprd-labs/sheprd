@@ -30,7 +30,15 @@ pub(super) fn open_root(path: &Path) -> io::Result<Dir> {
     )?))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn open_root(path: &Path) -> io::Result<Dir> {
+    use rustix::fs::{Mode, OFlags, open};
+    // A path-only handle permits rename but cannot sync the directory.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(Dir::from(open(path, flags, Mode::empty())?))
+}
+
+#[cfg(not(unix))]
 pub(super) fn open_root(path: &Path) -> io::Result<Dir> {
     if !std::fs::symlink_metadata(path)?.is_dir() {
         return Err(denied());

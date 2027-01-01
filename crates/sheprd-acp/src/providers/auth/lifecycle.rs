@@ -134,9 +134,7 @@ async fn competing_processes_reload_one_rotation_for_the_same_slot() -> anyhow::
     let guard = host
         .lock(&format!("refresh-{slot}.lock"), &CancellationToken::new())
         .await?;
-    // A private copy prevents concurrent builds from replacing the executable.
-    let binary = root.path().join("rotation-test");
-    fs::copy(std::env::current_exe()?, &binary)?;
+    let binary = crate::providers::tests::test_binary()?;
     let launch = || {
         Command::from(sheprd_client::new_command(&binary))
             .args(["--exact","providers::auth::lifecycle::competing_processes_reload_one_rotation_for_the_same_slot"])

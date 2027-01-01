@@ -12,8 +12,8 @@ use sheprd_credentials::{self as credentials, Store};
 use std::{
     ffi::CString,
     fs::{File, TryLockError},
-    io::{Read, Write},
-    path::PathBuf,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -24,6 +24,20 @@ use super::{
 };
 
 const SERVICE: &str = "org.sheprd.moltis.provider";
+
+#[cfg(all(test, unix))]
+mod tests;
+
+#[cfg(unix)]
+fn sync_settings(dir: &Path, _published: &File) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_settings(_dir: &Path, published: &File) -> io::Result<()> {
+    // Windows has no POSIX directory fsync. Flush the handle after the move.
+    published.sync_all()
+}
 
 /// A concurrent fork may inherit a descriptor before exec. Release the
 /// advisory lock explicitly even if that process still holds a duplicate.
@@ -162,7 +176,7 @@ impl Host {
         tokio::task::spawn_blocking(move || {
             let _lock = lock;
             let mut next = prepare(&host)?;
-            host.publish(&mut next, secret, &pending)?;
+            host.publish(&mut next, secret, &pending, sync_settings)?;
             Ok(next)
         })
         .await?
@@ -173,6 +187,7 @@ impl Host {
         next: &mut Settings,
         secret: Option<(String, SecretString)>,
         cancel: &CancellationToken,
+        sync: impl FnOnce(&Path, &File) -> io::Result<()>,
     ) -> Result<()> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
@@ -212,12 +227,16 @@ impl Host {
             }
             return Err(Error::Cancelled);
         }
-        if let Err(e) = file.persist(self.dir.join("settings.json")) {
-            if let Some(account) = new {
-                let _ = self.save_secret(account, None);
-            }
-            return Err(e.into());
-        }
+        let published = file
+            .persist(self.dir.join("settings.json"))
+            .inspect_err(|_| {
+                if let Some(account) = new {
+                    let _ = self.save_secret(account, None);
+                }
+            })?;
+        // After the rename either generation might survive a power loss.
+        // On sync failure leave both credentials intact, including the new one.
+        sync(&self.dir, &published).map_err(Error::Sync)?;
         for account in old.accounts.iter().filter(|a| a.slot.is_some()) {
             if next.accounts.iter().any(|a| a.slot == account.slot) {
                 continue;
