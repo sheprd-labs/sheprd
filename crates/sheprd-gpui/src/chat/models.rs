@@ -1,7 +1,12 @@
 //! The first prompt stays in its composer until the selected host has a model.
 //! Never send a prompt, switch an active model, or create a chat from Settings.
-use super::{Target, chats::ChatPane};
-use crate::{SheprdWindow, i18n::fl};
+use super::{Route, Target, chats::ChatPane};
+use crate::{
+    SheprdWindow,
+    i18n::fl,
+    settings_window::{Place, endpoint_place},
+};
+use gpui::Context;
 use sheprd_chat_protocol::{
     Agent, ConfigOption, Cursor, OptionCategory, OptionKind, Permission, Transcript,
 };
@@ -93,6 +98,47 @@ fn needs_setup(transcript: &Transcript, connected: bool) -> bool {
 impl ChatPane {
     pub(in crate::chat) fn needs_models(&self) -> bool {
         needs_setup(self.session.transcript(), self.legacy_ready())
+    }
+}
+
+impl SheprdWindow {
+    /// Resolve only already configured SSH endpoints. A route string from a
+    /// chat alone never authorizes a connection or chooses a different host.
+    pub(crate) fn models_endpoint(&self, ssh: &str) -> Option<&crate::endpoint::Endpoint> {
+        if sheprd_client::HostKeys::of(ssh) != sheprd_client::HostKeys::Verify
+            || sheprd_client::relay_host::is_tunneled_target(ssh)
+        {
+            return None;
+        }
+        self.endpoints.iter().enumerate().find_map(|(index, ep)| {
+            let sheprd_client::ConnectTarget::Ssh { target, .. } = &ep.connection.target else {
+                return None;
+            };
+            (target == ssh && !self.device_paused(&ep.id) && self.endpoint_online(index))
+                .then_some(ep)
+        })
+    }
+
+    pub(in crate::chat) fn models_place(&self, target: &Target) -> Option<Place> {
+        match &target.route {
+            Route::Local => Some(Place::Here),
+            Route::Ssh(ssh) => endpoint_place(self.models_endpoint(ssh)?),
+            Route::Remote(_) => None,
+        }
+    }
+
+    pub(in crate::chat) fn setup_models(&mut self, pane_id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.pane(pane_id) else {
+            return;
+        };
+        let Some(place) = self.models_place(&chat.target) else {
+            if let Some(pane) = self.chats.pane_mut(pane_id) {
+                pane.error = Some(crate::i18n::fl!("settings-models-remote"));
+                cx.notify();
+            }
+            return;
+        };
+        crate::settings_window::open_models(cx.weak_entity(), place, cx);
     }
 }
 

@@ -407,6 +407,8 @@ fn a_host_that_cannot_be_read_offers_another_try(cx: &mut TestAppContext) {
 fn every_page_a_host_has_draws_and_leaves_out_this_computers_rows(cx: &mut TestAppContext) {
     let host = Fake::default();
     let main = main_window(&host, cx);
+    // Models is offered only while this computer has Lumen on.
+    main.update(cx, |main, _| main.config.features.lumen = true);
     let handle = open_linux(&main, cx);
     let cx = &mut VisualTestContext::from_window(handle.into(), cx);
     cx.simulate_resize(size(px(960.), px(5000.)));

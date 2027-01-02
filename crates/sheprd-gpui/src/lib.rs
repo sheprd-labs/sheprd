@@ -253,6 +253,8 @@ mod worktree_scripts;
 mod performance;
 #[cfg(feature = "integration-test")]
 mod smoke;
+#[cfg(all(test, target_os = "linux"))]
+mod test_capture;
 #[cfg(all(test, unix))]
 #[path = "../../test-support/executable.rs"]
 mod test_executable;
