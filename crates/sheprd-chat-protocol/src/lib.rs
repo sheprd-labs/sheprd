@@ -50,6 +50,7 @@ mod pull_author;
 pub mod pull_looks;
 pub mod rail;
 pub mod rail_tab;
+pub mod reaction;
 mod relayed;
 pub mod restore;
 pub mod role;
