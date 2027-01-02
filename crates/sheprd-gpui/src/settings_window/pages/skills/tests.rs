@@ -246,3 +246,21 @@ fn a_slow_first_scan_does_not_block_later_hosts(cx: &mut TestAppContext) {
         assert_eq!(view.skills.host_issues, vec![0; 5]);
     });
 }
+
+#[gpui::test]
+fn skills_search_fields_follow_appearance_updates(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    view.update(cx, |view, cx| view.init_skill_search(cx));
+    cx.run_until_parked();
+    let updated = crate::config::Theme::builtin("Catppuccin Latte").unwrap(); // i18n: data
+    view.update(cx, |view: &mut SettingsWindow, cx| {
+        assert_ne!(view.theme, updated);
+        view.theme = updated.clone();
+        view.refresh_control_appearance(cx);
+    });
+    view.read_with(cx, |view, cx| {
+        let search = view.skills.search.as_ref().unwrap();
+        assert_eq!(search.left.read(cx).theme(), &updated);
+        assert_eq!(search.right.read(cx).theme(), &updated);
+    });
+}

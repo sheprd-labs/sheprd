@@ -221,6 +221,10 @@ def publish(stage, destination, before):
     except Exception:
         if backup and not os.path.lexists(destination):
             backup.rename(destination)
+            try:
+                backup.parent.rmdir()
+            except OSError:
+                pass
         raise
 
 
