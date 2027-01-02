@@ -14,7 +14,6 @@ fn pending_after_power_loss(daemon: &SharedDaemon, record: &ChatRecord) -> bool 
     if daemon.previous_shutdown_kind != ShutdownKind::Unexpected
         || record.last_boot_id.as_ref() == Some(&daemon.boot_id)
         || record.run_state != RunState::Idle
-        || record.blocked_reason.is_some()
     {
         return false;
     }
@@ -50,6 +49,8 @@ pub(super) fn restore_locked(
     let interrupted = matches!(record.run_state, RunState::Working | RunState::Resuming)
         || !record.queued_prompts.is_empty();
     let wake = !blocked
+        // A previous reboot parks interrupted approvals as Idle.
+        && record.blocked_reason.is_none()
         && record.auto_continue
         && config.auto_continue_on_reboot
         && !daemon.is_shutting_down()

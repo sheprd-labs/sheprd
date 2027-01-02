@@ -212,6 +212,12 @@ fn reboot_keeps_approval_and_opt_out_chats_dormant() {
     assert_eq!(launcher.spawn_count(), 0);
     client.close();
     daemon.shutdown(ShutdownKind::Graceful);
+
+    // The first reboot parked the approval as Idle with a queued prompt.
+    // A second reboot must still wait for an explicit wake.
+    let daemon = recover(&paths, &launcher, "boot-again");
+    assert_eq!(launcher.spawn_count(), 0);
+    daemon.shutdown(ShutdownKind::Graceful);
 }
 
 #[test]
