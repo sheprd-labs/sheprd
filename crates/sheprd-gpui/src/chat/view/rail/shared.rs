@@ -8,7 +8,7 @@
 use super::{Heading, LINE};
 use crate::{
     SheprdWindow,
-    chat::{chats::ChatPane, prepared::files::preview_id, rail_folds::RailSection, visual::Shown},
+    chat::{chats::ChatPane, rail_folds::RailSection, video::Card, visual::Shown},
     config::corners,
     i18n::fl,
     library::{self, Act},
@@ -25,7 +25,7 @@ const LINK_THUMB: (f32, f32) = (56., 35.);
 
 /// The frame its card in the conversation shows, once that was drawn.
 fn video_frame(chat: &ChatPane, item: &sheprd_library::Item) -> Option<AnyElement> {
-    let id = preview_id(item.path.as_deref()?);
+    let id = Card::preview(chat, item)?;
     let Shown::Ready(drawn) = chat.prepared.visuals.shown(id) else {
         return None;
     };

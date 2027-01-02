@@ -7,11 +7,6 @@ use crate::chat::{
 };
 use crate::terminal::{RowTarget, file_target};
 
-/// What a card of `destination` draws its preview as.
-pub(crate) fn preview_id(destination: &str) -> crate::chat::visual::VisualId {
-    crate::chat::visual::VisualId::of(("file-thumbnail", destination))
-}
-
 pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut prose = Vec::new();
@@ -24,7 +19,7 @@ pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
                 parts.push(Part::Rich(std::mem::take(&mut prose).into()));
             }
             parts.push(Part::File {
-                id: preview_id(&destination),
+                id: crate::chat::visual::VisualId::of(("file-thumbnail", &destination)),
                 destination,
                 blocks: vec![block].into(),
             });

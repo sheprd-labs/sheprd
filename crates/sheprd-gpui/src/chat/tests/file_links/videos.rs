@@ -4,14 +4,18 @@ use crate::chat::tests::{
     overlay::{attach_with, open, poll},
     snapshot, wait_until,
 };
+use crate::chat::{
+    video::{Card, Remote},
+    visual::VisualId,
+};
 use crate::library::service::Service;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use sheprd_chat_protocol::{
-    ServerMessage, Transcript,
+    EntryId, ServerMessage, Transcript,
     thread::{Thread, ThreadId},
 };
 use sheprd_client::ConnectTarget;
-use sheprd_library::{Author, Content, Host, Kind, Library, New, Source};
+use sheprd_library::{Author, Content, Filter, Host, Kind, Library, New, Source};
 use std::path::{Path, PathBuf};
 
 const SCREEN: &str = "chat-video-screen";
@@ -129,8 +133,7 @@ fn a_large_video_waits_for_a_press_and_says_why_it_cannot_come(cx: &mut TestAppC
             let destination = text
                 .trim_start_matches("[Walkthrough](<")
                 .trim_end_matches(">)");
-            let card =
-                crate::chat::video::Card::new(chat, sheprd_chat_protocol::EntryId(1), destination);
+            let card = Card::new(chat, EntryId(1), destination);
             format!("{:?}", view.chats.videos.remote(&card.unwrap()))
         })
     };
@@ -139,6 +142,109 @@ fn a_large_video_waits_for_a_press_and_says_why_it_cannot_come(cx: &mut TestAppC
     click(SCREEN, cx);
     wait_until(|| remote(cx).contains("studio is not connected"));
     assert!(cx.opened_url().is_none());
+}
+
+#[gpui::test]
+fn a_press_while_a_large_video_is_looked_up_asks_for_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let thread = ThreadId::random();
+    let (path, text, _) = pulled(dir.path(), thread, &vec![7; 9 * 1024 * 1024]);
+    cx.update(|cx| cx.set_global(Service::new(path)));
+    let (view, _peer, cx) = open(cx, ssh());
+    let program = Program::new();
+    let _stream = attach_with(&view, &program, threaded(thread, &text), cx);
+    let destination = text
+        .trim_start_matches("[Walkthrough](<")
+        .trim_end_matches(">)");
+    let card = view.read_with(cx, |view, _| {
+        let chat = view.chats.panes().next().unwrap();
+        Card::new(chat, EntryId(1), destination).unwrap()
+    });
+    view.update(cx, |view, cx| {
+        view.chats.videos.want(&card);
+        view.poll_chat_videos(|_| true, cx);
+        assert!(matches!(
+            view.chats.videos.remote(&card),
+            Some(Remote::Fetching)
+        ));
+        view.toggle_chat_video(&card, cx);
+        assert!(view.chats.videos.opening(&card));
+    });
+    wait_until(|| {
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            matches!(view.chats.videos.remote(&card), Some(Remote::Failed(_)))
+        })
+    });
+    view.read_with(cx, |view, _| assert!(!view.chats.videos.opening(&card)));
+}
+
+#[gpui::test]
+fn the_rail_finds_the_frame_of_a_video_linked_by_url(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a clip.mp4");
+    std::fs::write(&path, b"video").unwrap();
+    let url = url::Url::from_file_path(&path).unwrap();
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let text = format!("[Clip]({url})");
+    let _stream = attach_with(
+        &view,
+        &program,
+        snapshot(cursor(1, 0), vec![agent(1, &text)]),
+        cx,
+    );
+    let mut library = Library::open(&dir.path().join("library").join("library.sqlite3")).unwrap();
+    let host = Host {
+        id: "here".into(),
+        label: "here".into(),
+    };
+    let new = New {
+        kind: Kind::Media,
+        author: Author::Agent,
+        at: 1,
+        title: None,
+        detail: None,
+        url: None,
+        name: None,
+        mime: Some("video/mp4".into()),
+        content: Content::File(path),
+        source: Source {
+            entry: 1,
+            ..Source::default()
+        },
+    };
+    library.record(&host, new).unwrap();
+    let items = library.list(&Filter::default(), 1).unwrap();
+    view.read_with(cx, |view, _| {
+        let chat = view.chats.panes().next().unwrap();
+        assert_eq!(
+            Card::preview(chat, &items[0]),
+            Some(VisualId::of(("file-thumbnail", url.as_str())))
+        );
+    });
+}
+
+/// Past the size a thumbnail is made for, and sparse, so it takes no room.
+#[gpui::test]
+fn a_video_too_large_for_a_thumbnail_still_opens(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.webm");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024 + 1)
+        .unwrap();
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let text = document_link("Clip", &path);
+    let _stream = attach_with(
+        &view,
+        &program,
+        snapshot(cursor(1, 0), vec![agent(1, &text)]),
+        cx,
+    );
+    click(SCREEN, cx);
+    assert_external(cx, &path);
 }
 
 #[gpui::test]

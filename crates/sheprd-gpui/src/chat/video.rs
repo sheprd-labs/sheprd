@@ -7,7 +7,13 @@
 
 use crate::{
     SheprdWindow,
-    chat::{Chats, Route, Target, audio::Owner, chats::ChatPane},
+    chat::{
+        Chats, Route, Target,
+        audio::Owner,
+        chats::ChatPane,
+        prepared::{Body, Part},
+        visual::VisualId,
+    },
     i18n::fl,
     library::{
         self,
@@ -62,6 +68,22 @@ impl Card {
             target: chat.target.clone(),
             entry,
             destination: destination.to_owned(),
+        })
+    }
+
+    /// The preview that the card of `item`, sent in `chat`, draws. A message
+    /// may write the path as a URL or from a folder, unlike the Library.
+    pub(crate) fn preview(chat: &ChatPane, item: &sheprd_library::Item) -> Option<VisualId> {
+        let at = item.path.as_deref()?;
+        let body = chat.prepared.body(EntryId(item.source.entry))?;
+        let Body::Message(parts) = body.as_ref() else {
+            return None;
+        };
+        parts.iter().find_map(|part| match part {
+            Part::File {
+                id, destination, ..
+            } if library::video::names(&path(destination)?, at) => Some(*id),
+            _ => None,
         })
     }
 
@@ -287,7 +309,7 @@ impl SheprdWindow {
     fn open_chat_video(&mut self, card: Card, link: FileLink, cx: &mut Context<Self>) {
         let found = cx.background_executor().spawn(async move {
             let path = link
-                .thumbnail_path()
+                .regular_file()
                 .filter(|path| supported(Path::new(path)))?;
             let inline = plays_inline(&path);
             Some((path, inline))
@@ -450,7 +472,9 @@ impl SheprdWindow {
                 self.chats.videos.stop();
                 self.show_flash(Flash::warning(fl!("chat-video-unknown")), cx);
             }
-            Remote::Fetching | Remote::Large(_) => {}
+            // Pressed while it was only looked for: now it is asked for.
+            Remote::Large(_) => self.fetch_chat_video(card.clone(), u64::MAX, cx),
+            Remote::Fetching => {}
         }
     }
 

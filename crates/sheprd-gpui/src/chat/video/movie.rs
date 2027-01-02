@@ -45,7 +45,7 @@ fn parse(source: impl Read + Seek, end: u64) -> Option<Movie> {
                         start,
                         end,
                     };
-                    movie.turned |= boxes.head::<84>(&track).is_some_and(|head| turned(&head));
+                    movie.turned |= boxes.head::<92>(&track).is_some_and(|head| turned(&head));
                 }
             }
             _ => {}
@@ -153,12 +153,17 @@ mod tests {
         boxed(b"mvhd", &head)
     }
 
-    fn track(matrix: [i32; 4], width: u32) -> Vec<u8> {
-        let mut head = vec![0; 84];
+    fn track(version: u8, matrix: [i32; 4], width: u32) -> Vec<u8> {
+        // Version 1 holds its three times in eight bytes each.
+        let more = if version == 1 { 12 } else { 0 };
+        let mut head = vec![0; 84 + more];
+        head[0] = version;
+        let head_from = 40 + more;
         for (index, value) in [0, 1, 3, 4].into_iter().zip(matrix) {
-            head[40 + index * 4..44 + index * 4].copy_from_slice(&(value << 16).to_be_bytes());
+            head[head_from + index * 4..head_from + 4 + index * 4]
+                .copy_from_slice(&(value << 16).to_be_bytes());
         }
-        head[76..80].copy_from_slice(&(width << 16).to_be_bytes());
+        head[76 + more..80 + more].copy_from_slice(&(width << 16).to_be_bytes());
         boxed(b"trak", &boxed(b"tkhd", &head))
     }
 
@@ -175,14 +180,18 @@ mod tests {
 
     #[test]
     fn the_length_and_turn_come_from_the_headers() {
-        let upright = movie(&[mvhd(600, 14_100), track([1, 0, 0, 1], 1920)]).unwrap();
+        let upright = movie(&[mvhd(600, 14_100), track(0, [1, 0, 0, 1], 1920)]).unwrap();
         assert_eq!(upright.length, Some(Duration::from_millis(23_500)));
         assert!(!upright.turned);
-        let sound = movie(&[mvhd(600, 600), track([0, 1, -1, 0], 0)]).unwrap();
+        let sound = movie(&[mvhd(600, 600), track(0, [0, 1, -1, 0], 0)]).unwrap();
         assert!(!sound.turned);
         for matrix in [[0, 1, -1, 0], [-1, 0, 0, -1], [-1, 0, 0, 1]] {
-            assert!(movie(&[track(matrix, 1920)]).unwrap().turned, "{matrix:?}");
+            for version in [0, 1] {
+                let turned = movie(&[track(version, matrix, 1920)]).unwrap().turned;
+                assert!(turned, "{matrix:?} in version {version}");
+            }
         }
+        assert!(!movie(&[track(1, [1, 0, 0, 1], 1920)]).unwrap().turned);
     }
 
     #[test]

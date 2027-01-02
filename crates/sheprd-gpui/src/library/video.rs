@@ -111,7 +111,7 @@ fn find(library: &Library, sent: &Sent) -> Result<Option<Item>, Error> {
 
 /// Whether `written`, which may start at a home or working folder only its
 /// own computer knows, can be the file recorded `at`.
-fn names(written: &str, at: &str) -> bool {
+pub(crate) fn names(written: &str, at: &str) -> bool {
     if written.starts_with('/') {
         return written == at;
     }
