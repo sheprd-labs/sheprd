@@ -199,6 +199,7 @@ fn make_pr_statuses(count: usize) -> HashMap<u64, PrStatus> {
                 PrStatus {
                     review: Some(Review::Approved),
                     requested: vec!["reviewer-a".into()],
+                    reviewed: Vec::new(),
                     checks: vec![
                         Check {
                             name: "linux-ci".into(),

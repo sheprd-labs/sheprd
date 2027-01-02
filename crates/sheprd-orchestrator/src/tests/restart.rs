@@ -7,7 +7,7 @@ use super::*;
 use crate::cache::{Cache, Kind, path_in};
 use crate::{
     location::{database_path_in, legacy_path_in},
-    review::{Check, CheckState, PrStatus, Review},
+    review::{Check, CheckState, PrStatus, Review, ReviewerState, ReviewerStatus},
     service::cache_key,
 };
 use sheprd_client::ConnectTarget;
@@ -17,6 +17,10 @@ fn status() -> PrStatus {
     PrStatus {
         review: Some(Review::Approved),
         requested: vec!["octocat".into()],
+        reviewed: vec![ReviewerStatus {
+            name: "team/core".into(),
+            state: ReviewerState::ChangesRequested,
+        }],
         checks: vec![Check {
             name: "ci".into(),
             state: CheckState::Passed,
