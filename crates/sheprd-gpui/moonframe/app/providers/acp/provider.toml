@@ -6,6 +6,8 @@ interval = 0.25
 kind     = "native"
 
 [settings]
+# What is said to it, and the files it read, are no plugin's business.
+private = true
 agent = "claude"
 # Only the sparkles may start agents.
 starters = ["feedback"]

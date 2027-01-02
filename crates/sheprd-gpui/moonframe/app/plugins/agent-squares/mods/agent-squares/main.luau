@@ -57,8 +57,10 @@ end
 -- In a crowded bar the squares fold into how many of each there are.
 local function folded(agents): { any }
 	local children = {}
+	local all = 0
+	for _, one in agents.counts do all += one.count end
 	for _, one in agents.counts do
-		if one.count > 0 and (one.phase ~= "idle" or one.count == #agents.squares) then
+		if one.count > 0 and (one.phase ~= "idle" or one.count == all) then
 			table.insert(children, ui.row {
 				shrink = false, align = "center",
 				style = { gap = 4, padding = { x = 4, y = 0 } },
@@ -138,6 +140,7 @@ local function listing(agents, theme)
 			colored(list.span, theme.subtext),
 		},
 		ui.column { gap = "none", scroll = "y", max_height = LIST_HEIGHT, table.unpack(rows) },
+		if list.more then ui.row { shrink = false, style = { padding = { x = 4, y = 0 } }, colored(list.more, theme.subtext) } else false,
 		if list.idle then ui.row { shrink = false, style = { padding = { x = 4, y = 0 } }, colored(list.idle, theme.subtext) } else false,
 	}
 end

@@ -146,3 +146,55 @@ fn the_question_leaves_the_bar_its_shelf(cx: &mut TestAppContext) {
     let read = view.read_with(cx, |view, _| view.hosted_squares());
     assert!(read["room"].as_f64().unwrap() as f32 <= bar - 110.);
 }
+
+/// Moonframe takes 10,000 values from a provider, and nothing past that.
+#[gpui::test]
+fn a_big_fleet_still_reaches_the_layout(cx: &mut TestAppContext) {
+    fn values(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Array(items) => 1 + items.iter().map(values).sum::<usize>(),
+            serde_json::Value::Object(fields) => 1 + fields.values().map(values).sum::<usize>(),
+            _ => 1,
+        }
+    }
+    let (view, cx) = hosted(cx, true);
+    act(&view, AgentsAction::List(true), cx);
+    let read = view.update(cx, |view, _| {
+        let squares = &mut view.overview.squares.squares;
+        let asks = squares
+            .iter()
+            .find(|square| square.phase == Phase::Needs)
+            .unwrap()
+            .clone();
+        squares.clear();
+        squares.resize(900, asks);
+        view.hosted_squares()
+    });
+    assert!(values(&read) < 10_000, "{}", values(&read));
+    assert_eq!(read["list"]["rows"].as_array().unwrap().len(), 100);
+    assert!(read["list"]["more"].as_str().unwrap().contains("800"));
+    // Their counts still tell of every one.
+    assert_eq!(read["folded"], true);
+    assert_eq!(read["counts"][0]["count"], 900);
+}
+
+/// A page hides only where the plugin's list is, not everywhere.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_plugins_list_says_where_it_covers_pages(cx: &mut TestAppContext) {
+    let _embedded = crate::browser::linux::set_embedded_for_test(true);
+    let (view, cx) = hosted(cx, true);
+    let cover = |cx: &mut VisualTestContext| {
+        draw(cx);
+        draw(cx);
+        view.read_with(cx, |view, _| view.agents_cover())
+    };
+    assert_eq!(cover(cx), None);
+    act(&view, AgentsAction::List(true), cx);
+    let list = cover(cx).unwrap();
+    let bar = view.read_with(cx, |view, _| view.hosted_bar());
+    assert!(list.size.width > px(0.) && list.size.width <= bar.min(px(720.)));
+    assert!(list.size.height > px(0.) && list.size.height <= px(480.));
+    act(&view, AgentsAction::List(false), cx);
+    assert_eq!(cover(cx), None);
+}

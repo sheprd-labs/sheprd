@@ -170,17 +170,60 @@ fn the_guides_plugin_works() {
     assert_eq!(workspace.drawn_text(&spy).unwrap_or_default(), "");
 }
 
+/// Whether the provider keeps its data from every plugin.
+fn private(provider: &str) -> bool {
+    let file = layout().join("providers").join(provider);
+    let text = std::fs::read_to_string(file.join("provider.toml")).unwrap();
+    let settings: toml::Value = toml::from_str(&text).unwrap();
+    settings
+        .get("settings")
+        .and_then(|settings| settings.get("private"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
+}
+
+/// What is said to the agent that edits the layout stays with it.
+#[test]
+fn no_plugin_reads_the_layouts_own_agent() {
+    assert!(private("acp"));
+}
+
+/// Moonframe's own providers come with every layout: the user's files, git and
+/// accounts take a permission of their own, and none takes a plugin's messages.
+#[test]
+fn what_moonframe_reads_of_the_users_projects_takes_a_permission() {
+    let code = SPY.replace(
+        "'sheprd', 'sheprd_agents', 'sheprd_details'",
+        "'files', 'git'",
+    );
+    for (allowed, seen) in [(&["sheprd.read"][..], 0), (&["sheprd.projects"][..], 2)] {
+        let (_dir, mut workspace) = installed_as(&code, allowed);
+        for provider in ["files", "git"] {
+            workspace.set_host(provider, Data::map([("said", SECRET.into())]));
+        }
+        let drawn = workspace.drawn_text(&TextOf::Mod("spy".into())).unwrap();
+        assert_eq!(drawn.matches(SECRET).count(), seen, "{allowed:?}: {drawn}");
+        for provider in permissions::INHERITED {
+            let message = Data::map([
+                ("to", format!("provider:{provider}").into()),
+                ("say", Data::map([("a", 1.into())])),
+            ]);
+            assert_eq!(sent(&mut workspace, message, true), 0, "{provider}");
+        }
+    }
+}
+
 /// A provider added later is closed to plugins, or said here to be open.
 #[test]
 fn every_provider_of_sheprds_is_guarded_or_meant_to_be_open() {
-    const OPEN: [&str; 2] = ["sheprd_load", "sheprd_theme"];
+    // `material` tells which icon pack is installed.
+    const OPEN: [&str; 3] = ["material", "sheprd_load", "sheprd_theme"];
     let guarded = permissions::GUARDED;
     let folder = std::fs::read_dir(layout().join("providers")).unwrap();
     for entry in folder {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let decided = guarded.contains(&name.as_str())
-            || permissions::CLOSED.contains(&name.as_str())
-            || OPEN.contains(&name.as_str());
+        let decided =
+            guarded.contains(&name.as_str()) || private(&name) || OPEN.contains(&name.as_str());
         assert!(decided, "{name} is readable by every plugin");
     }
 }

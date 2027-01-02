@@ -314,15 +314,22 @@ impl SheprdWindow {
             }
             Region::AgentQuestion => {
                 self.note_hosted(Hosted::Agents, cx);
+                let list = self.hosted_list_probe();
                 match self.render_squares_question(cx) {
                     Some(question) => self
                         .region_root()
                         .bg(self.fill().panel(self.theme.surface))
+                        .relative()
                         // The gap after the squares.
                         .pl(px(QUESTION_PADDING))
                         .child(question)
+                        .children(list)
                         .into_any_element(),
-                    None => Empty.into_any_element(),
+                    None => div()
+                        .relative()
+                        .size_full()
+                        .children(list)
+                        .into_any_element(),
                 }
             }
             Region::Panel => {

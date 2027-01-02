@@ -8,9 +8,15 @@
 
 use super::{Line, Phase, Square, panel, view};
 use crate::{SheprdWindow, i18n::fl};
-use gpui::{Context, Window, px};
+use gpui::{Bounds, Context, IntoElement, Window, point, px, size};
 use serde_json::{Value, json};
 use std::time::SystemTime;
+
+/// The most rows the list names, those that need the user first. What a
+/// provider publishes has a limit, past which the layout would hear nothing.
+const ROWS: usize = 100;
+/// The width and height a list may take; `docs/plugins.md` says so.
+const LIST_ROOM: (f32, f32) = (720., 480.);
 
 /// What the plugin asks of the window. An agent is named by the key its
 /// square came with.
@@ -56,6 +62,20 @@ impl SheprdWindow {
         px((self.viewport_width - column.unwrap_or(0.)).max(0.))
     }
 
+    /// Where a plugin's list shows, above the bar from its start, so the pages
+    /// it reaches hide as they do for the window's own. Laid out in the
+    /// question's place, which is in the bar.
+    pub(crate) fn hosted_list_probe(&self) -> Option<impl IntoElement + use<>> {
+        let left = px(self.viewport_width) - self.hosted_bar();
+        let width = self.hosted_bar().min(px(LIST_ROOM.0));
+        self.squares_open().then(|| {
+            self.overlay_probe_at(crate::browser::Overlay::Agents, move |place| {
+                let height = place.top().min(px(LIST_ROOM.1)).max(px(0.));
+                Bounds::new(point(left, place.top() - height), size(width, height))
+            })
+        })?
+    }
+
     /// What the plugin draws, and nothing a view could not show.
     pub(crate) fn hosted_squares(&self) -> Value {
         if !self.squares_on() {
@@ -64,10 +84,13 @@ impl SheprdWindow {
         let squares = &self.overview.squares;
         let theme = &self.theme;
         let bar = self.hosted_bar();
+        let folded = self.squares_fold(bar);
         let mut before = None;
+        // Folded, only their counts show, so a big fleet stays small to tell.
         let drawn: Vec<Value> = squares
             .squares
             .iter()
+            .filter(|_| !folded)
             .map(|square| {
                 let host = square.row.endpoint.as_str();
                 let called = squares
@@ -100,7 +123,7 @@ impl SheprdWindow {
         json!({
             "shown": true,
             "label": self.squares_label(),
-            "folded": self.squares_fold(bar),
+            "folded": folded,
             "squares": drawn,
             "counts": counts,
             "colors": colors,
@@ -153,9 +176,11 @@ impl SheprdWindow {
 
     fn hosted_squares_list(&self) -> Value {
         let now = SystemTime::now();
-        let rows: Vec<Value> = self
-            .squares_listed()
+        let listed = self.squares_listed();
+        let more = listed.len().saturating_sub(ROWS);
+        let rows: Vec<Value> = listed
             .into_iter()
+            .take(ROWS)
             .map(|square| self.hosted_squares_row(square, now))
             .collect();
         let idle = self.overview.squares.count(Phase::Idle);
@@ -164,6 +189,7 @@ impl SheprdWindow {
             "span": fl!("squares-span"),
             "idle": (idle > 0).then(|| fl!("squares-count-idle", count = idle)),
             "rows": rows,
+            "more": (more > 0).then(|| fl!("squares-more", count = more)),
             // What each of a row's cells points into, from one.
             "shades": panel::shades(&self.theme).map(hex),
         })

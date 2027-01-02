@@ -13,6 +13,8 @@ squares-count-needs = { $count ->
    *[other] { $count } need you
 }
 squares-count-idle = { $count } idle
+# Agents the list has no room to name.
+squares-more = and { $count } more
 squares-said = finished: “{ $said }”
 squares-asks = asks: { $question }
 squares-read = Read
