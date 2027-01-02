@@ -278,6 +278,11 @@ impl SheprdWindow {
             .filter(|panel| *panel != ActivityPanel::Workspaces)
     }
 
+    /// Whether a section or a mod's app has the window's body.
+    pub(crate) fn activity_page_open(&self) -> bool {
+        self.activity_section().is_some() || self.mod_app().is_some()
+    }
+
     /// The left column's width: the bar alone beside a section, else the
     /// sidebar as its mode lays it out, with the bar's room added whenever
     /// the bar leads, even beside a hidden sidebar.
@@ -371,7 +376,7 @@ impl SheprdWindow {
                 window.focus(&focus, cx);
             }
             Some(_) => self.focus_activity_section(window, cx),
-            None => {}
+            None => self.focus_first_screen(window, cx),
         }
         cx.notify();
     }

@@ -401,8 +401,17 @@ impl Job {
                 && view.select_worktree_host(&self.host, &self.target, cx)
                 && view.focus_kept_workspace(&workspace, cx)
             {
+                // A page picked meanwhile keeps the keyboard; the chat
+                // waits under it.
+                let page = view.activity_page_open().then(|| window.focused(cx));
                 view.show_browser_tab(tab, window, cx);
                 view.focus_chat_surface(&destination, cx);
+                if let Some(focus) = page {
+                    view.core_terminals.set_focus_wanted(None);
+                    if let Some(focus) = focus {
+                        window.focus(&focus, cx);
+                    }
+                }
             }
             return;
         }

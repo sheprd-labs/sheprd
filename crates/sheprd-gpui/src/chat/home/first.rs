@@ -438,10 +438,18 @@ impl SheprdWindow {
             .is_some_and(|screen| !screen.revealed)
     }
 
-    /// What takes the keyboard in place of the terminals.
+    /// What takes the keyboard in place of the terminals, unless a page
+    /// picked from the activity bar covers it.
     pub(crate) fn first_screen_focus(&self, cx: &gpui::App) -> Option<gpui::FocusHandle> {
         let screen = self.chats.home.screen.as_ref()?;
-        Some(screen.input.read(cx).focus.clone())
+        (!self.activity_page_open()).then(|| screen.input.read(cx).focus.clone())
+    }
+
+    /// Gives the composer the keyboard back as it shows again.
+    pub(crate) fn focus_first_screen(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(focus) = self.first_screen_focus(cx) {
+            window.focus(&focus, cx);
+        }
     }
 
     fn reveal_first_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -886,7 +894,9 @@ impl SheprdWindow {
         }
         self.chats.home.card = true;
         FirstRun::record(Stage::Done, cx);
-        window.focus(&self.focus, cx);
+        if !self.activity_page_open() {
+            window.focus(&self.focus, cx);
+        }
         true
     }
 

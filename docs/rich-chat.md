@@ -34,6 +34,8 @@ The sidebar slides in when you submit your first prompt, even while Sheprd
 is finding your agent or project. It stays open across chats and launches by
 default. A card explains it once the first chat opens. You can still collapse
 the sidebar with its button.
+You can open another page from the activity bar while the chat starts; your
+prompt is still there when you go back to Workspaces.
 **Open a terminal instead** leaves the first screen for the usual window.
 
 Later new chats in a Git repository show the computer and the folder above the

@@ -17,6 +17,7 @@ impl SheprdWindow {
         if !self.chats.home.card
             || !self.sidebar_visible
             || self.zen_layout()
+            || self.activity_page_open()
             || self.chrome_sliding()
         {
             return None;

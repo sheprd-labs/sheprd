@@ -36,7 +36,9 @@ impl SheprdWindow {
             return;
         }
         let focus = match self.activity_section() {
-            None => Some(self.focus.clone()),
+            None => self
+                .first_screen_focus(cx)
+                .or_else(|| Some(self.focus.clone())),
             Some(_) => self.activity.section_focus.clone(),
         };
         if let Some(focus) = focus {

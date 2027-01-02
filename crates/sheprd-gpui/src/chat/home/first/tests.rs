@@ -191,6 +191,67 @@ fn submitting_reveals_the_sidebar_before_discovery_finishes(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_page_picked_while_the_prompt_waits_shows_and_gives_it_back(cx: &mut TestAppContext) {
+    use crate::sidebar::ActivityPanel;
+    let (view, cx) = open(cx);
+    view.update(cx, |view, _| view.config.sidebar_style.activity_bar = true);
+    cx.simulate_input("Fix it");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    let pick = |panel, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.show_activity_panel(panel, window, cx));
+        });
+        draw(cx);
+    };
+    pick(ActivityPanel::Ports, cx);
+    assert!(cx.debug_bounds("first-screen").is_none());
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.activity_section(), Some(ActivityPanel::Ports));
+        assert!(view.first_screen_focus(cx).is_none());
+    });
+    // The prompt is still on its way, and typing here does not change it.
+    cx.simulate_input("x");
+    assert!(screen(&view, cx, Screen::held));
+    pick(ActivityPanel::Workspaces, cx);
+    assert!(cx.debug_bounds("first-status").is_some());
+    cx.simulate_input("!");
+    let text = view.read_with(cx, |view, cx| {
+        let screen = view.chats.home.screen.as_ref().unwrap();
+        screen.input.read(cx).text().to_owned()
+    });
+    assert_eq!(text, "Fix it!");
+}
+
+#[gpui::test]
+fn a_chat_that_starts_under_a_page_leaves_it_the_keyboard(cx: &mut TestAppContext) {
+    use crate::sidebar::ActivityPanel;
+    let (view, cx) = open(cx);
+    view.update(cx, |view, _| view.config.sidebar_style.activity_bar = true);
+    cx.simulate_input("Fix it");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.show_activity_panel(ActivityPanel::Ports, window, cx);
+            assert!(view.first_prompt_answered(Ok(Agent::Opencode), window, cx));
+            assert_eq!(view.activity_section(), Some(ActivityPanel::Ports));
+            let page = view.activity.section_focus.clone().unwrap();
+            assert!(page.is_focused(window));
+        });
+    });
+    // The sidebar is explained once it is back, not over the page.
+    draw(cx);
+    assert!(cx.debug_bounds("sidebar-card").is_none());
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.show_activity_panel(ActivityPanel::Workspaces, window, cx);
+        });
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("sidebar-card").is_some());
+}
+
+#[gpui::test]
 fn a_host_gets_room_for_the_sidebar_while_the_prompt_is_held(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
     cx.simulate_input("Fix it");
