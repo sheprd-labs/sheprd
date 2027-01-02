@@ -95,12 +95,16 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
             pane,
             cwd,
             session,
+            search,
             all,
+            closed,
         } => ChatOp::Resume {
             cwd: resume_folder(cwd, pane.is_none() && session.is_none() && !all),
             pane,
             session,
+            search,
             all,
+            closed,
         },
         ChatCommand::View { switch, pane } => ChatOp::View { switch, pane },
         ChatCommand::Switch { agent, model, pane } => {
@@ -132,12 +136,14 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
         ChatCommand::Suggestions { pane } => ChatOp::Suggestions { pane },
         ChatCommand::Favorite { switch, pane } => ChatOp::Favorite { switch, pane },
         ChatCommand::Auto { switch, pane } => ChatOp::Auto { switch, pane },
+        ChatCommand::Timer { seconds, pane } => ChatOp::Timer { seconds, pane },
         ChatCommand::Unread { switch, pane } => ChatOp::Unread { switch, pane },
         ChatCommand::Voice { switch, pane } => ChatOp::Voice { switch, pane },
         // Answered by the caller's own chat, not the app.
         ChatCommand::PullRequests(command) => return chat_pull_requests(command),
         ChatCommand::Watch(command) => return chat_watch(command),
         ChatCommand::Message { pane, text } => return chat_message(&pane, text),
+        ChatCommand::Once { once, text } => return chat_once(once, text),
         ChatCommand::Rail(command) => return super::rail::rail(command, context.json),
     };
     let failover = match &op {
@@ -282,6 +288,29 @@ pub(super) fn chat(command: ChatCommand, context: &Context) -> crate::Result<Out
             &serde_json::json!({ "pane_id": pane_id, "on": on, "status": status }),
         ),
         Response::Chat {
+            reply: Reply::Timer { pane_id, limit },
+        } => {
+            use sheprd_chat_protocol::time_limit::clock;
+            let left = limit.map(|limit| limit.left(crate::chat::now_ms()));
+            Output::data(
+                match (limit, left) {
+                    (Some(limit), _) if limit.reached => {
+                        format!("{pane_id}: time is up; Sheprd stopped this chat")
+                    }
+                    (_, Some(left)) => {
+                        format!("{pane_id}: Sheprd stops this chat in {}", clock(left))
+                    }
+                    _ => format!("{pane_id} has no time limit"),
+                },
+                &serde_json::json!({
+                    "pane_id": pane_id,
+                    "ends_ms": limit.map(|limit| limit.ends_ms),
+                    "seconds_left": left,
+                    "reached": limit.is_some_and(|limit| limit.reached),
+                }),
+            )
+        }
+        Response::Chat {
             reply: Reply::Favorite { pane_id, favorite },
         } => Output::data(
             if favorite {
@@ -401,7 +430,13 @@ pub(super) fn describe_resumable(row: &ResumableInfo, now: i64) -> String {
         let _ = write!(line, "  {branch}");
     }
     let _ = write!(line, "  {} messages", row.messages);
-    if let Some(updated) = row.updated_ms {
+    if let Some(at) = row.closed_ms {
+        let _ = write!(
+            line,
+            "  closed {}",
+            crate::ago::english(crate::ago::since(at / 1000, now))
+        );
+    } else if let Some(updated) = row.updated_ms {
         let _ = write!(
             line,
             "  {}",
@@ -573,6 +608,27 @@ fn chat_message(pane: &str, text: crate::cli::control::BriefSource) -> crate::Re
              finishes, fails, is stopped or closed, or waits for the person"
         ),
         &serde_json::json!({ "sent": true, "pane": pane }),
+    )
+}
+
+fn chat_once(
+    once: sheprd_chat_protocol::Once,
+    text: crate::cli::control::BriefSource,
+) -> crate::Result<Output> {
+    let text = crate::control::brief::read(text)?;
+    let own = std::env::var_os(sheprd_chat_protocol::AGENT_CHAT_ENV);
+    crate::chat::message::send_once(own.as_deref(), once.clone(), text)?;
+    let who = match (&once.model, once.agent) {
+        (Some(model), _) => model.as_str(),
+        (None, Some(agent)) => agent.display_name(),
+        (None, None) => "Another agent",
+    };
+    Output::data(
+        format!(
+            "{who} answers it once this turn ends, and the chat then goes back to you. \
+             End your turn: do not wait or poll"
+        ),
+        &serde_json::json!({ "queued": true, "once": once }),
     )
 }
 

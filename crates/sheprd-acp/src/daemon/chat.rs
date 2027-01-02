@@ -509,6 +509,7 @@ impl ChatWorkerHandle {
             viewed: false,
             reports: false,
             roles: false,
+            time_limits: false,
             initial_tail: 64,
             lazy_media: false,
         };
@@ -815,13 +816,22 @@ impl WorkerTracker {
     }
 
     fn apply_snapshot(&mut self, transcript: &Transcript) -> ChatStateUpdate {
-        self.session_id = transcript.session.as_ref().map(|s| s.id.clone());
+        // Between two agents no session is open, but the thread's record
+        // still names the one to continue.
+        self.session_id = transcript
+            .session
+            .as_ref()
+            .map(|session| session.id.as_str())
+            .or_else(|| Some(transcript.thread.as_ref()?.continues()?.1))
+            .map(str::to_owned);
         self.title = transcript.session.as_ref().and_then(|s| s.title.clone());
         self.permissions_count = transcript.permissions.len();
         self.blocked_reason = transcript.permissions.first().map(|p| p.title.clone());
         self.queued_prompts = transcript.queued.iter().map(|q| q.text.clone()).collect();
         self.last_tool = transcript.entries.iter().rev().find_map(|entry| {
-            if let EntryKind::Tool(tool) = &entry.kind {
+            if let EntryKind::Tool(tool) = &entry.kind
+                && !tool.has_private_command_text()
+            {
                 Some(tool.title.clone())
             } else {
                 None
@@ -865,7 +875,7 @@ impl WorkerTracker {
                 }
             }
             Change::Push { entry } | Change::Replace { entry } => match entry.kind {
-                EntryKind::Tool(tool) => {
+                EntryKind::Tool(tool) if !tool.has_private_command_text() => {
                     if matches!(tool.status, ToolStatus::Pending | ToolStatus::InProgress)
                         || self.last_tool.is_none()
                     {
@@ -950,3 +960,6 @@ pub(crate) const REBOOT_CONTINUE_MARKER: &str = "[Sheprd RebootContinue]";
 pub(crate) fn is_reboot_continue_prompt(text: &str) -> bool {
     text.trim_start().starts_with(REBOOT_CONTINUE_MARKER)
 }
+
+#[cfg(test)]
+mod tests;

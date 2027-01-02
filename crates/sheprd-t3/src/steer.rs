@@ -308,6 +308,7 @@ pub fn dispatch(
         }
         Command::StopActivity { .. } => return Err(Rejection::UnknownActivity),
         Command::SetAutoAccept { .. }
+        | Command::PromptOnce { .. }
         | Command::SetAgent { .. }
         | Command::SwitchAgent { .. }
         | Command::RunCommand { .. }
@@ -325,6 +326,8 @@ pub fn dispatch(
         | Command::WatchCpu { .. }
         | Command::UnwatchCpu
         | Command::SetPrsReady { .. }
+        | Command::SetTimeLimit { .. }
+        | Command::ExtendTimeLimit { .. }
         | Command::WatchMemory { .. }
         | Command::UnwatchMemory
         | Command::WatchDisk { .. }

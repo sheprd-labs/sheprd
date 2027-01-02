@@ -94,10 +94,15 @@ impl Localize for sheprd_client::herdr::convert::Error {
                 "error-chat-convert-no-arguments",
                 agent = agent.display_name()
             ),
-            Self::NoCoreSession(agent) => fl!(
-                "error-chat-convert-no-core-session",
-                agent = agent.display_name()
-            ),
+            Self::NoCoreSession(agent) => match agent {
+                sheprd_chat_protocol::Agent::Antigravity => {
+                    fl!("error-chat-convert-no-core-session-agy")
+                }
+                _ => fl!(
+                    "error-chat-convert-no-core-session",
+                    agent = agent.display_name()
+                ),
+            },
             Self::NoSession(agent) => {
                 fl!(
                     "error-chat-convert-no-session",
@@ -227,6 +232,7 @@ impl Localize for sheprd_chat_protocol::Rejection {
             Self::AgentUnavailable => fl!("error-chat-rejection-agent-unavailable"),
             Self::AgentFixed => fl!("error-chat-rejection-agent-fixed"),
             Self::AgentMissing => fl!("error-chat-rejection-agent-missing"),
+            Self::OnceUnavailable => fl!("error-chat-rejection-once-unavailable"),
             Self::InvalidPullRequest => fl!("error-chat-rejection-invalid-pull-request"),
             Self::TooManyPullRequests => fl!(
                 "error-chat-rejection-too-many-pull-requests",
@@ -248,6 +254,7 @@ impl Localize for sheprd_chat_protocol::Rejection {
             Self::GuestOnly => fl!("error-chat-rejection-guest-only"),
             Self::NotCreator => fl!("error-chat-rejection-not-creator"),
             Self::StoppedByPerson => fl!("error-chat-rejection-stopped-by-person"),
+            Self::TimeLimit => fl!("error-chat-rejection-time-limit"),
             Self::InvalidGuest => fl!("error-chat-rejection-invalid-guest"),
             Self::HiddenText => fl!("error-chat-rejection-hidden-text"),
             Self::InvalidCommand => fl!("error-chat-rejection-invalid-command"),

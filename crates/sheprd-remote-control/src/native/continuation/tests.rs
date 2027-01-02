@@ -25,6 +25,7 @@ fn done(end: TurnEnd) -> Entry {
     entry(
         4,
         EntryKind::Turn(TurnSummary {
+            model: None,
             duration_ms: 9,
             ended_ms: Some(123),
             end,
@@ -264,6 +265,26 @@ fn isolated_modes_use_prompt_identity_and_never_guess_the_files() -> anyhow::Res
     assert!(matches!(current.files(&plan)?, Some(Files::CurrentTracked)));
     plan.checkout = None;
     assert!(current.files(&plan).is_err());
+    Ok(())
+}
+
+#[test]
+fn history_search_accepts_old_clients_and_a_query() -> anyhow::Result<()> {
+    let old: Request = serde_json::from_value(json!({"action":"history","workspace":"app"}))?;
+    assert!(matches!(
+        old,
+        Request::History {
+            query: None,
+            closed: false,
+            ..
+        }
+    ));
+    let new: Request =
+        serde_json::from_value(json!({"action":"history","workspace":"app","query":"a prompt"}))?;
+    let recent: Request =
+        serde_json::from_value(json!({"action":"history","workspace":"app","closed":true}))?;
+    assert!(matches!(recent, Request::History { closed: true, .. }));
+    assert!(matches!(new,Request::History{query:Some(text),..} if text=="a prompt"));
     Ok(())
 }
 

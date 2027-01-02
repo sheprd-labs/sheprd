@@ -1,4 +1,4 @@
-use super::*;
+use crate::handoff::*;
 use crate::{EntryId, NoticeLevel, ToolKind};
 
 fn entry(id: u64, kind: EntryKind) -> Entry {
@@ -49,6 +49,52 @@ fn nothing_worth_handing_over_gives_no_handoff() {
         },
     );
     assert_eq!(build(&[notice], full(), &[Agent::Claude], BUDGET), None);
+}
+
+#[test]
+fn user_commands_and_their_output_stay_out_of_agent_context() {
+    let command = entry(
+        2,
+        EntryKind::Tool(Tool {
+            call_id: "local".into(),
+            content: vec![ToolContent::Text {
+                text: "private output".into(),
+            }],
+            kind: ToolKind::UserCommand,
+            locations: Vec::new(),
+            parent: None,
+            started_ms: None,
+            status: ToolStatus::Failed,
+            title: "private command".into(),
+        }),
+    );
+    assert_eq!(full_line(&command.kind), None);
+    let EntryKind::Tool(mut agent_call) = command.kind.clone() else {
+        panic!("tool expected");
+    };
+    agent_call.kind = ToolKind::Execute;
+    agent_call.call_id = "sheprd-run-1".into();
+    assert!(full_line(&EntryKind::Tool(agent_call)).is_some());
+    let entries = [user(1, "Go"), command, agent(3, "Done")];
+    let handoff = build(&entries, full(), &[Agent::Claude], BUDGET).unwrap();
+    assert_eq!((handoff.kept, handoff.omitted), (2, 0));
+    assert!(!handoff.text.contains("private"));
+}
+
+#[test]
+fn legacy_command_text_is_private_without_claiming_authorship() {
+    let tool: Tool = serde_json::from_value(serde_json::json!({
+        "call_id": "sheprd-run-d8fa219b-b617-4dd8-813e-960b2d7ff158",
+        "kind": "execute", "status": "completed", "title": "`private command`",
+        "content": [{"type":"text", "text":"private output"}]
+    }))
+    .unwrap();
+    assert!(!tool.is_user_command());
+    let legacy = EntryKind::Tool(tool);
+    assert_eq!(full_line(&legacy), None);
+    let entries = [user(1, "Go"), entry(2, legacy), agent(3, "Done")];
+    let handoff = build(&entries, full(), &[Agent::Claude], BUDGET).unwrap();
+    assert!(!handoff.text.contains("private"));
 }
 
 #[test]
@@ -122,6 +168,25 @@ fn a_long_conversation_keeps_its_first_and_latest_exchange_and_the_newest_rest()
 }
 
 #[test]
+fn a_larger_entry_limit_keeps_long_messages_whole() {
+    let long = format!("{}END", "x".repeat(5 * ENTRY_CAP));
+    let entries = [user(1, "Ask"), agent(2, &long), user(3, "Then")];
+    let whole = Limits {
+        total: 512 * 1024,
+        entry: 128 * 1024,
+    };
+    let full_text = build(&entries, full(), &[], whole).unwrap().text;
+    assert!(full_text.contains(&long) && !full_text.contains("[cut]"));
+    let short = build(&entries, full(), &[], whole.total).unwrap().text;
+    assert!(!short.contains("END") && short.contains("[cut]"));
+
+    // One that no limit should let through is still cut.
+    let huge = [user(1, "Ask"), agent(2, &"y".repeat(whole.total))];
+    let text = build(&huge, full(), &[], whole).unwrap().text;
+    assert!(text.contains("[cut]") && text.len() < whole.total);
+}
+
+#[test]
 fn a_first_prompt_the_transcript_dropped_is_still_quoted_first() {
     let entries = [user(50, "Later ask"), agent(51, "Later answer")];
     let scope = Scope::Full {
@@ -176,6 +241,23 @@ fn a_resumed_agent_hears_only_what_happened_since() {
     assert!(handoff.text.contains("your earlier session"));
     assert!(handoff.text.contains("with Codex and Pi"));
     assert_eq!(handoff.kept, 2);
+}
+
+#[test]
+fn clipping_releases_the_large_buffer_without_copying_short_lines() {
+    let short = String::from("Agent: done");
+    let buffer = short.as_ptr();
+    let kept = cap(short, ENTRY_CAP);
+    assert_eq!(kept.as_ptr(), buffer);
+
+    let clipped = cap("🦀".repeat(ENTRY_CAP * 64), ENTRY_CAP);
+    assert!(clipped.ends_with(" [cut]"));
+    assert!(clipped.len() <= ENTRY_CAP);
+    assert!(
+        clipped.capacity() <= ENTRY_CAP * 2,
+        "{}",
+        clipped.capacity()
+    );
 }
 
 #[test]

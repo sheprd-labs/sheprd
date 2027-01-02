@@ -376,6 +376,11 @@ pub(crate) fn status(error: &crate::Error) -> u8 {
         // So for a pairing link.
         crate::Error::LinkInput(crate::control::link_input::Error::Read(_)) => exit::REFUSED,
         crate::Error::LinkInput(_) => exit::USAGE,
+        crate::Error::Control(crate::control::Error::Io(error))
+            if error.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            exit::TIMEOUT
+        }
         crate::Error::Control(crate::control::Error::Unavailable { .. }) => exit::NOT_RUNNING,
         // No demo to stop or read is nothing yet, not Sheprd missing.
         crate::Error::Demo(crate::demo::Error::NotRunning) => exit::NOTHING,
@@ -423,7 +428,10 @@ fn chat_pull_requests_status(error: &crate::chat::pull_requests::Error) -> u8 {
         Error::Connect(_) => exit::NOT_RUNNING,
         Error::Timeout | Error::GitHub(sheprd_client::gh::Error::Timeout) => exit::TIMEOUT,
         Error::Rejected(
-            Rejection::Unsupported | Rejection::AgentMissing | Rejection::AgentFixed,
+            Rejection::Unsupported
+            | Rejection::AgentMissing
+            | Rejection::AgentFixed
+            | Rejection::OnceUnavailable,
         ) => exit::UNSUPPORTED,
         Error::Closed
         | Error::GitHub(_)
