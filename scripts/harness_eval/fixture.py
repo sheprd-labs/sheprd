@@ -5,7 +5,7 @@ import json
 import threading
 import time
 
-from bench_moltis_memory import MODEL
+from bench_moltis_memory import MODEL, request_body
 from . import extra
 
 # Short cases run by default. Keep the soak explicit for local iteration.
@@ -14,6 +14,7 @@ NAMES = (*SHORT, "long", "startup")
 CORE = ("lumen", "codex")
 NOTE = "bench-read-7a92"
 WORDS = 128
+TOKENS_PER_GENERATION = 120
 
 
 def configuration(agent, openai):
@@ -105,10 +106,31 @@ def generate(emit, number, first, tail, gate, read):
         item.update(content=[part], status="completed")
     emit("response.output_item.done", output_index=0, item=item)
     response.update(status="completed", output=[item],
-                    usage=dict(input_tokens=100, output_tokens=20, total_tokens=120,
+                    usage=dict(input_tokens=100, output_tokens=20, total_tokens=TOKENS_PER_GENERATION,
                                input_tokens_details=dict(cached_tokens=0),
                                output_tokens_details=dict(reasoning_tokens=0)))
     emit("response.completed", response=response)
+
+
+def has_prior_answer(data, wire):
+    """Match the visible assistant message, excluding prompts, metadata and tools."""
+    responses_wire = wire == "responses"
+    messages = data.get("input" if responses_wire else "messages")
+    if not isinstance(messages, list):
+        return False
+    expected = "".join(fragments(1))
+    for message in messages:
+        if (not isinstance(message, dict) or message.get("role") != "assistant"
+                or message.get("type", "message") != "message"):
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            kind = "output_text" if responses_wire else "text"
+            content = "".join(part["text"] for part in content if isinstance(part, dict)
+                              and part.get("type") == kind and isinstance(part.get("text"), str))
+        if content == expected:
+            return True
+    return False
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -127,16 +149,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         s = self.server
         try:
-            length = int(self.headers.get("Content-Length", "-1"))
-            if not 0 < length <= 16 << 20:
-                raise ValueError("invalid body size")
-            body = self.rfile.read(length)
+            body = request_body(self)
             data = json.loads(body)
             with s.lock:
                 n = s.count + 1
                 gate = s.gate
                 s.count = n
-                s.sizes.append(length)
+                s.sizes.append(len(body))
                 s.received = time.monotonic()
             tool = s.task == "tool"
             if tool and n == 2:
@@ -151,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
                         for message in data["messages"] if isinstance(message.get("content"), list)
                         for part in message["content"])
             if s.task == "resume" and n == 2:
-                s.history_ok = fragments(1)[0].encode() in body
+                s.history_ok = has_prior_answer(data, s.wire)
             first, tail = fragments(n)
             if s.wire in ("responses", "messages-adapter"):
                 responses(self, data, first, tail, gate, tool and n == 1)

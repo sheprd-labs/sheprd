@@ -34,6 +34,16 @@ MODEL = "gpt-5.4"
 FIRST = "FirstFragmentHere"
 
 
+def request_body(handler):
+    length = int(handler.headers.get("Content-Length", "-1"))
+    if not 0 < length <= 16 << 20:
+        raise ValueError("invalid body size")
+    body = handler.rfile.read(length)
+    if len(body) != length:
+        raise ValueError("incomplete request")
+    return body
+
+
 class Endpoint(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -48,7 +58,11 @@ class Endpoint(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps({"data": [{"id": MODEL}]}).encode())
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        try:
+            data = json.loads(request_body(self))
+        except ValueError:
+            self.send_error(400)
+            return
         if self.path != "/v1/responses" or not data["stream"] or data["model"] != MODEL:
             self.send_error(400)
             return
@@ -286,8 +300,11 @@ def compare(args, sandbox):
         for agent in reversed(results) if i % 2 else results:
             # Wait for the whole PID namespace to exit, including agents that
             # created their own process groups. Only concurrent chats share PSS.
+            # Include setup, startup and both gated waits per turn. A partial
+            # frame or provider line can otherwise stall a blocking read.
+            timeout = WAIT * (1 + args.chats * (4 + 2 * args.turns))
             proc = subprocess.run([*sandbox, agent], env={"PATH": "/usr/bin:/bin"},
-                                  stdout=subprocess.PIPE, check=True)
+                                  stdout=subprocess.PIPE, check=True, timeout=timeout)
             sample_set = json.loads(proc.stdout)
             print(agent, json.dumps(sample_set), flush=True)
             results[agent].append(sample_set)

@@ -12,7 +12,8 @@ children into their parent's counters. Storage I/O excludes protocol traffic
 and cache hits. Context switches sum voluntary and involuntary
 counts across observed threads, retaining their work when they exit.
 
-Background walks run 200 ms apart. Marks and result() also sample synchronously.
+Background walks run 200 ms apart. Stream requests wake the worker.
+Other marks and result() sample synchronously.
 A walk exceeding 128 processes or 1024 threads is discarded. Brief spikes,
 short-lived tasks and detached descendants can escape observation. Unavailable
 metrics are null. Walks are non-atomic. Only the latest thread counters and
@@ -58,6 +59,15 @@ def _maximum(a, b):
     if a is None:
         return b
     return a if b is None else max(a, b)
+
+
+def swap_status(previous, current):
+    """Any swap disqualifies a trial. Zero requires complete observations."""
+    if previous is True or current is True:
+        return True
+    if previous is None or current is None:
+        return None
+    return False
 
 
 def _tree(pid, started):
@@ -121,6 +131,7 @@ class Monitor:
         self._started = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._worker = None
         self._phases = dict(ready=None, stream=None, idle=None)
         self._high = {}
@@ -144,14 +155,23 @@ class Monitor:
 
     def __exit__(self, *exc):
         self._stop.set()
+        self._wake.set()
         if self._worker is not None:
             self._worker.join()
 
+    def request_stream(self):
+        # Never wait on the sampler lock in the socket reader.
+        self._wake.set()
+
     def _poll(self):
         while not self._stop.is_set():
-            with self._lock:
-                self._sample()
-            self._stop.wait(_INTERVAL)
+            if self._wake.is_set():
+                self._wake.clear()
+                self.mark("stream")
+            else:
+                with self._lock:
+                    self._sample()
+            self._wake.wait(_INTERVAL)
 
     def _sample(self):
         if self._started is None:
@@ -165,7 +185,10 @@ class Monitor:
             return None
         totals, switches = sample
         for key, value in totals.items():
-            self._high[key] = _maximum(self._high.get(key), value)
+            if key == "swapped":
+                self._high[key] = swap_status(self._high.get(key, False), value)
+            else:
+                self._high[key] = _maximum(self._high.get(key), value)
         if switches and None not in switches.values():
             # Keep only one snapshot of thread counters, even on long runs.
             delta = sum(max(0, count - self._previous.get(tid, 0))

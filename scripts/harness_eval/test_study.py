@@ -143,7 +143,7 @@ class StudyTests(unittest.TestCase):
                       helper_sha256="a" * 64, binary_sha256={"pi": "b" * 64})
         base = dict(agent="pi", position=1, boot="a", lane="offline", storage="disk", task="long",
                     helper="a" * 16, version="b" * 16, **study.fixture.configuration("pi", True))
-        passed = dict(result(), **base, run=1, prompt_bytes=100)
+        passed = dict(result(), **base, run=1, prompt_bytes=100, expected_fixture_tokens=12000)
         for sample in passed["samples"]:
             sample["request_bytes"] = 1
         failure = dict(base, run=2, status="fail", reason="timeout")
@@ -232,3 +232,23 @@ class StudyTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "pinned"):
                 study.run(args, {"fx": ["fx"]}, set())
             attempt.assert_not_called()
+
+    def test_sandbox_uses_the_hashed_scripts_after_checkout_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "harness_eval"
+            source.mkdir()
+            for name in ("eval_harness.py", "bench_moltis_memory.py", "harness_eval/runner.py"):
+                (root / name).write_text("original")
+            directory = root / "snapshots"
+            directory.mkdir()
+            args = arguments("--study", tmp, "--agent", "lumen")
+            with patch.object(study.isolation, "SCRIPTS", root):
+                config, mounts = study.prepare(args, {"lumen": []}, {"lumen"}, directory)
+                (source / "runner.py").write_text("changed")
+                cmd = study.isolation.sandbox(mounts["lumen"], False)
+            self.assertNotIn(str(source), cmd)
+            copy = Path(cmd[cmd.index("/bench/harness_eval") - 1]) / "runner.py"
+            self.assertEqual(copy.read_text(), "original")
+            self.assertEqual(config["sources"]["harness_eval/runner.py"], study.digest(copy))
+            self.assertEqual(config["helper_sha256"], study.digest(args.helper))

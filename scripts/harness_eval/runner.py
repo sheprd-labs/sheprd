@@ -1,5 +1,6 @@
 """One disposable ACP chat and one graded task inside a private Linux namespace."""
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ from . import fixture
 HOME = Path("/tmp/home")
 WORK = Path("/tmp/task")
 PATH = "/bench/bin:/usr/bin:/bin"
+MAX_REPLY_BYTES = 16 << 20
+MAX_ENTRIES = 4096
 
 
 class Failure(Exception):
@@ -28,6 +31,33 @@ class Failure(Exception):
 
 def ms(start):
     return round(1000 * (time.monotonic() - start), 3)
+
+
+def permitted_file(title, files):
+    operation, _, name = title.partition(" ")
+    if operation not in ("read_file", "edit_file"):
+        return False
+    if name in files:
+        return True
+    # Moonkit describes ranged reads with the complete JSON arguments.
+    if operation != "read_file" or not name.startswith("{") or len(name) > 1024:
+        return False
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate field")
+        return obj
+
+    try:
+        args = json.loads(name, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return False
+    path = args.pop("path", None)
+    limits = {"offset": (5 << 20) + 1, "limit": 2000}
+    return (isinstance(path, str) and path in files and bool(args)
+            and all(key in limits and type(n) is int and 1 <= n <= limits[key]
+                    for key, n in args.items()))
 
 
 class Client:
@@ -91,11 +121,8 @@ class Client:
         send(self.sock, type="command", id=str(uuid.uuid4()), command=dict(command=name, **fields))
 
     def approve(self, p, scripted):
-        if not scripted:
-            operation, _, name = p["title"].partition(" ")
-            if (operation not in ("read_file", "edit_file") or name not in self.task_files
-                    or self.asked >= 16):
-                raise Failure("permission required")
+        if not scripted and (self.asked >= 16 or not permitted_file(p["title"], self.task_files)):
+            raise Failure("permission required")
         if (scripted and self.asked) or p.get("guest") or p.get("question"):
             raise Failure("unexpected permission")
         option = next((o for o in p["options"] if o["kind"] == "allow_once"
@@ -110,6 +137,7 @@ class Client:
             server.gate = threading.Event()
         start = time.monotonic()
         parts, tools = {}, set()
+        reply_bytes = 0
         summary = first = stopped = None
         try:
             self.command("prompt", text=text)
@@ -118,15 +146,34 @@ class Client:
                     self.approve(change["permission"], bool(server and server.task == "tool"))
                 entry = change.get("entry", {})
                 kind = entry.get("kind", {})
-                if kind.get("type") == "agent":
-                    parts[entry["id"]] = kind["text"]
-                elif change.get("change") == "append" and change["id"] in parts:
-                    parts[change["id"]] += change["text"]
-                elif kind.get("type") == "turn":
+                if kind.get("type") == "turn":
                     summary = kind
-                elif kind.get("type") == "tool":
-                    tools.add(kind["call_id"])
-                if first is None and any(p.strip() for p in parts.values()):
+                    continue
+                if kind.get("type") == "tool":
+                    call = kind["call_id"]
+                    if (not isinstance(call, str) or len(call) > 1024
+                            or (call not in tools and len(tools) >= MAX_ENTRIES)):
+                        raise Failure("too many or oversized tool calls")
+                    tools.add(call)
+                    continue
+                if kind.get("type") == "agent":
+                    key, chunk = entry["id"], kind["text"]
+                    if type(key) is not int or not 0 <= key < 1 << 64:
+                        raise Failure("invalid reply entry")
+                    if key not in parts and len(parts) >= MAX_ENTRIES:
+                        raise Failure("too many reply entries")
+                    reply_bytes -= len(parts.get(key, b""))
+                    parts[key] = bytearray()
+                elif change.get("change") == "append" and change["id"] in parts:
+                    key, chunk = change["id"], change["text"]
+                else:
+                    continue
+                encoded = chunk.encode()
+                if reply_bytes + len(encoded) > MAX_REPLY_BYTES:
+                    raise Failure("reply too large")
+                parts[key].extend(encoded)
+                reply_bytes += len(encoded)
+                if first is None and chunk.strip():
                     first = ms(start)
                     row.setdefault("first_ms", first)
                     if server:
@@ -139,13 +186,13 @@ class Client:
                         else:
                             server.gate.set()
                     if row["turns"] == 0 and not cancel:
-                        monitor.mark("stream")
+                        monitor.request_stream()
         finally:
             # Count observed work even on disconnect, refusal or a failed grade.
             elapsed = ms(start)
             row["elapsed_ms"] = round(row.get("elapsed_ms", 0) + elapsed, 3)
             row["tool_calls"] += len(tools)
-            row["output_bytes"] += sum(len(text.encode()) for text in parts.values())
+            row["output_bytes"] += reply_bytes
             tokens = summary.get("tokens") if summary else None
             usage.append(tokens if isinstance(tokens, dict) else None)
         row["turns"] += 1
@@ -159,7 +206,10 @@ class Client:
             server.gate.set()
         if not server and not self.task_allows_tools and tools:
             raise Failure("used tools on a text-only task")
-        return "".join(parts.values()) if server else next(reversed(parts.values()))
+        if self.task_allows_tools:
+            # File tasks permit progress messages before the final acknowledgement.
+            return next(reversed(parts.values())).decode()
+        return b"".join(parts.values()).decode()
 
 
 @contextmanager
@@ -205,33 +255,45 @@ def chat(agent, env, flags, deadline, row, resume=None):
             except ProcessLookupError:
                 pass
             proc.wait(timeout=3)
-            if agent == "codex" and row.get("task") == "resume" and not resume:
-                stop_session_writer(proc.pid)
+            if row.get("task") == "resume" and not resume:
+                stop_session_agents(proc.pid)
 
 
-def stop_session_writer(session):
-    """Codex starts its own process group and can retain the session's writer lock."""
-    # This runs only in the benchmark's private PID namespace, after killing
-    # the helper's group and before starting the replacement chat.
-    for path in Path("/proc").glob("[0-9]*/exe"):
-        pid = int(path.parent.name)
-        try:
-            # Pin identity before checking membership in our isolated chat session.
-            fd = os.pidfd_open(pid)
-        except ProcessLookupError:
-            continue
-        try:
-            if os.getsid(pid) != session or path.readlink() != Path("/bench/bin/codex"):
-                continue
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-            poll = select.poll()
-            poll.register(fd, select.POLLIN)
-            if not poll.poll(3000):
-                raise Failure("previous Codex session still active")
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-        finally:
-            os.close(fd)
+def stop_session_agents(session):
+    """Drain all process groups of this isolated chat before reopening its files."""
+    deadline = time.monotonic() + 3
+    while True:
+        pending = set()
+        poll = select.poll()
+        with ExitStack() as handles:
+            for path in Path("/proc").glob("[0-9]*"):
+                pid = int(path.name)
+                try:
+                    fd = os.pidfd_open(pid)
+                    handles.callback(os.close, fd)
+                    if os.getsid(pid) != session:
+                        continue
+                    poll.register(fd, select.POLLIN)
+                    # A namespace init may not have reaped the exited child yet.
+                    pending.add(fd)
+                except ProcessLookupError:
+                    continue
+            pending.difference_update(fd for fd, _ in poll.poll(0))
+            if not pending:
+                return
+            for fd in pending:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise Failure("previous agent session still active")
+                for fd, _ in poll.poll(max(1, int(remaining * 1000))):
+                    poll.unregister(fd)
+                    pending.discard(fd)
+        # Recheck for children forked during shutdown.
 
 
 def check_setting(settings, category, expected):
@@ -253,43 +315,60 @@ def check_setting(settings, category, expected):
     return False
 
 
-def exercise(args, agent, task, row, server, usage):
+@dataclass(frozen=True)
+class Plan:
+    env: dict[str, str]
+    flags: list[str]
+    prompts: list[str]
+
+
+@dataclass(frozen=True)
+class LivePlan(Plan):
+    files: frozenset[str]
+
+
+def prepare_task(args, agent, task, server) -> Plan:
     env = dict(PATH=PATH, HOME=str(HOME), LANG="C.UTF-8", XDG_STATE_HOME=str(HOME / "s"),
                XDG_CONFIG_HOME=str(HOME / "cfg"))
-    flags = []
     if task == "startup":
-        prompts = []
-    elif args.live:
+        return Plan(env, [], [])
+    if args.live:
         from . import live, tasks
         flags = live.setup(args, agent, HOME, env)
         prompts = tasks.prepare(task, WORK)
-        initial_files = {f.name for f in WORK.iterdir()}
+        return LivePlan(env, flags, prompts, frozenset(f.name for f in WORK.iterdir()))
+
+    flags = []
+    if agent in fixture.CORE:
+        # Use the same provider configuration as the existing memory comparison.
+        env = prepare(HOME, server.url, agent)
+        env["PATH"] = PATH
+        if agent == "codex" and task == "tool":
+            # The outer namespace already isolates this scripted cat command.
+            # A nested Bubblewrap can fail on hosts that restrict unprivileged namespaces.
+            config = HOME / ".codex/config.toml"
+            config.write_text('sandbox_mode = "danger-full-access"\n' + config.read_text())
     else:
-        if agent in fixture.CORE:
-            # Use the same provider configuration as the existing memory comparison.
-            env = prepare(HOME, server.url, agent)
-            env["PATH"] = PATH
-            if agent == "codex" and task == "tool":
-                # The outer namespace already isolates this scripted cat command.
-                # A nested Bubblewrap can fail on hosts that restrict unprivileged namespaces.
-                config = HOME / ".codex/config.toml"
-                config.write_text('sandbox_mode = "danger-full-access"\n' + config.read_text())
-        else:
-            from . import extra
-            flags = extra.setup(agent, HOME, env, server.url, responses=server.wire == "responses")
-        prompts = fixture.prompts(task)
-        if task == "tool":
-            (WORK / "note.txt").write_text(fixture.NOTE)
+        from . import extra
+        flags = extra.setup(agent, HOME, env, server.url, responses=server.wire == "responses")
+    if task == "tool":
+        (WORK / "note.txt").write_text(fixture.NOTE)
+    return Plan(env, flags, fixture.prompts(task))
+
+
+def exercise(args, agent, task, row, server, usage):
+    plan = prepare_task(args, agent, task, server)
+    prompts = plan.prompts
     row["expected"] = len(prompts)
     deadline = time.monotonic() + args.timeout
     resume = None
     answers = []
     for batch in ([[prompts[0]], prompts[1:]] if task == "resume" else [prompts]):
-        with chat(agent, env, flags, deadline, row, resume) as (client, monitor):
-            if args.live:
-                client.task_allows_tools = bool(initial_files)
+        with chat(agent, plan.env, plan.flags, deadline, row, resume) as (client, monitor):
+            if isinstance(plan, LivePlan):
+                client.task_allows_tools = bool(plan.files)
                 if agent == "lumen" and args.allow_task_files:
-                    client.task_files = initial_files
+                    client.task_files = plan.files
                 row["model_verified"] = check_setting(client.settings, "model", args.model)
                 row["reasoning_verified"] = check_setting(
                     client.settings, "thought_level", args.reasoning)
@@ -319,7 +398,8 @@ def exercise(args, agent, task, row, server, usage):
                     raise Failure("missing session identity")
             time.sleep(.15)
             monitor.mark("idle")
-    if args.live:
+    if isinstance(plan, LivePlan):
+        from . import tasks
         if not tasks.grade(task, WORK, answers):
             raise Failure("task verification failed")
     elif task == "tool" and [(f.name, f.read_text()) for f in WORK.iterdir()] != [
@@ -357,7 +437,7 @@ def run(args, agent, task):
                 for sample, size in zip(row["samples"], sizes):
                     sample["request_bytes"] = size
     if usage:
-        tokens = report.usage(agent, usage)
+        tokens = report.usage(agent, usage, adapter=getattr(args, "adapter", False))
         row["tokens" if args.live else "fixture_tokens"] = tokens
         if args.live and tokens and tokens["output"] is not None and row["elapsed_ms"]:
             row["output_tokens_per_second"] = round(tokens["output"] * 1000 / row["elapsed_ms"], 3)
@@ -365,9 +445,9 @@ def run(args, agent, task):
         row.update(status="fail", reason="unexpected extra provider request")
     if scripted and task != "cancel" and row["status"] == "pass":
         # Known fixture totals exercise the bridge without implying a real bill.
-        row["expected_fixture_tokens"] = server.count * 120
-        observed = (row.get("fixture_tokens") or {}).get("total")
-        if observed is not None and observed != row["expected_fixture_tokens"]:
+        row["expected_fixture_tokens"] = server.count * fixture.TOKENS_PER_GENERATION
+        per_prompt = fixture.TOKENS_PER_GENERATION * (2 if task == "tool" else 1)
+        if any(turn and turn.get("total") not in (None, per_prompt) for turn in usage):
             row.update(status="fail", reason="incorrect token accounting")
     return row
 

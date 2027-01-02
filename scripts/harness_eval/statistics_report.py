@@ -12,8 +12,9 @@ import random
 import sqlite3
 from statistics import median
 import sys
+import zlib
 
-from . import fixture
+from . import archive
 from .study import rows, schedule
 
 
@@ -206,39 +207,17 @@ def read_records(config, trials, raw=None):
     return records, next(plan, None) is None
 
 
-def checked_trials(config, stream):
-    for index, line in enumerate(stream, 1):
-        trial = json.loads(line)
-        agent = trial["agent"]
-        expected = dict(helper=config["helper_sha256"][:16], version=config["binary_sha256"][agent][:16],
-                        task="long", lane="offline", storage=config["storage"],
-                        **fixture.configuration(agent, True))
-        if any(trial.get(k) != v for k, v in expected.items()):
-            raise ValueError(f"trial {index} does not match the study configuration")
-        if trial["status"] == "pass":
-            samples = trial["samples"]
-            if (trial["requests"] != 100 or trial["turns"] != 100 or trial["tool_calls"] != 0
-                    or len(samples) != 100 or sum(s["request_bytes"] for s in samples) != trial["prompt_bytes"]
-                    or round(sum(s["elapsed_ms"] for s in samples), 3) != trial["elapsed_ms"]):
-                raise ValueError(f"trial {index} does not match its turn data")
-        yield trial
-
-
 def verify(directory):
     """Recompute the published aggregates without running any agent or opening the journal."""
-    data = json.loads((directory / "summary.json").read_text())
+    data = archive.summary(directory)
     config = data["config"]
-    if config["schema"] != 1 or config["task"] != "long" or not data["complete"]:
-        raise ValueError("expected a complete 100-turn study")
-    with gzip.open(directory / "trials.jsonl.gz", "rt", encoding="utf-8") as raw:
-        records, complete = read_records(config, checked_trials(config, raw))
-    if not complete:
-        raise ValueError("incomplete archive")
+    records, _ = read_records(config, archive.trials(directory, config))
     result = statistics(config, records)
-    if result != data["agents"] or markdown(config, result) != (directory / "summary.md").read_text():
+    if result != data["agents"] or markdown(config, result) != archive.text(directory / "summary.md"):
         raise ValueError("summary differs from raw trials")
-    with (directory / "runs.csv").open(newline="") as stream:
-        reader = csv.DictReader(stream)
+    archive.check_file(directory / "runs.csv", 64 << 20)
+    with (directory / "runs.csv").open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(iter(lambda: stream.readline(4096), ""))
         fields = list(dict.fromkeys(k for row in records for k in row))
         if reader.fieldnames != fields:
             raise ValueError("unexpected CSV columns")
@@ -249,7 +228,7 @@ def verify(directory):
         if next(reader, None) is not None:
             raise ValueError("extra CSV rows")
     page = directory / "index.html"
-    if page.exists() and page.read_text(encoding="utf-8") != dashboard(records, data):
+    if page.exists() and archive.text(page, 16 << 20) != dashboard(records, data):
         raise ValueError("HTML report differs from raw trials or template")
     print(f"Verified {len(records):,} attempts against the schedule, CSV and summaries.")
 
@@ -266,7 +245,8 @@ if __name__ == "__main__":
             parser.error("--verify only needs the exported study directory")
         try:
             verify(args.study)
-        except (OSError, EOFError, KeyError, ValueError, TypeError) as exc:
+        except (OSError, EOFError, KeyError, ValueError, TypeError, AttributeError,
+                OverflowError, RecursionError, csv.Error, zlib.error) as exc:
             parser.error(f"invalid study: {exc}")
         sys.exit(0)
     if not args.output:

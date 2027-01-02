@@ -12,6 +12,7 @@ import tempfile
 from . import extra
 
 SCRIPTS = Path(__file__).resolve().parent.parent
+ADAPTERS = {"claude": "claude-agent-acp", "codex": "codex-acp", "pi": "pi-acp"}
 
 
 def canonical_agent(name):
@@ -26,10 +27,10 @@ def catalog():
     # standalone programs the evaluation sandbox can run, never fetchers.
     programs = {
         "antigravity": ["agy"],
-        "claude": ["claude", "claude-agent-acp"],
-        "codex": ["codex", "codex-acp"],
+        "claude": ["claude", ADAPTERS["claude"]],
+        "codex": ["codex", ADAPTERS["codex"]],
         "lumen": [],
-        "pi": ["pi", "pi-bolt", "pig", "pi-acp"],
+        "pi": ["pi", "pi-bolt", "pig", ADAPTERS["pi"]],
     }
     result = {}
     for variant in re.findall(r"^\s*(\w+)\s*=>", table, re.MULTILINE):
@@ -72,7 +73,11 @@ def snapshot(source, directory):
     with target.open("rb") as file:
         for chunk in iter(lambda: file.read(1 << 20), b""):
             digest.update(chunk)
-    return target, digest.hexdigest()[:16]
+    return target, digest.hexdigest()
+
+
+def script_mounts(root):
+    return [(root / name, "/bench/" + name) for name in ("harness_eval", "bench_moltis_memory.py")]
 
 
 def sandbox(mounts, live, scratch=None):
@@ -90,17 +95,17 @@ def sandbox(mounts, live, scratch=None):
     for name in files:
         if Path(name).exists():
             cmd.extend(["--ro-bind", name, name])
-    for name in ("harness_eval", "bench_moltis_memory.py"):
-        cmd.extend(["--ro-bind", str(SCRIPTS / name), "/bench/" + name])
+    if not any(target == "/bench/harness_eval" for _, target in mounts):
+        mounts = [*script_mounts(SCRIPTS), *mounts]
     for source, target in mounts:
         cmd.extend(["--ro-bind", str(source), target])
     cmd.extend(["--symlink", "bin/sheprd-acp", "/bench/sheprd-acp"])
     return cmd + ["/usr/bin/python3", "-B", "-c", "from harness_eval.runner import main; main()"]
 
 
-def attempt(args, agent, task, mounts):
-    options = dict(live=args.live, openai_fixture=args.openai_fixture, timeout=args.timeout, model=args.model,
-                   allow_task_files=args.allow_task_files,
+def attempt(args, agent, task, mounts, *, adapter=False):
+    options = dict(adapter=adapter, live=args.live, openai_fixture=args.openai_fixture,
+                   timeout=args.timeout, model=args.model, allow_task_files=args.allow_task_files,
                    reasoning=args.reasoning, live_env=bool(args.live_env),
                    live_home=bool(args.live_home))
     payload = json.dumps([options, agent, task], default=str)

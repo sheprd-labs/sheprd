@@ -68,7 +68,7 @@ def validate(args):
     for items in (args.task, args.agent):
         if items and len(set(items)) != len(items):
             raise ValueError("duplicate tasks or agents, use --runs to repeat")
-    limit = 10000 if args.study else 100
+    limit = study.MAX_ROUNDS if args.study else 100
     if not (1 <= args.runs <= limit and math.isfinite(args.timeout) and 0 < args.timeout <= 3600):
         raise ValueError(f"expected 1–{limit} runs and a timeout within 3600 seconds")
     if not args.helper.is_file() or not os.access(args.helper, os.X_OK):
@@ -105,7 +105,7 @@ def matrix(args, catalog, installed, directory):
     for run in range(1, args.runs + 1):
         for task in args.task or fixture.SHORT:
             for agent in selected if run % 2 else reversed(selected):
-                row = dict(agent=agent, task=task, run=run, helper=revision,
+                row = dict(agent=agent, task=task, run=run, helper=revision[:16],
                            lane="live" if args.live else "offline",
                            storage="disk" if args.disk else "tmpfs")
                 if args.live:
@@ -125,10 +125,11 @@ def matrix(args, catalog, installed, directory):
                     for path, target in isolation.bindings(agent, program):
                         copy, version = isolation.snapshot(path, directory)
                         mounts.append((copy, target))
-                    prepared[agent] = (version, mounts)
+                    prepared[agent] = (version[:16], mounts)
                 row["version"], mounts = prepared[agent]
                 print(f"{run}/{args.runs} {agent} {task}", file=sys.stderr, flush=True)
-                row.update(isolation.attempt(args, agent, task, fixed + mounts))
+                adapter = program is not None and program.name == isolation.ADAPTERS.get(agent)
+                row.update(isolation.attempt(args, agent, task, fixed + mounts, adapter=adapter))
                 if args.rates:
                     row["rates"] = args.rates
                     row["estimated_usd"] = estimate(row.get("tokens"), args.rates)

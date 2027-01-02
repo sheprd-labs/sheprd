@@ -5,11 +5,13 @@ from html import escape
 from math import ceil, isfinite
 from statistics import median
 
+from .resources import swap_status
+
 _TOKEN_KEYS = ("total", "input", "output", "cached", "thought")
 _UNKNOWN = "—"
 
 
-def _turn(agent, raw):
+def _turn(agent, raw, adapter):
     counts = {}
     for key in _TOKEN_KEYS:
         value = raw.get(key)
@@ -24,7 +26,7 @@ def _turn(agent, raw):
             if fresh is not None and cached is not None and fresh >= cached
             else None
         )
-    elif agent not in ("codex", "pi", "claude") and cached != 0:
+    elif (adapter or agent not in ("codex", "pi", "claude")) and cached != 0:
         # External ACP adapters may use either convention.
         total, output = counts["total"], counts["output"]
         if None in (total, output, fresh, cached):
@@ -36,12 +38,12 @@ def _turn(agent, raw):
 
     # ACP projection defaults missing thought counts to zero. Neither of
     # these bridges sends a thinking breakdown.
-    if agent in ("lumen", "pi") and counts["thought"] == 0:
+    if not adapter and agent in ("lumen", "pi") and counts["thought"] == 0:
         counts["thought"] = None
     return counts
 
 
-def usage(agent: str, turns: list[dict | None]) -> dict | None:
+def usage(agent: str, turns: list[dict | None], *, adapter: bool = False) -> dict | None:
     """Sum one summary per prompt. Missing observations never become zeros.
 
     Input excludes cache reads. Thought is part of output. Use the bridge's
@@ -49,7 +51,7 @@ def usage(agent: str, turns: list[dict | None]) -> dict | None:
     """
     if not turns or any(not turn for turn in turns):
         return None
-    normalized = [_turn(agent, turn) for turn in turns]
+    normalized = [_turn(agent, turn, adapter) for turn in turns]
     result = {}
     for key in _TOKEN_KEYS:
         values = [turn[key] for turn in normalized]
@@ -119,7 +121,7 @@ def _with_resume(row):
     first = row.get("resources") or {}
     last = row["resume_resources"]
     combined = dict(idle_mib=last.get("idle_mib"),
-                    swapped=first.get("swapped") or last.get("swapped"))
+                    swapped=swap_status(first.get("swapped"), last.get("swapped")))
     for key in ("peak_mib", "cpu_ms", "write_bytes", "context_switches"):
         pair = (first.get(key), last.get(key))
         if all(map(_measured, pair)):

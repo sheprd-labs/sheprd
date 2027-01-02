@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from . import resources
+from . import resources, statistics_report
 
 
 # A child launched off the main thread won't appear in task/PID/children.
@@ -69,6 +69,46 @@ def _phase(proc, name):
 
 
 class ResourcesTests(unittest.TestCase):
+    def test_swap_requires_complete_observations_for_eligibility(self):
+        for values, expected in (([False, None], None), ([None, False], None),
+                                 ([False, True, None], True), ([False, False], False)):
+            monitor = resources.Monitor(1)
+            monitor._started = 1
+            samples = [(dict(pss=1, swapped=value), {}) for value in values]
+            with patch.object(resources, "_tree", side_effect=samples):
+                for _ in values[:-1]:
+                    monitor.mark("ready")
+                result = monitor.result()
+            self.assertIs(result["swapped"], expected)
+            row = dict(resources=result, status="pass", startup_ms=0, elapsed_ms=100,
+                       samples=[dict(first_ms=1, elapsed_ms=1)] * 100)
+            self.assertEqual(statistics_report.flatten(row)["eligible"], expected is False)
+
+    def test_stream_request_does_not_wait_for_sampling(self):
+        from .test_runner import empty_row, entry, idle, pair
+        entered, release = threading.Event(), threading.Event()
+
+        def sample(*args):
+            entered.set()
+            release.wait(3)
+            return None
+
+        with (
+            pair() as (client, peer),
+            patch.object(resources, "_stat", return_value=(0, 1)),
+            patch.object(resources, "_tree", side_effect=sample),
+            patch.object(sys, "platform", "linux"),
+            resources.Monitor(1) as monitor,
+        ):
+            try:
+                self.assertTrue(entered.wait(1))
+                entry(peer, 1, "agent", text="done")
+                entry(peer, 2, "turn", end="done")
+                idle(peer)
+                self.assertEqual(client.prompt("hi", empty_row(), None, monitor, False, []), "done")
+            finally:
+                release.set()
+
     def test_missing_process(self):
         with resources.Monitor(2**32) as monitor:
             monitor.mark("ready")

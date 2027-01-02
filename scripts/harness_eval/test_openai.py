@@ -3,6 +3,8 @@ from io import BytesIO
 import json
 from pathlib import Path
 import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -88,16 +90,54 @@ class SharedProviderTests(unittest.TestCase):
 
 
 class ResumeTests(unittest.TestCase):
-    def test_stop_only_codex_from_the_previous_session(self):
-        paths = [Path(f"/proc/{pid}/exe") for pid in (10, 11, 12)]
-        with (patch.object(Path, "glob", return_value=paths),
-              patch.object(Path, "readlink", side_effect=[Path("/usr/bin/other"), Path("/bench/bin/codex")]),
+    def test_requires_full_structured_assistant_history(self):
+        first, tail = fixture.fragments(1)
+        for wire in ("responses", "messages", "messages-adapter"):
+            key, kind = ("input", "output_text") if wire == "responses" else ("messages", "text")
+            answer = dict(role="assistant", content=[dict(type=kind, text=first),
+                                                     dict(type=kind, text=tail)])
+            self.assertTrue(fixture.has_prior_answer({key: [answer]}, wire))
+            self.assertTrue(fixture.has_prior_answer({key: [dict(answer, content=first + tail)]}, wire))
+            for bad in (dict(answer, role="user"), dict(answer, content=first),
+                        dict(answer, content=[], metadata=first + tail),
+                        dict(answer, content=[dict(type="tool_result", text=first + tail)])):
+                self.assertFalse(fixture.has_prior_answer({key: [bad]}, wire))
+
+    def test_drains_all_groups_in_only_the_previous_session(self):
+        paths = [Path(f"/proc/{pid}") for pid in (10, 11, 12)]
+        with (patch.object(Path, "glob", side_effect=[paths, []]),
               patch.object(runner.os, "getsid", side_effect=[999, 42, 42]),
               patch.object(runner.os, "pidfd_open", side_effect=[20, 21, 22]),
               patch.object(runner.os, "close") as close,
               patch.object(runner.signal, "pidfd_send_signal") as send,
               patch.object(runner.select, "poll") as poll):
-            runner.stop_session_writer(42)
-            send.assert_called_once_with(22, signal.SIGTERM)
-            poll.return_value.poll.assert_called_once()
-            self.assertEqual([c.args[0] for c in close.call_args_list], [20, 21, 22])
+            poll.return_value.poll.side_effect = [[], [(22, 1)], [(21, 1)], []]
+            runner.stop_session_agents(42)
+            self.assertCountEqual([c.args for c in send.call_args_list],
+                                  [(21, signal.SIGTERM), (22, signal.SIGTERM)])
+            self.assertCountEqual([c.args[0] for c in close.call_args_list], [20, 21, 22])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux pidfds")
+    def test_non_codex_writer_releases_lock_before_resume(self):
+        import fcntl
+        program = """
+import fcntl, sys
+with open("lock", "w") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    print("locked", flush=True)
+    sys.stdin.readline()
+"""
+        with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
+            [sys.executable, "-IS", "-c", program], cwd=tmp, env={"HOME": tmp},
+            start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ) as writer:
+            try:
+                self.assertTrue(runner.select.select([writer.stdout], [], [], 3)[0])
+                self.assertEqual(writer.stdout.readline(), b"locked\n")
+                with patch.object(Path, "glob", return_value=[Path("/proc") / str(writer.pid)]):
+                    runner.stop_session_agents(writer.pid)
+                with (Path(tmp) / "lock").open() as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                writer.stdin.close()
+                writer.wait(timeout=3)

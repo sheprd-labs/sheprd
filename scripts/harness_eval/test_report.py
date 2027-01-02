@@ -43,6 +43,16 @@ class UsageTests(unittest.TestCase):
             dict(total=5, input=None, cached=4, output=2, thought=None),
         )
 
+    def test_native_and_adapter_pricing_for_same_agent(self):
+        inclusive = dict(total=120, input=100, cached=30, output=20)
+        exclusive = dict(inclusive, input=70)
+        for agent in ("codex", "pi", "claude"):
+            self.assertEqual(report.usage(agent, [exclusive])["input"], 70)
+            for turn in (inclusive, exclusive):
+                counts = report.usage(agent, [turn], adapter=True)
+                self.assertEqual(counts["input"], 70)
+                self.assertEqual(counts["input"] + counts["cached"] + counts["output"], 120)
+
     def test_external_adapter_conventions_resolved_per_turn(self):
         one = dict(total=11, input=9, output=2, cached=5)
         two = dict(total=11, input=4, output=2, cached=5)

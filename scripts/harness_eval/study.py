@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -17,6 +18,8 @@ import zlib
 from . import extra, fixture, isolation
 
 FX_SHA256 = "eb30e1246d8dd1b3a14441ae27c9c5584b9ff33d54a5ecfea904532090c35e9f"
+AGENTS = frozenset((*fixture.CORE, *extra.AGENTS, "fx"))
+MAX_ROUNDS = 10_000
 
 
 def options(parser):
@@ -35,7 +38,7 @@ def validate(args):
         return
     if args.live or args.list or args.json or args.baseline or args.task not in (None, ["long"]):
         raise ValueError("--study runs only the offline long task and manages its own output")
-    if not args.agent or not set(args.agent) <= {*fixture.CORE, *extra.AGENTS, "fx"}:
+    if not args.agent or not set(args.agent) <= AGENTS:
         raise ValueError("--study requires explicit offline-capable --agent selections")
     if args.batch_rounds is not None and not 1 <= args.batch_rounds <= args.runs:
         raise ValueError("expected 1 to --runs rounds per batch")
@@ -66,11 +69,7 @@ def digest(path):
 
 
 def prepare(args, catalog, installed, directory):
-    def copy(path):
-        binary, _ = isolation.snapshot(path, directory)
-        return binary, digest(binary)
-
-    helper, revision = copy(args.helper)
+    helper, revision = isolation.snapshot(args.helper, directory)
     hashes, mounts = {}, {}
     for agent in args.agent:
         program = isolation.executable(catalog[agent])
@@ -83,7 +82,7 @@ def prepare(args, catalog, installed, directory):
         if not program or program.name != agent:
             raise ValueError(f"expected a native {agent} executable")
         [(source, target)] = isolation.bindings(agent, program)
-        binary, hashes[agent] = copy(source)
+        binary, hashes[agent] = isolation.snapshot(source, directory)
         if agent == "fx" and hashes[agent] != FX_SHA256:
             raise ValueError("expected the pinned Vercel Labs fx v0.0.21 Linux x86-64 binary")
         mounts[agent].append((binary, target))
@@ -91,11 +90,23 @@ def prepare(args, catalog, installed, directory):
     files = [root / name for name in ("bench_moltis_memory.py", "eval_harness.py")]
     files.extend(p for p in sorted((root / "harness_eval").glob("*.py"))
                  if not p.name.startswith("test_") and p.name != "statistics_report.py")
+    # A batch may outlive edits to this checkout. Hash the exact copies bound
+    # read-only into each attempt, just as we do for executable snapshots.
+    snapshot = Path(directory) / "scripts"
+    (snapshot / "harness_eval").mkdir(parents=True)
+    sources = {}
+    for path in files:
+        relative = path.relative_to(root)
+        target = snapshot / relative
+        shutil.copyfile(path, target)
+        sources[str(relative)] = digest(target)
+    for bindings in mounts.values():
+        bindings.extend(isolation.script_mounts(snapshot))
     config = dict(schema=1, task="long", agents=args.agent, rounds=args.runs, seed=args.seed,
                   helper_sha256=revision, binary_sha256=hashes, timeout=args.timeout,
                   storage="disk" if args.disk else "tmpfs", kernel=platform.release(),
                   arch=platform.machine(), python=platform.python_version(), cpus=os.cpu_count(),
-                  sources={str(p.relative_to(root)): digest(p) for p in files})
+                  sources=sources)
     return config, mounts
 
 

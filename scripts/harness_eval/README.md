@@ -33,7 +33,7 @@ work best. Shims needing other files outside /usr may fail to launch.
 | stream | Exact assistant response. The server withholds the tail until the first visible delta. Thoughts, tools and prompt echoes cannot open the gate. |
 | cancel | Stop after the first delta. Require a cancelled turn without the tail and a clean second reply. |
 | tool | One file read, the correct marker in the paired result, two provider requests, intact workspace and a streamed answer. |
-| resume | Kill the chat after the first completed reply, reopen its exact session, check for the prior answer in the next request and reject replay. |
+| resume | Kill the chat after the first completed reply, reopen its exact session, require the complete prior assistant message in the next request and reject replay. |
 | long | 100 sequential prompts in one session, one exact streamed answer per request. Capture checkpoints on turns 1, 10, 50 and 100. |
 | startup | Reach idle without prompting, from an unconfigured profile. An agent requiring login may fail. |
 
@@ -46,10 +46,12 @@ namespace supplies isolation for the scripted `cat note.txt` command. The
 temporary Codex config disables its nested sandbox for that command.
 
 The fixture emits 100 input and 20 output tokens per completed generation.
-These values check the bridge's accounting. An incorrect reported total
-fails the task. Missing counts stay unknown. Cancellation has no fixed usage
-target. Request bytes include serialized tools, metadata and history, so use
-them to investigate prompt growth. They do not measure billable tokens.
+Each reported prompt total must match its generation count, including both
+generations of the file task. An incorrect prompt total fails the task even
+when the sum across prompts is correct. Missing counts stay unknown.
+Cancellation has no fixed usage target. Request bytes include serialized
+tools, metadata and history, so use them to investigate prompt growth.
+They do not measure billable tokens.
 
 ## Use the same scripted Responses provider
 
@@ -69,7 +71,8 @@ python3 -B scripts/eval_harness.py --helper "$helper" --openai-fixture \
 
 Omit `--task long --runs 5` and use new output names to check streaming,
 cancellation, file reads and resume once each. Resume shuts down the previous
-chat, including its Codex writer if that process started a separate group.
+chat and waits for other process groups in its session before reopening it.
+If the previous agents remain active after three seconds, the attempt fails.
 The benchmark measures harness overhead. Each client still builds its own
 system prompt, tool definitions and history.
 
@@ -120,8 +123,10 @@ A fresh launch uses a new process, HOME and workspace. OS caches can be warm.
 The driver stores completed attempts, including failures, in
 `trials.sqlite` with WAL and NORMAL synchronization. An interruption
 resumes from the next unrecorded attempt. Power loss may discard recent
-transactions. One writer holds the directory lock. Changes to executable
-or measurement source hashes, hardware configuration recorded in the
+transactions. One writer holds the directory lock. Each batch snapshots the
+executables and measurement scripts and mounts the hashed copies read-only
+for every trial. Changes to executable or measurement source hashes,
+hardware configuration recorded in the
 manifest, Python, kernel, seed, selected agents, storage, timeout or total
 rounds require a fresh directory. An already completed journal can be
 reported again without running the agents.
@@ -151,6 +156,12 @@ the command below from the matching evaluator checkout. It checks the
 schedule and turn totals and recomputes the CSV, HTML (if present) and summaries without
 the SQLite journal, agent binaries or network access. A consistent archive
 can include failed attempts. Verify the file hashes separately for provenance.
+
+Verification accepts up to 10,000 rounds with each supported agent selected
+at most once. It checks individual turn timings, request sizes and fixture
+totals. The compressed trial file is limited to 256 MiB, with at most 1 GiB
+decompressed and 64 KiB per trial. Each summary is limited to 1 MiB, the
+CSV to 64 MiB and the optional HTML report to 16 MiB.
 
 ```sh
 (cd scripts && python3 -B -m harness_eval.statistics_report --verify ../study)
@@ -231,15 +242,20 @@ credentials to the report. Use public labels for model and reasoning.
 | fix | Repair interval overlap in one expression. Test all endpoint orderings including touching, empty, nested and reversed spans. |
 | refactor | Rename a function across three modules. Preserve shadowed names, a wire field, comments, whitespace and the unrelated fourth module. |
 
-The verifier checks the final answer of each turn and the exact workspace.
+For text-only tasks the verifier checks all visible assistant text in each
+turn. For file tasks it allows progress messages and grades the last reply
+and the exact workspace. Each prompt permits at most 16 MiB of reply text,
+4,096 assistant entries and 4,096 distinct tool calls.
 It rejects unexpected files and links and interprets a restricted syntax tree
 for the interval task without executing submitted code. The fixtures are
 public and intended for cooperative evaluation.
 
 Unexpected interactive approvals fail a task. For Lumen file tasks,
 `--allow-task-files` opts into up to 16 one-time read_file or edit_file
-approvals naming the original fixture files. Other agent permissions depend on
-their template. The driver never answers live shell or network approvals.
+approvals naming the original fixture files. Ranged reads may include a
+one-based line offset and a limit of up to 2,000 lines. Other agent
+permissions depend on their template. The driver never answers live shell
+or network approvals.
 
 ## Read results
 
@@ -257,13 +273,16 @@ their template. The driver never answers live shell or network approvals.
   successful tasks. Tool calls and reply bytes include work observed before a
   failure or disconnect. Token totals require usage for every attempted prompt.
   Incomplete totals show as unavailable. Fresh input includes
-  cache creation. Cached reads are separate. Reasoning is part of output.
+  cache creation. Cached reads are separate. For external adapters the
+  reported total must disambiguate whether input already includes cache reads
+  before the scorecard can estimate cost. Reasoning is part of output.
   `--rates INPUT CACHED OUTPUT` takes estimated USD per million tokens in that
   order. Separate cache-write pricing, unreported auxiliary usage and provider
   fees are outside this estimate.
 - Linux PSS apportions shared pages across process trees. Each binary gets a
   fresh inode to limit interference. Sampled peak can miss short spikes and
-  detached processes. Idle is measured after a 150 ms settling interval.
+  detached processes. First text requests a background memory sample so
+  socket reads can continue. Idle is measured after a 150 ms settling interval.
   Rerun under less pressure if swap is flagged. CPU includes startup. Storage
   uses Linux I/O counters. Default tmpfs runs often write zero disk bytes.
   Use `--disk` with TMPDIR on disk for disposable offline storage measurements.

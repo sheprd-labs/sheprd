@@ -104,8 +104,19 @@ class DriverTests(unittest.TestCase):
                     self.assertEqual(row["tokens"]["total"], 10)
                     self.assertIsNone(row["tokens"]["output"])
 
+    def test_memory_fixture_rejects_unbounded_or_partial_requests(self):
+        handler = Mock(headers={"Content-Length": str((16 << 20) + 1)})
+        with self.assertRaises(ValueError):
+            memory.request_body(handler)
+        handler.rfile.read.assert_not_called()
+        handler.headers["Content-Length"] = "4"
+        handler.rfile.read.return_value = b"{}"
+        with self.assertRaises(ValueError):
+            memory.request_body(handler)
+
     def test_memory_measurements_use_separate_pid_namespaces(self):
         def measure(cmd, **kwargs):
+            self.assertGreater(kwargs["timeout"], 0)
             self.assertEqual(cmd[0], "bwrap")
             self.assertIn("--unshare-pid", cmd)
             self.assertEqual(cmd[cmd.index("--chats") + 1], "3")
@@ -270,3 +281,82 @@ class DriverTests(unittest.TestCase):
             row = runner.run(SimpleNamespace(live=False), "codex", "tool")
         self.assertEqual(row["status"], "fail")
         self.assertEqual(row["expected_fixture_tokens"], 240)
+
+    def test_text_only_grades_all_visible_prose_but_file_tasks_allow_progress(self):
+        for files, expected in ((False, "extra proseKESTREL-731"), (True, "KESTREL-731")):
+            with pair() as (client, peer):
+                client.task_allows_tools = files
+                entry(peer, 1, "agent", text="extra prose")
+                entry(peer, 2, "thought", text="private")
+                entry(peer, 3, "agent", text="KESTREL-731")
+                entry(peer, 4, "turn", end="done")
+                idle(peer)
+                answer = client.prompt("hi", empty_row(), None, Mock(), False, [])
+                self.assertEqual(answer, expected)
+
+    def test_prompt_bounds_accumulated_bytes_and_calls(self):
+        with pair() as (client, peer), patch.object(runner, "MAX_REPLY_BYTES", 3):
+            entry(peer, 1, "agent", text="é")
+            send(peer, change=dict(change="append", id=1, text="é"))
+            with self.assertRaisesRegex(runner.Failure, "reply too large"):
+                client.prompt("hi", empty_row(), None, Mock(), False, [])
+        with pair() as (client, peer), patch.object(runner, "MAX_ENTRIES", 1):
+            entry(peer, 1, "tool", call_id="one")
+            entry(peer, 2, "tool", call_id="two")
+            with self.assertRaisesRegex(runner.Failure, "tool calls"):
+                client.prompt("hi", empty_row(), None, Mock(), False, [])
+
+    def test_ranged_reads_require_exact_path_and_supported_arguments(self):
+        with pair() as (client, peer):
+            client.task_files = {"spans.py"}
+            request = dict(id=1, options=[dict(kind="allow_once", id="ok")])
+            for title in ('read_file {"limit":5,"path":"spans.py"}',
+                          'read_file {"path":"spans.py","offset":1,"limit":2}'):
+                client.approve(dict(request, title=title), False)
+                self.assertEqual(read(peer)["option"], "ok")
+            for title in ('read_file {"path":"../spans.py","limit":5}',
+                          'read_file {"path":"other","offset":1}',
+                          'read_file {"path":"other","path":"spans.py","limit":1}',
+                          'read_file {"path":"spans.py","limit":true}',
+                          'read_file {"path":"spans.py","limit":2001}',
+                          'read_file {"path":"spans.py","offset":0}',
+                          'read_file {"path":"spans.py","other":2}',
+                          'edit_file {"path":"spans.py","offset":1}', 'read_file {'):
+                with self.assertRaises(runner.Failure):
+                    client.approve(dict(request, title=title), False)
+
+    def test_usage_is_calibrated_per_prompt_before_aggregation(self):
+        for task, totals, status in (("resume", [60, 180], "fail"), ("resume", [240, None], "fail"),
+                                     ("resume", [120, None], "pass"), ("resume", [120, 120], "pass"),
+                                     ("tool", [240], "pass"), ("cancel", [0, 120], "pass")):
+            def complete(args, agent, task, row, server, usage):
+                server.count = 2
+                row["expected"] = len(totals)
+                usage.extend(None if n is None else dict(total=n) for n in totals)
+
+            with (
+                self.subTest(task=task, totals=totals),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(runner, "HOME", Path(tmp) / "home"),
+                patch.object(runner, "WORK", Path(tmp) / "task"),
+                patch.object(socket, "if_nameindex", return_value=[(1, "lo")]),
+                patch.object(runner, "exercise", complete),
+            ):
+                row = runner.run(SimpleNamespace(live=False), "codex", task)
+                self.assertEqual(row["status"], status)
+                if None in totals:
+                    self.assertIsNone(row["fixture_tokens"])
+
+    def test_live_launch_identifies_external_adapters_for_pricing(self):
+        args = cli.parser(["codex"]).parse_args(["--live", "--helper", "/bin/true", "--task", "exact",
+                                                 "--agent", "codex", "--model", "m", "--reasoning", "low"])
+        for program, adapter in (("codex", False), ("codex-acp", True)):
+            with (
+                patch.object(isolation, "executable", return_value=Path("/bin") / program),
+                patch.object(isolation, "snapshot", return_value=(args.helper, "id")),
+                patch.object(cli.live, "mounts", return_value=[]),
+                patch("sys.stderr"),
+                patch.object(isolation, "attempt", return_value={}) as launch,
+            ):
+                list(cli.matrix(args, {"codex": [program]}, {"codex"}, "."))
+                self.assertIs(launch.call_args.kwargs["adapter"], adapter)
