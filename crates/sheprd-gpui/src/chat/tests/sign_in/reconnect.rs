@@ -71,10 +71,10 @@ fn a_moltis_reconnect_never_replays_an_unacknowledged_prompt_or_consent() {
     );
     session.receive(approval()).unwrap();
     assert!(!session.answering(PermissionId(42)));
-    let ClientMessage::Command { id, .. } = session.submit(answer()).unwrap() else {
-        panic!()
-    };
-    assert!(session.delivery(id, Err(Error::NotAttached)).is_err());
+    assert!(matches!(
+        session.submit_to(answer(), |_| Err(Error::NotAttached)),
+        Err(Error::NotAttached)
+    ));
     assert!(!session.answering(PermissionId(42)));
 }
 

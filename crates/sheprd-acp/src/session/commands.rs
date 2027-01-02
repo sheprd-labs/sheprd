@@ -134,6 +134,8 @@ impl<R: FnMut(Update)> Session<R> {
         if let Some(refused) = self.refused_while_lent(&command) {
             return self.ack(conn, id, Some(refused));
         }
+        let word = self.time_limit.word(conn, &command);
+        let lifted = self.begin_lift(&command, word);
         let (turn, theirs) = (self.turn, super::inbox::prompt_of(id, &command));
         let rejected = match command {
             Command::BoundPrompt {
@@ -210,9 +212,17 @@ impl<R: FnMut(Update)> Session<R> {
                 {
                     Ok(())
                 } else {
+                    // Match the submitted draft before /timer strips the time.
                     let clear = self.submitted_draft(conn, &text, origin.as_ref());
-                    self.retire_with_prompt(id, clear);
-                    self.prompt(id, text, attachments, origin)
+                    let attached = !attachments.is_empty();
+                    match self.timer_command(text, origin.as_ref(), word, attached) {
+                        Ok(Some(text)) => {
+                            self.retire_with_prompt(id, clear);
+                            self.prompt(id, text, attachments, origin)
+                        }
+                        Ok(None) => Ok(()),
+                        Err(refused) => Err(refused),
+                    }
                 }
             }
             Command::PromptOnce {
@@ -229,6 +239,8 @@ impl<R: FnMut(Update)> Session<R> {
                 ..
             } => self.relay_once(id, &text, once),
             Command::Cancel => self.cancel(id),
+            Command::SetTimeLimit { seconds, .. } => self.set_time_limit(seconds, word),
+            Command::ExtendTimeLimit { seconds } => self.extend_time_limit(seconds, word),
             Command::Answer { option, permission } => self.answer(permission, &option),
             Command::AnswerQuestion {
                 answers,
@@ -322,6 +334,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         .err();
         self.retire_with_prompt(id, None);
+        self.settle_lift(lifted, rejected.is_none());
         self.person_prompted(theirs, turn);
         self.ack(conn, id, rejected);
     }
@@ -420,6 +433,8 @@ impl<R: FnMut(Update)> Session<R> {
             if !self.restarts() {
                 return Err(Rejection::NotReady);
             }
+            // Before the agent starts for a prompt that is then refused.
+            self.queue_takes(&text)?;
             self.restart();
         }
         let row = Queued {
@@ -436,12 +451,15 @@ impl<R: FnMut(Update)> Session<R> {
             text,
         };
         let lends = row.once.is_some() || self.once.is_some();
-        if self.turn.is_some() || !self.ready || self.carrying() || lends || self.waits_for_plan() {
+        if self.turn.is_some()
+            || self.stopping_agent()
+            || !self.ready
+            || self.carrying()
+            || lends
+            || self.waits_for_plan()
+        {
+            self.queue_takes(&row.text)?;
             let mut queued = self.transcript.queued.clone();
-            let text_size: usize = queued.iter().map(|queued| queued.text.len()).sum();
-            if queued.len() >= MAX_QUEUED || text_size + row.text.len() > MAX_QUEUED_TEXT {
-                return Err(Rejection::QueueFull);
-            }
             queued.push(row);
             if let Some(origin) = origin {
                 self.queued_origins.insert(id, origin);
@@ -458,6 +476,16 @@ impl<R: FnMut(Update)> Session<R> {
         self.begin_dispatch(&row, origin.clone(), &self.transcript.queued.clone())
             .inspect_err(|_| self.refund_budget())?;
         self.send_prompt(&row.text, &row.attachments, origin);
+        Ok(())
+    }
+
+    /// Whether `text` may wait behind what already does.
+    fn queue_takes(&self, text: &str) -> Result<(), Rejection> {
+        let queued = &self.transcript.queued;
+        let size: usize = queued.iter().map(|row| row.text.len()).sum();
+        if queued.len() >= MAX_QUEUED || size + text.len() > MAX_QUEUED_TEXT {
+            return Err(Rejection::QueueFull);
+        }
         Ok(())
     }
 
@@ -763,7 +791,13 @@ impl<R: FnMut(Update)> Session<R> {
     /// Sends the oldest queued prompt once the agent is free; those held
     /// when a turn was stopped wait to be sent now.
     pub(super) fn next_queued(&mut self) {
-        if self.turn.is_some() || !self.ready || self.carrying() || self.transcript.read_only {
+        if self.turn.is_some()
+            || self.stopping_agent()
+            || self.time_is_up()
+            || !self.ready
+            || self.carrying()
+            || self.transcript.read_only
+        {
             return;
         }
         let Some(index) = self.next_row() else {
@@ -785,6 +819,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         if self.begin_dispatch(&next, origin.clone(), &queued).is_err() {
             self.refund_budget();
+            self.once_undispatched();
             return;
         }
         // A prompt steered into a turn that ended without it goes as it was

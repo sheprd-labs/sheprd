@@ -18,7 +18,10 @@ use crate::{
 };
 
 mod auth_method;
+mod relaunch;
 mod resume_lock;
+
+use relaunch::Relaunch;
 
 /// Inputs waiting for the session thread.
 const INPUTS: usize = 1024;
@@ -771,6 +774,7 @@ pub(crate) fn run_owned(
             }
             let mut current = process;
             let mut stopping = Vec::new();
+            let mut time_up = process::tree::TimeUp::default();
             let mut retiring = resume_lock::Retirements::default();
             let mut ready = crossbeam_channel::never::<()>();
             let mut deferred = Flow::Continue;
@@ -785,18 +789,21 @@ pub(crate) fn run_owned(
                     recv(ready) -> _ => {
                         resuming = true;
                         ready = crossbeam_channel::never();
-                        (false, std::mem::replace(&mut deferred, Flow::Continue))
+                        let flow = std::mem::replace(&mut deferred, Flow::Continue);
+                        (false, if session.awaits(&flow) { flow } else { Flow::Continue })
                     },
                     recv(receiver) -> input => match input {
                         Ok(input) => {
                             let expected = crate::restore::expected_end(&input);
-                            (expected, session.handle(input))
+                            let flow = session.handle(input);
+                            stopping.extend(time_up.settle(&session));
+                            (expected, flow)
                         }
                         Err(_) => break,
                     },
                     recv(timer) -> _ => {
                         let now = std::time::Instant::now();
-                        session.tick(now);
+                        stopping.extend(time_up.tick(&mut session, current.as_ref(), now));
                         if let Some(update) = &mut update
                             && update.replaced(now)
                         {
@@ -948,40 +955,6 @@ pub(crate) fn run_owned(
     }
     eprintln!("{}", result?);
     Ok(())
-}
-
-/// The arguments given after a built-in agent's name, which it keeps when
-/// it starts again after exiting. An agent the chat switches to never gets
-/// them: they were written for the first.
-struct Relaunch {
-    /// The agent running now, and the arguments it was started with.
-    running: Option<crate::agents::Agent>,
-    args: Vec<std::ffi::OsString>,
-}
-
-impl Relaunch {
-    fn new(choice: &AgentChoice) -> Self {
-        match choice {
-            AgentChoice::Builtin { agent, args } => Self {
-                running: Some(*agent),
-                args: args.clone(),
-            },
-            AgentChoice::Command { .. } => Self {
-                running: None,
-                args: Vec::new(),
-            },
-        }
-    }
-
-    /// The extra arguments for `agent`, starting next: those it ran with
-    /// when it starts again, none after a switch.
-    fn args(&mut self, agent: crate::agents::Agent) -> Vec<std::ffi::OsString> {
-        if self.running != Some(agent) {
-            self.running = Some(agent);
-            self.args.clear();
-        }
-        self.args.clone()
-    }
 }
 
 /// Headless, the chat program's exit status is the agent's. A failed or

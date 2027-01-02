@@ -90,6 +90,7 @@ pub(crate) struct ChatPane {
     pub(crate) next: super::next_steps::State,
     /// Auto: follows the Next suggestions until the pull request is ready.
     pub(crate) autopilot: sheprd_remote_control::control::autopilot::Autopilot,
+    pub(crate) timer: super::timer::Timer,
     pub(crate) composer: Option<Entity<MultilineInput>>,
     /// Inputs to the localized placeholder already installed on the composer.
     pub(in crate::chat) composer_hint: Option<(bool, Option<String>)>,
@@ -117,7 +118,7 @@ pub(crate) struct ChatPane {
     pub(crate) expanded: HashSet<EntryId>,
     pub(crate) updates: super::updates::Updates,
     /// The queued prompt opened above the composer.
-    pub(crate) queue_open: Option<super::view::QueueOpen>,
+    pub(crate) queue: crate::chat::view::queue::QueueView,
     failures: u32,
     /// Prompts sent from this window, for Up and Down to recall.
     pub(crate) history: sheprd_chat_protocol::assist::History,
@@ -200,6 +201,7 @@ pub(crate) struct ChatPane {
     /// Shortcut IDs staged while the palette stays open, recorded
     /// once it closes so MostUsed ordering does not jump rows mid-selection.
     pub(crate) pending_shortcut_uses: Vec<String>,
+    pub(super) pending_command: Option<crate::chat::window::submit::PendingCommand>,
     /// Whether the steps running now show in full under the working row.
     pub(crate) steps: crate::motion::Toggle,
     /// Multiplexed stream scheduling priority for this chat.
@@ -264,6 +266,7 @@ impl ChatPane {
         self.composer
             .iter()
             .map(|input| input.read(cx).focus.clone())
+            .chain(self.queue.focus(cx))
             .chain(self.read_only_focus.iter().cloned())
             .chain(self.text_focus.iter().cloned())
             .chain(self.long_form.preview_focus.iter().cloned())
@@ -317,6 +320,7 @@ impl ChatPane {
             palette: Default::default(),
             next: Default::default(),
             autopilot: Default::default(),
+            timer: Default::default(),
             composer: None,
             composer_hint: None,
             long_form: Default::default(),
@@ -330,7 +334,7 @@ impl ChatPane {
             error: None,
             expanded: HashSet::new(),
             updates: Default::default(),
-            queue_open: None,
+            queue: Default::default(),
             failures: 0,
             thumb: Default::default(),
             generation: 0,
@@ -373,6 +377,7 @@ impl ChatPane {
             shortcuts: Default::default(),
             drafts_menu: Default::default(),
             pending_shortcut_uses: Vec::new(),
+            pending_command: None,
             steps: Default::default(),
             stream_priority: sheprd_chat_protocol::mux::Priority::Background,
             syncing: false,
@@ -441,17 +446,11 @@ impl ChatPane {
     /// The delivery policy is recorded alongside the command, before the
     /// link can detach or switch agents.
     pub(crate) fn send(&mut self, command: Command) -> Result<sheprd_chat_protocol::CommandId> {
-        let message = self.session.submit(self.with_space(command))?;
-        let ClientMessage::Command { id, .. } = &message else {
-            return Err(Error::NotAttached);
-        };
-        let id = *id;
-        let delivery = self
-            .link
-            .as_ref()
-            .ok_or(Error::NotAttached)
-            .and_then(|(_, link)| link.send(message));
-        self.session.delivery(id, delivery)
+        let command = self.with_space(command);
+        self.session.submit_to(command, |message| match &self.link {
+            Some((_, link)) => link.send(message),
+            None => Err(Error::NotAttached),
+        })
     }
 
     pub(super) fn start(
@@ -587,6 +586,7 @@ impl ChatPane {
         changed &= !hidden_text_only;
         changed |= self.apply_received_media();
         changed |= self.follow_tab_ask();
+        changed |= self.follow_queue_edit();
         self.flush_media_requests();
         self.flush_tab_source();
         if shown {
@@ -604,17 +604,6 @@ impl ChatPane {
         let loading_changed = self.loading_shown != now_loading;
         self.loading_shown = now_loading;
         self.follow_arrival(now, shown) | changed | caught_up | loading_changed
-    }
-
-    /// What takes the user's typing for this chat.
-    pub(crate) fn input(&self) -> ChatInput {
-        if self.target.existing.is_some() {
-            ChatInput::Terminal
-        } else if self.session.transcript().read_only {
-            ChatInput::ReadOnly
-        } else {
-            ChatInput::Composer
-        }
     }
 }
 

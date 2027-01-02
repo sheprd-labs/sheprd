@@ -234,6 +234,19 @@ fn a_dispatch_racing_a_draft_write_retires_only_its_own_composer() {
 }
 
 #[test]
+fn a_timed_prompt_retires_only_the_draft_with_the_full_command() {
+    for (draft, expected) in [("/timer 1h words", ""), ("words", "words")] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = settled(dir.path(), ThreadId::random());
+        h.command(1, edit(draft, EditorId::random()));
+        h.command(1, typed("/timer 1h words"));
+        assert!(h.transcript().time_limit.is_some());
+        assert_eq!(h.prompts.borrow().last().unwrap(), "words");
+        assert_eq!(h.transcript().draft.as_ref().unwrap().text, expected);
+    }
+}
+
+#[test]
 fn rejected_delivery_and_another_clients_plain_prompt_keep_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let id = ThreadId::random();
