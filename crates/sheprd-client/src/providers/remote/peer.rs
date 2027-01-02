@@ -19,6 +19,9 @@ pub(super) struct Peer {
     keys: Vec<String>,
     identities: Vec<String>,
     identities_only: bool,
+    revoked_host_keys: Option<String>,
+    identity_agent: Option<String>,
+    certificates: Vec<String>,
 }
 
 impl Peer {
@@ -49,6 +52,9 @@ impl Peer {
         }
         let mut identities = Vec::new();
         let mut identities_only = false;
+        let mut revoked_host_keys = None;
+        let mut identity_agent = None;
+        let mut certificates = Vec::new();
         for line in text.lines() {
             let Some((option, value)) = line.split_once(' ') else {
                 continue;
@@ -58,6 +64,30 @@ impl Peer {
                 // proxy with access to the private control stream.
                 "proxycommand" | "proxyjump" | "remotecommand" if value != "none" => {
                     return Err(Error::UntrustedHost);
+                }
+                // ssh -G expands these paths. Quote them as literals on the
+                // second invocation, including any percent signs. Let SSH
+                // check the live revocation file (text or KRL) at key exchange.
+                "revokedhostkeys" => revoked_host_keys = Some(resolved_path(value)?),
+                "identityagent" => {
+                    identity_agent = Some(match value {
+                        "SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK" => "SSH_AUTH_SOCK".to_owned(),
+                        _ => resolved_path(value)?,
+                    });
+                }
+                // Unlike the agent path, CertificateFile is still a template.
+                // The private dial uses a different original host and alias.
+                "certificatefile" => {
+                    if certificates.len() >= 64
+                        || value.contains(['%', '$', '"', '\\'])
+                        || value.contains(char::is_control)
+                        || !(value == "none"
+                            || value.starts_with("~/")
+                            || Path::new(value).is_absolute())
+                    {
+                        return Err(Error::UntrustedHost);
+                    }
+                    certificates.push(value.to_owned());
                 }
                 "identityfile" => {
                     if identities.len() >= 64
@@ -81,6 +111,9 @@ impl Peer {
             keys,
             identities,
             identities_only,
+            revoked_host_keys,
+            identity_agent,
+            certificates,
         })
     }
 
@@ -120,6 +153,17 @@ impl Peer {
         command
             .arg("-o")
             .arg(format!("UserKnownHostsFile={quoted}"));
+        if let Some(path) = &self.revoked_host_keys {
+            command.arg("-o").arg(format!("RevokedHostKeys={path}"));
+        }
+        if let Some(agent) = &self.identity_agent {
+            command.arg("-o").arg(format!("IdentityAgent={agent}"));
+        }
+        for certificate in &self.certificates {
+            command
+                .arg("-o")
+                .arg(format!(r#"CertificateFile="{certificate}""#));
+        }
         if self.identities_only {
             command.args(["-o", "IdentitiesOnly=yes"]);
         }
@@ -166,6 +210,16 @@ exec "$helper" providers --json"#
         command.arg(format!("/bin/sh -c {}", ssh::quote(&script)));
         Ok((command, pin))
     }
+}
+
+fn resolved_path(value: &str) -> Result<String, Error> {
+    if value == "none" {
+        return Ok(value.to_owned());
+    }
+    if value.contains(char::is_control) {
+        return Err(Error::UntrustedHost);
+    }
+    ssh::route::quote_known_hosts_path(Path::new(value)).ok_or(Error::UntrustedHost)
 }
 
 fn plain_target(target: &str) -> bool {

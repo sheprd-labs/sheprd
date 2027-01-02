@@ -13,6 +13,7 @@ const SSH: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = -G ]; then
     printf 'user alice\nhostname %s\nport 2222\nuserknownhostsfile %s/known\nidentityfile none\n' "$(/bin/cat "$HOME/host")" "$HOME"
+    /bin/cat "$HOME/options"
     exit 0
 fi
 [ -z "${FIXTURE_PROVIDER_KEY-}" ] || exit 3
@@ -20,6 +21,13 @@ for required in '-F none' 'BatchMode=yes' 'ControlPath=none' 'StrictHostKeyCheck
     case "$*" in *"$required"*) ;; *) exit 4 ;; esac
 done
 case "$*" in *test-private-key*|*private-callback*) exit 5 ;; esac
+for option in 'RevokedHostKeys="/tmp/revoked %% keys"' 'IdentityAgent="/tmp/agent socket"' 'CertificateFile="~/.ssh/work cert"' 'CertificateFile="/tmp/second cert"'; do
+    found=no
+    for arg; do
+        if [ "$arg" = "$option" ]; then found=yes; fi
+    done
+    [ "$found" = yes ] || exit 12
+done
 for arg; do
     case "$arg" in
         UserKnownHostsFile=*)
@@ -87,6 +95,11 @@ fn sandbox(name: &str, helper: Option<&Path>, run: fn(&Path) -> Result) -> Resul
         "fixture.invalid ssh-ed25519 synthetic\n",
     )?;
     fs::write(root.join("host"), "fixture.invalid")?;
+    fs::write(
+        root.join("options"),
+        "revokedhostkeys /tmp/revoked % keys\nidentityagent /tmp/agent socket\n\
+         certificatefile ~/.ssh/work cert\ncertificatefile /tmp/second cert\n",
+    )?;
     let install = root.join(".herdr/bin");
     fs::create_dir_all(&install)?;
     if let Some(path) = helper {
@@ -203,6 +216,22 @@ fn exercise(root: &Path) -> Result {
         clone.run(&snapshot, &cancel, |_| {}),
         Err(Error::Cancelled)
     ));
+
+    let options = fs::read_to_string(root.join("options"))?;
+    for (before, after) in [
+        ("revoked % keys", "different keys"),
+        ("agent socket", "different socket"),
+        ("second cert", "different cert"),
+    ] {
+        let lease = ManageProviders::authorize_ssh("alias", "simple")?;
+        fs::write(root.join("options"), options.replace(before, after))?;
+        assert!(matches!(
+            lease.run(&save, &cancel, |_| {}),
+            Err(Error::UntrustedHost)
+        ));
+        assert!(lease.revoked());
+        fs::write(root.join("options"), &options)?;
+    }
 
     for (file, replacement) in [
         ("host", "other.invalid"),
