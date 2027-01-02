@@ -2,11 +2,54 @@
 //! belongs in the text column, beside it, or on the surrounding bubble.
 
 use crate::chat::{chats::ChatPane, view::layout::Side};
-use crate::{SheprdWindow, config::ChatLayoutMode, i18n::fl};
+use crate::{
+    SheprdWindow,
+    config::{ChatLayoutMode, corners},
+    i18n::fl,
+};
 use gpui::{prelude::*, *};
-use sheprd_chat_protocol::{Command, Entry, EntryKind, reaction::AGREE};
+use sheprd_chat_protocol::{Command, Cursor, Entry, EntryId, EntryKind, reaction::ReplyReaction};
 
 impl SheprdWindow {
+    fn react_to_reply(
+        &mut self,
+        pane: &str,
+        reply: EntryId,
+        cursor: Cursor,
+        reaction: ReplyReaction,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.pane_mut(pane) else {
+            return;
+        };
+        if chat.next.reaction_picker.take() != Some(cursor)
+            || !chat.can_react(reply)
+            || chat.session.since() != Some(cursor)
+        {
+            cx.notify();
+            return;
+        }
+        let origin = chat.target.origin(cx);
+        // A pending reaction hides suggestions only until its acknowledgement.
+        // The delivered prompt itself retires them, so rejection needs no undo.
+        chat.error = match chat.send(Command::React {
+            reaction,
+            reply,
+            cursor,
+            origin,
+        }) {
+            Ok(_) => {
+                chat.history
+                    .push(reaction.prompt(), chat.session.transcript());
+                chat.autopilot.person_sent();
+                crate::chat::autopilot::forget(&chat.chat_target);
+                None
+            }
+            Err(error) => Some(crate::i18n::Localize::localize(&error)),
+        };
+        cx.notify();
+    }
+
     pub(super) fn chat_reaction(
         &self,
         chat: &ChatPane,
@@ -15,15 +58,15 @@ impl SheprdWindow {
     ) -> Option<Stateful<Div>> {
         let id = entry.id.0;
         let agent_reply = matches!(entry.kind, EntryKind::Agent { .. });
-        let offered = agent_reply && chat.next.agreement == Some(entry.id);
+        let offered = agent_reply && chat.next.reaction_target == Some(entry.id);
         let badge = chat.reactions.badge(entry.id).or_else(|| {
             // Feedback while the prompt is crossing the connection. A
             // rejection clears it, and replay only uses delivered prompts.
-            (offered
-                && chat.session.pending_commands().any(
-                    |command| matches!(command, Command::Prompt { text, .. } if text == AGREE),
-                ))
-            .then_some("👍")
+            if !offered {
+                return None;
+            }
+            let (reply, reaction) = chat.session.pending_reaction()?;
+            (reply == entry.id).then(|| reaction.badge())
         });
         let base = div()
             .flex_none()
@@ -35,9 +78,10 @@ impl SheprdWindow {
             .px(px(7.))
             .text_size(px(14.))
             .text_color(rgb(self.theme.foreground));
-        if let Some(emoji) = badge {
+        if let Some(reaction) = badge {
+            let emoji = reaction.emoji();
             let label = if agent_reply {
-                fl!("chat-your-reaction")
+                fl!("chat-your-reaction", emoji = emoji)
             } else {
                 fl!("chat-agent-reaction", emoji = emoji)
             };
@@ -63,32 +107,134 @@ impl SheprdWindow {
                     .child(emoji),
             );
         }
-        if !offered || !chat.can_agree(entry.id) {
+        if !offered || !chat.can_react(entry.id) {
             return None;
         }
+        let cursor = chat.session.since()?;
         let pane = chat.target.pane_id.clone();
         let reply = entry.id;
-        let label = fl!("chat-agree");
+        let label = fl!("chat-react");
+        let open = chat.next.reaction_picker == Some(cursor);
+        let picker = open.then(|| self.reaction_picker(chat, reply, cursor, cx));
         Some(
-            base.id(("chat-agree", id))
-                .debug_selector(move || format!("chat-agree-{id}"))
+            base.id(("chat-react", id))
+                .debug_selector(move || format!("chat-react-{id}"))
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .tooltip(self.chat_hint(label))
+                .when(!open, |button| button.tooltip(self.chat_hint(label)))
                 .cursor_pointer()
-                .text_size(px(13.))
                 .bg(rgb(self.theme.background))
                 .border_1()
                 .border_color(rgb(self.theme.active))
+                .when(open, |button| button.bg(rgb(self.theme.primary_wash())))
                 .hover(|style| style.bg(rgb(self.theme.primary_wash())))
                 .active(|style| style.opacity(0.65))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    this.agree_with_reply(&pane, reply, cx);
+                    if let Some(chat) = this.chats.pane_mut(&pane)
+                        && chat.can_react(reply)
+                        && chat.session.since() == Some(cursor)
+                    {
+                        chat.next.reaction_picker = (!open).then_some(cursor);
+                        cx.notify();
+                    }
                 }))
-                .child(fl!("chat-agree-button")),
+                .child(
+                    svg()
+                        .path("icons/more.svg")
+                        .size(px(14.))
+                        .text_color(rgb(if open {
+                            self.theme.foreground
+                        } else {
+                            self.theme.subtext()
+                        })),
+                )
+                .children(picker),
         )
+    }
+
+    pub(in crate::chat) fn close_reaction_picker(
+        &mut self,
+        pane: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(chat) = self.chats.pane_mut(pane) else {
+            return false;
+        };
+        if chat.next.reaction_picker.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    fn reaction_picker(
+        &self,
+        chat: &ChatPane,
+        reply: EntryId,
+        cursor: Cursor,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let pane = chat.target.pane_id.clone();
+        let rows = ReplyReaction::ALL.map(|reaction| {
+            let (id, label) = match reaction {
+                ReplyReaction::Proceed => ("chat-react-proceed", fl!("chat-agree")),
+                ReplyReaction::Disagree => ("chat-react-disagree", fl!("chat-disagree")),
+                ReplyReaction::Looking => ("chat-react-looking", fl!("chat-looking")),
+            };
+            let pane = pane.clone();
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(9.))
+                .py(px(6.))
+                .rounded(px(corners::SMALL))
+                .cursor_pointer()
+                .hover(|row| row.bg(rgb(self.theme.active)))
+                .active(|row| row.opacity(0.7))
+                .child(div().text_size(px(15.)).child(reaction.badge().emoji()))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.react_to_reply(&pane, reply, cursor, reaction, cx);
+                }))
+        });
+        let target = Bounds::new(Point::default(), size(px(30.), px(24.)));
+        deferred(
+            div().absolute().top_0().left_0().child(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Local)
+                    .attach(target, Anchor::BottomLeft)
+                    .offset(point(px(0.), px(4.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .occlude()
+                            .p(px(4.))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(corners::CONTROL))
+                            .border_1()
+                            .border_color(rgb(self.theme.active))
+                            .bg(rgb(self.theme.surface))
+                            .shadow_md()
+                            .text_size(self.chat_small_text())
+                            .text_color(rgb(self.theme.foreground))
+                            .children(rows)
+                            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                                this.close_reaction_picker(&pane, cx);
+                            })),
+                    ),
+            ),
+        )
+        .with_priority(1)
     }
 }
 
@@ -140,40 +286,90 @@ pub(super) fn message(
 /// When the badge doesn't fit or the message ends in a non-text block,
 /// use the space next to Copy on the following line.
 fn inline(body: Div, copy: Div, tail: Option<TextLayout>, badge: Stateful<Div>) -> Div {
-    let mut badge = badge.into_any_element();
-    div().min_w_0().child(body).child(
-        div()
-            .relative()
-            .mt(px(3.))
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .justify_end()
-            .child(copy)
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let size = badge.layout_as_root(
-                            size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                            window,
-                            cx,
-                        );
-                        let point = tail
-                            .as_ref()
-                            .and_then(|text| {
-                                let end = text.position_for_index(text.len())?;
-                                let x = end.x + px(6.);
-                                let y = end.y + (text.line_height() - size.height) * 0.5;
-                                (x + size.width <= bounds.right()).then_some(point(x, y))
-                            })
-                            .unwrap_or(bounds.origin);
-                        badge.prepaint_at(point, window, cx);
-                        badge
-                    },
-                    |_, mut badge, window, cx| badge.paint(window, cx),
-                )
-                .absolute()
-                .inset_0(),
-            ),
-    )
+    div()
+        .min_w_0()
+        .child(body)
+        .child(div().mt(px(3.)).child(InlineFooter {
+            badge: badge.into_any_element(),
+            copy: copy.flex_none().into_any_element(),
+            tail,
+        }))
+}
+
+/// Reserve both hit areas in normal flex layout, including a second
+/// line when needed. Only move the badge if it fits in the prose.
+struct InlineFooter {
+    badge: AnyElement,
+    copy: AnyElement,
+    tail: Option<TextLayout>,
+}
+
+impl Element for InlineFooter {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let badge = self.badge.request_layout(window, cx);
+        let copy = self.copy.request_layout(window, cx);
+        let style = Style {
+            display: Display::Flex,
+            flex_wrap: FlexWrap::Wrap,
+            justify_content: Some(JustifyContent::SpaceBetween),
+            align_items: Some(AlignItems::Center),
+            ..Style::default()
+        };
+        (window.request_layout(style, [badge, copy], cx), badge)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        badge: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let slot = window.layout_bounds(*badge);
+        let offset = self
+            .tail
+            .as_ref()
+            .and_then(|text| {
+                let end = text.position_for_index(text.len())?;
+                let x = end.x + px(6.);
+                let y = end.y + (text.line_height() - slot.size.height) * 0.5;
+                (x + slot.size.width <= bounds.right()).then_some(point(x, y) - slot.origin)
+            })
+            .unwrap_or_default();
+        window.with_element_offset(offset, |window| self.badge.prepaint(window, cx));
+        self.copy.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.copy.paint(window, cx);
+        self.badge.paint(window, cx);
+    }
 }
