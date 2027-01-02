@@ -30,7 +30,7 @@ impl Status {
             Self::Different => 0x9271e9,
             Self::Ready => 0x1ca788,
             Self::Blocked => 0xde655c,
-            _ => 0x929baa,
+            Self::Missing | Self::Unavailable | Self::RemoteOnly => 0x929baa,
         }
     }
 }
@@ -69,7 +69,7 @@ impl SettingsWindow {
         let enabled = page.progress.is_none() && page.review.is_empty();
         let refresh = ui::button(
             &self.theme,
-            "skills-library",
+            "skills-refresh",
             fl!("settings-skills-refresh"),
             enabled,
         )
@@ -106,8 +106,11 @@ impl SettingsWindow {
 
     pub(in crate::settings_window) fn render_skills(&self, cx: &mut Context<Self>) -> Div {
         let page = &self.skills;
+        let library = div().debug_selector(|| "skills-library".into()).child(
+            crate::settings_window::search::track_bounds("skills-library".into()),
+        );
         let Some(search) = &page.search else {
-            return div();
+            return library;
         };
         let mut body = column().flex_1().overflow_hidden().text_size(px(13.));
         if !page.review.is_empty() {
@@ -141,7 +144,7 @@ impl SettingsWindow {
             .px(px(9.))
             .pt(px(12.))
             .gap(px(8.))
-            .child(div().child(search.left.clone()))
+            .child(library.child(search.left.clone()))
             .child(self.skill_catalog(&query, cx));
         let right = if let Some(pair) = &page.detail {
             self.skill_detail(pair, cx)
@@ -161,10 +164,16 @@ impl SettingsWindow {
     fn skill_catalog(&self, query: &str, cx: &mut Context<Self>) -> Div {
         let page = &self.skills;
         let by_host = page.by_host;
+        let matches = |label: &str| {
+            query.is_empty()
+                || label.to_lowercase().contains(query)
+                || label.replace('-', " ").to_lowercase().contains(query)
+        };
         let items: Vec<_> = if by_host {
             page.hosts
                 .iter()
                 .enumerate()
+                .filter(|(_, h)| matches(&h.label))
                 .map(|(host, h)| {
                     (
                         h.label.clone(),
@@ -179,24 +188,23 @@ impl SettingsWindow {
         } else {
             page.names
                 .iter()
+                .filter(|name| matches(name))
                 .map(|name| {
-                    let installed = page
-                        .hosts
-                        .iter()
-                        .filter_map(|h| h.inventory())
-                        .filter(|inv| inv.skills.contains_key(name))
-                        .count();
+                    let description = match page.counts.get(name) {
+                        Some(count) => fl!(
+                            "settings-skills-count",
+                            current = count.installed,
+                            total = page.hosts.len()
+                        ),
+                        None => fl!("settings-skills-checking"),
+                    };
                     (
                         name.clone(),
                         Pair {
                             host: page.host,
                             name: name.clone(),
                         },
-                        fl!(
-                            "settings-skills-count",
-                            current = installed,
-                            total = page.hosts.len()
-                        ),
+                        description,
                     )
                 })
                 .collect()
@@ -207,33 +215,18 @@ impl SettingsWindow {
             fl!("settings-skills-section")
         };
         let mut catalog = list(format!("skills-catalog-{by_host}-{query}")).gap(px(2.));
-        let mut visible = 0;
-        for (index, (label, pair, description)) in items.iter().enumerate() {
-            if !label.to_lowercase().contains(query)
-                && !label.replace('-', " ").to_lowercase().contains(query)
-            {
-                continue;
-            }
-            visible += 1;
+        let visible = items.len();
+        for (index, (label, pair, description)) in items.into_iter().enumerate() {
             let selected = if by_host {
                 page.host == pair.host
             } else {
                 page.skill == pair.name
             };
-            let needs = |host, name: &str| {
-                page.relevant(host, name) && page.status(host, name) != Status::Ready
-            };
             let issues = if by_host {
-                page.names
-                    .iter()
-                    .filter(|name| needs(pair.host, name))
-                    .count()
+                page.host_issues.get(pair.host).copied().unwrap_or_default()
             } else {
-                (0..page.hosts.len())
-                    .filter(|&host| needs(host, &pair.name))
-                    .count()
+                page.counts.get(&pair.name).map_or(0, |count| count.issues)
             };
-            let pair = pair.clone();
             let id = format!("skills-item-{index}");
             let title = div()
                 .font_weight(FontWeight::MEDIUM)
@@ -259,7 +252,7 @@ impl SettingsWindow {
                     .id(id.clone())
                     .debug_selector(move || id.clone())
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(label)
                     .flex_none()
                     .rounded(px(7.))
                     .px(px(7.))
@@ -278,7 +271,7 @@ impl SettingsWindow {
                         column()
                             .flex_1()
                             .child(title)
-                            .child(self.skill_note(description.clone()).truncate()),
+                            .child(self.skill_note(description).truncate()),
                     )
                     .when(page.progress.is_none(), |item| {
                         item.child(
@@ -360,16 +353,17 @@ impl SettingsWindow {
             )
         };
         let mut groups = BTreeMap::<Status, Vec<Pair>>::new();
-        let mut changes = Vec::new();
         for pair in page.pairs() {
-            if let Some(change) = page.change(&pair) {
-                changes.push(change);
-            }
             groups
                 .entry(page.status(pair.host, &pair.name))
                 .or_default()
                 .push(pair);
         }
+        let changes: usize = [Status::Missing, Status::Different]
+            .iter()
+            .filter_map(|status| groups.get(status))
+            .map(Vec::len)
+            .sum();
         let total: usize = groups.values().map(Vec::len).sum();
         let issues = total - groups.get(&Status::Ready).map_or(0, Vec::len);
         let heading = row()
@@ -386,16 +380,21 @@ impl SettingsWindow {
                     )
                     .child(self.skill_note(subtitle).truncate()),
             )
-            .when(!changes.is_empty() && page.progress.is_none(), |r| {
+            .when(changes > 0 && page.progress.is_none(), |r| {
                 r.child(
                     ui::primary_button(
                         &self.theme,
                         "skills-sync",
-                        fl!("settings-skills-sync", count = changes.len()),
+                        fl!("settings-skills-sync", count = changes),
                         true,
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.skills.review = changes.clone();
+                        view.skills.review = view
+                            .skills
+                            .pairs()
+                            .iter()
+                            .filter_map(|pair| view.skills.change(pair))
+                            .collect();
                         cx.notify();
                     })),
                 )
@@ -482,7 +481,11 @@ impl SettingsWindow {
                 let action = match status {
                     Status::Missing => fl!("settings-skills-install"),
                     Status::Different => fl!("settings-skills-review"),
-                    _ => fl!("settings-skills-details"),
+                    Status::Ready
+                    | Status::Setup
+                    | Status::Blocked
+                    | Status::RemoteOnly
+                    | Status::Unavailable => fl!("settings-skills-details"),
                 };
                 let id = format!("skills-pair-{shown}");
                 let explanation = self.skill_explanation(&pair, status);

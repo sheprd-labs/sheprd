@@ -1,7 +1,6 @@
 //! Local and remote inventories share the same hashing and path rules.
 //! Only the selected local folder's bytes ever travel to the destination.
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sheprd_client::{ScriptHost, ScriptLimits, SshLane, run_script, shell_quote};
 use std::{collections::BTreeMap, sync::atomic::AtomicBool, time::Duration};
 
@@ -13,6 +12,8 @@ pub(super) enum Error {
     Answer(#[from] serde_json::Error),
     #[error("Invalid skill inventory")]
     Invalid,
+    #[error("SSH target is no longer available")]
+    Unavailable,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -38,7 +39,31 @@ pub(super) struct Change {
     pub selected: bool,
 }
 
-fn call<T: DeserializeOwned>(target: Option<&str>, request: serde_json::Value) -> Result<T, Error> {
+pub(super) type Files = BTreeMap<String, (bool, String)>;
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+enum Request<'a> {
+    Scan {
+        local: bool,
+    },
+    Read {
+        name: &'a str,
+        digest: &'a str,
+    },
+    Install {
+        name: &'a str,
+        digest: &'a str,
+        before: Option<&'a str>,
+        files: &'a Files,
+    },
+}
+
+fn call<T: DeserializeOwned>(
+    target: Option<&str>,
+    request: Request<'_>,
+    cancelled: &AtomicBool,
+) -> Result<T, Error> {
     let host = target.map_or(ScriptHost::Local, |target| {
         ScriptHost::Ssh(target, SshLane::Bulk)
     });
@@ -60,13 +85,19 @@ fn call<T: DeserializeOwned>(target: Option<&str>, request: serde_json::Value) -
             },
             idle: Duration::from_secs(20),
         },
-        &AtomicBool::new(false),
+        cancelled,
     )?;
     Ok(serde_json::from_slice(&output)?)
 }
 
-pub(super) fn scan(target: Option<&str>) -> Result<Inventory, Error> {
-    let mut result: Inventory = call(target, json!({"action":"scan","local":target.is_none()}))?;
+pub(super) fn scan(target: Option<&str>, cancelled: &AtomicBool) -> Result<Inventory, Error> {
+    let mut result: Inventory = call(
+        target,
+        Request::Scan {
+            local: target.is_none(),
+        },
+        cancelled,
+    )?;
     if result.skills.len() > 512
         || result.skills.iter().any(|(key, skill)| {
             key.len() > 96
@@ -95,19 +126,27 @@ pub(super) fn scan(target: Option<&str>) -> Result<Inventory, Error> {
     Ok(result)
 }
 
-pub(super) fn copy(change: &Change) -> Result<(), Error> {
-    let files: serde_json::Value = call(
+pub(super) fn prepare(change: &Change, cancelled: &AtomicBool) -> Result<Files, Error> {
+    call(
         None,
-        json!({"action":"read","name":change.name,"digest":change.digest}),
-    )?;
+        Request::Read {
+            name: &change.name,
+            digest: &change.digest,
+        },
+        cancelled,
+    )
+}
+
+pub(super) fn install(change: &Change, files: &Files, cancelled: &AtomicBool) -> Result<(), Error> {
     let installed: bool = call(
         Some(&change.target),
-        json!({
-            "action":"install","name":change.name,"digest":change.digest,"before":change.before,"files":files
-        }),
+        Request::Install {
+            name: &change.name,
+            digest: &change.digest,
+            before: change.before.as_deref(),
+            files,
+        },
+        cancelled,
     )?;
-    if !installed {
-        return Err(Error::Invalid);
-    }
-    Ok(())
+    installed.then_some(()).ok_or(Error::Invalid)
 }

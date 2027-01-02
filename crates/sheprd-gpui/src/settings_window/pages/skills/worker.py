@@ -1,5 +1,6 @@
 """Run identically here and over SSH. Only an explicit install writes files."""
 import base64
+import fcntl
 import hashlib
 from itertools import islice
 import json
@@ -15,8 +16,27 @@ from pathlib import Path
 HOME = Path.home()
 ROOT = HOME / ".agents" / "skills"
 BACKUPS = HOME / ".agents" / ".sheprd-backups"
-LIMIT = 4 * 1024 * 1024
 SLUG = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}"
+PENDING = BACKUPS / ".pending"
+LIMIT = 4 * 1024 * 1024
+MAX_ENTRIES = 1024
+MAX_SKILLS = 512
+MANAGED = b"<!-- herdr-gpui-managed-skill v1"
+
+
+class CapacityError(Exception):
+    """The whole inventory is incomplete, so no copy may be proposed."""
+
+
+def capacity():
+    return [64 * 1024 * 1024, 16384]
+
+
+def charge(budget, size=0, entries=0):
+    budget[0] -= size
+    budget[1] -= entries
+    if min(budget) < 0:
+        raise CapacityError("Skill inventory exceeds 64 MiB or 16,384 entries")
 
 
 def require(test, message):
@@ -47,23 +67,26 @@ def entries(folder, maximum):
     return names
 
 
-def bundle(path, budget, source=False, collect=False):
+def bundle(path, budget, source=False, collect=False, measure=False):
     """Walk without following links. Hash lengths, paths and executable bits too."""
     directory(path)
     files = {}
     remaining = LIMIT
+    slots = MAX_ENTRIES
+    managed = False
     digest = hashlib.sha256()
 
     def walk(parent, prefix):
-        nonlocal remaining
+        nonlocal remaining, slots, managed
         count = 0
         for name in entries(parent, 512):
             relative = prefix + name
             if source and relative in (".installed-by-app", ".DS_Store"):
                 continue
             valid_path(relative)
-            budget[1] -= 1
-            require(budget[1] >= 0 and len(files) < 256, "Too many files")
+            slots -= 1
+            require(slots >= 0 and len(files) < 256, "Too many files or entries")
+            charge(budget, entries=1)
             mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
             is_dir = stat.S_ISDIR(mode)
             require(is_dir or stat.S_ISREG(mode), "Link or special file")
@@ -76,11 +99,19 @@ def bundle(path, budget, source=False, collect=False):
                     continue
                 info = os.fstat(fd)
                 require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Linked file")
+                require(info.st_size <= remaining, "Skill size limit exceeded")
+                if measure:
+                    charge(budget, size=info.st_size)
+                    remaining -= info.st_size
+                    files[relative] = None
+                    continue
                 with os.fdopen(fd, "rb", closefd=False) as stream:
                     data = stream.read(min(remaining, budget[0]) + 1)
-                budget[0] -= len(data)
+                charge(budget, size=len(data))
                 remaining -= len(data)
-                require(remaining >= 0 and budget[0] >= 0, "Skill size limit exceeded")
+                require(remaining >= 0, "Skill size limit exceeded")
+                if relative == "SKILL.md":
+                    managed = MANAGED in data
                 executable = bool(info.st_mode & 0o111)
                 digest.update(relative.encode() + b"\0" + bytes([executable]))
                 digest.update(len(data).to_bytes(8, "big"))
@@ -97,23 +128,38 @@ def bundle(path, budget, source=False, collect=False):
     finally:
         os.close(root)
     require("SKILL.md" in files, "Missing SKILL.md")
+    require(not managed, "Sheprd manages this skill separately")
     return digest.hexdigest(), files
+
+
+def folders(replacing=None):
+    if not ROOT.exists():
+        return
+    names = entries(ROOT, 1024)
+    if replacing is not None and replacing not in names and len(names) >= 1024:
+        raise CapacityError("Too many entries in skills directory")
+    count = int(replacing is not None)
+    for name in names:
+        entry = ROOT / name
+        if name == replacing or not re.fullmatch(SLUG, name):
+            continue
+        if not (entry.is_symlink() or entry.is_dir()):
+            continue
+        count += 1
+        if count > MAX_SKILLS:
+            raise CapacityError("Too many skills")
+        yield entry
 
 
 def inventory(local):
     items = {}
-    budget = [64 * 1024 * 1024, 16384]
-    if ROOT.exists():
-        for name in entries(ROOT, 1024):
-            entry = ROOT / name
-            if not re.fullmatch(SLUG, name) or not (entry.is_symlink() or entry.is_dir()):
-                continue
-            require(len(items) < 512, "Too many skills")
-            try:
-                digest, files = bundle(entry, budget, local)
-                items[entry.name] = {"digest": digest, "paths": list(files) if local else []}
-            except (ValueError, OSError):
-                items[entry.name] = {"digest": None, "paths": []}
+    budget = capacity()
+    for entry in folders():
+        try:
+            digest, files = bundle(entry, budget, local)
+            items[entry.name] = {"digest": digest, "paths": list(files) if local else []}
+        except (ValueError, OSError):
+            items[entry.name] = {"digest": None, "paths": []}
     # Optional renderer checks use fixed names only. Never execute a skill or
     # interpret commands in an inventory or in third-party Markdown.
     search = os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"
@@ -125,13 +171,22 @@ def inventory(local):
             "missing": missing, "skills": items}
 
 
+def check_recovery():
+    directory(BACKUPS)
+    directory(PENDING)
+    if PENDING.exists():
+        with os.scandir(PENDING) as listing:
+            if next(listing, None) is not None:
+                raise ValueError("Interrupted update. Check ~/.agents/.sheprd-backups/.pending "
+                                 "before syncing again.")
+
+
 def install(name, request):
     destination = ROOT / name
     before = request["before"]
     # Serialize cooperating writers. A second check after moving the previous
     # copy also catches edits made while the replacement was being staged.
-    import fcntl
-    with tempfile.TemporaryDirectory(dir=ROOT, prefix=".incoming-") as work:
+    with tempfile.TemporaryDirectory(dir=ROOT.parent, prefix=".incoming-") as work:
         stage = Path(work) / name
         stage.mkdir(mode=0o700)
         files = request["files"]
@@ -143,24 +198,39 @@ def install(name, request):
             with target.open("xb") as output:
                 output.write(base64.b64decode(encoded, validate=True))
             target.chmod(0o700 if executable else 0o600)
-        require(bundle(stage, [LIMIT, 1024])[0] == request["digest"], "Invalid content")
+        budget = capacity()
+        require(bundle(stage, budget)[0] == request["digest"], "Invalid content")
         fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_recovery()
+            # Count the projected catalog, including the stage exactly once.
+            # Inspect metadata only for unchanged folders, never rehash their bytes.
+            for entry in folders(replacing=name):
+                try:
+                    bundle(entry, budget, measure=True)
+                except (ValueError, OSError):
+                    continue  # Same unsupported folders as inventory().
             exists = os.path.lexists(destination)
             require(exists == (before is not None), "Destination changed. Refresh skills.")
             backup = None
             if exists:
-                require(bundle(destination, [LIMIT, 1024])[0] == before,
+                require(bundle(destination, capacity())[0] == before,
                         "Destination changed. Refresh skills.")
                 directory(BACKUPS, True)
-                backup = Path(tempfile.mkdtemp(dir=BACKUPS, prefix=name + "-")) / name
+                # The first rename itself records the unfinished transaction.
+                # A hard exit leaves the old copy visible to check_recovery().
+                final = Path(tempfile.mkdtemp(dir=BACKUPS, prefix=name + "-")) / name
+                directory(PENDING, True)
+                backup = PENDING / name
                 destination.rename(backup)
             try:
                 if backup:
-                    require(bundle(backup, [LIMIT, 1024])[0] == before, "Destination changed")
+                    require(bundle(backup, capacity())[0] == before, "Destination changed")
                 require(not os.path.lexists(destination), "Destination changed")
                 stage.rename(destination)
+                if backup:
+                    backup.rename(final)
             except Exception:
                 if backup and not os.path.lexists(destination):
                     backup.rename(destination)
@@ -176,11 +246,20 @@ def main(request):
     directory(ROOT.parent, action == "install")
     directory(ROOT, action == "install")
     if action == "scan":
-        return inventory(request["local"])
+        if not ROOT.exists():
+            check_recovery()
+            return inventory(request["local"])
+        fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            check_recovery()
+            return inventory(request["local"])
+        finally:
+            os.close(fd)
     name = request["name"]
     require(re.fullmatch(SLUG, name), "Invalid skill name")
     if action == "read":
-        digest, files = bundle(ROOT / name, [LIMIT, 1024], source=True, collect=True)
+        digest, files = bundle(ROOT / name, capacity(), source=True, collect=True)
         require(digest == request["digest"], "Source changed. Refresh skills.")
         return files
     return install(name, request)
@@ -189,5 +268,5 @@ def main(request):
 if __name__ == "__main__":
     try:
         print(json.dumps(main(json.load(sys.stdin))))
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (CapacityError, OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(str(error))

@@ -1,9 +1,11 @@
 """Real worker processes with isolated home directories, no live SSH connections."""
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import shlex
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -115,6 +117,102 @@ class Skills(unittest.TestCase):
         self.invoke(self.remote, "install", **self.plan())
         for home in (self.remote, self.local):
             self.assertFalse((home / "executed").exists())
+
+    def test_interruption_before_publication_preserves_original_and_blocks_retry(self):
+        first = self.plan()
+        self.invoke(self.remote, "install", **first)
+        (self.src / "SKILL.md").write_text("v2")
+        # Stop the actual process immediately before publishing the stage.
+        driver = """
+import os, runpy, sys
+def interrupt(event, args):
+    if event == "os.rename" and args[1] == sys.argv[2]:
+        os._exit(42)
+sys.addaudithook(interrupt)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", driver, str(WORKER), str(self.dst)],
+            env=dict(os.environ, HOME=str(self.remote)), timeout=5, text=True,
+            input=json.dumps(dict(action="install", **self.plan(first["digest"]))))
+        self.assertEqual(result.returncode, 42)
+        saved = self.remote / ".agents/.sheprd-backups/.pending/my-skill/SKILL.md"
+        self.assertEqual(saved.read_text(), "v1")
+        self.assertIn("Interrupted", self.invoke(self.remote, "scan", fail=True))
+        self.dst.mkdir()
+        (self.dst / "SKILL.md").write_text("new host edit")
+        self.assertIn("Interrupted", self.invoke(self.remote, "install", fail=True, **first))
+        self.assertEqual((self.dst / "SKILL.md").read_text(), "new host edit")
+        self.assertEqual(saved.read_text(), "v1")
+
+    def test_managed_skill_at_either_end_is_protected(self):
+        name = "herdr-gpui-browser"
+        src = self.src.with_name(name)
+        self.src.rename(src)
+        marker = "<!-- herdr-gpui-managed-skill v1: managed -->"
+        (src / "SKILL.md").write_text(marker)
+        self.assertIsNone(self.scan(self.local)[name]["digest"])
+        self.invoke(self.local, "read", name=name, digest="a" * 64, fail=True)
+        (src / "SKILL.md").write_text("user owned")
+        digest = self.scan(self.local)[name]["digest"]
+        files = self.invoke(self.local, "read", name=name, digest=digest)
+        plan = dict(name=name, digest=digest, files=files, before=None)
+        self.invoke(self.remote, "install", **plan)
+        target = self.dst.with_name(name) / "SKILL.md"
+        target.write_text(marker)
+        self.assertIsNone(self.scan(self.remote)[name]["digest"])
+        plan["before"] = digest
+        self.invoke(self.remote, "install", fail=True, **plan)
+        self.assertEqual(target.read_text(), marker)
+
+    def test_folder_limit_is_identical_from_scan_to_replacement(self):
+        # Three original entries, 204 five-entry branches and one extra file.
+        for i in range(204):
+            folder = self.src / str(i) / "a/b/c"
+            folder.mkdir(parents=True)
+            (folder / "file").touch()
+        (self.src / "last").touch()
+        plan = self.plan()
+        self.invoke(self.remote, "install", **plan)
+        self.invoke(self.remote, "install", **self.plan(plan["digest"]))
+        (self.src / "overflow").touch()
+        self.assertIsNone(self.scan(self.local)["my-skill"]["digest"])
+
+    def test_replacement_at_capacity_and_rejected_extra_folder(self):
+        for i in range(511):
+            path = self.dst.parent / f"skill-{i}"
+            path.mkdir(parents=True)
+            (path / "SKILL.md").touch()
+        first = self.plan()
+        self.invoke(self.remote, "install", **first)
+        self.assertEqual(len(self.scan(self.remote)), 512)
+        self.invoke(self.remote, "install", **self.plan(first["digest"]))
+        first["name"] = "extra"
+        self.assertIn("Too many skills", self.invoke(self.remote, "install", fail=True, **first))
+        self.assertEqual(len(self.scan(self.remote)), 512)
+
+    def test_aggregate_entry_boundary_in_both_passes(self):
+        worker = runpy.run_path(str(WORKER))
+        for measure in (False, True):
+            budget = worker["capacity"]()
+            self.assertEqual(budget[1], 16384)
+            worker["charge"](budget, entries=16381)
+            worker["bundle"](self.src, budget, measure=measure)
+            self.assertEqual(budget[1], 0)
+            with self.assertRaises(worker["CapacityError"]):
+                worker["bundle"](self.src, budget, measure=measure)
+
+    def test_aggregate_bytes_are_not_a_blocked_skill(self):
+        for i in range(16):
+            path = self.dst.parent / f"large-{i}"
+            path.mkdir(parents=True)
+            with (path / "SKILL.md").open("wb") as f:
+                f.truncate(4194304)
+        self.assertIn("64 MiB", self.invoke(self.remote, "install", fail=True, **self.plan()))
+        self.assertEqual(len(self.scan(self.remote)), 16)
+        self.dst.mkdir()
+        (self.dst / "SKILL.md").write_text("v1")
+        self.assertIn("64 MiB", self.invoke(self.remote, "scan", fail=True))
 
     def test_hundred_skills(self):
         for i in range(99):

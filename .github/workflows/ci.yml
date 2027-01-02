@@ -302,10 +302,12 @@ jobs:
           "$OPENSSL" version | grep -q '^OpenSSL 3\.'
           python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v
       # Remote shims run on POSIX hosts, including WSL, independently of the desktop.
-      - name: Test remote work entrypoint
+      - name: Test remote work and skill sync
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 scripts/tests/test_remote_work.py
+        run: |
+          python3 scripts/tests/test_remote_work.py
+          python3 scripts/tests/test_skills.py
       - name: Test share viewer Markdown and Luau runtime
         run: node --test scripts/test-share-viewer-markdown.mjs scripts/test-share-viewer-luau.mjs scripts/test-share-viewer-tools.mjs
 
@@ -415,11 +417,13 @@ jobs:
         if: matrix.runner == 'macos-15' && matrix.features == 'default'
         run: python3 scripts/tests/test_ci_test_home.py
       # Remote shims run on POSIX hosts, including WSL, independently of the desktop.
-      - name: Test remote work entrypoint
+      - name: Test remote work and skill sync
         if: github.event_name != 'pull_request' && matrix.runner == 'macos-15' && matrix.features == 'default'
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 scripts/tests/test_remote_work.py
+        run: |
+          python3 scripts/tests/test_remote_work.py
+          python3 scripts/tests/test_skills.py
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.environment != 'self-hosted'
         with:
