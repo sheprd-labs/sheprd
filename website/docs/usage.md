@@ -81,11 +81,11 @@ Every service's settings, with the help text for each key and the environment va
 
 ## Which services
 
-Sheprd knows 87 services, ported from [CodexBar](https://github.com/steipete/CodexBar). They include:
+Sheprd knows 88 services, nearly all ported from [CodexBar](https://github.com/steipete/CodexBar). They include:
 
 - **Coding agents and editors:** Claude, Codex, Copilot, Cursor, Gemini, Antigravity, Amp, Augment, Windsurf, Zed, Warp, Kiro, Kilo, Droid, Devin, JetBrains AI, OpenCode, OpenCode Go, Pi, Qoder, Kimi Code, and more.
 - **Model APIs and clouds:** OpenAI, Azure OpenAI, AWS Bedrock, Vertex AI, xAI, Grok, Mistral, DeepSeek, Groq, Fireworks, DeepInfra, MiniMax, z.ai / GLM, Moonshot, Alibaba, and more.
-- **Gateways and routers:** OpenRouter, Vercel AI Gateway, LiteLLM, Bifrost, Hugging Face, Ollama, and more.
+- **Gateways and routers:** OpenRouter, TrustedRouter, Vercel AI Gateway, LiteLLM, Bifrost, Hugging Face, Ollama, and more.
 
 The full list is the [providers folder](https://github.com/sheprd-labs/sheprd/tree/main/crates/sheprd-usage/src/providers). Each service needs its own sign-in or key.
 

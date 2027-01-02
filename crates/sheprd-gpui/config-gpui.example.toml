@@ -1546,6 +1546,13 @@ replicate = true
 #   Optional client title sent as the X-Title header. Defaults to Sheprd.
 # x_title = ""  # or OPENROUTER_X_TITLE
 #
+# TrustedRouter (trustedrouter)
+# [usage.providers.trustedrouter]
+#   A TrustedRouter API key (sk-tr-…) from
+#   https://trustedrouter.com/console/api-keys. A management key also shows the
+#   account's credits.
+# api_key = ""  # or TRUSTEDROUTER_API_KEY
+#
 # ElevenLabs (elevenlabs)
 # [usage.providers.elevenlabs]
 #   An ElevenLabs API key with the user_read permission, from

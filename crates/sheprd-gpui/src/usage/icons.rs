@@ -115,6 +115,10 @@ pub(crate) static PROVIDER_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../../../../assets/icons/providers/openrouter.svg"),
     ),
     (
+        "icons/providers/trustedrouter.svg",
+        include_bytes!("../../../../assets/icons/providers/trustedrouter.svg"),
+    ),
+    (
         "icons/providers/elevenlabs.svg",
         include_bytes!("../../../../assets/icons/providers/elevenlabs.svg"),
     ),

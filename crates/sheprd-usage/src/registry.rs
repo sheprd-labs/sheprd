@@ -36,6 +36,7 @@ static SERVICES: &[&dyn Service] = &[
     &providers::ollama::Ollama,
     &providers::synthetic::Synthetic,
     &providers::openrouter::Openrouter,
+    &providers::trustedrouter::Trustedrouter,
     &providers::elevenlabs::Elevenlabs,
     &providers::warp::Warp,
     &providers::windsurf::Windsurf,

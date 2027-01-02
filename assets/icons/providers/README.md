@@ -5,6 +5,9 @@ Monochrome provider logos from [CodexBar](https://github.com/steipete/CodexBar)
 below. The logos themselves remain trademarks of their owners and identify
 each service only.
 
+`trustedrouter.svg` is not in CodexBar: it is TrustedRouter's own monochrome
+mark.
+
 ```text
 MIT License
 

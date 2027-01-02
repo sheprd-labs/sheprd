@@ -77,6 +77,7 @@ pub(super) mod stepfun;
 pub(super) mod sub2api;
 pub(super) mod synthetic;
 pub(super) mod t3chat;
+pub(super) mod trustedrouter;
 pub(super) mod typesafe;
 pub(super) mod v0;
 pub(super) mod venice;

@@ -414,3 +414,15 @@ fn openrouter_reads_as_it_did() {
         "Last 30 days"
     );
 }
+
+#[test]
+fn trustedrouter_names_its_total_limit() {
+    assert_eq!(
+        english(Text::message("usage-trustedrouter-api-key-limit")),
+        "API key limit"
+    );
+    assert_eq!(
+        english(Text::message("usage-trustedrouter-no-limit")),
+        "No limit configured"
+    );
+}
