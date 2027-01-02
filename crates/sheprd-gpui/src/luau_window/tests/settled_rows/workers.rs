@@ -3,9 +3,12 @@
 
 use super::*;
 
+/// What a row says, by field.
+type Fields = Vec<(&'static str, Data)>;
+
 /// The fixture's agents, then those of `workers`: each a pane, a title, its
 /// caller's pane, and what its row says besides.
-fn with_workers(workers: Vec<(&str, &str, &str, Vec<(&'static str, Data)>)>) -> Vec<Data> {
+fn with_workers(workers: Vec<(&str, &str, &str, Fields)>) -> Vec<Data> {
     let mut listed = agents();
     for (index, agent) in listed.iter_mut().enumerate() {
         set_row(agent, "pane", format!("p{}", index + 1).as_str().into());
@@ -29,7 +32,7 @@ fn set_row(agent: &mut Data, field: &str, value: Data) {
     row.insert(field.into(), value);
 }
 
-fn row(state: &str, status: &str, clock: &str) -> Vec<(&'static str, Data)> {
+fn row(state: &str, status: &str, clock: &str) -> Fields {
     vec![
         ("state", state.into()),
         ("status", status.into()),
