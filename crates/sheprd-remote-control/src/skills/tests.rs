@@ -558,3 +558,24 @@ fn failed_replacement_restores_destination_and_cleans_staging() {
         0
     );
 }
+
+#[test]
+fn cancellable_scan_and_read_stop_when_cancelled() {
+    use super::{read_cancellable, scan_cancellable};
+    use std::sync::atomic::AtomicBool;
+
+    let fx = Fixture::new();
+    let digest = scan(&fx.local, true).unwrap().skills["my-skill"]
+        .digest
+        .clone()
+        .unwrap();
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        scan_cancellable(&fx.local, true, &cancelled),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        read_cancellable(&fx.local, "my-skill", &digest, &cancelled),
+        Err(Error::Cancelled)
+    ));
+}

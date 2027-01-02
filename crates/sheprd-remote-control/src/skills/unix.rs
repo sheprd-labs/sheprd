@@ -22,6 +22,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const MOUNT_BACKUP_NAME: &str = ".sheprd-backups";
@@ -127,11 +128,21 @@ struct WalkState<'a> {
     source: bool,
     collect: bool,
     measure: bool,
+    cancelled: &'a AtomicBool,
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<(), Error> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 fn walk_dir(parent: BorrowedFd<'_>, prefix: &str, state: &mut WalkState<'_>) -> Result<(), Error> {
+    check_cancelled(state.cancelled)?;
     let mut count = 0usize;
     for os_name in entries(parent, MAX_DIR_ENTRIES)? {
+        check_cancelled(state.cancelled)?;
         let name = os_name.to_str().ok_or(Error::InvalidPath)?;
         let relative = if prefix.is_empty() {
             name.to_owned()
@@ -214,6 +225,25 @@ pub(super) fn bundle(
     collect: bool,
     measure: bool,
 ) -> Result<(String, BTreeMap<String, Option<SkillFile>>), Error> {
+    bundle_cancellable(
+        path,
+        budget,
+        source,
+        collect,
+        measure,
+        &AtomicBool::new(false),
+    )
+}
+
+fn bundle_cancellable(
+    path: &Path,
+    budget: &mut Capacity,
+    source: bool,
+    collect: bool,
+    measure: bool,
+    cancelled: &AtomicBool,
+) -> Result<(String, BTreeMap<String, Option<SkillFile>>), Error> {
+    check_cancelled(cancelled)?;
     directory(path, false)?;
     let root_fd = open(
         path,
@@ -231,6 +261,7 @@ pub(super) fn bundle(
         source,
         collect,
         measure,
+        cancelled,
     };
     walk_dir(root_fd.as_fd(), "", &mut state)?;
     if !state.files.contains_key("SKILL.md") {
@@ -311,11 +342,16 @@ fn command_exists(command: &str) -> bool {
         .any(|dir| is_executable_file(&dir.join(command)))
 }
 
-fn inventory(layout: &Layout, local: bool) -> Result<SkillInventory, Error> {
+fn inventory(
+    layout: &Layout,
+    local: bool,
+    cancelled: &AtomicBool,
+) -> Result<SkillInventory, Error> {
     let mut items = BTreeMap::new();
     let mut budget = Capacity::new();
     for (name, entry) in folders(&layout.root, None)? {
-        match bundle(&entry, &mut budget, local, false, false) {
+        check_cancelled(cancelled)?;
+        match bundle_cancellable(&entry, &mut budget, local, false, false, cancelled) {
             Ok((digest, files)) => {
                 let paths = if local {
                     files.into_keys().collect()
@@ -330,7 +366,7 @@ fn inventory(layout: &Layout, local: bool) -> Result<SkillInventory, Error> {
                     },
                 );
             }
-            Err(err) if err.is_capacity() => return Err(err),
+            Err(err) if err.is_capacity() || matches!(err, Error::Cancelled) => return Err(err),
             Err(_) => {
                 items.insert(
                     name,
@@ -515,7 +551,12 @@ impl Drop for DirLock {
     }
 }
 
-pub(super) fn scan(home: &Path, local: bool) -> Result<SkillInventory, Error> {
+pub(super) fn scan(
+    home: &Path,
+    local: bool,
+    cancelled: &AtomicBool,
+) -> Result<SkillInventory, Error> {
+    check_cancelled(cancelled)?;
     let layout = Layout::new(home);
     if let Some(parent) = layout.root.parent() {
         directory(parent, false)?;
@@ -523,18 +564,20 @@ pub(super) fn scan(home: &Path, local: bool) -> Result<SkillInventory, Error> {
     directory(&layout.root, false)?;
     if fs::symlink_metadata(&layout.root).is_err() {
         check_recovery(&layout)?;
-        return inventory(&layout, local);
+        return inventory(&layout, local, cancelled);
     }
     let _lock = DirLock::acquire(&layout.root, FlockOperation::NonBlockingLockShared)?;
     check_recovery(&layout)?;
-    inventory(&layout, local)
+    inventory(&layout, local, cancelled)
 }
 
 pub(super) fn read(
     home: &Path,
     name: &str,
     digest: &str,
+    cancelled: &AtomicBool,
 ) -> Result<BTreeMap<String, SkillFile>, Error> {
+    check_cancelled(cancelled)?;
     if !valid_slug(name) {
         return Err(Error::InvalidName);
     }
@@ -544,7 +587,14 @@ pub(super) fn read(
     }
     directory(&layout.root, false)?;
     let mut budget = Capacity::new();
-    let (actual, files) = bundle(&layout.root.join(name), &mut budget, true, true, false)?;
+    let (actual, files) = bundle_cancellable(
+        &layout.root.join(name),
+        &mut budget,
+        true,
+        true,
+        false,
+        cancelled,
+    )?;
     if actual != digest {
         return Err(Error::SourceChanged);
     }

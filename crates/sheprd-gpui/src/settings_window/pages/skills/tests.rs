@@ -264,3 +264,35 @@ fn skills_search_fields_follow_appearance_updates(cx: &mut TestAppContext) {
         assert_eq!(search.right.read(cx).theme(), &updated);
     });
 }
+
+#[test]
+fn local_read_returns_promptly_when_cancelled_even_if_blocked() {
+    use crate::settings_window::pages::skills::sync::{self, Error};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let cancel_handle = cancelled.clone();
+    let trigger = std::thread::spawn(move || {
+        started_rx.recv().unwrap();
+        cancel_handle.store(true, Ordering::Release);
+    });
+    let result = sync::run_local_cancellable(cancelled, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    let _ = release_tx.send(());
+    trigger.join().unwrap();
+    assert!(matches!(
+        result,
+        Err(Error::Local(
+            sheprd_remote_control::skills::Error::Cancelled
+        ))
+    ));
+}

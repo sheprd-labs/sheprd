@@ -473,7 +473,7 @@ impl SettingsWindow {
                 let result = if let Some(cancelled) = job {
                     let (change, prepared, cancelled) = executor
                         .spawn(async move {
-                            let result = sync::prepare(&change);
+                            let result = sync::prepare(&change, cancelled.clone());
                             (change, result, cancelled)
                         })
                         .await;

@@ -9,7 +9,7 @@ use sheprd_client::{
     link::{Refusal, RefusalKind},
     local_path::home_dir,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
 
 pub use sheprd_client::link::ops::{
     SkillEntry, SkillFile, SkillInstalled, SkillInventory, SkillsInstall, SkillsScan,
@@ -37,6 +37,8 @@ pub const MANAGED_MARKER: &[u8] = b"<!-- herdr-gpui-managed-skill v1";
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     // keep-sorted start
+    #[error("Skill operation cancelled")]
+    Cancelled,
     #[error("Skill inventory exceeds 64 MiB or 16,384 entries")]
     CapacityExceeded,
     #[error("Destination changed. Refresh skills.")]
@@ -118,12 +120,14 @@ impl Error {
 }
 
 /// Shared catalog budget tracked across every skill folder in a scan or install.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capacity {
     pub bytes: u64,
     pub entries: usize,
 }
 
+#[cfg(unix)]
 impl Capacity {
     pub(crate) fn new() -> Self {
         Self {
@@ -194,26 +198,46 @@ pub fn valid_path(name: &str) -> Result<(), Error> {
 
 /// Scans `~/.agents/skills` under `home` without writing any files.
 pub fn scan(home: &Path, local: bool) -> Result<SkillInventory, Error> {
+    scan_cancellable(home, local, &AtomicBool::new(false))
+}
+
+/// Scans `~/.agents/skills` under `home`, stopping early if `cancelled` is set.
+pub fn scan_cancellable(
+    home: &Path,
+    local: bool,
+    cancelled: &AtomicBool,
+) -> Result<SkillInventory, Error> {
     #[cfg(unix)]
     {
-        unix::scan(home, local)
+        unix::scan(home, local, cancelled)
     }
     #[cfg(not(unix))]
     {
-        let _ = (home, local);
+        let _ = (home, local, cancelled);
         Err(Error::UnsupportedPlatform)
     }
 }
 
 /// Reads and verifies one local skill bundle under `home` before copying.
 pub fn read(home: &Path, name: &str, digest: &str) -> Result<BTreeMap<String, SkillFile>, Error> {
+    read_cancellable(home, name, digest, &AtomicBool::new(false))
+}
+
+/// Reads and verifies one local skill bundle under `home`, stopping early if
+/// `cancelled` is set.
+pub fn read_cancellable(
+    home: &Path,
+    name: &str,
+    digest: &str,
+    cancelled: &AtomicBool,
+) -> Result<BTreeMap<String, SkillFile>, Error> {
     #[cfg(unix)]
     {
-        unix::read(home, name, digest)
+        unix::read(home, name, digest, cancelled)
     }
     #[cfg(not(unix))]
     {
-        let _ = (home, name, digest);
+        let _ = (home, name, digest, cancelled);
         Err(Error::UnsupportedPlatform)
     }
 }
@@ -233,14 +257,29 @@ pub fn install(home: &Path, request: &SkillsInstall) -> Result<(), Error> {
 
 /// Scans the current user's `~/.agents/skills` catalog.
 pub fn scan_home(local: bool) -> Result<SkillInventory, Error> {
+    scan_home_cancellable(local, &AtomicBool::new(false))
+}
+
+/// Scans the current user's `~/.agents/skills` catalog, honoring `cancelled`.
+pub fn scan_home_cancellable(local: bool, cancelled: &AtomicBool) -> Result<SkillInventory, Error> {
     let home = home_dir().ok_or(Error::NoHome)?;
-    scan(&home, local)
+    scan_cancellable(&home, local, cancelled)
 }
 
 /// Reads one verified skill folder from the current user's `~/.agents/skills`.
 pub fn read_home(name: &str, digest: &str) -> Result<BTreeMap<String, SkillFile>, Error> {
+    read_home_cancellable(name, digest, &AtomicBool::new(false))
+}
+
+/// Reads one verified skill folder from the current user's `~/.agents/skills`,
+/// honoring `cancelled`.
+pub fn read_home_cancellable(
+    name: &str,
+    digest: &str,
+    cancelled: &AtomicBool,
+) -> Result<BTreeMap<String, SkillFile>, Error> {
     let home = home_dir().ok_or(Error::NoHome)?;
-    read(&home, name, digest)
+    read_cancellable(&home, name, digest, cancelled)
 }
 
 /// Installs or replaces one skill folder in the current user's `~/.agents/skills`.
