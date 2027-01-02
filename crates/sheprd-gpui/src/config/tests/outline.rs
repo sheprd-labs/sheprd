@@ -45,7 +45,20 @@ fn credentials_are_told_wherever_they_are() {
         "chat.env.ANYTHING = \"hunter2\"",
         "[code]\nurl = \"hunter2\"",
         "[[servers]]\npassword = 'hunter2'",
+        // Tables in tables.
+        "chat = { env = { ANYTHING = \"hunter2\" } }",
+        "chat = { a = { b = 1 }, env = { X = 1, ANYTHING = \"hunter2\" } }",
+        "chat = { env . ANYTHING = \"hunter2\" }",
+        "chat = { env.\"ANY THING\" = \"hunter2\" }",
+        "chat = { \"env\" = {\n  ANYTHING = \"hunter2\",\n} }",
+        "servers = [{ password = { value = \"hunter2\" } }]",
+        "[servers.password]\nvalue = [\"hunter2\"]",
+        // Names spelt with escapes.
+        "\"\\u0070assword\" = \"hunter2\"",
+        "[\"\\u0063hat\".env]\nANYTHING = \"hunter2\"",
+        "chat = { \"\\u0065nv\" = { ANYTHING = \"hunter2\" } }",
         // Still being typed.
+        "chat = { env = { ANYTHING = \"hunter2",
         "api_token = \"hunter2",
     ] {
         let found = parts(text);
@@ -53,6 +66,9 @@ fn credentials_are_told_wherever_they_are() {
         assert_eq!(secret.map(|(_, kind)| *kind), Some(Part::Secret), "{text}");
     }
     assert_eq!(parts("show_token = true")[1].1, Part::Literal);
+    // What comes after a credential's table is not in it.
+    let after = parts("chat = { env = { A = \"b\" }, font = \"Menlo\" }");
+    assert_eq!(after.last(), Some(&("\"Menlo\"", Part::Text)));
 }
 
 #[test]
@@ -83,6 +99,10 @@ fn a_broken_file_is_read_to_its_end() {
         "a.=.b",
         "\r\n\r",
         "a = ]]\nb = 1",
+        "a = { b",
+        "a = { b = ",
+        "a = { = é, \"é = { [ }",
+        "a = { é . = ] }",
     ] {
         for (range, _) in Outline::of(text).parts {
             assert!(text.get(range).is_some(), "{text:?}");

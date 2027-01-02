@@ -124,7 +124,7 @@ impl Reader<'_> {
                 '=' | ']' | '#' | '\n' | ',' | '{' | '}' => break,
                 '"' | '\'' => {
                     let range = self.string();
-                    name.push_str(self.text[range].trim_matches(ch));
+                    name.push_str(&unquoted(&self.text[range], ch));
                 }
                 _ => {
                     if !ch.is_whitespace() {
@@ -179,53 +179,107 @@ impl Reader<'_> {
 
     /// The value of `key`, over as many lines as its brackets are open.
     fn value(&mut self, key: &str) {
-        let mut depth = 0usize;
-        // The name inside an inline table that the next value belongs to.
+        let mut open: Vec<Bracket> = Vec::new();
+        // The setting the next value belongs to, inside tables in tables too.
         let mut inner = key.to_owned();
         while let Some(ch) = self.next() {
             match ch {
-                '\n' if depth == 0 => return,
-                '#' if depth == 0 => return,
+                '\n' | '#' if open.is_empty() => return,
                 '#' => self.comment(),
                 '[' | '{' => {
-                    depth += 1;
+                    open.push(Bracket {
+                        path: inner.clone(),
+                        names: ch == '{',
+                    });
                     self.at += 1;
                 }
                 ']' | '}' => {
-                    depth = depth.saturating_sub(1);
+                    if let Some(closed) = open.pop() {
+                        inner = closed.path;
+                    }
                     self.at += 1;
                 }
-                ',' | '=' => self.at += 1,
+                ',' => {
+                    if let Some(around) = open.last() {
+                        inner.clone_from(&around.path);
+                    }
+                    self.at += 1;
+                }
+                '=' => self.at += 1,
                 _ if ch.is_whitespace() => self.at += ch.len_utf8(),
                 _ => {
-                    let quoted = matches!(ch, '"' | '\'');
-                    let range = if quoted {
-                        self.string()
-                    } else {
-                        self.take(|ch| {
-                            !ch.is_whitespace()
-                                && !matches!(ch, ',' | '=' | ']' | '}' | '#' | '[' | '{')
-                        })
-                    };
-                    let word = &self.text[range.clone()];
-                    if depth > 0 && self.rest().trim_start_matches([' ', '\t']).starts_with('=') {
-                        inner = dotted(key, word.trim_matches(['"', '\'']));
-                        self.push(range, Part::Name);
-                        continue;
+                    if let Some(table) = open.last().filter(|around| around.names) {
+                        let start = self.at;
+                        let (range, name) = self.name();
+                        if self.next() == Some('=') {
+                            inner = dotted(&table.path, &name);
+                            self.push(range, Part::Name);
+                            self.at += 1;
+                            self.take(|ch| ch == ' ' || ch == '\t');
+                            if matches!(
+                                self.next(),
+                                None | Some('\n' | '#' | '[' | '{' | ']' | '}' | ',' | '=')
+                            ) {
+                                continue;
+                            }
+                        } else {
+                            self.at = start;
+                        }
                     }
-                    let switch = matches!(word, "true" | "false");
-                    let part = if !switch && (secret_key(key) || secret_key(&inner)) {
-                        Part::Secret
-                    } else if quoted {
-                        Part::Text
-                    } else {
-                        Part::Literal
-                    };
-                    self.push(range, part);
+                    self.word(&inner);
                 }
             }
         }
     }
+
+    /// One value without brackets, of the setting `key`.
+    fn word(&mut self, key: &str) {
+        let quoted = matches!(self.next(), Some('"' | '\''));
+        let range = if quoted {
+            self.string()
+        } else {
+            self.take(|ch| {
+                !ch.is_whitespace() && !matches!(ch, ',' | '=' | ']' | '}' | '#' | '[' | '{')
+            })
+        };
+        let switch = matches!(&self.text[range.clone()], "true" | "false");
+        let part = if !switch && in_secret(key) {
+            Part::Secret
+        } else if quoted {
+            Part::Text
+        } else {
+            Part::Literal
+        };
+        self.push(range, part);
+    }
+}
+
+/// A name without its quotes, its escapes read as the parser would: `"\u0065nv"`
+/// is `env`. One with a mistake in it is given as written.
+fn unquoted(quoted: &str, quote: char) -> String {
+    let read = (quote == '"' && quoted.contains('\\'))
+        .then(|| toml::from_str::<toml::Table>(&format!("name = {quoted}")).ok())
+        .flatten();
+    match read.as_ref().and_then(|table| table.get("name")?.as_str()) {
+        Some(name) => name.to_owned(),
+        None => quoted.trim_matches(quote).to_owned(),
+    }
+}
+
+/// A bracket still open in a value.
+struct Bracket {
+    /// The setting it is the value of.
+    path: String,
+    /// Whether it is a table, with names in it, and not a list.
+    names: bool,
+}
+
+/// Whether `key`, or a table it is in, holds a credential.
+fn in_secret(key: &str) -> bool {
+    secret_key(key)
+        || key
+            .match_indices('.')
+            .any(|(dot, _)| secret_key(&key[..dot]))
 }
 
 fn dotted(section: &str, name: &str) -> String {
