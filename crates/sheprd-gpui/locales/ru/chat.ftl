@@ -93,7 +93,7 @@ chat-empty-terminal-hint = Введите текст в терминале аг�
 chat-empty-read-only-hint = Этот чат не принимает запросы; его разговор появится здесь.
 
 # Поле ввода.
-chat-composer-placeholder = Сообщение агенту: / для команд, Shift-Enter для новой строки
+chat-composer-placeholder = Сообщение агенту: / для команд, @ для файлов, Shift-Enter для новой строки
 chat-composer-closed = Агент не принимает запросы
 chat-composer-restart = { $agent } завершился: отправьте запрос, чтобы запустить его снова
 chat-read-only-hint = Продолжите этот разговор в его терминале.

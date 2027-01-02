@@ -3,6 +3,8 @@
 mod inline;
 mod root;
 
+pub(super) use inline::CompletionFrame;
+
 use crate::chat::{
     chats::{ChatPane, Menu},
     shortcuts::{Category, Completion, Pick, RootItem},

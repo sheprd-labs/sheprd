@@ -79,6 +79,7 @@ mod long_form;
 mod long_form_motion;
 mod luau;
 mod machine_viewer;
+mod mentions;
 mod menus;
 mod next_steps;
 mod notices;

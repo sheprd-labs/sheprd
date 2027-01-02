@@ -168,7 +168,7 @@ chat-empty-terminal-hint = Type in the agent's terminal to begin a conversation.
 chat-empty-read-only-hint = This chat cannot take prompts; its conversation will appear here.
 
 # The composer.
-chat-composer-placeholder = Message the agent — / for commands, Shift-Enter for a new line
+chat-composer-placeholder = Message the agent — / for commands, @ for files, Shift-Enter for a new line
 chat-composer-closed = The agent cannot take prompts
 chat-composer-restart = { $agent } exited — send a prompt to start it again
 chat-read-only-hint = Continue this conversation in its terminal.

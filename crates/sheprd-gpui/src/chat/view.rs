@@ -9,6 +9,8 @@ mod automatic;
 mod automations;
 mod buttons;
 pub(crate) use automations::chat_cwd;
+#[cfg(test)]
+pub(in crate::chat) use mentions::{split_name, within};
 pub(crate) mod autopilot;
 mod composer;
 mod copy;
@@ -36,6 +38,7 @@ mod loading;
 mod long_form;
 mod luau;
 mod machine;
+mod mentions;
 mod next_steps;
 mod once;
 #[cfg(feature = "integration-test")]

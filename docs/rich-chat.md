@@ -1369,6 +1369,16 @@ and a choice from slash completion replaces the query. Next chips send in one
 click. Cmd-click (Ctrl-click elsewhere) stages shortcuts on separate lines and
 keeps the **+** menu open. Cmd/Ctrl-Enter does the same for a selected shortcut
 above **Attach files** or in the **Text shortcuts** submenu.
+
+Type `@` at the start of any word in a draft to name a file or folder: a list
+of what is under the agent's own folder opens, on this computer or the chat's
+remote host, and narrows as you type part of a path. **↑** and **↓** select,
+**Enter**, **Tab** or a click writes the path, such as `@src/main.rs`, and
+**Escape** keeps what you typed. **Tab** on a folder lists what is in it. Git
+supplies the list, so ignored files are left out, and a folder outside a Git
+checkout has none. Only the path is added to the prompt; the agent opens the
+file itself.
+
 While the agent works, commands stay in the list, marked **Queued until this
 turn finishes**: send one and it waits in the queue, then runs in a turn of its own.
 When the agent offers a model picker and no `/model` command, that row
