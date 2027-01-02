@@ -72,6 +72,18 @@ fn direct_mode_defers_the_guide_for_guests_and_refreshes_it_after_a_model_change
 }
 
 #[test]
+fn dropping_an_older_prompt_keeps_the_newer_launch_guide() {
+    let mut context = context();
+    context.running(running("Opus"));
+    let older = context.before(None).unwrap();
+    context.running(running("Sonnet"));
+    assert!(context.before(None).unwrap().contains("model Sonnet"));
+
+    context.unsent(Some(&older));
+    assert_eq!(context.before(None), None);
+}
+
+#[test]
 fn a_continued_chat_remembers_what_it_was_told() {
     let mut first = context();
     first.running(running("Opus"));

@@ -458,9 +458,15 @@ impl Context {
         Some(block)
     }
 
-    /// Takes back a prompt's `note` that never reached the agent, so what it
-    /// said of sharing is said again, whichever way it stands by then.
+    /// Retry the launch guide, sharing state, and role if their note never
+    /// reached the agent. The next prompt uses the current settings.
     pub(crate) fn unsent(&mut self, note: Option<&str>) {
+        // A discarded steer may predate a newer guide.
+        if let Some(guide) = note.and_then(note::chat_of)
+            && self.told.chat.as_deref() == Some(guide)
+        {
+            self.told.chat = None;
+        }
         if note.is_some_and(note::says_sharing) {
             self.told.sharing = Some(String::new());
         }

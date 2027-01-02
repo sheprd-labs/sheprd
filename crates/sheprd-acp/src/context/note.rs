@@ -427,7 +427,8 @@ pub(crate) fn guest_of(note: &str) -> Option<Guest> {
     guest.is_valid().then_some(guest)
 }
 
-fn chat_of(note: &str) -> Option<&str> {
+/// The escaped launch guide as stored in [`Told::chat`].
+pub(super) fn chat_of(note: &str) -> Option<&str> {
     let (_, rest) = note.split_once(CHAT)?;
     Some(rest.split_once(CHAT_END)?.0)
 }
