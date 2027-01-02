@@ -721,7 +721,7 @@ impl SheprdWindow {
             self.save_chrome();
         }
         self.sync_activity_section(cx);
-        let _ = window;
+        self.focus_first_screen(window, cx);
         cx.notify();
     }
 }

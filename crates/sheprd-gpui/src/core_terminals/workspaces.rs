@@ -778,7 +778,12 @@ impl SheprdWindow {
     /// Shows a tab of the kept workspace just brought to the front, so its
     /// groups do not keep drawing Herdr 1's terminal, and gives a terminal
     /// shown there the keyboard unless a menu or dialog currently owns it.
-    pub(super) fn reveal_kept_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Under an activity bar page or the first screen it waits until they
+    /// are left: typing must not reach a terminal they hide.
+    pub(crate) fn reveal_kept_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.activity_page_open() || self.first_screen_open() {
+            return;
+        }
         if !std::mem::take(&mut self.core_terminals.reveal) {
             return;
         }

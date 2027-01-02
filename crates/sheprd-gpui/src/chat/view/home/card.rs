@@ -1,5 +1,4 @@
-//! What the sidebar is for, said in it once: when a second task first
-//! brings it up.
+//! Explain the sidebar once the first chat and sidebar are in place.
 
 use crate::{
     SheprdWindow,
@@ -15,7 +14,12 @@ const MARGIN: f32 = 10.;
 
 impl SheprdWindow {
     pub(crate) fn sidebar_card(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.chats.home.card || !self.sidebar_visible || self.zen_layout() {
+        if !self.chats.home.card
+            || !self.sidebar_visible
+            || self.zen_layout()
+            || self.activity_page_open()
+            || self.chrome_sliding()
+        {
             return None;
         }
         let sizes = self.region_sizes(window);

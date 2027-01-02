@@ -68,11 +68,14 @@ pub(super) fn shown_path(folder: &Folder) -> String {
 }
 
 impl SheprdWindow {
-    /// The first screen in the window's body. A host's layout has the body
-    /// share the window, so there the overlay over all of it draws the screen
-    /// (`Region::Overlay`) and the body stays blank.
+    /// Only the bare welcome screen covers the host's whole layout. During
+    /// launch, keep its progress and any retry in the body beside the sidebar,
+    /// under any page picked from the activity bar.
     pub(crate) fn first_screen_body(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.hosted && self.first_screen_open() {
+        if self.activity_page_open() {
+            return None;
+        }
+        if self.hosted && self.first_screen_alone() {
             return Some(div().flex_1().into_any_element());
         }
         self.render_first_screen(cx)

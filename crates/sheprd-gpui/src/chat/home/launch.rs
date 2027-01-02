@@ -401,8 +401,17 @@ impl Job {
                 && view.select_worktree_host(&self.host, &self.target, cx)
                 && view.focus_kept_workspace(&workspace, cx)
             {
+                // A page picked meanwhile keeps the keyboard; the chat
+                // waits under it.
+                let page = view.activity_page_open().then(|| window.focused(cx));
                 view.show_browser_tab(tab, window, cx);
                 view.focus_chat_surface(&destination, cx);
+                if let Some(focus) = page {
+                    view.core_terminals.set_focus_wanted(None);
+                    if let Some(focus) = focus {
+                        window.focus(&focus, cx);
+                    }
+                }
             }
             return;
         }
@@ -901,13 +910,18 @@ impl Job {
 #[allow(clippy::unwrap_used)]
 impl SheprdWindow {
     /// The first screen's own start, in the chat `endpoint` names.
-    pub(in crate::chat) fn track_first_for_test(&mut self, endpoint: EndpointId, text: &str) {
+    pub(in crate::chat) fn track_first_for_test(
+        &mut self,
+        endpoint: EndpointId,
+        text: &str,
+        workspace: &str,
+    ) {
         self.chats.home.jobs.push(Job::first(
             self.endpoints[self.selected_endpoint].id.clone(),
             ConnectTarget::Local,
             Agent::Claude,
             text.to_owned(),
-            "made".into(),
+            workspace.to_owned(),
             endpoint,
         ));
     }

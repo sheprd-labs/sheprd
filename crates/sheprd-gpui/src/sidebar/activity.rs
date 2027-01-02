@@ -227,7 +227,7 @@ impl Activity {
 impl SheprdWindow {
     /// Whether the window leads with the bar.
     pub(crate) fn activity_bar_shown(&self) -> bool {
-        self.config.sidebar_style.activity_bar && !self.first_chat_alone()
+        self.config.sidebar_style.activity_bar
     }
 
     /// Whether the bar lists `panel`. A section turned off in the settings
@@ -276,6 +276,11 @@ impl SheprdWindow {
         self.activity_bar_leads()
             .then(|| self.activity_panel())
             .filter(|panel| *panel != ActivityPanel::Workspaces)
+    }
+
+    /// Whether a section or a mod's app has the window's body.
+    pub(crate) fn activity_page_open(&self) -> bool {
+        self.activity_section().is_some() || self.mod_app().is_some()
     }
 
     /// The left column's width: the bar alone beside a section, else the
@@ -371,7 +376,7 @@ impl SheprdWindow {
                 window.focus(&focus, cx);
             }
             Some(_) => self.focus_activity_section(window, cx),
-            None => {}
+            None => self.focus_first_screen(window, cx),
         }
         cx.notify();
     }
