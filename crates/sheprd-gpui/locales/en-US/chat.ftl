@@ -290,9 +290,11 @@ chat-edit-prompt = Edit in new chat
 chat-edit-opening = Opening draft with current files…
 chat-edit-unavailable = Reconnect and choose the prompt again.
 chat-agree = Agree and proceed
-chat-agree-button = 👍 Proceed
+chat-react = React to this reply
+chat-disagree = Disagree and stop
+chat-looking = I’m reviewing it, please wait
 chat-agent-reaction = Agent reacted { $emoji }
-chat-your-reaction = You agreed to proceed
+chat-your-reaction = You reacted { $emoji }
 
 # Copy buttons and what their flash says.
 chat-copy = Copy

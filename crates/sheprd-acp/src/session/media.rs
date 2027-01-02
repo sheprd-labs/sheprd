@@ -414,6 +414,7 @@ pub(crate) fn tail_snapshot(
         idle_sleep: transcript.idle_sleep,
         time_limit: transcript.time_limit,
         prompt_delivery_v1: transcript.prompt_delivery_v1,
+        can_react: transcript.can_react,
         runs_commands: transcript.runs_commands,
         private_commands: transcript.private_commands,
         checks_stale_through: transcript.checks_stale_through,

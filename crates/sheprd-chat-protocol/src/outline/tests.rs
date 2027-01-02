@@ -20,6 +20,19 @@ fn agent(id: u64, text: &str) -> Entry {
 }
 
 #[test]
+fn reaction_markup_does_not_replace_the_outline_summary() {
+    let rows = turns(&[
+        user(1, "Start"),
+        agent(2, "::react 👀"),
+        agent(3, "::react 👍\nReady."),
+        user(4, "More"),
+        agent(5, "::react 🔥"),
+    ]);
+    assert_eq!(rows[0].summary, "Ready.");
+    assert_eq!(rows[1].summary, "::react 🔥");
+}
+
+#[test]
 fn each_prompt_keeps_one_bounded_line_and_the_start_of_its_reply() {
     let long = "word ".repeat(400);
     let turns = turns(&[

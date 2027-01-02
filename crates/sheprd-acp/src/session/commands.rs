@@ -139,6 +139,12 @@ impl<R: FnMut(Update)> Session<R> {
         let lifted = self.begin_lift(&command, word);
         let (turn, theirs) = (self.turn, super::inbox::prompt_of(id, &command));
         let rejected = match command {
+            Command::React {
+                reaction,
+                cursor,
+                reply,
+                origin,
+            } => self.react(id, reaction, cursor, reply, origin),
             Command::BoundPrompt {
                 endpoint,
                 key,

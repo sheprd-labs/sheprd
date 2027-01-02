@@ -19,7 +19,8 @@ use sheprd_remote_control::control::shortcuts::{TextShortcut, TextShortcuts};
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(super) agreement: Option<EntryId>,
+    pub(super) reaction_target: Option<EntryId>,
+    pub(super) reaction_picker: Option<sheprd_chat_protocol::Cursor>,
     pub(crate) dismissed: Option<EntryId>,
     pub(crate) hidden_hints: Vec<String>,
     pub(super) draft: Option<Draft>,

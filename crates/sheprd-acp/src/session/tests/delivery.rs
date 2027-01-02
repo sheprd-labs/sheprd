@@ -1,6 +1,134 @@
 use super::*;
 use sheprd_chat_protocol::{DeliveryTarget, Device, Origin, Via};
 
+fn proposed(h: &mut Harness) -> Command {
+    let turn = prompt(h, 1, "Check");
+    h.agent_says("Proceed?");
+    h.respond(turn, json!({"stopReason": "end_turn"}));
+    Command::React {
+        reaction: sheprd_chat_protocol::reaction::ReplyReaction::Proceed,
+        cursor: h.session.cursor(),
+        reply: sheprd_chat_protocol::reaction::latest(h.transcript()).unwrap(),
+        origin: Origin::new(Device::Desktop, Via::Local),
+    }
+}
+
+#[test]
+fn reaction_delivers_only_the_selected_prompt() {
+    for choice in sheprd_chat_protocol::reaction::ReplyReaction::ALL {
+        let mut h = ready();
+        let mut command = proposed(&mut h);
+        let Command::React { reaction, .. } = &mut command else {
+            unreachable!()
+        };
+        *reaction = choice;
+        h.command(1, command);
+        assert_eq!(h.session.handled.back().unwrap().1, None);
+        let last = h
+            .transcript()
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.kind {
+                EntryKind::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            });
+        assert_eq!(last, Some(choice.prompt()));
+    }
+}
+
+#[test]
+fn agreement_cannot_follow_a_competing_turn_or_answer_its_permission() {
+    let mut h = ready();
+    let agreement = proposed(&mut h);
+    let turn = prompt(&mut h, 2, "Other work");
+    let permission = ask_permission(&mut h, 17);
+    h.command(1, agreement.clone());
+    assert_eq!(
+        h.session.handled.back().unwrap().1,
+        Some(Rejection::NotReady)
+    );
+    assert_eq!(h.transcript().permissions[0].id, permission);
+    assert!(h.transcript().queued.is_empty());
+    h.command(
+        2,
+        Command::Answer {
+            permission,
+            option: "deny".into(),
+        },
+    );
+    h.agent_says("Different proposal");
+    h.respond(turn, json!({"stopReason":"end_turn"}));
+    h.command(1, agreement);
+    assert_eq!(
+        h.session.handled.back().unwrap().1,
+        Some(Rejection::NotReady)
+    );
+    assert!(h.session.turn.is_none());
+    assert!(h.transcript().queued.is_empty());
+}
+
+#[test]
+fn agreement_requires_the_same_cursor_and_reply_and_resends_once() {
+    let mut h = ready();
+    let agreement = proposed(&mut h);
+    for field in 0..3 {
+        let mut stale = agreement.clone();
+        let Command::React { cursor, reply, .. } = &mut stale else {
+            unreachable!()
+        };
+        match field {
+            0 => cursor.epoch = Uuid::new_v4(),
+            1 => cursor.seq += 1,
+            _ => reply.0 += 1,
+        }
+        h.command(1, stale);
+        assert_eq!(
+            h.session.handled.back().unwrap().1,
+            Some(Rejection::NotReady)
+        );
+        assert!(h.session.turn.is_none());
+    }
+    let id = h.command(1, agreement.clone());
+    assert_eq!(h.session.handled.back().unwrap().1, None);
+    assert!(h.session.turn.is_some());
+    h.input(Input::Command {
+        conn: ConnId(2),
+        id,
+        command: agreement,
+    });
+    assert!(h.transcript().queued.is_empty());
+    assert_eq!(h.transcript().entries.iter().filter(|e| matches!(&e.kind, EntryKind::User {text,..} if text == sheprd_chat_protocol::reaction::AGREE)).count(), 1);
+}
+
+#[test]
+fn only_the_persons_reaction_lifts_a_reached_time_limit() {
+    let mut h = ready();
+    let mut reaction = proposed(&mut h);
+    h.command(
+        1,
+        Command::SetTimeLimit {
+            seconds: Some(3600),
+            loosen: true,
+        },
+    );
+    h.session
+        .tick(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    for person in [false, true] {
+        assert!(h.transcript().time_limit.unwrap().reached);
+        let at = h.session.cursor();
+        let Command::React { cursor, origin, .. } = &mut reaction else {
+            unreachable!()
+        };
+        *cursor = at;
+        origin.auto = !person;
+        h.command(1, reaction.clone());
+        let refused = (!person).then_some(Rejection::TimeLimit);
+        assert_eq!(h.session.handled.back().unwrap().1, refused);
+    }
+    assert_eq!(h.transcript().time_limit, None);
+}
+
 fn delivery(harness: &Harness) -> Command {
     let chat = harness.transcript();
     Command::DeliverPrompt {

@@ -181,7 +181,10 @@ impl Working {
             .iter()
             .rev()
             .take_while(|entry| !matches!(entry.kind, EntryKind::User { .. } | EntryKind::Turn(_)))
-            .find(|entry| !matches!(entry.kind, EntryKind::Notice { .. }));
+            .find(|entry| {
+                !matches!(entry.kind, EntryKind::Notice { .. })
+                    && !sheprd_chat_protocol::reaction::hidden(&entry.kind)
+            });
         let quiet =
             last_activity_ms.is_some_and(|at| now_ms.saturating_sub(at) >= QUIET_WRITING_MS);
         let poll = running

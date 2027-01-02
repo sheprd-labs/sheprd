@@ -298,7 +298,7 @@ pub(super) fn inline_tool(tool: &Tool, expanded: bool, inspected: bool) -> bool 
 impl crate::chat::chats::ChatPane {
     /// Personal commands stay in the conversation, even with agent calls folded.
     pub(super) fn shows_entry(&self, entry: &Entry) -> bool {
-        if self.updates.hides(entry.id) {
+        if self.updates.hides(entry.id) || sheprd_chat_protocol::reaction::hidden(&entry.kind) {
             return false;
         }
         match &entry.kind {

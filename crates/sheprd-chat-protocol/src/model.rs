@@ -68,6 +68,9 @@ pub struct Transcript {
     /// Accepts guarded delivery from a phone's outbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_delivery_v1: bool,
+    /// Accepts a reply-bound reaction via [`crate::Command::React`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_react: bool,
     /// Runs the person's commands without the agent ([`crate::Command::RunCommand`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs_commands: bool,

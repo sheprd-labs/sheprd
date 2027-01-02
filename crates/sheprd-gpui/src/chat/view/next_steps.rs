@@ -133,7 +133,7 @@ struct Shown {
 }
 
 impl ChatPane {
-    pub(super) fn can_agree(&self, id: EntryId) -> bool {
+    pub(super) fn can_react(&self, id: EntryId) -> bool {
         self.session.live()
             && !self.session.sending_prompt()
             && self.uploading == 0
@@ -144,7 +144,8 @@ impl ChatPane {
 
 impl SheprdWindow {
     fn shown_next_steps(&self, chat: &ChatPane, cx: &App) -> Option<Shown> {
-        if matches!(chat.menu, Some(Menu::Suggestions(_)))
+        if chat.session.pending_reaction().is_some()
+            || matches!(chat.menu, Some(Menu::Suggestions(_)))
             || !chat.attachments.is_empty()
             || chat.uploading > 0
             || super::autopilot::hides_chips(&chat.autopilot.phase())
@@ -426,7 +427,8 @@ impl SheprdWindow {
         ) else {
             return false;
         };
-        if offer.entry != entry
+        if chat.session.pending_reaction().is_some()
+            || offer.entry != entry
             || !chips.contains(chip)
             || !chat.attachments.is_empty()
             || chat
@@ -475,61 +477,18 @@ impl SheprdWindow {
                 }
             }
         }
-        self.send_chat_quick_reply(
-            pane_id,
-            entry,
-            &chip.text,
-            chip.shortcut.as_deref(),
-            live,
-            cx,
-        );
-        false
-    }
-
-    pub(super) fn agree_with_reply(
-        &mut self,
-        pane_id: &str,
-        entry: EntryId,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(chat) = self
-            .chats
-            .pane(pane_id)
-            .filter(|chat| chat.can_agree(entry))
-        else {
-            return;
-        };
-        let live = self.chat_recommendations(chat, cx);
-        self.send_chat_quick_reply(
-            pane_id,
-            entry,
-            sheprd_chat_protocol::reaction::AGREE,
-            None,
-            live,
-            cx,
-        );
-    }
-
-    fn send_chat_quick_reply(
-        &mut self,
-        pane_id: &str,
-        entry: EntryId,
-        text: &str,
-        shortcut: Option<&str>,
-        live: Recommendations,
-        cx: &mut Context<Self>,
-    ) {
+        let text = chip.text.as_str();
         let Some(pane) = self.chats.pane_mut(pane_id) else {
-            return;
+            return false;
         };
         if pane.uploading > 0 {
-            return;
+            return false;
         }
         pane.history.push(text, pane.session.transcript());
         let mut origin = pane.target.origin(cx);
         // The agent hears the order this use makes; the count itself is
         // saved only once the prompt went.
-        if let Some(id) = shortcut {
+        if let Some(id) = &chip.shortcut {
             origin.shortcuts = crate::text_shortcuts::Store::hints_after_use(cx, id);
         }
         let origin = Some(origin);
@@ -546,7 +505,7 @@ impl SheprdWindow {
                 crate::chat::autopilot::forget(&pane.chat_target);
                 pane.next.dismissed = Some(entry);
                 pane.next.hidden_hints = live.hints.into_iter().map(|hint| hint.key).collect();
-                if let Some(id) = shortcut {
+                if let Some(id) = &chip.shortcut {
                     crate::text_shortcuts::Store::record_use(cx, id);
                 }
                 None
@@ -554,6 +513,7 @@ impl SheprdWindow {
             Err(error) => Some(crate::i18n::Localize::localize(&error)),
         };
         cx.notify();
+        false
     }
 
     /// Runs `line`, one of `entry`'s suggestions, where the chat runs. The

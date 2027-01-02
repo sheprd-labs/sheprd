@@ -102,7 +102,8 @@ impl super::ChatPane {
         | Command::PromptOnce {
             origin: Some(origin),
             ..
-        } = &mut command
+        }
+        | Command::React { origin, .. } = &mut command
         {
             origin.space.clone_from(&self.space);
         }

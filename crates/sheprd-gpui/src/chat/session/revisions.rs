@@ -1,8 +1,9 @@
 //! Entry revisions and the origin of directives in each revision.
 
-use super::Session;
 use crate::chat::prepared::interactions::InteractionOrigin;
-use sheprd_chat_protocol::{Change, EntryId, EntryKind, Status};
+use crate::chat::session::{STREAMING, Session};
+use sheprd_chat_protocol::{Change, EntryId, EntryKind, ServerMessage, Status};
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub(super) struct EntryRevision {
@@ -20,6 +21,79 @@ impl EntryRevision {
 }
 
 impl Session {
+    pub(in crate::chat) fn take_reactions_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.reactions_dirty)
+    }
+
+    /// Once the opening line is settled, streaming the body cannot
+    /// change a badge. Check the text before applying the chunk.
+    pub(super) fn affects_reactions(&self, message: &ServerMessage) -> bool {
+        match message {
+            ServerMessage::Snapshot { .. }
+            | ServerMessage::DeltaSnapshot(_)
+            | ServerMessage::History { .. }
+            | ServerMessage::Outline { .. } => true,
+            ServerMessage::Change { change, .. } => match change {
+                Change::Append { id, .. } => {
+                    self.transcript
+                        .entry(*id)
+                        .is_some_and(|entry| match &entry.kind {
+                            EntryKind::Agent { text } => {
+                                sheprd_chat_protocol::reaction::opening_pending(text)
+                            }
+                            EntryKind::User { .. } => true,
+                            _ => false,
+                        })
+                }
+                Change::Push { entry } => {
+                    matches!(entry.kind, EntryKind::Agent { .. } | EntryKind::User { .. })
+                }
+                Change::Replace { .. } | Change::Truncate { .. } | Change::Brief { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Each entry with the revision it last changed at. A sub-agent's call
+    /// lists its steps, so it changes with the latest of them too. The agent
+    /// message a running turn still writes carries [`STREAMING`], so it is
+    /// prepared and measured again once the turn ends.
+    pub(crate) fn keys(&self) -> Vec<(EntryId, u64)> {
+        let revision = |id: &EntryId| self.revisions.get(id).map_or(0, |r| r.number);
+        let mut steps: HashMap<&str, u64> = HashMap::new();
+        for entry in &self.transcript.entries {
+            if let EntryKind::Tool(tool) = &entry.kind
+                && let Some(parent) = &tool.parent
+            {
+                let latest = steps.entry(parent).or_default();
+                *latest = (*latest).max(revision(&entry.id));
+            }
+        }
+        let mut keys: Vec<(EntryId, u64)> = self
+            .transcript
+            .entries
+            .iter()
+            .map(|entry| {
+                let own = revision(&entry.id);
+                let steps = match &entry.kind {
+                    EntryKind::Tool(tool) => steps.get(tool.call_id.as_str()).copied().unwrap_or(0),
+                    _ => 0,
+                };
+                (entry.id, own.max(steps))
+            })
+            .collect();
+        let writing = self.transcript.status == Status::Working;
+        if writing
+            && let Some(last) = self.transcript.entries.last()
+            && matches!(last.kind, EntryKind::Agent { .. })
+            && let Some((_, revision)) = keys.last_mut()
+        {
+            *revision |= STREAMING;
+        }
+        keys
+    }
+
     /// Cached, full-snapshot and paged entries have no revision yet.
     pub(crate) fn interaction_origin(&self, id: EntryId) -> InteractionOrigin {
         self.revisions

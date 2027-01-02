@@ -88,7 +88,9 @@ impl ChatPane {
         let entries = &self.session.transcript().entries;
         self.expanded
             .retain(|id| entries.binary_search_by_key(id, |entry| entry.id).is_ok());
-        let entries = &self.session.transcript().entries;
+        let dirty = self.session.take_reactions_dirty();
+        let transcript = self.session.transcript();
+        let entries = &transcript.entries;
         let redrawn = self.updates.sync(
             entries,
             &self.list_keys,
@@ -96,14 +98,23 @@ impl ChatPane {
             self.session.transcript().turn,
             &self.session.seen,
         );
-        let mut reactions = self.reactions.sync(entries);
-        // Agreement adds a footer even to plain bubbles. Remeasure both
+        let mut reactions = if history || dirty {
+            self.reactions.sync(entries, |id| {
+                self.session.outline().non_personal(transcript, id)
+            })
+        } else {
+            Vec::new()
+        };
+        // A reaction adds a footer even to plain bubbles. Remeasure both
         // rows when the action moves to a newer reply.
-        let agreement = sheprd_chat_protocol::reaction::latest(self.session.transcript());
-        if agreement != self.next.agreement {
-            reactions.extend(self.next.agreement);
-            reactions.extend(agreement);
-            self.next.agreement = agreement;
+        let reaction_target = sheprd_chat_protocol::reaction::latest(self.session.transcript());
+        if reaction_target != self.next.reaction_target {
+            reactions.extend(self.next.reaction_target);
+            reactions.extend(reaction_target);
+            self.next.reaction_target = reaction_target;
+        }
+        if self.next.reaction_picker != self.session.since() || reaction_target.is_none() {
+            self.next.reaction_picker = None;
         }
         // A list started over has measured no row yet.
         if !history {
