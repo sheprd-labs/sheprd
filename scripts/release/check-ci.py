@@ -27,8 +27,9 @@ REQUIRED_JOBS = frozenset({
     "Workflow Security", "Commit messages", "Source and script checks", "Format, lint, and test",
     *(f"Format, lint, and test ({runner}, {features})" for runner in
       ("macos-15", "ubuntu-24.04", "ubuntu-24.04-arm") for features in ("default", "all")),
-    *(f"Windows {task} (windows-2025, {features})" for task in ("check", "lint")
-      for features in ("default", "all")),
+    *(f"Windows lint (windows-2025, {features})" for features in ("default", "all")),
+    *(f"Windows check (windows-2025, {features}, {shard}/3)"
+      for features in ("default", "all") for shard in (1, 2, 3)),
     "Windows native GUI (windows-2025)",
     "Windows native performance (windows-2025)",
     *(f"Release ({target})" for target in

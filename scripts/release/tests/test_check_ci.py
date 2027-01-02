@@ -137,6 +137,12 @@ class CheckCi(unittest.TestCase):
                 if placeholder in names[0]:
                     values = re.search(rf"^        {dimension}: \[(.+)\]$", definition, re.M)[1].split(", ")
                     names = [name.replace(placeholder, value) for name in names for value in values]
+            # Only the Windows test jobs are split, and named, by shard.
+            shard = "${{ matrix.task == 'check' && format(', {0}/3', matrix.shard) || '' }}"
+            if shard in names[0]:
+                shards = re.search(r"^        shard: \[(.+)\]$", definition, re.M)[1].split(", ")
+                names = [name.replace(shard, suffix) for name in names for suffix in
+                         ([f", {n}/3" for n in shards] if name.startswith("Windows check") else [""])]
             if "${{ matrix.target }}" in names[0]:
                 names = [names[0].replace("${{ matrix.target }}", target)
                          for target in re.findall(r"^            target: (.+)$", definition, re.M)]
