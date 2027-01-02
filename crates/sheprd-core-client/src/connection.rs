@@ -37,6 +37,10 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 64 << 10;
 /// How long a call waits for its answer.
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a start may take. The core itself waits ten seconds for its
+/// holder before it says the holder did not answer, and that answer, not a
+/// timeout here, is what tells a stuck holder ([`Error::stalled_holder`]).
+const RUN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Calls waiting for answers at once.
 const MAX_IN_FLIGHT: usize = 64;
 /// Frames queued for the worker to write.
@@ -249,7 +253,8 @@ impl Core {
     }
 
     pub fn run(&self, run: &wire::Run<'_>) -> Result<Terminal> {
-        self.typed(Method::TerminalRun, run)
+        let answer = self.call_within(Method::TerminalRun, run, RUN_TIMEOUT)?;
+        parse(Method::TerminalRun, answer.result)
     }
 
     /// Pastes text into a terminal and presses Enter, as `hc send` does.
@@ -336,6 +341,15 @@ impl Core {
     }
 
     fn call(&self, method: Method, params: &impl Serialize) -> Result<Answer> {
+        self.call_within(method, params, CALL_TIMEOUT)
+    }
+
+    fn call_within(
+        &self,
+        method: Method,
+        params: &impl Serialize,
+        timeout: Duration,
+    ) -> Result<Answer> {
         if self.is_lost() {
             return Err(Error::Lost);
         }
@@ -357,7 +371,7 @@ impl Core {
             locked(&self.shared.pending).remove(&id);
             return Err(error);
         }
-        match answer.recv_timeout(CALL_TIMEOUT) {
+        match answer.recv_timeout(timeout) {
             Ok(reply) => Ok(reply),
             Err(RecvTimeoutError::Timeout) => {
                 locked(&self.shared.pending).remove(&id);

@@ -30,6 +30,12 @@ core-terminals-stale-title = Herdr 2 needs a restart
 core-terminals-stale-body = It was updated or rebuilt while it ran and cannot start new terminals. Run this on its computer, then try again; running programs keep running.
 # $reason is why the app's own restart failed, in English or from herdr-core.
 core-terminals-stale-restart-failed = It was updated or rebuilt while it ran, and Sheprd could not restart it: { $reason }. Run this, then try again; running programs keep running.
+# herdr-core stopped talking to the process that owns its terminals. The body
+# and the failed restart are followed by the command, as above.
+core-terminals-stalled-body = It stopped answering and cannot start new terminals. Run this on its computer, then try again; running programs keep running.
+core-terminals-stalled-restart-failed = It stopped answering, and Sheprd could not restart it: { $reason }. Run this, then try again; running programs keep running.
+core-terminals-stalled-restarted-title = Sheprd restarted Herdr 2
+core-terminals-stalled-restarted-body = It had stopped answering. Running programs kept running.
 core-terminals-exited = Exited with code { $code }
 core-terminals-ended = Ended
 # Shown over a terminal's last frame while the app reconnects to herdr-core.

@@ -94,6 +94,9 @@ pub enum StatusState {
 /// The refusal kind of a send to a program that waits on the user.
 pub const BLOCKED: &str = "blocked";
 
+/// The refusal kind of a start whose program did not run.
+pub const SPAWN_FAILED: &str = "spawn_failed";
+
 /// The refusal kind of a send whose `if` status no longer holds.
 pub const STATUS_MISMATCH: &str = "status_mismatch";
 

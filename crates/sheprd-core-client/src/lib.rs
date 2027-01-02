@@ -17,6 +17,7 @@ mod method;
 pub mod reply;
 pub mod sessions;
 pub mod spaces;
+pub mod stall;
 mod start;
 mod stream;
 mod wake;
