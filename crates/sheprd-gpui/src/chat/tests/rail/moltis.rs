@@ -161,8 +161,12 @@ fn stopping_a_child_preserves_sibling_progress_and_pending_approval(cx: &mut Tes
     );
     wait_until(|| {
         poll(&view, &program, cx);
-        cx.debug_bounds("chat-rail-stop-fg").is_none()
+        view.read_with(cx, |view, _| {
+            let session = &view.chats.pane("w1:p1").unwrap().session;
+            !session.stopping("fg") && !session.transcript().activity("fg").unwrap().is_running()
+        })
     });
+    assert!(cx.debug_bounds("chat-rail-stop-fg").is_none());
     assert!(cx.debug_bounds("chat-waiting").is_some());
     view.read_with(cx, |view, cx| {
         let pane = view.chats.pane("w1:p1").unwrap();
@@ -249,9 +253,17 @@ fn reconnecting_chat_does_not_offer_or_queue_a_stale_stop(cx: &mut TestAppContex
         cx.debug_bounds("chat-rail-stop-bg").is_none()
     });
     view.update(cx, |view, cx| {
+        let before = view.chats.pane("w1:p1").unwrap().error.clone();
         view.stop_chat_activity("w1:p1", "bg", cx);
         let pane = view.chats.pane_mut("w1:p1").unwrap();
         assert!(!pane.attached());
+        assert_eq!(pane.error, before);
+        assert!(
+            !pane
+                .session
+                .pending_commands()
+                .any(|command| matches!(command, Command::StopActivity { .. }))
+        );
         assert!(
             pane.session
                 .transcript()
@@ -290,3 +302,197 @@ fn read_only_running_table_cannot_stop_any_child(cx: &mut TestAppContext) {
 
 #[cfg(target_os = "linux")]
 mod capture;
+
+#[gpui::test]
+fn stop_is_immediate_and_one_per_child_until_rejected_or_finished(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let mut stream = attach_with(&view, &program, jobs(true), cx);
+    let point = cx.debug_bounds("chat-rail-stop-bg").unwrap().center();
+    cx.simulate_click(point, Modifiers::default());
+    let Some(ClientMessage::Command {
+        id,
+        command: Command::StopActivity { call_id },
+    }) = read(&mut stream)
+    else {
+        panic!("expected a stop");
+    };
+    assert_eq!(call_id, "bg");
+    view.update(cx, |view, cx| {
+        view.stop_chat_activity("w1:p1", "bg", cx);
+        let pane = view.chats.pane("w1:p1").unwrap();
+        assert_eq!(
+            pane.session
+                .pending_commands()
+                .filter(|c| matches!(c, Command::StopActivity { .. }))
+                .count(),
+            1
+        );
+        let state = view.chat_mod_state(pane, now_ms(), cx);
+        let bg = state
+            .subagents
+            .iter()
+            .find(|item| item.call_id == "bg")
+            .unwrap();
+        assert_eq!(bg.detail.as_deref(), Some("Stopping…"));
+        assert!(!bg.stoppable);
+    });
+    poll(&view, &program, cx);
+    assert!(cx.debug_bounds("chat-rail-stop-bg").is_none());
+    assert!(cx.debug_bounds("chat-rail-stop-fg").is_some());
+    send(
+        &mut stream,
+        &ServerMessage::Ack {
+            id,
+            rejected: Some(sheprd_chat_protocol::Rejection::UnknownActivity),
+        },
+    );
+    wait_until(|| {
+        poll(&view, &program, cx);
+        cx.debug_bounds("chat-rail-stop-bg").is_some()
+    });
+    view.update(cx, |view, cx| view.stop_chat_activity("w1:p1", "bg", cx));
+    let Some(ClientMessage::Command { id, .. }) = read(&mut stream) else {
+        panic!("expected a retry");
+    };
+    view.update(cx, |view, _| {
+        let pane = view.chats.pane_mut("w1:p1").unwrap();
+        pane.session
+            .receive(ServerMessage::Ack { id, rejected: None })
+            .unwrap();
+        assert!(pane.session.stopping("bg"), "ack only confirms forwarding");
+        pane.session.begin();
+        assert!(!pane.session.stopping("bg"));
+    });
+}
+
+fn replacement() -> ServerMessage {
+    let mut message = jobs(false);
+    if let ServerMessage::Snapshot { cursor: at, .. } = &mut message {
+        *at = cursor(2, 0);
+    }
+    message
+}
+
+#[gpui::test]
+fn native_stop_click_does_not_cross_an_epoch(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let _stream = attach_with(&view, &program, jobs(false), cx);
+    let point = cx.debug_bounds("chat-rail-stop-bg").unwrap().center();
+    cx.simulate_mouse_down(point, gpui::MouseButton::Left, Modifiers::default());
+    view.update(cx, |view, _| {
+        view.chats
+            .pane_mut("w1:p1")
+            .unwrap()
+            .session
+            .receive(replacement())
+            .unwrap();
+    });
+    cx.simulate_mouse_up(point, gpui::MouseButton::Left, Modifiers::default());
+    view.read_with(cx, |view, _| {
+        let session = &view.chats.pane("w1:p1").unwrap().session;
+        assert!(
+            !session
+                .pending_commands()
+                .any(|cmd| matches!(cmd, Command::StopActivity { .. }))
+        );
+    });
+}
+
+#[gpui::test]
+fn queued_luau_stop_cannot_reach_a_replacement_with_the_same_call_id(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().join("stop-rail");
+    std::fs::create_dir_all(&custom).unwrap();
+    std::fs::write(
+        custom.join("mod.toml"),
+        "name = 'stop-rail'\napi = 1\nplaces = ['chat_rail']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        custom.join("main.luau"),
+        r#"
+        local ui = require('@sheprd/ui')
+        return sheprd.mod {
+            watch = { 'chat' },
+            init = function() return {} end,
+            update = function(state, msg) return state, { sheprd.chat_stop('bg') } end,
+            view = function() return ui.text('stop rail') end,
+        }"#,
+    )
+    .unwrap();
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    view.update(cx, |view, _| {
+        view.mods = crate::mods::Mods::in_dir(dir.path().to_path_buf());
+        view.config.chat.rail = crate::config::ChatRailMode::Mod("stop-rail".into());
+    });
+    let program = Program::new();
+    let _stream = attach_with(&view, &program, jobs(false), cx);
+    let pane = "w1:p1";
+    view.update(cx, |view, cx| {
+        assert!(view.mods.chat_rail.tree_binding(pane).is_some());
+        view.send_to_chat_rail(pane, sheprd_mods::Data::from("stop"), cx);
+        view.chats
+            .pane_mut(pane)
+            .unwrap()
+            .session
+            .receive(replacement())
+            .unwrap();
+    });
+    wait_until(|| {
+        poll(&view, &program, cx);
+        view.read_with(cx, |view, _| {
+            let chat = view.chats.pane(pane).unwrap();
+            assert!(!chat.session.stopping("bg"));
+            view.mods.chat_rail.answered(pane)
+                && view.mods.chat_rail.tree_binding(pane) == chat.activity_binding()
+        })
+    });
+    view.update(cx, |view, cx| {
+        view.send_to_chat_rail(pane, sheprd_mods::Data::from("stop"), cx)
+    });
+    wait_until(|| {
+        poll(&view, &program, cx);
+        view.read_with(cx, |view, _| {
+            view.chats.pane(pane).unwrap().session.stopping("bg")
+        })
+    });
+}
+
+#[gpui::test]
+fn hidden_work_of_each_kind_keeps_the_table_available(cx: &mut TestAppContext) {
+    let (view, _peer, cx) = open(cx, ConnectTarget::Local);
+    let program = Program::new();
+    let work = vec![
+        activity("a", ActivityKind::Subagent, true),
+        activity("s", ActivityKind::Shell, true),
+        activity("m", ActivityKind::Monitor, true),
+        activity("t", ActivityKind::Other, true),
+    ];
+    let _stream = attach_with(&view, &program, snapshot(work, false), cx);
+    for (section, selector) in [
+        ("shells", "chat-rail-stop-s"),
+        ("monitors", "chat-rail-stop-m"),
+        ("tasks", "chat-rail-stop-t"),
+        ("subagents", "chat-rail-stop-a"),
+    ] {
+        view.update(cx, |view, _| {
+            view.chat_rail_hidden = vec![section.into()];
+            // Start each case fully closed, independent of the previous animation.
+            view.chats
+                .pane_mut("w1:p1")
+                .unwrap()
+                .running
+                .set(false, crate::motion::now(), true);
+        });
+        poll(&view, &program, cx);
+        assert!(cx.debug_bounds(selector).is_none());
+        let point = cx.debug_bounds("chat-running").unwrap().center();
+        cx.simulate_click(point, Modifiers::default());
+        wait_until(|| {
+            poll(&view, &program, cx);
+            cx.debug_bounds(selector).is_some()
+        });
+    }
+}

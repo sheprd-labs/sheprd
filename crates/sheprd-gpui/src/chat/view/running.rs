@@ -34,18 +34,10 @@ fn summary(transcript: &Transcript) -> Option<String> {
 /// Keep each row tied to its activity, even as newly finished jobs change
 /// the order. The launching tool can finish before a background job does.
 fn rows(transcript: &Transcript) -> Vec<&Activity> {
-    let mut ended: Vec<&Activity> = transcript
-        .activities
-        .iter()
-        .filter(|activity| !activity.is_running())
-        .collect();
-    ended.sort_by_key(|activity| std::cmp::Reverse(activity.finished_ms));
-    transcript
-        .activities
-        .iter()
-        .filter(|activity| activity.is_running())
-        .chain(ended)
-        .collect()
+    let group = super::rail::activity::Group::ordered(transcript.activities.iter());
+    let mut rows = group.running;
+    rows.extend(group.ended);
+    rows
 }
 
 /// The word for how an activity stands, and the color it is shown in.
@@ -190,9 +182,14 @@ impl SheprdWindow {
         let visible = activities.len().min(ROWS);
         let full = line * (visible as f32 + 1.) + 6.;
         let header = |label: String| div().text_color(rgb(theme.muted)).child(label);
-        let status = px(64.);
+        let status = px(size * 6.5);
         let rows = activities.into_iter().enumerate().map(|(index, row)| {
-            let (word, color) = outcome(row.state, &look);
+            let stopping = chat.session.stopping(&row.call_id);
+            let (word, color) = if stopping {
+                (fl!("chat-running-stopping"), theme.muted)
+            } else {
+                outcome(row.state, &look)
+            };
             div()
                 .debug_selector(move || format!("chat-running-row-{index}"))
                 .flex()
@@ -220,7 +217,7 @@ impl SheprdWindow {
                                 .text_color(rgb(theme.foreground))
                                 .child(crate::notifications::safe_text(&row.label, 200)),
                         )
-                        .children(row.detail.as_ref().map(|detail| {
+                        .children(row.detail.as_ref().filter(|_| !stopping).map(|detail| {
                             let detail = crate::notifications::safe_text(detail, 200);
                             div()
                                 .flex_1()

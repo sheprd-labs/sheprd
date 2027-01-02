@@ -79,14 +79,10 @@ pub(super) fn show_tool_card(
 
 /// Polls the window's chats, connecting them to `program`.
 pub(super) fn poll(view: &Entity<SheprdWindow>, program: &Program, cx: &mut VisualTestContext) {
-    poll_path(view, program.path.clone(), cx);
-}
-
-pub(super) fn poll_path(view: &Entity<SheprdWindow>, path: PathBuf, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.poll_chats_with(
-                &mut |_, since, resend| Link::start(path.clone(), since, resend),
+                &mut |_, since, resend| Link::start(program.path.clone(), since, resend),
                 window,
                 cx,
             );

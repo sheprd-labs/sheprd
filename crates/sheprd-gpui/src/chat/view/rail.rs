@@ -152,12 +152,20 @@ impl SheprdWindow {
         self.chat_rail_shown(chat, fits(bounds))
     }
 
-    // A rail tab can cover the activity sections. Keep the running row
-    // interactive while it does, or if sub-agents were hidden in Sections.
+    // Custom rails can render arbitrary content, so only native Context
+    // sections can guarantee access to every running activity.
     pub(super) fn chat_rail_shows_activity(&self, chat: &ChatPane) -> bool {
-        chat.rail_state.tabs.front == crate::chat::rail_tabs::Front::Context
-            && (!is_hidden(&self.chat_rail_hidden, section_key(RailSection::Subagents))
-                || chat.session.transcript().running().subagents == 0)
+        if self.chat_rail_uses_luau()
+            || chat.rail_state.tabs.front != crate::chat::rail_tabs::Front::Context
+        {
+            return false;
+        }
+        let hidden = &self.chat_rail_hidden;
+        hidden.is_empty()
+            || chat.session.transcript().activities.iter().all(|item| {
+                !item.is_running()
+                    || !is_hidden(hidden, section_key(activity::section_for(item.kind)))
+            })
     }
 
     fn chat_rail_shown(&self, chat: &ChatPane, fits: bool) -> bool {

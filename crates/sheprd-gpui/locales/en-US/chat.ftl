@@ -457,6 +457,7 @@ chat-running-running = Running
 chat-running-done = Done
 chat-running-failed = Failed
 chat-running-stopped = Stopped
+chat-running-stopping = Stopping…
 
 # The agent's settings menu in the chat header.
 chat-settings-search = Search…

@@ -14,12 +14,23 @@ use crate::{
     notifications::safe_text,
 };
 use gpui::{prelude::*, *};
-use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, EntryKind, Status, Transcript};
+use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, EntryKind, Transcript};
 use sheprd_client::protocol::AgentStatus;
+
+/// Native and custom rails must agree while the agent is still stopping.
+pub(crate) fn detail(activity: &Activity, chat: &ChatPane) -> Option<String> {
+    if !activity.is_running() {
+        return ended_detail(activity);
+    }
+    if chat.session.stopping(&activity.call_id) {
+        return Some(fl!("chat-running-stopping"));
+    }
+    running_detail(activity, chat.session.transcript())
+}
 
 /// What a running activity does now, as it says, or for a shell that waits
 /// on something, such as a loop over `gh pr checks`, what it waits for.
-pub(crate) fn running_detail(activity: &Activity, transcript: &Transcript) -> Option<String> {
+pub(super) fn running_detail(activity: &Activity, transcript: &Transcript) -> Option<String> {
     match &activity.detail {
         Some(detail) => Some(safe_text(detail, 200)),
         None if activity.kind == ActivityKind::Shell => {
@@ -43,7 +54,7 @@ pub(crate) fn running_detail(activity: &Activity, transcript: &Transcript) -> Op
 
 /// The worker can report a final summary, such as the number of tools a
 /// child used or why it stopped. Keep that in the folded history.
-pub(crate) fn ended_detail(activity: &Activity) -> Option<String> {
+fn ended_detail(activity: &Activity) -> Option<String> {
     if activity.kind != ActivityKind::Subagent {
         return None;
     }
@@ -65,20 +76,29 @@ pub(crate) struct Group<'a> {
     pub(crate) running: Vec<&'a Activity>,
 }
 
+pub(super) fn section_for(kind: ActivityKind) -> RailSection {
+    match kind {
+        ActivityKind::Subagent => RailSection::Subagents,
+        ActivityKind::Other => RailSection::Tasks,
+        ActivityKind::Shell => RailSection::Shells,
+        ActivityKind::Monitor => RailSection::Monitors,
+    }
+}
+
 impl<'a> Group<'a> {
     /// `section`'s share of `transcript`.
     pub(crate) fn of(transcript: &'a Transcript, section: RailSection) -> Self {
-        let mine = |activity: &&Activity| match activity.kind {
-            ActivityKind::Subagent => section == RailSection::Subagents,
-            ActivityKind::Other => section == RailSection::Tasks,
-            ActivityKind::Shell => section == RailSection::Shells,
-            ActivityKind::Monitor => section == RailSection::Monitors,
-        };
-        let (running, mut ended): (Vec<_>, Vec<_>) = transcript
-            .activities
-            .iter()
-            .filter(mine)
-            .partition(|activity| activity.is_running());
+        Self::ordered(
+            transcript
+                .activities
+                .iter()
+                .filter(|a| section_for(a.kind) == section),
+        )
+    }
+
+    pub(in crate::chat::view) fn ordered(activities: impl Iterator<Item = &'a Activity>) -> Self {
+        let (running, mut ended): (Vec<_>, Vec<_>) =
+            activities.partition(|activity| activity.is_running());
         ended.sort_by_key(|activity| std::cmp::Reverse(activity.finished_ms));
         Self { ended, running }
     }
@@ -104,28 +124,6 @@ pub(crate) fn elapsed(activity: &Activity, now_ms: u64) -> String {
             .unwrap_or(now_ms)
             .saturating_sub(activity.started_ms),
     )
-}
-
-impl ChatPane {
-    /// On cursor resume the greeting arrives before missed changes. A job
-    /// that finished while disconnected may still look live until catch-up.
-    pub(crate) fn activity_epoch(&self) -> Option<uuid::Uuid> {
-        if !self.attached() || !self.session.catch_up.current() {
-            return None;
-        }
-        self.session.since().map(|cursor| cursor.epoch)
-    }
-
-    /// A cached row may outlive its worker. Never queue a new stop from
-    /// a reconnecting or exited chat, even if it used to be stoppable.
-    pub(crate) fn can_stop_activity(&self, activity: &Activity) -> bool {
-        let transcript = self.session.transcript();
-        self.activity_epoch().is_some()
-            && !transcript.read_only
-            && matches!(transcript.status, Status::Idle | Status::Working)
-            && activity.is_running()
-            && activity.stoppable
-    }
 }
 
 impl SheprdWindow {
@@ -241,7 +239,9 @@ impl SheprdWindow {
             .hover(move |row| row.bg(rgb(active)))
             .when(activity.kind == ActivityKind::Subagent, |row| {
                 let mut hint = safe_text(&activity.label, 200);
-                if let Some(detail) = &activity.detail {
+                if let Some(detail) = &activity.detail
+                    && !chat.session.stopping(&activity.call_id)
+                {
                     hint.push('\n');
                     hint.push_str(&safe_text(detail, 200));
                 }
@@ -298,7 +298,9 @@ impl SheprdWindow {
         let small = self.chat_small_text();
         // The section count, live mark and progress already say the child
         // is running. Keep room to distinguish tasks with the same prefix.
+        let stopping = chat.session.stopping(&activity.call_id);
         let status = match activity.kind {
+            _ if stopping => None,
             ActivityKind::Subagent if activity.detail.is_some() => None,
             ActivityKind::Subagent => Some(fl!("chat-rail-status-working")),
             ActivityKind::Monitor => Some(fl!("chat-rail-status-watching")),
@@ -308,7 +310,7 @@ impl SheprdWindow {
             .can_stop_activity(activity)
             .then(|| self.chat_rail_stop(chat, activity, cx));
         let elapsed_text = elapsed(activity, now_ms);
-        let detail = running_detail(activity, chat.session.transcript());
+        let detail = detail(activity, chat);
         let subtext = match (
             !elapsed_text.is_empty() && elapsed_text != "0s",
             detail.filter(|text| !text.is_empty()),

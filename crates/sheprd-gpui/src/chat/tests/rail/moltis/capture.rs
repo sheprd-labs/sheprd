@@ -147,7 +147,8 @@ fn isolated_activity_window() {
                     let path = dir.join(format!("{name}{suffix}.png"));
                     cx.background_executor()
                         .spawn(async move { crate::test_capture::capture(TITLE, path) })
-                        .await;
+                        .await
+                        .expect("capture Lumen activity window");
                 }
                 cx.update(|cx| cx.quit());
             })

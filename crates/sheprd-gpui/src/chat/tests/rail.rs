@@ -186,6 +186,12 @@ fn a_custom_luau_chat_rail_mod_replaces_the_rail(cx: &mut TestAppContext) {
     let _stream = attach_with(&view, &program, snapshot(work, false), cx);
     assert!(cx.debug_bounds("chat-rail").is_some());
     assert!(cx.debug_bounds("custom-rail-marker").is_some());
+    let row = cx.debug_bounds("chat-running").unwrap();
+    cx.simulate_click(row.center(), Modifiers::default());
+    wait_until(|| {
+        poll(&view, &program, cx);
+        cx.debug_bounds("chat-running-table").is_some()
+    });
 
     // Disabling that custom mod stops its worker and falls back to classic.
     view.update(cx, |window, _| {

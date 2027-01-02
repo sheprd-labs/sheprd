@@ -1,6 +1,7 @@
 //! The chats a window attaches to: one per chat pane of its daemon, each
 //! with its connection, retries, and the view state drawn from it.
 
+mod activity;
 mod arrival;
 mod cache_sync;
 mod children;
@@ -26,6 +27,7 @@ mod space_left;
 mod tab_source;
 mod view_sync;
 
+pub(crate) use activity::ActivityBinding;
 pub(crate) use arrival::{Arrival, Stage, Step};
 pub(crate) use connect::connect;
 use history::HISTORY_PAGE_LIMIT;
@@ -125,6 +127,7 @@ pub(crate) struct ChatPane {
     pub(crate) history: sheprd_chat_protocol::assist::History,
     /// Bumped for each connection, so nothing of an earlier one is applied.
     generation: u64,
+    instance: uuid::Uuid,
     /// How the list follows a streaming reply.
     pub(crate) glide: super::glide::Glide,
     link: Option<(u64, Link)>,
@@ -340,6 +343,7 @@ impl ChatPane {
             failures: 0,
             thumb: Default::default(),
             generation: 0,
+            instance: uuid::Uuid::new_v4(),
             glide,
             history: Default::default(),
             link: None,

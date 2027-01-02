@@ -80,6 +80,7 @@ fn a_subagent_runs_from_its_call_to_its_result_and_keeps_its_steps() {
         4_000,
     );
     let activity = transcript.activity("task").unwrap();
+    assert_eq!(activity.detail, None);
     assert_eq!(activity.state, ActivityState::Finished);
     assert_eq!(activity.finished_ms, Some(4_000));
     assert_eq!(activity.started_ms, 1_000);
@@ -243,7 +244,17 @@ fn steps_past_the_cap_are_named_on_their_subagent() {
     let progress = ended("task", "in_progress", &Tag::activity(progress));
     tagged(&mut projector, &mut transcript, progress, 1_500);
     assert_eq!(hidden(&transcript), latest);
-    let end = subagent(ActivityState::Finished);
+    let mut interrupted = transcript.clone();
+    for change in kill_all(&transcript, 1_600) {
+        interrupted.apply(&change).unwrap();
+    }
+    let killed = interrupted.activity("task").unwrap();
+    assert_eq!(killed.state, ActivityState::Killed);
+    assert_eq!(killed.detail, None);
+    let end = Tag::activity(Report {
+        detail: Some("Completed".into()),
+        ..Report::new(ActivityKind::Subagent, ActivityState::Finished)
+    });
     tagged(
         &mut projector,
         &mut transcript,
@@ -251,6 +262,10 @@ fn steps_past_the_cap_are_named_on_their_subagent() {
         2_000,
     );
     assert!(hidden(&transcript).is_empty());
+    assert_eq!(
+        transcript.activity("task").unwrap().detail.as_deref(),
+        Some("Completed")
+    );
 }
 
 #[test]

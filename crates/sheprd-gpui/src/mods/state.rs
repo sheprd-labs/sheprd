@@ -11,7 +11,7 @@ use crate::{
         chats::ChatPane,
         rail_folds::RailSection,
         view::rail::{
-            activity::{Group, elapsed, ended_detail, running_detail},
+            activity::{Group, detail, elapsed},
             short_path,
         },
     },
@@ -426,17 +426,12 @@ fn more_label(count: usize) -> String {
 }
 
 fn chat_activity(activity: &Activity, chat: &ChatPane, now_ms: u64) -> ChatActivity {
-    let transcript = chat.session.transcript();
     let label = safe_text(&activity.label, 200);
     let stop_label = fl!("chat-rail-stop", what = label.as_str());
     ChatActivity {
         call_id: activity.call_id.clone(),
         label,
-        detail: if activity.is_running() {
-            running_detail(activity, transcript)
-        } else {
-            ended_detail(activity)
-        },
+        detail: detail(activity, chat),
         state: match activity.state {
             ActivityState::Running => ChatActivityState::Running,
             ActivityState::Finished => ChatActivityState::Finished,

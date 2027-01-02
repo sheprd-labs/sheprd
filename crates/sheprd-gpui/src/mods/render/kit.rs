@@ -30,6 +30,7 @@ pub(super) struct Origin {
     name: String,
     pane: Option<String>,
     component: Option<super::ComponentKey>,
+    binding: Option<crate::chat::chats::ActivityBinding>,
 }
 
 impl Origin {
@@ -40,8 +41,27 @@ impl Origin {
         window: &mut Window,
         cx: &mut Context<SheprdWindow>,
     ) {
+        self.invoke(view, &Action::Message(msg), window, cx);
+    }
+
+    pub(super) fn invoke(
+        &self,
+        view: &mut SheprdWindow,
+        action: &Action,
+        window: &mut Window,
+        cx: &mut Context<SheprdWindow>,
+    ) {
+        // A queued click can outlive both the rendered tree and its chat.
+        if self.name == super::CHAT_RAIL_TARGET
+            && let Some(pane) = self.pane.as_deref()
+            && (view.mods.chat_rail.tree_binding(pane) != self.binding
+                || (matches!(action, Action::ChatStop(_))
+                    && !view.rail_stop_is_current(pane, self.binding)))
+        {
+            return;
+        }
         let target = (self.name.as_str(), self.pane.as_deref(), self.component);
-        view.painted_action(target, &Action::Message(msg), window, cx);
+        view.painted_action(target, action, window, cx);
     }
 
     /// Whether what is drawn now answers every message sent so far.
@@ -70,6 +90,9 @@ impl Painter<'_> {
             name: self.name.to_owned(),
             pane: self.pane.map(str::to_owned),
             component: self.component,
+            binding: self
+                .pane
+                .and_then(|pane| self.view.mods.chat_rail.tree_binding(pane)),
         }
     }
 

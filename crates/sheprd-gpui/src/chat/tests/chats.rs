@@ -469,6 +469,15 @@ fn a_chat_in_the_background_dates_messages_again_after_a_reconnect() {
 
 #[test]
 fn offscreen_moltis_child_completion_survives_resume_without_restarting_it() {
+    resume_child(false);
+}
+
+#[test]
+fn offscreen_moltis_child_completed_while_disconnected_never_offers_stop() {
+    resume_child(true);
+}
+
+fn resume_child(completed_while_away: bool) {
     use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState};
     let mut harness = Harness::new();
     harness.reconcile(vec![target("p1", A)]);
@@ -527,8 +536,14 @@ fn offscreen_moltis_child_completion_survives_resume_without_restarting_it() {
     else {
         panic!("expected a catch-up request");
     };
-    send(&mut stream, &ServerMessage::Ack { id, rejected: None });
-    harness.poll_until(|chats| chats.pane("p1").unwrap().can_stop_activity(&job));
+    let ack = ServerMessage::Ack { id, rejected: None };
+    if !completed_while_away {
+        send(&mut stream, &ack);
+        wait_until(|| {
+            harness.chats.poll(harness.now, |_| false);
+            harness.chats.pane("p1").unwrap().can_stop_activity(&job)
+        });
+    }
     job.state = ActivityState::Failed;
     job.stoppable = false;
     job.detail = Some("Interrupted".into());
@@ -543,6 +558,17 @@ fn offscreen_moltis_child_completion_survives_resume_without_restarting_it() {
         ),
     );
     hidden_until(&mut harness, cursor(1, 2), true);
+    if completed_while_away {
+        assert!(!harness.chats.pane("p1").unwrap().session.catch_up.current());
+        send(&mut stream, &ack);
+        wait_until(|| {
+            harness.chats.poll(harness.now, |_| false);
+            let pane = harness.chats.pane("p1").unwrap();
+            let child = pane.session.transcript().activity("background").unwrap();
+            assert!(!pane.can_stop_activity(child));
+            pane.session.catch_up.current()
+        });
+    }
     let pane = harness.chats.pane("p1").unwrap();
     assert_eq!(
         pane.stream_priority(),

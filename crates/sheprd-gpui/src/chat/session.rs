@@ -40,7 +40,7 @@ const MEDIA_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 struct Pending {
     command: Command,
     id: CommandId,
-    /// The provider and its approvals belong to this connection.
+    /// Provider-bound commands and Stop requests must never be replayed.
     bound: bool,
     /// Greeted connections it went out on.
     sends: u8,
@@ -94,6 +94,10 @@ pub(crate) struct Session {
     /// The prompts before the first entry held.
     outline: super::outline::Outline,
     pending: Vec<Pending>,
+    // A successful Ack only confirms forwarding. Keep showing Stopping
+    // until the agent reports the outcome, at most one entry per live job.
+    stopping: HashMap<String, CommandId>,
+    stop_revision: u64,
     // Connection preferences must never enter the reconnect resend queue.
     pods: bool,
     idle: idle::Idle,
@@ -139,6 +143,7 @@ impl Session {
     /// A new connection: it must greet before anything else counts.
     pub(crate) fn begin(&mut self) {
         self.welcomed = false;
+        self.stopping.clear();
         self.catch_up = Default::default();
         self.pods = false;
         self.idle.begin();
@@ -193,6 +198,7 @@ impl Session {
     /// asks for a snapshot; the transcript stays on screen meanwhile.
     pub(crate) fn lost(&mut self, error: &Error) {
         self.welcomed = false;
+        self.stopping.clear();
         self.in_flight_media.clear();
         self.media_backoff_until = None;
         if matches!(self.history_state, HistoryState::Loading(_)) {
@@ -532,7 +538,15 @@ impl Session {
         let started = |turn: Option<sheprd_chat_protocol::Turn>| turn.map(|turn| turn.started_ms);
         let previous = started(self.transcript.turn);
         let epoch = self.cursor.map(|cursor| cursor.epoch);
+        let refresh_stops = !self.stopping.is_empty()
+            && matches!(
+                &message,
+                ServerMessage::Snapshot { .. } | ServerMessage::DeltaSnapshot(_)
+            );
         let changed = self.apply(message)?;
+        if refresh_stops {
+            self.refresh_stops(epoch);
+        }
         if changed {
             // A live turn starts just after its prompt. Reading this once
             // avoids attributing changes to later steering or imported history.
@@ -734,6 +748,11 @@ impl Session {
                         self.outline.keep(&self.transcript, *before);
                     }
                     self.transcript.apply(&change).map_err(Error::Apply)?;
+                    if let Change::Activity { activity } = &change
+                        && !activity.is_running()
+                    {
+                        self.stopping.remove(&activity.call_id);
+                    }
                     if matches!(change, Change::Truncate { .. })
                         && self.transcript.truncated
                         && self.history_state == HistoryState::Complete
@@ -847,6 +866,13 @@ impl Session {
                     }
                     if rejected.is_none() && is_prompt(&pending.command) {
                         self.conversation_started = true;
+                    }
+                    if rejected.is_some()
+                        && let Command::StopActivity { call_id } = &pending.command
+                        && self.stopping.get(call_id) == Some(&id)
+                    {
+                        self.stopping.remove(call_id);
+                        self.stop_revision += 1;
                     }
                     edit = matches!(pending.command, Command::EditQueued { .. });
                     mode_changed =

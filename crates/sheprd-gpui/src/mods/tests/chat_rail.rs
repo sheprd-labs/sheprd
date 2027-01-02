@@ -359,7 +359,8 @@ fn offer_stamped_skips_rebuilding_unchanged_visible_panes() {
     let mut host = ChatRailHost::default();
     host.sync(Some(RailSource::Builtin));
     let stamp = PaneStamp {
-        live_epoch: None,
+        binding: None,
+        stop_revision: 0,
         changes: (1, 2),
         changed_len: 0,
         tick_sec: 0,

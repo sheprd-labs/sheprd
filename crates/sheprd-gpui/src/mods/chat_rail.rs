@@ -7,6 +7,7 @@
 //! independent fold/toggle state while mod authors write a plain
 //! `sheprd.mod { watch = { "chat" }, ... }`.
 
+use crate::chat::chats::ActivityBinding;
 use sheprd_mods::{
     Chat, Data, Effect, Error, Limits, LogLine, Mod, Node, Place, Sources, Stamp, State,
 };
@@ -56,16 +57,27 @@ pub(crate) enum RailEffect {
 #[derive(Default)]
 pub(crate) struct RailPolled {
     pub(crate) changed: bool,
-    pub(crate) effects: Vec<(String, RailEffect)>,
+    pub(crate) effects: Vec<(String, Option<ActivityBinding>, RailEffect)>,
 }
 
 /// One pane's latest snapshot and its generation counter.
-type PaneOffer = HashMap<String, (u64, Arc<Chat>)>;
+#[derive(Clone)]
+struct Offer {
+    revision: u64,
+    chat: Arc<Chat>,
+    binding: Option<ActivityBinding>,
+}
+
+#[derive(PartialEq)]
+struct RailTree {
+    binding: Option<ActivityBinding>,
+    node: Option<Node>,
+}
 
 /// Pane snapshots for currently visible chats, plus the set of all still-open
 /// chat panes whose VMs stay warm in the bounded LRU cache when off-screen.
 struct PaneSync {
-    visible: PaneOffer,
+    visible: HashMap<String, Offer>,
     live: HashSet<String>,
 }
 
@@ -75,7 +87,7 @@ struct Inbox {
     /// Panes that left `live` since the worker last drained the inbox, kept
     /// separately so an immediate reopen cannot overwrite the close.
     closed: HashSet<String>,
-    messages: VecDeque<(String, Data)>,
+    messages: VecDeque<(String, Option<ActivityBinding>, Data)>,
     reload: bool,
     stopped: bool,
 }
@@ -85,7 +97,7 @@ struct Inbox {
 struct Drawn {
     generation: u64,
     heard: u64,
-    tree: Option<Node>,
+    tree: RailTree,
 }
 
 #[derive(Default)]
@@ -101,7 +113,7 @@ struct Outbox {
     /// clears it, so a broken save stays visible while the old mod runs on.
     load_error: Option<Option<Error>>,
     log: Vec<LogLine>,
-    effects: Vec<(String, RailEffect)>,
+    effects: Vec<(String, Option<ActivityBinding>, RailEffect)>,
 }
 
 struct Link {
@@ -147,12 +159,17 @@ impl RailHandle {
         self.link.wake.notify_one();
     }
 
-    fn send(&self, pane_id: String, msg: Data) -> Result<(), super::Error> {
+    fn send(
+        &self,
+        pane_id: String,
+        binding: Option<ActivityBinding>,
+        msg: Data,
+    ) -> Result<(), super::Error> {
         let mut inbox = lock(&self.link.inbox);
         if inbox.messages.len() == MAX_MESSAGES {
             return Err(super::Error::Busy("chat-rail".to_owned()));
         }
-        inbox.messages.push_back((pane_id, msg));
+        inbox.messages.push_back((pane_id, binding, msg));
         drop(inbox);
         self.link.wake.notify_one();
         Ok(())
@@ -173,9 +190,11 @@ impl Drop for RailHandle {
 /// Lightweight stamp for deciding whether a visible chat pane needs its
 /// [`Chat`] snapshot rebuilt on this UI tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct PaneStamp {
     /// Rebuild stop controls on detach or when a different chat takes this pane.
-    pub(crate) live_epoch: Option<uuid::Uuid>,
+    pub(crate) binding: Option<ActivityBinding>,
+    pub(crate) stop_revision: u64,
     pub(crate) changes: (u64, u64),
     pub(crate) changed_len: usize,
     pub(crate) tick_sec: u64,
@@ -189,10 +208,10 @@ pub(crate) struct PaneStamp {
 #[derive(Default)]
 pub(crate) struct ChatRailHost {
     active: Option<(RailSource, RailHandle)>,
-    offered: HashMap<String, (u64, Arc<Chat>)>,
+    offered: HashMap<String, Offer>,
     stamps: HashMap<String, PaneStamp>,
     live: HashSet<String>,
-    trees: HashMap<String, Option<Node>>,
+    trees: HashMap<String, RailTree>,
     pending: HashSet<String>,
     /// Messages sent to the worker, and each pane's latest by its number.
     sent: u64,
@@ -267,15 +286,22 @@ impl ChatRailHost {
             let Some(chat) = build(&pane) else {
                 continue;
             };
+            let binding = stamp.binding;
             self.stamps.insert(pane.clone(), stamp);
             let same = self
                 .offered
                 .get(&pane)
-                .is_some_and(|(_, prev)| **prev == chat);
+                .is_some_and(|prev| prev.binding == binding && *prev.chat == chat);
             if !same {
                 self.generation = self.generation.saturating_add(1);
-                self.offered
-                    .insert(pane.clone(), (self.generation, Arc::new(chat)));
+                self.offered.insert(
+                    pane.clone(),
+                    Offer {
+                        revision: self.generation,
+                        chat: Arc::new(chat),
+                        binding,
+                    },
+                );
                 self.pending.insert(pane);
                 changed = true;
             }
@@ -294,51 +320,13 @@ impl ChatRailHost {
     /// Offers updated chat snapshots directly (used by unit tests without a
     /// [`SheprdWindow`]).
     #[cfg(test)]
-    pub(crate) fn offer(&mut self, panes: HashMap<String, Chat>, live: HashSet<String>) {
+    pub(crate) fn offer(&mut self, mut panes: HashMap<String, Chat>, live: HashSet<String>) {
         self.stamps.clear();
-        let Some((_, handle)) = &self.active else {
-            return;
-        };
-        let mut live = live;
-        live.extend(panes.keys().cloned());
-        let closed: Vec<String> = self
-            .live
-            .iter()
-            .filter(|pane| !live.contains(*pane))
-            .cloned()
+        let visible = panes
+            .keys()
+            .map(|pane| (pane.clone(), PaneStamp::default()))
             .collect();
-        let mut changed = self.live != live;
-        self.live = live;
-        let previous_len = self.offered.len();
-        self.offered.retain(|pane, _| panes.contains_key(pane));
-        self.trees.retain(|pane, _| self.live.contains(pane));
-        self.asked.retain(|pane, _| self.live.contains(pane));
-        self.pending.retain(|pane| panes.contains_key(pane));
-        if self.offered.len() != previous_len {
-            changed = true;
-        }
-        for (pane, chat) in panes {
-            let same = self
-                .offered
-                .get(&pane)
-                .is_some_and(|(_, prev)| **prev == chat);
-            if !same {
-                self.generation = self.generation.saturating_add(1);
-                self.offered
-                    .insert(pane.clone(), (self.generation, Arc::new(chat)));
-                self.pending.insert(pane);
-                changed = true;
-            }
-        }
-        if changed {
-            handle.offer(
-                PaneSync {
-                    visible: self.offered.clone(),
-                    live: self.live.clone(),
-                },
-                closed,
-            );
-        }
+        self.offer_stamped(visible, live, |pane| panes.remove(pane));
     }
 
     /// Queues a click message for `pane_id`'s Luau `update`.
@@ -347,7 +335,7 @@ impl ChatRailHost {
             return Err(super::Error::NotRunning("chat-rail".to_owned()));
         };
         self.pending.insert(pane_id.to_owned());
-        handle.send(pane_id.to_owned(), msg)?;
+        handle.send(pane_id.to_owned(), self.tree_binding(pane_id), msg)?;
         self.sent += 1;
         self.asked.insert(pane_id.to_owned(), self.sent);
         Ok(())
@@ -384,9 +372,11 @@ impl ChatRailHost {
                 self.asked.remove(&pane);
                 polled.changed = true;
             }
-            if self.offered.contains_key(&pane) {
-                let latest_gen = self.offered.get(&pane).map_or(0, |(g, _)| *g);
-                if ack_gen >= latest_gen {
+            if let Some(offer) = self.offered.get(&pane) {
+                if tree.binding != offer.binding {
+                    continue;
+                }
+                if ack_gen >= offer.revision {
                     self.pending.remove(&pane);
                 }
                 if self.trees.get(&pane) != Some(&tree) {
@@ -428,7 +418,11 @@ impl ChatRailHost {
 
     /// Latest rendered tree for `pane_id`, or `None` while still loading.
     pub(crate) fn tree(&self, pane_id: &str) -> Option<&Option<Node>> {
-        self.trees.get(pane_id)
+        self.trees.get(pane_id).map(|tree| &tree.node)
+    }
+
+    pub(crate) fn tree_binding(&self, pane_id: &str) -> Option<ActivityBinding> {
+        self.trees.get(pane_id)?.binding
     }
 
     /// What is wrong with the rail now: a failed file load first, since a
@@ -453,7 +447,7 @@ struct RailWorker {
     sources: Option<Sources>,
     stamp: Option<Stamp>,
     next_scan: Instant,
-    panes: HashMap<String, (u64, Arc<Chat>)>,
+    panes: HashMap<String, Offer>,
     mods: HashMap<String, Mod>,
     /// Access sequence per pane so eviction always drops the oldest VM.
     touched: HashMap<String, u64>,
@@ -526,14 +520,14 @@ impl RailWorker {
                 if !removed.is_empty() {
                     lock(&self.link.outbox).removed.extend(removed);
                 }
-                for (pane, (revision, _chat)) in &visible {
+                for (pane, offer) in &visible {
                     self.touch_seq = self.touch_seq.saturating_add(1);
                     self.touched.insert(pane.clone(), self.touch_seq);
                     let changed = !self.mods.contains_key(pane)
                         || self
                             .panes
                             .get(pane)
-                            .is_none_or(|(prev_rev, _)| *prev_rev != *revision);
+                            .is_none_or(|prev| prev.revision != offer.revision);
                     if changed {
                         dirty_panes.insert(pane.clone());
                     }
@@ -554,9 +548,15 @@ impl RailWorker {
                 }
             }
 
-            for (pane, msg) in inbox.messages {
+            for (pane, binding, msg) in inbox.messages {
                 self.heard += 1;
-                if self.panes.contains_key(&pane) && self.update_pane(&pane, &msg, true) {
+                // The latest snapshot may have overtaken the click in the inbox.
+                if self
+                    .panes
+                    .get(&pane)
+                    .is_some_and(|offer| offer.binding == binding)
+                    && self.update_pane(&pane, &msg, true)
+                {
                     dirty_panes.insert(pane);
                 }
             }
@@ -783,7 +783,8 @@ impl RailWorker {
                     if outbox.effects.len() >= MAX_EFFECTS {
                         break;
                     }
-                    outbox.effects.push((pane.to_owned(), mapped));
+                    let binding = self.panes.get(pane).and_then(|offer| offer.binding);
+                    outbox.effects.push((pane.to_owned(), binding, mapped));
                 }
                 true
             }
@@ -797,7 +798,12 @@ impl RailWorker {
     }
 
     fn view_pane(&mut self, pane: &str) {
-        let Some((revision, chat)) = self.panes.get(pane).cloned() else {
+        let Some(Offer {
+            revision,
+            chat,
+            binding,
+        }) = self.panes.get(pane).cloned()
+        else {
             return;
         };
         let module = match self.ensure_mod(pane) {
@@ -820,7 +826,10 @@ impl RailWorker {
                 let drawn = Drawn {
                     generation: revision,
                     heard: self.heard,
-                    tree,
+                    tree: RailTree {
+                        binding,
+                        node: tree,
+                    },
                 };
                 outbox.trees.insert(pane.to_owned(), drawn);
                 // Only clear call_error; keep load_error until a save loads cleanly.
