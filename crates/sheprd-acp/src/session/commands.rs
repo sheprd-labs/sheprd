@@ -334,6 +334,13 @@ impl<R: FnMut(Update)> Session<R> {
             Command::RemoveRailPanel { id } => self.remove_rail_panel(&id),
             Command::UpsertWorktreeRailPanel { panel } => self.upsert_worktree_rail_panel(*panel),
             Command::RemoveWorktreeRailPanel { id } => self.remove_worktree_rail_panel(&id),
+            Command::UpsertWorktreeReview { report } => self.upsert_worktree_review(*report),
+            Command::SetWorktreeReviewStatus {
+                report_id,
+                finding_id,
+                status,
+            } => self.set_worktree_review_status(&report_id, &finding_id, status),
+            Command::RemoveWorktreeReview { id } => self.remove_worktree_review(&id),
             Command::SyncHandoff { .. } => Err(Rejection::Unsupported),
             // Answered above.
             Command::LoadHistory { .. }
@@ -743,7 +750,7 @@ impl<R: FnMut(Update)> Session<R> {
             self.turn = Some(self.next_request);
             self.answering = self.transcript.model_label();
             if recoverable {
-                self.recovery.start(request);
+                self.recovery.start(self.config.harness, request);
             }
             self.watchdog.start(std::time::Instant::now());
             self.emit(Change::Turn {
