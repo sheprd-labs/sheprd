@@ -2665,8 +2665,8 @@ automatic new-terminal recovery and its remaining limits.
 
 ## Chats on SSH hosts
 
-Native chat views are on by default: turn off **ACP chats** in Settings >
-General (`acp_chats = false` under `[features]`) to go without them. While it
+Native chat views are on by default. To go without them, run
+`sheprd config set features.acp_chats false`; Settings has no switch. While it
 is off, chat panes show their terminal and `chat new` exits 8.
 
 Lumen is off by default. To use `sheprd chat new lumen` on a local or SSH

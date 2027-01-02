@@ -16,7 +16,7 @@ pub enum Error {
     Convert(#[from] sheprd_client::herdr::convert::Error),
     #[error("{0}")]
     Core(#[source] std::sync::Arc<sheprd_core_client::Error>),
-    #[error("ACP chats are off in Settings")]
+    #[error("Chats are turned off in the config file (features.acp_chats)")]
     Disabled,
     #[error(transparent)]
     Existing(#[from] super::existing::Error),

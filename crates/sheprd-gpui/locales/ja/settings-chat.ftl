@@ -7,4 +7,4 @@ settings-chat-section-code = コードブロック
 
 ## What the page says while ACP chats is off.
 
-settings-chat-off = これらの設定を使うには、「設定 > 一般」で「ACP chats」をオンにしてください。
+settings-chat-off = チャットは設定ファイルでオフになっています。これらの設定を使うには、[features] の acp_chats = false を削除してください。

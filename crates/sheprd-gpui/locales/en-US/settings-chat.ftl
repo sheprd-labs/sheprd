@@ -9,4 +9,4 @@ settings-chat-section-long-text = Long text
 
 ## What the page says while ACP chats is off.
 
-settings-chat-off = Turn on ACP chats in Settings > General to use these settings.
+settings-chat-off = Chats are turned off in your config file. Remove acp_chats = false under [features] to use them.

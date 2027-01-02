@@ -4,7 +4,7 @@ use crate::settings_window::controls::preferences::PreferenceIo;
 use std::sync::{Arc, Mutex};
 
 #[gpui::test]
-fn every_feature_has_a_switch_that_saves_the_opposite(cx: &mut TestAppContext) {
+fn every_feature_in_settings_has_a_switch_that_saves_the_opposite(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
     let edits = Arc::new(Mutex::new(Vec::new()));
     let captured = edits.clone();
@@ -40,6 +40,10 @@ fn every_feature_has_a_switch_that_saves_the_opposite(cx: &mut TestAppContext) {
         cx.update(|window, cx| crate::sidebar::layout_tests::full_draw(window, cx).clear(cx));
         // Debug selectors are looked up by static name.
         let selector = format!("{}-toggle", feature.setting_id()).leak();
+        if !feature.in_settings() {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+            continue;
+        }
         let switch = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(switch.center(), Default::default());
         cx.run_until_parked();

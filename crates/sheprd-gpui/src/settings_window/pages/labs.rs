@@ -14,7 +14,7 @@ impl SettingsWindow {
         let flags: Vec<_> = Feature::ALL
             .iter()
             .copied()
-            .filter(|feature| !feature.is_cloud())
+            .filter(|feature| feature.in_settings() && !feature.is_cloud())
             .collect();
         let mcp_row = self.host.is_none().then(|| self.mcp_rows(cx)).flatten();
         let total = flags.len() + usize::from(mcp_row.is_some());
