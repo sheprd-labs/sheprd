@@ -130,6 +130,7 @@ fn slot(
     let dot = dot.filter(|_| tile.is_none()).map(|(color, _bold)| {
         let icons = cx.indicators.icons;
         if let Some(mark) = cx.indicators.chat_mark() {
+            let color = cx.indicators.mark_color(mark, color);
             let diameter = (m.icon * 0.55).round();
             return div()
                 .debug_selector(|| format!("dot-{key}"))
@@ -289,6 +290,7 @@ impl RowLayout for Superset {
         let muted = badge.as_ref().is_some_and(|badge| badge.muted);
         let shared = badge.as_ref().and_then(|badge| badge.shared.as_ref());
         let read_only = badge.as_ref().is_some_and(|badge| badge.read_only);
+        let overdue = badge.as_ref().and_then(|badge| badge.overdue.as_deref());
         let dirty_size = (line_height(cx.font) * 0.75).round();
         let size = m.icon * GLYPH;
         let icon_color = if state.selected {
@@ -430,6 +432,12 @@ impl RowLayout for Superset {
                 let amount =
                     super::super::progress::amount_text(label, progress.state, size, theme);
                 line.fixed(width, amount)
+            })
+            .when_some(overdue, |line, text| {
+                line.fixed(
+                    super::super::row::overdue_pill_width(text, cx.font),
+                    super::super::row::overdue_pill(label, text, cx.font, theme),
+                )
             })
             // Kept, not shrunk: a long name ellipsizes before the pull request
             // number gives way.

@@ -37,6 +37,7 @@ mod prs_ready;
 mod pull_requests;
 mod rail_panels;
 mod rail_tabs;
+mod react;
 mod repositories;
 mod reset;
 mod role;
@@ -343,6 +344,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     hook_steer: steer::HookSteer,
     shelf: shelf::Shelf,
     idle: idle::Idle,
+    // Drop the journal (including its last draft write) before the thread lock.
     journal: durable::Journal,
     /// Both stores need exclusivity, even if transcript writes stop.
     thread_lock: Option<sheprd_chat_protocol::thread::Lock>,
@@ -420,6 +422,7 @@ impl<R: FnMut(Update)> Session<R> {
     pub(crate) fn new(mut config: Config, outbox: rpc::Outbox, report: R) -> Self {
         let mut transcript = Transcript::new(config.agent.clone());
         transcript.prompt_delivery_v1 = true;
+        transcript.can_react = true;
         transcript.runs_commands = cfg!(unix);
         transcript.private_commands = transcript.runs_commands;
         transcript.inbox = Some(sheprd_chat_protocol::inbox::State::new());
@@ -673,6 +676,7 @@ impl<R: FnMut(Update)> Session<R> {
                 self.ack(conn, id, Some(Rejection::Unsupported));
             }
             Input::Shutdown => {
+                self.flush_drafts();
                 self.save_history(true);
                 self.keep_entries();
                 self.bye(ByeReason::Exiting);
@@ -693,6 +697,7 @@ impl<R: FnMut(Update)> Session<R> {
             .into_iter()
             .chain(self.idle.deadline())
             .chain(self.shelf.deadline())
+            .chain(self.draft_deadline())
             .chain(self.next_pod)
             .chain(self.worktree_rail.next_tick())
             .chain(self.worktree_reviews.next_tick())
@@ -731,6 +736,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         self.poll_time_limit(now);
         self.release_unused_pod();
+        self.tick_drafts(now);
         self.retry_network(now);
         self.poll_pod(now, false);
         self.poll_inbox(now);

@@ -71,7 +71,7 @@ resize() {
   if [[ "$(os_of "$vm")" == darwin ]]; then
     cpu="${MACOS_CPU:-5}" memory="${MACOS_MEMORY_MB:-14336}" disk="${MACOS_DISK_GB:-140}"
   else
-    cpu="${LINUX_CPU:-4}" memory="${LINUX_MEMORY_MB:-8192}" disk="${LINUX_DISK_GB:-100}"
+    cpu="${LINUX_CPU:-6}" memory="${LINUX_MEMORY_MB:-18432}" disk="${LINUX_DISK_GB:-180}"
   fi
   if tart get "$vm" | awk -v c="$cpu" -v m="$memory" -v d="$disk" 'NR == 2 && $2 == c && $3 == m && $4 == d { found = 1 } END { exit !found }'; then
     echo "$vm: already $cpu cpu, $memory MB, $disk GB"

@@ -648,6 +648,7 @@ impl SheprdWindow {
             chat.session.transcript(),
             super::now_ms(),
             chat.session.last_activity_ms(),
+            self.config.chat.long_turn_alert_ms(),
         )
         .map(|working| working::Working { open, ..working })
         .map(|working| {

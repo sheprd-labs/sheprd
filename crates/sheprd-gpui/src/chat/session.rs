@@ -10,7 +10,7 @@ pub(crate) mod notifications;
 mod reviews;
 mod revisions;
 
-use super::{Error, MAX_PENDING, Result};
+use crate::chat::{Error, MAX_PENDING, Result};
 use revisions::EntryRevision;
 use sheprd_chat_protocol::{
     Change, ClientMessage, Command, CommandId, Cursor, EntryId, Image, OutlineTurn, PermissionId,
@@ -115,6 +115,7 @@ pub(crate) struct Session {
     /// The revision each entry last changed at, so the view redraws only
     /// the entries that did.
     revisions: HashMap<EntryId, EntryRevision>,
+    reactions_dirty: bool,
     revision: u64,
     /// When entries last grew while this connection was live.
     pub(super) seen: super::times::Seen,
@@ -137,7 +138,10 @@ pub(crate) struct Session {
 
 /// Whether `command` has an agent answer the person, the chat's own or not.
 fn is_prompt(command: &Command) -> bool {
-    matches!(command, Command::Prompt { .. } | Command::PromptOnce { .. })
+    matches!(
+        command,
+        Command::Prompt { .. } | Command::PromptOnce { .. } | Command::React { .. }
+    )
 }
 
 impl Session {
@@ -249,6 +253,17 @@ impl Session {
 
     pub(super) fn sending_prompt(&self) -> bool {
         self.pending_commands().any(is_prompt)
+    }
+
+    pub(super) fn pending_reaction(
+        &self,
+    ) -> Option<(EntryId, sheprd_chat_protocol::reaction::ReplyReaction)> {
+        self.pending_commands().find_map(|command| match command {
+            Command::React {
+                reply, reaction, ..
+            } => Some((*reply, *reaction)),
+            _ => None,
+        })
     }
 
     pub(super) fn pending_commands(&self) -> impl Iterator<Item = &Command> {
@@ -469,47 +484,6 @@ impl Session {
         std::mem::take(&mut self.tail_changed)
     }
 
-    /// Each entry with the revision it last changed at. A sub-agent's call
-    /// lists its steps, so it changes with the latest of them too. The agent
-    /// message a running turn still writes carries [`STREAMING`], so it is
-    /// prepared and measured again once the turn ends.
-    pub(crate) fn keys(&self) -> Vec<(EntryId, u64)> {
-        let revision = |id: &EntryId| self.revisions.get(id).map_or(0, |r| r.number);
-        let mut steps: HashMap<&str, u64> = HashMap::new();
-        for entry in &self.transcript.entries {
-            if let sheprd_chat_protocol::EntryKind::Tool(tool) = &entry.kind
-                && let Some(parent) = &tool.parent
-            {
-                let latest = steps.entry(parent).or_default();
-                *latest = (*latest).max(revision(&entry.id));
-            }
-        }
-        let mut keys: Vec<(EntryId, u64)> = self
-            .transcript
-            .entries
-            .iter()
-            .map(|entry| {
-                let own = revision(&entry.id);
-                let steps = match &entry.kind {
-                    sheprd_chat_protocol::EntryKind::Tool(tool) => {
-                        steps.get(tool.call_id.as_str()).copied().unwrap_or(0)
-                    }
-                    _ => 0,
-                };
-                (entry.id, own.max(steps))
-            })
-            .collect();
-        let writing = self.transcript.status == sheprd_chat_protocol::Status::Working;
-        if writing
-            && let Some(last) = self.transcript.entries.last()
-            && matches!(last.kind, sheprd_chat_protocol::EntryKind::Agent { .. })
-            && let Some((_, revision)) = keys.last_mut()
-        {
-            *revision |= STREAMING;
-        }
-        keys
-    }
-
     /// The last mode requested, until the program accepts or rejects it.
     pub(super) fn pending_mode(&self) -> Option<&str> {
         self.pending
@@ -544,6 +518,7 @@ impl Session {
                 &message,
                 ServerMessage::Snapshot { .. } | ServerMessage::DeltaSnapshot(_)
             );
+        self.reactions_dirty |= self.affects_reactions(&message);
         let changed = self.apply(message)?;
         if refresh_stops {
             self.refresh_stops(epoch);

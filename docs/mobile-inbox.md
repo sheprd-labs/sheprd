@@ -25,6 +25,12 @@ terminal agents on disconnected computers, including chats in inbox folders.
 They return automatically when the computer reconnects. Each device remembers
 this choice. Turn it off in the same menu or choose **Show All Agents**.
 
+Choose **Home → Filter agents → Non-Green PRs Only** to see chats and
+terminal agents whose workspace PR needs attention, is blocked, is waiting
+for checks or review, is queued to merge, or is a draft. Agents disappear
+when their PR turns green or merges. Workspaces without a PR are hidden.
+Each device remembers this filter until you turn it off or choose **Show All Agents**.
+
 In Home on iOS or Android, open the filter menu and choose **Select chats**,
 or use **Select** in a chat's long-press menu. Select visible respects the
 current scope, unread filter and collapsed sections. The selection covers

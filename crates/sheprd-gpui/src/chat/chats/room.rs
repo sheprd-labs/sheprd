@@ -521,7 +521,10 @@ impl super::Chats {
             .rev()
             .find_map(|entry| match &entry.kind {
                 sheprd_chat_protocol::EntryKind::Agent { text } => {
-                    let line = sheprd_chat_protocol::excerpt::one_line(text, 220);
+                    let line = sheprd_chat_protocol::excerpt::one_line(
+                        sheprd_chat_protocol::reaction::split(text).1,
+                        220,
+                    );
                     (!line.is_empty()).then_some(line)
                 }
                 _ => None,

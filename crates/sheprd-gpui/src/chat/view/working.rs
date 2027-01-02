@@ -88,6 +88,8 @@ pub(super) struct Working {
     pub(super) doing: String,
     /// How long the turn has run, once it is a second or more.
     pub(super) elapsed: Option<String>,
+    /// Whether the turn has run past the long-running alert threshold.
+    pub(super) long_running: bool,
     /// How many other steps run beside the one `doing` names. A sub-agent
     /// is not one of them: the running row counts those.
     pub(super) more: usize,
@@ -162,15 +164,17 @@ impl Working {
     /// on a turn.
     #[cfg(test)]
     pub(super) fn of(transcript: &Transcript, now_ms: u64) -> Option<Self> {
-        Self::of_at(transcript, now_ms, None)
+        Self::of_at(transcript, now_ms, None, Some(crate::chat::LONG_TURN_MS))
     }
 
     /// What `transcript` shows the agent doing as of `now_ms`, given when the
-    /// turn last received a live update (`last_activity_ms`).
+    /// turn last received a live update (`last_activity_ms`) and the configured
+    /// long-turn alert threshold (`long_turn_ms`, or `None` when disabled).
     pub(super) fn of_at(
         transcript: &Transcript,
         now_ms: u64,
         last_activity_ms: Option<u64>,
+        long_turn_ms: Option<u64>,
     ) -> Option<Self> {
         if transcript.status != Status::Working {
             return None;
@@ -181,7 +185,10 @@ impl Working {
             .iter()
             .rev()
             .take_while(|entry| !matches!(entry.kind, EntryKind::User { .. } | EntryKind::Turn(_)))
-            .find(|entry| !matches!(entry.kind, EntryKind::Notice { .. }));
+            .find(|entry| {
+                !matches!(entry.kind, EntryKind::Notice { .. })
+                    && !sheprd_chat_protocol::reaction::hidden(&entry.kind)
+            });
         let quiet =
             last_activity_ms.is_some_and(|at| now_ms.saturating_sub(at) >= QUIET_WRITING_MS);
         let poll = running
@@ -211,11 +218,16 @@ impl Working {
                 _ => (Phase::Thinking, fl!("chat-working-thinking")),
             }
         };
+        let turn_elapsed_ms = transcript
+            .turn
+            .map(|turn| turn.started_ms)
+            .filter(|&started_ms| started_ms > 0)
+            .map(|started_ms| now_ms.saturating_sub(started_ms));
         Some(Self {
             doing,
-            elapsed: transcript
-                .turn
-                .and_then(|turn| since(turn.started_ms, now_ms)),
+            elapsed: turn_elapsed_ms.and_then(|ms| since(0, ms)),
+            long_running: turn_elapsed_ms
+                .is_some_and(|ms| crate::chat::is_long_turn(ms, long_turn_ms)),
             more: running
                 .iter()
                 .filter(|tool| tool.kind != ToolKind::Subagent)
@@ -492,11 +504,39 @@ pub(super) fn row(working: Option<&Working>, look: &Look<'_>) -> Div {
                         .text_color(rgb(theme.muted)),
                 )
                 .children(working.elapsed.clone().map(|elapsed| {
-                    div()
-                        .flex_none()
-                        .ml_auto()
-                        .text_color(rgb(theme.muted))
-                        .child(elapsed)
+                    if working.long_running {
+                        let red = Hues::of(theme).red;
+                        div()
+                            .debug_selector(|| "chat-working-long-running".into())
+                            .flex_none()
+                            .ml_auto()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(rgb(red).opacity(0.12))
+                            .border_1()
+                            .border_color(rgb(red).opacity(0.32))
+                            .text_size(px((small - 0.5).max(10.)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(red))
+                            .child(
+                                svg()
+                                    .flex_none()
+                                    .path("icons/status-long-running.svg")
+                                    .size(px((small - 1.).max(10.)))
+                                    .text_color(rgb(red)),
+                            )
+                            .child(elapsed)
+                    } else {
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .text_color(rgb(theme.muted))
+                            .child(elapsed)
+                    }
                 })),
         })
 }
@@ -570,7 +610,12 @@ impl SheprdWindow {
         }
         let transcript = chat.session.transcript();
         let now_ms = crate::chat::now_ms();
-        let working = Working::of_at(transcript, now_ms, chat.session.last_activity_ms())?;
+        let working = Working::of_at(
+            transcript,
+            now_ms,
+            chat.session.last_activity_ms(),
+            self.config.chat.long_turn_alert_ms(),
+        )?;
         let look = self.chat_look();
         let theme = look.theme;
         let size = (look.text - 1.).max(10.);

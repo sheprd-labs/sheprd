@@ -120,18 +120,24 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 #[gpui::test]
 fn a_hundred_skills_support_filter_pivot_and_review_without_writing(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
-    view.update_in(cx, |view, window, cx| {
-        view.select_section(Section::Skills, window, cx)
-    });
-    cx.run_until_parked();
     view.update(cx, |view: &mut SettingsWindow, cx| {
-        let filters = view.skills.search.take();
+        view.section = Section::Skills;
         view.skills = catalog();
-        view.skills.search = filters;
+        view.skills.summarize();
+        view.init_skill_search(cx);
         cx.notify();
     });
     cx.simulate_resize(size(px(1100.), px(740.)));
     draw(cx);
+    view.read_with(cx, |view, cx| {
+        let bounds = cx
+            .global::<crate::settings_window::search::RowBounds>()
+            .0
+            .get("skills-library")
+            .unwrap();
+        assert!(view.body_scroll.bounds().contains(&bounds.center()));
+        assert!(view.skills.jobs.is_empty());
+    });
     click(cx, "skills-by-host");
     click(cx, "skills-item-1");
     view.read_with(cx, |v, _| {
@@ -160,11 +166,91 @@ fn a_hundred_skills_support_filter_pivot_and_review_without_writing(cx: &mut Tes
 }
 
 #[gpui::test]
+fn outstanding_jobs_cancel_on_deadline_and_page_drop(cx: &mut TestAppContext) {
+    use std::{sync::atomic::Ordering, time::Duration};
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    let flag = view.update(cx, |view, cx| view.start_skill_job(0, cx));
+    cx.run_until_parked();
+    assert!(!flag.load(Ordering::Acquire));
+    cx.cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(flag.load(Ordering::Acquire));
+    let flag = view.update(cx, |view, cx| view.start_skill_job(1, cx));
+    view.update(cx, |view, _| view.skills = Page::default());
+    assert!(flag.load(Ordering::Acquire));
+}
+
+#[gpui::test]
+fn pending_pause_excludes_duplicate_sessions_before_catalog_update(cx: &mut TestAppContext) {
+    use sheprd_client::ConnectTarget;
+    let (source, cx) = cx.add_window_view(crate::sidebar::layout_tests::fixture_window);
+    source.update(cx, |source, cx| {
+        let id = "ssh:0123456789abcdef0123456789abcdef";
+        source.endpoints[0].connection.target = ConnectTarget::Local;
+        for session in ["one", "two"] {
+            source.endpoints.push(crate::endpoint::Endpoint::new(
+                id.into(),
+                "studio".into(),
+                ConnectTarget::Ssh {
+                    target: "studio".into(),
+                    session: session.into(),
+                },
+                true,
+            ));
+        }
+        let available = |source: &crate::SheprdWindow| {
+            source
+                .endpoints
+                .iter()
+                .filter(|endpoint| {
+                    crate::settings_window::pages::skills::available_target(source, endpoint)
+                        == Some("studio")
+                })
+                .count()
+        };
+        assert_eq!(available(source), 2);
+        assert!(source.set_device_paused(id, true, cx).is_some());
+        assert_eq!(available(source), 0);
+        assert!(source.set_device_paused(id, false, cx).is_some());
+        assert_eq!(available(source), 2);
+    });
+}
+
+#[gpui::test]
+fn a_slow_first_scan_does_not_block_later_hosts(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(skill_fixture);
+    view.update(cx, |view, cx| {
+        let page = &mut view.skills;
+        page.hosts = (0..5)
+            .map(|i| Computer {
+                label: i.to_string(),
+                target: (i > 0).then(|| i.to_string()),
+                scan: None,
+            })
+            .collect();
+        page.progress = Some((0, 5));
+        for i in 0..4 {
+            view.start_skill_job(i, cx);
+        }
+        let scan = || host(None, &["docs".into()]).scan.unwrap();
+        assert_eq!(view.skills.finish_scan(3, scan()), Some(4));
+        assert!(view.skills.hosts[0].scan.is_none());
+        assert!(view.skills.hosts[3].inventory().is_some());
+        view.start_skill_job(4, cx);
+        for index in [4, 2, 1, 0] {
+            assert_eq!(view.skills.finish_scan(index, scan()), None);
+        }
+        assert!(view.skills.jobs.is_empty());
+        assert!(view.skills.progress.is_none());
+        assert_eq!(view.skills.counts["docs"].installed, 5);
+        assert_eq!(view.skills.host_issues, vec![0; 5]);
+    });
+}
+
+#[gpui::test]
 fn skills_search_fields_follow_appearance_updates(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(skill_fixture);
-    view.update_in(cx, |view, window, cx| {
-        view.select_section(Section::Skills, window, cx)
-    });
+    view.update(cx, |view, cx| view.init_skill_search(cx));
     cx.run_until_parked();
     let updated = crate::config::Theme::builtin("Catppuccin Latte").unwrap(); // i18n: data
     view.update(cx, |view: &mut SettingsWindow, cx| {
@@ -177,4 +263,90 @@ fn skills_search_fields_follow_appearance_updates(cx: &mut TestAppContext) {
         assert_eq!(search.left.read(cx).theme(), &updated);
         assert_eq!(search.right.read(cx).theme(), &updated);
     });
+}
+
+#[test]
+fn local_read_returns_promptly_when_cancelled_even_if_blocked() {
+    use crate::settings_window::pages::skills::sync::{self, Error};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let cancel_handle = cancelled.clone();
+    let trigger = std::thread::spawn(move || {
+        started_rx.recv().unwrap();
+        cancel_handle.store(true, Ordering::Release);
+    });
+    let result = sync::run_local_cancellable(cancelled, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    let _ = release_tx.send(());
+    trigger.join().unwrap();
+    assert!(matches!(
+        result,
+        Err(Error::Local(
+            sheprd_remote_control::skills::Error::Cancelled
+        ))
+    ));
+}
+
+#[test]
+fn abandoned_local_worker_counts_against_concurrency_bound() {
+    use crate::settings_window::pages::skills::sync::{self, Error};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+
+    static GATE: AtomicUsize = AtomicUsize::new(0);
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let cancel_handle = cancelled.clone();
+    let trigger = std::thread::spawn(move || {
+        started_rx.recv().unwrap();
+        cancel_handle.store(true, Ordering::Release);
+    });
+    let first = sync::run_local_cancellable_in(&GATE, 1, cancelled, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    trigger.join().unwrap();
+    assert!(matches!(
+        first,
+        Err(Error::Local(
+            sheprd_remote_control::skills::Error::Cancelled
+        ))
+    ));
+
+    // While the abandoned worker is still blocked, a retry refuses to spawn another thread.
+    let retry: Result<(), _> =
+        sync::run_local_cancellable_in(&GATE, 1, Arc::new(AtomicBool::new(false)), |_| {
+            panic!("retry should not run while worker slot is occupied");
+        });
+    assert!(matches!(retry, Err(Error::LocalBusy)));
+
+    // Once the stuck worker unwinds, its slot is released and a new read succeeds.
+    let _ = release_tx.send(());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while GATE.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < deadline, "worker slot did not release");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let after =
+        sync::run_local_cancellable_in(&GATE, 1, Arc::new(AtomicBool::new(false)), |_| Ok(42usize));
+    assert_eq!(after.unwrap(), 42);
 }

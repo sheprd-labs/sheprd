@@ -30,11 +30,20 @@ struct InFlightGuard<'a> {
 }
 
 impl<'a> InFlightGuard<'a> {
-    fn complete(mut self, reply: Reply) -> Reply {
+    fn complete(mut self, op: &Op, reply: Reply) -> Reply {
         {
             let mut state = self.daemon.lock_state();
             let _ = state.store.record_receipt(&reply, now_unix_ms());
             clear_pending_create(&state.store, self.id);
+            // The native session files survive a power cut but carry no
+            // daemon endpoint. Preserve the index and creation receipt
+            // together, without forcing a sync on every turn.
+            if matches!(op, Op::CreateChat { .. })
+                && matches!(&reply.result, Ok(ReplyBody::Chat(chat))
+                    if chat.agent == sheprd_chat_protocol::Agent::Moltis)
+            {
+                let _ = state.store.wal_checkpoint_passive();
+            }
             state.in_flight.remove(&self.id);
         }
         self.slot.finish(Some(reply.clone()));
@@ -108,7 +117,7 @@ impl SharedDaemon {
         };
 
         let reply = match guard {
-            Some(guard) => guard.complete(reply),
+            Some(guard) => guard.complete(&request.op, reply),
             None => reply,
         };
 

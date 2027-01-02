@@ -190,6 +190,9 @@ pub(crate) struct Sessions {
     /// The workspaces whose chats say more than a status does, by id; filled
     /// only as the window shows them (`SheprdWindow::shown_sessions`).
     pub(crate) marks: HashMap<String, crate::sidebar::ChatMark>,
+    /// Formatted elapsed duration for workspaces with a turn past the
+    /// long-running alert threshold, by workspace id.
+    pub(crate) overdue: HashMap<String, String>,
 }
 
 impl Sessions {
@@ -271,6 +274,14 @@ impl Sessions {
     ) -> Option<crate::sidebar::ChatMark> {
         (!folded)
             .then(|| self.marks.get(&workspace.id).copied())
+            .flatten()
+    }
+
+    /// Formatted elapsed duration for `workspace` while it has a turn running
+    /// past the long-running alert threshold.
+    pub(crate) fn overdue(&self, workspace: &Workspace, folded: bool) -> Option<&str> {
+        (!folded)
+            .then(|| self.overdue.get(&workspace.id).map(String::as_str))
             .flatten()
     }
 

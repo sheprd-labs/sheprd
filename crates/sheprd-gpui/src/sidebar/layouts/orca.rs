@@ -215,6 +215,7 @@ impl RowLayout for Orca {
         let muted = badge.as_ref().is_some_and(|badge| badge.muted);
         let shared = badge.as_ref().and_then(|badge| badge.shared.as_ref());
         let read_only = badge.as_ref().is_some_and(|badge| badge.read_only);
+        let overdue = badge.as_ref().and_then(|badge| badge.overdue.as_deref());
         let dirty_size = (line * 0.7).round();
         let worktree = parts::worktree(label, &icon, dirty_size);
         let meta = branch.is_some()
@@ -281,6 +282,11 @@ impl RowLayout for Orca {
                     let mark = parts::dirty(label, dirty_size, theme);
                     text.fixed(dirty_size, parts::first_line(dirty_size, mark, cx))
                 })
+                .when_some(overdue, |text, duration| {
+                    let width = super::super::row::overdue_pill_width(duration, font);
+                    let pill = super::super::row::overdue_pill(label, duration, font, theme);
+                    text.fixed(width, parts::first_line(width, pill, cx))
+                })
                 .when_some(pr.filter(|_| progress.is_none()), |text, pr| {
                     let (width, number) = parts::pr_number(label, pr, small, glyph, closed);
                     text.shrink(width, number.h(px(line)).text_size(px(small)))
@@ -338,6 +344,12 @@ impl RowLayout for Orca {
             })
             .when(muted, |line| {
                 line.fixed(dirty_size, parts::muted(label, dirty_size, theme))
+            })
+            .when_some(overdue, |line, duration| {
+                line.fixed(
+                    super::super::row::overdue_pill_width(duration, font),
+                    super::super::row::overdue_pill(label, duration, font, theme),
+                )
             })
             .when_some(primary, |line, primary| {
                 let width = (7. * glyph).ceil() + 10.;

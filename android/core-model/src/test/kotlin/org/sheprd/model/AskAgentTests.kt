@@ -98,6 +98,19 @@ class AskAgentTests {
     }
 
     @Test
+    fun nonGreenFilterRequiresAWorkspacePullRequestThatIsNeitherReadyNorMerged() {
+        assertFalse(shells.hasNonGreenPullRequest)
+        assertFalse(relay.hasNonGreenPullRequest)
+        assertFalse(relay.copy(pullRequest = pull.copy(tone = Home.PullRequest.Tone.MERGED)).hasNonGreenPullRequest)
+        for (tone in listOf(
+            Home.PullRequest.Tone.ATTENTION, Home.PullRequest.Tone.HELD, Home.PullRequest.Tone.WAITING,
+            Home.PullRequest.Tone.QUEUED, Home.PullRequest.Tone.OTHER,
+        )) {
+            assertTrue(tone.name, shells.copy(pullRequest = pull.copy(tone = tone)).hasNonGreenPullRequest)
+        }
+    }
+
+    @Test
     fun aSearchMatchesABranchAndItsPullRequestsNumber() {
         val chat = ChatItem(mac, relay, relay.chats.last())
         for (query in listOf("", "newer", "2206", "#2206", "#22", "FIX/relay", "mac")) assertTrue(query, chat.matchesSearch(query))

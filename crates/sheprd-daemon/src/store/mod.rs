@@ -129,6 +129,8 @@ impl Store {
         if file_backed {
             enable_wal(&connection)?;
         }
+        // Batch WAL syncs at checkpoints to limit disk I/O and battery use.
+        // A power cut can lose recent daemon updates.
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
 
@@ -168,6 +170,14 @@ impl Store {
     /// Returns the database's current `PRAGMA user_version`.
     pub fn schema_version(&self) -> Result<i64> {
         Ok(query_user_version(&self.connection)?)
+    }
+
+    /// Best-effort recovery boundary. Leave synchronous=NORMAL in effect
+    /// and copy available WAL frames without waiting for other readers.
+    pub fn wal_checkpoint_passive(&self) -> Result<()> {
+        self.connection
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+        Ok(())
     }
 
     /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` for clean daemon shutdown.
@@ -505,7 +515,7 @@ impl Store {
             record.endpoint_id.as_str(),
             record.workspace_id,
             record.cwd,
-            record.agent.name(),
+            record.agent.wire_name(),
             i64::from(record.adapter),
             record.session_id,
             record.title,

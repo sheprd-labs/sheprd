@@ -12,6 +12,7 @@ targets = [
 accepted = [
     "Apache-2.0",
     "MIT",
+    "MIT-0", # borrow-or-share 0.2.4 (via fluent-uri)
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",

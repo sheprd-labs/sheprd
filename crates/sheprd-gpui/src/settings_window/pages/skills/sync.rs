@@ -1,32 +1,50 @@
-//! Local and remote inventories share the same hashing and path rules.
-//! Only the selected local folder's bytes ever travel to the destination.
-use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::json;
-use sheprd_client::{ScriptHost, ScriptLimits, SshLane, run_script, shell_quote};
-use std::{collections::BTreeMap, sync::atomic::AtomicBool, time::Duration};
+//! Local and remote inventories share the same Rust hashing and path rules.
+//! Local scans run in-process on a cancellable worker thread; remote hosts run
+//! `sheprd-remote-control call` over [`ShellLink`]. Only the selected local
+//! folder's bytes travel.
+
+use sheprd_client::{
+    RemoteHost, SshLane,
+    link::{
+        self, LinkExt as _, ShellLink,
+        ops::{SkillsInstall, SkillsScan},
+    },
+};
+use sheprd_remote_control::skills;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+#[cfg(test)]
+pub(super) use sheprd_client::link::ops::SkillEntry as Skill;
+pub(super) use sheprd_client::link::ops::{SkillFile, SkillInventory as Inventory};
+
+/// Maximum concurrent local filesystem worker threads, including abandoned
+/// ones still waiting on a stalled filesystem after their caller timed out.
+const MAX_LOCAL_WORKERS: usize = 2;
+
+static ACTIVE_LOCAL_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
-    #[error(transparent)]
-    Script(#[from] sheprd_client::Error),
-    #[error(transparent)]
-    Answer(#[from] serde_json::Error),
+    // keep-sorted start
     #[error("Invalid skill inventory")]
     Invalid,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Skill {
-    pub digest: Option<String>,
-    pub paths: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct Inventory {
-    pub system: String,
-    pub arch: String,
-    pub missing: Vec<String>,
-    pub skills: BTreeMap<String, Skill>,
+    #[error(transparent)]
+    Link(#[from] link::Error),
+    #[error(transparent)]
+    Local(#[from] skills::Error),
+    #[error("Previous local skill read is still pending")]
+    LocalBusy,
+    #[error("SSH target is no longer available")]
+    Unavailable,
+    // keep-sorted end
 }
 
 #[derive(Clone)]
@@ -38,45 +56,87 @@ pub(super) struct Change {
     pub selected: bool,
 }
 
-fn call<T: DeserializeOwned>(target: Option<&str>, request: serde_json::Value) -> Result<T, Error> {
-    let host = target.map_or(ScriptHost::Local, |target| {
-        ScriptHost::Ssh(target, SshLane::Bulk)
-    });
-    let script = format!(
-        "export PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nexec python3 -I -c {}",
-        shell_quote(include_str!("worker.py"))
-    );
-    let mut output = Vec::new();
-    run_script(
-        host,
-        &script,
-        serde_json::to_vec(&request)?.as_slice(),
-        &mut output,
-        ScriptLimits {
-            output: if target.is_some() {
-                256 * 1024
-            } else {
-                10 * 1024 * 1024
-            },
-            idle: Duration::from_secs(20),
-        },
-        &AtomicBool::new(false),
-    )?;
-    Ok(serde_json::from_slice(&output)?)
+pub(super) type Files = BTreeMap<String, SkillFile>;
+
+fn remote_link(target: &str, cancelled: Arc<AtomicBool>) -> ShellLink {
+    ShellLink::remote(RemoteHost::Ssh(target.to_owned()))
+        .with_lane(SshLane::Bulk)
+        .with_cancel(cancelled)
 }
 
-pub(super) fn scan(target: Option<&str>) -> Result<Inventory, Error> {
-    let mut result: Inventory = call(target, json!({"action":"scan","local":target.is_none()}))?;
-    if result.skills.len() > 512
+struct WorkerSlot(&'static AtomicUsize);
+
+impl WorkerSlot {
+    fn try_acquire(counter: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Runs local filesystem work on a dedicated, bounded thread so a stalled
+/// network filesystem cannot block the page past its cancellation or 60s
+/// deadline, and repeated retries cannot accumulate stuck threads.
+pub(super) fn run_local_cancellable<T: Send + 'static>(
+    cancelled: Arc<AtomicBool>,
+    work: impl FnOnce(Arc<AtomicBool>) -> Result<T, skills::Error> + Send + 'static,
+) -> Result<T, Error> {
+    run_local_cancellable_in(&ACTIVE_LOCAL_WORKERS, MAX_LOCAL_WORKERS, cancelled, work)
+}
+
+pub(super) fn run_local_cancellable_in<T: Send + 'static>(
+    counter: &'static AtomicUsize,
+    limit: usize,
+    cancelled: Arc<AtomicBool>,
+    work: impl FnOnce(Arc<AtomicBool>) -> Result<T, skills::Error> + Send + 'static,
+) -> Result<T, Error> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(Error::Local(skills::Error::Cancelled));
+    }
+    let slot = WorkerSlot::try_acquire(counter, limit).ok_or(Error::LocalBusy)?;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker_cancel = cancelled.clone();
+    std::thread::Builder::new()
+        .name("sheprd-skills-local".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _ = tx.send(work(worker_cancel));
+        })
+        .map_err(|err| Error::Local(skills::Error::Io(err)))?;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(result) => return Ok(result?),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(Error::Local(skills::Error::Cancelled));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Error::Local(skills::Error::Cancelled));
+            }
+        }
+    }
+}
+
+pub(super) fn scan(target: Option<&str>, cancelled: Arc<AtomicBool>) -> Result<Inventory, Error> {
+    let mut result = match target {
+        None => {
+            run_local_cancellable(cancelled, |flag| skills::scan_home_cancellable(true, &flag))?
+        }
+        Some(target) => remote_link(target, cancelled).call(&SkillsScan { local: false })?,
+    };
+    if result.skills.len() > skills::MAX_SKILLS
         || result.skills.iter().any(|(key, skill)| {
-            key.len() > 96
-                || !key
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                || !key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            !skills::valid_slug(key)
                 || skill
                     .digest
                     .as_ref()
@@ -95,19 +155,24 @@ pub(super) fn scan(target: Option<&str>) -> Result<Inventory, Error> {
     Ok(result)
 }
 
-pub(super) fn copy(change: &Change) -> Result<(), Error> {
-    let files: serde_json::Value = call(
-        None,
-        json!({"action":"read","name":change.name,"digest":change.digest}),
-    )?;
-    let installed: bool = call(
-        Some(&change.target),
-        json!({
-            "action":"install","name":change.name,"digest":change.digest,"before":change.before,"files":files
-        }),
-    )?;
-    if !installed {
-        return Err(Error::Invalid);
-    }
+pub(super) fn prepare(change: &Change, cancelled: Arc<AtomicBool>) -> Result<Files, Error> {
+    let name = change.name.clone();
+    let digest = change.digest.clone();
+    run_local_cancellable(cancelled, move |flag| {
+        skills::read_home_cancellable(&name, &digest, &flag)
+    })
+}
+
+pub(super) fn install(
+    change: &Change,
+    files: Files,
+    cancelled: Arc<AtomicBool>,
+) -> Result<(), Error> {
+    remote_link(&change.target, cancelled).call(&SkillsInstall {
+        name: change.name.clone(),
+        digest: change.digest.clone(),
+        before: change.before.clone(),
+        files,
+    })?;
     Ok(())
 }

@@ -10,9 +10,14 @@ final class AgentScopeStore {
     private static let key = "agentScope"
 
     private static let onlineKey = "homeOnlineOnly"
+    private static let nonGreenPRsKey = "homeNonGreenPRsOnly"
 
     var onlineOnly: Bool {
         didSet { UserDefaults.standard.set(onlineOnly, forKey: Self.onlineKey) }
+    }
+
+    var nonGreenPRsOnly: Bool {
+        didSet { UserDefaults.standard.set(nonGreenPRsOnly, forKey: Self.nonGreenPRsKey) }
     }
 
     /// A tapped label is a temporary filter, separate from saved computer tags.
@@ -28,6 +33,7 @@ final class AgentScopeStore {
 
     init() {
         onlineOnly = UserDefaults.standard.bool(forKey: Self.onlineKey)
+        nonGreenPRsOnly = UserDefaults.standard.bool(forKey: Self.nonGreenPRsKey)
         scope = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(AgentScope.self, from: $0) }
     }
 }
@@ -58,9 +64,14 @@ extension AppModel {
         // Keep the selected workspace in force while its computer reconnects.
         let scope = agentScope
         let label = agentScopeStore.label
+        let nonGreenPRsOnly = agentScopeStore.nonGreenPRsOnly
         return { computer, workspace, labels in
-            shown.contains(computer.device) && scope?.contains(workspace, on: computer.device) != false
-                && workspace.matchesAgentLabel(label, agent: labels)
+            guard shown.contains(computer.device), scope?.contains(workspace, on: computer.device) != false,
+                  workspace.matchesAgentLabel(label, agent: labels) else { return false }
+            guard nonGreenPRsOnly else { return true }
+            // Match the displayed badge, including newer GitHub reads and local merges.
+            guard let pull = GitHubDirect.shared.badge(for: workspace) else { return false }
+            return pull.tone != .ready && pull.tone != .merged
         }
     }
 
@@ -111,11 +122,13 @@ struct AgentFilterMenu: View {
                     model.tagFilter.tag = nil
                     model.tagFilter.device = nil
                     model.agentScopeStore.onlineOnly = false
+                    model.agentScopeStore.nonGreenPRsOnly = false
                     model.agentScopeStore.scope = nil
                     model.agentScopeStore.label = nil
                 }
             },
             toggle("Online Computers Only", on: choices.onlineOnly) { model.agentScopeStore.onlineOnly = $0 },
+            toggle("Non-Green PRs Only", on: choices.nonGreenPRsOnly) { model.agentScopeStore.nonGreenPRsOnly = $0 },
         ]
         if let inbox {
             let listed = model.agentListFilter()
@@ -192,6 +205,7 @@ struct AgentFilterMenu: View {
             }
         return AgentFilterChoices(
             onlineOnly: model.agentScopeStore.onlineOnly,
+            nonGreenPRsOnly: model.agentScopeStore.nonGreenPRsOnly,
             tags: ComputerTags.all(in: computers),
             tag: tag,
             hosts: computers.filter { $0.matches(tag: tag) }.map { .init(device: $0.device, name: model.displayName($0)) },
@@ -222,6 +236,7 @@ private struct AgentFilterChoices: Equatable {
     }
 
     var onlineOnly: Bool
+    var nonGreenPRsOnly: Bool
     var tags: [String]
     var tag: String?
     var hosts: [Host]
@@ -230,7 +245,7 @@ private struct AgentFilterChoices: Equatable {
     var label: String?
     var repositories: [Repository]
 
-    var filtered: Bool { onlineOnly || tag != nil || device != nil || scope != nil || label != nil }
+    var filtered: Bool { onlineOnly || nonGreenPRsOnly || tag != nil || device != nil || scope != nil || label != nil }
 }
 
 /// Give the active label a visible way out even when the last match closes.

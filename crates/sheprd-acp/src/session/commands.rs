@@ -96,6 +96,9 @@ impl<R: FnMut(Update)> Session<R> {
                 sheprd_chat_protocol::ServerMessage::Ack { id, rejected },
             );
         }
+        if self.pending_draft_command(conn, id) {
+            return;
+        }
         if self.accepted_turn_command(id) {
             return self.send_to(
                 conn,
@@ -136,6 +139,12 @@ impl<R: FnMut(Update)> Session<R> {
         let lifted = self.begin_lift(&command, word);
         let (turn, theirs) = (self.turn, super::inbox::prompt_of(id, &command));
         let rejected = match command {
+            Command::React {
+                reaction,
+                cursor,
+                reply,
+                origin,
+            } => self.react(id, reaction, cursor, reply, origin),
             Command::BoundPrompt {
                 endpoint,
                 key,
@@ -191,11 +200,12 @@ impl<R: FnMut(Update)> Session<R> {
                             })
                             .map(|draft| draft.editor)
                     });
+                    self.retire_with_prompt(id, clear);
                     let result = self.prompt(id, text, attachments, Some(origin));
                     if result.is_ok()
                         && let Some(editor) = clear
                     {
-                        let _ = self.set_draft(String::new(), editor);
+                        self.show_draft(String::new(), editor);
                     }
                     result
                 }
@@ -213,6 +223,8 @@ impl<R: FnMut(Update)> Session<R> {
                 {
                     Ok(())
                 } else {
+                    // Match the submitted draft before /timer strips the time.
+                    let clear = self.submitted_draft(conn, &text, origin.as_ref());
                     let attached = !attachments.is_empty();
                     match self.timer_command(text, origin.as_ref(), word, attached) {
                         Ok(Some(text)) => {
@@ -221,6 +233,7 @@ impl<R: FnMut(Update)> Session<R> {
                                     && o.guest.is_none()
                                     && !o.automated
                             });
+                            self.retire_with_prompt(id, clear);
                             let result = self.prompt(id, text, attachments, origin);
                             if terminal && result.is_ok() {
                                 self.retire_launch_draft();
@@ -313,7 +326,7 @@ impl<R: FnMut(Update)> Session<R> {
             | Command::WatchDisk { .. }
             | Command::UnwatchDisk) => self.watch_command(command),
             Command::SetPrsReady { state, urls } => self.set_prs_ready(state, &urls),
-            Command::SetDraft { text, editor } => self.set_draft(text, editor),
+            Command::SetDraft { text, editor } => return self.edit_draft(conn, id, text, editor),
             Command::DiscardLaunchDraft { editor } => {
                 if self.thread.launch_editor == Some(editor) {
                     self.retire_launch_draft();
@@ -353,6 +366,7 @@ impl<R: FnMut(Update)> Session<R> {
             | Command::GuestPrompt { .. } => Err(Rejection::Other),
         }
         .err();
+        self.retire_with_prompt(id, None);
         self.settle_lift(lifted, rejected.is_none());
         self.person_prompted(theirs, turn);
         self.ack(conn, id, rejected);

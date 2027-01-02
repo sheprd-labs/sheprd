@@ -10,7 +10,7 @@
 //! the narrow column cannot.
 
 use super::{
-    agents::{Indicators, status_indicator, status_text},
+    agents::{Indicators, status_indicator},
     cell::RowState,
     glyph_width, label_text,
     layout::{self, Highlight, SidebarLook},
@@ -32,6 +32,9 @@ use sheprd_client::protocol::AgentStatus;
 use std::collections::HashMap;
 
 mod repository_marks;
+mod tooltip;
+pub(super) use tooltip::describe;
+use tooltip::{Hint, agent_status_word, muted_word, status_word};
 
 /// Wide enough for the shared mark grid: an indexed repository tile, an
 /// agent icon, and a drawn status icon, plus even padding inside the highlight.
@@ -528,7 +531,11 @@ impl SheprdWindow {
                     format!("rail-dot-{key}"),
                     columns.dot,
                     columns.height,
-                    indicator(shown, font, indicators.marked(reading.row_mark())),
+                    indicator(
+                        shown,
+                        font,
+                        indicators.marked(reading.row_mark(self.config.chat.long_turn_alert_ms())),
+                    ),
                 ));
             agents = agents.child(
                 aligned_row(
@@ -916,84 +923,6 @@ pub(super) fn host_initial(label: &str) -> String {
         .chars()
         .next()
         .map_or_else(|| "?".into(), |initial| initial.to_uppercase().collect())
-}
-
-/// The status word a tooltip names, none for an unknown status.
-fn status_word(status: AgentStatus) -> Option<String> {
-    (status != AgentStatus::Unknown).then(|| status_text(status))
-}
-
-/// An agent's status word: its integration's state label when it set one.
-/// Its labels name the status the daemon reported, so one `shown` from its
-/// chat instead has its own word.
-fn agent_status_word(agent: &super::Listed<'_>, shown: AgentStatus) -> Option<String> {
-    let fallback = status_word(shown).unwrap_or_default();
-    if shown != agent.status() {
-        return (!fallback.is_empty()).then_some(fallback);
-    }
-    let word = agent.state_label(&fallback).into_owned();
-    (!word.is_empty()).then_some(word)
-}
-
-/// A workspace's status word, saying so when its notifications are muted.
-fn muted_word(status: Option<String>, muted: bool) -> Option<String> {
-    let muted = muted.then(|| fl!("sidebar-spoken-muted"));
-    match (status, muted) {
-        (Some(status), Some(muted)) => Some([status, muted].join(&fl!("sidebar-spoken-separator"))),
-        (status, muted) => status.or(muted),
-    }
-}
-
-/// A rail mark's tooltip: what the expanded row would have spelled out.
-/// `status` is the word for the mark's status: an agent's own state label
-/// when its integration set one.
-pub(super) fn describe(
-    host: Option<&str>,
-    name: &str,
-    place: Option<&str>,
-    status: Option<&str>,
-) -> SharedString {
-    let mut text = match place {
-        Some(place) => fl!("sidebar-rail-in", name = name, place = place),
-        None => name.to_owned(),
-    };
-    if let Some(status) = status {
-        text = fl!("sidebar-rail-status", text = text, status = status);
-    }
-    if let Some(host) = host {
-        text = fl!("sidebar-rail-host", host = host, text = text);
-    }
-    text.into()
-}
-
-#[derive(Clone, Copy)]
-struct Hint {
-    foreground: u32,
-    surface: u32,
-}
-
-impl Hint {
-    fn new(theme: &Theme) -> Self {
-        Self {
-            foreground: theme.foreground,
-            surface: theme.surface,
-        }
-    }
-
-    fn with(
-        self,
-        text: impl Into<SharedString>,
-    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let text = text.into();
-        move |_, cx| {
-            cx.new(|_| crate::usage::Hint {
-                text: text.clone(),
-                foreground: self.foreground,
-                surface: self.surface,
-            })
-            .into()
-        }
-    }
 }
 
 #[cfg(test)]

@@ -173,7 +173,8 @@ fn a_row_says_in_a_word_what_its_mark_cannot() {
 
 #[test]
 fn a_mark_tells_a_failure_and_background_work_apart() {
-    let mark = |reading: Reading| reading.row_mark();
+    let fresh_now = 1_000_000 + 60_000;
+    let mark = |reading: Reading| reading.row_mark_at(fresh_now, Some(crate::chat::LONG_TURN_MS));
     assert_eq!(mark(saying(Standing::Failed, 0)), Some(ChatMark::Failed));
     assert_eq!(
         mark(saying(Standing::Starting, 0)),
@@ -192,10 +193,13 @@ fn a_mark_tells_a_failure_and_background_work_apart() {
 
 #[test]
 fn a_tab_draws_a_mark_only_when_it_speaks_for_every_agent_in_that_state() {
+    let fresh_now = 1_000_000 + 60_000;
     let tab = |agents: &[Reading]| {
         tab_status(
             AgentStatus::Idle,
             agents.iter().map(|reading| (AgentStatus::Idle, *reading)),
+            fresh_now,
+            Some(crate::chat::LONG_TURN_MS),
         )
     };
     let failed = saying(Standing::Failed, 0);
@@ -232,4 +236,147 @@ fn a_tab_draws_a_mark_only_when_it_speaks_for_every_agent_in_that_state() {
         (AgentStatus::Working, None),
         "an agent at work still spins"
     );
+}
+
+#[test]
+fn a_turn_past_twenty_minutes_marks_rows_tabs_and_workspaces_as_long_running() {
+    let started = 1_000_000;
+    let default_limit = Some(crate::chat::LONG_TURN_MS);
+    let working = saying(Standing::Working, 0);
+    assert_eq!(
+        working.row_mark_at(started + crate::chat::LONG_TURN_MS, default_limit),
+        None
+    );
+    let overdue_now = started + crate::chat::LONG_TURN_MS + 1_000;
+    assert_eq!(
+        working.row_mark_at(overdue_now, default_limit),
+        Some(ChatMark::LongRunning)
+    );
+    // Custom thresholds (shorter, longer, or disabled) control the mark.
+    assert_eq!(
+        working.row_mark_at(started + 6 * 60_000, Some(5 * 60_000)),
+        Some(ChatMark::LongRunning)
+    );
+    assert_eq!(working.row_mark_at(overdue_now, Some(30 * 60_000)), None);
+    assert_eq!(working.row_mark_at(overdue_now, None), None);
+
+    // An overdue working agent surfaces even beside a freshly started one.
+    let mut fresh = saying(Standing::Working, 0);
+    fresh.said.as_mut().unwrap().started_ms = Some(overdue_now - 60_000);
+    assert_eq!(
+        tab_status(
+            AgentStatus::Idle,
+            [(AgentStatus::Idle, fresh), (AgentStatus::Idle, working)].into_iter(),
+            overdue_now,
+            default_limit,
+        ),
+        (AgentStatus::Working, Some(ChatMark::LongRunning))
+    );
+
+    // Workspace rollup picks the longest overdue duration for the inline pill.
+    let mut older = saying(Standing::Working, 0);
+    let now = started + (3 * 60 + 56) * 60_000;
+    older.said.as_mut().unwrap().started_ms = Some(started);
+    let mut shorter = saying(Standing::Working, 0);
+    shorter.said.as_mut().unwrap().started_ms = Some(now - 25 * 60_000);
+    let mut session = crate::session_model::of_snapshot(&crate::sidebar::layout_tests::snapshot(1));
+    let ws_id = session.workspaces[0].id.clone();
+    session.workspaces[0].status = AgentStatus::Idle;
+    let agent = |pane: &str| sheprd_session::Agent {
+        focused: false,
+        identity: None,
+        name: "claude".into(),
+        pane: pane.into(),
+        status: AgentStatus::Idle,
+        tab: "1".into(),
+        workspace: ws_id.clone(),
+    };
+    session.agents = vec![agent("p1"), agent("p2")];
+    let mut marks = HashMap::new();
+    let mut overdue_ms = HashMap::new();
+    show(
+        &mut session,
+        &[shorter, older],
+        &[],
+        now,
+        default_limit,
+        &mut marks,
+        &mut overdue_ms,
+    );
+    assert_eq!(marks.get(&ws_id), Some(&ChatMark::LongRunning));
+    let label = running_for(*overdue_ms.get(&ws_id).unwrap()).replace(['\u{2068}', '\u{2069}'], "");
+    assert_eq!(label, "3h 56m");
+
+    // A second keeper pass with a colliding workspace ID must not clobber the
+    // longer overdue duration or downgrade a LongRunning mark.
+    let mut colliding =
+        crate::session_model::of_snapshot(&crate::sidebar::layout_tests::snapshot(1));
+    colliding.workspaces[0].id = ws_id.clone();
+    colliding.workspaces[0].status = AgentStatus::Idle;
+    colliding.agents = vec![agent("p3")];
+    show(
+        &mut colliding,
+        &[shorter],
+        &[],
+        now,
+        default_limit,
+        &mut marks,
+        &mut overdue_ms,
+    );
+    assert_eq!(marks.get(&ws_id), Some(&ChatMark::LongRunning));
+    assert_eq!(overdue_ms.get(&ws_id), Some(&((3 * 60 + 56) * 60_000)));
+
+    // An epoch-zero started_ms must not trigger a long-running alert.
+    let mut epoch_zero = saying(Standing::Working, 0);
+    epoch_zero.said.as_mut().unwrap().started_ms = Some(0);
+    assert_eq!(
+        epoch_zero.long_running_ms(1_790_000_000_000, default_limit),
+        None
+    );
+    assert_eq!(
+        epoch_zero.row_mark_at(1_790_000_000_000, default_limit),
+        None
+    );
+
+    let mut zero_transcript = Transcript::new("Codex");
+    zero_transcript.status = sheprd_chat_protocol::Status::Working;
+    zero_transcript.turn = Some(sheprd_chat_protocol::Turn {
+        started_ms: 0,
+        automated: false,
+        answered: false,
+    });
+    assert_eq!(Said::of(&zero_transcript).started_ms, None);
+
+    // A herdr-core agent running in a Herdr 1 workspace surfaces its overdue
+    // mark and duration on the Herdr 1 workspace via `extra`.
+    let mut herdr_only =
+        crate::session_model::of_snapshot(&crate::sidebar::layout_tests::snapshot(1));
+    let h1_id = herdr_only.workspaces[0].id.clone();
+    herdr_only.workspaces[0].status = AgentStatus::Idle;
+    herdr_only.agents.clear();
+    let core_agent = sheprd_session::Agent {
+        focused: false,
+        identity: None,
+        name: "claude".into(),
+        pane: "t1".into(),
+        status: AgentStatus::Idle,
+        tab: "1".into(),
+        workspace: h1_id.clone(),
+    };
+    let mut core_marks = HashMap::new();
+    let mut core_overdue_ms = HashMap::new();
+    show(
+        &mut herdr_only,
+        &[],
+        &[(&core_agent, older)],
+        now,
+        default_limit,
+        &mut core_marks,
+        &mut core_overdue_ms,
+    );
+    assert_eq!(herdr_only.workspaces[0].status, AgentStatus::Working);
+    assert_eq!(core_marks.get(&h1_id), Some(&ChatMark::LongRunning));
+    let core_label =
+        running_for(*core_overdue_ms.get(&h1_id).unwrap()).replace(['\u{2068}', '\u{2069}'], "");
+    assert_eq!(core_label, "3h 56m");
 }

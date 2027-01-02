@@ -1808,12 +1808,21 @@ ChatGPT services such as account history, voice/video chat or hosted tools.
 
 ### Desktop reactions
 
-Click 👍 Proceed on the latest completed reply to send “👍 I agree.
-Proceed with the proposed next step.” The prompt goes through normal chat
-delivery and stays in the conversation. The reply keeps a 👍 badge when
-you reopen the chat. Your draft stays in the composer.
-For a choice between alternatives, use a specific suggested answer instead.
-The button cannot answer a permission request or run a suggested command.
+On the latest completed reply, click **…** to choose a reaction. Opening
+the menu sends nothing. Press Escape or click outside to close it.
+
+- **👍 Agree and proceed** tells the agent to take the proposed next step.
+- **👎 Disagree and stop** tells the agent to leave the proposal alone.
+- **👀 I’m reviewing it, please wait** asks the agent to wait for you.
+
+Choosing a reaction sends a short message to the agent and puts the
+selected emoji on the reply. The badge survives reopening the chat.
+Your draft stays in the composer. For a choice between alternatives, use
+a specific suggested answer. Reactions cannot answer a permission request
+or run a suggested command. The chat program checks the reply and
+conversation revision before accepting a reaction. It rejects stale
+choices instead of queuing them behind another turn. Older programs
+without this check do not offer the menu.
 
 An agent can begin a message with a standalone `::react 👀`, `::react 👍`,
 `::react ❤️` or `::react 🎉` line. Desktop shows the emoji on the latest
