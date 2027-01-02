@@ -5,6 +5,10 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(feature = "moltis")]
+#[path = "backend/moltis.rs"]
+mod moltis;
+
 use std::{
     process::{Child, Stdio},
     sync::Arc,

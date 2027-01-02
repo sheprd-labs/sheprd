@@ -63,7 +63,10 @@ fn synthetic_ssh_approval_private_input_and_revocation(cx: &mut TestAppContext) 
     const SSH: &str = r#"#!/bin/sh
 set -eu
 case "$*" in
-    *"-G -- team@build.invalid") printf 'user team\nhostname build.invalid\nport 22\nuserknownhostsfile %s/known\n' "$HOME"; exit ;;
+    *"-G -- team@build.invalid")
+      printf 'pubkeyauthentication yes\nhostkeyalgorithms ssh-ed25519\n'
+      printf 'user team\nhostname build.invalid\nport 22\nuserknownhostsfile %s/known\n' "$HOME"
+      exit ;;
     *"fake-secret"*|*"fake-return"*) exit 3 ;;
     *" -l team -- build.invalid "*) ;;
     *) exit 4 ;;

@@ -73,11 +73,7 @@ fn run_inner(
     if stopped() {
         return Err(Error::Cancelled);
     }
-    let mut input = Zeroizing::new(serde_json::to_vec(request).map_err(|_| Error::Incompatible)?);
-    input.push(b'\n');
-    if input.len() > REQUEST_LIMIT {
-        return Err(Error::Limit);
-    }
+    let input = request_line(request)?;
     let mut launch = match host {
         Host::Local(binary) => {
             let mut command = crate::new_command(binary);
@@ -172,6 +168,14 @@ fn run_inner(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return Err(Error::Incompatible),
             Ok(_) if stopped() => return Err(Error::Cancelled),
+            // Only the reader can report an oversized incoming frame here.
+            // A locally rejected request or callback leaves the grant intact.
+            Ok(Err(Error::Limit)) => {
+                if let Host::Ssh(grant) = host {
+                    grant.revoke();
+                }
+                return Err(Error::Limit);
+            }
             Ok(event) => match event? {
                 Event::Result { mut snapshot }
                     if snapshot.profile == request.profile
@@ -206,21 +210,52 @@ fn run_inner(
     }
 }
 
-fn callback_line(input: String) -> Result<Zeroizing<Vec<u8>>, Error> {
+struct RequestLine(Zeroizing<Vec<u8>>);
+
+impl Write for RequestLine {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // Reserve one byte for the newline, including when JSON escaping grows the input.
+        if bytes.len() > REQUEST_LIMIT - 1 - self.0.len() {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        let needed = self.0.len() + bytes.len() + 1;
+        if needed > self.0.capacity() {
+            // Reallocating a Vec directly could leave secret bytes in freed memory.
+            let capacity = needed.max(self.0.capacity() * 2).min(REQUEST_LIMIT);
+            let mut next = Zeroizing::new(Vec::with_capacity(capacity));
+            next.extend_from_slice(&self.0);
+            self.0 = next;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn request_line(value: &impl serde::Serialize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let mut line = RequestLine(Zeroizing::new(Vec::with_capacity(512)));
+    serde_json::to_writer(&mut line, value).map_err(|error| match error.io_error_kind() {
+        Some(std::io::ErrorKind::WriteZero) => Error::Limit,
+        _ => Error::Incompatible,
+    })?;
+    line.0.push(b'\n');
+    Ok(line.0)
+}
+
+fn callback_line(mut input: String) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if input.len() > REQUEST_LIMIT {
+        input.zeroize();
+        return Err(Error::Limit);
+    }
     let mut command = Control::Callback { input };
-    let encoded = match &command {
-        Control::Callback { input } if input.len() > REQUEST_LIMIT => Err(Error::Limit),
-        _ => serde_json::to_vec(&command).map_err(|_| Error::Incompatible),
-    };
+    let encoded = request_line(&command);
     if let Control::Callback { input } = &mut command {
         input.zeroize();
     }
-    let mut line = Zeroizing::new(encoded?);
-    line.push(b'\n');
-    if line.len() > REQUEST_LIMIT {
-        return Err(Error::Limit);
-    }
-    Ok(line)
+    encoded
 }
 
 fn read_event(reader: &mut impl BufRead) -> Result<Event, Error> {
@@ -244,6 +279,23 @@ fn read_event(reader: &mut impl BufRead) -> Result<Event, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_requests_and_callbacks_count_the_newline() -> Result<(), Error> {
+        let request = |profile: String| request_line(&Request::new(&profile, Operation::Snapshot));
+        for encode in [request as fn(String) -> _, callback_line] {
+            let mut input = String::from("\n");
+            let overhead = encode(input.clone())?.len();
+            input.push_str(&"x".repeat(REQUEST_LIMIT - overhead));
+            let line = encode(input.clone())?;
+            assert_eq!(line.len(), REQUEST_LIMIT);
+            assert_eq!(line.last(), Some(&b'\n'));
+            assert!(line.capacity() <= REQUEST_LIMIT);
+            input.push('x');
+            assert!(matches!(encode(input), Err(Error::Limit)));
+        }
+        Ok(())
+    }
 
     #[test]
     fn refuses_truncated_oversized_and_incompatible_events() {

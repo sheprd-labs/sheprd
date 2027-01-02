@@ -336,9 +336,16 @@ impl SharedDaemon {
     }
 
     /// Caller owns the launch guard and checked for an existing registration.
-    pub(super) fn wake_chat_locked(
+    pub(super) fn wake_chat_locked(&self, record: ChatRecord) -> StdResult<ReplyBody, RpcError> {
+        self.wake_chat_with_observer(record, |observer| {
+            observer.start(self.chat_events_tx.clone())
+        })
+    }
+
+    pub(super) fn wake_chat_with_observer(
         &self,
         mut record: ChatRecord,
+        start: impl FnOnce(super::chat::ChatObserver) -> super::Result<()>,
     ) -> StdResult<ReplyBody, RpcError> {
         let thread_id = record.thread_id;
         // Probe the existing endpoint BEFORE spawning so waking an archived or
@@ -423,7 +430,19 @@ impl SharedDaemon {
             latest.archived = false;
             latest.last_boot_id = Some(self.boot_id.clone());
             latest.updated_at = now_unix_ms();
-            state.store.upsert_chat(&latest).map_err(internal_err)?;
+            // The supervisor takes this same lock before applying events.
+            // Start the observer before publishing anything so a failed
+            // spawn leaves the previous record intact and retryable.
+            if let Err(error) = start(handshaken.observer) {
+                drop(state);
+                handshaken.handle.detach_preserving_worker();
+                return Err(internal_err(error));
+            }
+            if let Err(error) = state.store.upsert_chat(&latest) {
+                drop(state);
+                handshaken.handle.detach_preserving_worker();
+                return Err(internal_err(error));
+            }
             if latest.agent == Agent::Moltis {
                 super::recovery_queue::clear(&state.store, &thread_id);
             }
@@ -437,10 +456,6 @@ impl SharedDaemon {
             let _ = state.store.set_event_seq(ev.seq);
             latest
         };
-        handshaken
-            .observer
-            .start(self.chat_events_tx.clone())
-            .map_err(|e| RpcError::new(RpcErrorCode::Internal, e.to_string()))?;
         Ok(ReplyBody::Chat(Box::new(registered)))
     }
 

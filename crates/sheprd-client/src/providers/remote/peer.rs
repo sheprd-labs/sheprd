@@ -17,8 +17,13 @@ use crate::{
 pub(super) struct Peer {
     destination: Destination,
     keys: Vec<String>,
+    pubkey_authentication: &'static str,
+    host_key_algorithms: String,
     identities: Vec<String>,
     identities_only: bool,
+    revoked_host_keys: Option<String>,
+    identity_agent: Option<String>,
+    certificates: Vec<String>,
 }
 
 impl Peer {
@@ -47,8 +52,13 @@ impl Peer {
         {
             return Err(Error::UntrustedHost);
         }
+        let mut pubkey_authentication = None;
+        let mut host_key_algorithms = None;
         let mut identities = Vec::new();
         let mut identities_only = false;
+        let mut revoked_host_keys = None;
+        let mut identity_agent = None;
+        let mut certificates = Vec::new();
         for line in text.lines() {
             let Some((option, value)) = line.split_once(' ') else {
                 continue;
@@ -59,17 +69,43 @@ impl Peer {
                 "proxycommand" | "proxyjump" | "remotecommand" if value != "none" => {
                     return Err(Error::UntrustedHost);
                 }
-                "identityfile" => {
-                    if identities.len() >= 64
-                        || value.contains(char::is_control)
-                        || !(value == "none"
-                            || value.starts_with("~/")
-                            || Path::new(value).is_absolute())
-                    {
+                // ssh -G expands these paths. Quote them as literals on the
+                // second invocation, including any percent signs. Let SSH
+                // check the live revocation file (text or KRL) at key exchange.
+                "revokedhostkeys" => revoked_host_keys = Some(resolved_path(value)?),
+                "identityagent" => {
+                    identity_agent = Some(match value {
+                        "SSH_AUTH_SOCK" | "$SSH_AUTH_SOCK" => "SSH_AUTH_SOCK".to_owned(),
+                        _ => resolved_path(value)?,
+                    });
+                }
+                // ssh -G prints true/false on newer OpenSSH and yes/no on
+                // older releases. Never turn a restricted mode into "yes".
+                "pubkeyauthentication" => {
+                    pubkey_authentication = Some(match value {
+                        "yes" | "true" => "yes",
+                        "no" | "false" => "no",
+                        "host-bound" => "host-bound",
+                        "unbound" => "unbound",
+                        _ => return Err(Error::UntrustedHost),
+                    });
+                }
+                "hostkeyalgorithms" => {
+                    // Only a resolved list, never a modifier of the defaults.
+                    if !value.split(',').all(|name| {
+                        name.as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"@._+-".contains(&b))
+                    }) {
                         return Err(Error::UntrustedHost);
                     }
-                    identities.push(value.to_owned());
+                    host_key_algorithms = Some(value.to_owned());
                 }
+                "certificatefile" => add_login_path(&mut certificates, value)?,
+                "identityfile" => add_login_path(&mut identities, value)?,
                 "identitiesonly" => identities_only = value == "yes",
                 _ => {}
             }
@@ -79,8 +115,13 @@ impl Peer {
         Ok(Self {
             destination,
             keys,
+            pubkey_authentication: pubkey_authentication.ok_or(Error::UntrustedHost)?,
+            host_key_algorithms: host_key_algorithms.ok_or(Error::UntrustedHost)?,
             identities,
             identities_only,
+            revoked_host_keys,
+            identity_agent,
+            certificates,
         })
     }
 
@@ -93,7 +134,7 @@ impl Peer {
         let quoted = ssh::route::quote_known_hosts_path(pin.path()).ok_or(Error::UntrustedHost)?;
         let Destination { user, host, port } = &self.destination;
         for key in &self.keys {
-            writeln!(pin, "sheprd-provider,[sheprd-provider]:{port} {key}")?;
+            writeln!(pin, "sheprd-provider {key}")?;
         }
         pin.flush()?;
 
@@ -119,18 +160,34 @@ impl Peer {
         }
         command
             .arg("-o")
-            .arg(format!("UserKnownHostsFile={quoted}"));
+            .arg(format!("UserKnownHostsFile={quoted}"))
+            .arg("-o")
+            .arg(format!(
+                "PubkeyAuthentication={}",
+                self.pubkey_authentication
+            ))
+            .arg("-o")
+            .arg(format!("HostKeyAlgorithms={}", self.host_key_algorithms));
+        if let Some(path) = &self.revoked_host_keys {
+            command.arg("-o").arg(format!("RevokedHostKeys={path}"));
+        }
+        if let Some(agent) = &self.identity_agent {
+            command.arg("-o").arg(format!("IdentityAgent={agent}"));
+        }
+        for certificate in &self.certificates {
+            command
+                .arg("-o")
+                .arg(format!(r#"CertificateFile="{certificate}""#));
+        }
         if self.identities_only {
             command.args(["-o", "IdentitiesOnly=yes"]);
         }
         for identity in &self.identities {
-            // IdentityFile is local authentication input. No local agent
-            // socket or environment is forwarded to the remote session.
-            if identity == "none" {
-                command.args(["-o", "IdentityFile=none"]);
-            } else {
-                command.args(["-i", identity]);
-            }
+            // -i drops missing files, which can restore default identities
+            // even for IdentitiesOnly. Keep the explicit list intact.
+            command
+                .arg("-o")
+                .arg(format!(r#"IdentityFile="{identity}""#));
         }
         command
             .arg("-p")
@@ -166,6 +223,35 @@ exec "$helper" providers --json"#
         command.arg(format!("/bin/sh -c {}", ssh::quote(&script)));
         Ok((command, pin))
     }
+}
+
+// Unlike IdentityAgent, these paths can still contain templates in ssh -G.
+// The private dial has a different original hostname and host-key alias.
+fn add_login_path(paths: &mut Vec<String>, value: &str) -> Result<(), Error> {
+    if paths.len() >= 64
+        || value.contains(['%', '$', '"'])
+        || value.contains(char::is_control)
+        || (!cfg!(windows) && value.contains('\\'))
+        || !(value == "none" || value.starts_with("~/") || Path::new(value).is_absolute())
+    {
+        return Err(Error::UntrustedHost);
+    }
+    paths.push(if cfg!(windows) {
+        value.replace('\\', "/")
+    } else {
+        value.to_owned()
+    });
+    Ok(())
+}
+
+fn resolved_path(value: &str) -> Result<String, Error> {
+    if value == "none" {
+        return Ok(value.to_owned());
+    }
+    if value.contains(char::is_control) {
+        return Err(Error::UntrustedHost);
+    }
+    ssh::route::quote_known_hosts_path(Path::new(value)).ok_or(Error::UntrustedHost)
 }
 
 fn plain_target(target: &str) -> bool {

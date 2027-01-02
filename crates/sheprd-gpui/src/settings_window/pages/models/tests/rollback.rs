@@ -48,7 +48,10 @@ fn only_new_answers_on_this_host_clear_the_catalog_and_cancel_login(cx: &mut Tes
 const SSH: &str = r#"#!/bin/sh
 set -eu
 case "$*" in
-  *"-G "*team@build.invalid*) printf 'user team\nhostname build.invalid\nport 22\ncontrolpath synthetic\nuserknownhostsfile %s/known\n' "$HOME"; exit ;;
+  *"-G "*team@build.invalid*)
+    printf 'pubkeyauthentication yes\nhostkeyalgorithms ssh-ed25519\n'
+    printf 'user team\nhostname build.invalid\nport 22\ncontrolpath synthetic\nuserknownhostsfile %s/known\n' "$HOME"
+    exit ;;
   *"-O check -- team@build.invalid") exit 0 ;;
   *" -l team -- build.invalid "*|*" -- team@build.invalid "*) ;;
   *) exit 4 ;;
