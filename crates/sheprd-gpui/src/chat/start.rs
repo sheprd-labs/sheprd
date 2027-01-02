@@ -29,6 +29,31 @@ use std::{
 
 /// The environment variable the typed line runs the program from.
 pub(crate) const PROGRAM_ENV: &str = "HERDR_ACP";
+/// Profile managed by the desktop Models page, independent of the
+/// environment inherited from a parent shell or another app.
+pub(super) const PROFILE_ENV: &str = "SHEPRD_PROVIDER_PROFILE";
+pub(super) const PROFILE: &str = "sheprd";
+
+fn profile_assignment(agent: Agent) -> String {
+    if agent == Agent::Moltis {
+        format!("{PROFILE_ENV}={PROFILE} ")
+    } else {
+        String::new()
+    }
+}
+
+pub(super) fn launch_env(
+    agent: Agent,
+    extra: &BTreeMap<String, String>,
+) -> impl Iterator<Item = (&str, &str)> {
+    let moltis = agent == Agent::Moltis;
+    extra
+        .iter()
+        .filter(move |(key, _)| !moltis || !key.eq_ignore_ascii_case(PROFILE_ENV))
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .chain(moltis.then_some((PROFILE_ENV, PROFILE)))
+}
+
 /// The program's file name on this platform.
 const PROGRAM: &str = if cfg!(windows) {
     "herdr-acp.exe"
@@ -37,16 +62,16 @@ const PROGRAM: &str = if cfg!(windows) {
 };
 pub(crate) use sheprd_client::agent_choice::AgentChoice;
 
-/// Whether `program` takes a brief, from its `--help`: an older one would
-/// refuse [`super::brief::FILE_OPTION`] and start nothing. Blocking: run it
-/// off the UI thread.
-pub(crate) fn takes_briefs(program: &Path) -> bool {
-    sheprd_client::agent_choice::offers(program, super::brief::FILE_OPTION)
-}
-
-/// Whether `program` starts a finder, asked as [`takes_briefs`] is.
-pub(crate) fn takes_finds(program: &Path) -> bool {
-    sheprd_client::agent_choice::offers(program, sheprd_chat_protocol::find::FILE_OPTION)
+/// Read all launch capabilities together before publishing the program.
+pub(super) fn capabilities(program: &Path) -> (AgentChoice, [bool; 3]) {
+    sheprd_client::agent_choice::probe(
+        program,
+        [
+            super::brief::FILE_OPTION,
+            sheprd_chat_protocol::find::FILE_OPTION,
+            sheprd_chat_protocol::thread::continuation::EDIT_OPTION,
+        ],
+    )
 }
 
 mod launch;
@@ -79,10 +104,14 @@ pub enum Error {
     BriefUnsupported,
     #[error("ACP chats are off in Settings")]
     Disabled,
+    #[error("Update sheprd-acp on this computer to edit a sent prompt")]
+    EditUnsupported,
     #[error("this computer's sheprd-acp cannot look for a search; update Sheprd")]
     FindUnsupported,
     #[error("the chat's command cannot be typed into a shell")]
     Line,
+    #[error("Enable Lumen in Settings > Labs to start a Lumen chat")]
+    LumenDisabled,
     #[error("Sheprd is not connected")]
     NotConnected,
     #[error("this pane has no supported chat route")]
@@ -181,16 +210,15 @@ impl SheprdWindow {
         let executor = cx.background_executor().clone();
         let found = executor.spawn(async {
             let program = locate()?;
-            let choice = AgentChoice::of(&program);
-            let briefs = takes_briefs(&program);
-            let finds = takes_finds(&program);
-            Some((program, choice, briefs, finds))
+            let flags = capabilities(&program);
+            Some((program, flags))
         });
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
                 match found {
-                    Some((program, choice, briefs, finds)) => {
+                    Some((program, (choice, [briefs, finds, edits]))) => {
+                        this.chats.program_edits = edits;
                         this.chats.program = Program::Found(program);
                         this.chats.program_choice = choice;
                         this.chats.program_briefs = briefs;
@@ -265,6 +293,9 @@ impl SheprdWindow {
     pub(crate) fn chat_line(&self, agent: Agent) -> Result<String, Error> {
         if !self.config.features.acp_chats {
             return Err(Error::Disabled);
+        }
+        if !self.config.features.chat_agent_enabled(agent) {
+            return Err(Error::LumenDisabled);
         }
         if self.chat_agent_missing(agent) {
             return Err(Error::AgentMissing(agent));
@@ -384,10 +415,13 @@ impl SheprdWindow {
             .as_ref()
             .and_then(|harnesses| harnesses.current)
             .or_else(|| {
-                Agent::ALL
-                    .iter()
-                    .copied()
-                    .find(|agent| agent.display_name() == transcript.agent)
+                // Older transcripts without a typed harness use the former
+                // display name, which is also the stable wire ID.
+                Agent::ALL.iter().copied().find(|agent| {
+                    agent.display_name() == transcript.agent
+                        || (*agent == Agent::Moltis
+                            && transcript.agent.eq_ignore_ascii_case(agent.wire_name()))
+                })
             })
     }
 
@@ -497,6 +531,9 @@ impl SheprdWindow {
     ) -> Result<(), Error> {
         if !self.config.features.acp_chats {
             return Err(Error::Disabled);
+        }
+        if !self.config.features.chat_agent_enabled(agent) {
+            return Err(Error::LumenDisabled);
         }
         if self.chat_agent_missing_on(endpoint_index, agent) {
             return Err(Error::AgentMissing(agent));

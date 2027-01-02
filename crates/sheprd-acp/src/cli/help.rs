@@ -34,14 +34,17 @@ Usage:
                         Push SHFM JPEG frames on stdout and read SHCF control on stdin.
   sheprd-acp display frame --target host[:ID]|android:SERIAL [--width W] [--quality Q] [--since HASH]
                         Capture one conditional scaled JPEG frame as JSON.
+  sheprd-acp providers --json
+                         Manage Models via private JSON lines on stdin/stdout (Lumen builds).
   sheprd-acp agents [--json]
                          List the agents installed here (one per line, or JSON
                          with cached models, thinking levels, modes, and picks)
   sheprd-acp turns THREAD
                          Show saved turn IDs and dispatch state as JSON, without
                          prompt text or paths. Recovered prompts wait for review.
-  sheprd-acp rewind THREAD PROMPT_ENTRY [--files] [--apply]
+  sheprd-acp rewind THREAD PROMPT_ENTRY [--edit-prompt] [--files] [--apply]
         Preview a fresh chat quoting messages before a stopped thread's prompt.
+        --edit-prompt puts its text in the new composer without sending it.
         --files also restores its linked checkpoint in the current checkout.
         --apply asks for terminal confirmation and prepares a one-use launch.
   sheprd-acp restore ID   Resume this kept Herdr 2 terminal's exact chat
@@ -170,6 +173,8 @@ Agents:
   copilot    copilot --acp
   gemini     gemini --acp
   kimi       kimi acp
+  lumen      built-in Lumen agent (configure with providers --json, alias: moltis)
+             Set SHEPRD_DISABLE_LUMEN=1 on the host to hide it and block new starts.
   muse       muse acp
   omp        omp acp (Oh My Pi)
   opencode   opencode acp
@@ -187,6 +192,9 @@ Options:
   --load ID      Continue the agent's session ID instead of starting a new one
   --resume ID    Continue session ID, and stop rather than start a new one
                  when the agent cannot (Sheprd restores chats with it)
+  --edit-prompt THREAD/ENTRY
+                     Open a new chat before a saved prompt with its text ready
+                     to edit. The original chat and working files stay in place.
   --continuation ID  Start from a private one-use context prepared by Sheprd
   --thread ID    Keep the continued session in thread ID, its transcript
                  and agents, rather than a new thread

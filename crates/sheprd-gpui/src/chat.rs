@@ -44,6 +44,7 @@ mod list;
 mod long_form;
 pub(crate) mod main_ci;
 pub(crate) mod message;
+pub(crate) mod models;
 pub(crate) mod modes;
 pub(crate) mod next_steps;
 #[cfg(feature = "mockup")]
@@ -74,6 +75,7 @@ pub(crate) mod remote_route;
 mod restore;
 mod results;
 pub(crate) mod resume;
+pub(crate) mod review_cli;
 mod rich;
 pub(crate) mod screen_link;
 mod selection;

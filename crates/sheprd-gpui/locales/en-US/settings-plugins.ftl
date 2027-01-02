@@ -2,9 +2,13 @@
 # and a preview of the sidebar rows they make.
 
 settings-plugins-search-placeholder = Search plugin values...
+# The plugins of this app's own window, which Herdr does not run.
+settings-plugins-app-note = These add to this app's window, such as the agents in the status bar. One you install reads your work, or acts, only once you allow it.
+settings-plugins-app-classic = The classic window loads no plugins. Turn on the Moonframe window under Features to use them.
+settings-plugins-app-open = Manage Plugins…
 settings-plugins-config-note = A shown value becomes its own row in [ui.sidebar] of your Herdr config, so the terminal app shows it too.
 # What Herdr's endpoint cannot do yet, so the page never implies otherwise.
-settings-plugins-limits = Herdr doesn't yet let this app list, enable, or disable plugins or read their logs; use `herdr plugin` on the host. Nothing is installed from here.
+settings-plugins-limits = Herdr doesn't yet let this app list, enable, or disable its plugins or read their logs; use `herdr plugin` on the host.
 settings-plugins-no-window = Open a session window to see what your plugins report. Sheprd settings remain available.
 settings-plugins-read-only = Herdr's settings are read-only on this platform.
 settings-plugins-unavailable = Herdr's settings are unavailable. Reload to retry.

@@ -7,8 +7,8 @@ describes what to draw as plain tables; the app draws it in your theme.
 Saving a file reloads the mod. The design is in [the plan](mods-plan.md).
 
 Mods are legacy: they keep working, but get no new places or elements.
-[Plugins](plugins-plan.md), in the format Moonframe's apps share, are planned to
-take over. Until they ship, a mod is still the way to add to Sheprd.
+[Plugins](plugins.md), in the format Moonframe's apps share, take over as they
+get [more places](plugins-plan.md): the status bar has them today.
 
 ## A mod's folder
 

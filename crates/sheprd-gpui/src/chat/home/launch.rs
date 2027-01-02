@@ -363,13 +363,13 @@ impl Job {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect()
         };
-        let id = pane
-            .send(Command::Prompt {
-                text: self.prompt.clone().unwrap_or_default(),
-                attachments: paths.into_iter().map(|path| Attachment { path }).collect(),
-                origin: Some(pane.target.origin(cx)),
-            })
-            .map_err(|error| error.localize())?;
+        let prompt = Command::Prompt {
+            text: self.prompt.clone().unwrap_or_default(),
+            attachments: paths.into_iter().map(|path| Attachment { path }).collect(),
+            origin: Some(pane.target.origin(cx)),
+        };
+        let sent = crate::day_journal::send_chat(pane, prompt);
+        let id = sent.map_err(|error| error.localize())?;
         self.step = Step::Sending(endpoint.clone(), id);
         cx.notify();
         Ok(None)
@@ -754,8 +754,7 @@ impl SheprdWindow {
         if !self.config.features.acp_chats
             || !self
                 .config
-                .chat
-                .agents_for_host(key.as_deref())
+                .chat_agents_for_host(key.as_deref())
                 .allows(agent)
         {
             return Err(unavailable());

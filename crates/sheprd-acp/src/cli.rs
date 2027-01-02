@@ -23,6 +23,10 @@ mod traces;
 pub enum Error {
     #[error("name an agent ({}) or give a command after `--`", Agent::names())]
     MissingAgent,
+    #[error("this build does not include Lumen")]
+    MoltisDisabled,
+    #[error("Lumen is disabled on this host (SHEPRD_DISABLE_LUMEN=1 or SHEPRD_DISABLE_MOLTIS=1)")]
+    MoltisPaused,
     #[error("unknown agent `{0}`; known agents are {names}", names = Agent::names())]
     UnknownAgent(String),
     #[error("unknown option `{}`", .0.to_string_lossy())]
@@ -47,9 +51,13 @@ pub enum Error {
     InvalidCommandId(String),
     #[error("`{0}` is not a thread id")]
     InvalidThread(String),
-    #[error("usage: sheprd-acp rewind THREAD PROMPT_ENTRY [--files] [--apply]")]
+    #[error("usage: sheprd-acp rewind THREAD PROMPT_ENTRY [--edit-prompt] [--files] [--apply]")]
     Rewind,
-    #[error("--continuation needs a fresh built-in chat without a brief or adapter")]
+    #[error("--edit-prompt needs THREAD/ENTRY")]
+    InvalidPrompt,
+    #[error(
+        "--continuation or --edit-prompt needs a fresh built-in chat without a brief or adapter"
+    )]
     Continuation,
     #[error("`--thread` continues a built-in agent's session named by `--load` or `--resume`")]
     ThreadWithoutLoad,
@@ -94,6 +102,8 @@ pub(crate) enum Parsed {
     /// Carry many client connections to this host's chats over stdin and
     /// stdout at once.
     Multiplex,
+    MoltisWorker,
+    Providers,
     /// Continue the exact chat belonging to this kept core terminal.
     Restore(sheprd_chat_protocol::EndpointId),
     Rewind(crate::rewind::Command),
@@ -172,6 +182,10 @@ pub(crate) struct Options {
     /// prompt reaches this one.
     pub choose: bool,
     pub continuation: Option<sheprd_chat_protocol::thread::ThreadId>,
+    pub edit_prompt: Option<(
+        sheprd_chat_protocol::thread::ThreadId,
+        sheprd_chat_protocol::EntryId,
+    )>,
     pub cwd: Option<PathBuf>,
     /// A file holding a search that found nothing and what its client
     /// knows, which this program reads, removes, and looks with; the chat
@@ -200,6 +214,18 @@ pub(crate) struct Options {
 }
 
 impl Options {
+    /// Check before claiming recovery state or consuming a continuation.
+    pub(crate) fn check_availability(&self) -> Result<(), Error> {
+        if let AgentChoice::Builtin {
+            agent: Agent::Moltis,
+            ..
+        } = self.agent
+        {
+            crate::agents::require_moltis()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn command(program: OsString, args: Vec<OsString>) -> Self {
         Self {
             adapter: false,
@@ -210,6 +236,7 @@ impl Options {
             brief_from: None,
             choose: false,
             continuation: None,
+            edit_prompt: None,
             cwd: None,
             find_file: None,
             gateway: true,
@@ -350,6 +377,25 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
         Some("display") => {
             args.next();
             return display::parse(args);
+        }
+        Some("providers" | "moltis-worker") => {
+            let providers = args.next().is_some_and(|arg| arg == "providers");
+            if providers {
+                match args.next() {
+                    Some(arg) if arg == "--json" => {}
+                    Some(arg) if arg == "--help" || arg == "-h" => return Ok(Parsed::Help),
+                    Some(arg) => return Err(Error::UnknownOption(arg)),
+                    None => return Err(Error::MissingValue("providers --json")),
+                }
+            }
+            if let Some(extra) = args.next() {
+                return Err(Error::UnknownOption(extra));
+            }
+            return Ok(if providers {
+                Parsed::Providers
+            } else {
+                Parsed::MoltisWorker
+            });
         }
         Some("agents") => {
             args.next();
@@ -553,6 +599,16 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
                 }
                 options.mcp_servers.push(server);
             }
+            Some(sheprd_chat_protocol::thread::continuation::EDIT_OPTION)
+                if options.edit_prompt.is_none() =>
+            {
+                let value = utf8(args.next(), "--edit-prompt")?;
+                let (thread, entry) = value.split_once('/').ok_or(Error::InvalidPrompt)?;
+                options.edit_prompt = Some((
+                    thread.parse().map_err(|_| Error::InvalidPrompt)?,
+                    sheprd_chat_protocol::EntryId(entry.parse().map_err(|_| Error::InvalidPrompt)?),
+                ));
+            }
             Some("--continuation") => {
                 let id = utf8(args.next(), "--continuation")?;
                 options.continuation = Some(id.parse().map_err(|_| Error::InvalidThread(id))?);
@@ -616,9 +672,24 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, 
 /// `options`, with agent switching enabled for every built-in agent and
 /// refused only for a custom command (`-- COMMAND`).
 fn choosable(mut options: Options) -> Result<Parsed, Error> {
-    if options.continuation.is_some()
+    if let AgentChoice::Builtin {
+        agent: Agent::Moltis,
+        args,
+    } = &options.agent
+    {
+        if !cfg!(feature = "moltis") {
+            return Err(Error::MoltisDisabled);
+        }
+        if let Some(extra) = args.first() {
+            return Err(Error::UnknownOption(extra.clone()));
+        }
+    }
+    if (options.continuation.is_some() || options.edit_prompt.is_some())
         && (options.load.is_some()
-            || options.thread.is_some()
+            || (options.continuation.is_some() && options.edit_prompt.is_some())
+            // A daemon worker has a fresh, durably claimed destination ID.
+            // The continuation ID names only the one-use launch file.
+            || (options.thread.is_some() && !(options.headless && options.continuation.is_some()))
             || options.brief_file.is_some()
             || options.find_file.is_some()
             || options.adapter

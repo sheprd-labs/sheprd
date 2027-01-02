@@ -239,6 +239,7 @@ pub fn dispatch(
         | Command::BoundPrompt { .. }
         | Command::DeliverPrompt { .. }
         | Command::SetDraft { .. }
+        | Command::DiscardLaunchDraft { .. }
         | Command::StartAuth { .. }
         | Command::SubmitAuthCode { .. }
         | Command::CancelAuth
@@ -346,7 +347,10 @@ pub fn dispatch(
         | Command::UpsertRailPanel { .. }
         | Command::RemoveRailPanel { .. }
         | Command::UpsertWorktreeRailPanel { .. }
-        | Command::RemoveWorktreeRailPanel { .. } => {
+        | Command::RemoveWorktreeRailPanel { .. }
+        | Command::UpsertWorktreeReview { .. }
+        | Command::SetWorktreeReviewStatus { .. }
+        | Command::RemoveWorktreeReview { .. } => {
             return Err(Rejection::NotReady);
         }
         Command::SyncHandoff { .. }

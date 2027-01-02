@@ -26,7 +26,8 @@ impl SheprdWindow {
         let Some(pane) = self.chats.pane_mut(pane_id) else {
             return;
         };
-        pane.error = pane.send(command).err().map(|error| error.localize());
+        let result = crate::day_journal::send_chat(pane, command);
+        pane.error = result.err().map(|error| error.localize());
         cx.notify();
     }
 
@@ -50,7 +51,7 @@ impl SheprdWindow {
         else {
             return Err(crate::chat::Error::NotAttached);
         };
-        let result = pane.send(command);
+        let result = crate::day_journal::send_chat(pane, command);
         pane.error = result.as_ref().err().map(|error| error.localize());
         cx.notify();
         result
@@ -199,7 +200,8 @@ impl SheprdWindow {
                 {
                     return;
                 }
-                match pane.send(Command::RunCommand { line: line.clone() }) {
+                let run = Command::RunCommand { line: line.clone() };
+                match crate::day_journal::send_chat(pane, run) {
                     Ok(id) => {
                         pane.error = None;
                         pane.pending_command = Some(PendingCommand {
@@ -257,6 +259,12 @@ impl SheprdWindow {
             pane.error = Some(fl!("chat-prompt-too-long"));
             return;
         }
+        if pane.model_warning().is_some() || pane.needs_models() {
+            // The inline status offers retry or an explicit selection.
+            // Leave text, files and prompt history exactly as they were.
+            cx.notify();
+            return;
+        }
         if self.route_home_prompt(pane_id, &text, cx) {
             return;
         }
@@ -275,11 +283,13 @@ impl SheprdWindow {
             .collect();
         let origin = Some(pane.target.origin(cx));
         let home = pane.shows_home();
-        match pane.send(Command::Prompt {
+        let prompt = Command::Prompt {
             attachments,
             origin,
             text,
-        }) {
+        };
+        let result = crate::day_journal::send_chat(pane, prompt);
+        match result {
             Ok(_) => {
                 if home {
                     pane.home_sent = Some(crate::motion::now());

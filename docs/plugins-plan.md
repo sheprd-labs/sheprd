@@ -5,6 +5,10 @@ from a git repository, turn on from the ones Sheprd ships, or build in a Sheprd
 chat. A plugin is a Moonframe package, the format Moonframe Simple uses, so one
 that only uses shared places and data runs in both.
 
+**Done so far:** phases 1 and 2, the `status` and `status-right` places, a way
+to the list of plugins, and the first shipped plugin, Agent Squares. What plugin
+authors have today is in [Plugins](plugins.md).
+
 ## Starting point
 
 - The Moonframe window (default on macOS and Linux) is already laid out by Luau
@@ -17,7 +21,8 @@ that only uses shared places and data runs in both.
   teaches agents to write one. See Moonframe's `docs/plugins.md`.
 - Sheprd's own [mods](mods.md) (`@sheprd/ui`, `gpui-mods/`) are a second,
   smaller Luau API with fixed places. They also draw in the classic window.
-- **Settings > Plugins** is taken by the values Herdr's plugins report.
+- **Settings > Plugins** opens Moonframe's list of plugins, above the values
+  Herdr's plugins report.
 
 ## Decisions
 
@@ -50,9 +55,9 @@ become a region of its own first.
 
 ## Permissions
 
-`Bridge::receive` in `luau_window.rs` ignores which mod sent a message, and
-`app.sheprd` is published to every mod. Packages can already be loaded by the
-pinned Moonframe, so this gate comes before anything that offers plugins.
+`luau_window/permissions.rs` declares them, and Moonframe asks the user and
+enforces the answer, for messages to `provider:sheprd` and what `app.sheprd*`
+says. A new message or provider is closed to plugins until it is listed there.
 
 | Permission | Allows |
 | --- | --- |
@@ -60,10 +65,8 @@ pinned Moonframe, so this gate comes before anything that offers plugins.
 | `sheprd.navigate` | Focusing workspaces, panes and panels |
 | `sheprd.commands` | Running catalog commands on the user's click |
 
-Moonframe's permission list is fixed to its chat ones. It needs a way for a host
-to declare its own (name, title, icon, explanation) and to ask whether a sender
-has one. That is an upstream Moonframe change, useful to Moonmux and Moonmail
-too. Taking the place of a Sheprd mod must be asked about at install as well.
+An answer to an agent's question has no permission: it can allow a command, so
+the shell alone places Sheprd's own question, which no plugin reads.
 
 ## Phases
 
