@@ -213,6 +213,16 @@ impl SettingsWindow {
                 )),
             )
             .child(
+                ui::row(theme, "status-agents", fl!("settings-status-agents"))
+                    .description(fl!("settings-status-agents-description"))
+                    .switch(self.preference_toggle(
+                        "status-agents-toggle",
+                        items.agents,
+                        Preference::StatusBar(Edit::Agents(!items.agents)),
+                        cx,
+                    )),
+            )
+            .child(
                 ui::row(theme, "status-hosts", fl!("settings-status-hosts"))
                     .description(fl!("settings-status-hosts-description"))
                     .switch(self.preference_toggle(

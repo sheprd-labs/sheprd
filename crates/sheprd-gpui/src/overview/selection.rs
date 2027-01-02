@@ -26,6 +26,15 @@ impl Pick {
 
 impl Row {
     pub(crate) fn pick(&self) -> Pick {
+        if let super::Open::Listed {
+            owner, terminal, ..
+        } = &self.open
+        {
+            return Pick::Pane {
+                endpoint: owner.clone(),
+                pane: terminal.clone(),
+            };
+        }
         match self.reply_pane() {
             Some((endpoint, pane)) => Pick::Pane {
                 endpoint: endpoint.to_owned(),

@@ -20,7 +20,7 @@ mod idle_fold;
 mod inspector;
 mod marks;
 mod mutes;
-mod page;
+pub(in crate::overview) mod page;
 mod place;
 mod poll;
 mod presets;
@@ -45,7 +45,7 @@ fn key(agent: &str) -> Key {
     }
 }
 
-fn row(agent: &str, state: State) -> Row {
+pub(in crate::overview) fn row(agent: &str, state: State) -> Row {
     Row {
         key: key(agent),
         state,
@@ -71,6 +71,6 @@ fn row(agent: &str, state: State) -> Row {
     }
 }
 
-fn at(seconds: u64) -> SystemTime {
+pub(in crate::overview) fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
 }

@@ -30,6 +30,12 @@ return style {
 		[".sheprd-crumb-menu"] = { padding = 0, radius = 12 },
 		[".sheprd-crumb-item:hover"] = { background = "secondary" },
 		[".sheprd-link:hover"] = { opacity = 0.75 },
+		-- The status bar's agents (plugins/agent-squares).
+		[".sheprd-agents-list"] = { padding = 0, radius = 10 },
+		[".sheprd-agents-strip:hover"] = { background = "secondary" },
+		[".sheprd-agents-row:hover"] = { background = "secondary" },
+		[".sheprd-agents-button:hover"] = { background = "secondary" },
+		[".sheprd-agents-name:hover"] = { opacity = 0.75 },
 		-- The device footer and its sheet, as Sheprd's own answer the pointer.
 		[".sheprd-device-picker:hover"] = { background = "secondary" },
 		[".sheprd-device-settings:hover"] = { background = "secondary" },

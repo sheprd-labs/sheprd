@@ -161,6 +161,7 @@ pub(super) fn ui(command: UiCommand, context: &Context) -> crate::Result<Output>
         UiCommand::Panel(panel) => UiOp::Panel { panel },
         UiCommand::AgentGroups => UiOp::AgentGroups,
         UiCommand::AgentGroup(name) => UiOp::AgentGroup { name },
+        UiCommand::Agents => UiOp::Agents,
         UiCommand::Tour(chapter) => UiOp::Tour { chapter },
     };
     match context.call(Request::Ui, op)? {
