@@ -348,7 +348,7 @@ impl SettingsWindow {
     pub(super) fn chat_agent_controls(&self, enabled: bool, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let (mut hosts, selected_index) = self.chat_agent_hosts(cx);
-        let lumen = self.offers_lumen();
+        let lumen = self.offers(crate::settings_window::Section::Models);
         if !lumen && let Some(inventory) = &mut hosts[selected_index].inventory {
             inventory.agents.retain(|info| info.agent != Agent::Moltis);
         }
@@ -575,6 +575,12 @@ impl SettingsWindow {
         container
     }
 
+    fn ssh_model_place(&self, key: &str, cx: &App) -> Option<Place> {
+        let owner = self.source.upgrade()?;
+        let endpoint = owner.read(cx).models_endpoint(key.strip_prefix("ssh:")?)?;
+        crate::settings_window::endpoint_place(endpoint)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn chat_agent_row(
         &self,
@@ -631,7 +637,39 @@ impl SettingsWindow {
             row = row.last();
         }
         if agent == Agent::Moltis {
-            return row.switch(switch);
+            let place = match host_key.as_deref() {
+                None => Place::Here,
+                Some(key) => {
+                    let Some(place) = self.ssh_model_place(key, cx) else {
+                        return row.switch(switch);
+                    };
+                    place
+                }
+            };
+            let button = ui::button(
+                theme,
+                "chat-agents-moltis-models",
+                fl!("settings-models-section"),
+                enabled,
+            )
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(key) = host_key.as_deref()
+                        && !this
+                            .ssh_model_place(key, cx)
+                            .is_some_and(|current| current.same(&place))
+                    {
+                        return;
+                    }
+                    let section = crate::settings_window::Section::Models;
+                    if this.place().same(&place) {
+                        this.select_section(section, window, cx);
+                    } else {
+                        this.request_place(place.clone(), section, false, window, cx);
+                    }
+                }))
+            });
+            return row.control(button).switch(switch);
         }
         if let Some(endpoint_id) = endpoint_id {
             let mut controls = div().flex().items_center().gap(px(8.));

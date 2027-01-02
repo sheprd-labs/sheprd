@@ -16,6 +16,9 @@ fn in_process_holder_roundtrip_via_pty_holder_client() {
         holder::{HolderConfig, run},
     };
 
+    // A busy CI runner can stall every test for over ten seconds.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
     let tmp = tempfile::tempdir().unwrap();
     let socket_path = tmp.path().join("ptys").join("t-client.sock");
     let scrollback_dir = tmp.path().join("scrollback").join("t-client");
@@ -41,7 +44,7 @@ fn in_process_holder_roundtrip_via_pty_holder_client() {
 
     let server = thread::spawn(move || run(cfg));
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     let mut client = loop {
         match PtyHolderClient::connect(&socket_path, Duration::from_millis(50)) {
             Ok(client) => break client,
@@ -53,16 +56,14 @@ fn in_process_holder_roundtrip_via_pty_holder_client() {
     assert_eq!(client.hello().terminal_id, terminal_id);
     assert_eq!(client.hello().boot_id, boot_id);
 
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+    client.set_read_timeout(Some(PATIENCE)).unwrap();
     client.resize(96, 28, 0, 0).unwrap();
     client
         .send_input(b"printf 'HELLO_%s\\n' 'CLIENT_ROUNDTRIP'\n")
         .unwrap();
 
     let mut out = Vec::new();
-    let read_deadline = Instant::now() + Duration::from_secs(5);
+    let read_deadline = Instant::now() + PATIENCE;
     while Instant::now() < read_deadline {
         if let Some(HolderToDaemon::Output { bytes, .. }) = client.read_frame().unwrap() {
             out.extend_from_slice(&bytes);

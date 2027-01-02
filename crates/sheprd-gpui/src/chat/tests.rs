@@ -123,6 +123,8 @@ mod shared_drafts;
 mod shortcut_marks;
 mod shortcuts;
 mod sign_in;
+#[cfg(unix)]
+pub(crate) use sign_in::verify_moltis_chat;
 mod slash_menu;
 mod space_title;
 mod start;

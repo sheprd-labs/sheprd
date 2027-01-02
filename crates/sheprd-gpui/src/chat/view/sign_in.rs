@@ -45,16 +45,64 @@ impl SheprdWindow {
             );
         }
         if chat.needs_models() {
+            let manageable =
+                self.config.features.lumen && self.models_place(&chat.target).is_some();
+            let message = if !self.config.features.lumen {
+                fl!("error-chat-start-lumen-disabled")
+            } else if manageable {
+                fl!("settings-models-setup")
+            } else {
+                fl!("settings-models-remote")
+            };
+            let pane = chat.target.pane_id.clone();
             return Some(
                 div()
-                    .debug_selector(|| "chat-setup-models".into())
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .mx(px(12.))
                     .mb(px(6.))
-                    .child(self.sign_in_note(&fl!("settings-models-setup"), self.theme.foreground))
-                    .children(self.model_menu_actions(chat, cx)),
+                    .child(self.sign_in_note(&message, self.theme.foreground))
+                    .when(manageable, |card| {
+                        let pane = pane.clone();
+                        card.child(
+                            self.sign_in_button(
+                                "chat-setup-models",
+                                fl!("settings-models-section"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.setup_models(&pane, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .when(!chat.target.is_local(), |card| {
+                        let target = chat.target.clone();
+                        card.child(
+                            self.sign_in_button(
+                                "chat-models-configured",
+                                fl!("settings-models-configured"),
+                                !manageable,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    // Older hosts can still be configured on the host.
+                                    // Only the next explicit prompt checks for a model.
+                                    if let Some(chat) = this.chats.pane_mut(&pane)
+                                        && chat.target == target
+                                    {
+                                        chat.request_models(None, std::time::Instant::now());
+                                        chat.error = None;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                    }),
             );
         }
         let auth = chat.session.transcript().auth.as_ref()?;
@@ -189,9 +237,22 @@ impl SheprdWindow {
             .options
             .iter()
             .any(crate::chat::models::refresh_option);
-        can_reload.then(|| {
-            div().child(
-                self.sign_in_button("chat-models-refresh", fl!("settings-models-reload"), false)
+        let manage = self.config.features.lumen && self.models_place(&target).is_some();
+        if !manage && !can_reload {
+            return None;
+        }
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when(can_reload, |row| {
+                let target = target.clone();
+                row.child(
+                    self.sign_in_button(
+                        "chat-models-refresh",
+                        fl!("settings-models-reload"),
+                        false,
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(chat) = this.chats.pane_mut(&target.pane_id)
@@ -201,8 +262,23 @@ impl SheprdWindow {
                             cx.notify();
                         }
                     })),
+                )
+            });
+        Some(row.when(manage, |row| {
+            row.child(
+                self.sign_in_button("chat-models-settings", fl!("settings-models-manage"), false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this
+                            .chats
+                            .pane(&target.pane_id)
+                            .is_some_and(|chat| chat.is_current(&target, cursor))
+                        {
+                            this.setup_models(&target.pane_id, cx);
+                        }
+                    })),
             )
-        })
+        }))
     }
 
     fn sign_in_note(&self, text: &str, color: u32) -> AnyElement {

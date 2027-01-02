@@ -297,6 +297,7 @@ impl SettingsWindow {
                 }
                 let code_before = std::mem::take(&mut self.config.code);
                 self.config = loaded.config;
+                self.close_hidden_models(cx);
                 if let Some(mode) = self.layout_intent {
                     self.config.layout.mode = mode;
                 }
