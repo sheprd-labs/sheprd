@@ -520,7 +520,7 @@ pub fn register_verified_route(target: &str, known_hosts: PathBuf) {
 /// backslashes are normalized to forward slashes (which Windows OpenSSH
 /// accepts) so OpenSSH never treats them as escapes. Returns `None` if the
 /// path is not absolute or contains characters OpenSSH would misparse.
-fn quote_known_hosts_path(path: &Path) -> Option<String> {
+pub(crate) fn quote_known_hosts_path(path: &Path) -> Option<String> {
     quote_known_hosts_path_str(path.to_str()?, path.is_absolute(), cfg!(windows))
 }
 
