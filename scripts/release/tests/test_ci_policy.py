@@ -504,6 +504,15 @@ class CiPolicy(unittest.TestCase):
         # It would replace .cargo/config.toml's, which isolates each test.
         self.assertNotIn("_LINUX_GNU_RUNNER=", checks)
         self.assertIn(
+            "- name: Limit build jobs on small self-hosted Linux VMs\n"
+            "        if: runner.environment == 'self-hosted' && runner.os == 'Linux'\n",
+            checks,
+        )
+        self.assertNotIn(
+            "if: runner.environment == 'self-hosted' && runner.os == 'Linux' && runner.arch == 'ARM64'",
+            checks,
+        )
+        self.assertIn(
             "- name: Limit build jobs on hosted Linux all-features\n"
             "        if: runner.environment != 'self-hosted' && runner.os == 'Linux' && matrix.features == 'all'\n"
             "        run: echo \"CARGO_BUILD_JOBS=1\" >> \"$GITHUB_ENV\"\n",

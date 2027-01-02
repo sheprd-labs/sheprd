@@ -190,9 +190,10 @@ scripts/ci-runners/runners.sh status m4-pro-1.local
 - `resize` stops each VM, gives it the sizes below (or `MACOS_CPU`,
   `MACOS_MEMORY_MB`, `MACOS_DISK_GB`, `LINUX_CPU`, `LINUX_MEMORY_MB`,
   `LINUX_DISK_GB`), and starts it again; the guest grows its file system.
-  Two macOS VMs take 5 cores and 14 GB each, an Ubuntu VM 4 cores and 8 GB,
-  which leaves a 12-core, 48 GB Mac mini 12 GB; giving the VMs 44 GB left
-  the hosts compressing memory.
+  Two macOS VMs take 5 cores and 14 GB each (leaving a 12-core, 48 GB Mac mini
+  20 GB); on hosts paired with an Ubuntu ARM64 VM, one macOS VM (5 cores,
+  14 GB) and one Ubuntu VM (6 cores, 18 GB, 180 GB disk) leave the host 16 GB.
+  Giving the VMs 44 GB left the hosts compressing memory.
 - `setup` installs what the Cirrus Labs base images lack
   (`guest-setup.sh`): Rust through `rustup`, `openssl@3` and a recent
   Python on macOS, with `just`, XcodeGen and SwiftLint, build tools and an
