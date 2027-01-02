@@ -152,6 +152,7 @@ impl Localize for StartError {
             Self::EditUnsupported => fl!("error-chat-start-edit-unsupported"),
             Self::FindUnsupported => fl!("error-chat-start-find-unsupported"),
             Self::Line => fl!("error-chat-start-line"),
+            Self::LumenDisabled => fl!("error-chat-start-lumen-disabled"),
             Self::NotConnected => fl!("error-chat-start-not-connected"),
             Self::NotLocal => fl!("error-chat-start-not-local"),
             Self::NoWorkspace => fl!("error-chat-start-no-workspace"),
@@ -243,6 +244,12 @@ impl Localize for sheprd_chat_protocol::Rejection {
             Self::TooManyRailPanels => fl!(
                 "error-chat-rejection-too-many-rail-panels",
                 count = sheprd_chat_protocol::MAX_RAIL_PANELS
+            ),
+            Self::InvalidReview => fl!("error-chat-rejection-invalid-review"),
+            Self::UnknownReview => fl!("error-chat-rejection-unknown-review"),
+            Self::TooManyReviews => fl!(
+                "error-chat-rejection-too-many-reviews",
+                count = sheprd_chat_protocol::MAX_WORKTREE_REVIEW_REPORTS
             ),
             Self::TooManyAttachments => fl!(
                 "error-chat-rejection-too-many-attachments",

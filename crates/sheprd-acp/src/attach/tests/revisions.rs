@@ -42,6 +42,7 @@ fn snapshot(cursor: Cursor) -> ServerMessage {
 fn private_notes_require_a_capable_owner_view_for_reading_and_pinning() {
     for (client, revision, private_notes, visible) in [
         (ClientKind::Gui, REVISION, false, true),
+        (ClientKind::Gui, 25, true, false),
         (ClientKind::Gui, 24, true, false),
         (ClientKind::Gui, 23, true, false),
         (ClientKind::Gui, 22, true, false),

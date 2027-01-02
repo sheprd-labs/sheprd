@@ -220,7 +220,7 @@ impl<R: FnMut(Update)> Session<R> {
             return;
         };
         let carried = self.config.settings.get_or_insert_with(|| Settings {
-            agent: agent.name().to_owned(),
+            agent: agent.wire_name().to_owned(),
             ..Settings::default()
         });
         carried.options.retain(|setting| setting.id != option_id);
@@ -464,6 +464,10 @@ impl<R: FnMut(Update)> Session<R> {
             .worktree_rail
             .reload()
             .unwrap_or_else(|| std::mem::take(&mut self.transcript.worktree_rail_panels));
+        transcript.worktree_reviews = self
+            .worktree_reviews
+            .reload()
+            .unwrap_or_else(|| std::mem::take(&mut self.transcript.worktree_reviews));
         // Prompts typed while the old agent started go to the new one.
         transcript.queued = std::mem::take(&mut self.transcript.queued);
         for queued in &mut transcript.queued {

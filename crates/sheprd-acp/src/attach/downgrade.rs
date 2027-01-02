@@ -62,8 +62,10 @@ const ONCE: u32 = 23;
 /// The revision that added time limits: `Transcript::time_limit` and
 /// `Change::TimeLimit`.
 const TIME_LIMIT: u32 = 24;
+/// The revision that added worktree-scoped agent review reports.
+const WORKTREE_REVIEWS: u32 = 25;
 /// The first desktop revision that can display and pin private notes.
-pub(super) const PRIVATE_NOTES: u32 = 25;
+pub(super) const PRIVATE_NOTES: u32 = 26;
 
 #[derive(Debug)]
 pub(crate) struct Downgrade {
@@ -188,6 +190,9 @@ impl Downgrade {
                 if self.revision < ROLES && !self.roles {
                     transcript.roles = None;
                 }
+                if self.revision < WORKTREE_REVIEWS {
+                    transcript.worktree_reviews.clear();
+                }
                 if !self.viewed {
                     transcript.pull_requests.retain_mut(without_viewed);
                 }
@@ -254,8 +259,13 @@ impl Downgrade {
             }
             ServerMessage::DeltaSnapshot(_) if self.revision < DELTA_SNAPSHOT => None,
             ServerMessage::History { .. } if self.revision < HISTORY => None,
-            ServerMessage::DeltaSnapshot(mut delta) if self.revision < ONCE => {
-                delta.entries.iter_mut().for_each(before_once);
+            ServerMessage::DeltaSnapshot(mut delta) => {
+                if self.revision < ONCE {
+                    delta.entries.iter_mut().for_each(before_once);
+                }
+                if self.revision < WORKTREE_REVIEWS {
+                    delta.meta.worktree_reviews.clear();
+                }
                 Some(ServerMessage::DeltaSnapshot(delta))
             }
             ServerMessage::History {
@@ -299,6 +309,7 @@ fn since(change: &Change) -> u32 {
         Change::ReportsTo { .. } => REPORTS_TO,
         Change::Roles { .. } => ROLES,
         Change::TimeLimit { .. } => TIME_LIMIT,
+        Change::WorktreeReviews { .. } => WORKTREE_REVIEWS,
         Change::PrivateNotes { .. } => PRIVATE_NOTES,
         _ => 0,
     }

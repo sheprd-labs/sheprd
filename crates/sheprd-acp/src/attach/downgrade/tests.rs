@@ -508,7 +508,7 @@ fn private_notes_require_an_owner_view_and_a_capable_reader() {
     }];
     transcript.private_notes = notes.clone();
     let posted = change(Change::PrivateNotes { notes }, 1, epoch);
-    for revision in [15, 22, 23, TIME_LIMIT, REVISION] {
+    for revision in [15, 22, 23, TIME_LIMIT, WORKTREE_REVIEWS, REVISION] {
         let mut reader = Downgrade::new(revision, false, false, false);
         assert_eq!(reader.message(initial.clone()), Some(snapshot(2, epoch)));
         let hidden = if revision < PRIVATE_NOTES {
@@ -524,4 +524,19 @@ fn private_notes_require_an_owner_view_and_a_capable_reader() {
         assert_eq!(reader.message(initial.clone()), Some(initial.clone()));
         assert_eq!(reader.message(posted.clone()), Some(posted.clone()));
     }
+}
+
+#[test]
+fn revision_25_reads_worktree_reviews_but_not_private_notes() {
+    let epoch = Cursor::new_epoch();
+    let mut reader = Downgrade::new(25, false, false, false);
+    let initial = snapshot(2, epoch);
+    assert_eq!(reader.message(initial.clone()), Some(initial));
+    let reviews = change(Change::WorktreeReviews { reports: vec![] }, 1, epoch);
+    assert_eq!(reader.message(reviews.clone()), Some(reviews));
+    let notes = change(Change::PrivateNotes { notes: vec![] }, 2, epoch);
+    assert_eq!(
+        reader.message(notes),
+        Some(change(Change::Clients { count: 2 }, 2, epoch))
+    );
 }
