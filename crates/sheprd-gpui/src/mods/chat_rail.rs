@@ -174,6 +174,8 @@ impl Drop for RailHandle {
 /// [`Chat`] snapshot rebuilt on this UI tick.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PaneStamp {
+    /// Rebuild stop controls on detach or when a different chat takes this pane.
+    pub(crate) live_epoch: Option<uuid::Uuid>,
     pub(crate) changes: (u64, u64),
     pub(crate) changed_len: usize,
     pub(crate) tick_sec: u64,

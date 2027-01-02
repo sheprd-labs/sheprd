@@ -14,7 +14,7 @@ use crate::{
     notifications::safe_text,
 };
 use gpui::{prelude::*, *};
-use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, Command, EntryKind, Transcript};
+use sheprd_chat_protocol::{Activity, ActivityKind, ActivityState, EntryKind, Status, Transcript};
 use sheprd_client::protocol::AgentStatus;
 
 /// What a running activity does now, as it says, or for a shell that waits
@@ -39,6 +39,19 @@ pub(crate) fn running_detail(activity: &Activity, transcript: &Transcript) -> Op
         }
         None => None,
     }
+}
+
+/// The worker can report a final summary, such as the number of tools a
+/// child used or why it stopped. Keep that in the folded history.
+pub(crate) fn ended_detail(activity: &Activity) -> Option<String> {
+    if activity.kind != ActivityKind::Subagent {
+        return None;
+    }
+    activity
+        .detail
+        .as_deref()
+        .map(|s| safe_text(s, 200))
+        .filter(|s| !s.is_empty())
 }
 
 /// The height of a running row, for growing a fold in and out.
@@ -93,6 +106,28 @@ pub(crate) fn elapsed(activity: &Activity, now_ms: u64) -> String {
     )
 }
 
+impl ChatPane {
+    /// On cursor resume the greeting arrives before missed changes. A job
+    /// that finished while disconnected may still look live until catch-up.
+    pub(crate) fn activity_epoch(&self) -> Option<uuid::Uuid> {
+        if !self.attached() || !self.session.catch_up.current() {
+            return None;
+        }
+        self.session.since().map(|cursor| cursor.epoch)
+    }
+
+    /// A cached row may outlive its worker. Never queue a new stop from
+    /// a reconnecting or exited chat, even if it used to be stoppable.
+    pub(crate) fn can_stop_activity(&self, activity: &Activity) -> bool {
+        let transcript = self.session.transcript();
+        self.activity_epoch().is_some()
+            && !transcript.read_only
+            && matches!(transcript.status, Status::Idle | Status::Working)
+            && activity.is_running()
+            && activity.stoppable
+    }
+}
+
 impl SheprdWindow {
     pub(super) fn render_chat_rail_activities(
         &self,
@@ -103,13 +138,12 @@ impl SheprdWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let now_ms = crate::chat::now_ms();
-        let read_only = chat.session.transcript().read_only;
         let mut list = div().flex().flex_col().gap(px(4.));
         for member in workers {
             list = list.child(self.board_row(member, false, cx));
         }
         for activity in &group.running {
-            list = list.child(self.render_chat_rail_running(chat, activity, read_only, now_ms, cx));
+            list = list.child(self.render_chat_rail_running(chat, activity, now_ms, cx));
         }
         if group.ended.is_empty() {
             return list;
@@ -124,7 +158,7 @@ impl SheprdWindow {
         }
         list.child(self.render_chat_rail_ended_fold(chat, section, group.ended.len(), cx))
             .when(shown > 0., |list| {
-                let full = chat_section_rows(group.ended.len()) * 24.;
+                let full = chat_section_rows(group.ended.len()) * ROW_HEIGHT;
                 list.child(
                     div()
                         .overflow_hidden()
@@ -205,6 +239,14 @@ impl SheprdWindow {
             .rounded(px(corners::SMALL))
             .cursor_pointer()
             .hover(move |row| row.bg(rgb(active)))
+            .when(activity.kind == ActivityKind::Subagent, |row| {
+                let mut hint = safe_text(&activity.label, 200);
+                if let Some(detail) = &activity.detail {
+                    hint.push('\n');
+                    hint.push_str(&safe_text(detail, 200));
+                }
+                row.tooltip(self.chat_hint(hint))
+            })
             .flex()
             .gap(px(6.))
             .text_size(self.chat_small_text())
@@ -232,7 +274,10 @@ impl SheprdWindow {
         let text = div()
             .flex_1()
             .min_w_0()
-            .truncate()
+            .map(|label| match activity.kind {
+                ActivityKind::Subagent => label.line_clamp(2).text_ellipsis(),
+                _ => label.truncate(),
+            })
             .child(safe_text(&activity.label, 200));
         if activity.kind == ActivityKind::Shell {
             text.text_font(&self.config.terminal)
@@ -246,19 +291,22 @@ impl SheprdWindow {
         &self,
         chat: &ChatPane,
         activity: &Activity,
-        read_only: bool,
         now_ms: u64,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let small = self.chat_small_text();
+        // The section count, live mark and progress already say the child
+        // is running. Keep room to distinguish tasks with the same prefix.
         let status = match activity.kind {
-            ActivityKind::Subagent => fl!("chat-rail-status-working"),
-            ActivityKind::Monitor => fl!("chat-rail-status-watching"),
-            ActivityKind::Shell | ActivityKind::Other => fl!("chat-rail-status-running"),
+            ActivityKind::Subagent if activity.detail.is_some() => None,
+            ActivityKind::Subagent => Some(fl!("chat-rail-status-working")),
+            ActivityKind::Monitor => Some(fl!("chat-rail-status-watching")),
+            ActivityKind::Shell | ActivityKind::Other => Some(fl!("chat-rail-status-running")),
         };
-        let stop =
-            (activity.stoppable && !read_only).then(|| self.chat_rail_stop(chat, activity, cx));
+        let stop = chat
+            .can_stop_activity(activity)
+            .then(|| self.chat_rail_stop(chat, activity, cx));
         let elapsed_text = elapsed(activity, now_ms);
         let detail = running_detail(activity, chat.session.transcript());
         let subtext = match (
@@ -296,7 +344,9 @@ impl SheprdWindow {
                             .items_center()
                             .gap(px(5.))
                             .child(self.chat_rail_label(activity))
-                            .child(chat_rail_badge(status, crate::menu::accent(theme), small))
+                            .children(status.map(|text| {
+                                chat_rail_badge(text, crate::menu::accent(theme), small)
+                            }))
                             .children(stop),
                     )
                     .children(
@@ -308,7 +358,7 @@ impl SheprdWindow {
 
     /// Stops at once: it ends one piece of work the user is pointing at, and
     /// the row says how it ended when the agent does.
-    fn chat_rail_stop(
+    pub(in crate::chat::view) fn chat_rail_stop(
         &self,
         chat: &ChatPane,
         activity: &Activity,
@@ -316,10 +366,9 @@ impl SheprdWindow {
     ) -> Stateful<Div> {
         let theme = &self.theme;
         let active = theme.active;
-        let pane = chat.target.pane_id.clone();
-        let command = Command::StopActivity {
-            call_id: activity.call_id.clone(),
-        };
+        let target = chat.target.clone();
+        let cursor = chat.session.since();
+        let call_id = activity.call_id.clone();
         div()
             .id(SharedString::from(format!(
                 "chat-rail-stop-{}",
@@ -351,7 +400,13 @@ impl SheprdWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.chat_send(&pane, command.clone(), cx);
+                if this
+                    .chats
+                    .pane(&target.pane_id)
+                    .is_some_and(|pane| pane.is_current(&target, cursor))
+                {
+                    this.stop_chat_activity(&target.pane_id, &call_id, cx);
+                }
             }))
     }
 
@@ -374,10 +429,27 @@ impl SheprdWindow {
             .items_center()
             .child(self.chat_rail_mark(activity.state).mt(px(0.)))
             .child(
-                self.chat_rail_label(activity)
-                    .text_color(rgb(theme.subtext())),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(
+                                self.chat_rail_label(activity)
+                                    .text_color(rgb(theme.subtext())),
+                            )
+                            .child(chat_rail_badge(text, rgb(color), small)),
+                    )
+                    .children(
+                        ended_detail(activity)
+                            .map(|text| div().truncate().text_color(rgb(theme.muted)).child(text)),
+                    ),
             )
-            .child(chat_rail_badge(text, rgb(color), small))
     }
 
     /// How an activity ended. One that runs has the sidebar's working mark.

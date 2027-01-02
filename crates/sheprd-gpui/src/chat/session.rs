@@ -782,7 +782,14 @@ impl Session {
             ServerMessage::Outline { id, turns, gap } => Ok(self.outline.receive(id, turns, gap)),
             ServerMessage::Ack { id, rejected } => {
                 if self.catch_up.answered(id) {
-                    return Ok(false);
+                    // Missed activity changes have arrived. Re-enable Stop
+                    // only for the jobs that are still live.
+                    return Ok(!self.transcript.read_only
+                        && self
+                            .transcript
+                            .activities
+                            .iter()
+                            .any(|activity| activity.is_running() && activity.stoppable));
                 }
                 // A previous-version host can decline the optional feature
                 // without showing a rejection for the user's last prompt.

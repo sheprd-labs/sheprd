@@ -152,6 +152,14 @@ impl SheprdWindow {
         self.chat_rail_shown(chat, fits(bounds))
     }
 
+    // A rail tab can cover the activity sections. Keep the running row
+    // interactive while it does, or if sub-agents were hidden in Sections.
+    pub(super) fn chat_rail_shows_activity(&self, chat: &ChatPane) -> bool {
+        chat.rail_state.tabs.front == crate::chat::rail_tabs::Front::Context
+            && (!is_hidden(&self.chat_rail_hidden, section_key(RailSection::Subagents))
+                || chat.session.transcript().running().subagents == 0)
+    }
+
     fn chat_rail_shown(&self, chat: &ChatPane, fits: bool) -> bool {
         fits && chat.rail && (chat.rail_state.pinned_open || self.chat_rail_has_view(chat))
     }

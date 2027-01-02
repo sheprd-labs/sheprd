@@ -448,6 +448,7 @@ impl SheprdWindow {
                         || !transcript.pull_requests.is_empty()
                         || own_pull.is_some();
                     let stamp = chat_rail::PaneStamp {
+                        live_epoch: chat.activity_epoch(),
                         changes: chat.session.changes(),
                         changed_len: chat.prepared.changed().len(),
                         tick_sec: if needs_second_tick { now_ms / 1000 } else { 0 },
@@ -491,11 +492,10 @@ impl SheprdWindow {
         cx: &mut gpui::Context<Self>,
     ) {
         let allowed = self.chats.pane(pane_id).is_some_and(|chat| {
-            let transcript = chat.session.transcript();
-            !transcript.read_only
-                && transcript.activities.iter().any(|activity| {
-                    activity.call_id == call_id && activity.is_running() && activity.stoppable
-                })
+            chat.session
+                .transcript()
+                .activity(call_id)
+                .is_some_and(|activity| chat.can_stop_activity(activity))
         });
         if allowed {
             self.chat_send(

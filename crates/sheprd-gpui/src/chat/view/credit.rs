@@ -167,6 +167,53 @@ pub(in crate::chat) fn line(credit: &ChatCredit) -> Line {
     Line { parts, pace, hint }
 }
 
+/// Moltis can use unrelated endpoints, including local ones. Its last
+/// completed turn and current context come from separate ACP reports.
+/// Neither measures a subscription, a price, or a session-wide total.
+fn moltis_line(transcript: &Transcript) -> Option<Line> {
+    use sheprd_chat_protocol::{EntryKind, display::tokens};
+    let last = transcript
+        .entries
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.kind {
+            EntryKind::Turn(turn) => Some(turn),
+            _ => None,
+        });
+    let mut parts = Vec::new();
+    let mut hint = Vec::new();
+    if let Some(counts) = last
+        .and_then(|turn| turn.tokens)
+        .filter(|counts| counts.total > 0)
+    {
+        parts.push(fl!(
+            "chat-credit-turn-tokens",
+            amount = tokens(counts.total)
+        ));
+        hint.push(fl!(
+            "chat-credit-hint-turn-tokens",
+            input = counts.input.to_string(),
+            output = counts.output.to_string()
+        ));
+    }
+    if let Some(usage) = transcript.usage.as_ref().filter(|usage| usage.size > 0) {
+        parts.push(fl!(
+            "chat-credit-context",
+            percent = usage.percent().to_string()
+        ));
+        hint.push(fl!(
+            "chat-credit-hint-context",
+            used = usage.used.to_string(),
+            size = usage.size.to_string()
+        ));
+    }
+    (!parts.is_empty()).then_some(Line {
+        parts,
+        pace: None,
+        hint,
+    })
+}
+
 /// The chat's credit, with a suggestion for `draft`.
 fn credit(transcript: &Transcript, estimate: &Estimate, draft: &str) -> Option<ChatCredit> {
     chat::credit(&inputs(transcript), estimate, draft)
@@ -178,9 +225,14 @@ impl SheprdWindow {
     /// narrow chat the spend details truncate before the budget pace, and
     /// the tooltip says everything.
     pub(super) fn render_chat_credit(&self, chat: &ChatPane, cx: &App) -> Option<Stateful<Div>> {
-        let estimate = crate::usage::credit::estimate(cx)?;
-        let credit = credit(chat.session.transcript(), &estimate, "")?;
-        let line = line(&credit);
+        let transcript = chat.session.transcript();
+        let (line, day) = if super::super::models::is_moltis(transcript) {
+            (moltis_line(transcript)?, None)
+        } else {
+            let estimate = crate::usage::credit::estimate(cx)?;
+            let credit = credit(transcript, &estimate, "")?;
+            (line(&credit), credit.day)
+        };
         let text = SharedString::from(line.hint.join("\n"));
         let (foreground, surface) = (self.theme.foreground, self.theme.surface);
         let subtext = self.theme.subtext();
@@ -227,7 +279,7 @@ impl SheprdWindow {
             .text_size(self.chat_small_text())
             .text_color(rgb(subtext))
             .child(summary)
-            .children(credit.day.map(|day| {
+            .children(day.map(|day| {
                 let theme = &self.theme;
                 // The slot takes only the room the text leaves and clips
                 // the rest, so in a narrow chat the oldest hours give way

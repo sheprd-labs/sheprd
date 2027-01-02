@@ -786,3 +786,5 @@ fn a_closed_rail_setting_keeps_the_rail_shut_until_the_button_opens_it(cx: &mut 
     poll(&view, &program, cx);
     assert!(cx.debug_bounds("chat-rail").is_some());
 }
+
+mod moltis;
