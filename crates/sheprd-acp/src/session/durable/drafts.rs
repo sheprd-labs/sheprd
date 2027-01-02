@@ -3,14 +3,14 @@
 //! Keep the editor even on an explicit clear so DraftSync can retire stale text.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
 use sheprd_chat_protocol::{
-    Agent, Change, CommandId, Draft, EditorId, NoticeLevel, Origin, Rejection,
+    Agent, Change, CommandId, Draft, EditorId, NoticeLevel, Origin, Rejection, ServerMessage,
 };
 use uuid::Uuid;
 
@@ -32,7 +32,7 @@ pub(super) struct Shared {
 }
 
 struct Write {
-    worker: JoinHandle<Result<(), Error>>,
+    worker: JoinHandle<Result<Shared, Error>>,
     receipts: Receipts,
 }
 
@@ -40,7 +40,10 @@ struct Write {
 pub(super) struct Drafts {
     file: Option<FileStore>,
     exists: bool,
-    latest: Option<Shared>,
+    // Preserve the last successful write even when this session cannot
+    // display it, or when a later edit fails with storage unavailable.
+    committed: Option<Shared>,
+    editing: Option<Shared>,
     recover: bool,
     owner: Option<ConnId>,
     retire: Option<(CommandId, EditorId)>,
@@ -54,12 +57,12 @@ impl Drafts {
         !self.pending.is_empty()
     }
 
-    pub(super) fn accepted(&self, id: CommandId) -> bool {
-        self.latest.as_ref().is_some_and(|d| d.edits.contains(&id))
+    fn current(&self) -> Option<&Shared> {
+        self.editing.as_ref().or(self.committed.as_ref())
     }
 
     pub(super) fn snapshot(&self, receipt: Option<CommandId>) -> Option<Shared> {
-        let mut shared = self.latest.clone()?;
+        let mut shared = self.current()?.clone();
         if let Some((id, editor)) = self.retire
             && Some(id) == receipt
             && editor == shared.draft.editor
@@ -69,7 +72,7 @@ impl Drafts {
         Some(shared)
     }
 
-    fn write(file: &FileStore, exists: bool, draft: Shared) -> Result<(), Error> {
+    fn write(file: &FileStore, exists: bool, draft: Shared) -> Result<Shared, Error> {
         // Reuse the committed queue exactly, including uncertain dispatches.
         // In-memory recovery may already have converted these to held rows.
         let loaded = file.load()?;
@@ -87,21 +90,22 @@ impl Drafts {
             draft: None,
         });
         state.draft = Some(draft);
-        file.replace(&state)
+        file.replace(&state)?;
+        state.draft.ok_or(Error::Invalid)
     }
 
-    fn finish(&mut self) -> Option<(Receipts, Result<(), Error>)> {
+    fn finish(&mut self) -> Option<(Receipts, Result<Shared, Error>)> {
         let Write { worker, receipts } = self.writing.take()?;
         Some((receipts, worker.join().unwrap_or(Err(Error::Invalid))))
     }
 
-    fn flush(&mut self) -> Option<(Receipts, Result<(), Error>)> {
+    fn flush(&mut self) -> Option<(Receipts, Result<Shared, Error>)> {
         if self.pending.is_empty() {
             return None;
         }
         let receipts = std::mem::take(&mut self.pending);
-        let result = match (&self.file, self.latest.as_ref()) {
-            (Some(file), Some(shared)) => Self::write(file, self.exists, shared.clone()),
+        let result = match (&self.file, self.editing.take()) {
+            (Some(file), Some(shared)) => Self::write(file, self.exists, shared),
             _ => Err(Error::Invalid),
         };
         Some((receipts, result))
@@ -117,7 +121,17 @@ impl Drop for Drafts {
 }
 
 impl<R: FnMut(Update)> Session<R> {
+    pub(super) fn accepted_draft(&self, id: CommandId) -> bool {
+        self.journal.drafts.current().is_some_and(|shared| {
+            shared.edits.contains(&id) && self.draft_binding() == Some(shared.binding)
+        })
+    }
+
     fn draft_binding(&self) -> Option<Uuid> {
+        self.draft_identity(false)
+    }
+
+    fn draft_identity(&self, legacy: bool) -> Option<Uuid> {
         if !cfg!(feature = "moltis")
             || self.config.harness != Some(Agent::Moltis)
             || self.transcript.read_only
@@ -138,31 +152,47 @@ impl<R: FnMut(Update)> Session<R> {
             Ok(name) if matches!(name.as_str(), "sheprd" | "simple") => name,
             _ => return None,
         };
-        let identity = serde_json::to_vec(&(
-            thread.id,
-            thread.segments.len(),
-            session,
-            profile,
-            &self.config.cwd,
-        ))
+        // Segment count changes even when restarting the same native
+        // session. Only use it to recognize journals written before this fix.
+        let identity = if legacy {
+            serde_json::to_vec(&(
+                thread.id,
+                thread.segments.len(),
+                session,
+                profile,
+                &self.config.cwd,
+            ))
+        } else {
+            serde_json::to_vec(&(thread.id, session, profile, &self.config.cwd))
+        }
         .ok()?;
         Some(Uuid::new_v5(&Uuid::NAMESPACE_URL, &identity))
     }
 
     pub(super) fn stage_recovery(&mut self, draft: Option<Shared>) {
         self.journal.drafts.exists = true;
-        let Some(shared) = draft else { return };
+        let Some(mut shared) = draft else { return };
         if shared.edits.len() > HANDLED
             || shared.draft.editor == EditorId::default()
             || !Draft::fits(&shared.draft.text)
-            || self.draft_binding() != Some(shared.binding)
         {
+            return;
+        }
+        let binding = self.draft_binding();
+        if let Some(binding) = binding
+            && binding != shared.binding
+            && self.draft_identity(true) == Some(shared.binding)
+        {
+            shared.binding = binding;
+        }
+        let matches = binding == Some(shared.binding);
+        self.journal.drafts.committed = Some(shared);
+        if !matches {
             return;
         }
         // Until load succeeds, advertise no draft support. A fresh nil editor
         // would cause DraftSync to re-send a stale device copy over a clear.
         self.transcript.draft = None;
-        self.journal.drafts.latest = Some(shared);
         self.journal.drafts.recover = true;
     }
 
@@ -170,11 +200,10 @@ impl<R: FnMut(Update)> Session<R> {
         if !std::mem::take(&mut self.journal.drafts.recover) {
             return;
         }
-        let Some(shared) = &self.journal.drafts.latest else {
+        let Some(shared) = &self.journal.drafts.committed else {
             return;
         };
         if !loaded || self.draft_binding() != Some(shared.binding) {
-            self.journal.drafts.latest = None;
             self.show_draft(String::new(), EditorId::default());
             return;
         }
@@ -198,20 +227,31 @@ impl<R: FnMut(Update)> Session<R> {
         id: CommandId,
     ) -> bool {
         let drafts = &mut self.journal.drafts;
-        for receipts in drafts
+        let Some(receipts) = drafts
             .writing
             .iter_mut()
             .map(|w| &mut w.receipts)
             .chain([&mut drafts.pending])
-        {
-            if receipts.iter().any(|(_, seen)| *seen == id) {
-                if !receipts.contains(&(conn, id)) && receipts.len() < HANDLED {
-                    receipts.push((conn, id));
-                }
-                return true;
-            }
+            .find(|batch| batch.iter().any(|(_, seen)| *seen == id))
+        else {
+            return false;
+        };
+        if receipts.contains(&(conn, id)) {
+            return true;
         }
-        false
+        if receipts.len() < HANDLED {
+            receipts.push((conn, id));
+        } else {
+            // Do not cache a rejection against the original writer.
+            self.send_to(
+                conn,
+                ServerMessage::Ack {
+                    id,
+                    rejected: Some(Rejection::NotReady),
+                },
+            );
+        }
+        true
     }
 
     pub(in crate::session) fn edit_draft(
@@ -257,14 +297,17 @@ impl<R: FnMut(Update)> Session<R> {
             dir: keep.dir.clone(),
             thread: thread.id,
         });
-        let mut edits = drafts
-            .latest
-            .take()
-            .filter(|s| s.binding == binding)
-            .map(|s| s.edits)
-            .unwrap_or_default();
+        let mut edits = match drafts.editing.take() {
+            Some(shared) if shared.binding == binding => shared.edits,
+            _ => drafts
+                .committed
+                .as_ref()
+                .filter(|s| s.binding == binding)
+                .map(|s| s.edits.clone())
+                .unwrap_or_default(),
+        };
         Journal::remember(&mut edits, id);
-        drafts.latest = Some(Shared {
+        drafts.editing = Some(Shared {
             binding,
             draft: draft.clone(),
             edits,
@@ -284,7 +327,7 @@ impl<R: FnMut(Update)> Session<R> {
         // be submitted from any client until someone edits it. After that
         // only its live editor's connection can retire it.
         let drafts = &self.journal.drafts;
-        let shared = drafts.latest.as_ref()?;
+        let shared = drafts.current()?;
         (!drafts.recover
             && drafts.owner.is_none_or(|owner| owner == conn)
             && !text.is_empty()
@@ -300,16 +343,25 @@ impl<R: FnMut(Update)> Session<R> {
         id: CommandId,
         editor: Option<EditorId>,
     ) {
-        self.journal.drafts.retire = editor.map(|e| (id, e));
+        self.journal.drafts.retire = editor.and_then(|editor| {
+            let shared = self.journal.drafts.current()?;
+            (self.draft_binding() == Some(shared.binding)
+                && self.transcript.draft.as_ref() == Some(&shared.draft))
+            .then_some((id, editor))
+        });
     }
 
     pub(super) fn committed_draft(&mut self, shared: Option<Shared>, receipt: Option<CommandId>) {
         let drafts = &mut self.journal.drafts;
-        drafts.latest = shared;
+        drafts.committed = shared;
+        drafts.editing = None;
+        drafts.exists = true;
         drafts.due = None;
         let receipts = std::mem::take(&mut drafts.pending);
         let clear = drafts.retire.filter(|(id, _)| Some(*id) == receipt);
-        self.draft_receipts(receipts, Ok(()));
+        for (conn, id) in receipts {
+            self.ack(conn, id, None);
+        }
         if let Some((_, editor)) = clear {
             self.show_draft(String::new(), editor);
         }
@@ -343,7 +395,7 @@ impl<R: FnMut(Update)> Session<R> {
             return;
         }
         let receipts = std::mem::take(&mut drafts.pending);
-        let (Some(file), Some(shared)) = (drafts.file.clone(), drafts.latest.clone()) else {
+        let (Some(file), Some(shared)) = (drafts.file.clone(), drafts.editing.clone()) else {
             return self.draft_receipts(receipts, Err(Error::Invalid));
         };
         let exists = drafts.exists;
@@ -373,38 +425,38 @@ impl<R: FnMut(Update)> Session<R> {
         self.journal.drafts.due = None;
     }
 
-    fn draft_receipts(&mut self, receipts: Receipts, result: Result<(), Error>) {
-        self.journal.drafts.exists |= result.is_ok();
-        let rejected = result.err().map(|error| {
-            let drafts = &mut self.journal.drafts;
-            if drafts.pending.is_empty() {
-                // A rejected edit must not later ride along on a Stop, or
-                // crowd the reserved space for returning a held dispatch.
-                let binding = drafts.latest.as_ref().map(|d| d.binding);
-                drafts.latest = drafts
-                    .file
-                    .as_ref()
-                    .and_then(|f| f.load().ok().flatten())
-                    .and_then(|state| state.draft)
-                    .filter(|saved| Some(saved.binding) == binding);
-                drafts.owner = None;
+    fn draft_receipts(&mut self, receipts: Receipts, result: Result<Shared, Error>) {
+        let drafts = &mut self.journal.drafts;
+        if drafts.pending.is_empty() {
+            drafts.editing = None;
+        }
+        let rejected = match result {
+            Ok(shared) => {
+                drafts.exists = true;
+                drafts.committed = Some(shared);
+                None
             }
-            if let Some(shared) = &mut self.journal.drafts.latest {
-                shared
-                    .edits
-                    .retain(|id| !receipts.iter().any(|(_, edit)| edit == id));
+            Err(error) => {
+                if let Some(shared) = &mut drafts.editing {
+                    let failed: HashSet<_> = receipts.iter().map(|(_, id)| *id).collect();
+                    shared.edits.retain(|id| !failed.contains(id));
+                } else {
+                    // A concurrent submission matched the failed edit, not
+                    // the older draft that has just become current again.
+                    drafts.retire = None;
+                    drafts.owner = None;
+                }
+                self.notice(
+                    NoticeLevel::Warning,
+                    "Could not save the shared draft. Keep a local copy before closing this chat."
+                        .into(),
+                );
+                Some(match error {
+                    Error::Full => Rejection::QueueFull,
+                    _ => Rejection::NotReady,
+                })
             }
-            self.notice(
-                NoticeLevel::Warning,
-                "Could not save the shared draft. Keep a local copy before closing this chat."
-                    .into(),
-            );
-            if matches!(error, Error::Full) {
-                Rejection::QueueFull
-            } else {
-                Rejection::NotReady
-            }
-        });
+        };
         for (conn, id) in receipts {
             self.ack(conn, id, rejected);
         }

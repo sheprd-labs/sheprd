@@ -131,7 +131,7 @@ impl<R: FnMut(Update)> Session<R> {
 
     pub(super) fn accepted_turn_command(&self, id: CommandId) -> bool {
         self.journal.accepted.contains(&id)
-            || self.journal.drafts.accepted(id)
+            || self.accepted_draft(id)
             || self.journal.active.as_ref().is_some_and(|s| s.row.id == id)
             || self.transcript.queued.iter().any(|q| q.id == id)
     }

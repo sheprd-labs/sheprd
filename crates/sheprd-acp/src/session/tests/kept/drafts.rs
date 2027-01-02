@@ -12,6 +12,7 @@ use std::{
 fn opening(dir: &Path, id: ThreadId, load: Option<&str>) -> Harness {
     let mut h = harness_with(Config {
         agent: "Moltis".into(),
+        choices: load.is_none().then(|| vec![Agent::Moltis]),
         harness: Some(Agent::Moltis),
         cwd: work(),
         load: load.map(str::to_owned),
@@ -369,6 +370,13 @@ fn a_pending_oversized_encoding_cannot_prevent_stop_or_displace_held_work() {
 fn a_different_profile_cannot_adopt_the_draft() {
     if let Some(dir) = std::env::var_os(CHILD) {
         let id = std::env::var(THREAD).unwrap().parse().unwrap();
+        let mut h = opening(Path::new(&dir), id, Some("s1"));
+        h.session.config.require_load = true;
+        let request = h.last_request("session/load")["id"].as_i64().unwrap();
+        h.fail(request, wire::Error::internal_error());
+        assert!(matches!(h.transcript().status, Status::Failed { .. }));
+        assert_eq!(h.transcript().draft, Some(Draft::default()));
+        drop(h);
         let h = open(Path::new(&dir), id, Some("s1"));
         assert_eq!(h.transcript().draft, Some(Draft::default()));
         return;
@@ -376,6 +384,7 @@ fn a_different_profile_cannot_adopt_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let id = ThreadId::random();
     let mut h = settled(dir.path(), id);
+    prompt(&mut h, 1, "interrupted");
     h.command(1, edit("profile specific", EditorId::random()));
     drop(h);
     let other = if std::env::var("SHEPRD_PROVIDER_PROFILE").as_deref() == Ok("simple") {
@@ -394,8 +403,11 @@ fn a_different_profile_cannot_adopt_the_draft() {
         .status()
         .unwrap();
     assert!(status.success());
-    // The authorized profile still has its draft.
+    // Rewriting the held queue on failure must preserve the original draft.
     let h = open(dir.path(), id, Some("s1"));
+    assert_eq!(h.transcript().queued.len(), 1);
+    assert!(h.transcript().queued[0].held);
+    assert_eq!(h.transcript().queued[0].text, "interrupted");
     assert_eq!(
         h.transcript().draft.as_ref().unwrap().text,
         "profile specific"
@@ -521,4 +533,102 @@ fn warm_turn_stages_an_idle_receipt_without_retiring_the_active_prompt() -> anyh
     assert_eq!(inode, fs::metadata(&path)?.ino());
     assert!(!crate::session::durable::pending(dir.path(), id)?);
     Ok(())
+}
+
+#[test]
+fn same_session_restart_preserves_the_acknowledged_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut h = settled(dir.path(), id);
+    h.command(1, edit("kept", EditorId::random()));
+    complete_writes(&mut h);
+    let segments = h.transcript().thread.as_ref().unwrap().segments.len();
+    h.input(Input::AgentExited {
+        code: Some(1),
+        harness: HarnessId(0),
+        stderr: Vec::new(),
+    });
+    h.command(1, Command::Restart);
+    let (_agent, load) = threads::start(&mut h, 1, json!({"loadSession":true}));
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(load["params"]["sessionId"], "s1");
+    respond_as(&mut h, 1, load["id"].as_i64().unwrap(), json!({}));
+    assert!(h.transcript().thread.as_ref().unwrap().segments.len() > segments);
+    drop(h);
+    let h = open(dir.path(), id, Some("s1"));
+    assert_eq!(h.transcript().draft.as_ref().unwrap().text, "kept");
+}
+
+#[test]
+fn unavailable_journal_during_edit_preserves_the_previous_draft_on_next_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut h = settled(dir.path(), id);
+    let editor = EditorId::random();
+    let first = h.command(1, edit("saved", editor));
+    complete_writes(&mut h);
+    assert!(h.session.handled.contains(&(first, None)));
+    let journal = dir.path().join(format!("{id}.turns"));
+    let backup = dir.path().join("unavailable");
+    fs::rename(&journal, &backup).unwrap();
+    fs::create_dir(&journal).unwrap();
+    let second = h.command(1, edit("rejected", editor));
+    complete_writes(&mut h);
+    assert!(
+        h.session
+            .handled
+            .contains(&(second, Some(Rejection::NotReady)))
+    );
+    fs::remove_dir(&journal).unwrap();
+    fs::rename(backup, journal).unwrap();
+    prompt(&mut h, 1, "unrelated");
+    drop(h);
+    let h = open(dir.path(), id, Some("s1"));
+    assert_eq!(h.transcript().draft.as_ref().unwrap().text, "saved");
+}
+
+#[test]
+fn full_duplicate_waiter_batch_rejects_only_the_extra_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = settled(dir.path(), ThreadId::random());
+    let client = h.subscribe(1, false, None);
+    let command = edit("draft", EditorId::random());
+    let id = h.command(1, command.clone());
+    let extra = HANDLED as u64 + 1;
+    let overflow = h.subscribe(extra, false, None);
+    for conn in 2..=extra {
+        h.input(Input::Command {
+            conn: ConnId(conn),
+            id,
+            command: command.clone(),
+        });
+    }
+    assert!(drain(&overflow).iter().any(|m| matches!(m,
+        ServerMessage::Ack { id: seen, rejected: Some(Rejection::NotReady) } if *seen == id)));
+    assert!(!h.session.handled.iter().any(|(seen, _)| *seen == id));
+    complete_writes(&mut h);
+    assert!(drain(&client).iter().any(|m| matches!(m,
+        ServerMessage::Ack { id: seen, rejected: None } if *seen == id)));
+}
+
+#[test]
+fn legacy_segment_binding_migrates_on_the_next_queue_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut h = settled(dir.path(), id);
+    h.command(1, edit("old draft", EditorId::random()));
+    drop(h);
+    let journal = dir.path().join(format!("{id}.turns"));
+    let read = || serde_json::from_slice::<Value>(&fs::read(&journal).unwrap()).unwrap();
+    let mut saved = read();
+    let stable = saved["draft"]["binding"].clone();
+    let profile = std::env::var("SHEPRD_PROVIDER_PROFILE").unwrap_or_else(|_| "sheprd".into());
+    let identity = serde_json::to_vec(&(id, 1, "s1", profile, work())).unwrap();
+    let legacy = Uuid::new_v5(&Uuid::NAMESPACE_URL, &identity);
+    saved["draft"]["binding"] = json!(legacy);
+    fs::write(&journal, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let mut h = open(dir.path(), id, Some("s1"));
+    assert_eq!(h.transcript().draft.as_ref().unwrap().text, "old draft");
+    prompt(&mut h, 1, "another turn");
+    assert_eq!(read()["draft"]["binding"], stable);
 }
