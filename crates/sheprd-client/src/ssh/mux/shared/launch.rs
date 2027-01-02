@@ -3,7 +3,7 @@
 use super::{Master, POLL, READY_TIMEOUT};
 use crate::{
     control_dir::{ControlDir, control_path},
-    ssh::{HostKeys, SshFailure, failure},
+    ssh::{HostKeys, LocalStart, SshFailure, failure},
 };
 use std::{
     ffi::OsString,
@@ -11,6 +11,7 @@ use std::{
     os::unix::{fs::FileTypeExt, net::UnixStream},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -58,12 +59,8 @@ exit "$status""#;
 /// Why a master could not be started. Logged without stderr text.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StartError {
-    #[error("could not create the control socket directory")]
-    Directory(#[source] io::Error),
-    #[error("could not start ssh")]
-    Spawn(#[source] io::Error),
-    #[error("ssh rejected the master options")]
-    Unsupported,
+    #[error("this computer could not start it: {0}")]
+    Local(#[source] LocalStart),
     #[error("ssh refused the master connection ({0})")]
     Refused(SshFailure),
     #[error("ssh was not ready in time")]
@@ -223,7 +220,7 @@ pub(super) fn launch_timed(
         Ok(dir) => dir,
         Err(error) => {
             return (
-                Err(StartError::Directory(error)),
+                Err(StartError::Local(LocalStart::Directory(Arc::new(error)))),
                 LaunchTiming {
                     total_ms: elapsed_ms(asked),
                     check_ms,
@@ -248,7 +245,7 @@ pub(super) fn launch_timed(
         Ok(child) => child,
         Err(error) => {
             return (
-                Err(StartError::Spawn(error)),
+                Err(StartError::Local(LocalStart::Spawn(Arc::new(error)))),
                 LaunchTiming {
                     total_ms: elapsed_ms(asked),
                     check_ms,
@@ -287,7 +284,7 @@ pub(super) fn launch_timed(
                 .map(|err| err.finished(STDERR_FINISH))
                 .unwrap_or_default();
             let error = if is_unsupported_option(&tail) {
-                StartError::Unsupported
+                StartError::Local(LocalStart::Unsupported)
             } else {
                 StartError::Refused(SshFailure::classify(status.code(), &tail))
             };

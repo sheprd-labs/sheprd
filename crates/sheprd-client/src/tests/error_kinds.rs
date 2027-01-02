@@ -58,6 +58,7 @@ fn ssh_errors_keep_kind_and_text() {
         )
         .unwrap(),
     );
+    let spawn = ssh::LocalStart::Spawn(Arc::new(io::Error::other("no processes")));
     let cases = [
         (SshFailure::HostKey, PermissionDenied),
         (SshFailure::Auth, PermissionDenied),
@@ -65,6 +66,7 @@ fn ssh_errors_keep_kind_and_text() {
         (SshFailure::Unreachable, NotConnected),
         (SshFailure::NoRoute, NotConnected),
         (SshFailure::LocalNetworkDenied, NotConnected),
+        (SshFailure::NotStarted(spawn), NotConnected),
         (SshFailure::HerdrMissing, NotFound),
         (SshFailure::Other, UnexpectedEof),
     ];
@@ -73,6 +75,15 @@ fn ssh_errors_keep_kind_and_text() {
         assert_eq!(error.kind(), *kind, "{error:?}");
         assert_eq!(error.to_string(), format!("SSH bridge closed: {failure}"));
     }
+    // A connection this computer could not start keeps the system's reason.
+    let mut cause: &dyn std::error::Error = &cases[6].0;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    assert_eq!(cause.to_string(), "no processes");
+    // An unrelated bad option reads the same to us, so the text names only that.
+    let unsupported = SshFailure::NotStarted(ssh::LocalStart::Unsupported);
+    assert!(unsupported.to_string().contains("configuration option"));
     // The address the user is shown is not part of what a log sees.
     assert!(!format!("{:?}", cases[2].0).contains("c2e8ee2fe1cf"));
 }

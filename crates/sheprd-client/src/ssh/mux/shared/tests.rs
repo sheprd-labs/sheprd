@@ -296,23 +296,17 @@ fn stream_channels_leave_headroom_for_quick_and_bulk_commands() {
         .map(|_| open_shared(&registry, Lane::Stream))
         .collect();
     assert_eq!(fixture.starts(), 1);
-    // Stream channels are capped below MAX_CHANNELS without starting a second master.
-    assert!(matches!(
-        registry.open(
-            "devbox",
-            Lane::Stream,
-            Instant::now() + Duration::from_millis(100),
-            || false,
-        ),
-        Open::Timeout
-    ));
-    assert_eq!(fixture.starts(), 1);
+    // Stream channels are capped below MAX_CHANNELS: the next one goes to a
+    // second master instead of taking a reserved channel.
+    let extra = open_shared(&registry, Lane::Stream);
+    assert_ne!(extra.socket, streams[0].socket);
+    assert_eq!(fixture.starts(), 2);
     // Quick and Bulk commands still get the reserved channels on the same master.
     let quick: Vec<Channel> = (0..(MAX_CHANNELS - MAX_STREAM_CHANNELS))
         .map(|_| open_shared(&registry, Lane::Quick))
         .collect();
-    assert_eq!(fixture.starts(), 1);
-    assert_eq!(quick[0].socket, streams[0].socket);
+    assert_eq!(fixture.starts(), 2);
+    assert!(quick.iter().all(|c| c.socket == streams[0].socket));
 }
 
 #[test]
@@ -861,4 +855,5 @@ fn master_launch_skips_user_master_check_when_config_has_no_control_path() {
     drop(channel);
 }
 
+mod extra_master;
 mod sign_ins;

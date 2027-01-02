@@ -49,9 +49,10 @@ impl Error {
                 | SshFailure::Auth
                 | SshFailure::RelayBanned(_)
                 | SshFailure::Tailscale(_) => io::ErrorKind::PermissionDenied,
-                SshFailure::Unreachable | SshFailure::NoRoute | SshFailure::LocalNetworkDenied => {
-                    io::ErrorKind::NotConnected
-                }
+                SshFailure::Unreachable
+                | SshFailure::NoRoute
+                | SshFailure::LocalNetworkDenied
+                | SshFailure::NotStarted(_) => io::ErrorKind::NotConnected,
                 SshFailure::HerdrMissing => io::ErrorKind::NotFound,
                 SshFailure::Other => io::ErrorKind::UnexpectedEof,
             },

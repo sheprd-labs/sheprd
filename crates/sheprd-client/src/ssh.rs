@@ -35,7 +35,7 @@ mod unverified;
 use calls::{Origin, Outcome};
 pub use check::TailscaleCheck;
 pub use error::Error;
-pub use failure::SshFailure;
+pub use failure::{LocalStart, SshFailure};
 pub use host_key::{
     HostKeyFingerprint, HostKeyProof, HostKeyScan, NewHostKey, check_host_key, confirm_host_key,
     known_host_keys, scan_host_key, trust_host_key,

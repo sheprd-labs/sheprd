@@ -4,7 +4,7 @@ use sheprd_client::{
     scrollback::EndpointErrorCode, sessions, ssh, wsl,
 };
 use sheprd_relay::ban::{Ban, BanReason};
-use std::{io, path::PathBuf, process::ExitStatus};
+use std::{io, path::PathBuf, process::ExitStatus, sync::Arc};
 
 fn io() -> io::Error {
     io::Error::other("disk on fire")
@@ -219,6 +219,9 @@ fn every_ssh_variant_has_a_message() {
         SshFailure::HostKey,
         SshFailure::LocalNetworkDenied,
         SshFailure::NoRoute,
+        SshFailure::NotStarted(ssh::LocalStart::Directory(Arc::new(io()))),
+        SshFailure::NotStarted(ssh::LocalStart::Spawn(Arc::new(io()))),
+        SshFailure::NotStarted(ssh::LocalStart::Unsupported),
         SshFailure::Other,
         SshFailure::RelayBanned(Ban::default()),
         SshFailure::RelayBanned(Ban {

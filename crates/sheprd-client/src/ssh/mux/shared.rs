@@ -7,11 +7,11 @@ use launch::{Process, StartError, elapsed_ms, launch_timed, socket_alive, user_m
 use launch::{WATCHDOG, launch, master_args, socket_connect_alive};
 
 use super::{
-    BACKOFF, IDLE, Lane, MAX_BACKOFF, MAX_CHANNELS, MAX_RELAY_BACKOFF, MAX_STREAM_CHANNELS,
-    READY_TIMEOUT, RELAY_BACKOFF,
+    BACKOFF, IDLE, Lane, MAX_BACKOFF, MAX_CHANNELS, MAX_MASTERS, MAX_RELAY_BACKOFF,
+    MAX_STREAM_CHANNELS, READY_TIMEOUT, RELAY_BACKOFF,
     identity::{self, Key, RESOLVE_TIMEOUT, ResolveOutcome},
 };
-use crate::ssh::{HostKeys, SshFailure, calls::Origin};
+use crate::ssh::{HostKeys, LocalStart, SshFailure, calls::Origin};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
@@ -37,13 +37,16 @@ pub(crate) enum Open {
     Shared(Channel),
     /// The user's own `ControlMaster` is alive; a direct command rides it.
     UserMaster,
-    /// Local OpenSSH cannot run a foreground master; caller connects directly.
+    /// This computer could not start the host's first master, as when local
+    /// OpenSSH cannot run a foreground one; caller connects directly.
     Direct,
-    /// Master failed to connect or authenticate with a classified SSH error.
+    /// Master failed to connect or authenticate with a classified SSH error, or
+    /// this computer could not start an extra one ([`SshFailure::NotStarted`]).
     Refused(SshFailure),
     /// Caller cancelled while waiting for the master or a free channel slot.
     Cancelled,
-    /// Caller's deadline passed while waiting for the master or a free slot.
+    /// Caller's deadline passed while waiting for the master or a free slot, or
+    /// the last start timed out.
     Timeout,
 }
 
@@ -87,10 +90,38 @@ struct Host {
     /// Target spellings that resolved to this identity, so `retire(target)`
     /// and `bridge_connected(target)` find it without re-running `ssh -G`.
     targets: HashSet<String>,
-    /// At most one non-retired master; retired ones only drain.
+    /// The failure in `phase` was of an extra master, started while another
+    /// was live. It holds back only further extra masters: [`sweep`] forgets
+    /// it once no live master is left, so the host's next one starts at once.
+    extra_failed: bool,
+    /// Live masters, more than one only when streams filled the earlier ones
+    /// (up to [`MAX_MASTERS`]), and retired ones, which only drain.
     masters: Vec<Master>,
     /// Its master is waiting for a turn to sign in (see [`signin`]).
     queued: bool,
+}
+
+impl Host {
+    /// Masters that still take new channels.
+    fn live(&self) -> usize {
+        self.masters.iter().filter(|m| !m.retired).count()
+    }
+
+    /// This computer could not start a master. Without a first one, commands
+    /// connect directly until `until`. Without an `extra` one, streams are told
+    /// why until then: each connecting directly would be a login of its own,
+    /// the burst that sharing masters prevents.
+    fn failed_locally(&mut self, extra: bool, until: Instant, error: LocalStart) {
+        self.extra_failed = extra;
+        self.phase = if extra {
+            Phase::Failed {
+                until,
+                failure: Some(SshFailure::NotStarted(error)),
+            }
+        } else {
+            Phase::Direct { until }
+        };
+    }
 }
 
 #[derive(Debug)]
@@ -295,9 +326,10 @@ impl Registry {
         )
     }
 
-    /// A channel on the canonical master for `(target, host_keys)`, starting
-    /// one if none is up and waiting for a free channel when the master is
-    /// momentarily busy rather than opening an extra un-multiplexed login.
+    /// A channel on a master for `(target, host_keys)`, starting one if none is
+    /// up. When every live master is full, `Quick` and `Bulk` wait for a free
+    /// channel rather than opening an extra login, while `Stream` starts
+    /// another master, up to [`MAX_MASTERS`].
     pub(crate) fn open_with_keys(
         self: &Arc<Self>,
         origin: Origin,
@@ -341,8 +373,10 @@ impl Registry {
             sweep(&mut hosts, now, self.idle);
             let host = hosts.entry(key.clone()).or_default();
             host.targets.insert(target.to_owned());
-            let until = budget.deadline(now, host.queued);
-            let live = host.masters.iter().filter(|m| !m.retired).count();
+            let live = host.live();
+            // Only what the starting master is for waits on its turn: other
+            // commands wait for a channel on a live one.
+            let until = budget.deadline(now, host.queued && (stream || live == 0));
             if let Some(master) = host.masters.iter_mut().find(|m| {
                 !m.retired
                     && m.channels < MAX_CHANNELS
@@ -372,8 +406,10 @@ impl Registry {
                     key,
                 });
             }
-            let has_live = live > 0;
-            if !has_live {
+            // Short commands free their channels soon, so they wait for one.
+            // Streams hold theirs for hours, so a stream needs another master.
+            let extra = stream && live > 0 && live < MAX_MASTERS;
+            if live == 0 || extra {
                 match &host.phase {
                     Phase::Direct { until } if now < *until => {
                         tracing::debug!(
@@ -412,10 +448,15 @@ impl Registry {
                     Phase::Starting => {}
                     Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                         host.phase = Phase::Starting;
-                        if !self.start(key.clone(), target.to_owned(), host_keys, host.generation) {
-                            host.phase = Phase::Direct {
-                                until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                            };
+                        if let Err(error) = self.start(
+                            key.clone(),
+                            target.to_owned(),
+                            host_keys,
+                            host.generation,
+                            extra,
+                        ) {
+                            let until = now + if relay { RELAY_BACKOFF } else { BACKOFF };
+                            host.failed_locally(extra, until, error.clone());
                             tracing::debug!(
                                 category = "ssh_mux",
                                 ?lane,
@@ -423,9 +464,24 @@ impl Registry {
                                 reason = "spawn_failed",
                                 wait_ms = elapsed_ms(asked),
                                 resolve_ms,
-                                "SSH shared channel unavailable; connecting directly"
+                                extra,
+                                %error,
+                                "SSH shared channel unavailable; no master could be started"
                             );
-                            return Open::Direct;
+                            return if extra {
+                                Open::Refused(SshFailure::NotStarted(error))
+                            } else {
+                                Open::Direct
+                            };
+                        }
+                        if extra {
+                            tracing::info!(
+                                category = "ssh_mux",
+                                ?lane,
+                                feature = %origin,
+                                masters = live,
+                                "SSH stream channels full; starting another master"
+                            );
                         }
                     }
                 }
@@ -512,10 +568,15 @@ impl Registry {
                 Phase::Starting => {}
                 Phase::Free | Phase::Direct { .. } | Phase::Failed { .. } => {
                     host.phase = Phase::Starting;
-                    if !self.start(key.clone(), target.to_owned(), host_keys, host.generation) {
-                        host.phase = Phase::Direct {
-                            until: now + if relay { RELAY_BACKOFF } else { BACKOFF },
-                        };
+                    if let Err(error) = self.start(
+                        key.clone(),
+                        target.to_owned(),
+                        host_keys,
+                        host.generation,
+                        false,
+                    ) {
+                        let until = now + if relay { RELAY_BACKOFF } else { BACKOFF };
+                        host.failed_locally(false, until, error);
                         return OpenForward::Direct;
                     }
                 }
@@ -652,15 +713,18 @@ impl Registry {
     }
 
     /// Starts `key`'s master on a thread of its own, so a waiting command can
-    /// give up at its own deadline. False when no thread could be started.
-    /// The master is dropped when the host was retired since `generation`.
+    /// give up at its own deadline. An error when no thread could be started.
+    /// The master is dropped when the host was retired since `generation`, and
+    /// so is the failure of an `extra` one, asked for beside a live master: the
+    /// host's next first master must not wait out its backoff.
     fn start(
         self: &Arc<Self>,
         key: Key,
         target: String,
         host_keys: HostKeys,
         generation: u64,
-    ) -> bool {
+        extra: bool,
+    ) -> Result<(), LocalStart> {
         let registry = self.clone();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let check_user_master = key.has_user_control_path() != Some(false);
@@ -675,8 +739,26 @@ impl Registry {
                 let mut hosts = registry.lock();
                 let host = hosts.entry(key.clone()).or_default();
                 host.targets.insert(target.clone());
+                let retired = host.generation != generation;
+                host.extra_failed = extra && !retired && started.is_err();
+                if extra && retired {
+                    // Failures of earlier extra masters end with the retired
+                    // masters: the next first one starts with a fresh count.
+                    host.failures = 0;
+                }
                 match started {
-                    Ok(stale) if host.generation != generation => {
+                    Err(error) if extra && retired => {
+                        tracing::info!(
+                            category = "ssh_mux",
+                            %error,
+                            total_ms = timing.total_ms,
+                            check_ms = timing.check_ms,
+                            socket_ms = timing.socket_ms,
+                            "Extra SSH master failed after its host was retired; ignoring it"
+                        );
+                        host.phase = Phase::Free;
+                    }
+                    Ok(stale) if retired => {
                         tracing::info!(
                             category = "ssh_mux",
                             total_ms = timing.total_ms,
@@ -689,7 +771,7 @@ impl Registry {
                     }
                     Ok(master) => {
                         host.masters.push(master);
-                        let masters = host.masters.iter().filter(|m| !m.retired).count();
+                        let masters = host.live();
                         tracing::info!(
                             category = "ssh_mux",
                             total_ms = timing.total_ms,
@@ -716,11 +798,7 @@ impl Registry {
                             until: Instant::now() + BACKOFF,
                         };
                     }
-                    Err(
-                        error @ (StartError::Unsupported
-                        | StartError::Directory(_)
-                        | StartError::Spawn(_)),
-                    ) => {
+                    Err(StartError::Local(error)) => {
                         host.user_master = false;
                         host.failures = host.failures.saturating_add(1);
                         tracing::info!(
@@ -730,11 +808,11 @@ impl Registry {
                             check_ms = timing.check_ms,
                             socket_ms = timing.socket_ms,
                             failures = host.failures,
-                            "SSH master unsupported locally; connecting directly"
+                            extra,
+                            "SSH master could not start locally"
                         );
-                        host.phase = Phase::Direct {
-                            until: Instant::now() + backoff_for(&target, host.failures),
-                        };
+                        let until = Instant::now() + backoff_for(&target, host.failures);
+                        host.failed_locally(extra, until, error);
                     }
                     Err(StartError::Refused(failure)) => {
                         host.user_master = false;
@@ -772,7 +850,8 @@ impl Registry {
                 }
                 registry.changed.notify_all();
             })
-            .is_ok()
+            .map(|_| ())
+            .map_err(|error| LocalStart::Spawn(Arc::new(error)))
     }
 
     /// Starts the thread that stops idle masters unless it is running. The
@@ -832,7 +911,8 @@ fn stop_idle(registry: &Weak<Registry>) {
 
 /// Stops masters that exited or lost their control socket, and ones with no
 /// channels or forwards that are retired or have been unused for `idle`.
-/// Forgets hosts with nothing left to remember.
+/// Forgets an extra master's failure once no live master is left, and hosts
+/// with nothing left to remember.
 fn sweep(hosts: &mut HashMap<Key, Host>, now: Instant, idle: Duration) {
     for host in hosts.values_mut() {
         host.masters.retain_mut(|master| {
@@ -847,6 +927,14 @@ fn sweep(hosts: &mut HashMap<Key, Host>, now: Instant, idle: Duration) {
                 || master.forwards > 0
                 || !(master.retired || now.duration_since(master.last_used) >= idle)
         });
+        if host.extra_failed && host.live() == 0 && !host.user_master {
+            host.extra_failed = false;
+            // A start under way reports its own outcome.
+            if !matches!(host.phase, Phase::Starting) {
+                host.phase = Phase::Free;
+                host.failures = 0;
+            }
+        }
     }
     hosts.retain(|_, host| !host.masters.is_empty() || !matches!(host.phase, Phase::Free));
 }

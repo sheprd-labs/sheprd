@@ -19,6 +19,8 @@ error-client-ssh-failure-herdr-missing = на хосте не установле
 error-client-ssh-failure-host-key = ключ хоста не доверен; проверьте его, запустив ssh к хосту в терминале
 error-client-ssh-failure-local-network-denied = macOS запретил Sheprd доступ к локальной сети. Если он только что спросил, разрешите и повторите; иначе включите Sheprd в Системные настройки › Конфиденциальность и безопасность › Локальная сеть
 error-client-ssh-failure-no-route = нет маршрута к хосту
+# $error — одно из сообщений error-client-ssh-local-start.
+error-client-ssh-failure-not-started = этот компьютер не смог начать SSH-соединение: { $error }
 error-client-ssh-failure-other = проверьте доверие к хосту, аутентификацию и установку удалённого Herdr
 # Tailscale SSH отвечает на аутентификацию политикой тейлнета, а в режиме
 # проверки хост удерживает соединение, пока пользователь не докажет личность
@@ -43,3 +45,9 @@ error-client-ssh-ban-reason-limited = превышение лимитов рет
 error-client-ssh-ban-reason-malformed = данные не по протоколу ретранслятора
 error-client-ssh-ban-reason-manual = решение оператора ретранслятора
 error-client-ssh-ban-reason-probe = соединения, удержанные открытыми без запроса
+
+# Почему этот компьютер не смог начать SSH-соединение, ещё не обратившись к хосту.
+# $error — слова самой системы.
+error-client-ssh-local-start-directory = не удалось создать каталог управляющего сокета: { $error }
+error-client-ssh-local-start-spawn = не удалось запустить ssh: { $error }
+error-client-ssh-local-start-unsupported = ssh отклонил параметр конфигурации при запуске общего соединения

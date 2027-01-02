@@ -9,7 +9,7 @@ use super::check::{self, TailscaleCheck};
 use crate::Result;
 use sheprd_relay::ban::Ban;
 use std::{
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read},
     net::{IpAddr, ToSocketAddrs},
     process::Child,
     sync::atomic::{AtomicBool, Ordering},
@@ -59,10 +59,47 @@ pub enum SshFailure {
     /// noninteractive client can only wait; see [`check`].
     #[error("Tailscale SSH wants you to verify your identity: {0}")]
     Tailscale(TailscaleCheck),
+    /// This computer could not start `ssh`, so the host was never asked.
+    #[error("this computer could not start an SSH connection: {0}")]
+    NotStarted(#[source] LocalStart),
     /// None of the above could be told from what `ssh` reported.
     #[error("check host trust, authentication, and remote Herdr installation")]
     Other,
 }
+
+/// Why this computer could not start a shared connection to a host. It is
+/// shared by every command that waited for the connection, hence the [`Arc`]s.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum LocalStart {
+    #[error("the control socket directory could not be created: {0}")]
+    Directory(#[source] Arc<io::Error>),
+    /// The process, or the thread that watches it.
+    #[error("ssh could not be run: {0}")]
+    Spawn(#[source] Arc<io::Error>),
+    /// OpenSSH rejected a configuration option; an old OpenSSH rejects one
+    /// that a shared connection needs.
+    #[error("ssh rejected a configuration option while starting a shared connection")]
+    Unsupported,
+}
+
+/// I/O errors have no equality of their own; two with the same kind and
+/// system code are the same failure.
+impl PartialEq for LocalStart {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &io::Error, b: &io::Error| {
+            a.kind() == b.kind() && a.raw_os_error() == b.raw_os_error()
+        };
+        match (self, other) {
+            (Self::Directory(a), Self::Directory(b)) | (Self::Spawn(a), Self::Spawn(b)) => {
+                same(a, b)
+            }
+            (Self::Unsupported, Self::Unsupported) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LocalStart {}
 
 impl SshFailure {
     /// Whether retrying soon is pointless: the user has to fix something

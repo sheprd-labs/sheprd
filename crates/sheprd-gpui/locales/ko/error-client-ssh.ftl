@@ -15,6 +15,8 @@ error-client-ssh-failure-herdr-missing = 호스트에 Herdr가 설치되어 있�
 error-client-ssh-failure-host-key = 호스트 키를 신뢰하지 않습니다. 터미널에서 그 호스트로 ssh를 실행해 확인하세요
 error-client-ssh-failure-local-network-denied = macOS가 Sheprd의 로컬 네트워크 접근을 거부했습니다. 방금 물었다면 허용한 뒤 다시 시도하세요. 그렇지 않으면 시스템 설정 › 개인정보 보호 및 보안 › 로컬 네트워크에서 Sheprd를 켜세요
 error-client-ssh-failure-no-route = 호스트로 가는 경로가 없습니다
+# $error는 error-client-ssh-local-start 메시지 중 하나입니다.
+error-client-ssh-failure-not-started = 이 컴퓨터에서 SSH 연결을 시작하지 못했습니다: { $error }
 error-client-ssh-failure-other = 호스트 신뢰, 인증, 원격 Herdr 설치를 확인하세요
 error-client-ssh-failure-unreachable = 호스트에 닿을 수 없습니다
 error-client-ssh-failure-tailscale = Tailscale SSH에서 본인 확인을 요청했습니다. 터미널에서 이 호스트에 연결해 인증을 완료하세요
@@ -29,3 +31,7 @@ error-client-ssh-ban-reason-limited = 릴레이의 요청 빈도 제한 초과
 error-client-ssh-ban-reason-malformed = 릴레이 프로토콜과 다른 데이터 전송
 error-client-ssh-ban-reason-manual = 릴레이 운영자의 결정
 error-client-ssh-ban-reason-probe = 요청 없이 연결 유지
+# 호스트에 묻기 전에 이 컴퓨터에서 SSH 연결을 시작하지 못한 이유입니다. $error는 시스템이 알린 내용입니다.
+error-client-ssh-local-start-directory = 제어 소켓 디렉터리를 만들지 못했습니다: { $error }
+error-client-ssh-local-start-spawn = ssh를 실행하지 못했습니다: { $error }
+error-client-ssh-local-start-unsupported = 공유 연결을 시작하는 중에 ssh가 설정 옵션을 거부했습니다
