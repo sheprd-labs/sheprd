@@ -207,10 +207,10 @@ fn a_card_sees_every_shared_entry_through_the_same_filter_and_boundary() {
     assert_eq!(texts(&view.entries), expected);
     assert!(view.session.is_none());
     assert!(view.private_notes.is_empty());
-    let payload = serde_json::to_string(&view).unwrap();
-    assert!(!payload.contains("private thought"));
-    assert!(!payload.contains("private-folder"));
-    assert!(!payload.contains("private-title"));
+    // As a guest gets it: a debug print also names every field.
+    let sent = serde_json::to_string(&view).unwrap();
+    assert!(sent.contains("after 699"));
+    assert!(!sent.contains("private"));
 }
 
 #[test]
