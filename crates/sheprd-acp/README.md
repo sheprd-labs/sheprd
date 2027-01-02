@@ -93,6 +93,13 @@ The worker can reuse its HTTP pool and converted tool definitions within a
 provider configuration. It resolves credentials and checks the provider
 revision on each turn.
 
+On Linux, run `python3 scripts/test-moltis-backpressure.py target/debug/sheprd-acp`
+from the repository root to check a slow ACP reader. The loopback provider
+waits for delivery of the first fragment. The fixture pauses reads, checks
+every text and reasoning chunk in order, then repeats with cancellation
+while the output pipe is full. A final prompt checks recovery in the same
+session. The test uses an empty profile and no provider credentials.
+
 An approved `run_command` uses a disposable workspace copy with networking
 disabled. Hidden files, symlinks and common credential files are excluded.
 Review commands carefully. Other project files may still contain sensitive
@@ -153,6 +160,12 @@ Streaming defaults to SSE. Custom providers explicitly configured for the
 Responses API also support WebSocket and automatic transport selection.
 Clients should hide routing controls unless the provider snapshot advertises
 `supports_routing`.
+
+Run `python3 scripts/test-provider-login.py target/debug/sheprd-acp` from
+the repository root on Linux to exercise automatic and pasted Codex
+callbacks without an account. Bubblewrap isolates the listener from other
+sign-ins and external networks. Both profiles must reject crossed states,
+handle cancellation, release the callback port and keep empty settings.
 
 Apps use `sheprd-acp providers --json` over private pipes. Send one
 versioned request as a JSON

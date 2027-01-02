@@ -52,7 +52,7 @@ packages=(
   libgtk-3-dev libwebkit2gtk-4.1-dev lld
   # Lumen's local backend uses bindgen (including Clang's stdbool.h) and
   # builds the bundled llama.cpp with CMake.
-  clang cmake
+  clang libclang-dev cmake
   python3 jq zstd
 )
 # Warmed self-hosted runners already carry every package; skip apt-get when all

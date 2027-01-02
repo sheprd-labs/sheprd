@@ -98,6 +98,76 @@ impl Drop for Process {
     }
 }
 
+// Drive the stdio worker directly when testing abrupt exit or older helpers.
+struct Worker {
+    process: Process,
+    lines: crossbeam_channel::Receiver<String>,
+    reader: thread::JoinHandle<()>,
+}
+
+impl Worker {
+    fn start(mut command: Command) -> (Self, std::process::ChildStdin) {
+        let mut process = Process(
+            command
+                .arg("moltis-worker")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdin = process.0.stdin.take().unwrap();
+        let stdout = process.0.stdout.take().unwrap();
+        let (tx, lines) = crossbeam_channel::bounded(16);
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        (
+            Self {
+                process,
+                lines,
+                reader,
+            },
+            stdin,
+        )
+    }
+
+    fn frame(&self, deadline: Instant) -> Value {
+        // An intentional kill can truncate the final, unread line.
+        let line = self.lines.recv_deadline(deadline).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn kill(mut self) {
+        self.process.0.kill().unwrap();
+        assert!(!self.process.0.wait().unwrap().success());
+        drop(self.lines);
+        self.reader.join().unwrap();
+    }
+
+    fn expect_success(mut self, deadline: Instant) {
+        assert!(
+            matches!(
+                self.lines.recv_deadline(deadline),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+            ),
+            "expected EOF from previous helper"
+        );
+        self.reader.join().unwrap();
+        loop {
+            if let Some(status) = self.process.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "previous helper did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 struct Chat {
     _child: Process,
     reader: Reader,
@@ -249,6 +319,10 @@ fn accept(listener: &TcpListener) -> TcpStream {
             Err(error) => panic!("Expected a provider request: {error}"),
         }
     }
+}
+
+fn request(listener: &TcpListener, route: &str) -> (TcpStream, Value) {
+    request_with_key(listener, route, None)
 }
 
 fn request_with_key(listener: &TcpListener, route: &str, key: Option<&str>) -> (TcpStream, Value) {
@@ -420,7 +494,6 @@ fn progressive_tool_turn_resume_and_cancel() {
     );
     std::fs::write(root.join("note.txt"), "fixture value").unwrap();
     let mut chat = Chat::open(root, None);
-    let id = chat.transcript.session.as_ref().unwrap().id.clone();
     chat.prompt("read note.txt");
     chat.until(|t| answer(t) == "Checking ");
     assert!(
@@ -441,7 +514,7 @@ fn progressive_tool_turn_resume_and_cancel() {
     chat.until(|t| t.status == Status::Idle);
     assert_eq!(answer(&chat.transcript), "Checking Found it.");
     assert!(chat.transcript.entries.iter().any(|e| matches!(&e.kind,EntryKind::Turn(turn) if turn.end==TurnEnd::Done && turn.tokens.is_some_and(|tokens|tokens.total==18))));
-    drop(chat);
+    let id = restart::kill(chat, root);
     let mut chat = Chat::open(root, Some(&id));
     assert_eq!(answer(&chat.transcript), "Checking Found it.");
     chat.prompt("continue");
@@ -522,7 +595,7 @@ fn configure_an_open_chat_deny_a_write_then_switch_to_plain_chat() {
     chat.select("model", &other.id);
     chat.select("tools", "off");
     chat.prompt("plain");
-    approve(&mut chat);
+    children::permission(&mut chat, true);
     chat.until(|t| answer(t) == "Denied.No tools");
     release.send(()).unwrap();
     chat.until(|t| t.status == Status::Idle);
@@ -733,19 +806,19 @@ fn approved_thread_search_uses_the_real_sheprd_mcp_server() {
     server.join().unwrap();
 }
 
-fn approve(chat: &mut Chat) {
-    chat.until(|t| !t.permissions.is_empty());
-    let p = &chat.transcript.permissions[0];
-    assert!(p.allow_option().is_none());
-    let permission = p.id;
-    let kind = chat::PermissionKind::Other;
-    let option = p
-        .options
-        .iter()
-        .find(|o| o.kind == kind)
-        .unwrap()
-        .id
-        .clone();
-    chat.send(chat::Command::Answer { permission, option });
-    chat.until(|t| t.permissions.iter().all(|p| p.id != permission));
-}
+#[path = "moltis/children.rs"]
+mod children;
+#[path = "moltis/continuity.rs"]
+mod continuity;
+#[path = "moltis/effects.rs"]
+mod effects;
+#[path = "moltis/jobs.rs"]
+mod jobs;
+#[path = "moltis/reboot.rs"]
+mod reboot;
+#[path = "moltis/restart.rs"]
+mod restart;
+#[path = "moltis/routing.rs"]
+mod routing;
+#[path = "moltis/workspace.rs"]
+mod workspace;
