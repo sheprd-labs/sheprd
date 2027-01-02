@@ -395,6 +395,7 @@ until test -S '{path}'; do kill -0 "$worker"; sleep 0.02; done
             viewed: false,
             reports: false,
             roles: false,
+            time_limits: false,
         },
     )
     .unwrap();

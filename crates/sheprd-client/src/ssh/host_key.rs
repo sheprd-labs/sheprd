@@ -255,7 +255,8 @@ pub(super) fn checked_destination(
 }
 
 fn keys_from_files(known: &KnownHosts, cancelled: impl Fn() -> bool) -> Result<Vec<String>> {
-    let (mut keys, mut revoked) = (Vec::new(), Vec::new());
+    let mut keys = Vec::new();
+    let mut revoked = std::collections::HashSet::new();
     for file in known.files().filter(|file| file.is_file()) {
         let mut command = crate::environment::command("ssh-keygen");
         command.args(["-F", &known.name, "-f"]).arg(file);
@@ -508,13 +509,11 @@ pub(super) fn parse_known_host_name(output: &[u8]) -> Option<String> {
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != "none")
     };
-    let host = match value("hostkeyalias") {
-        Some(alias) => alias.to_owned(),
-        None => value("hostname")?.to_ascii_lowercase(),
-    };
-    let name = match value("port")?.parse::<u16>().ok()? {
-        22 => host,
-        port => format!("[{host}]:{port}"),
+    // OpenSSH uses HostKeyAlias verbatim, including on nonstandard ports.
+    let name = match (value("hostkeyalias"), value("port")?.parse::<u16>().ok()?) {
+        (Some(alias), _) => alias.to_owned(),
+        (None, 22) => value("hostname")?.to_ascii_lowercase(),
+        (None, port) => format!("[{}]:{port}", value("hostname")?.to_ascii_lowercase()),
     };
     if name.starts_with('-') || name.chars().any(char::is_control) {
         return None;
@@ -522,7 +521,7 @@ pub(super) fn parse_known_host_name(output: &[u8]) -> Option<String> {
     Some(name)
 }
 
-/// `None` unless every user file is an absolute path without quotes, and any
+/// `None` unless every configured file is an absolute path without quotes, and any
 /// space in one is accounted for (see [`split_paths`]), since `ssh -G` prints
 /// paths unquoted.
 fn parse_known_hosts(output: &[u8]) -> Option<KnownHosts> {
@@ -533,8 +532,8 @@ fn parse_known_hosts(output: &[u8]) -> Option<KnownHosts> {
             .map(str::trim)
             .filter(|value| !value.is_empty() && *value != "none")
     };
-    let paths = |value: Option<&str>| -> Option<Vec<PathBuf>> {
-        let files: Vec<PathBuf> = split_paths(value?)
+    let paths = |value: &str| -> Option<Vec<PathBuf>> {
+        let files: Vec<PathBuf> = split_paths(value)
             .iter()
             .map(|file| expand_path(file))
             .collect();
@@ -547,9 +546,13 @@ fn parse_known_hosts(output: &[u8]) -> Option<KnownHosts> {
             })
             .then_some(files)
     };
-    let user = paths(value("userknownhostsfile")).filter(|files| !files.is_empty())?;
-    // Global files are only read; an unusable list just checks fewer files.
-    let global = paths(value("globalknownhostsfile")).unwrap_or_default();
+    let user = paths(value("userknownhostsfile")?).filter(|files| !files.is_empty())?;
+    // A global @revoked entry can invalidate a user key. Only an absent
+    // or explicitly disabled list permits skipping the global files.
+    let global = match value("globalknownhostsfile") {
+        Some(list) => paths(list)?,
+        None => Vec::new(),
+    };
     let name = parse_known_host_name(output)?;
     Some(KnownHosts { user, global, name })
 }

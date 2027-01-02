@@ -5,6 +5,7 @@
 use std::{fs, path::Path};
 
 use super::*;
+use crate::providers::{EVENT_LIMIT, REQUEST_LIMIT};
 use crate::test_executable::write;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -12,7 +13,7 @@ type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 const SSH: &str = r#"#!/bin/sh
 set -eu
 if [ "$1" = -G ]; then
-    printf 'user alice\nhostname %s\nport 2222\nuserknownhostsfile %s/known\nidentityfile none\n' "$(/bin/cat "$HOME/host")" "$HOME"
+    printf 'user alice\nhostname %s\nport 2222\nuserknownhostsfile %s/known\nhostkeyalias pinned\n' "$(/bin/cat "$HOME/host")" "$HOME"
     /bin/cat "$HOME/options"
     exit 0
 fi
@@ -21,7 +22,8 @@ for required in '-F none' 'BatchMode=yes' 'ControlPath=none' 'StrictHostKeyCheck
     case "$*" in *"$required"*) ;; *) exit 4 ;; esac
 done
 case "$*" in *test-private-key*|*private-callback*) exit 5 ;; esac
-for option in 'RevokedHostKeys="/tmp/revoked %% keys"' 'IdentityAgent="/tmp/agent socket"' 'CertificateFile="~/.ssh/work cert"' 'CertificateFile="/tmp/second cert"'; do
+for option in 'PubkeyAuthentication=no' 'HostKeyAlgorithms=ssh-ed25519' 'IdentitiesOnly=yes' 'IdentityFile="~/missing key"' \
+    'RevokedHostKeys="/tmp/revoked %% keys"' 'IdentityAgent="/tmp/agent socket"' 'CertificateFile="~/.ssh/work cert"' 'CertificateFile="/tmp/second cert"'; do
     found=no
     for arg; do
         if [ "$arg" = "$option" ]; then found=yes; fi
@@ -33,7 +35,7 @@ for arg; do
         UserKnownHostsFile=*)
             file=${arg#UserKnownHostsFile=\"}
             file=${file%\"}
-            case "$(/bin/cat "$file")" in *"ssh-ed25519 synthetic"*) : > "$HOME/pinned" ;; *) exit 6 ;; esac
+            case "$(/bin/cat "$file")" in "sheprd-provider ssh-ed25519 synthetic") : > "$HOME/pinned" ;; *) exit 6 ;; esac
             ;;
     esac
     last=$arg
@@ -55,6 +57,7 @@ IFS= read -r message
 : > "$HOME/sent"
 case "$message" in *'"profile":"simple"'*) ;; *) exit 9 ;; esac
 case "$mode" in
+    oversized) /bin/cat "$HOME/oversized"; exit 0 ;;
     disconnect) exit 0 ;;
     revoke)
         echo '{"version":1,"event":"progress","message":"ready"}'
@@ -87,17 +90,24 @@ fn sandbox(name: &str, helper: Option<&Path>, run: fn(&Path) -> Result) -> Resul
     write(root.join("ssh"), SSH, 0o700)?;
     write(
         root.join("ssh-keygen"),
-        "#!/bin/sh\n/bin/cat \"$HOME/known\"\n",
+        r#"#!/bin/sh
+set -eu
+while read -r name key; do
+    if [ "$name" = "$2" ]; then echo "$name $key"; fi
+done < "$4"
+"#,
         0o700,
     )?;
     fs::write(
         root.join("known"),
-        "fixture.invalid ssh-ed25519 synthetic\n",
+        "pinned ssh-ed25519 synthetic\n[pinned]:2222 ssh-ed25519 unrelated\n",
     )?;
     fs::write(root.join("host"), "fixture.invalid")?;
     fs::write(
         root.join("options"),
-        "revokedhostkeys /tmp/revoked % keys\nidentityagent /tmp/agent socket\n\
+        "pubkeyauthentication false\nhostkeyalgorithms ssh-ed25519\n\
+         identitiesonly yes\nidentityfile ~/missing key\n\
+         revokedhostkeys /tmp/revoked % keys\nidentityagent /tmp/agent socket\n\
          certificatefile ~/.ssh/work cert\ncertificatefile /tmp/second cert\n",
     )?;
     let install = root.join(".herdr/bin");
@@ -140,6 +150,29 @@ fn sandbox(name: &str, helper: Option<&Path>, run: fn(&Path) -> Result) -> Resul
 }
 
 fn exercise(root: &Path) -> Result {
+    let options = fs::read_to_string(root.join("options"))?;
+    let global = root.join("global keys");
+    fs::write(&global, "@revoked pinned ssh-ed25519 synthetic\n")?;
+    fs::write(
+        root.join("options"),
+        format!("{options}globalknownhostsfile {}\n", global.display()),
+    )?;
+    assert!(matches!(
+        ManageProviders::authorize_ssh("alias", "simple"),
+        Err(Error::Ssh(_))
+    ));
+    for invalid in [
+        options.replace("~/missing key", "~/.ssh/%n"),
+        options.replace("false", "unknown"),
+        options.replace("ssh-ed25519", "+ssh-ed25519"),
+    ] {
+        fs::write(root.join("options"), invalid)?;
+        assert!(matches!(
+            ManageProviders::authorize_ssh("alias", "simple"),
+            Err(Error::UntrustedHost)
+        ));
+    }
+    fs::write(root.join("options"), &options)?;
     let grant = ManageProviders::authorize_ssh("alias", "simple")?;
     assert_eq!(grant.profile(), "simple");
     assert_eq!(grant.target(), "alias");
@@ -176,6 +209,23 @@ fn exercise(root: &Path) -> Result {
     ));
     assert!(!root.join("contact").exists());
 
+    let oversized = Request::new(&"x".repeat(REQUEST_LIMIT), Operation::Snapshot);
+    assert!(matches!(run(&oversized), Err(Error::Limit)));
+    assert!(!grant.revoked());
+    assert!(!root.join("contact").exists());
+
+    fs::File::create(root.join("oversized"))?.set_len((EVENT_LIMIT + 1) as u64)?;
+    fs::write(root.join("mode"), "oversized")?;
+    let clone = grant.clone();
+    assert!(matches!(run(&snapshot), Err(Error::Limit)));
+    assert!(matches!(
+        clone.run(&snapshot, &cancel, |_| {}),
+        Err(Error::Cancelled)
+    ));
+    fs::remove_file(root.join("sent"))?;
+
+    let grant = ManageProviders::authorize_ssh("alias", "simple")?;
+    let run = |r: &Request| grant.run(r, &cancel, |_| panic!("unexpected event"));
     fs::write(root.join("mode"), "wrong-nonce")?;
     assert!(matches!(run(&save), Err(Error::RemoteHandshake)));
     assert!(!root.join("sent").exists());
@@ -217,8 +267,10 @@ fn exercise(root: &Path) -> Result {
         Err(Error::Cancelled)
     ));
 
-    let options = fs::read_to_string(root.join("options"))?;
     for (before, after) in [
+        ("false", "true"),
+        ("ssh-ed25519", "rsa-sha2-512"),
+        ("missing key", "other key"),
         ("revoked % keys", "different keys"),
         ("agent socket", "different socket"),
         ("second cert", "different cert"),
@@ -237,7 +289,7 @@ fn exercise(root: &Path) -> Result {
         ("host", "other.invalid"),
         ("host", "fixture.invalid\nproxyjump unwanted"),
         ("known", ""),
-        ("known", "fixture.invalid ssh-ed25519 changed\n"),
+        ("known", "pinned ssh-ed25519 changed\n"),
     ] {
         let lease = ManageProviders::authorize_ssh("alias", "simple")?;
         let path = root.join(file);
