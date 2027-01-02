@@ -228,9 +228,12 @@ what was deferred to CI.
   formatting, file sizes, sorted regions, translations, design tokens, and the
   release script and update manifest tests. Those last script tests repeat on
   macOS on `main`.
-- The `windows` CI matrix runs four jobs in parallel. Clippy checks every
+- The `windows` CI matrix runs its jobs in parallel. Clippy checks every
   target with all features and with default features disabled. Workspace tests
-  (including headless UI and CLI tests) run with default and all features. The
+  (including headless UI and CLI tests) run with default and all features,
+  each split over three runners. They run on `main`, and on a pull request
+  only with the `windows` or `full-ci` label: without one it runs Windows lint
+  alone, so label a change whose behavior on Windows could break. The
   `windows-native` job runs `live_gui` (the `test-gui` and `test-sidebar`
   equivalents) against a pinned `herdr.exe`, with every platform, when what
   the app is built from changes (`scripts/ci-changes.sh`); its release-mode

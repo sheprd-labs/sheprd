@@ -42,8 +42,10 @@ class CiScopeTest(unittest.TestCase):
         return SCOPE.plan(event, labels, changed, lines, self.members, self.dependents)
 
     def assert_full(self, outputs, windows="true"):
-        # test_only_the_full_label_brings_back_the_legs_left_to_main checks every_leg.
-        outputs = {key: value for key, value in outputs.items() if key != "every_leg"}
+        # test_only_the_full_label_brings_back_the_legs_left_to_main checks every_leg,
+        # and test_windows_tests_need_a_label_on_pull_requests windows_tests.
+        outputs = {key: value for key, value in outputs.items()
+                   if key not in ("every_leg", "windows_tests")}
         self.assertEqual(outputs, {"full": "true", "windows": windows, "cargo_scope": "--workspace",
                                    "gpui": "true"})
 
@@ -108,6 +110,20 @@ class CiScopeTest(unittest.TestCase):
         for event in ("push", "workflow_dispatch"):
             self.assertEqual(self.plan(path, event=event)["every_leg"], "true")
         self.assertEqual(self.plan(None)["every_leg"], "true")
+
+    def test_windows_tests_need_a_label_on_pull_requests(self):
+        for changed in (["crates/sheprd-gpui/windows.manifest"], ["Cargo.lock"], [".github/workflows/ci.yml"]):
+            for labels, expected in (([], "false"), (["macos"], "false"), (["windows"], "true"),
+                                     (["bug", "full-ci"], "true")):
+                with self.subTest(changed=changed, labels=labels):
+                    outputs = self.plan(changed, labels=labels)
+                    self.assertEqual(outputs["windows"], "true")
+                    self.assertEqual(outputs["windows_tests"], expected)
+        path = ["crates/relay/src/main.rs"]
+        self.assertEqual(self.plan(path)["windows_tests"], "false")
+        for event in ("push", "workflow_dispatch"):
+            self.assertEqual(self.plan(path, event=event)["windows_tests"], "true")
+        self.assertEqual(self.plan(None)["windows_tests"], "true")
 
     def test_dependencies_and_toolchain_run_everything(self):
         # A target table, or a crate only one platform compiles, changes what
