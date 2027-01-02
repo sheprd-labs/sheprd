@@ -15,6 +15,7 @@ pub mod claim;
 mod create_pr;
 mod error;
 mod identity;
+mod path;
 pub mod restack;
 pub mod upstream;
 
@@ -22,6 +23,7 @@ pub use ahead::Ahead;
 pub use auto_pull::{AutoPull, Checkout as AutoPullCheckout, Pulled};
 pub use error::Error;
 pub use identity::{Identity, identity};
+pub use path::path_argument;
 use sheprd_github::{
     Tokens,
     pull_request::{Input, clean, local_checkout, run, run_bytes},

@@ -254,7 +254,11 @@ the other listener during Xcode preparation waits until setup returns.
 The queue in `~/.local/state/mf-job-slot/workers.json` records worker PIDs and
 start times in arrival order. Waiters sleep until earlier workers exit, including
 post-job cleanup. The next arrival drops stale entries left by cancellations
-or restarts. The test uses an isolated queue and local processes.
+or restarts. If the queue file is missing, a worker recreates it under the
+lock only when it is the sole worker. With other workers active, the hook
+refuses the job. Run `/usr/bin/python3 -IS ~/.local/bin/mf-job-slot.py --seed`
+as the runner account to register the existing workers again.
+The test uses an isolated queue and local processes.
 
 ## Sharing the x86_64 VMs
 

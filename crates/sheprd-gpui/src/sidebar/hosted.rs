@@ -38,6 +38,8 @@ const DARK_LUMINANCE: f32 = 0.2;
 /// nothing a mod could not show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostedState {
+    /// The status bar's agents, for the plugin that draws them.
+    pub agents: Value,
     /// The machine's load, which moves every few seconds.
     pub load: Value,
     /// Each listed device's load by its id, apart from `main` so that a
@@ -143,6 +145,8 @@ pub struct Stamp {
     agent_rows: (u64, u64),
     agent_sort: AgentSort,
     agents_list: bool,
+    /// The status bar's agents; see `squares_stamp`.
+    agents_bar: (u64, bool, u32, u32),
     /// The favorite agents, which each answer from a daemon replaces whole.
     agent_favorites: Arc<crate::agent_favorites::Sets>,
     /// What the attached chats show of their agents; see
@@ -208,6 +212,7 @@ impl PartialEq for Stamp {
             && self.agent_rows == other.agent_rows
             && self.agent_sort == other.agent_sort
             && self.agents_list == other.agents_list
+            && self.agents_bar == other.agents_bar
             && self.chat_marks == other.chat_marks
             && Arc::ptr_eq(&self.chat_drafts, &other.chat_drafts)
             && self.chat_previews == other.chat_previews
@@ -480,6 +485,7 @@ impl SheprdWindow {
             agent_rows: self.agent_rows_stamp(cx),
             agent_sort: self.agent_sort,
             agents_list: self.hosted_agents_list(),
+            agents_bar: self.squares_stamp(),
             chat_drafts: self.chat_drafts.clone(),
             chat_marks: self.chat_marks_stamp(),
             chat_previews: if self.config.features.moonframe_layouts {
@@ -855,6 +861,7 @@ impl SheprdWindow {
             map.insert("sidebar_pick".into(), pick);
         }
         HostedState {
+            agents: self.hosted_squares(),
             load: self.hosted_load(),
             device_load: self.hosted_device_loads(),
             new_worktree: self.hosted_new_worktree(),

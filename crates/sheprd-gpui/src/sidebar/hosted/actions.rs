@@ -14,6 +14,8 @@ use gpui::{App, Context, Point, Window};
 /// endpoint id; none means the selected one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// What the status bar's agents ask, drawn by a plugin.
+    Agents(crate::overview::AgentsAction),
     /// Scrolls the chat in `pane` to the prompt `entry`, a tick of its turns.
     ChatTurn { pane: String, entry: u64 },
     /// Runs a command by its name in the catalog, as a shortcut does.
@@ -243,6 +245,7 @@ impl SheprdWindow {
     ) {
         let pointer = window.mouse_position();
         match action {
+            Action::Agents(action) => self.hosted_squares_action(action, window, cx),
             Action::ChatTurn { pane, entry } => self.go_to_chat_turn(&pane, entry, cx),
             Action::Command(name) => {
                 let found = sheprd_commands::COMMANDS

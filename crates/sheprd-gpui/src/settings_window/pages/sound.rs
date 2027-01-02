@@ -2,7 +2,7 @@
 // i18n: migrated
 use super::{SettingsWindow, on_value, ui};
 use crate::{
-    config::{SoundTheme, preferences::Preference},
+    config::{FinishedSound, SoundTheme, preferences::Preference},
     i18n::fl,
     settings_window::inputs::NumberField,
 };
@@ -41,6 +41,7 @@ impl SettingsWindow {
                 Preference::SoundEnabled(!enabled),
                 cx,
             )))
+            .child(self.finished_row(cx))
             .child(self.volume_row(cx));
         let previews = self.source.upgrade().is_some()
             && self.config.sound.volume > 0
@@ -146,6 +147,31 @@ impl SettingsWindow {
             );
         }
         row.control(select)
+    }
+
+    /// How loud a finished agent is, next to one that needs the user.
+    fn finished_row(&self, cx: &mut Context<Self>) -> ui::Row {
+        let choices = [
+            (FinishedSound::Soft, fl!("settings-sound-finished-soft")),
+            (FinishedSound::Full, fl!("settings-sound-finished-full")),
+            (FinishedSound::Off, fl!("settings-sound-finished-off")),
+        ];
+        ui::row(
+            &self.theme,
+            "sound-finished",
+            fl!("settings-sound-finished"),
+        )
+        .description(fl!("settings-sound-finished-description"))
+        .control(ui::segmented(
+            &self.theme,
+            "sound-finished-level",
+            &choices,
+            Some(self.config.sound.finished),
+            true,
+            on_value(cx, |this, finished, _, cx| {
+                this.save_preference(Preference::SoundFinished(finished), cx)
+            }),
+        ))
     }
 
     /// The local sound volume: a slider and a typed percentage, editable

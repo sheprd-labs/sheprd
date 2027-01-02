@@ -82,14 +82,16 @@ def enqueue(seed):
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         parents, workers = processes()
+        mine = None if seed else caller(parents, workers)
         try:
             entries = json.loads(queue.read_text())
         except FileNotFoundError:
-            if not seed:
-                sys.exit("Runner slot has not been initialized.")
+            # A lone worker can recreate lost state under the queue lock.
+            # With peers we cannot tell who already holds the slot.
+            if not seed and len(workers) != 1:
+                sys.exit("Runner slot is missing with other workers active. Run --seed.")
             entries = []
         live = [(pid, start) for pid, start in entries if workers.get(pid) == start]
-        mine = None if seed else caller(parents, workers)
         # During installation include workers already past the old hook.
         for pid in workers if seed else [mine]:
             entry = (pid, workers[pid])

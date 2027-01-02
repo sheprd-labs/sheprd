@@ -6,7 +6,10 @@ use sheprd_client::herdr::worktree;
 use sheprd_usage::Host;
 use sheprd_vcs::{
     checkpoint::{Checkout, TurnKey, direct},
-    git::claim::{self, Resolved},
+    git::{
+        claim::{self, Resolved},
+        path_argument,
+    },
 };
 use std::{
     fs,
@@ -151,6 +154,20 @@ fn inspect(git: &Git<'_>, base: &str, tree: &str) -> Result<u64> {
     Ok(size)
 }
 
+// The final component is a generated branch slug. If Git needs a plain
+// Windows path, verify that Win32 normalization didn't change its parent.
+fn worktree_argument(path: &Path) -> Result<std::borrow::Cow<'_, str>> {
+    let original = path.to_str().ok_or(Error::Repository)?;
+    let name = path_argument(original);
+    if name != original {
+        let parent = Path::new(name.as_ref()).parent().ok_or(Error::Repository)?;
+        if parent.canonicalize()? != path.parent().ok_or(Error::Repository)? {
+            return Err(Error::Changed);
+        }
+    }
+    Ok(name)
+}
+
 fn create(
     source: &Resolved,
     root: &Path,
@@ -234,7 +251,7 @@ fn create(
     let path = parent
         .canonicalize()?
         .join(path.file_name().ok_or(Error::Repository)?);
-    let name = path.to_str().ok_or(Error::Repository)?;
+    let name = worktree_argument(&path)?;
     save(&path)?;
     // --no-checkout prevents hooks and avoids writing even transient files
     // from the historical parent. Never adopt a pre-existing branch.
@@ -245,7 +262,7 @@ fn create(
         "-b",
         &branch,
         "--",
-        name,
+        &name,
         &base,
     ]) {
         // A failed add can leave a ref without returning ownership.
@@ -290,12 +307,12 @@ fn remove_unused(
         "--git-path",
         "index",
     ])?);
-    let name = path.to_str().ok_or(Error::Repository)?;
+    let name = worktree_argument(path)?;
     if index.try_exists()? {
         if !child.text(&["ls-files", "--others", "-z"])?.is_empty() {
             return Err(Error::Changed);
         }
-        git.text(&["worktree", "remove", "--", name])?;
+        git.text(&["worktree", "remove", "--", &name])?;
     } else {
         let snapshot = Git {
             cwd: path,
@@ -311,7 +328,7 @@ fn remove_unused(
         if index.try_exists()? || index.with_file_name("index.lock").try_exists()? {
             return Err(Error::Changed);
         }
-        git.text(&["worktree", "remove", "--force", "--", name])?;
+        git.text(&["worktree", "remove", "--force", "--", &name])?;
     }
     git.text(&["update-ref", "-d", &format!("refs/heads/{branch}"), base])?;
     Ok(())
