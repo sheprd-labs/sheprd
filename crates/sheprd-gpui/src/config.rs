@@ -260,6 +260,7 @@ pub struct Config {
     pub features: Features,
     /// Focus the split terminal pane under the pointer without clicking.
     pub focus_follows_mouse: bool,
+    pub(crate) font_sources: fonts::FamilySources,
     pub github: GitHubConfig,
     /// Where GitLab tokens pasted in the account menu are saved.
     pub gitlab: GitLabConfig,
@@ -457,6 +458,11 @@ impl Default for Config {
             sans: ui,
             ..
         } = fonts::PLATFORM_FONTS;
+        let navigation = if cfg!(target_os = "linux") {
+            ui
+        } else {
+            monospace
+        };
         let font = |family: &str, size| FontConfig {
             family: family.into(),
             size,
@@ -498,6 +504,7 @@ impl Default for Config {
             favorite_themes: Vec::new(),
             features: Features::default(),
             focus_follows_mouse: true,
+            font_sources: fonts::FamilySources::default(),
             github: GitHubConfig::default(),
             gitlab: GitLabConfig::default(),
             header_layout: HeaderLayout::default(),
@@ -552,7 +559,7 @@ impl Default for Config {
             show_sidebar_search: true,
             show_system_load: true,
             show_window_controls: cfg!(target_os = "linux"),
-            sidebar: font(monospace, 12.0),
+            sidebar: font(navigation, 12.0),
             sidebar_layout: SidebarLayout::default(),
             sidebar_load: status_bar::Detail::Compact,
             sidebar_style: SidebarStyle::default(),
@@ -565,9 +572,7 @@ impl Default for Config {
             suggestions: crate::suggestions::SuggestionsConfig::default(),
             tab_labels: TabLabels::default(),
             tab_layout: TabLayoutMode::default(),
-            // Tabs are terminal chrome, so they read in the monospace face the
-            // sidebar and terminal use, as they do in the reference UI.
-            tabs: font(monospace, 12.0),
+            tabs: font(navigation, 12.0),
             teleport: TeleportConfig::default(),
             terminal: font(monospace, 14.0),
             terminal_backend: herdr_2::DEFAULT_BACKEND,
@@ -983,14 +988,13 @@ impl Config {
         config.terminal_backend = herdr_2::backend(settings.terminal_backend);
         config.herdr_2_terminals = config.terminal_backend == TerminalBackend::Core;
         config.herdr_2_scrollback = herdr_2::scrollback(settings.herdr_2_scrollback);
-        for (name, font, settings) in [
-            ("sidebar", &mut config.sidebar, settings.sidebar.font),
-            ("tabs", &mut config.tabs, settings.tabs),
-            ("terminal", &mut config.terminal, settings.terminal),
-            ("ui", &mut config.ui, settings.ui),
-        ] {
-            settings.apply(name, font)?;
-        }
+        let sidebar = settings.sidebar.font;
+        config.font_sources = fonts::FamilySources {
+            sidebar: sidebar.apply("sidebar", &mut config.sidebar)?,
+            tabs: settings.tabs.apply("tabs", &mut config.tabs)?,
+            terminal: settings.terminal.apply("terminal", &mut config.terminal)?,
+            ui: settings.ui.apply("ui", &mut config.ui)?,
+        };
         Ok(config)
     }
 }

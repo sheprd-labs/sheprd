@@ -503,9 +503,8 @@ project_roots = []
 # week collapse into an "N older" row. Default: true.
 # fold_older_worktrees = false
 # Font family. Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
-# missing), "DejaVu Sans Mono" on Linux (or an installed monospace family such
-# as JetBrains Mono when DejaVu is missing).
-# family = "DejaVu Sans Mono"
+# missing), "Adwaita Sans" on Linux (the default monospace font when missing).
+# family = "Adwaita Sans"
 # Sidebar font size in logical pixels (8 to 48).
 size = 12
 # Sidebar fallback fonts, in order of preference. An empty list disables fallback.
@@ -602,9 +601,8 @@ backend = false
 
 [tabs]
 # Font family. Default: "Menlo" on macOS, "Cascadia Mono" on Windows (Consolas when
-# missing), "DejaVu Sans Mono" on Linux (or an installed monospace family such
-# as JetBrains Mono when DejaVu is missing).
-# family = "DejaVu Sans Mono"
+# missing), "Adwaita Sans" on Linux (the default monospace font when missing).
+# family = "Adwaita Sans"
 # Tab font size in logical pixels (8 to 48).
 size = 12
 # Tab fallback fonts, in order of preference. An empty list disables fallback.
@@ -639,9 +637,9 @@ size = 14
 # padding_y = [4, 8]
 
 [ui]
-# Font family. Default: ".SystemUIFont" on macOS and Windows, "DejaVu Sans" on Linux (or an installed
-# sans family such as Noto Sans when DejaVu is missing).
-# family = "DejaVu Sans"
+# Font family. Default: ".SystemUIFont" on macOS and Windows, "Adwaita Sans" on
+# Linux (then DejaVu Sans or another installed sans family such as Noto Sans).
+# family = "Adwaita Sans"
 # Interface font size in logical pixels (8 to 48).
 size = 12
 # Interface fallback fonts, in order of preference. An empty list disables fallback.

@@ -4,7 +4,7 @@
 //! panes stay aligned to cell rows.
 
 use super::{
-    overlay::{attach_with, expand_header, open, poll},
+    overlay::{attach_with, expand_header, open, poll, sync_surface_size},
     terminal_input::observed,
     *,
 };
@@ -22,26 +22,6 @@ use sheprd_client::{
     ConnectTarget,
     protocol::{AgentStatus, PaneSurfacePane, SurfaceRect},
 };
-
-fn sync_surface_size(view: &Entity<SheprdWindow>, cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        full_draw(window, cx).clear(cx);
-        view.update(cx, |view, _| {
-            let surface = Arc::make_mut(view.live.surface.as_mut().unwrap());
-            surface.frame.width = view.options.surface_size.cols;
-            surface.frame.height = view.options.surface_size.rows;
-            let rect = SurfaceRect {
-                x: 0,
-                y: 0,
-                width: surface.frame.width,
-                height: surface.frame.height,
-            };
-            surface.panes[0].rect = rect;
-            surface.panes[0].inner_rect = rect;
-        });
-        full_draw(window, cx).clear(cx);
-    });
-}
 
 fn assert_terminal_bottom_rows(
     view: &Entity<SheprdWindow>,
