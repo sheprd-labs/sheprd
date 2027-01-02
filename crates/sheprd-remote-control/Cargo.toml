@@ -181,6 +181,7 @@ x509-parser    = { optional = true, workspace = true }
 
 # The host name for the CA's name and `HOSTNAME.local`.
 [target.'cfg(unix)'.dependencies]
+rustix = { features = ["fs"], workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Read the home volume without reusing cached capacity values.

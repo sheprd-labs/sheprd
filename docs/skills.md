@@ -3,8 +3,8 @@
 Open Settings → Agents & chat → Skills or run **sheprd ui settings skills**.
 The source is this computer’s ~/.agents/skills folder. The other computers
 are enabled SSH targets in this window. Duplicate sessions share one target.
-Each end needs a POSIX shell and Python 3. Opening the page reads inventories.
-Press Refresh after editing files or changing hosts.
+Use a macOS or Linux desktop. Each SSH host needs Sheprd’s remote control (`sheprd-remote-control`).
+Opening the page reads inventories. Press Refresh after editing files or changing hosts.
 
 - **Skills** shows where an individual skill is available.
 - **Hosts** shows what needs attention on a computer. Search includes ready
@@ -15,9 +15,24 @@ Press Refresh after editing files or changing hosts.
   since either computer could have the newer version.
 - **Apply** sends only checked folders. Each copy is independent. Sheprd
   verifies the source and destination again and keeps the previous folder
-  under ~/.agents/.sheprd-backups on that host. If an edit invalidates the
+  under `~/.agents/.sheprd-backups` on that host. If the skills directory is
+  a separate mount, backups stay under `~/.agents/skills/.sheprd-backups`
+  so the rename stays on one filesystem. If an edit invalidates the
   review, refresh and compare before trying again. Backups stay until you
-  remove them. Closing the window can interrupt a batch.
+  remove them. Closing the window cancels outstanding work.
+  Each scan or folder transfer has a one-minute deadline.
+
+If an update stops between renames, Sheprd pauses sync for that host. Look
+in the backup directory’s `.pending/` folder shown in the error. If the
+active folder is missing, move the original back into `~/.agents/skills/`.
+If both exist, compare them first and move the pending folder to a safe
+backup location outside `.pending`. Refresh once the pending directory is
+empty. Sheprd never chooses between those versions for you.
+
+Temporary copies live under `~/.agents/skills/.sheprd-backups/.incoming-*`.
+A hard interruption can leave a temporary copy there. It does not count
+toward the catalog limit or prevent recovery. Once all transfers have
+stopped, you can inspect and remove leftover temporary copies.
 
 Ready means the folder matches, including executable bits. For bloodshot-short
 Sheprd also checks for macOS, FFmpeg, ffprobe, rsync, and an executable
@@ -26,10 +41,13 @@ noninteractive shell can have a different PATH from a terminal. Sheprd never
 runs skill scripts or installs dependencies. Start a new agent session if
 an existing one has cached its skills.
 
-Only user folders containing SKILL.md are copied. Repository, bundled and
-plugin skills are outside this catalog. Copies are one way and on demand.
+Only user folders containing SKILL.md are copied. Sheprd-managed files
+contain machine-specific commands and are protected on both ends. Repository
+and plugin directories are outside this catalog. Copies are one way and on demand.
 A remote-only skill stays on that computer. Each inventory allows 512 folders,
-64 MiB and 16,384 entries in total. A single folder allows 256 files and
-4 MiB. Links, special files, hidden paths, common private key files and
-unsupported names block a copy. A local .installed-by-app marker stays
-local. A destination protected by such a marker cannot be replaced.
+64 MiB and 16,384 entries in total. A single folder allows 256 files,
+1,024 entries including directories, and 4 MiB. A full inventory prevents
+additional copies that would put it over a limit. Links, special files,
+hidden paths, common private key files and unsupported names block a copy.
+A local `.installed-by-app` marker stays local. A destination protected by
+such a marker cannot be replaced.

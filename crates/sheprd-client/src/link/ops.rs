@@ -3,7 +3,7 @@
 
 use super::{CallLimits, Operation};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 /// A quick answer of a few kilobytes.
 const QUICK: CallLimits = CallLimits {
@@ -433,4 +433,79 @@ impl Operation for CommitKeyOffer {
     const NAME: &'static str = "commit-key.offer";
     const LIMITS: CallLimits = KEY;
     type Answer = CommitKeyHeld;
+}
+
+/// A single file in a synced skill folder.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillFile {
+    pub executable: bool,
+    /// Standard base64-encoded file bytes.
+    pub content: String,
+}
+
+/// One folder in a host's `~/.agents/skills` catalog.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillEntry {
+    /// `None` when the folder cannot be synced (linked, hidden, oversized, or managed).
+    pub digest: Option<String>,
+    /// Relative file paths; populated for local scans only.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// One computer's skill catalog and optional renderer prerequisites.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillInventory {
+    pub system: String,
+    pub arch: String,
+    pub missing: Vec<String>,
+    pub skills: BTreeMap<String, SkillEntry>,
+}
+
+impl SkillInventory {
+    /// Whether this inventory was collected on macOS (`uname -s == "Darwin"`).
+    pub fn is_mac(&self) -> bool {
+        self.system == "Darwin" // i18n: data
+    }
+}
+
+/// Reads a host's `~/.agents/skills` catalog without writing files.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsScan {
+    #[serde(default)]
+    pub local: bool,
+}
+
+impl Operation for SkillsScan {
+    const NAME: &'static str = "skills.scan";
+    const LIMITS: CallLimits = CallLimits {
+        output: 256 * 1024,
+        idle: Duration::from_secs(20),
+    };
+    type Answer = SkillInventory;
+}
+
+/// Installs or replaces one skill folder under `~/.agents/skills`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SkillsInstall {
+    pub name: String,
+    pub digest: String,
+    #[serde(default)]
+    pub before: Option<String>,
+    pub files: BTreeMap<String, SkillFile>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillInstalled {}
+
+impl Operation for SkillsInstall {
+    const NAME: &'static str = "skills.install";
+    const LIMITS: CallLimits = CallLimits {
+        output: 256 * 1024,
+        idle: Duration::from_secs(30),
+    };
+    type Answer = SkillInstalled;
 }

@@ -67,6 +67,7 @@ fn capability_probes_skip_a_shadowing_executable_without_consuming_input() {
     symlink(env!("CARGO_BIN_EXE_sheprd-remote-control"), &binary).unwrap();
     for find in [
         sheprd_client::find_remote_control!(@signing),
+        sheprd_client::find_remote_control!(@skills),
         sheprd_client::find_remote_control!("fleet apply"),
         sheprd_client::find_remote_control!("relays --offer"),
     ] {
@@ -90,4 +91,74 @@ fn capability_probes_skip_a_shadowing_executable_without_consuming_input() {
             format!("{}\nrequest", binary.display())
         );
     }
+}
+
+#[test]
+fn skills_scan_and_install_round_trip_through_remote_control_call() {
+    use sheprd_client::link::{
+        Reply,
+        ops::{SkillInventory, SkillsInstall, SkillsScan},
+    };
+    use std::{fs, io::Write, process::Stdio};
+
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let skill_dir = source.path().join(".agents/skills/demo-skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "# Demo\n").unwrap();
+
+    let local_inv = sheprd_remote_control::skills::scan(source.path(), true).unwrap();
+    let digest = local_inv.skills["demo-skill"].digest.clone().unwrap();
+    let files = sheprd_remote_control::skills::read(source.path(), "demo-skill", &digest).unwrap();
+
+    let run = |op: &str, payload: &[u8]| -> Vec<u8> {
+        let mut child = sheprd_client::new_command(env!("CARGO_BIN_EXE_sheprd-remote-control"))
+            .args(["call", op])
+            .env("HOME", home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(payload).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+
+    let scan_req = serde_json::to_vec(&SkillsScan { local: false }).unwrap();
+    let Reply::Ok(before): Reply<SkillInventory> =
+        serde_json::from_slice(&run("skills.scan", &scan_req)).unwrap()
+    else {
+        panic!("expected ok scan before install");
+    };
+    assert!(before.skills.is_empty());
+
+    let install_req = serde_json::to_vec(&SkillsInstall {
+        name: "demo-skill".into(),
+        digest: digest.clone(),
+        before: None,
+        files,
+    })
+    .unwrap();
+    let Reply::Ok(_): Reply<serde_json::Value> =
+        serde_json::from_slice(&run("skills.install", &install_req)).unwrap()
+    else {
+        panic!("expected ok install");
+    };
+
+    let Reply::Ok(after): Reply<SkillInventory> =
+        serde_json::from_slice(&run("skills.scan", &scan_req)).unwrap()
+    else {
+        panic!("expected ok scan after install");
+    };
+    assert_eq!(
+        after.skills["demo-skill"].digest.as_deref(),
+        Some(digest.as_str())
+    );
+    assert!(after.skills["demo-skill"].paths.is_empty());
 }
