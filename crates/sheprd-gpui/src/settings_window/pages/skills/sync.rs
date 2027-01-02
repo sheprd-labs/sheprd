@@ -15,7 +15,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::Duration,
@@ -24,6 +24,12 @@ use std::{
 #[cfg(test)]
 pub(super) use sheprd_client::link::ops::SkillEntry as Skill;
 pub(super) use sheprd_client::link::ops::{SkillFile, SkillInventory as Inventory};
+
+/// Maximum concurrent local filesystem worker threads, including abandoned
+/// ones still waiting on a stalled filesystem after their caller timed out.
+const MAX_LOCAL_WORKERS: usize = 2;
+
+static ACTIVE_LOCAL_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
@@ -34,6 +40,8 @@ pub(super) enum Error {
     Link(#[from] link::Error),
     #[error(transparent)]
     Local(#[from] skills::Error),
+    #[error("Previous local skill read is still pending")]
+    LocalBusy,
     #[error("SSH target is no longer available")]
     Unavailable,
     // keep-sorted end
@@ -56,20 +64,51 @@ fn remote_link(target: &str, cancelled: Arc<AtomicBool>) -> ShellLink {
         .with_cancel(cancelled)
 }
 
-/// Runs local filesystem work on a dedicated thread so a stalled network
-/// filesystem cannot block the page past its cancellation or 60s deadline.
+struct WorkerSlot(&'static AtomicUsize);
+
+impl WorkerSlot {
+    fn try_acquire(counter: &'static AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < limit).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Runs local filesystem work on a dedicated, bounded thread so a stalled
+/// network filesystem cannot block the page past its cancellation or 60s
+/// deadline, and repeated retries cannot accumulate stuck threads.
 pub(super) fn run_local_cancellable<T: Send + 'static>(
+    cancelled: Arc<AtomicBool>,
+    work: impl FnOnce(Arc<AtomicBool>) -> Result<T, skills::Error> + Send + 'static,
+) -> Result<T, Error> {
+    run_local_cancellable_in(&ACTIVE_LOCAL_WORKERS, MAX_LOCAL_WORKERS, cancelled, work)
+}
+
+pub(super) fn run_local_cancellable_in<T: Send + 'static>(
+    counter: &'static AtomicUsize,
+    limit: usize,
     cancelled: Arc<AtomicBool>,
     work: impl FnOnce(Arc<AtomicBool>) -> Result<T, skills::Error> + Send + 'static,
 ) -> Result<T, Error> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Error::Local(skills::Error::Cancelled));
     }
+    let slot = WorkerSlot::try_acquire(counter, limit).ok_or(Error::LocalBusy)?;
     let (tx, rx) = mpsc::sync_channel(1);
     let worker_cancel = cancelled.clone();
     std::thread::Builder::new()
         .name("sheprd-skills-local".into())
         .spawn(move || {
+            let _slot = slot;
             let _ = tx.send(work(worker_cancel));
         })
         .map_err(|err| Error::Local(skills::Error::Io(err)))?;

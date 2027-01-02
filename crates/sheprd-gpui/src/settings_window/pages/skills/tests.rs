@@ -296,3 +296,57 @@ fn local_read_returns_promptly_when_cancelled_even_if_blocked() {
         ))
     ));
 }
+
+#[test]
+fn abandoned_local_worker_counts_against_concurrency_bound() {
+    use crate::settings_window::pages::skills::sync::{self, Error};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+
+    static GATE: AtomicUsize = AtomicUsize::new(0);
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let cancel_handle = cancelled.clone();
+    let trigger = std::thread::spawn(move || {
+        started_rx.recv().unwrap();
+        cancel_handle.store(true, Ordering::Release);
+    });
+    let first = sync::run_local_cancellable_in(&GATE, 1, cancelled, move |_| {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    trigger.join().unwrap();
+    assert!(matches!(
+        first,
+        Err(Error::Local(
+            sheprd_remote_control::skills::Error::Cancelled
+        ))
+    ));
+
+    // While the abandoned worker is still blocked, a retry refuses to spawn another thread.
+    let retry: Result<(), _> =
+        sync::run_local_cancellable_in(&GATE, 1, Arc::new(AtomicBool::new(false)), |_| {
+            panic!("retry should not run while worker slot is occupied");
+        });
+    assert!(matches!(retry, Err(Error::LocalBusy)));
+
+    // Once the stuck worker unwinds, its slot is released and a new read succeeds.
+    let _ = release_tx.send(());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while GATE.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < deadline, "worker slot did not release");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let after =
+        sync::run_local_cancellable_in(&GATE, 1, Arc::new(AtomicBool::new(false)), |_| Ok(42usize));
+    assert_eq!(after.unwrap(), 42);
+}
