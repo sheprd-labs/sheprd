@@ -181,7 +181,7 @@ final class IPadSidebarController: UIViewController, UITableViewDelegate {
         guard isViewLoaded else { return }
         let listed = model.agentListFilter()
         let chats = model.fleet.chatItems.filter { listed($0.computer, $0.workspace, $0.chat.labels) }.nested()
-        let includeShells = model.agentScopeStore.label == nil
+        let includeShells = model.agentScopeStore.label == nil && !model.agentScopeStore.nonGreenPRsOnly
         let terminals = model.fleet.terminalItems.filter {
             (includeShells || $0.agent != nil) && listed($0.computer, $0.workspace, $0.agent?.labels)
         }

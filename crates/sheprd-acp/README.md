@@ -27,13 +27,13 @@ Clients use the protocol through `sheprd_chat_protocol::providers`. They can
 manage models without linking the worker or the inference engine.
 
 `sheprd-acp agents --json` lists `lumen` when this build supports it, even
-before setup. Set up the provider on the host as shown below, then start
+before setup. Connect a provider in Settings → Models, then start
 `sheprd-acp lumen`. The agent uses the same chat, permissions, cancellation
 and resume protocol as external ACP agents. No Moltis gateway is required.
 
 On the desktop, turn on **Settings > Labs > Lumen** or set `lumen = true`
 under `[features]`. This switch defaults to off. It controls new chats,
-and agent switching on local and remote hosts. Turning it
+agent switching and the Models page for local and remote hosts. Turning it
 off keeps running chats and saved providers. The standalone `sheprd-acp`
 helper still follows its build options and host environment.
 

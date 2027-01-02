@@ -175,6 +175,10 @@ fn categories_reset_scroll_without_touching_main_menu(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|cx| {
         let settings = cx.global::<SettingsWindowHandle>().window.unwrap();
+        // Models is offered only while Lumen is on.
+        settings
+            .update(cx, |view, _, _| view.config.features.lumen = true)
+            .unwrap();
         for &section in Section::ALL {
             settings
                 .update(cx, |view, window, cx| {

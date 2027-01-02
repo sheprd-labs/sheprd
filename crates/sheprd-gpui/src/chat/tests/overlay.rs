@@ -35,22 +35,29 @@ pub(super) fn open_advertising<'a>(
     let peer = MockPeer::advertising(methods);
     // Chats here may dictate and talk; the composer hides both otherwise.
     cx.update(|cx| crate::voice::setup::set(true, cx));
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut view = fixture_window(window, cx);
-        view.config.features.acp_chats = true;
-        peer.prepare(&mut view, cx);
-        view.endpoints[0].connection.target = target;
-        view.live.local_daemon_peer = true;
-        let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
-        // Notification overlays have their own tests and would intercept chat
-        // pointer events in this fixture, especially in a narrow window.
-        snapshot.product_announcement = None;
-        snapshot.config_diagnostic = None;
-        snapshot.agents[0].tokens = vec![(sheprd_chat_protocol::TOKEN.into(), ENDPOINT.into())];
-        window.focus(&view.focus, cx);
-        view
-    });
+    let (view, cx) = cx.add_window_view(|window, cx| fixture(&peer, target, window, cx));
     (view, peer, cx)
+}
+
+pub(super) fn fixture(
+    peer: &MockPeer,
+    target: ConnectTarget,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<SheprdWindow>,
+) -> SheprdWindow {
+    let mut view = fixture_window(window, cx);
+    view.config.features.acp_chats = true;
+    peer.prepare(&mut view, cx);
+    view.endpoints[0].connection.target = target;
+    view.live.local_daemon_peer = true;
+    let snapshot = Arc::make_mut(view.live.snapshot.as_mut().unwrap());
+    // Notification overlays have their own tests and would intercept chat
+    // pointer events in this fixture, especially in a narrow window.
+    snapshot.product_announcement = None;
+    snapshot.config_diagnostic = None;
+    snapshot.agents[0].tokens = vec![(sheprd_chat_protocol::TOKEN.into(), ENDPOINT.into())];
+    window.focus(&view.focus, cx);
+    view
 }
 
 /// Inspect the original tool card in its folded state for layout and output tests.
@@ -82,7 +89,10 @@ pub(super) fn scroll_queue_to_bottom(cx: &mut VisualTestContext, area: gpui::Bou
 
 /// Polls the window's chats, connecting them to `program`.
 pub(super) fn poll(view: &Entity<SheprdWindow>, program: &Program, cx: &mut VisualTestContext) {
-    let path = program.path.clone();
+    poll_path(view, program.path.clone(), cx);
+}
+
+pub(super) fn poll_path(view: &Entity<SheprdWindow>, path: PathBuf, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             view.poll_chats_with(

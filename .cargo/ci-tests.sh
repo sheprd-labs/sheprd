@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SCOPE is --workspace or a list of -p NAME pairs from scripts/ci-scope.py.
+# PARTITION, as M/N, runs the Mth of N equal shares of the tests; the first
+# share also runs the doctests. Unset, everything runs.
 set -euo pipefail
 read -ra scope <<< "${SCOPE:?}"
 args=(--locked "${scope[@]}")
@@ -18,7 +20,9 @@ if [[ $host == *-windows-* ]]; then runner+=.exe; fi
 SHEPRD_RUNNER_VAR="$runner_var" rustc --edition=2024 .cargo/test-home.rs -o "$runner"
 nextest=(cargo nextest run --profile ci)
 if [[ $SCOPE != --workspace ]]; then nextest+=(--no-tests=pass); fi
+if [[ -n ${PARTITION:-} ]]; then nextest+=(--partition "slice:$PARTITION"); fi
 env "$runner_var=./$runner" "${nextest[@]}" "${args[@]}"
+if [[ -n ${PARTITION:-} && $PARTITION != 1/* ]]; then exit 0; fi
 
 # A scoped job can select crates with no tests or only binary targets.
 if [[ $SCOPE != --workspace ]]; then

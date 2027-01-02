@@ -287,6 +287,15 @@ impl SettingsWindow {
         None
     }
 
+    fn history_target(&self, history: &[Section]) -> Option<(usize, Section)> {
+        history
+            .iter()
+            .copied()
+            .enumerate()
+            .rev()
+            .find(|(_, section)| *section != self.section && self.offers(*section))
+    }
+
     /// Top breadcrumb & Back/Forward history bar above the Settings body.
     pub(super) fn body_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
@@ -294,8 +303,8 @@ impl SettingsWindow {
         let pane = self.section.pane();
         let item = self.open_item();
         let is_subpage = !searching && (item.is_some() || !self.section.is_pane_root());
-        let can_back = !self.nav_back.is_empty() || is_subpage;
-        let can_forward = !self.nav_forward.is_empty();
+        let can_back = self.history_target(&self.nav_back).is_some() || is_subpage;
+        let can_forward = self.history_target(&self.nav_forward).is_some();
         let nav_button = |id: &'static str, icon: &'static str, label: String, enabled: bool| {
             let btn = div()
                 .id(id)
@@ -564,8 +573,8 @@ impl SettingsWindow {
         if self.section == Section::Mcp && !self.showing_search() && self.close_gateway_server(cx) {
             return;
         }
-        let from_history = self.nav_back.last().copied();
-        let target = if let Some(prev) = from_history {
+        let from_history = self.history_target(&self.nav_back);
+        let target = if let Some((_, prev)) = from_history {
             prev
         } else if !self.section.is_pane_root() {
             self.section.pane().root()
@@ -574,9 +583,8 @@ impl SettingsWindow {
         };
         let previous = self.section;
         if self.switch_section(target, window, cx) {
-            if from_history.is_some() {
-                self.nav_back.pop();
-            }
+            self.nav_back
+                .truncate(from_history.map_or(0, |(index, _)| index));
             if previous != target {
                 self.nav_forward.push(previous);
             }
@@ -584,15 +592,13 @@ impl SettingsWindow {
     }
 
     pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&next) = self.nav_forward.last() else {
+        let Some((index, next)) = self.history_target(&self.nav_forward) else {
             return;
         };
         let previous = self.section;
         if self.switch_section(next, window, cx) {
-            self.nav_forward.pop();
-            if previous != next {
-                self.nav_back.push(previous);
-            }
+            self.nav_forward.truncate(index);
+            self.nav_back.push(previous);
         }
     }
 
@@ -628,7 +634,13 @@ impl SettingsWindow {
         if self.section == Section::RemoteControl {
             self.close_webhooks_how(cx);
         }
+        if self.section == Section::Models && section != Section::Models {
+            self.close_models(cx);
+        }
         self.section = section;
+        if section == Section::Models {
+            self.open_models(cx);
+        }
         #[cfg(feature = "mcp")]
         self.close_gateway_server(cx);
         // A page opened from search or elsewhere shows in a short list too.

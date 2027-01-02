@@ -2,7 +2,7 @@
 //! start them, and how their code blocks start out. Every row needs ACP chats, which General turns on.
 // i18n: migrated
 use super::{SettingsWindow, on_value, ui};
-use crate::settings_window::inputs::NumberField;
+use crate::settings_window::{Section, inputs::NumberField};
 use crate::{
     config::{
         ChatLauncher, ChatLayoutMode, ChatRailMode, ComponentLook, HtmlRender, chat::DeviceView,
@@ -22,20 +22,21 @@ impl SettingsWindow {
     pub(in crate::settings_window) fn render_chat(&self, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         let page = div().flex().flex_col();
-        let shortcuts = super::super::Section::TextShortcuts;
-        let drill_section = self.offers(shortcuts).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .child(ui::section(theme, &fl!("settings-drill-agents-more"), None))
-                .child(self.drill_card(
-                    &[
-                        ("chat-drill-text-shortcuts", shortcuts),
-                        ("chat-drill-skills", crate::settings_window::Section::Skills),
-                    ],
-                    cx,
-                ))
-        });
+        let links = [
+            ("chat-drill-models", Section::Models),
+            ("chat-drill-text-shortcuts", Section::TextShortcuts),
+            ("chat-drill-skills", Section::Skills),
+        ];
+        let drill_section = links
+            .iter()
+            .any(|&(_, target)| self.offers(target))
+            .then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui::section(theme, &fl!("settings-drill-agents-more"), None))
+                    .child(self.drill_card(&links, cx))
+            });
         if !self.config.features.acp_chats {
             return page
                 .child(

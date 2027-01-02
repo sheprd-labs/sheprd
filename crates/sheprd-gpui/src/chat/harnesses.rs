@@ -49,6 +49,9 @@ struct Probe {
     inventory: Option<HostAgents>,
     /// Cached `inventory.agent_list()` so [`Harnesses::agents_for`] borrows without allocating.
     agents: Option<Vec<Agent>>,
+    /// Revision of this host's last successful inventory, unaffected by
+    /// failures or by a different host's refresh.
+    answered: u64,
     asked: Instant,
     running: bool,
     /// Settings changed after this probe began. Drop its stale answer and
@@ -129,6 +132,20 @@ impl Harnesses {
         self.probes.get(endpoint)?.inventory.as_ref()
     }
 
+    pub(crate) fn lost_moltis_since(
+        &self,
+        endpoint: &str,
+        target: &sheprd_client::ConnectTarget,
+        revision: u64,
+    ) -> bool {
+        self.probes
+            .get(endpoint)
+            .is_some_and(|probe| probe.answered > revision)
+            && self
+                .inventory_for(endpoint, target)
+                .is_some_and(|inventory| inventory.get(Agent::Moltis).is_none())
+    }
+
     fn agents_for(
         &self,
         endpoint: &str,
@@ -166,6 +183,7 @@ impl Harnesses {
                     Probe {
                         inventory: None,
                         agents: None,
+                        answered: 0,
                         asked: now,
                         running: true,
                         rerun: false,
@@ -201,6 +219,7 @@ impl Harnesses {
                 return true;
             }
             if let Some(inventory) = inventory {
+                probe.answered = self.revision.wrapping_add(1);
                 probe.agents = Some(inventory.agent_list());
                 probe.inventory = Some(inventory);
             }

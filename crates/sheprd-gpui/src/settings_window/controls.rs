@@ -349,6 +349,7 @@ impl SettingsWindow {
             Section::General => self.render_general(cx),
             Section::Tabs => self.render_tabs(cx),
             Section::Chat => self.render_chat(cx),
+            Section::Models => self.render_models(cx),
             Section::Notifications => self.render_notifications(cx),
             Section::Sound => self.render_sound(cx),
             Section::Voice => self.render_voice(cx),

@@ -173,7 +173,7 @@ Agents:
   copilot    copilot --acp
   gemini     gemini --acp
   kimi       kimi acp
-  lumen      built-in Lumen agent (configure with providers --json, alias: moltis)
+  lumen      built-in Lumen agent (configure in Settings > Models, alias: moltis)
              Set SHEPRD_DISABLE_LUMEN=1 on the host to hide it and block new starts.
   muse       muse acp
   omp        omp acp (Oh My Pi)

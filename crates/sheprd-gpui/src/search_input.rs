@@ -468,6 +468,10 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            *actual = None;
+            return None;
+        }
         let range = byte_range(self.text(), range);
         *actual = Some(to_utf16(self.text(), range.start)..to_utf16(self.text(), range.end));
         Some(self.edit.text[range].into())
@@ -843,6 +847,31 @@ mod tests {
     mod placeholder;
     mod rtl_caret;
     mod word_keys;
+
+    #[gpui::test]
+    fn native_range_queries_never_read_masked_text(cx: &mut gpui::TestAppContext) {
+        let (input, cx) = cx.add_window_view(|_, cx| SearchInput::new(cx));
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                for value in ["fixture-🔑", "https://localhost/?code=fixture"] {
+                    input.set_text_quiet(value, cx);
+                    let range = 0..value.encode_utf16().count();
+                    let mut actual = None;
+                    input.set_masked(false, cx);
+                    assert_eq!(
+                        input
+                            .text_for_range(range.clone(), &mut actual, window, cx)
+                            .as_deref(),
+                        Some(value)
+                    );
+                    assert_eq!(actual.as_ref(), Some(&range));
+                    input.set_masked(true, cx);
+                    assert_eq!(input.text_for_range(range, &mut actual, window, cx), None);
+                    assert_eq!(actual, None);
+                }
+            });
+        });
+    }
 
     #[test]
     fn masked_offsets_count_characters_both_ways() {

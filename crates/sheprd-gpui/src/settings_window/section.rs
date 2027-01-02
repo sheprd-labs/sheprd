@@ -235,6 +235,7 @@ pub(super) enum Section {
     StatusBar,
     Indicators,
     Chat,
+    Models,
     Roles,
     TextShortcuts,
     Skills,
@@ -271,6 +272,7 @@ impl Section {
             Self::CommitSigning => "commit-signing",
             Self::ServerDeploy => "server-deploy",
             Self::Tabs => "tabs",
+            Self::Models => "models",
             Self::Roles => "roles",
             Self::TextShortcuts => "text-shortcuts",
             Self::Skills => "skills",
@@ -292,6 +294,7 @@ impl Section {
         Self::StatusBar,
         Self::Indicators,
         Self::Chat,
+        Self::Models,
         Self::Roles,
         Self::TextShortcuts,
         Self::Skills,
@@ -325,7 +328,9 @@ impl Section {
             Self::General => Pane::General,
             Self::Theme | Self::Fonts => Pane::Appearance,
             Self::Sidebar | Self::Tabs | Self::StatusBar | Self::Indicators => Pane::Workspace,
-            Self::Chat | Self::Roles | Self::TextShortcuts | Self::Skills => Pane::Agents,
+            Self::Chat | Self::Models | Self::Roles | Self::TextShortcuts | Self::Skills => {
+                Pane::Agents
+            }
             Self::Code | Self::Integrations | Self::Plugins => Pane::Code,
             Self::Browser => Pane::Browser,
             #[cfg(feature = "mcp")]
@@ -367,6 +372,7 @@ impl Section {
             Self::General => "settings-section-general",
             Self::Tabs => "settings-section-tabs-and-panes",
             Self::Chat => "settings-section-chat",
+            Self::Models => "settings-models-section",
             Self::Code => "settings-section-code",
             Self::Browser => "settings-browser-section",
             Self::Notifications => "settings-section-notifications",
@@ -404,6 +410,7 @@ impl Section {
             Self::Fonts => "settings-lead-fonts",
             Self::StatusBar => "settings-lead-status-bar",
             Self::Chat => "settings-lead-chat",
+            Self::Models => "settings-models-lead",
             Self::Code => "settings-lead-code",
             Self::Browser => "settings-browser-lead",
             Self::Integrations => "settings-lead-integrations",
@@ -443,6 +450,7 @@ impl Section {
             Self::General => "icons/settings.svg",
             Self::Tabs => "icons/tabs.svg",
             Self::Chat => "icons/chat.svg",
+            Self::Models => "icons/sparkles.svg",
             Self::Code => "icons/vscode.svg",
             Self::Browser => "icons/globe.svg",
             Self::Notifications => "icons/bell.svg",

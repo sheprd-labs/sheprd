@@ -109,6 +109,9 @@ struct HomeTab: View {
                 case .onlineOnly:
                     ContentUnavailableView("No matching agents", systemImage: "line.3.horizontal.decrease.circle",
                                            description: Text("Turn off Online Computers Only in Filter agents to include offline computers."))
+                case .nonGreenPRsOnly:
+                    ContentUnavailableView("No matching agents", systemImage: "line.3.horizontal.decrease.circle",
+                                           description: Text("To see other agents, turn off Non-Green PRs Only in Filter agents."))
                 case .noChats:
                     ContentUnavailableView("No chats", systemImage: "bubble.left.and.text.bubble.right",
                                            description: Text("Chats and agents running in Sheprd on your computers appear here."))
