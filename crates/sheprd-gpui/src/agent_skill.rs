@@ -455,11 +455,11 @@ impl AgentSkill {
         skill.install = Some(install);
         if install == SkillInstall::Always && std::mem::take(&mut skill.adopt) {
             Self::choose(Choice::Installed, cx);
-            refresh_installed(cx);
+            refresh_installed(true, cx);
             return;
         }
         if install != SkillInstall::Off && std::mem::take(&mut skill.refresh) {
-            refresh_installed(cx);
+            refresh_installed(false, cx);
         }
     }
 
@@ -540,21 +540,26 @@ pub(crate) fn save_choice(choice: Choice) -> crate::Result<()> {
 }
 
 /// Rewrites the installed skill if this app's text or location changed.
-fn refresh_installed(cx: &mut App) {
+/// `first` is the install nobody was asked about, which the user is told of.
+fn refresh_installed(first: bool, cx: &mut App) {
     let Ok(home) = crate::config::home() else {
         return;
     };
-    cx.background_executor()
-        .spawn(async move {
-            let text = text(executable().as_deref());
-            if let Err(error) = install(&home, &text) {
-                tracing::warn!(%error, "Cannot refresh the agent skill");
-            }
-        })
-        .detach();
+    let work = cx
+        .background_executor()
+        .spawn(async move { install(&home, &text(executable().as_deref())) });
+    cx.spawn(async move |cx| match work.await {
+        Ok(_) if first => {
+            cx.update(|cx| notice::added(crate::i18n::fl!("settings-skills-here"), cx));
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Cannot refresh the agent skill"),
+    })
+    .detach();
 }
 
 pub(crate) mod host;
+pub(crate) mod notice;
 
 #[cfg(test)]
 mod tests;

@@ -4095,6 +4095,8 @@ well as its own `~/.config/opencode/skills/`. Each start refreshes them off the
 UI thread, so they follow the app when it moves or updates. Only files carrying the app's managed-skill marker are rewritten or
 removed; a skill of the same name you wrote yourself is left alone.
 
+- The first time the app adds them on a computer, a message says where and how
+  to remove them, and stays until you close it.
 - Removing them is remembered in `$XDG_STATE_HOME/sheprd/app/agent-skill.json`,
   as is an earlier **Not now**, and they are not installed on their own again.
 - Preferences > Agents installs or removes it at any time; so does the

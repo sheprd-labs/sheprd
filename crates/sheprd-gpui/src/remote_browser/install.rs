@@ -132,15 +132,21 @@ impl InstallHost {
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
 
-    fn install(&self, names: &[&str], cancelled: &AtomicBool) -> Result<(), sheprd_client::Error> {
+    /// Whether the host got a skill it lacked, rather than only updates.
+    fn install(
+        &self,
+        names: &[&str],
+        cancelled: &AtomicBool,
+    ) -> Result<bool, sheprd_client::Error> {
         self.run(SHIM_SCRIPT, SHIM.as_bytes(), cancelled)?;
         let report = self.run(&skills::programs_script(), &[], cancelled)?;
         let bundle = skills::bundle(names, SHIM_COMMAND, &skills::programs(&report));
-        self.run(&skills::install_script(names), bundle.as_bytes(), cancelled)
-            .map(drop)
+        let report = self.run(&skills::install_script(names), bundle.as_bytes(), cancelled)?;
+        Ok(report.lines().any(|line| line == skills::ADDED))
     }
 
-    fn apply(&self, choice: Choice) -> crate::Result<()> {
+    /// Whether this added a skill the host lacked.
+    fn apply(&self, choice: Choice) -> crate::Result<bool> {
         let never = AtomicBool::new(false);
         match choice {
             Choice::Installed => self.install(&NAMES, &never),
@@ -150,7 +156,7 @@ impl InstallHost {
                     &[],
                     &never,
                 )
-                .map(drop),
+                .map(|_| false),
         }
         .map_err(crate::Error::RemoteAgentTools)
     }
@@ -163,7 +169,9 @@ pub(crate) fn install_skills(
     names: &[&str],
     cancelled: &AtomicBool,
 ) -> Result<(), sheprd_client::Error> {
-    InstallHost::Remote(host.clone()).install(names, cancelled)
+    InstallHost::Remote(host.clone())
+        .install(names, cancelled)
+        .map(drop)
 }
 
 impl SheprdWindow {
@@ -212,11 +220,17 @@ impl SheprdWindow {
             if !cx.default_global::<Tried>().begin(&key, now) {
                 continue;
             }
+            let label = endpoint.label.clone();
             let work = cx
                 .background_executor()
                 .spawn(async move { host.apply(choice) });
             cx.spawn(async move |_, cx| match work.await {
-                Ok(()) => tracing::info!(?choice, "Updated the agent tools on an SSH host"),
+                Ok(added) => {
+                    tracing::info!(?choice, added, "Updated the agent tools on an SSH host");
+                    if added {
+                        cx.update(|cx| crate::agent_skill::notice::added(label, cx));
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, ?choice, "Cannot update the agent tools on an SSH host");
                     cx.update(|cx| {

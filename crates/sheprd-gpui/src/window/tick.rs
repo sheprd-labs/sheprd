@@ -118,6 +118,7 @@ impl SheprdWindow {
         self.tick_tour(window, cx);
         self.offer_app_rename(window, cx);
         self.offer_browser_skill(window, cx);
+        self.tell_added_skills(cx);
         self.tick_suggestions(cx);
         self.poll_sessions(cx);
         self.flush_scrollbar(cx);

@@ -77,8 +77,12 @@ fn a_bare_host_gets_every_skill_with_the_files_beside_them() {
     let home = dir.path().join("a home");
     std::fs::create_dir(&home).unwrap();
     assert!(lacking(&home));
-    run(&skills::install_script(&NAMES), &home, &bundle());
+    let install = || output(&skills::install_script(&NAMES), &home, &bundle());
+    let (worked, report) = install();
+    assert!(worked && report.contains(skills::ADDED));
     assert!(!lacking(&home));
+    // Updating what is there adds nothing to tell the user about.
+    assert_eq!(install(), (true, String::new()));
     assert!(!home.join(".claude").exists());
     assert!(!home.join(".gemini").exists());
 

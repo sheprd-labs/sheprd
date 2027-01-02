@@ -24,6 +24,10 @@ window-notices-skill-installed-places =
         [one] Installed the browser skill in { $count } place
        *[other] Installed the browser skill in { $count } places
     }
+# Skills the app installed on its own where they were missing. $computers lists
+# device names, and "This computer" for this one.
+window-notices-skills-added = Added Sheprd's skills for agents on { $computers }
+window-notices-skills-added-remove = Remove them in Settings > Browser
 # The one-time offer to install the agent skills.
 window-notices-skill-offer-title = Let agents show you pages?
 window-notices-skill-offer-body = Agents in your panes can open pages and HTML drafts in browser tabs here, read the notes you pin on them, write automations for you to approve, and write mods that extend this app. Skills teach them how.

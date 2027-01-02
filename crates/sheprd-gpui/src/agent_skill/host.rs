@@ -14,6 +14,9 @@ const FILE: &str = "@@sheprd-skill-file ";
 /// Ends [`bundle`], so a cut-off transfer installs nothing.
 const END: &str = "@@sheprd-skills-end";
 
+/// What [`install_script`] prints when it adds a skill rather than updates it.
+pub(crate) const ADDED: &str = "added";
+
 /// Prints each agent directory the host's skills go in, one per line.
 // i18n: data
 const ROOTS: &str = r#"skill_roots() {
@@ -102,7 +105,8 @@ pub(crate) fn bundle(names: &[&str], shim: &str, programs: &Programs) -> String 
 }
 
 /// Writes a [`bundle`] of `names` from standard input into every agent
-/// directory the host has, each file replaced whole.
+/// directory the host has, each file replaced whole. Prints [`ADDED`] for
+/// each skill that was not there before.
 pub(crate) fn install_script(names: &[&str]) -> String {
     let names: Vec<&str> = NAMES
         .into_iter()
@@ -126,6 +130,8 @@ skill_roots | while IFS= read -r root; do
         file="$dir/SKILL.md"
         if [ -e "$file" ] || [ -L "$file" ]; then
             grep -q herdr-gpui-managed-skill "$file" 2>/dev/null || continue
+        else
+            echo {ADDED}
         fi
         find "$name" -type f | while IFS= read -r part; do
             to="$root/skills/$part"

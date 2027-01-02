@@ -116,6 +116,7 @@ An agent on a saved SSH host cannot reach this machine directly. Sheprd puts a s
 
 Agents only use what they know about, so Sheprd installs a `herdr-gpui-browser` skill that teaches them these commands, and its other skills beside it. They go into `~/.agents/skills/`, into `~/.claude/skills/` when `~/.claude` exists, and into `~/.gemini/config/skills/` when Antigravity has run there. Codex reads the first, Claude Code the second, and opencode both. Sheprd keeps them up to date, and also puts them and the shim on each saved SSH host it connects to. **Settings > Skills** shows which computers have them.
 
+- The first time Sheprd adds them on a computer, a message says where and how to remove them.
 - Removing them is remembered, and they are not installed on their own again.
 - **Settings > Browser**, or **Install Browser Skill for Agents** in the command palette, installs or removes it at any time.
 - `[agent_skill] install` in `config-gpui.local.toml` overrides your answer: `"always"` (the default), `"ask"` (offers them once), `"local"` (also asks, and never touches SSH hosts), or `"off"` (never offers, refreshes or removes it).
