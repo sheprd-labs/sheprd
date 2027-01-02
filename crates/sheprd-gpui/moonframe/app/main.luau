@@ -505,13 +505,16 @@ return mod {
 	window = { size = { width = 1200, height = 780 }, titlebar = "hidden", traffic_lights = { x = 9, y = 9 } },
 
 	init = function(previous)
+		-- Sheprd reports its sizes as they change, not again when a plugin
+		-- that comes or goes starts this over, so they are carried along.
 		return {
 			acked_created_seq = 0,
 			activity_bar = previous and previous.activity_bar or 48,
 			agents = previous and previous.agents,
 			agents_even = previous and previous.agents_even or false,
 			agents_share = previous and previous.agents_share or 0.5,
-			devices = 0,
+			devices = previous and previous.devices or 0,
+			build = previous and previous.build,
 			draft_activity_bar = true,
 			draft_bottom = "none",
 			draft_desc = "",
@@ -526,28 +529,31 @@ return mod {
 			draft_use_tree = false,
 			drop = nil,
 			enabled_layouts = previous and previous.enabled_layouts or default_enabled(),
-			header = 34,
-			header_lead = 160,
-			list_width = 344,
-			header_right = 0,
-			header_top = 0,
-			height = 780,
+			full_header = previous and previous.full_header,
+			header = previous and previous.header or 34,
+			header_lead = previous and previous.header_lead or 160,
+			list_width = previous and previous.list_width or 344,
+			header_right = previous and previous.header_right or 0,
+			header_top = previous and previous.header_top or 0,
+			height = previous and previous.height or 780,
 			layout_chosen = previous and previous.layout_chosen or false,
 			layout_create = false,
 			layout_customize = false,
 			layout_menu = false,
 			left = previous and previous.left or 300,
-			menu_bar = 0,
+			menu_bar = previous and previous.menu_bar or 0,
 			mods_synced = false,
 			move_seq = 1,
 			overview_body_open = previous and previous.overview_body_open or false,
-			panel = 0,
-			sidebar_title = 32,
-			status_bar = 24,
-			titlebar = 0,
-			switcher_width = 0,
-			header_room = 0,
+			panel = previous and previous.panel or 0,
+			sidebar_region = previous and previous.sidebar_region,
+			sidebar_title = previous and previous.sidebar_title or 32,
+			status_bar = previous and previous.status_bar or 24,
+			titlebar = previous and previous.titlebar or 0,
+			switcher_width = previous and previous.switcher_width or 0,
+			header_room = previous and previous.header_room or 0,
 			trees = previous and previous.trees or {},
+			zen = previous and previous.zen,
 			window_layout = saved_layout(previous),
 		}
 	end,
@@ -924,10 +930,21 @@ return mod {
 		local act_w = if show_activity then state.activity_bar else 0
 
 		local moondata = app.capabilities and app.capabilities.moondata
+		local agent_squares = app.regions and table.find(app.regions.status or {}, "agent-squares") ~= nil
+		local asked = app.sheprd_agents and app.sheprd_agents.shown and app.sheprd_agents.line
+		local question = if asked and asked.kind == "asks" then asked.room else 0
 		local status_row = if show_status then ui.row {
 			height = state.status_bar, shrink = false, gap = "none",
 			style = { background = theme.surface },
+			-- Plugins' items, at the bar's two ends. Sheprd's own bar between
+			-- them gives way, moving its items to its shelf.
+			ui.column { shrink = false, justify = "center", gap = "none", style = { padding = { left = 8 } }, ui.region { name = "status", direction = "row", gap = "large" } },
+			-- What an agent asks, and its answers: Sheprd's own, which only
+			-- this shell may place. Kept at no width, it also tells Sheprd
+			-- that the plugin that draws the squares is on.
+			if agent_squares then ui.column { width = question, height = state.status_bar, shrink = false, gap = "none", region "agent_question" } else false,
 			ui.column { grow = true, gap = "none", ui.mount "status" },
+			ui.column { shrink = false, justify = "center", gap = "none", ui.region { name = "status-right", direction = "row", gap = "large", justify = "end" } },
 			if moondata then ui.button {
 				label = "Dashboard", icon = "layout-grid", small = true, variant = "ghost",
 				tooltip = "Worktrees and GitHub health", msg = { dashboard = not state.dashboard },

@@ -263,6 +263,8 @@ pub enum UiOp {
         #[serde(default)]
         name: Option<String>,
     },
+    /// Opens the status bar's list of agents, those that call first.
+    Agents,
     /// Opens the welcome tour, at its first chapter or at `chapter`.
     Tour {
         #[serde(default)]

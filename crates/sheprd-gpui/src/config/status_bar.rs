@@ -96,6 +96,8 @@ impl Detail {
 pub struct StatusBar {
     /// The bar at all; `toggle_status_bar` hides or shows it for the session.
     pub show: bool,
+    /// A square for every agent, and the line that says who calls.
+    pub agents: bool,
     pub usage: Detail,
     pub system_load: Detail,
     /// The selected host's GPU and video memory, while `show_gpu_load` is on.
@@ -128,6 +130,7 @@ impl Default for StatusBar {
     fn default() -> Self {
         Self {
             show: true,
+            agents: true,
             usage: Detail::default(),
             system_load: Detail::default(),
             gpu_detail: Detail::default(),
@@ -150,6 +153,7 @@ impl Default for StatusBar {
 /// One `[status_bar]` key, as the Settings window saves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edit {
+    Agents(bool),
     Usage(Detail),
     SystemLoad(Detail),
     GpuDetail(Detail),
@@ -170,6 +174,7 @@ pub(crate) enum Edit {
 impl Edit {
     pub(super) fn entry(self) -> (&'static str, toml_edit::Value) {
         match self {
+            Self::Agents(shown) => ("agents", shown.into()),
             Self::Usage(detail) => ("usage", detail.name().into()),
             Self::SystemLoad(detail) => ("system_load", detail.name().into()),
             Self::GpuDetail(detail) => ("gpu_detail", detail.name().into()),

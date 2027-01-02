@@ -174,6 +174,8 @@ pub(crate) struct Spacing {
 /// What the last frame measured, and which items it sent to the shelf.
 #[derive(Debug, Default)]
 struct Fit {
+    /// The bar's own width.
+    frame: Option<Pixels>,
     widths: [Option<Pixels>; COUNT],
     chip: Option<Pixels>,
     hidden: Items,
@@ -213,6 +215,7 @@ impl Fit {
         let Some(frame) = frame else {
             return false;
         };
+        self.frame = Some(frame);
         let room = frame - spacing.padding * 2. - fixed - spacing.gap * fixed_count as f32;
         let widths: Vec<(Item, Pixels)> = Item::PRIORITY
             .into_iter()
@@ -286,6 +289,11 @@ impl Overflow {
     /// The items the bar sent to the shelf, of those `present`.
     pub(crate) fn hidden(&self, present: Items) -> Items {
         self.0.borrow().hidden.and(present)
+    }
+
+    /// The bar's width on the last frame, once measured.
+    pub(crate) fn bar_width(&self) -> Option<Pixels> {
+        self.0.borrow().frame
     }
 
     pub(crate) fn is_open(&self) -> bool {

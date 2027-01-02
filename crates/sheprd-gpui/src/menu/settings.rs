@@ -412,6 +412,7 @@ impl SheprdWindow {
                 | Command::ToggleZenMode
                 | Command::DevicesOverview
                 | Command::FloatingInbox
+                | Command::Plugins
                 | Command::NotificationHistory
                 | Command::ClearAllNotifications
                 | Command::NewTmuxTerminal

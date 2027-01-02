@@ -14,6 +14,7 @@ struct ChatScreen: View {
     let expectedThread: UUID?
     @State private var store: ChatStore?
     @State private var observer: ChatScreenObserver
+    @State private var chrome = ChatChromeState()
     @State private var showingSession = false
     @State private var continuation: ConversationDestination?
     @State private var historyAfterSession = false
@@ -168,10 +169,12 @@ struct ChatScreen: View {
                     key: key,
                     store: store,
                     observer: observer,
+                    chrome: chrome,
                     composerTranscript: composerTranscript,
                     canOpenSession: observer.terminal == nil,
                     openSession: { showingSession = true },
                     continueChat: { continuation = ConversationDestination(point: $0, session: store.transcript?.session?.id) },
+                    editPrompt: { continuation = ConversationDestination(prompt: $0, session: $1) },
                     filter: $filter,
                     nearby: nearby,
                     activeMachine: activeMachine,
@@ -555,10 +558,12 @@ struct ChatDocument: View {
     let key: PaneKey
     let store: ChatStore
     let observer: ChatScreenObserver
+    let chrome: ChatChromeState
     let composerTranscript: Transcript
     let canOpenSession: Bool
     let openSession: () -> Void
     let continueChat: (ResponsePoint?) -> Void
+    let editPrompt: (EntryId, String) -> Void
     @Binding var filter: TurnFilterState
     let nearby: OpenNearbyModel
     let activeMachine: Home.Machine?
@@ -573,8 +578,6 @@ struct ChatDocument: View {
     @State private var missingMessage = false
     @State private var review: ReviewSession?
     @State private var reviewDraft = TurnReviewDraft()
-    /// Scroll chrome published by `ChatTableController` only when a flag flips.
-    @State private var chrome = ChatChromeState()
     /// Whether the title's prompt panel is open; its scrim covers the
     /// composer's bar as well as the chat.
     @State private var promptPanelOpen = false
@@ -776,6 +779,7 @@ struct ChatDocument: View {
         let openURL = openURL
         return ChatTableController.Actions(
             fork: { continueChat($0) },
+            editPrompt: editPrompt,
             review: { id in
                 guard let workspace = observer.workspacePill?.id else {
                     problem = "Workspace unavailable. Reconnect to review changes."

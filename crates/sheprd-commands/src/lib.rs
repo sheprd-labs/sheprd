@@ -70,6 +70,8 @@ pub enum Command {
     DevicesOverview,
     /// Opens or closes the panel of waiting agents that floats over any app.
     FloatingInbox,
+    /// The plugins that add to the app's own window.
+    Plugins,
     /// Shows the alerts kept on the Overview.
     NotificationHistory,
     /// Dismisses every toast, empties every host's alerts, and withdraws the
@@ -685,6 +687,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         command: Command::FloatingInbox,
         name: "floating_inbox",
         message: "commands-floating-inbox",
+    },
+    CommandInfo {
+        command: Command::Plugins,
+        name: "plugins",
+        message: "commands-plugins",
     },
     CommandInfo {
         command: Command::NotificationHistory,

@@ -101,11 +101,49 @@ impl SettingsWindow {
             ))
             .child(self.plugins.search.clone());
         let Some(source) = self.source.upgrade() else {
-            return body.child(self.control_note(fl!("settings-plugins-no-window")));
+            return body
+                .child(self.render_app_plugins(None, cx))
+                .child(self.control_note(fl!("settings-plugins-no-window")));
         };
         let reports = source.read(cx).plugin_reports();
-        body.child(self.render_sidebar_values(&reports, &query, cx))
-            .child(self.control_note(fl!("settings-plugins-limits")))
+        let hosted = source.read(cx).hosted;
+        body.when(query.is_empty(), |body| {
+            body.child(self.render_app_plugins(Some(hosted), cx))
+        })
+        .child(self.render_sidebar_values(&reports, &query, cx))
+        .child(self.control_note(fl!("settings-plugins-limits")))
+    }
+
+    /// The plugins of this app's own window, which a page of theirs lists.
+    /// `hosted` says whether the window loads any, while one is open.
+    fn render_app_plugins(&self, hosted: Option<bool>, cx: &mut Context<Self>) -> Div {
+        let note = match hosted {
+            Some(false) => fl!("settings-plugins-app-classic"),
+            Some(true) | None => fl!("settings-plugins-app-note"),
+        };
+        div()
+            .relative()
+            .debug_selector(|| "plugins-app".into())
+            .child(crate::settings_window::search::track_bounds(
+                "plugins-app".into(),
+            ))
+            .child(
+                self.control_card(&fl!("settings-plugins-app"))
+                    .child(self.control_note(note))
+                    .when(hosted == Some(true), |card| {
+                        let open = crate::settings_window::ui::button(
+                            &self.theme,
+                            "plugins-manage",
+                            fl!("settings-plugins-app-open"),
+                            true,
+                        )
+                        .debug_selector(|| "plugins-manage".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.source.update(cx, |view, cx| view.open_plugins(cx));
+                        }));
+                        card.child(div().flex().child(open))
+                    }),
+            )
     }
 
     fn render_sidebar_values(
