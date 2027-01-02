@@ -338,6 +338,33 @@ Mirror tabs only watch, so they show the terminal rather than a chat.
 A `sheprd-acp` started by hand in a Herdr 2 pane has no label, so it also
 keeps its terminal view.
 
+## Edit and rewind a prompt
+
+On iOS or Android, press and hold one of your prompts, including in the
+prompts-only view. Choose **Edit and rewind**, review the earlier messages
+and choose **Open draft in new chat**. On desktop, hover a prompt in a
+local native chat and click the pencil beside Copy. Edit the text in the
+new chat's composer and send when ready. Reattach any files or pictures.
+
+The new session starts just before the selected prompt. Its first ordinary
+send includes a bounded quote of earlier visible conversation text. Editing
+the first prompt starts with no quote. The original chat keeps its replies,
+later messages, drafts and pending work. A running agent keeps working.
+Switching agents or closing the new chat before sending can lose the quote.
+You can edit your own prompts. Agent briefs are excluded. A missing saved
+prompt, a gap in earlier history or a guest conversation can prevent
+reconstruction. If desktop asks you to update `sheprd-acp`, update it on
+the computer running the chat.
+
+Both chats use the current files in the original chat's working directory
+by default. On mobile, when a unique
+checkpoint is available, choose **New worktree before this prompt** to
+start from those files on a separate branch. If the checkpoint changes or
+expires, creation stops. If Sheprd cannot confirm the new chat opened,
+it keeps the worktree and tells you which branch to check before retrying.
+External actions such as pushes stay in effect.
+See [Rewind a stopped chat](acp-rewind.md) for restoring files in place.
+
 ## Copy a chat link
 
 On desktop, choose **Copy chat link** beside **Share** in the ACP chat header.
@@ -1114,11 +1141,19 @@ merge leaves the PR open until you confirm. Agents without MCP can offer
 the same action with [the CLI](cli.md#pull-requests-in-a-chats-rail).
 
 **Review issues** shows findings from your connected review services for the
-worktree's pull request, even in a new chat. Click an open finding to draft a
-fix for it. Click **Fix all** beside the open count to append a single
-request covering all open findings to your draft. This includes security
-findings and rows hidden under **+N more**. **Fix all** stays available
-when the section is folded.
+worktree's pull request, merged with any worktree-scoped agent review reports
+published via `sheprd-rail` (`review_publish`) or `sheprd chat review publish`,
+even before a pull request is opened or when a remote service is unavailable.
+Review agents started with the built-in **Review agent** (`review.md`) or
+**Security review** (`security-review.md`) prompts publish here automatically,
+shared across every chat tab in the same worktree. Click an open finding to
+draft a fix for it, or mark an agent finding resolved/reopened directly from
+its row (and **Clear** in the footer removes local agent reports). Click **Fix
+all** beside the open count to append a single request covering all open
+findings to your draft. This includes security findings and rows hidden under
+**+N more**. **Fix all** stays available when the section is folded.
+While a remote read has failed or is partial, **Fix all** is offered only if an
+agent finding is open, and the count says that remote findings may be missing.
 You can edit the request before sending it. **Review** requests a fresh review
 of that pull request. The rail also includes recent pull requests the agent
 worked on, up to four in total. If the worktree has no known pull request,

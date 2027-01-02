@@ -15,7 +15,7 @@ use crate::{
     broker,
     bucket::Outcome,
     hub::{Accepted, Hub, Registration, invitations::Reading},
-    metrics::{Arrival, HandshakeFailure, Kind, Listen, Offense, Refused, Stage},
+    metrics::{Arrival, BufferStage, HandshakeFailure, Kind, Listen, Offense, Refused, Stage},
     splice::{Peer, splice},
     web_share::{INCOMING_WEB, encode_visitor},
     wire::{
@@ -589,7 +589,7 @@ async fn listen(
                     continue;
                 };
                 // Dropping the acceptance sender reports Busy.
-                let Some(widened) = window.widen(&hub) else {
+                let Some(widened) = window.widen_for(&hub, BufferStage::Accept) else {
                     continue;
                 };
                 let connection = connection.clone();

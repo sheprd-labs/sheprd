@@ -114,6 +114,18 @@ pub(crate) enum Open {
         tab: crate::browser::TabId,
         terminal: sheprd_backend::TerminalId,
     },
+    /// A Herdr 2 agent as its host's session lists it, on any host and in a
+    /// workspace this window may not have shown yet. The status bar's
+    /// squares have such rows; the page does not.
+    Listed {
+        /// Who names the terminal: [`super::core::ENDPOINT`] for this
+        /// computer's core, else the host, as terminal ids repeat across
+        /// cores.
+        owner: String,
+        tab: String,
+        terminal: String,
+        workspace: String,
+    },
 }
 
 /// A checkout's pull request as the prefetch last saw it.
@@ -172,7 +184,7 @@ impl Row {
     pub(crate) fn pane(&self) -> Option<(&str, &str)> {
         match &self.open {
             Open::Pane { endpoint, pane, .. } => Some((endpoint, pane)),
-            Open::Core { .. } => None,
+            Open::Core { .. } | Open::Listed { .. } => None,
         }
     }
 }

@@ -493,6 +493,13 @@ impl Service {
                             let Some(sound) = event.sound else {
                                 continue;
                             };
+                            // A script's own notification is not one.
+                            if event.kind == Kind::Finished {
+                                config.volume = config.notification_volume(sound);
+                            }
+                            if config.volume == 0 {
+                                continue;
+                            }
                             sound
                         }
                         PlaybackRequest::Preview => {
@@ -503,6 +510,12 @@ impl Service {
                         PlaybackRequest::Play(sound, theme) => {
                             if let Some(theme) = theme {
                                 config.theme = theme;
+                                // Settings previews what a notification
+                                // sounds like; one turned off still plays.
+                                config.volume = match config.notification_volume(sound) {
+                                    0 => config.volume,
+                                    volume => volume,
+                                };
                             }
                             sound
                         }

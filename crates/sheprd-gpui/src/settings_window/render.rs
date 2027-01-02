@@ -37,6 +37,7 @@ impl Render for SettingsWindow {
                 Section::Machines => self.render_machines(cx),
                 Section::RemoteControl => self.render_remote_control(cx),
                 Section::ServerDeploy => self.render_server_deploy(cx),
+                Section::Skills => self.render_skills(cx),
                 Section::Fleet => self.render_fleet(cx),
                 Section::Vault => self.render_vault(cx),
                 Section::CommitSigning => self.render_commit_signing(cx),
@@ -47,7 +48,8 @@ impl Render for SettingsWindow {
         };
         let body_toolbar = self.body_toolbar(cx);
         // An item's page has the item's own card on top instead.
-        let hero = (!searching && self.open_item().is_none()).then(|| {
+        let skills = !searching && self.section == Section::Skills;
+        let hero = (!skills && !searching && self.open_item().is_none()).then(|| {
             let title = if self.section.is_pane_root() {
                 self.section.pane().label()
             } else {
@@ -92,7 +94,10 @@ impl Render for SettingsWindow {
                     // Its own close path, which saves pending edits first.
                     crate::controls::Command::CloseWindow => this.close(window, cx),
                     command if crate::window::run_window_command(command, window, cx) => {}
-                    crate::controls::Command::Settings => window.activate_window(),
+                    crate::controls::Command::Settings => {
+                        this.focus_search(window, cx);
+                        window.activate_window();
+                    }
                     crate::controls::Command::NewWindow => {
                         if let Some(target) = this.additional_window_target(cx) {
                             crate::app::open_additional_window(target, cx);
@@ -148,8 +153,8 @@ impl Render for SettingsWindow {
                                     .min_h_0()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.body_scroll)
-                                    .px(px(24.))
-                                    .py(px(18.))
+                                    .when(skills, |body| body.flex().flex_col())
+                                    .when(!skills, |body| body.px(px(24.)).py(px(18.)))
                                     .children(hero)
                                     .child(content),
                                 cx,

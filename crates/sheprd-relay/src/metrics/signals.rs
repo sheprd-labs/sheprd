@@ -78,6 +78,16 @@ labels! {
 }
 
 labels! {
+    /// The operation refused before its QUIC window could be funded.
+    BufferStage {
+        Accept => "accept",
+        Connection => "connection",
+        Dial => "dial",
+        Stream => "stream",
+    }
+}
+
+labels! {
     /// Which rate limit refused a caller.
     RateLimited {
         Connect => "connect",
@@ -159,7 +169,7 @@ pub struct Signals {
     arrivals: [[AtomicU64; Arrival::ALL.len()]; Kind::ALL.len()],
     auth_failures: [AtomicU64; AuthFailure::ALL.len()],
     backpressure: [AtomicU64; Direction::ALL.len()],
-    buffer_refusals: [AtomicU64; BufferLimit::ALL.len()],
+    buffer_refusals: [[AtomicU64; BufferStage::ALL.len()]; BufferLimit::ALL.len()],
     dropped: [AtomicU64; Dropped::ALL.len()],
     faults: [AtomicU64; Fault::ALL.len()],
     handshake_failures: [AtomicU64; HandshakeFailure::ALL.len()],
@@ -253,9 +263,9 @@ impl Signals {
         bump(&self.refusals[reason.index()]);
     }
 
-    pub(crate) fn buffer_refused(&self, limit: BufferLimit) {
+    pub(crate) fn buffer_refused(&self, limit: BufferLimit, stage: BufferStage) {
         self.refused(Refusal::BufferFull);
-        bump(&self.buffer_refusals[limit.index()]);
+        bump(&self.buffer_refusals[limit.index()][stage.index()]);
     }
 
     pub fn timed_out(&self, stage: Stage) {
@@ -386,6 +396,11 @@ impl Signals {
             Refusal::label,
             |reason| load(&self.refusals[reason.index()]),
         );
+        // Read once so a concurrent refusal can't skew the aggregate.
+        let refusals = self
+            .buffer_refusals
+            .each_ref()
+            .map(|row| row.each_ref().map(load));
         series(
             out,
             "sheprd_relay_buffer_refusals_total",
@@ -394,8 +409,26 @@ impl Signals {
             "scope",
             BufferLimit::ALL,
             BufferLimit::label,
-            |limit| load(&self.buffer_refusals[limit.index()]),
+            |limit| refusals[limit.index()].iter().copied().sum::<u64>(),
         );
+        let name = "sheprd_relay_buffer_refusals_by_stage_total";
+        family(
+            out,
+            name,
+            "counter",
+            "QUIC admissions refused by buffer budget and operation.",
+        );
+        for limit in BufferLimit::ALL {
+            for stage in BufferStage::ALL {
+                let _ = writeln!(
+                    out,
+                    "{name}{{scope=\"{}\",stage=\"{}\"}} {}",
+                    limit.label(),
+                    stage.label(),
+                    refusals[limit.index()][stage.index()]
+                );
+            }
+        }
         series(
             out,
             "sheprd_relay_rate_limited_total",

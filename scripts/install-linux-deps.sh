@@ -28,7 +28,7 @@ if command -v zypper >/dev/null 2>&1; then
     # clang ships libclang, which bindgen loads for sheprd-share-viewer. lld is
     # what CI links ARM64 Linux builds with (`-C link-arg=-fuse-ld=lld`), where
     # GNU ld runs out of memory linking the workspace's test targets in parallel.
-    clang lld
+    clang cmake lld
     # python3 and jq: the usage-provider tests exercise each JSON parser, and
     # the manifest tests shell out to the openssl CLI (see README). python3 is
     # a virtual provide here: Tumbleweed ships the interpreter in a versioned
@@ -50,6 +50,9 @@ packages=(
   build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
   libfreetype-dev libfontconfig1-dev fonts-dejavu-core libasound2-dev
   libgtk-3-dev libwebkit2gtk-4.1-dev lld
+  # Lumen's local backend uses bindgen (including Clang's stdbool.h) and
+  # builds the bundled llama.cpp with CMake.
+  clang cmake
   python3 jq zstd
 )
 # Warmed self-hosted runners already carry every package; skip apt-get when all

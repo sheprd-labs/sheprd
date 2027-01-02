@@ -50,6 +50,7 @@ mod mouse;
 mod notices;
 mod pending_input;
 mod plugin_selection;
+mod plugins;
 pub(crate) mod prefix;
 mod recent_panes;
 mod reconnecting;

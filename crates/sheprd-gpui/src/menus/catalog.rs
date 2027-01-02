@@ -109,7 +109,7 @@ pub(super) fn desktop() -> Vec<Menu> {
         fl!("menus-tools"),
         &[
             &[GitMenu, ReviewChanges, OpenOrchestrator, SplitEditor],
-            &[ToggleAnnotate, InstallBrowserSkill],
+            &[ToggleAnnotate, InstallBrowserSkill, Plugins],
             &[NotificationHistory, ClearAllNotifications],
             &[RemotePair, PairComputer],
             &[ToggleAllHosts, TogglePauseRemoteHosts],

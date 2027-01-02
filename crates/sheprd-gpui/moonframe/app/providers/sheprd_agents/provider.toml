@@ -1,0 +1,6 @@
+# The status bar's agents, shared as `app.sheprd_agents` on their own, so a
+# change runs only the plugin that draws them (plugins/agent-squares). Rust in
+# src/overview/squares/hosted.rs; its messages go to "provider:sheprd".
+interval = 60.0
+kind     = "native"
+start    = "always"
