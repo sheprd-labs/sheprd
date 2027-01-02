@@ -6,8 +6,8 @@ mod stop;
 
 use acp::v1 as wire;
 use sheprd_chat_protocol::{
-    Attachment, Author, Change, Command, CommandId, Draft, MAX_ATTACHMENTS, MAX_PROMPT_SIZE,
-    OptionValue, Origin, PermissionId, Queued, Rejection, Status, Turn,
+    Attachment, Author, Change, Command, CommandId, MAX_ATTACHMENTS, MAX_PROMPT_SIZE, OptionValue,
+    Origin, PermissionId, Queued, Rejection, Status, Turn,
 };
 
 use crate::project::STOP_METHOD;
@@ -94,6 +94,9 @@ impl<R: FnMut(Update)> Session<R> {
                 conn,
                 sheprd_chat_protocol::ServerMessage::Ack { id, rejected },
             );
+        }
+        if self.pending_draft_command(conn, id) {
+            return;
         }
         if self.accepted_turn_command(id) {
             return self.send_to(
@@ -186,11 +189,12 @@ impl<R: FnMut(Update)> Session<R> {
                             .as_ref()
                             .is_some_and(|draft| draft.editor == *editor && draft.text == text)
                     });
+                    self.retire_with_prompt(id, clear);
                     let result = self.prompt(id, text, attachments, Some(origin));
                     if result.is_ok()
                         && let Some(editor) = clear
                     {
-                        let _ = self.set_draft(String::new(), editor);
+                        self.show_draft(String::new(), editor);
                     }
                     result
                 }
@@ -208,9 +212,14 @@ impl<R: FnMut(Update)> Session<R> {
                 {
                     Ok(())
                 } else {
+                    // Match the submitted draft before /timer strips the time.
+                    let clear = self.submitted_draft(conn, &text, origin.as_ref());
                     let attached = !attachments.is_empty();
                     match self.timer_command(text, origin.as_ref(), word, attached) {
-                        Ok(Some(text)) => self.prompt(id, text, attachments, origin),
+                        Ok(Some(text)) => {
+                            self.retire_with_prompt(id, clear);
+                            self.prompt(id, text, attachments, origin)
+                        }
                         Ok(None) => Ok(()),
                         Err(refused) => Err(refused),
                     }
@@ -297,7 +306,7 @@ impl<R: FnMut(Update)> Session<R> {
             | Command::WatchDisk { .. }
             | Command::UnwatchDisk) => self.watch_command(command),
             Command::SetPrsReady { state, urls } => self.set_prs_ready(state, &urls),
-            Command::SetDraft { text, editor } => self.set_draft(text, editor),
+            Command::SetDraft { text, editor } => return self.edit_draft(conn, id, text, editor),
             Command::StartAuth { method_id } => self.start_auth(method_id),
             Command::SubmitAuthCode { value } => self.submit_auth_code(value),
             Command::CancelAuth => self.cancel_auth(),
@@ -324,6 +333,7 @@ impl<R: FnMut(Update)> Session<R> {
             | Command::GuestPrompt { .. } => Err(Rejection::Other),
         }
         .err();
+        self.retire_with_prompt(id, None);
         self.settle_lift(lifted, rejected.is_none());
         self.person_prompted(theirs, turn);
         self.ack(conn, id, rejected);
@@ -913,26 +923,6 @@ impl<R: FnMut(Update)> Session<R> {
         );
         if !self.request("session/set_config_option", &request, Pending::SetOption) {
             return Err(Rejection::AgentUnavailable);
-        }
-        Ok(())
-    }
-
-    /// Keeps a composer's unsent text for every client to show.
-    fn set_draft(
-        &mut self,
-        text: String,
-        editor: sheprd_chat_protocol::EditorId,
-    ) -> Result<(), Rejection> {
-        if !Draft::fits(&text) {
-            return Err(Rejection::PromptTooLong);
-        }
-        // Typing announces a prompt: the agent starts while it is written.
-        if !text.trim().is_empty() {
-            self.wake();
-        }
-        let draft = Draft { text, editor };
-        if self.transcript.draft.as_ref() != Some(&draft) {
-            self.emit(Change::Draft { draft });
         }
         Ok(())
     }

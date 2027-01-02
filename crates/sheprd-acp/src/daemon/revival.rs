@@ -1,6 +1,7 @@
 //! Eager boot revival, same-boot zero-disruption reattachment, network
 //! readiness gating, and automatic "keep going" continuation with safety rails.
 
+mod moltis;
 mod terminals;
 
 use std::{
@@ -308,7 +309,7 @@ fn reattach_same_boot_chats(
             }
             Ok(None) | Err(_) => {
                 if chat.agent == sheprd_chat_protocol::Agent::Moltis {
-                    park_lumen(daemon, chat);
+                    moltis::restore_locked(daemon, chat, config);
                     continue;
                 }
                 // Release launch guard before calling `attempt_chat_auto_continue`
@@ -375,20 +376,6 @@ fn reattach_same_boot_chats(
     }
 }
 
-// A replacement worker needs an explicit resume. Never send the
-// daemon's generic continuation prompt to a Lumen provider.
-fn park_lumen(daemon: &SharedDaemon, chat: &ChatRecord) -> bool {
-    daemon.update_revived_chat_if_active(&chat.thread_id, |rec| {
-        rec.worker_pid = None;
-        rec.last_boot_id = Some(daemon.boot_id.clone());
-        rec.updated_at = now_unix_ms();
-        if rec.run_state == RunState::Blocked {
-            rec.blocked_reason = Some(INTERRUPTED_APPROVAL_NOTICE.to_owned());
-        }
-        rec.run_state = RunState::Idle;
-    })
-}
-
 fn revive_reboot_chats(
     daemon: &SharedDaemon,
     chats: Vec<ChatRecord>,
@@ -405,7 +392,7 @@ fn revive_reboot_chats(
         }
         if chat.agent == sheprd_chat_protocol::Agent::Moltis {
             let _guard = daemon.claim_chat_launch(chat.thread_id);
-            let restored = park_lumen(daemon, &chat);
+            let restored = moltis::restore_locked(daemon, &chat, config);
             bump_progress(daemon, progress, restored);
             continue;
         }

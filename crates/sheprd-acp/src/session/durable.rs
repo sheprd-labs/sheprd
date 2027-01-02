@@ -1,6 +1,7 @@
 //! Acceptance and dispatch are separate commits for waiting turns. For an
 //! idle chat a single commit does both. No provider call precedes its fence.
 
+mod drafts;
 mod store;
 #[cfg(test)]
 pub(super) mod tests;
@@ -12,12 +13,16 @@ use sheprd_chat_protocol::{CommandId, NoticeLevel, Origin, Queued, Rejection, th
 use super::{HANDLED, Session, Update};
 use store::{Error, FileStore, Saved, Snapshot, TurnStore};
 
+pub(crate) use sheprd_chat_protocol::providers::PREPARE_END;
+
 #[derive(Default)]
 pub(super) struct Journal {
+    prepared: Option<store::Prepared>,
     store: Option<Box<dyn TurnStore>>,
     active: Option<Saved>,
     accepted: VecDeque<CommandId>,
     blocked: bool,
+    drafts: drafts::Drafts,
     pub(super) restored: bool,
 }
 
@@ -68,6 +73,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.journal.store = Some(Box::new(store));
         match loaded {
             Ok(Some(state)) => {
+                self.stage_recovery(state.draft);
                 // A moved thread brings its own decision. Only older
                 // records need the fallback from this machine's journal.
                 if !self.journal.restored {
@@ -125,6 +131,7 @@ impl<R: FnMut(Update)> Session<R> {
 
     pub(super) fn accepted_turn_command(&self, id: CommandId) -> bool {
         self.journal.accepted.contains(&id)
+            || self.journal.drafts.accepted(id)
             || self.journal.active.as_ref().is_some_and(|s| s.row.id == id)
             || self.transcript.queued.iter().any(|q| q.id == id)
     }
@@ -165,6 +172,7 @@ impl<R: FnMut(Update)> Session<R> {
                 })
                 .collect(),
             accepted,
+            draft: self.journal.drafts.snapshot(receipt),
         }
     }
 
@@ -174,6 +182,8 @@ impl<R: FnMut(Update)> Session<R> {
         active: Option<Saved>,
         receipt: Option<CommandId>,
     ) -> Result<(), Rejection> {
+        // A background draft writer can never replace a later dispatch fence.
+        self.finish_draft_write();
         let Some(store) = &self.journal.store else {
             return Ok(());
         };
@@ -190,11 +200,18 @@ impl<R: FnMut(Update)> Session<R> {
             return Err(Rejection::NotReady);
         };
         let next = self.snapshot(thread.id, waiting, active, receipt);
-        match store.replace(&next) {
+        match store.replace_using(&next, self.journal.prepared.take()) {
             Ok(()) => {
                 self.journal.accepted = next.accepted;
                 self.journal.active = next.active;
+                self.committed_draft(next.draft, receipt);
                 Ok(())
+            }
+            Err(Error::Full) if self.journal.drafts.has_pending() => {
+                // Separate the two admissions. A large new turn must not
+                // lose an edit, nor may an oversized edit prevent Stop.
+                self.flush_drafts();
+                self.commit_turns(waiting, next.active, receipt)
             }
             Err(Error::Full) => Err(Rejection::QueueFull),
             Err(error) => {
@@ -245,6 +262,35 @@ impl<R: FnMut(Update)> Session<R> {
             origin,
         };
         self.commit_turns(remaining, Some(active), Some(row.id))
+    }
+
+    /// Overlap staging the idle receipt with the worker's history sync.
+    /// This hint cannot acknowledge, publish, or remove anything. A missing
+    /// hint, a failed stage or an intervening edit uses the normal write.
+    pub(super) fn prepare_end(&mut self, params: &serde_json::Value) {
+        let (Some(store), Some(thread), Some(session)) = (
+            &self.journal.store,
+            &self.transcript.thread,
+            &self.acp_session,
+        ) else {
+            return;
+        };
+        if self.journal.active.is_none()
+            || self.journal.blocked
+            || self.thread_lock.is_none()
+            || self.journal.prepared.is_some()
+            || params["sessionId"].as_str() != Some(session.0.as_ref())
+            || !self.transcript.queued.is_empty()
+            || self
+                .transcript
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.text.is_empty())
+        {
+            return;
+        }
+        let next = self.snapshot(thread.id, &[], None, None);
+        self.journal.prepared = store.prepare(&next).ok();
     }
 
     /// Only a matching terminal ACP response retires the dispatch fence.

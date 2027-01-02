@@ -60,8 +60,27 @@ tools.
 For a daemon-managed chat use `sheprd-acp new lumen`. SheprdBackend can
 create the same chat with `Agent::Moltis` and reattach through its thread
 ID. The daemon uses the Sheprd provider profile. A daemon restart reconnects
-to surviving workers. After a reboot, resume the original session manually.
-Review interrupted work before sending another prompt.
+to surviving workers. After a reboot, active Lumen chats with automatic
+recovery enabled reopen their saved session without waiting for the public
+network or issuing a new model request. Idle chats and chats waiting for
+approval reopen on demand. A failed resume keeps the original session
+available for retry. Review interrupted and queued prompts before sending
+them. Check the workspace for effects of an interrupted tool first.
+
+The daemon keeps SQLite in WAL mode with asynchronous commits
+(`synchronous=NORMAL`). It requests a passive checkpoint when it creates
+a Lumen chat and when the chat enters an approval wait. Ordinary turns
+and streamed text do not trigger these checkpoints. After an unexpected
+reboot, the daemon also checks the turn journal for interrupted work in
+chats still listed as idle. Recovered prompts stay held for review. A
+power cut can still lose recent changes.
+
+To test on Linux, run `python3 scripts/test-moltis-reboot.py
+target/debug/sheprd-acp`. The test changes boot identity in a private
+database and restarts isolated processes. It requires Bubblewrap.
+Repeat with `--provider-first` to disconnect the model server during
+streaming. The active and queued prompts should both stay held through
+the restart, with the partial reply visible once.
 
 Lumen lists the thread and sidebar tools from the same code as the
 built-in MCP servers. A session reuses complete listings while every
