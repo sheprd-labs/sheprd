@@ -16,6 +16,23 @@ sheprd-acp restore ENDPOINT  # recover the chat in its kept Herdr 2 shell
 
 `sheprd-acp --help` lists every option and key.
 
+## Compare harnesses
+
+On Linux, run `python3 scripts/eval_harness.py --helper target/debug/sheprd-acp`
+from the repository root. The [evaluation guide](../../scripts/harness_eval/README.md)
+covers the offline fixtures, opt-in graded tasks, resource measurements,
+usage accounting and baseline comparisons.
+
+To compare resident memory on Linux, run
+`python3 scripts/bench_moltis_memory.py target/debug/sheprd-acp "$(command -v codex)" --chats 4`
+from the repository root with a native Codex binary, Python 3 and Bubblewrap.
+The benchmark uses disposable profiles and a loopback-only Responses
+server. It measures the whole process tree at startup, during a held
+stream, after each reply and with all four chats open. The comparison
+uses proportional set size (PSS) in MiB so each chat pays its share of
+mapped files. Anonymous PSS helps distinguish heap growth. These
+measurements exclude GUI processes and local inference weights.
+
 ## Built-in Lumen chat
 
 Build the helper with `cargo build --locked -p sheprd-acp --features lumen`.

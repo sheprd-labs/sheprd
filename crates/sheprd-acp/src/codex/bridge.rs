@@ -18,6 +18,7 @@ use crate::{
 
 mod commands;
 mod slash;
+mod usage;
 
 /// What a request to Codex is waiting for.
 #[derive(Debug)]
@@ -76,9 +77,8 @@ pub(super) struct Bridge {
     /// again.
     streamed: HashSet<String>,
     thread: Option<String>,
-    /// The turn's tokens, from the last usage update.
-    tokens: Option<Value>,
     turn: Option<String>,
+    usage: usage::Usage,
     /// The session asked to cancel before the turn had an id.
     interrupting: bool,
 }
@@ -206,7 +206,9 @@ impl Bridge {
             outs.push(self.call("model/list", json!({}), Pending::Models));
         }
         self.cwd.clone_from(&opening.cwd);
-        self.needs_name = opening.resume.is_none() && self.fork.is_none();
+        let fresh = opening.resume.is_none() && self.fork.is_none();
+        self.needs_name = fresh;
+        self.usage = usage::Usage::open(fresh);
         let (method, params) = match &opening.resume {
             Some(thread) => (
                 "thread/resume",
@@ -243,7 +245,7 @@ impl Bridge {
         self.prompt = Some(id);
         self.reset_ms = None;
         self.interrupting = false;
-        self.tokens = None;
+        self.usage.start_prompt();
         self.patch = None;
         if let Some(out) = self.slash(&mut request.prompt) {
             return vec![out];
@@ -565,7 +567,7 @@ impl Bridge {
                 &session,
                 wire::SessionUpdate::Plan(items::plan(params)),
             )],
-            "thread/tokenUsage/updated" => self.usage(params.get("tokenUsage")),
+            "thread/tokenUsage/updated" => self.usage_update(params),
             "thread/compacted" => vec![out::notice(
                 &session,
                 wire::NoticeSeverity::Info,
@@ -709,28 +711,6 @@ impl Bridge {
         out::update(self.session(), wire::SessionUpdate::ToolCallUpdate(update))
     }
 
-    fn usage(&mut self, usage: Option<&Value>) -> Vec<Out> {
-        let Some(usage) = usage else {
-            return Vec::new();
-        };
-        let count = |path: &str| usage.pointer(path).and_then(Value::as_u64).unwrap_or(0);
-        self.tokens = Some(json!({
-            "inputTokens": count("/last/inputTokens").saturating_sub(count("/last/cachedInputTokens")),
-            "cachedReadTokens": count("/last/cachedInputTokens"),
-            "outputTokens": count("/last/outputTokens"),
-            "thoughtTokens": count("/last/reasoningOutputTokens"),
-            "totalTokens": count("/last/totalTokens"),
-        }));
-        let Some(size) = usage.get("modelContextWindow").and_then(Value::as_u64) else {
-            return Vec::new();
-        };
-        let used = count("/last/inputTokens") + count("/last/outputTokens");
-        vec![out::update(
-            self.session(),
-            wire::SessionUpdate::UsageUpdate(wire::UsageUpdate::new(used, size)),
-        )]
-    }
-
     fn turn_completed(&mut self, params: &Value) -> Vec<Out> {
         let turn = params.get("turn");
         // Legacy completions may omit ids. Keep their reset information,
@@ -757,6 +737,7 @@ impl Bridge {
         self.interrupting = false;
         self.streamed.clear();
         self.commands.clear();
+        let usage = self.usage.finish_prompt();
         let status = turn
             .and_then(|turn| turn.get("status"))
             .and_then(Value::as_str);
@@ -784,7 +765,7 @@ impl Bridge {
                 if let Some(patch) = self.patch.take() {
                     response["sheprdTurnPatch"] = Value::String(patch);
                 }
-                if let Some(tokens) = self.tokens.take() {
+                if let Some(tokens) = usage {
                     response["usage"] = tokens;
                 }
                 response
