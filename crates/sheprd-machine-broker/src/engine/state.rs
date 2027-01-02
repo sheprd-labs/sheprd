@@ -25,6 +25,14 @@ pub(super) struct GuestSession {
     pub(super) viewer: Option<std::os::fd::OwnedFd>,
 }
 
+/// Held only on the receiving lease. Neither the text nor its presence
+/// belongs in status, history, or the agent log.
+#[derive(Debug, Default)]
+pub(super) struct Handoff {
+    pub(super) enabled: bool,
+    pub(super) pending: Option<(Instant, sheprd_machine_broker_client::protocol::HandoffNote)>,
+}
+
 #[derive(Debug)]
 pub(super) struct ActiveLease {
     pub(super) id: LeaseId,
@@ -38,6 +46,7 @@ pub(super) struct ActiveLease {
     pub(super) expires_at: Instant,
     /// A lease ID can survive both a cold boot and a human taking control.
     pub(super) guest: GuestSession,
+    pub(super) handoff: Handoff,
     pub(super) paused_for_human: Option<String>,
 }
 
@@ -85,6 +94,7 @@ impl ActiveLease {
 
     pub(super) fn to_summary(&self, now: Instant) -> LeaseSummary {
         LeaseSummary {
+            handoff_notes: self.handoff.enabled,
             owner: self.owner.clone(),
             role: self.role,
             disposable: self.disposable,
@@ -105,6 +115,7 @@ pub(super) struct LeaseLocator {
 pub(super) enum WaitTarget {
     Machine(String),
     Capacity,
+    SandboxCapacity,
 }
 
 #[derive(Clone, Debug)]
@@ -138,9 +149,15 @@ pub(super) struct LeaseState {
     /// Destination names currently being cloned or forked so no other client
     /// can claim or overwrite them before the creator's lease is installed.
     pub(super) pending_clones: BTreeSet<String>,
+    /// A claim reserves a slot of its class during the disk copy. Other
+    /// pending names (forks, renames, pool entries) reserve only a name.
+    pub(super) image_claims: HashMap<String, bool>,
+    pub(super) pool: super::pool::Pool,
     /// Machines currently starting so concurrent starts never oversubscribe
     /// host VM capacity.
     pub(super) starting_machines: BTreeSet<String>,
+    /// The broker is ending, so nothing starts any more.
+    pub(super) refuses_starts: bool,
     /// Disposable machines awaiting stop + disk deletion. Kept blocked from
     /// new claims/take_over/watch until deletion succeeds.
     pub(super) pending_deletes: BTreeSet<String>,
@@ -160,6 +177,8 @@ pub(super) struct LeaseState {
     /// person until they stop, whoever drives them by then.
     pub(super) started_by_agents: BTreeSet<String>,
     pub(super) settings: BrokerSettings,
+    pub(super) recording_epoch: u64,
+    pub(super) recording_problem: Option<String>,
     /// Why the saved settings could not be read.
     pub(super) settings_problem: Option<String>,
     pub(super) settings_path: Option<PathBuf>,
@@ -215,7 +234,7 @@ impl LeaseState {
         // the lease immediately expired.
         if let Some(lease) = self.find_parked_mut(lease_id) {
             lease.expires_at = lease.expires_at.max(now + lease.ttl);
-        } else if let Ok(lease) = self.find_lease_mut(lease_id) {
+        } else if let Ok(lease) = self.lease_for_maintenance(lease_id) {
             lease.expires_at = lease.expires_at.max(now + lease.ttl);
         }
     }
@@ -228,6 +247,16 @@ impl LeaseState {
     /// disposable clones into `pending_deletes` (never discarding them).
     /// Returns true if any new pending deletes were queued.
     pub(super) fn prune_expired(&mut self, now: Instant) -> bool {
+        for lease in self.drivers.values_mut() {
+            if lease
+                .handoff
+                .pending
+                .as_ref()
+                .is_some_and(|(until, _)| *until <= now)
+            {
+                lease.handoff.pending = None;
+            }
+        }
         let mut queued_delete = false;
         // Before the drivers, so a lapsed person never resumes an agent that
         // has left. Its clone stays: the person drives it, and their lease
@@ -374,6 +403,15 @@ impl LeaseState {
     }
 
     pub(super) fn find_lease_mut(&mut self, lease_id: &LeaseId) -> Result<&mut ActiveLease> {
+        let lease = self.lease_for_maintenance(lease_id)?;
+        if lease.handoff.pending.is_some() {
+            return Err(Error::HandoffPending);
+        }
+        Ok(lease)
+    }
+
+    /// Renewals and note retrieval must remain possible while guest input is gated.
+    pub(super) fn lease_for_maintenance(&mut self, lease_id: &LeaseId) -> Result<&mut ActiveLease> {
         if let Some(reason) = self.lookup_preempted(lease_id) {
             return Err(Error::Preempted(reason.to_owned()));
         }
@@ -416,6 +454,11 @@ impl LeaseState {
             preempted: None,
         });
         Ok(seq)
+    }
+
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.waiters.len()
     }
 
     pub(super) fn remove_waiter(&mut self, seq: u64) {
@@ -487,6 +530,7 @@ mod tests {
                 ttl: Duration::from_secs(30),
                 expires_at: now,
                 guest: Default::default(),
+                handoff: Default::default(),
                 paused_for_human: None,
             };
             state.drivers.insert(machine.clone(), lease);

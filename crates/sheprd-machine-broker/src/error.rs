@@ -22,6 +22,12 @@ pub enum Error {
     CapacityFull(String),
     #[error("broker client error: {0}")]
     Client(#[from] sheprd_machine_broker_client::Error),
+    #[error(
+        "Control changed during the request. The operation may already have run. Read the handoff note and check guest state before retrying."
+    )]
+    HandoffAfterDispatch,
+    #[error("read the pending handoff note before continuing")]
+    HandoffPending,
     #[error("machine history: {0}")]
     History(#[from] rusqlite::Error),
     #[error("host machine error: {0}")]
@@ -73,6 +79,8 @@ impl Error {
             Self::AlreadyExists(_) => ErrorCode::AlreadyExists,
             Self::Busy(_) => ErrorCode::Busy,
             Self::CapacityFull(_) => ErrorCode::CapacityFull,
+            Self::HandoffAfterDispatch => ErrorCode::HandoffAfterDispatch,
+            Self::HandoffPending => ErrorCode::HandoffPending,
             Self::Client(client) => client.broker_code().unwrap_or(ErrorCode::Internal),
             Self::Host(host) => match host {
                 sheprd_machine_host::Error::Cpus { .. }
@@ -82,7 +90,9 @@ impl Error {
                 sheprd_machine_host::Error::NotInstalled(_)
                 | sheprd_machine_host::Error::ImageNotFound(_) => ErrorCode::NotFound,
                 sheprd_machine_host::Error::Exists(_) => ErrorCode::AlreadyExists,
-                sheprd_machine_host::Error::Suspended(_) => ErrorCode::MachineRunning,
+                sheprd_machine_host::Error::Busy(_) | sheprd_machine_host::Error::Suspended(_) => {
+                    ErrorCode::MachineRunning
+                }
                 sheprd_machine_host::Error::Unsupported => ErrorCode::Unsupported,
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 sheprd_machine_host::Error::Install(

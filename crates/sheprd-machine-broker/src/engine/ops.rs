@@ -2,9 +2,7 @@
 //! per-machine operation gates, capacity reservations, and in-flight shields.
 
 use super::{
-    BrokerEngine, Clock, OWNERSHIP_WAIT_TIMEOUT,
-    claim::KEPT_SLOT,
-    new_lease_id, parse_name,
+    BrokerEngine, Clock, OWNERSHIP_WAIT_TIMEOUT, new_lease_id, parse_name,
     rules::Doing,
     state::{ActiveLease, LeaseLocator},
 };
@@ -45,32 +43,27 @@ impl<B: Backend> Drop for InFlightGuard<'_, B> {
     }
 }
 
-/// RAII guard that releases a reserved start slot when `backend.start()` ends.
-/// It waits for a capacity check under way, which may have read the machine as
-/// not running yet and must still find its slot reserved. Never dropped with
-/// the capacity or state lock held.
-struct StartSlotGuard<'a, B: Backend> {
-    engine: &'a BrokerEngine<B>,
-    machine: String,
-    succeeded: bool,
-}
-
-impl<B: Backend> Drop for StartSlotGuard<'_, B> {
-    fn drop(&mut self) {
-        {
-            let _capacity = self.engine.lock_capacity();
-            self.engine
-                .lock_state()
-                .starting_machines
-                .remove(&self.machine);
-        }
-        if !self.succeeded {
-            self.engine.notify.notify_all();
-        }
-    }
-}
-
 impl<B: Backend> BrokerEngine<B> {
+    /// Refuses every start from now on, whoever asks, for a broker whose
+    /// machines end with it. True while one accepted before is still under
+    /// way: [`Self::wait_for_starts`] sees it end.
+    pub fn refuse_starts(&self) -> bool {
+        let mut state = self.lock_state();
+        state.refuses_starts = true;
+        !state.starting_machines.is_empty()
+    }
+
+    /// Blocks until no machine is starting, so that a list of what runs is
+    /// complete after [`Self::refuse_starts`].
+    pub fn wait_for_starts(&self) {
+        let _none = self
+            .notify
+            .wait_while(self.lock_state(), |state| {
+                !state.starting_machines.is_empty()
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+
     fn verify_driver_under_gate<'a>(
         &'a self,
         lease_id: &LeaseId,
@@ -155,35 +148,7 @@ impl<B: Backend> BrokerEngine<B> {
             ));
         }
         if !current.state.is_live() {
-            // Serialize capacity check + slot reservation across concurrent starts.
-            let mut slot_guard = {
-                let _cap_guard = self.lock_capacity();
-                let cap = self.backend.capacity()?;
-                let machines = self.backend.list_machines()?;
-                let mut state = self.lock_state();
-                if state.kept_for_person(owner.kind, Some(&machine), &cap, &machines) {
-                    return Err(Error::CapacityFull(KEPT_SLOT.into()));
-                }
-                let in_flight_starts =
-                    u32::try_from(state.starting_machines.len()).unwrap_or(u32::MAX);
-                if cap.available <= in_flight_starts {
-                    return Err(Error::CapacityFull(format!(
-                        "all {} VM slots are in use ({} managed, {} external)",
-                        cap.limit, cap.in_use, cap.other_vms
-                    )));
-                }
-                state.starting_machines.insert(machine.clone());
-                if owner.kind == OwnerKind::Human {
-                    state.started_by_agents.remove(&machine);
-                } else {
-                    state.started_by_agents.insert(machine.clone());
-                }
-                StartSlotGuard {
-                    engine: self,
-                    machine: machine.clone(),
-                    succeeded: false,
-                }
-            };
+            let _slot = self.reserve_start(&name, owner.kind, false)?;
             if offline {
                 self.lock_state()
                     .find_lease_mut(lease_id)?
@@ -192,7 +157,6 @@ impl<B: Backend> BrokerEngine<B> {
             } else {
                 self.backend.start(&name)?;
             }
-            slot_guard.succeeded = true;
         }
         self.lock_state().audit.record(
             "start",
@@ -377,6 +341,10 @@ impl<B: Backend> BrokerEngine<B> {
             self.notify.notify_all();
             return Err(Error::Busy("too many active driver leases".into()));
         }
+        let handoff_notes = guard
+            .drivers
+            .get(&machine)
+            .is_some_and(|lease| lease.id == *lease_id && lease.handoff.enabled);
         let lease = ActiveLease {
             id: new_id.clone(),
             machine: new_str.clone(),
@@ -388,6 +356,10 @@ impl<B: Backend> BrokerEngine<B> {
             ttl,
             expires_at: grant_now + ttl,
             guest: Default::default(),
+            handoff: super::state::Handoff {
+                enabled: handoff_notes,
+                pending: None,
+            },
             paused_for_human: None,
         };
         let info = lease.to_info(grant_now);
@@ -585,7 +557,7 @@ impl<B: Backend> BrokerEngine<B> {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn exchange_offline(
+    pub(super) fn exchange_offline(
         &self,
         lease_id: &LeaseId,
         generation: u64,
@@ -598,13 +570,36 @@ impl<B: Backend> BrokerEngine<B> {
         // can only address that boot. Revalidate before writing any bytes and
         // again before returning a reply, without blocking revocation on I/O.
         let check = || {
-            self.lock_state()
-                .find_lease_mut(lease_id)?
-                .check_guest(generation, clock.now())
+            let mut state = self.lock_state();
+            let lease = state.find_lease_mut(lease_id)?;
+            let now = clock.now();
+            lease.check_guest(generation, now)?;
+            Ok::<_, Error>((now, lease.expires_at))
         };
-        check()?;
-        let reply = crate::guest_io::request(name, socket, request);
-        check()?;
+        // Connecting can consume part of the lease. Reserve the full command
+        // timeout even if the guest stalls halfway through reading the frame.
+        let (now, expiry) = check()?;
+        let write_by = if let AgentRequest::Exec { timeout_ms, .. } = request {
+            let deadline = expiry.checked_sub(Duration::from_millis(*timeout_ms));
+            let Some(deadline) = deadline.filter(|deadline| *deadline > now) else {
+                return Err(Error::InvalidRequest(format!(
+                    "Command not started. The offline lease has {} ms left. Use a shorter timeout or request a longer lease with ttl_seconds.",
+                    expiry.saturating_duration_since(now).as_millis()
+                )));
+            };
+            Some(deadline)
+        } else {
+            None
+        };
+        let reply = crate::guest_io::request_until(name, socket, request, write_by);
+        // Only the preflight can promise nothing ran. Keep a late reply
+        // private across the change of driver, even with the same lease ID.
+        if let Err(error) = check() {
+            return Err(match error {
+                Error::HandoffPending => Error::HandoffAfterDispatch,
+                other => other,
+            });
+        }
         reply
     }
 
@@ -652,7 +647,7 @@ impl<B: Backend> BrokerEngine<B> {
             .map(|(machine, _)| machine.clone())
             .collect();
         let mut preempted = Vec::with_capacity(non_human_machines.len());
-        let mut queued_deletes = false;
+        let mut queued_deletes = guard.disable_pool();
         let mut revoked_offline = Vec::new();
         for machine in non_human_machines {
             if let Some(lease) = guard.drivers.remove(&machine) {
@@ -726,14 +721,9 @@ mod tests {
     use crate::{
         Error, Result,
         backend::HostBackend,
-        engine::{
-            BrokerEngine, Clock, parse_name,
-            state::{ActiveLease, LeaseLocator},
-        },
+        engine::{BrokerEngine, Clock, parse_name, tests::offline},
     };
-    use sheprd_machine_broker_client::protocol::{
-        LeaseId, LeaseRole, NetworkPolicy, Owner, OwnerKind,
-    };
+    use sheprd_machine_broker_client::protocol::{LeaseId, OwnerKind};
     use sheprd_machine_protocol::Request;
     use std::{
         io::{Read, Write},
@@ -748,36 +738,7 @@ mod tests {
         kind: OwnerKind,
         key: &str,
     ) -> std::result::Result<LeaseId, Box<dyn std::error::Error>> {
-        let id = LeaseId::new(key);
-        let ttl = Duration::from_secs(30);
-        let machine = String::from("sandbox");
-        {
-            let mut state = engine.lock_state();
-            state.drivers.insert(
-                machine.clone(),
-                ActiveLease {
-                    id: id.clone(),
-                    machine: machine.clone(),
-                    owner: Owner::new(key, "Test", kind)?,
-                    role: LeaseRole::Driver,
-                    disposable: true,
-                    source_image: None,
-                    network: NetworkPolicy::Offline,
-                    ttl,
-                    expires_at: now + ttl,
-                    guest: Default::default(),
-                    paused_for_human: None,
-                },
-            );
-            state.by_id.insert(
-                id.clone(),
-                LeaseLocator {
-                    machine: machine.clone(),
-                    role: LeaseRole::Driver,
-                },
-            );
-        }
-        Ok(id)
+        Ok(offline::driver(engine, now, kind, key, "sandbox", 30)?.lease_id)
     }
 
     #[cfg(target_os = "macos")]
@@ -818,6 +779,65 @@ mod tests {
                 .viewer
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn offline_exec_must_fit_the_remaining_lease_before_sending()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let engine = BrokerEngine::new(HostBackend::new());
+        let now = Instant::now();
+        let name = parse_name("sandbox")?;
+        let id = driver(&engine, now, OwnerKind::Agent, "driver")?;
+        // Connecting consumed ten seconds of the thirty-second lease.
+        let clock = Clock::Fixed(now + Duration::from_secs(10));
+        let generation = engine.lock_state().find_lease_mut(&id)?.guest.generation;
+        for timeout_ms in [360_000, 20_000, 19_000] {
+            let request = Request::Exec {
+                argv: vec!["true".into()],
+                cwd: None,
+                timeout_ms,
+            };
+            let (socket, mut peer) = UnixStream::pair()?;
+            if timeout_ms < 20_000 {
+                peer.write_all(b"\0\0\0\x02{}")?;
+            }
+            peer.shutdown(Shutdown::Write)?;
+            let result = engine.exchange_offline(&id, generation, clock, &name, socket, &request);
+            if timeout_ms < 20_000 {
+                assert_eq!(result?, serde_json::json!({}));
+                assert_eq!(
+                    sheprd_machine_protocol::read_reply(peer)?,
+                    serde_json::to_vec(&request)?
+                );
+            } else {
+                assert!(matches!(result, Err(Error::InvalidRequest(_))));
+                assert_eq!(peer.read(&mut [0])?, 0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn offline_exec_stops_writing_when_only_the_command_timeout_remains()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let engine = BrokerEngine::new(HostBackend::new());
+        // The initial check sees 20s left. By the first write there are
+        // only 18s left, so even a writable socket must receive no bytes.
+        let start = Instant::now() - Duration::from_secs(12);
+        let id = driver(&engine, start, OwnerKind::Agent, "driver")?;
+        let clock = Clock::Fixed(start + Duration::from_secs(10));
+        let request = Request::Exec {
+            argv: vec!["true".into()],
+            cwd: None,
+            timeout_ms: 19_000,
+        };
+        let (socket, mut peer) = UnixStream::pair()?;
+        peer.shutdown(Shutdown::Write)?;
+        let result =
+            engine.exchange_offline(&id, 0, clock, &parse_name("sandbox")?, socket, &request);
+        assert!(matches!(result, Err(Error::AgentUnreachable { .. })));
+        assert_eq!(peer.read(&mut [0])?, 0);
         Ok(())
     }
 

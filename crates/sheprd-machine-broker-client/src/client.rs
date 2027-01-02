@@ -87,6 +87,31 @@ impl Client {
         u32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
 
+    /// Whether the broker closed this connection, as it does when it restarts.
+    /// Asking before a call tells that nothing of the call was sent, so making
+    /// it over a new connection cannot do it twice.
+    #[cfg(unix)]
+    pub fn has_hung_up(&self) -> bool {
+        use std::io::{ErrorKind, Read};
+        if self.broken || self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        // The broker only speaks when asked, so there is nothing to read
+        // from one that is still there.
+        let read = (&self.stream).read(&mut [0]);
+        let open = matches!(
+            read,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted)
+        );
+        self.stream.set_nonblocking(false).is_err() || !open
+    }
+
+    /// Whether the broker closed this connection (never open on non-Unix).
+    #[cfg(not(unix))]
+    pub fn has_hung_up(&self) -> bool {
+        true
+    }
+
     /// Overrides the default I/O timeouts for subsequent calls.
     #[cfg(unix)]
     pub fn set_timeouts(&mut self, write: Duration, read: Duration) -> Result<()> {
@@ -357,6 +382,22 @@ impl Client {
     pub fn hand_back(&mut self, lease_id: &LeaseId) -> Result<(String, Owner)> {
         match self.call(&Request::HandBack {
             lease_id: lease_id.clone(),
+        })? {
+            Reply::HandedBack { machine, owner } => Ok((machine, owner)),
+            _ => Err(Error::Protocol("expected handed_back reply")),
+        }
+    }
+
+    /// Hand back with reviewed context for an opted-in waiting driver.
+    pub fn hand_back_with_note(
+        &mut self,
+        lease_id: &LeaseId,
+        note: crate::protocol::HandoffNote,
+    ) -> Result<(String, Owner)> {
+        note.validate()?;
+        match self.call(&Request::HandBackWithNote {
+            lease_id: lease_id.clone(),
+            note,
         })? {
             Reply::HandedBack { machine, owner } => Ok((machine, owner)),
             _ => Err(Error::Protocol("expected handed_back reply")),
@@ -826,5 +867,6 @@ fn peer_uid(_stream: &UnixStream) -> nix::Result<nix::unistd::Uid> {
     Err(nix::errno::Errno::ENOTSUP)
 }
 
+mod agent_log;
 #[cfg(all(test, unix))]
 mod tests;

@@ -15,28 +15,45 @@ use crate::{
         rail_tabs::Front,
         team::{self, Member, Standing},
     },
-    config::{Theme, corners, mix},
+    config::{FontConfig, Theme, corners, mix},
     i18n::{Localize, fl},
     motion,
     pull_request::{Tone, tone_color},
-    space_origin::{OriginKind, OriginTarget, SpaceOrigin},
+    sidebar::{ChatMark, Indicators, status_indicator},
     window::Flash,
 };
 use gpui::{prelude::*, *};
 use sheprd_chat_protocol::proof::{Check, Outcome, Proof, Verdict};
+use sheprd_client::protocol::AgentStatus;
 use std::time::Instant;
 
 /// Rows shown before the strip scrolls.
 const ROWS: f32 = 5.;
 
-/// The color a chat's standing is marked and said in.
-pub(super) fn color(standing: Standing, theme: &Theme) -> u32 {
+/// The status the sidebar marks a chat at `standing` with, for those whose
+/// turn is not over: the ones worth a moving mark.
+fn live_status(standing: Standing) -> Option<AgentStatus> {
     match standing {
-        Standing::Asks => theme.ink(theme.palette[3]),
+        Standing::Asks | Standing::SignIn => Some(AgentStatus::Blocked),
+        Standing::Working => Some(AgentStatus::Working),
+        Standing::Failed
+        | Standing::Ready
+        | Standing::NotReady
+        | Standing::Unknown
+        | Standing::Done
+        | Standing::Merged => None,
+    }
+}
+
+/// The color a chat's standing is marked and said in: the sidebar's own
+/// while its turn runs, so one chat never shows in two colors.
+pub(in crate::chat) fn color(standing: Standing, theme: &Theme, indicators: Indicators) -> u32 {
+    match standing {
+        Standing::Asks | Standing::SignIn => indicators.color(AgentStatus::Blocked),
+        Standing::Working => indicators.color(AgentStatus::Working),
         Standing::Failed | Standing::NotReady => theme.ink(theme.palette[1]),
         Standing::Ready => theme.ink(theme.palette[2]),
-        Standing::Working => theme.ink(theme.palette[4]),
-        Standing::Done => theme.muted,
+        Standing::Unknown | Standing::Done => theme.muted,
         Standing::Merged => tone_color(Tone::Merged, theme),
     }
 }
@@ -132,6 +149,47 @@ pub(crate) fn proof_line(proof: &Proof, theme: &Theme) -> Option<Div> {
 }
 
 impl SheprdWindow {
+    /// The marks the sidebar draws agents with, for the chat's own lists.
+    pub(super) fn chat_indicators(&self, cx: &App) -> Indicators {
+        self.sidebar_view.read(cx).indicators()
+    }
+
+    /// The sidebar's mark for `status`, in the set the person chose, centered
+    /// in a square of [`Self::chat_status_size`].
+    pub(super) fn chat_status_mark(&self, status: AgentStatus, cx: &App) -> Div {
+        self.chat_status_mark_as(status, None, cx)
+    }
+
+    /// [`Self::chat_status_mark`], with `mark` in place of the status's own.
+    fn chat_status_mark_as(&self, status: AgentStatus, mark: Option<ChatMark>, cx: &App) -> Div {
+        let font = self.chat_mark_font();
+        div()
+            .flex_none()
+            .size(px(self.chat_status_size(cx)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(status_indicator(status, &font, self.chat_indicators(cx).marked(mark)).mt_0())
+    }
+
+    pub(super) fn chat_status_size(&self, cx: &App) -> f32 {
+        self.chat_indicators(cx).width(&self.chat_mark_font())
+    }
+
+    /// The sidebar's font at the size of the chat's small text.
+    fn chat_mark_font(&self) -> FontConfig {
+        FontConfig {
+            size: f32::from(self.chat_small_text()),
+            ..self.config.sidebar.clone()
+        }
+    }
+
+    /// The sidebar's mark for `member`, or `None` when it rests.
+    pub(super) fn chat_standing_mark(&self, member: &Member<'_>, cx: &App) -> Option<Div> {
+        let mark = (member.running > 0).then_some(ChatMark::Background);
+        live_status(member.standing).map(|status| self.chat_status_mark_as(status, mark, cx))
+    }
+
     /// The strip, unless the Board is in front beside it, saying the same.
     pub(super) fn render_chat_team(
         &self,
@@ -196,22 +254,23 @@ impl SheprdWindow {
         let pane = chat.target.pane_id.clone();
         let board = pane.clone();
         let hover = theme.active;
-        let counts =
-            team::counts(team)
-                .into_iter()
-                .enumerate()
-                .map(|(index, (standing, words))| {
-                    let ink = match standing {
-                        Standing::Asks | Standing::Failed => color(standing, theme),
-                        _ => theme.muted,
-                    };
-                    div()
-                        .flex_none()
-                        .flex()
-                        .gap(px(5.))
-                        .when(index > 0, |part| part.child("\u{b7}"))
-                        .child(div().text_color(rgb(ink)).child(words))
-                });
+        let indicators = self.chat_indicators(cx);
+        let counts = team::counts(team)
+            .enumerate()
+            .map(|(index, (standing, words))| {
+                let ink = match standing {
+                    Standing::Asks | Standing::SignIn | Standing::Failed => {
+                        color(standing, theme, indicators)
+                    }
+                    _ => theme.muted,
+                };
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(5.))
+                    .when(index > 0, |part| part.child("\u{b7}"))
+                    .child(div().text_color(rgb(ink)).child(words))
+            });
         div()
             .id("chat-team-head")
             .debug_selector(|| "chat-team-head".into())
@@ -293,7 +352,7 @@ impl SheprdWindow {
         let theme = look.theme;
         let pane = &member.chat.target.pane_id;
         let selector = format!("chat-team-row-{pane}");
-        let ink = color(member.standing, theme);
+        let ink = color(member.standing, theme, self.chat_indicators(cx));
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -307,7 +366,18 @@ impl SheprdWindow {
             .py(px(5.))
             .border_t_1()
             .border_color(rgb(theme.active))
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(ink)))
+            .child(
+                // One slot for every mark, so the names line up.
+                div()
+                    .flex_none()
+                    .w(px(self.chat_status_size(cx).max(7.)))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        self.chat_standing_mark(member, cx)
+                            .unwrap_or_else(|| div().size(px(7.)).rounded_full().bg(rgb(ink))),
+                    ),
+            )
             .child(
                 div()
                     .flex_none()
@@ -336,6 +406,9 @@ impl SheprdWindow {
             .flex_wrap()
             .gap_x(px(6.))
             .text_color(rgb(theme.subtext()));
+        if !member.live {
+            return line.child(member.standing.word());
+        }
         if let Some(request) = &member.request {
             // Whole, with what it would run: nobody should allow a command
             // whose end they were not shown.
@@ -368,6 +441,7 @@ impl SheprdWindow {
                 .child(format!("#{}", pull.number))
         });
         match member.standing {
+            Standing::SignIn | Standing::Unknown => line.child(member.standing.word()),
             Standing::Working => line.child(match &member.doing {
                 Some(doing) => div()
                     .min_w_0()
@@ -429,12 +503,7 @@ impl SheprdWindow {
                 }),
         );
         let row = row.children(self.chat_send_back_button(member, place, cx));
-        let origin = SpaceOrigin {
-            kind: OriginKind::Chat,
-            identifier: member.title.clone(),
-            title: None,
-            target: OriginTarget::Chat(Box::new(member.chat.target.clone())),
-        };
+        let origin = member.origin();
         let id = format!("chat-team-open-{place}-{pane}");
         row.child(
             button(theme, size, id, fl!("chat-board-open"), Weight::Plain).on_click(cx.listener(

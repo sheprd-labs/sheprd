@@ -57,7 +57,7 @@ impl<B: Backend> BrokerEngine<B> {
         let lease = if waiting.is_some() {
             guard.find_parked_mut(lease_id).ok_or(Error::LeaseExpired)?
         } else {
-            guard.find_lease_mut(lease_id)?
+            guard.lease_for_maintenance(lease_id)?
         };
         let ttl = ttl_seconds
             .map(|seconds| Duration::from_secs(clamp_ttl(seconds)))
@@ -229,6 +229,7 @@ impl<B: Backend> BrokerEngine<B> {
                         Some(previous.owner.clone()),
                         &reason,
                     );
+                    previous.handoff.pending = None;
                     guard.parked.insert(canonical.clone(), previous);
                 } else {
                     guard.by_id.remove(&previous.id);
@@ -262,6 +263,7 @@ impl<B: Backend> BrokerEngine<B> {
         // any disposable clone to persistent so lease expiry or release can
         // never delete its disk or saved state behind the user's back.
         let (disposable, source_image, outcome) = if keep.machine && prev_disposable {
+            guard.pool.deleted(&canonical);
             guard.disposable_machines.remove(&canonical);
             (false, None, "ok (preserved)")
         } else if keep.machine {
@@ -288,6 +290,7 @@ impl<B: Backend> BrokerEngine<B> {
             ttl,
             expires_at: grant_now + ttl,
             guest: Default::default(),
+            handoff: Default::default(),
             paused_for_human: None,
         };
         let info = lease.to_info(grant_now);
@@ -307,6 +310,19 @@ impl<B: Backend> BrokerEngine<B> {
     }
 
     pub(super) fn hand_back(&self, lease_id: &LeaseId, clock: Clock) -> Result<Reply> {
+        self.return_control(lease_id, None, clock)
+    }
+
+    pub(super) fn return_control(
+        &self,
+        lease_id: &LeaseId,
+        note: Option<sheprd_machine_broker_client::protocol::HandoffNote>,
+        clock: Clock,
+    ) -> Result<Reply> {
+        if let Some(note) = &note {
+            note.validate()
+                .map_err(|e| Error::InvalidRequest(e.to_string()))?;
+        }
         let machine = self.lock_state().lookup_machine(lease_id, clock.now())?;
         let _gate = self.acquire_machine_gate(&machine, Some(OWNERSHIP_WAIT_TIMEOUT))?;
         let mut guard = self.lock_state();
@@ -317,9 +333,25 @@ impl<B: Backend> BrokerEngine<B> {
             ));
         }
         let person = lease.owner.clone();
-        let Some(agent) = guard.parked.get(&machine).map(|lease| lease.owner.clone()) else {
+        let now = clock.now();
+        if lease.expires_at <= now {
+            return Err(Error::LeaseExpired);
+        }
+        let Some(waiting) = guard.parked.get_mut(&machine) else {
             return Err(Error::NotFound(format!("an agent waiting for {machine}")));
         };
+        if let Some(note) = note {
+            if !waiting.handoff.enabled {
+                return Err(Error::Unsupported(
+                    "waiting client does not accept notes".into(),
+                ));
+            }
+            if waiting.expires_at <= now {
+                return Err(Error::LeaseExpired);
+            }
+            waiting.handoff.pending = Some((now + Duration::from_secs(300), note));
+        }
+        let agent = waiting.owner.clone();
         guard.by_id.remove(lease_id);
         guard.drivers.remove(&machine);
         guard.audit.record(
@@ -422,6 +454,7 @@ impl<B: Backend> BrokerEngine<B> {
             ttl,
             expires_at: grant_now + ttl,
             guest: Default::default(),
+            handoff: Default::default(),
             paused_for_human: None,
         };
         let info = new_lease.to_info(grant_now);
@@ -465,6 +498,7 @@ mod tests {
             let offline = network == NetworkPolicy::Offline;
             let machine = BackendMachine {
                 name: "recovered".into(),
+                sandbox: false,
                 network,
                 guest_os: GuestOs::Linux,
                 state: MachineState::Stopped,

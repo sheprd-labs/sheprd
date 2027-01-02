@@ -45,6 +45,8 @@ pub struct ServerHandle {
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
     reaper_thread: Option<JoinHandle<()>>,
+    /// Ends what the engine keeps open on other computers.
+    close_connections: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl ServerHandle {
@@ -60,6 +62,9 @@ impl ServerHandle {
 
     fn stop_inner(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(close) = self.close_connections.take() {
+            close();
+        }
         #[cfg(unix)]
         {
             // Nudge the blocking accept() call so it observes `shutdown`.
@@ -108,6 +113,7 @@ pub fn serve_on<B: Backend + 'static>(
             }
         })?;
 
+    let connected_engine = Arc::clone(&engine);
     let accept_shutdown = Arc::clone(&shutdown);
     let accept_thread = thread::Builder::new()
         .name("machine-broker-accept".into())
@@ -156,11 +162,20 @@ pub fn serve_on<B: Backend + 'static>(
             }
         })?;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let recorder = crate::engine::recording::start(&connected_engine, Arc::clone(&shutdown));
     Ok(ServerHandle {
         path,
         shutdown,
         accept_thread: Some(accept_thread),
         reaper_thread: Some(reaper_thread),
+        close_connections: Some(Box::new(move || {
+            connected_engine.close_log_connections();
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(handle) = recorder {
+                let _ = handle.join();
+            }
+        })),
     })
 }
 
@@ -263,6 +278,9 @@ fn serve_connection<B: Backend>(
         {
             knows_paused = *known;
         }
+        // Takeover and handoff also return Claimed, but their machines
+        // already belonged to someone before this request.
+        let new_claim = matches!(request, Request::Claim { .. });
         let response = match engine.handle(request) {
             Ok(reply) => WireResponse::ok(reply),
             Err(error) => {
@@ -270,14 +288,40 @@ fn serve_connection<B: Backend>(
                 WireResponse::error(code, message)
             }
         };
-        let mut writer = UnixWriter {
-            stream: &stream,
-            timeout: IO_TIMEOUT,
-        };
-        if write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).is_err() {
+        if !send_response(&stream, engine, new_claim, response) {
             break;
         }
     }
+}
+
+#[cfg(unix)]
+fn send_response<B: Backend>(
+    stream: &UnixStream,
+    engine: &BrokerEngine<B>,
+    new_claim: bool,
+    response: WireResponse,
+) -> bool {
+    let mut writer = UnixWriter {
+        stream,
+        timeout: IO_TIMEOUT,
+    };
+    if write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).is_ok() {
+        return true;
+    }
+    // A slow clone can outlive the socket caller. Without the lease ID
+    // the caller cannot clean up, even when stdio sees cancellation.
+    if new_claim
+        && let WireResponse::Ok { reply } = response
+        && let Reply::Claimed { lease } = *reply
+        && lease.disposable
+        && lease.network == sheprd_machine_broker_client::protocol::NetworkPolicy::Offline
+        && let Err(error) = engine.handle(Request::Release {
+            lease_id: lease.lease_id,
+        })
+    {
+        tracing::warn!(machine = %lease.machine, %error, "Could not release undelivered offline claim");
+    }
+    false
 }
 
 /// Keep admission closed until the supervisor stops us. An abandoned or

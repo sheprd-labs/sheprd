@@ -1,6 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod agent_log;
 mod manage;
+#[path = "../../../test-support/test_dir.rs"]
+mod test_dir;
 
 use super::{ControllerConfig, MenuController};
 use crate::{
@@ -10,7 +13,10 @@ use crate::{
 use sheprd_machine_broker::{Backend, BackendMachine, Error, Result, install::Install};
 use sheprd_machine_broker_client::{
     agent::Request as AgentRequest,
-    protocol::{CapacityInfo, GuestOs, ImageInfo, MachineState},
+    protocol::{
+        CapacityInfo, DEFAULT_LINUX_IMAGE, GuestOs, ImageInfo, MACOS_INSTALL, MachineState,
+        SANDBOX_IMAGE,
+    },
 };
 use sheprd_machine_host::Name;
 use std::{
@@ -20,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+use test_dir::private_dir;
 
 /// A host with no machines, so the embedded broker never reaches this Mac's
 /// VM service or machine store. It keeps the Linux installs it is asked to
@@ -41,6 +48,7 @@ impl Backend for EmptyBackend {
                 network: Default::default(),
                 name: (*name).to_owned(),
                 guest_os: GuestOs::Macos,
+                sandbox: false,
                 state: MachineState::Stopped,
                 saved: false,
                 ready: false,
@@ -109,13 +117,14 @@ fn unsupported() -> Error {
 
 #[test]
 fn controller_embeds_broker_mints_tokens_and_runs_emergency_disconnect() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let config = ControllerConfig {
         socket_path: dir.path().join("broker.sock"),
         tokens_path: dir.path().join("tokens.json"),
         broker_bin_path: "/usr/local/bin/sheprd-machine-broker".into(),
         embed_broker_if_offline: true,
         mcp_http_bind: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+        machines_end_with_app: false,
         login: None,
     };
 
@@ -192,7 +201,7 @@ fn controller_embeds_broker_mints_tokens_and_runs_emergency_disconnect() {
 
 #[test]
 fn keys_that_cannot_be_removed_close_the_door_and_are_not_called_gone() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let tokens_path = dir.path().join("tokens.json");
     let start = || {
         let config = ControllerConfig {
@@ -201,6 +210,7 @@ fn keys_that_cannot_be_removed_close_the_door_and_are_not_called_gone() {
             broker_bin_path: "/usr/local/bin/sheprd-machine-broker".into(),
             embed_broker_if_offline: true,
             mcp_http_bind: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            machines_end_with_app: false,
             login: None,
         };
         MenuController::start_with_backend(config, EmptyBackend::default)
@@ -267,7 +277,7 @@ fn keys_that_cannot_be_removed_close_the_door_and_are_not_called_gone() {
 
 #[test]
 fn copy_http_config_does_not_mint_token_when_endpoint_is_unreachable() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     // Pick an unused port by binding and dropping a listener immediately.
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let unused_addr = probe.local_addr().unwrap();
@@ -279,6 +289,7 @@ fn copy_http_config_does_not_mint_token_when_endpoint_is_unreachable() {
         broker_bin_path: "/usr/local/bin/sheprd-machine-broker".into(),
         embed_broker_if_offline: false,
         mcp_http_bind: Some(unused_addr),
+        machines_end_with_app: false,
         login: None,
     };
 
@@ -346,14 +357,15 @@ fn wait_for(controller: &MenuController, what: &str, done: impl Fn(&BrokerSnapsh
 /// The install row is the only word on a Linux install: starting one or
 /// stopping it leaves no message behind once the install has ended.
 #[test]
-fn install_messages_end_with_the_install() {
-    let dir = TempDir::new().unwrap();
+fn sandbox_and_desktop_install_messages_end_with_the_install() {
+    let dir = private_dir();
     let config = ControllerConfig {
         socket_path: dir.path().join("broker.sock"),
         tokens_path: dir.path().join("tokens.json"),
         broker_bin_path: "/usr/local/bin/sheprd-machine-broker".into(),
         embed_broker_if_offline: true,
         mcp_http_bind: None,
+        machines_end_with_app: false,
         login: None,
     };
     let backend = EmptyBackend::default();
@@ -370,7 +382,7 @@ fn install_messages_end_with_the_install() {
     };
 
     controller.dispatch(MenuAction::InstallMachine {
-        macos: false,
+        image: DEFAULT_LINUX_IMAGE.into(),
         name: "dev".into(),
     });
     wait_for(&controller, "install row", |snap| {
@@ -384,10 +396,23 @@ fn install_messages_end_with_the_install() {
     assert_eq!(controller.snapshot().notice, None);
 
     controller.dispatch(MenuAction::InstallMachine {
-        macos: true,
+        image: SANDBOX_IMAGE.into(),
+        name: "build".into(),
+    });
+    wait_for(&controller, "sandbox install", |snap| {
+        snap.install
+            .as_ref()
+            .is_some_and(|install| install.machine == "build" && install.image == SANDBOX_IMAGE)
+    });
+    assert_eq!(last().image(), SANDBOX_IMAGE);
+    last().finish(Ok(()));
+    wait_for(&controller, "sandbox made", |snap| snap.install.is_none());
+
+    controller.dispatch(MenuAction::InstallMachine {
+        image: MACOS_INSTALL.into(),
         name: "qa".into(),
     });
-    wait_for(&controller, "second install row", |snap| {
+    wait_for(&controller, "macOS install row", |snap| {
         snap.install.is_some()
     });
     controller.dispatch(MenuAction::CancelInstall);
@@ -414,6 +439,7 @@ fn config(dir: &TempDir) -> ControllerConfig {
         broker_bin_path: "/usr/local/bin/sheprd-machine-broker".into(),
         embed_broker_if_offline: true,
         mcp_http_bind: None,
+        machines_end_with_app: false,
         login: None,
     }
 }
@@ -422,7 +448,7 @@ fn config(dir: &TempDir) -> ControllerConfig {
 /// and its own button settles only once it is over.
 #[test]
 fn a_slow_start_holds_up_nothing_else() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let backend = EmptyBackend {
         machines: vec!["slow", "other"],
         ..EmptyBackend::default()
@@ -451,7 +477,7 @@ fn a_slow_start_holds_up_nothing_else() {
 
 #[test]
 fn history_is_read_only_while_a_window_shows_it() {
-    let dir = TempDir::new().unwrap();
+    let dir = private_dir();
     let backend = EmptyBackend {
         machines: vec!["dev"],
         ..EmptyBackend::default()

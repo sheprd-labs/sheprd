@@ -4,14 +4,22 @@
 //! Request frames are capped at [`MAX_REQUEST_BYTES`] and response frames at
 //! [`MAX_RESPONSE_BYTES`] before any payload buffer is allocated.
 
+mod agent_log;
 mod context;
+mod handoff;
 mod history;
 mod install;
 mod settings;
 
+pub use agent_log::{
+    AgentLog, LogComputer, LogEntry, LogLevel, LogLink, LogNote, LogQuery, LogResult,
+    MAX_LOG_COMMAND_BYTES, MAX_LOG_LABEL_BYTES, MAX_LOG_LIMIT, MAX_LOG_TEXT_BYTES,
+    validate_ssh_host,
+};
 pub use context::OwnerContext;
+pub use handoff::{HandoffNote, MAX_HANDOFF_BYTES};
 pub use history::{History, MAX_HISTORY_LIMIT, Turn, TurnEnd};
-pub use install::{DEFAULT_LINUX_IMAGE, InstallInfo, InstallPhase, MACOS_INSTALL};
+pub use install::{DEFAULT_LINUX_IMAGE, InstallInfo, InstallPhase, MACOS_INSTALL, SANDBOX_IMAGE};
 pub use settings::{
     AgentRules, BrokerSettings, MIN_AGENT_LEASE_SECONDS, NewMachineDefaults, OnQuit, SettingsChange,
 };
@@ -219,6 +227,9 @@ pub struct ProjectShare {
 /// Parameters controlling how a [`Request::Claim`] lease behaves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeasePolicy {
+    /// The caller can handle both handoff refusals and retrieve a reviewed note.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handoff_notes: bool,
     /// Requested lease duration in seconds; renewed on heartbeat or use.
     #[serde(default = "default_ttl_seconds")]
     pub ttl_seconds: u64,
@@ -241,6 +252,7 @@ const fn default_ttl_seconds() -> u64 {
 impl Default for LeasePolicy {
     fn default() -> Self {
         Self {
+            handoff_notes: false,
             ttl_seconds: DEFAULT_LEASE_TTL_SECONDS,
             wait_seconds: 0,
             disposable: false,
@@ -253,6 +265,7 @@ impl LeasePolicy {
     /// Policy for claiming a fresh disposable clone of an image.
     pub fn disposable(ttl_seconds: u64) -> Self {
         Self {
+            handoff_notes: false,
             ttl_seconds,
             wait_seconds: 0,
             disposable: true,
@@ -319,6 +332,8 @@ impl MachineState {
 /// Public summary of a machine's active driver lease (never exposes `LeaseId`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaseSummary {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub handoff_notes: bool,
     pub owner: Owner,
     pub role: LeaseRole,
     pub disposable: bool,
@@ -355,6 +370,10 @@ pub struct MachineInfo {
     pub network: NetworkPolicy,
     pub name: String,
     pub guest_os: GuestOs,
+    /// Whether it is a headless sandbox. Absent when it is not,
+    /// and from brokers older than the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     pub state: MachineState,
     pub saved: bool,
     pub ready: bool,
@@ -376,6 +395,9 @@ pub struct MachineInfo {
 pub struct ImageInfo {
     pub name: String,
     pub guest_os: GuestOs,
+    /// Only images explicitly reported as headless may be used as sandbox templates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox: bool,
     pub disk_bytes: u64,
 }
 
@@ -428,6 +450,8 @@ pub enum ErrorCode {
     AlreadyExists,
     Busy,
     CapacityFull,
+    HandoffAfterDispatch,
+    HandoffPending,
     Internal,
     InvalidRequest,
     LeaseExpired,
@@ -453,6 +477,8 @@ impl fmt::Display for ErrorCode {
             Self::AlreadyExists => "already_exists",
             Self::Busy => "busy",
             Self::CapacityFull => "capacity_full",
+            Self::HandoffAfterDispatch => "handoff_after_dispatch",
+            Self::HandoffPending => "handoff_pending",
             Self::Internal => "internal",
             Self::InvalidRequest => "invalid_request",
             Self::LeaseExpired => "lease_expired",
@@ -534,6 +560,13 @@ pub enum Request {
     /// End a person's lease and return the machine to the agent waiting for
     /// it. Refused with `not_found`, keeping the lease, when no agent waits.
     HandBack { lease_id: LeaseId },
+    /// Separate request so old brokers cannot silently discard a note.
+    HandBackWithNote {
+        lease_id: LeaseId,
+        note: HandoffNote,
+    },
+    /// Consume the note once using the restored driver's capability.
+    TakeHandoffNote { lease_id: LeaseId },
     /// Mark a lease as waiting on human intervention (e.g. sign-in or 2FA).
     PauseForHuman { lease_id: LeaseId, reason: String },
     /// Transfer a running machine's lease to another owner.
@@ -597,12 +630,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// Start making a Linux desktop machine from a pinned catalog image
+    /// Start making a Linux machine from a pinned catalog image, a desktop
+    /// unless it is [`SANDBOX_IMAGE`]
     /// (human callers only). One install runs at a time; progress shows in
     /// [`Reply::Status`] and [`Reply::Install`].
     CreateLinux {
         owner: Owner,
-        /// Machine name; the broker picks a free `ubuntu`, `ubuntu-2`, … when absent.
+        /// Machine name; the broker picks a free `ubuntu` or `sandbox`, or one
+        /// numbered from `-2`, when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         /// Catalog image id; [`DEFAULT_LINUX_IMAGE`] when absent.
@@ -680,6 +715,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Keep what an agent says it is about to do. The reply means it is on
+    /// disk.
+    LogWrite {
+        owner: Owner,
+        note: LogNote,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_from: Option<String>,
+    },
+    /// Keep how it went. Only who wrote the entry may, and only once.
+    LogFinish {
+        owner: Owner,
+        id: i64,
+        result: LogResult,
+    },
+    /// Read the agent log.
+    LogRead {
+        #[serde(default)]
+        query: LogQuery,
+    },
+    /// List the computers whose agents reach the log over SSH.
+    LogComputers,
+    /// Let agents on another computer log here, over an SSH connection this
+    /// broker keeps open. Repeating it tries that connection again at once
+    /// and makes a new key. Human owners only.
+    LogConnect { owner: Owner, host: String },
+    /// End that, and take the computer's keys back. Human owners only.
+    LogDisconnect { owner: Owner, host: String },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -690,6 +752,9 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    HandoffNote {
+        note: HandoffNote,
+    },
     RestartReady,
     OfflineViewer {
         ticket: String,
@@ -762,6 +827,9 @@ pub enum Reply {
         /// Why the saved settings could not be read; the strictest apply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<String>,
+        /// A transient failure, separate from errors loading the settings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recording_problem: Option<String>,
     },
     Agent {
         /// Raw JSON reply envelope returned by Sheprd Agent inside the guest.
@@ -775,6 +843,22 @@ pub enum Reply {
     },
     History {
         history: History,
+    },
+    /// The entry after a `log_write` or `log_finish` request.
+    Logged {
+        entry: LogEntry,
+    },
+    AgentLog {
+        log: AgentLog,
+    },
+    LogComputers {
+        computers: Vec<LogComputer>,
+    },
+    /// The computer `log_connect` was asked for, and a key that lets agents
+    /// there write to the log and do nothing else. It is shown only here.
+    LogConnected {
+        computer: LogComputer,
+        key: String,
     },
     /// The install after a `create_linux`, `create_macos`, or
     /// `cancel_install` request.
@@ -815,7 +899,7 @@ impl WireResponse {
     pub fn into_result(self) -> Result<Reply> {
         match self {
             Self::Ok { reply } => Ok(*reply),
-            Self::Error { code, message } => Err(Error::Broker { code, message }),
+            Self::Error { code, message } => Err(Error::refused(code, message)),
         }
     }
 }

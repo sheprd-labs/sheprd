@@ -2,7 +2,7 @@
 //! with priority-ordered waiting and atomic clone-name reservation.
 
 use super::{
-    BrokerEngine, Clock,
+    BrokerEngine, Clock, capacity,
     manage::only_a_person,
     new_lease_id, parse_name, random_hex,
     rules::Doing,
@@ -74,22 +74,11 @@ impl<B: Backend> BrokerEngine<B> {
         if matches!(target, ClaimTarget::Image { .. }) {
             self.lock_state().may(&owner, Doing::MakeMachines)?;
         }
-        let ttl = Duration::from_secs(policy.clamped_ttl());
-        let wait = Duration::from_secs(policy.clamped_wait());
         match target {
-            ClaimTarget::Machine { name } => {
-                self.claim_machine(&name, owner, policy.network, ttl, wait, clock)
+            ClaimTarget::Machine { name } => self.claim_machine(&name, owner, policy, clock),
+            ClaimTarget::Image { image, name_prefix } => {
+                self.claim_image(&image, name_prefix.as_deref(), owner, policy, clock)
             }
-            ClaimTarget::Image { image, name_prefix } => self.claim_image(
-                &image,
-                name_prefix.as_deref(),
-                owner,
-                policy.network,
-                ttl,
-                wait,
-                policy.disposable,
-                clock,
-            ),
         }
     }
 
@@ -97,11 +86,12 @@ impl<B: Backend> BrokerEngine<B> {
         &self,
         raw_name: &str,
         owner: Owner,
-        network: NetworkPolicy,
-        ttl: Duration,
-        wait: Duration,
+        policy: LeasePolicy,
         clock: Clock,
     ) -> Result<Reply> {
+        let ttl = Duration::from_secs(policy.clamped_ttl());
+        let wait = Duration::from_secs(policy.clamped_wait());
+        let network = policy.network;
         let name = parse_name(raw_name)?;
         let canonical = name.as_str().to_owned();
         // Only a person can recover an offline disk left by a previous broker.
@@ -180,6 +170,10 @@ impl<B: Backend> BrokerEngine<B> {
                         ttl,
                         expires_at: tick + ttl,
                         guest: Default::default(),
+                        handoff: super::state::Handoff {
+                            enabled: policy.handoff_notes,
+                            pending: None,
+                        },
                         paused_for_human: None,
                     };
                     let info = lease.to_info(tick);
@@ -236,12 +230,13 @@ impl<B: Backend> BrokerEngine<B> {
         raw_image: &str,
         name_prefix: Option<&str>,
         owner: Owner,
-        network: NetworkPolicy,
-        ttl: Duration,
-        wait: Duration,
-        disposable: bool,
+        policy: LeasePolicy,
         clock: Clock,
     ) -> Result<Reply> {
+        let ttl = Duration::from_secs(policy.clamped_ttl());
+        let wait = Duration::from_secs(policy.clamped_wait());
+        let disposable = policy.disposable;
+        let network = policy.network;
         let image = parse_name(raw_image)?;
         // Validate prefix BEFORE enqueueing any waiter so invalid requests
         // never touch the wait queue.
@@ -254,9 +249,15 @@ impl<B: Backend> BrokerEngine<B> {
             .iter()
             .find(|item| item.name == image.as_str())
             .ok_or_else(|| Error::NotFound(format!("image {}", image.as_str())))?;
-        if network == NetworkPolicy::Offline && info.guest_os != GuestOs::Linux {
-            return Err(Error::Unsupported("offline requires a Linux image".into()));
+        if network == NetworkPolicy::Offline && (info.guest_os != GuestOs::Linux || info.sandbox) {
+            return Err(Error::Unsupported(
+                "offline requires a Linux desktop image".into(),
+            ));
         }
+        let sandbox = info.sandbox;
+        let target = capacity::queue(sandbox);
+        let pooled =
+            sandbox && disposable && prefix == image.as_str() && network == NetworkPolicy::HostNat;
 
         let start = clock.now();
         let deadline = start + wait;
@@ -264,7 +265,7 @@ impl<B: Backend> BrokerEngine<B> {
             Some(WaiterGuard::enqueue(
                 self,
                 owner.kind.priority(),
-                WaitTarget::Capacity,
+                target.clone(),
             )?)
         } else {
             None
@@ -280,7 +281,7 @@ impl<B: Backend> BrokerEngine<B> {
             let machines = self.backend.list_machines()?;
             let existing: BTreeSet<String> =
                 machines.iter().map(|item| item.name.clone()).collect();
-            let cap = self.backend.capacity()?;
+            let host = self.backend.capacity()?;
             let mut guard = self.lock_state();
             if let Some(waiter) = waiter.as_ref()
                 && let Some(reason) = guard.waiter_preempted(waiter.seq())
@@ -292,33 +293,56 @@ impl<B: Backend> BrokerEngine<B> {
                 break Err(refused);
             }
             let our_turn = match waiter.as_ref() {
-                Some(waiter) => guard.is_front_waiter(waiter.seq(), &WaitTarget::Capacity),
-                None => !guard.has_waiter_with_at_least_priority(
-                    owner.kind.priority(),
-                    &WaitTarget::Capacity,
-                ),
+                Some(waiter) => guard.is_front_waiter(waiter.seq(), &target),
+                None => !guard.has_waiter_with_at_least_priority(owner.kind.priority(), &target),
             };
-            let pending = u32::try_from(
-                guard
-                    .pending_clones
-                    .len()
-                    .saturating_add(guard.starting_machines.len()),
-            )
-            .unwrap_or(u32::MAX);
-            let kept = guard.kept_for_person(owner.kind, None, &cap, &machines);
-            if cap.available > pending && our_turn && !kept {
-                let epoch = guard.disconnect_epoch;
-                break reserve_clone_name_locked(&prefix, &existing, &mut guard)
-                    .map(|name| (name, epoch));
-            }
-            if wait.is_zero() || tick >= deadline {
-                if kept {
-                    break Err(Error::CapacityFull(KEPT_SLOT.into()));
+            if our_turn
+                && pooled
+                && !guard.refuses_starts
+                && guard.drivers.len() < MAX_DRIVER_LEASES
+                && let Some(name) = guard.pool.ready(&image, &machines)
+            {
+                let id = new_lease_id()?;
+                guard.pool.checkout(&name);
+                guard.pending_clones.remove(name.as_str());
+                if owner.kind == OwnerKind::Human {
+                    guard.started_by_agents.remove(name.as_str());
                 }
-                break Err(Error::CapacityFull(format!(
-                    "all {} VM slots are in use ({} managed, {} external)",
-                    cap.limit, cap.in_use, cap.other_vms
-                )));
+                let now = clock.now();
+                let lease = ActiveLease::from_image(
+                    id,
+                    name,
+                    &image,
+                    owner,
+                    network,
+                    ttl,
+                    disposable,
+                    policy.handoff_notes,
+                    now,
+                );
+                return Ok(guard.grant_image(lease, now, "prewarmed"));
+            }
+            let slots = capacity::slots(host, &machines, &self.limits, sandbox, &guard);
+            let available = guard.check_slots(owner.kind, sandbox, slots, &machines, true);
+            if available.is_ok() && our_turn {
+                let name = reserve_clone_name_locked(&prefix, &existing, &mut guard)?;
+                guard.image_claims.insert(name.as_str().to_owned(), sandbox);
+                break Ok((name, guard.disconnect_epoch));
+            }
+            if sandbox
+                && our_turn
+                && matches!(available, Err(Error::CapacityFull(_)))
+                && let Some(idle) = guard.retire_idle()
+            {
+                drop(guard);
+                drop(_cap_guard);
+                self.delete_pending_clone(idle.as_str(), None)?;
+                continue;
+            }
+            if wait.is_zero() || tick >= deadline || guard.refuses_starts {
+                break Err(available.err().unwrap_or_else(|| {
+                    Error::CapacityFull("a higher-priority claim is waiting".into())
+                }));
             }
             drop(_cap_guard);
             let remaining = deadline.saturating_duration_since(tick);
@@ -338,6 +362,7 @@ impl<B: Backend> BrokerEngine<B> {
             network,
             ttl,
             disposable,
+            policy.handoff_notes,
             start_epoch,
             clock,
         )
@@ -386,6 +411,7 @@ impl<B: Backend> BrokerEngine<B> {
             NetworkPolicy::HostNat,
             ttl,
             disposable,
+            false,
             start_epoch,
             clock,
         )
@@ -402,36 +428,26 @@ impl<B: Backend> BrokerEngine<B> {
         network: NetworkPolicy,
         ttl: Duration,
         disposable: bool,
+        handoff_notes: bool,
         start_epoch: u64,
         clock: Clock,
     ) -> Result<Reply> {
         let clone_str = clone_name.as_str().to_owned();
 
-        let created = if network == NetworkPolicy::Offline {
-            self.backend.create_offline(&clone_name, &image)
-        } else {
-            self.backend.create_from_image(&clone_name, &image)
-        };
-        if let Err(error) = created {
-            self.lock_state().pending_clones.remove(&clone_str);
-            self.notify.notify_all();
-            return Err(error);
-        }
-
-        let lease_id = match new_lease_id() {
-            Ok(id) => id,
-            Err(error) => {
-                let _ = self.backend.delete_machine(&clone_name);
-                self.lock_state().pending_clones.remove(&clone_str);
-                self.notify.notify_all();
-                return Err(error);
+        let created = new_lease_id().and_then(|id| {
+            if network == NetworkPolicy::Offline {
+                self.backend.create_offline(&clone_name, &image)?;
+            } else {
+                self.backend.create_from_image(&clone_name, &image)?;
             }
-        };
-
-        // Start the lease TTL after disk cloning completes.
+            Ok(id)
+        });
         let grant_now = clock.now();
         let mut guard = self.lock_state();
         guard.pending_clones.remove(&clone_str);
+        guard.image_claims.remove(&clone_str);
+        self.notify.notify_all();
+        let lease_id = created?;
         if owner.kind != OwnerKind::Human && guard.disconnect_epoch != start_epoch {
             let reason = guard
                 .last_disconnect_reason
@@ -444,52 +460,91 @@ impl<B: Backend> BrokerEngine<B> {
             return Err(Error::Preempted(reason));
         }
         if guard.drivers.len() >= MAX_DRIVER_LEASES {
+            guard.pending_deletes.insert(clone_str);
             drop(guard);
-            let _ = self.backend.delete_machine(&clone_name);
-            self.notify.notify_all();
+            self.drain_pending_deletes();
             return Err(Error::Busy("too many active driver leases".into()));
         }
 
-        let ttl = guard.ttl_for(owner.kind, ttl);
-        let source_image = Some(image.as_str().to_owned());
-        if disposable {
-            guard
-                .disposable_machines
-                .insert(clone_str.clone(), source_image.clone());
-        }
-        let lease = ActiveLease {
-            id: lease_id.clone(),
-            machine: clone_str.clone(),
-            owner: owner.clone(),
-            role: LeaseRole::Driver,
-            disposable,
-            source_image,
+        let lease = ActiveLease::from_image(
+            lease_id,
+            clone_name,
+            &image,
+            owner,
             network,
             ttl,
-            expires_at: grant_now + ttl,
-            guest: Default::default(),
-            paused_for_human: None,
-        };
-        let info = lease.to_info(grant_now);
-        guard.by_id.insert(
-            lease_id,
-            LeaseLocator {
-                machine: clone_str.clone(),
-                role: LeaseRole::Driver,
-            },
+            disposable,
+            handoff_notes,
+            grant_now,
         );
-        guard.drivers.insert(clone_str.clone(), lease);
-        guard.audit.record(
-            "claim_image",
-            Some(clone_str),
-            Some(owner),
-            format!("cloned from {}", image.as_str()),
-        );
-        Ok(Reply::Claimed { lease: info })
+        Ok(guard.grant_image(lease, grant_now, "cloned"))
     }
 }
 
-fn reserve_clone_name_locked(
+impl ActiveLease {
+    #[allow(clippy::too_many_arguments)]
+    fn from_image(
+        id: sheprd_machine_broker_client::protocol::LeaseId,
+        name: Name,
+        image: &Name,
+        owner: Owner,
+        network: NetworkPolicy,
+        ttl: Duration,
+        disposable: bool,
+        handoff_notes: bool,
+        now: Instant,
+    ) -> Self {
+        Self {
+            id,
+            machine: name.into(),
+            owner,
+            role: LeaseRole::Driver,
+            disposable,
+            source_image: Some(image.as_str().to_owned()),
+            network,
+            ttl,
+            expires_at: now + ttl,
+            guest: Default::default(),
+            handoff: super::state::Handoff {
+                enabled: handoff_notes,
+                pending: None,
+            },
+            paused_for_human: None,
+        }
+    }
+}
+
+impl LeaseState {
+    fn grant_image(&mut self, mut lease: ActiveLease, now: Instant, action: &str) -> Reply {
+        lease.ttl = self.ttl_for(lease.owner.kind, lease.ttl);
+        lease.expires_at = now + lease.ttl;
+        if lease.disposable {
+            self.disposable_machines
+                .insert(lease.machine.clone(), lease.source_image.clone());
+        }
+        let info = lease.to_info(now);
+        self.by_id.insert(
+            lease.id.clone(),
+            LeaseLocator {
+                machine: lease.machine.clone(),
+                role: LeaseRole::Driver,
+            },
+        );
+        self.audit.record(
+            "claim_image",
+            Some(lease.machine.clone()),
+            Some(lease.owner.clone()),
+            format!(
+                "{action} from {}",
+                lease.source_image.as_deref().unwrap_or_default()
+            ),
+        );
+        self.drivers.insert(lease.machine.clone(), lease);
+        Reply::Claimed { lease: info }
+    }
+}
+
+pub(super) fn reserve_clone_name_locked(
     prefix: &str,
     existing: &BTreeSet<String>,
     guard: &mut LeaseState,
