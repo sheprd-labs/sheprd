@@ -21,6 +21,8 @@ pub(crate) mod shortcut;
 mod tests;
 mod view;
 
+pub(crate) use items::last_said;
+
 use gpui::{App, Bounds, Global, WindowBackgroundAppearance, WindowHandle, WindowKind, px, size};
 use panel::Panel;
 use serde::Deserialize;

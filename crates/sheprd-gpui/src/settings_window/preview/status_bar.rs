@@ -59,6 +59,12 @@ impl SettingsWindow {
                         .child(shares),
                 )
             })
+            .when(items.agents, |row| {
+                row.child(
+                    self.preview_item("preview-status-agents")
+                        .child(crate::overview::sample_squares(theme)),
+                )
+            })
             .when(items.device_tags, |row| {
                 row.child(
                     self.preview_item("preview-status-device-tags")

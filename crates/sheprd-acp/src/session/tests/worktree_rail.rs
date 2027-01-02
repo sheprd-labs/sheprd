@@ -1,7 +1,12 @@
-use super::*;
+use crate::session::{
+    Attach, ClientCaps, ConnId, Input, change_size,
+    tests::{config, harness_with},
+};
+use crossbeam_channel::bounded;
+use serde_json::json;
 use sheprd_chat_protocol::{
-    RailBadge, RailComponent, RailPanel, RailProgress, RailSource, RailTone, WorktreeRailPanel,
-    worktree_rail::upsert_in,
+    Agent, Change, Command, CommandId, RailBadge, RailComponent, RailPanel, RailProgress,
+    RailSource, RailTone, ServerMessage, WorktreeRailPanel, worktree_rail::upsert_in,
 };
 use tempfile::TempDir;
 
@@ -104,12 +109,13 @@ fn sibling_chats_in_same_worktree_share_panels_and_see_automation_updates() {
     });
     assert!(acked);
 
-    // The session's earliest deadline can belong to the separate review watcher.
+    // Tab A picks up Tab B's findings on its next watcher tick.
+    // Other session timers can fire before the rail watcher is due.
     let due = tab_a
         .session
         .worktree_rail
         .next_tick()
-        .expect("rail poll scheduled");
+        .expect("poll scheduled");
     tab_a.session.tick(due);
     let ids_a: Vec<&str> = tab_a
         .session
@@ -134,7 +140,7 @@ fn sibling_chats_in_same_worktree_share_panels_and_see_automation_updates() {
         .session
         .worktree_rail
         .next_tick()
-        .expect("rail poll rescheduled");
+        .expect("poll scheduled");
     assert!(due2 > due);
     tab_a.session.tick(due2);
     assert_eq!(tab_a.session.transcript().worktree_rail_panels.len(), 1);

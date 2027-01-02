@@ -17,7 +17,7 @@ if command -v zypper >/dev/null 2>&1; then
     # Cargo builds the git dependencies and the C and C++ sources several
     # crates vendor (SQLite, Luau), so a compiler, make, git and pkg-config
     # come before the library headers.
-    gcc gcc-c++ make cmake pkgconf-pkg-config git
+    gcc gcc-c++ make pkgconf-pkg-config git
     libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel
     freetype2-devel fontconfig-devel dejavu-fonts
     alsa-devel
@@ -28,7 +28,7 @@ if command -v zypper >/dev/null 2>&1; then
     # clang ships libclang, which bindgen loads for sheprd-share-viewer. lld is
     # what CI links ARM64 Linux builds with (`-C link-arg=-fuse-ld=lld`), where
     # GNU ld runs out of memory linking the workspace's test targets in parallel.
-    clang lld
+    clang cmake lld
     # python3 and jq: the usage-provider tests exercise each JSON parser, and
     # the manifest tests shell out to the openssl CLI (see README). python3 is
     # a virtual provide here: Tumbleweed ships the interpreter in a versioned
@@ -48,11 +48,11 @@ fi
 
 packages=(
   build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
-  # llama-cpp-sys uses bindgen before running CMake. The runtime library
-  # alone lacks Clang's built-in headers such as stdbool.h.
-  clang libclang-dev cmake
   libfreetype-dev libfontconfig1-dev fonts-dejavu-core libasound2-dev
   libgtk-3-dev libwebkit2gtk-4.1-dev lld
+  # Lumen's local backend uses bindgen (including Clang's stdbool.h) and
+  # builds the bundled llama.cpp with CMake.
+  clang libclang-dev cmake
   python3 jq zstd
 )
 # Warmed self-hosted runners already carry every package; skip apt-get when all
