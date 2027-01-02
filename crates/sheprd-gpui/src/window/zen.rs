@@ -44,6 +44,8 @@ pub(crate) struct ZenState {
     /// Zen mode has begun but the chrome is still sliding off, so the
     /// window keeps its full layout; see [`SheprdWindow::zen_layout`].
     arriving: bool,
+    /// The hosted layout paints the first reveal over its own column.
+    first_reveal: bool,
     /// Slides stay where they are, for tests to look at.
     held: bool,
 }
@@ -55,6 +57,7 @@ impl Default for ZenState {
             chrome: Chrome::default(),
             animate: !cfg!(test),
             arriving: false,
+            first_reveal: false,
             held: false,
         }
     }
@@ -131,7 +134,17 @@ impl SheprdWindow {
     /// slid off on the way in until zen mode ends. The first screen of a new
     /// install has the same bare window.
     pub(crate) fn zen_layout(&self) -> bool {
-        self.first_screen_open() || self.zen_active() && !self.zen.arriving
+        self.first_screen_alone() || self.zen_active() && !self.zen.arriving
+    }
+
+    /// Bring back the entire leading column, including the activity bar, without
+    /// entering zen mode or changing the font, focus or full-screen setting.
+    pub(crate) fn show_first_chrome(&mut self, cx: &App) {
+        if !self.zen_active() && self.zen.animate && !cx.reduce_motion() {
+            self.zen.first_reveal = true;
+            self.zen.chrome.hide(false);
+            self.zen.chrome.show(true);
+        }
     }
 
     /// How much of the chrome shows while it slides, `None` once settled.
@@ -140,17 +153,38 @@ impl SheprdWindow {
         moving.then_some(shown)
     }
 
+    /// The host owns the column. Uncover it from the leading edge without
+    /// resizing its lists on every frame.
+    pub(super) fn first_sidebar_cover(&self, window: &Window) -> Option<Div> {
+        if !self.zen.first_reveal {
+            return None;
+        }
+        let shown = self.chrome_slide()?.sidebar;
+        let width = self.sidebar_column_width(f32::from(window.viewport_size().width))?;
+        Some(
+            div()
+                .absolute()
+                .inset_s(px(width * shown))
+                .w(px(width * (1. - shown)))
+                .h_full()
+                .bg(rgb(self.theme.background)),
+        )
+    }
+
     /// Moves the sliding chrome on for the frame being drawn, and takes zen
     /// mode's layout once it has slid off.
     pub(super) fn tick_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.zen.held {
             self.zen.chrome.tick(crate::motion::now());
         }
+        if self.zen.first_reveal && !self.chrome_sliding() {
+            self.zen.first_reveal = false;
+        }
         self.settle_zen(window, cx);
     }
 
     /// Whether the window draws another frame for the sliding chrome.
-    pub(super) fn chrome_sliding(&self) -> bool {
+    pub(crate) fn chrome_sliding(&self) -> bool {
         self.chrome_slide().is_some()
     }
 
@@ -225,6 +259,7 @@ impl SheprdWindow {
     /// then takes zen mode's. Leaving takes the full layout at once and
     /// slides both back into the room it makes for them.
     pub(super) fn toggle_zen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zen.first_reveal = false;
         let animate = self.zen.animate;
         match self.zen.mode {
             Zen::Off => {

@@ -292,7 +292,12 @@ impl SheprdWindow {
                 );
                 // From the window's first frame, before the layout has heard
                 // that it should clear its own parts away.
-                let first = self.render_first_screen(cx).map(|screen| {
+                let first = if self.first_screen_alone() {
+                    self.render_first_screen(cx)
+                } else {
+                    None
+                };
+                let first = first.map(|screen| {
                     self.region_root()
                         .absolute()
                         .inset_0()
@@ -307,6 +312,7 @@ impl SheprdWindow {
                         .child(screen)
                 });
                 let mut root = root
+                    .children(self.first_sidebar_cover(window))
                     .children(first)
                     .child(AnyView::from(self.mark_layer.clone()));
                 self.append_overlays(&mut root, window, cx);

@@ -135,7 +135,9 @@ fn an_agent_that_wants_a_sign_in_opens_its_chat_with_the_prompt_unsent(cx: &mut 
         overlay::poll(&view, &program, cx);
         view.read_with(cx, |view, _| !view.first_screen_open())
     });
-    view.read_with(cx, |view, _| assert!(view.first_chat_alone()));
+    view.read_with(cx, |view, _| {
+        assert!(view.sidebar_visible && !view.zen_layout())
+    });
     wait_until(|| {
         overlay::poll(&view, &program, cx);
         view.read_with(cx, |view, cx| {

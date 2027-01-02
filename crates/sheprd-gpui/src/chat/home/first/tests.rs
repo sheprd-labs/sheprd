@@ -1,7 +1,10 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::{endpoint::Endpoint, sidebar::layout_tests::fixture_window};
+use crate::{
+    endpoint::Endpoint,
+    sidebar::layout_tests::{fixture_window, full_draw},
+};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 fn folder(name: &str) -> Folder {
@@ -30,7 +33,7 @@ fn open(cx: &mut TestAppContext) -> (Entity<SheprdWindow>, &mut VisualTestContex
 }
 
 fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| full_draw(window, cx).clear(cx));
 }
 
 fn told(view: &Entity<SheprdWindow>, report: Report, cx: &mut VisualTestContext) {
@@ -123,6 +126,7 @@ fn a_prompt_with_no_folder_to_run_in_asks_for_one(cx: &mut TestAppContext) {
     draw(cx);
     assert!(!screen(&view, cx, Screen::held));
     assert_eq!(screen(&view, cx, |s| s.menu), Some(Menu::Folders));
+    assert!(cx.debug_bounds("sidebar").is_none());
 }
 
 #[gpui::test]
@@ -145,7 +149,7 @@ fn chat_history_stays_visible_after_the_first_prompt(cx: &mut TestAppContext) {
         view.update(cx, |view, cx| {
             view.config.traces.enabled = true;
             assert!(view.first_prompt_answered(Ok(Agent::Opencode), window, cx));
-            assert!(view.first_chat_alone());
+            assert!(view.sidebar_visible);
             view.open_saved_chats(window, cx);
             view.poll_first_run(window, cx);
             view.poll_traces(cx);
@@ -158,8 +162,79 @@ fn chat_history_stays_visible_after_the_first_prompt(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_sidebar_stays_away_until_there_is_a_second_task(cx: &mut TestAppContext) {
+fn submitting_reveals_the_sidebar_before_discovery_finishes(cx: &mut TestAppContext) {
     let (view, cx) = open(cx);
+    view.update(cx, |view, cx| {
+        cx.set_reduce_motion(false);
+        view.zen.hold_slides();
+        view.sidebar_visible = false;
+    });
+    cx.simulate_input("Fix it");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    let entering = cx.debug_bounds("sidebar").unwrap();
+    view.update(cx, |view, _| {
+        assert!(view.first_screen_open() && !view.zen_layout());
+        assert!(view.sidebar_visible && view.chrome_sliding());
+        view.zen.finish_slide();
+    });
+    draw(cx);
+    let settled = cx.debug_bounds("sidebar").unwrap();
+    assert_eq!(entering.right(), settled.left());
+    assert!(cx.debug_bounds("first-status").is_some());
+    // Editing a held prompt and submitting again must not replay the entrance.
+    cx.simulate_input(" please");
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |view, _| {
+        assert!(view.sidebar_visible && !view.chrome_sliding())
+    });
+}
+
+#[gpui::test]
+fn a_host_gets_room_for_the_sidebar_while_the_prompt_is_held(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    cx.simulate_input("Fix it");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.hosted = true;
+            view.config.sidebar_style.activity_bar = true;
+            assert_eq!(view.region_sizes(window).left, 0.);
+            view.send_first_prompt(window, cx);
+            let sizes = view.region_sizes(window);
+            assert!(!sizes.zen && sizes.left > sizes.activity_bar);
+        });
+    });
+    draw(cx);
+    // The host draws no overlay in this fixture. Progress must be in the body.
+    assert!(cx.debug_bounds("first-status").is_some());
+}
+
+#[gpui::test]
+fn reduced_motion_shows_the_sidebar_immediately_and_manual_collapse_sticks(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = open(cx);
+    view.update(cx, |view, cx| {
+        cx.set_reduce_motion(true);
+        view.zen.hold_slides();
+    });
+    cx.simulate_input("Fix it");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            assert!(view.sidebar_visible && !view.zen_layout() && !view.chrome_sliding());
+            view.toggle_sidebar();
+            assert!(view.first_prompt_answered(Ok(Agent::Opencode), window, cx));
+            view.poll_first_run(window, cx);
+            assert!(!view.sidebar_visible);
+        });
+    });
+}
+
+#[gpui::test]
+fn the_first_chat_keeps_the_sidebar_and_explains_it_once(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    view.update(cx, |view, _| view.config.sidebar_style.activity_bar = true);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             assert!(view.first_prompt_answered(Ok(Agent::Opencode), window, cx));
@@ -168,16 +243,11 @@ fn the_sidebar_stays_away_until_there_is_a_second_task(cx: &mut TestAppContext) 
                 Landing::Chat(Agent::Opencode),
                 "the next task offers the same agent"
             );
-            assert!(!view.first_screen_open() && view.first_chat_alone());
-            assert!(!view.sidebar_visible && !view.activity_bar_shown());
+            assert!(!view.first_screen_open());
+            assert!(view.sidebar_visible && view.activity_bar_shown());
+            assert!(!view.sidebar_start_pending);
             view.poll_first_run(window, cx);
-            assert!(view.first_chat_alone());
-            view.poll_first_run(window, cx);
-            assert!(view.first_chat_alone());
-            view.chats.home.alone.as_mut().unwrap().forget_one();
-            view.poll_first_run(window, cx);
-            assert!(view.sidebar_visible && !view.first_chat_alone());
-            view.poll_first_run(window, cx);
+            assert!(view.sidebar_visible);
             assert_eq!(cx.global::<FirstRun>().stage, Some(Stage::Done));
         });
     });
@@ -231,7 +301,7 @@ fn leaving_calls_off_a_chat_that_has_no_prompt_yet(cx: &mut TestAppContext) {
             assert!(view.chats.home.jobs.is_empty());
             // One that was past calling back does not take the window.
             assert!(!view.first_prompt_answered(Ok(Agent::Claude), window, cx));
-            assert!(!view.first_chat_alone());
+            assert!(!view.chats.home.card);
             assert_eq!(cx.global::<FirstRun>().stage, Some(Stage::Done));
         });
     });
@@ -286,10 +356,14 @@ fn only_an_install_that_saved_nothing_is_new() {
     std::fs::write(dir.path().join("browser-tabs.json"), "{}").unwrap();
     assert_eq!(FirstRun::at(dir.path()).stage, None);
     let path = dir.path().join(FILE);
-    for stage in [Stage::Launch, Stage::Chat, Stage::Done] {
+    for stage in [Stage::Launch, Stage::Done] {
         state_file::replace(&path, &stage).unwrap();
         assert_eq!(FirstRun::at(dir.path()).stage, Some(stage));
     }
+    std::fs::write(&path, r#"{"stage":"chat"}"#).unwrap();
+    let legacy = FirstRun::at(dir.path());
+    assert_eq!(legacy.stage, Some(Stage::Done));
+    assert!(legacy.writer.is_none());
     std::fs::write(&path, "torn").unwrap();
     assert_eq!(FirstRun::at(dir.path()).stage, None);
 }
@@ -322,7 +396,7 @@ fn stages_are_saved_in_the_order_they_came(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     cx.update(|cx| {
         FirstRun::at(dir.path()).install(cx);
-        for stage in [Stage::Launch, Stage::Chat, Stage::Done] {
+        for stage in [Stage::Launch, Stage::Done] {
             FirstRun::record(stage, cx);
         }
         cx.global_mut::<FirstRun>().writer.take().unwrap().finish();

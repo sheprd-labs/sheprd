@@ -25,12 +25,10 @@ use std::{
 };
 
 pub(in crate::chat) mod folders;
-mod spaces;
 #[cfg(test)]
 mod tests;
 
 use folders::{Folder, Places};
-pub(super) use spaces::Spaces;
 
 /// How long a prompt sent early waits for its folder and agent.
 const HOLD: Duration = Duration::from_secs(45);
@@ -48,8 +46,8 @@ const HOME: &str = "~";
 pub(crate) enum Stage {
     /// The first screen shows until a prompt is sent or it is left.
     Launch,
-    /// The first chat has the window, without a sidebar.
-    Chat,
+    // Older installs waited here for a second workspace.
+    #[serde(alias = "chat")]
     Done,
 }
 
@@ -90,7 +88,7 @@ impl FirstRun {
             }
         };
         let writer = match stage {
-            Some(Stage::Launch | Stage::Chat) => state_file::Writer::start("first-run", path)
+            Some(Stage::Launch) => state_file::Writer::start("first-run", path)
                 .inspect_err(|error| tracing::warn!(%error, "Cannot start the first run's writer"))
                 .ok(),
             Some(Stage::Done) | None => None,
@@ -181,6 +179,8 @@ struct Made {
 }
 
 pub(in crate::chat) struct Screen {
+    /// A submission has brought the sidebar in, even if startup needs a retry.
+    revealed: bool,
     pub(in crate::chat) input: Entity<MultilineInput>,
     pub(in crate::chat) computer: Computer,
     /// The folder the prompt runs in, and whether the person picked it.
@@ -341,7 +341,6 @@ impl SheprdWindow {
                 FirstRun::record(Stage::Launch, cx);
                 self.open_first_screen(window, cx);
             }
-            Some(Stage::Chat) => self.keep_first_chat(),
             Some(Stage::Done) | None => {}
         }
     }
@@ -396,6 +395,7 @@ impl SheprdWindow {
             }
         });
         self.chats.home.screen = Some(Screen {
+            revealed: false,
             input,
             computer,
             folder: None,
@@ -429,9 +429,13 @@ impl SheprdWindow {
         self.chats.home.screen.is_some()
     }
 
-    /// Whether the first chat has the window, with no sidebar beside it.
-    pub(crate) fn first_chat_alone(&self) -> bool {
-        self.chats.home.alone.is_some()
+    /// Until the first submission the composer takes the entire window.
+    pub(crate) fn first_screen_alone(&self) -> bool {
+        self.chats
+            .home
+            .screen
+            .as_ref()
+            .is_some_and(|screen| !screen.revealed)
     }
 
     /// What takes the keyboard in place of the terminals.
@@ -440,18 +444,17 @@ impl SheprdWindow {
         Some(screen.input.read(cx).focus.clone())
     }
 
-    fn keep_first_chat(&mut self) {
-        self.sidebar_visible = false;
-        self.sidebar_start_pending = false;
-        self.chats.home.alone = Some(Spaces::default());
-    }
-
-    /// The sidebar is wanted from now on.
-    pub(crate) fn end_first_chat(&mut self) {
-        if self.chats.home.alone.take().is_some() {
-            self.chats.home.ended = true;
-            self.chats.home.card = true;
+    fn reveal_first_sidebar(&mut self, cx: &mut Context<Self>) {
+        let Some(screen) = &mut self.chats.home.screen else {
+            return;
+        };
+        if screen.revealed {
+            return;
         }
+        screen.revealed = true;
+        self.sidebar_visible = true;
+        self.sidebar_start_pending = false;
+        self.show_first_chrome(cx);
     }
 
     /// Leaves the first screen for the window as it is otherwise. A chat
@@ -730,6 +733,13 @@ impl SheprdWindow {
             screen.held = Some(Instant::now());
         }
         self.advance_first_prompt(window, cx);
+        // Show the workspace while discovery or startup is still in progress.
+        // A prompt rejected immediately (e.g. no folder) stays on the bare screen.
+        if self.chats.home.screen.as_ref().is_some_and(Screen::held)
+            || self.chats.home.jobs.iter().any(|job| job.first)
+        {
+            self.reveal_first_sidebar(cx);
+        }
         cx.notify();
     }
 
@@ -870,28 +880,22 @@ impl SheprdWindow {
         };
         // "Start another" offers the agent this one went to.
         Remembered::record(Landing::Chat(agent), cx);
+        self.reveal_first_sidebar(cx);
         if self.chats.home.screen.take().is_none() {
             return false;
         }
-        self.keep_first_chat();
-        FirstRun::record(Stage::Chat, cx);
+        self.chats.home.card = true;
+        FirstRun::record(Stage::Done, cx);
         window.focus(&self.focus, cx);
         true
     }
 
     /// Runs every tick.
     pub(in crate::chat) fn poll_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.chats.home.ended) {
-            FirstRun::record(Stage::Done, cx);
-        }
         if let Some((chat, prompt)) = self.chats.home.unsent.take() {
             self.chats.home.unsent = self
                 .keep_unsent_prompt(&chat, prompt, cx)
                 .map(|prompt| (chat, prompt));
-        }
-        if self.first_chat_joined() {
-            self.toggle_sidebar();
-            cx.notify();
         }
         let font = self.first_font();
         let theme = &self.theme;

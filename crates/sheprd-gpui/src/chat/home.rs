@@ -89,12 +89,8 @@ fn handoff(path: &Path, branch: Option<&str>) -> Option<(i64, String)> {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    /// The workspaces each computer had while the first chat has the window.
-    alone: Option<first::Spaces>,
     /// The sidebar just came for the first time and says what it is for.
     pub(super) card: bool,
-    /// The first chat no longer has the window alone, still to be saved.
-    ended: bool,
     /// Recent projects for the folder menu, read again each time it opens.
     /// The last ones show meanwhile.
     pub(super) folders: Option<Vec<first::folders::Folder>>,
