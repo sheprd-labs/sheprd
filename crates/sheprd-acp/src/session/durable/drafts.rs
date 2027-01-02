@@ -10,7 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use sheprd_chat_protocol::{
-    Agent, Change, CommandId, Draft, EditorId, NoticeLevel, Origin, Rejection, ServerMessage,
+    Agent, CommandId, Draft, EditorId, NoticeLevel, Origin, Rejection, ServerMessage,
 };
 use uuid::Uuid;
 
@@ -209,16 +209,7 @@ impl<R: FnMut(Update)> Session<R> {
         }
         // Only after a successful session/load. Do not wake the agent, replay
         // a command or replace an edit made during startup.
-        self.emit(Change::Draft {
-            draft: shared.draft.clone(),
-        });
-    }
-
-    pub(in crate::session) fn show_draft(&mut self, text: String, editor: EditorId) {
-        let draft = Draft { text, editor };
-        if self.transcript.draft.as_ref() != Some(&draft) {
-            self.emit(Change::Draft { draft });
-        }
+        self.show_draft(shared.draft.text.clone(), shared.draft.editor);
     }
 
     pub(in crate::session) fn pending_draft_command(

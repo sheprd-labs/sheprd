@@ -24,6 +24,7 @@ mod idle;
 mod inbox;
 mod keep;
 mod known;
+mod launch;
 mod library;
 pub(crate) mod media;
 pub(crate) mod network;
@@ -52,6 +53,7 @@ mod watch;
 mod watchdog;
 mod woken;
 mod worktree_rail;
+mod worktree_reviews;
 
 pub(crate) use clock::now_ms;
 pub(crate) use compact::entry_size;
@@ -410,6 +412,7 @@ pub(crate) struct Session<R: FnMut(Update)> {
     /// Watches and updates host-side worktree-scoped right-sidebar panels.
     components: component::Shown,
     worktree_rail: worktree_rail::Watcher,
+    worktree_reviews: worktree_reviews::Watcher,
     watches: crate::watch::Watches,
     prs_ready: Option<prs_ready::PrsReady>,
 }
@@ -510,6 +513,7 @@ impl<R: FnMut(Update)> Session<R> {
         transcript.named_model = picks::take_named(&mut config);
         picks::show_named(&mut transcript);
         let worktree_rail = worktree_rail::Watcher::disabled(&config.cwd);
+        let worktree_reviews = worktree_reviews::Watcher::disabled(&config.cwd);
         let mut session = Self {
             accepts: crate::files::Accepts::default(),
             answering: None,
@@ -587,6 +591,7 @@ impl<R: FnMut(Update)> Session<R> {
             watchdog: watchdog::Watchdog::default(),
             components: component::Shown::new(),
             worktree_rail,
+            worktree_reviews,
             watches: crate::watch::Watches::default(),
             prs_ready: None,
         };
@@ -603,33 +608,6 @@ impl<R: FnMut(Update)> Session<R> {
     pub(crate) fn notice(&mut self, level: sheprd_chat_protocol::NoticeLevel, text: String) {
         let notice = self.projector.notice(level, text);
         self.emit(notice);
-    }
-
-    pub(crate) fn continue_from(
-        &mut self,
-        launch: sheprd_chat_protocol::thread::continuation::Launch,
-    ) {
-        if let Some(thread) = &mut self.transcript.thread {
-            thread.parent = launch.parent;
-        }
-        if launch.fork.is_some() {
-            self.notice(
-                sheprd_chat_protocol::NoticeLevel::Info,
-                format!(
-                    "Codex fork requested · Visible excerpt only · No prompt sent\n{}",
-                    launch.quote
-                ),
-            );
-            return;
-        }
-        self.notice(
-            sheprd_chat_protocol::NoticeLevel::Info,
-            format!(
-                "Quoted context for your first message · No prompt sent\n{}",
-                launch.quote
-            ),
-        );
-        self.thread.restore_handoff(launch.quote);
     }
 
     /// Opens the ACP connection.
@@ -720,6 +698,7 @@ impl<R: FnMut(Update)> Session<R> {
             .chain(self.draft_deadline())
             .chain(self.next_pod)
             .chain(self.worktree_rail.next_tick())
+            .chain(self.worktree_reviews.next_tick())
             .chain(self.watches.deadline())
             .chain(self.briefs.children.deadline())
             .chain(self.inbox.next)
@@ -762,11 +741,7 @@ impl<R: FnMut(Update)> Session<R> {
         self.poll_auth_runner();
         self.poll_briefs(now);
         self.explain_sign_in(now);
-        if let Some(panels) = self.worktree_rail.poll(now)
-            && panels != self.transcript.worktree_rail_panels
-        {
-            self.emit(Change::WorktreeRailPanels { panels });
-        }
+        self.poll_worktree_rail(now);
         self.poll_watches(now);
         self.poll_pictures(now);
         self.poll_runs(now);

@@ -632,3 +632,27 @@ fn legacy_segment_binding_migrates_on_the_next_queue_commit() {
     prompt(&mut h, 1, "another turn");
     assert_eq!(read()["draft"]["binding"], stable);
 }
+
+#[test]
+fn delayed_launch_discard_keeps_a_lumen_edit_with_the_same_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::random();
+    let mut h = settled(dir.path(), id);
+    h.session.continue_from(thread::continuation::Launch {
+        fork: None,
+        parent: None,
+        agent: Agent::Moltis,
+        cwd: work(),
+        quote: String::new(),
+        draft: Some("original".into()),
+    });
+    let editor = h.transcript().draft.as_ref().unwrap().editor;
+    let edit_id = h.command(1, edit("edited", editor));
+    h.command(2, Command::DiscardLaunchDraft { editor });
+    assert_eq!(h.transcript().draft.as_ref().unwrap().text, "edited");
+    complete_writes(&mut h);
+    assert!(h.session.handled.contains(&(edit_id, None)));
+    drop(h);
+    let h = open(dir.path(), id, Some("s1"));
+    assert_eq!(h.transcript().draft.as_ref().unwrap().text, "edited");
+}

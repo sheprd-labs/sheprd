@@ -1,6 +1,7 @@
 //! What clients ask for.
 
 mod answers;
+mod draft;
 mod queue;
 mod stop;
 
@@ -183,11 +184,15 @@ impl<R: FnMut(Update)> Session<R> {
                 } else {
                     // Never clear a newer draft (including identical words
                     // typed by another client) on delayed delivery.
-                    let clear = draft_editor.filter(|editor| {
+                    let clear = draft_editor.and_then(|editor| {
                         self.transcript
                             .draft
                             .as_ref()
-                            .is_some_and(|draft| draft.editor == *editor && draft.text == text)
+                            .filter(|draft| {
+                                (draft.editor == editor && draft.text == text)
+                                    || Some(draft.editor) == self.thread.launch_editor
+                            })
+                            .map(|draft| draft.editor)
                     });
                     self.retire_with_prompt(id, clear);
                     let result = self.prompt(id, text, attachments, Some(origin));
@@ -217,8 +222,17 @@ impl<R: FnMut(Update)> Session<R> {
                     let attached = !attachments.is_empty();
                     match self.timer_command(text, origin.as_ref(), word, attached) {
                         Ok(Some(text)) => {
+                            let terminal = origin.as_ref().is_some_and(|o| {
+                                o.device == sheprd_chat_protocol::Device::Terminal
+                                    && o.guest.is_none()
+                                    && !o.automated
+                            });
                             self.retire_with_prompt(id, clear);
-                            self.prompt(id, text, attachments, origin)
+                            let result = self.prompt(id, text, attachments, origin);
+                            if terminal && result.is_ok() {
+                                self.retire_launch_draft();
+                            }
+                            result
                         }
                         Ok(None) => Ok(()),
                         Err(refused) => Err(refused),
@@ -307,6 +321,12 @@ impl<R: FnMut(Update)> Session<R> {
             | Command::UnwatchDisk) => self.watch_command(command),
             Command::SetPrsReady { state, urls } => self.set_prs_ready(state, &urls),
             Command::SetDraft { text, editor } => return self.edit_draft(conn, id, text, editor),
+            Command::DiscardLaunchDraft { editor } => {
+                if self.thread.launch_editor == Some(editor) {
+                    self.retire_launch_draft();
+                }
+                Ok(())
+            }
             Command::StartAuth { method_id } => self.start_auth(method_id),
             Command::SubmitAuthCode { value } => self.submit_auth_code(value),
             Command::CancelAuth => self.cancel_auth(),
@@ -321,6 +341,13 @@ impl<R: FnMut(Update)> Session<R> {
             Command::RemoveRailPanel { id } => self.remove_rail_panel(&id),
             Command::UpsertWorktreeRailPanel { panel } => self.upsert_worktree_rail_panel(*panel),
             Command::RemoveWorktreeRailPanel { id } => self.remove_worktree_rail_panel(&id),
+            Command::UpsertWorktreeReview { report } => self.upsert_worktree_review(*report),
+            Command::SetWorktreeReviewStatus {
+                report_id,
+                finding_id,
+                status,
+            } => self.set_worktree_review_status(&report_id, &finding_id, status),
+            Command::RemoveWorktreeReview { id } => self.remove_worktree_review(&id),
             Command::SyncHandoff { .. } => Err(Rejection::Unsupported),
             // Answered above.
             Command::LoadHistory { .. }
@@ -521,18 +548,7 @@ impl<R: FnMut(Update)> Session<R> {
                 )
             })
             .collect();
-        let mut shown = text.to_owned();
-        for attachment in attachments {
-            if !shown.is_empty() {
-                shown.push('\n');
-            }
-            // Unix filenames can contain line breaks. Keep each label on one line.
-            shown.push_str(sheprd_chat_protocol::ATTACHED);
-            shown.extend(attachment.name().chars().map(|c| match c {
-                '\r' | '\n' | '\u{2028}' | '\u{2029}' => ' ',
-                _ => c,
-            }));
-        }
+        let (shown, files) = draft::shown_prompt(text, attachments);
         let mut blocks = Vec::with_capacity(prepared.len() + 3);
         let mut hook_parts = Vec::with_capacity(prepared.len() + 3);
         self.context
@@ -626,7 +642,7 @@ impl<R: FnMut(Update)> Session<R> {
         Some(Outgoing {
             automated,
             blocks,
-            files: attachments.len(),
+            files,
             role: self.prompt_role(command || guest.is_some()),
             guest,
             handoff,
@@ -731,7 +747,7 @@ impl<R: FnMut(Update)> Session<R> {
                 .prompted(&shown, guest.as_ref(), handoff, withdraw);
             self.record_turn_settings(&session);
             self.keep_started(&shown);
-            // Make this boundary available to forks before the reply arrives.
+            // A second chat can start from this prompt while the reply streams.
             self.keep_entries();
             // A continuation must never turn guest input into an owner instruction.
             let recoverable = guest.is_none() && kind == PromptKind::Message;
