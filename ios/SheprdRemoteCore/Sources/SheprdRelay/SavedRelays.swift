@@ -49,6 +49,13 @@ public struct SavedRelays: Codable, Equatable, Sendable {
         RelayDialing(typed: forEveryComputer, removed: removed)
     }
 
+    /// Addresses Settings can list for this computer. The pairing record
+    /// may predate a relay move. Keep the record intact for enrollment
+    /// and apply the same choices as the connection uses.
+    public func candidates(for computer: Computer) -> [RelayEndpoint] {
+        computer.relay?.candidates(dialing) ?? []
+    }
+
     /// What became of an address typed in Settings.
     public enum Added: Equatable, Sendable {
         case added(RelayEndpoint)

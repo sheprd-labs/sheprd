@@ -52,11 +52,15 @@ struct RelaysView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(relays, id: \.self) { relay in
-                    let naming = model.computers(naming: relay)
+                    // Only the display follows the current dial choices. The
+                    // removal decision below still uses the paired records.
+                    let eligible = model.computers.filter {
+                        model.savedRelays.candidates(for: $0).contains(relay)
+                    }
                     // What a computer naming it calls it, in `[remote] relays`.
                     let label = model.savedRelayLabel(for: relay)
                     RelayRow(
-                        relay: relay, label: label, diagnostic: reach[relay], naming: naming.map(model.displayName),
+                        relay: relay, label: label, diagnostic: reach[relay], eligible: eligible.map(model.displayName),
                         isPrivate: model.privateRelays.token(for: relay) != nil
                     )
                 }
@@ -229,15 +233,14 @@ struct RelaysView: View {
     }
 }
 
-/// One relay: a dot for whether it answers, its name or address, then that
-/// in words and which computers named it, and its label's description and
-/// tags.
+/// A saved relay, its reachability and the computers this phone may try
+/// to reach through it.
 private struct RelayRow: View {
     var relay: RelayEndpoint
     var label: RelayLabel?
     var diagnostic: RelayDiagnostic?
     private var reach: RelayReach? { diagnostic?.reach }
-    var naming: [String]
+    var eligible: [String]
     /// Added with a listen token, which this phone's computers were sent.
     var isPrivate = false
 
@@ -272,7 +275,7 @@ private struct RelayRow: View {
 
     private var line: String {
         let status = isPrivate ? "\(status) · Private" : status
-        guard !naming.isEmpty else { return status }
-        return "\(status) · \(naming.formatted(.list(type: .and)))"
+        guard !eligible.isEmpty else { return status }
+        return "\(status) · Option for \(eligible.formatted(.list(type: .and)))"
     }
 }

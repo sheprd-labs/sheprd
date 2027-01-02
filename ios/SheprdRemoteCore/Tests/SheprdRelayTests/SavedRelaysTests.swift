@@ -6,6 +6,31 @@ import Testing
 struct SavedRelaysTests {
     private func endpoint(_ text: String) -> RelayEndpoint { RelayEndpoint(text)! }
 
+    @Test func displayFollowsDialChoicesAcrossARelayMove() throws {
+        let old = [endpoint("https://first.example.org"), endpoint("https://second.example.org")]
+        let replacement = endpoint("https://private.example.org")
+        var computer = Computer(
+            device: "host", name: "Studio", origins: [],
+            fingerprint: try #require(Fingerprint(String(repeating: "AB", count: 32))),
+            keyKind: .software, keyData: Data()
+        )
+        computer.relay = RelayRecord(relays: old, route: Data(count: 32), identity: Data(), dialKey: Data(), tunnelKey: Data())
+        var saved = SavedRelays(old + [replacement])
+        #expect(saved.candidates(for: computer) == old)
+        saved.drop(old[0])
+        #expect(saved.candidates(for: computer) == [old[1]])
+        saved.drop(old[1])
+        // A relay learned from a different computer is still private to it.
+        #expect(saved.candidates(for: computer).isEmpty)
+        _ = saved.add(replacement.description)
+        let data = try JSONEncoder().encode(saved)
+        let restored = try JSONDecoder().decode(SavedRelays.self, from: data)
+        #expect(restored.candidates(for: computer) == [replacement])
+        #expect(computer.relay?.relays == old)
+        computer.relay = nil
+        #expect(restored.candidates(for: computer).isEmpty)
+    }
+
     @Test func anAddressTypedIsKeptOnceHoweverItIsSpelled() {
         var saved = SavedRelays()
         let result1 = saved.add(" relay.example.org ")
