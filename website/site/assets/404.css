@@ -1,0 +1,26 @@
+/* 404.html: paw prints that walk off the edge of the page. A file, because the
+   policies of /vm/ and /relay/ refuse inline styles and missing pages there
+   show it too. */
+body { display: flex; flex-direction: column; overflow-x: clip; }
+main { flex: 1; align-content: center; }
+.stray { position: relative; margin: 0; }
+.stray svg { width: 100%; overflow: visible; color: var(--orange); }
+.stray use { opacity: 0; animation: step .25s ease-out forwards; }
+.stray use:nth-of-type(1) { animation-delay: 0.30s; }
+.stray use:nth-of-type(2) { animation-delay: 0.46s; }
+.stray use:nth-of-type(3) { animation-delay: 0.62s; }
+.stray use:nth-of-type(4) { animation-delay: 0.78s; }
+.stray use:nth-of-type(5) { animation-delay: 0.94s; }
+.stray use:nth-of-type(6) { animation-delay: 1.10s; }
+.stray use:nth-of-type(7) { animation-delay: 1.26s; }
+.stray use:nth-of-type(8) { animation-delay: 1.42s; }
+.stray use:nth-of-type(9) { animation-delay: 1.58s; }
+.stray use:nth-of-type(10) { animation-delay: 1.74s; }
+.stray use:nth-of-type(11) { animation-delay: 1.90s; }
+.stray use:nth-of-type(12) { animation-delay: 2.06s; }
+.stray use:nth-of-type(13) { animation-delay: 2.22s; }
+@keyframes step { to { opacity: .85; } }
+.stray figcaption { position: absolute; left: 50%; top: 24%; padding: .6rem .95rem; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px -12px rgba(42, 22, 11, .4); font: 600 .9rem/1 var(--sans); color: var(--ink); transform: translate(-60%, -50%); }
+.stray figcaption::before { content: ""; display: inline-block; width: .6rem; height: .6rem; margin-right: .5rem; border-radius: 50%; background: #d8402b; }
+.ways { margin: 1.4rem 0 0; font: 400 .95rem/2 var(--sans); color: var(--ink-2); }
+@media (max-width: 860px) { .stray { max-width: 24rem; } }
