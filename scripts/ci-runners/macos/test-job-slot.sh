@@ -107,4 +107,17 @@ if HOME="$root" with_mac_slot during_setup; then exit 1; fi
 await_file arriving/admitted
 touch arriving/done
 wait "${pids[5]}"
+
+# A lone worker can recover a missing queue. A second worker must never
+# recreate it while the first one is still running.
+queue=.local/state/mf-job-slot/workers.json
+unlink "$queue"
+start bin recovery
+await_file recovery/admitted
+unlink "$queue"
+start bin contender
+if wait "${pids[7]}"; then exit 1; fi
+[[ ! -e contender/admitted && ! -e "$queue" ]]
+touch recovery/done
+wait "${pids[6]}"
 echo "Live handoff, FIFO, cancellation, stale owner, ancestry and setup exclusion checks passed."

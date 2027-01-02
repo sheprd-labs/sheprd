@@ -2,31 +2,30 @@
 //! let the helper check the same revision again when saving.
 use super::{Operation, Pending, SettingsWindow, Snapshot, fl, local, ui};
 use gpui::{prelude::*, *};
-use sheprd_client::providers::{Auxiliary, Model, Provider};
+use sheprd_client::providers::{Auxiliary, AuxiliaryRole, Model, Provider};
 
 const PAGE: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Editor {
-    role: Option<&'static str>,
+    role: Option<AuxiliaryRole>,
     choices: Vec<(usize, usize)>,
     offset: usize,
 }
 
-fn preferences(prefs: &Auxiliary) -> [(&'static str, &Option<String>); 3] {
+fn preferences(prefs: &Auxiliary) -> [(&'static str, AuxiliaryRole, &Option<String>); 3] {
     [
-        ("compaction", &prefs.compaction),
-        ("vision", &prefs.vision),
-        ("titles", &prefs.titles),
+        ("compaction", AuxiliaryRole::Compaction, &prefs.compaction),
+        ("vision", AuxiliaryRole::Vision, &prefs.vision),
+        ("titles", AuxiliaryRole::Titles, &prefs.titles),
     ]
 }
 
-pub(super) fn label(role: &str) -> Option<String> {
+pub(super) fn label(role: AuxiliaryRole) -> String {
     match role {
-        "compaction" => Some(fl!("settings-models-aux-compaction")),
-        "vision" => Some(fl!("settings-models-aux-vision")),
-        "titles" => Some(fl!("settings-models-aux-titles")),
-        _ => None,
+        AuxiliaryRole::Compaction => fl!("settings-models-aux-compaction"),
+        AuxiliaryRole::Vision => fl!("settings-models-aux-vision"),
+        AuxiliaryRole::Titles => fl!("settings-models-aux-titles"),
     }
 }
 
@@ -37,7 +36,7 @@ fn eligible(saved: &Snapshot, p: &Provider, model: &Model) -> bool {
         && !model.choice.is_empty()
         && !p.endpoint.is_empty()
         && (p.kind != local::KIND || saved.supports_local)
-        && matches!(model.status.as_str(), "untested" | "supported")
+        && model.status.routable()
 }
 
 pub(super) fn destination<'a>(
@@ -61,7 +60,7 @@ impl SettingsWindow {
             .control(button)
     }
 
-    pub(super) fn show_auxiliary(&mut self, role: Option<&'static str>, cx: &mut Context<Self>) {
+    pub(super) fn show_auxiliary(&mut self, role: Option<AuxiliaryRole>, cx: &mut Context<Self>) {
         let Some(saved) = self.models.saved.as_ref().filter(|s| s.auxiliary.is_some()) else {
             return;
         };
@@ -86,7 +85,7 @@ impl SettingsWindow {
 
     pub(super) fn review_auxiliary(
         &mut self,
-        role: &str,
+        role: AuxiliaryRole,
         choice: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -96,7 +95,7 @@ impl SettingsWindow {
         let clear = choice.is_none();
         let operation = Operation::Auxiliary {
             revision: saved.revision,
-            role: role.to_owned(),
+            role,
             choice,
             consent: true,
         };
@@ -107,10 +106,9 @@ impl SettingsWindow {
             return self.run_models(operation, cx);
         }
         let question = match role {
-            "compaction" => fl!("settings-models-aux-consent-compaction"),
-            "vision" => fl!("settings-models-aux-consent-vision"),
-            "titles" => fl!("settings-models-aux-consent-titles"),
-            _ => return,
+            AuxiliaryRole::Compaction => fl!("settings-models-aux-consent-compaction"),
+            AuxiliaryRole::Vision => fl!("settings-models-aux-consent-vision"),
+            AuxiliaryRole::Titles => fl!("settings-models-aux-consent-titles"),
         };
         self.models.pending = Some(Pending {
             question,
@@ -146,7 +144,7 @@ impl SettingsWindow {
                 "models-aux-header",
                 editor
                     .role
-                    .and_then(label)
+                    .map(label)
                     .unwrap_or_else(|| fl!("settings-models-aux")),
             )
             .description(fl!("settings-models-aux-note"))
@@ -222,8 +220,8 @@ impl SettingsWindow {
                 rows.push(row);
             }
         } else {
-            for (role, choice) in preferences(prefs) {
-                let Some(title) = label(role) else { continue };
+            for (id, role, choice) in preferences(prefs) {
+                let title = label(role);
                 let summary = match choice {
                     None => fl!("settings-models-aux-unset"),
                     Some(id) => destination(saved, id).map_or_else(
@@ -232,13 +230,13 @@ impl SettingsWindow {
                     ),
                 };
                 let mut row =
-                    ui::row(theme, format!("models-aux-{role}"), title).description(summary);
+                    ui::row(theme, format!("models-aux-{id}"), title).description(summary);
                 if choice.is_some() {
                     row =
                         row.control(
                             ui::button(
                                 theme,
-                                format!("models-aux-clear-{role}"),
+                                format!("models-aux-clear-{id}"),
                                 fl!("settings-models-aux-clear"),
                                 true,
                             )
@@ -251,7 +249,7 @@ impl SettingsWindow {
                     row.control(
                         ui::button(
                             theme,
-                            format!("models-aux-edit-{role}"),
+                            format!("models-aux-edit-{id}"),
                             fl!("settings-models-aux-choose"),
                             true,
                         )

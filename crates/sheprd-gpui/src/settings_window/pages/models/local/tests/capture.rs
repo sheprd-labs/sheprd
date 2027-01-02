@@ -7,7 +7,7 @@ use crate::settings_window::pages::models::{
     tests::{accounts, remote},
 };
 use gpui::{AppContext, Bounds, WeakEntity, px, size};
-use sheprd_client::providers::{Operation, Tuning};
+use sheprd_client::providers::{AuxiliaryRole, Operation, Tuning};
 use std::time::Duration;
 
 #[test]
@@ -120,7 +120,11 @@ fn isolated_models_window() {
                                     view.show_auxiliary(None, cx);
                                 }
                                 if tab == "aux-review" {
-                                    view.review_auxiliary("vision", Some("opaque-one".into()), cx);
+                                    view.review_auxiliary(
+                                        AuxiliaryRole::Vision,
+                                        Some("opaque-one".into()),
+                                        cx,
+                                    );
                                 }
                                 cx.notify();
                                 None

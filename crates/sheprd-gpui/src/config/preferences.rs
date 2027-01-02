@@ -149,6 +149,7 @@ pub(crate) enum Preference {
     /// `[terminal] padding_x` or `padding_y`: both sides of one axis.
     TerminalPadding(Axis, Sides),
     SoundEnabled(bool),
+    SoundFinished(FinishedSound),
     SoundTheme(SoundTheme),
     /// `[sound] volume`, in percent.
     SoundVolume(u8),
@@ -675,6 +676,9 @@ impl Config {
                 }
                 Preference::SoundEnabled(enabled) => {
                     (Some("sound"), "enabled", Some(enabled.into()))
+                }
+                Preference::SoundFinished(finished) => {
+                    (Some("sound"), "finished", Some(finished.as_str().into()))
                 }
                 Preference::SoundTheme(theme) => {
                     (Some("sound"), "theme", Some(theme.as_str().into()))

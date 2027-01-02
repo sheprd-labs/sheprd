@@ -21,6 +21,7 @@ fn themes_apply_to_notifications_and_explicit_play_but_previews_do_not_change_th
         enabled: false,
         theme: SoundTheme::Orc,
         volume: 42,
+        ..Default::default()
     });
     assert!(service.play_agent(Sound::Done, None, "muted"));
     // The explicit preview is a barrier for the muted notification.

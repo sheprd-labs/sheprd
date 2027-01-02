@@ -6,7 +6,7 @@ use super::super::{
 use super::{Edit, KIND, LocalAction, LocalModel, LocalState, Operation, Snapshot};
 use crate::settings_window::tests::skill_fixture;
 use gpui::{TestAppContext, VisualTestContext, px, size};
-use sheprd_client::providers::{LocalSearchResult, LocalSuggestion, Model, Provider};
+use sheprd_client::providers::{LocalSearchResult, LocalSuggestion, Model, ModelStatus, Provider};
 
 #[cfg(target_os = "linux")]
 mod capture;
@@ -25,7 +25,7 @@ fn local_fixture() -> Snapshot {
             id: "aspen-3b".into(),
             choice: "local-choice".into(),
             enabled: true,
-            status: "untested".into(),
+            status: ModelStatus::Untested,
             ..Default::default()
         }],
         ..Default::default()

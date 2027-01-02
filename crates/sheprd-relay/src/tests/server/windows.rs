@@ -368,7 +368,14 @@ async fn window_left_behind_is_charged_to_any_open_stream() {
         .reserve_buffer(address, share - u64::from(EXTRA))
         .unwrap();
     assert!(window.open(&relay.hub).is_none());
+    let metrics = relay.hub.exposition();
+    assert!(
+        metrics.lines().any(|line| line
+            == r#"relay_buffer_refusals_by_stage_total{scope="address",stage="stream"} 1"#)
+    );
+    assert!(!metrics.contains(&address.to_string()));
     drop(others);
+    assert!(window.open(&relay.hub).is_some());
     assert_eq!(charged(&relay, address), 0);
 }
 

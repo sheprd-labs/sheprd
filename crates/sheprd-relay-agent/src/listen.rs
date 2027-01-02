@@ -69,20 +69,12 @@ pub(crate) async fn run(agent: Arc<Agent>, relay: Relay, mut stopped: watch::Rec
                 }
             }
         };
-        // Jitter, so a relay restarting does not see every agent at once.
-        let jitter = Duration::from_millis(u64::from(random_byte()) * 4);
         tokio::select! {
-            () = tokio::time::sleep(delay + jitter) => {}
+            () = tokio::time::sleep(client::reconnect_delay(delay)) => {}
             _ = stopped.wait_for(|stop| *stop) => return,
         }
         wait = (wait * 2).min(LONGEST);
     }
-}
-
-fn random_byte() -> u8 {
-    let mut byte = [0];
-    let _ = getrandom::fill(&mut byte);
-    byte[0]
 }
 
 /// One connection's life: listen, name keys, serve dials, until it ends.

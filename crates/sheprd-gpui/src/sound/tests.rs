@@ -482,6 +482,7 @@ fn worker_drops_cancelled_and_expired_jobs_without_playing_them() {
 }
 
 mod core_agents;
+mod finished;
 mod mutes;
 mod play;
 mod repeats;

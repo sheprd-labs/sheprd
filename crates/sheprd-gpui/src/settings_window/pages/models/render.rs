@@ -2,7 +2,7 @@
 //! never the visible model ID, is used for selection and preferences.
 use super::{Operation, Pending, SettingsWindow, Snapshot, fl, local, safe_text, ui};
 use gpui::{prelude::*, *};
-use sheprd_client::providers::{Model, Provider};
+use sheprd_client::providers::{Model, ModelStatus, Provider, ReasoningEffort};
 use std::{collections::HashMap, time::Instant};
 
 const PAGE: usize = 10;
@@ -12,13 +12,12 @@ fn buttons() -> Div {
 }
 
 fn model_state(model: &Model) -> String {
-    let mut state = match model.status.as_str() {
-        "supported" => fl!("settings-models-supported"),
-        "untested" => fl!("settings-models-untested"),
-        "unsupported" => fl!("settings-models-unsupported"),
-        "unavailable" => fl!("settings-models-unavailable"),
-        "limited" => fl!("settings-models-limited"),
-        _ => safe_text(&model.status, 140),
+    let mut state = match model.status {
+        ModelStatus::Supported => fl!("settings-models-supported"),
+        ModelStatus::Untested => fl!("settings-models-untested"),
+        ModelStatus::Unsupported => fl!("settings-models-unsupported"),
+        ModelStatus::Unavailable => fl!("settings-models-unavailable"),
+        ModelStatus::Limited => fl!("settings-models-limited"),
     };
     if let Some(reason) = &model.reason {
         state = format!("{state} · {}", safe_text(reason, 140));
@@ -31,7 +30,7 @@ fn model_state(model: &Model) -> String {
 }
 
 fn usable(p: &Provider, m: &Model) -> bool {
-    p.enabled && p.ready && m.enabled && m.status != "unsupported"
+    p.enabled && p.ready && m.enabled && m.status != ModelStatus::Unsupported
 }
 
 pub(super) fn default_model(snapshot: &Snapshot) -> Option<(&Provider, &Model)> {
@@ -593,13 +592,13 @@ impl SettingsWindow {
                 } else {
                     fl!("settings-models-favorite")
                 },
-                prefs(m.enabled, !m.favorite, m.reasoning.clone()),
+                prefs(m.enabled, !m.favorite, m.reasoning),
                 cx,
             ))
             .child(action(
                 "enabled",
                 toggle_label(m.enabled),
-                prefs(!m.enabled, m.favorite, m.reasoning.clone()),
+                prefs(!m.enabled, m.favorite, m.reasoning),
                 cx,
             ));
         actions = actions.child(self.tuning_button(i, &provider.kind, m, revision, cx));
@@ -609,13 +608,12 @@ impl SettingsWindow {
             .control(actions);
         if saved.default_choice.as_ref() == Some(choice) {
             let mut levels = buttons().child(self.control_note(fl!("settings-models-effort")));
-            for level in ["", "minimal", "low", "medium", "high", "xhigh", "max"] {
-                let label = if level.is_empty() {
-                    fl!("settings-models-auto")
-                } else {
-                    level.into()
+            for next in std::iter::once(None).chain(ReasoningEffort::ALL.iter().copied().map(Some))
+            {
+                let (level, label) = match next {
+                    None => ("", fl!("settings-models-auto")),
+                    Some(effort) => (effort.as_str(), effort.as_str().to_owned()),
                 };
-                let next = (!level.is_empty()).then(|| level.to_string());
                 if next == m.reasoning {
                     levels = levels.child(div().font_weight(FontWeight::SEMIBOLD).child(label));
                 } else {

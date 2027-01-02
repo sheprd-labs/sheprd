@@ -5,7 +5,9 @@ mod routing;
 use super::{Operation, SettingsWindow, fl, ui};
 use crate::{search_input::SearchInput, settings_window::pages::on_value};
 use gpui::{prelude::*, *};
-use sheprd_client::providers::{Model, Tuning};
+use sheprd_client::providers::{
+    CacheRetention, Model, ProviderStreamTransport, ToolMode, Tuning, WireApi,
+};
 
 pub(super) struct Editor {
     revision: u64,
@@ -91,50 +93,58 @@ impl SettingsWindow {
         self.apply_tuning(tuning, cx);
     }
 
-    pub(super) fn tuning_form(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
-        let theme = &self.theme;
-        let mut rows = vec![];
-        let values = &editor.values;
-        let select = |id: &'static str,
-                      title: String,
-                      choices: &[(&'static str, String)],
-                      current: Option<&str>,
-                      set: fn(&mut Tuning, Option<String>)| {
-            let selected = choices
-                .iter()
-                .map(|(key, _)| *key)
-                .find(|key| Some(*key) == current)
-                .unwrap_or("");
-            ui::row(theme, id, title).stacked().control(ui::segmented(
-                theme,
+    fn tuning_select<T: Copy + PartialEq + 'static>(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        title: String,
+        choices: &[(Option<T>, String)],
+        current: Option<T>,
+        set: fn(&mut Tuning, Option<T>),
+    ) -> ui::Row {
+        ui::row(&self.theme, id, title)
+            .stacked()
+            .control(ui::segmented(
+                &self.theme,
                 id,
                 choices,
-                Some(selected),
+                Some(current),
                 true,
-                on_value(cx, move |view, key: &'static str, _, cx| {
+                on_value(cx, move |view, value, _, cx| {
                     if let Some(editor) = &mut view.models.tuning {
-                        set(
-                            &mut editor.values,
-                            (!key.is_empty()).then(|| key.to_owned()),
-                        );
+                        set(&mut editor.values, value);
                         cx.notify();
                     }
                 }),
             ))
-        };
+    }
+
+    pub(super) fn tuning_form(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
+        let theme = &self.theme;
+        let mut rows = vec![];
+        let values = &editor.values;
         if editor.kind == "custom" {
-            rows.push(select(
+            rows.push(self.tuning_select(
+                cx,
                 "models-wire",
                 fl!("settings-models-wire"),
                 &[
-                    ("", fl!("settings-models-auto")),
-                    ("chat-completions", fl!("settings-models-chat-completions")),
-                    ("responses", fl!("settings-models-responses")),
+                    (None, fl!("settings-models-auto")),
+                    (
+                        Some(WireApi::ChatCompletions),
+                        fl!("settings-models-chat-completions"),
+                    ),
+                    (Some(WireApi::Responses), fl!("settings-models-responses")),
                 ],
-                values.wire_api.as_deref(),
+                values.wire_api,
                 |v, value| {
-                    if value.as_deref() != Some("responses")
-                        && matches!(v.stream_transport.as_deref(), Some("auto" | "websocket"))
+                    if value != Some(WireApi::Responses)
+                        && matches!(
+                            v.stream_transport,
+                            Some(
+                                ProviderStreamTransport::Auto | ProviderStreamTransport::Websocket
+                            )
+                        )
                     {
                         v.stream_transport = None;
                     }
@@ -149,18 +159,28 @@ impl SettingsWindow {
             .filter(|saved| saved.supports_routing);
         if routing.is_some() {
             let mut transports = vec![
-                ("", fl!("settings-models-provider-default")),
-                ("sse", fl!("settings-models-sse")),
+                (None, fl!("settings-models-provider-default")),
+                (
+                    Some(ProviderStreamTransport::Sse),
+                    fl!("settings-models-sse"),
+                ),
             ];
-            if editor.kind == "custom" && values.wire_api.as_deref() == Some("responses") {
-                transports.push(("websocket", fl!("settings-models-websocket")));
-                transports.push(("auto", fl!("settings-models-auto")));
+            if editor.kind == "custom" && values.wire_api == Some(WireApi::Responses) {
+                transports.push((
+                    Some(ProviderStreamTransport::Websocket),
+                    fl!("settings-models-websocket"),
+                ));
+                transports.push((
+                    Some(ProviderStreamTransport::Auto),
+                    fl!("settings-models-auto"),
+                ));
             }
-            rows.push(select(
+            rows.push(self.tuning_select(
+                cx,
                 "models-transport",
                 fl!("settings-models-transport"),
                 &transports,
-                values.stream_transport.as_deref(),
+                values.stream_transport,
                 |v, value| v.stream_transport = value,
             ));
         }
@@ -172,16 +192,17 @@ impl SettingsWindow {
                     .control(div().w_full().child(editor.context.clone())),
             );
         }
-        rows.push(select(
+        rows.push(self.tuning_select(
+            cx,
             "models-tool-mode",
             fl!("settings-models-tools"),
             &[
-                ("", fl!("settings-models-auto")),
-                ("native", fl!("settings-models-native")),
-                ("text", fl!("settings-models-text")),
-                ("off", fl!("settings-off")),
+                (None, fl!("settings-models-auto")),
+                (Some(ToolMode::Native), fl!("settings-models-native")),
+                (Some(ToolMode::Text), fl!("settings-models-text")),
+                (Some(ToolMode::Off), fl!("settings-off")),
             ],
-            values.tool_mode.as_deref(),
+            values.tool_mode,
             |v, value| v.tool_mode = value,
         ));
         rows.push(
@@ -205,16 +226,17 @@ impl SettingsWindow {
                     }),
                 )),
         );
-        rows.push(select(
+        rows.push(self.tuning_select(
+            cx,
             "models-cache",
             fl!("settings-models-cache"),
             &[
-                ("", fl!("settings-models-auto")),
-                ("none", fl!("settings-off")),
-                ("short", fl!("settings-models-short")),
-                ("long", fl!("settings-models-long")),
+                (None, fl!("settings-models-auto")),
+                (Some(CacheRetention::None), fl!("settings-off")),
+                (Some(CacheRetention::Short), fl!("settings-models-short")),
+                (Some(CacheRetention::Long), fl!("settings-models-long")),
             ],
-            values.cache_retention.as_deref(),
+            values.cache_retention,
             |v, value| v.cache_retention = value,
         ));
         if let Some(saved) = routing {

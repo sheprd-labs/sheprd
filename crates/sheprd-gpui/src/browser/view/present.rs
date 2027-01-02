@@ -13,6 +13,7 @@ use gpui::*;
 /// left out at once, even while another still shows.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Overlay {
+    Agents,
     Toasts,
     Suggestions,
     FileTransfer,
@@ -130,14 +131,20 @@ impl SheprdWindow {
         // groups, and would be hidden, and unclickable, under a page they reach.
         // Child windows intercept clicks even before a new list has been
         // measured. Hide them for that frame, then use the list's bounds.
-        let measuring_list = self.suggestions.popover
-            && !self
+        let measuring_list = [
+            (self.suggestions.popover, Overlay::Suggestions),
+            (self.squares_open(), Overlay::Agents),
+        ]
+        .into_iter()
+        .any(|(open, list)| {
+            open && !self
                 .browser
                 .overlays
                 .borrow()
                 .drawn
                 .iter()
-                .any(|(kind, _)| *kind == Overlay::Suggestions);
+                .any(|(kind, _)| *kind == list)
+        });
         let overlays = self.present_overlays();
         if measuring_list {
             return (Vec::new(), false);
@@ -164,6 +171,17 @@ impl SheprdWindow {
             || !self.browser.overlays.borrow().presented.is_empty()
     }
 
+    /// Where the agents' list was last laid out, for tests.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn agents_cover(&self) -> Option<Bounds<Pixels>> {
+        let overlays = self.browser.overlays.borrow();
+        let mut drawn = overlays.drawn.iter();
+        drawn
+            .find(|(kind, _)| *kind == Overlay::Agents)
+            .map(|(_, bounds)| *bounds)
+            .or_else(|| overlays.presented.first().copied())
+    }
+
     /// The overlays pages were last presented around, for tests.
     #[cfg(all(test, not(target_os = "macos")))]
     pub(crate) fn presented_overlays(&self) -> Vec<Bounds<Pixels>> {
@@ -188,6 +206,19 @@ impl SheprdWindow {
     /// card draws, filling it, so the pages it reaches hide while it shows.
     /// Windows and Linux X11 record it: on macOS pages draw beneath the window.
     pub(crate) fn overlay_probe(&self, overlay: Overlay) -> Option<impl IntoElement> {
+        self.overlay_probe_at(overlay, |bounds| bounds)
+    }
+
+    /// As [`Self::overlay_probe`], for what a host's layout draws itself: `at`
+    /// says where that is from where this is laid out.
+    pub(crate) fn overlay_probe_at<F>(
+        &self,
+        overlay: Overlay,
+        at: F,
+    ) -> Option<impl IntoElement + use<F>>
+    where
+        F: Fn(Bounds<Pixels>) -> Bounds<Pixels> + 'static,
+    {
         #[cfg(not(target_os = "macos"))]
         {
             if !crate::browser::embedded() {
@@ -197,6 +228,7 @@ impl SheprdWindow {
             Some(
                 canvas(
                     move |bounds, window, _| {
+                        let bounds = at(bounds);
                         let mut overlays = overlays.borrow_mut();
                         if !overlays.drawn.contains(&(overlay, bounds)) {
                             overlays.drawn.push((overlay, bounds));
@@ -215,7 +247,7 @@ impl SheprdWindow {
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = overlay;
+            let _ = (overlay, at);
             None::<Div>
         }
     }

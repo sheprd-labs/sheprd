@@ -4,7 +4,9 @@ use super::super::catalog::destination;
 use super::{Editor, Operation, SettingsWindow, fl, ui};
 use crate::settings_window::pages::models::{Pending, Snapshot, local};
 use gpui::{prelude::*, *};
-use sheprd_client::providers::{MAX_FALLBACKS, Model, Provider, Tuning};
+use sheprd_client::providers::{
+    MAX_FALLBACKS, Model, Provider, ProviderStreamTransport, Tuning, WireApi,
+};
 
 const PAGE: usize = 6;
 
@@ -17,7 +19,7 @@ fn eligible(provider: &Provider, model: &Model) -> bool {
         && model.enabled
         && !model.choice.is_empty()
         && !provider.endpoint.is_empty()
-        && matches!(model.status.as_str(), "untested" | "supported")
+        && model.status.routable()
 }
 
 fn valid(saved: &Snapshot, revision: u64, primary: &str, tuning: &Tuning) -> bool {
@@ -32,11 +34,12 @@ fn valid(saved: &Snapshot, revision: u64, primary: &str, tuning: &Tuning) -> boo
     {
         return false;
     }
-    match tuning.stream_transport.as_deref() {
-        None | Some("sse") => {}
-        Some("websocket" | "auto")
-            if provider.kind == "custom" && tuning.wire_api.as_deref() == Some("responses") => {}
-        _ => return false,
+    if matches!(
+        tuning.stream_transport,
+        Some(ProviderStreamTransport::Websocket | ProviderStreamTransport::Auto)
+    ) && (provider.kind != "custom" || tuning.wire_api != Some(WireApi::Responses))
+    {
+        return false;
     }
     if tuning.fallbacks.is_empty() {
         return true;

@@ -216,3 +216,22 @@ fn the_stand_in_shell_follows_its_workspaces_mute(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui::test]
+fn a_muted_tabs_agents_call_no_one_from_the_status_bar(cx: &mut TestAppContext) {
+    let (view, cx, tab) = window_with_split(cx, &["t1", "t2"]);
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.core_terminals
+                .record_for_test(&Host::Local, claude("t2", AgentStatus::Blocked));
+            let row = view
+                .overview_rows(cx)
+                .into_iter()
+                .find(|row| matches!(row.open, crate::overview::Open::Core { .. }))
+                .unwrap();
+            assert!(!view.square_silenced(&row, cx));
+            view.apply_core_mute_row(tab, MuteRow::Mute, cx);
+            assert!(view.square_silenced(&row, cx));
+        })
+    });
+}

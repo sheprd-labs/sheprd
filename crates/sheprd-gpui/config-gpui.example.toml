@@ -343,6 +343,9 @@ project_roots = []
 # Notification theme: classic (Herdr MP3s or original chimes), orc (Warcraft-style
 # foreman), duck (rubber duck), or arcade (8-bit).
 # theme = "classic"
+# How loud an agent that finished is: "soft" (well under the volume, so an agent
+# that needs you stands out), "full", or "off".
+# finished = "soft"
 # How loud this app plays agent sounds and previews, from 0 (silent) to 100.
 # volume = 50
 
@@ -1014,6 +1017,10 @@ usage_suggestions = true
 # "detailed" draws a disk meter with the share and free space; "compact" drops
 # the meter.
 # disk_detail = "detailed"
+# A square for every agent on every device: amber works, blue finished with a
+# reply no one read, red and taller needs you. The line beside them names who
+# just called or has waited longest, and a click lists the last two hours.
+# agents = true
 # Whether paired phones have your device tags ("Tags synced · 2 phones"),
 # once something is tagged and a phone is paired.
 # device_tags = true

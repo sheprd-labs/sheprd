@@ -160,6 +160,10 @@ activity_bar = false
 
 `sheprd ui panel NAME` shows a section from a script.
 
+## Sheprd plugins
+
+Plugins add to the Moonframe window; the squares for your agents in the status bar are one. **Settings > Plugins > Manage Plugins…** turns them on and off and adds others from a git repository. One you add reads your work, or runs a command, only once you allow it. The classic window loads none.
+
 ## Herdr plugins
 
 Herdr runs plugins; Sheprd shows what they report through the daemon. Tab-bar status segments, custom sidebar tokens, and agent views appear as the daemon reports them. For example, [Usage Tracker](https://github.com/VHemanth45/herdr_agents_tracker) adds account usage percentages to the header and context meters to the sidebar.
@@ -174,7 +178,7 @@ topbar = true   # Daemon toolbar text, including plugin percentages
 inline = true   # Daemon sidebar rows, styles, and custom tokens
 ```
 
-Plugin actions bound in Herdr's config with `[[keys.command]] type = "plugin_action"` run from their key and the command palette. Sheprd cannot list, enable, or disable plugins.
+Plugin actions bound in Herdr's config with `[[keys.command]] type = "plugin_action"` run from their key and the command palette. Sheprd cannot list, enable, or disable Herdr's plugins.
 
 ## Language
 

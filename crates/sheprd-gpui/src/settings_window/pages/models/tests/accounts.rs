@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use super::super::{Operation, Request};
 use super::*;
-use sheprd_client::providers::{Auxiliary, ImportSource};
+use sheprd_client::providers::{Auxiliary, AuxiliaryRole, ImportSource};
 
 pub(in crate::settings_window::pages::models) fn with_accounts() -> Snapshot {
     let mut saved = fixture();
@@ -160,15 +160,15 @@ fn auxiliary_review_identifies_the_data_for_each_role(cx: &mut TestAppContext) {
         view.models.accept(with_accounts(), cx);
         for (role, question) in [
             (
-                "compaction",
+                AuxiliaryRole::Compaction,
                 super::super::fl!("settings-models-aux-consent-compaction"),
             ),
             (
-                "vision",
+                AuxiliaryRole::Vision,
                 super::super::fl!("settings-models-aux-consent-vision"),
             ),
             (
-                "titles",
+                AuxiliaryRole::Titles,
                 super::super::fl!("settings-models-aux-consent-titles"),
             ),
         ] {
@@ -191,7 +191,7 @@ fn auxiliary_uses_the_reviewed_choice_and_can_be_unset(cx: &mut TestAppContext) 
     updated.auxiliary.as_mut().unwrap().vision = Some("opaque-one".into());
     let op = |revision, choice| Operation::Auxiliary {
         revision,
-        role: "vision".into(),
+        role: AuxiliaryRole::Vision,
         choice,
         consent: true,
     };
@@ -239,16 +239,16 @@ fn auxiliary_refuses_expired_unavailable_and_unknown_choices(cx: &mut TestAppCon
     let (view, cx) = cx.add_window_view(skill_fixture);
     view.update(cx, |view, cx| {
         let mut saved = with_accounts();
-        saved.providers[1].models[0].status = "unavailable".into();
+        saved.providers[1].models[0].status = ModelStatus::Unavailable;
         view.models.accept(saved, cx);
-        view.review_auxiliary("compaction", Some("opaque-two".into()), cx);
+        view.review_auxiliary(AuxiliaryRole::Compaction, Some("opaque-two".into()), cx);
         assert!(view.models.pending.is_none());
-        view.review_auxiliary("compaction", Some("opaque-one".into()), cx);
+        view.review_auxiliary(AuxiliaryRole::Compaction, Some("opaque-one".into()), cx);
         let operation = view.models.pending.take().unwrap().operation;
         assert!(view.permits_models(&operation, cx));
         view.models.saved.as_mut().unwrap().providers[0].models[0].choice = "replaced".into();
         assert!(!view.permits_models(&operation, cx));
-        view.review_auxiliary("other", Some("replaced".into()), cx);
+        view.review_auxiliary(AuxiliaryRole::Compaction, Some("unknown".into()), cx);
         assert!(view.models.pending.is_none());
     });
 }

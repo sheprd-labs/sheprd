@@ -1,6 +1,9 @@
 //! Exercise routing before any chat exists. Identical model IDs at different
 //! accounts must result in different destinations on the private pipe.
 use super::*;
+#[cfg(unix)]
+use sheprd_client::providers::ProviderStreamTransport;
+use sheprd_client::providers::{CacheRetention, WireApi};
 
 fn catalog() -> Snapshot {
     let mut saved = fixture();
@@ -13,7 +16,7 @@ fn catalog() -> Snapshot {
     let first = &mut saved.providers[0].models[0];
     first.tuning.strict_tools = Some(true);
     first.tuning.context_window = Some(32100);
-    first.tuning.cache_retention = Some("short".into());
+    first.tuning.cache_retention = Some(CacheRetention::Short);
     saved
 }
 
@@ -56,7 +59,7 @@ fn transport_requires_capability_and_websocket_requires_explicit_custom_response
         else {
             panic!()
         };
-        assert_eq!(tuning.wire_api.as_deref(), Some("chat-completions"));
+        assert_eq!(tuning.wire_api, Some(WireApi::ChatCompletions));
         assert!(tuning.stream_transport.is_none());
         assert_eq!(tuning.strict_tools, Some(true));
     });
@@ -72,8 +75,8 @@ fn only_explicit_consent_saves_the_reviewed_destinations_in_order(cx: &mut TestA
     updated.revision += 1;
     let tuning = &mut updated.providers[0].models[0].tuning;
     tuning.fallbacks = vec!["opaque-three".into(), "opaque-two".into()];
-    tuning.wire_api = Some("responses".into());
-    tuning.stream_transport = Some("websocket".into());
+    tuning.wire_api = Some(WireApi::Responses);
+    tuning.stream_transport = Some(ProviderStreamTransport::Websocket);
     let expected = super::super::Request::new(
         "sheprd",
         super::super::Operation::Tune {
@@ -146,7 +149,7 @@ fn unavailable_or_rebound_choices_cannot_use_an_earlier_confirmation(cx: &mut Te
     let (view, cx) = cx.add_window_view(skill_fixture);
     cx.simulate_resize(size(px(1060.), px(1700.)));
     let mut saved = catalog();
-    saved.providers[2].models[0].status = "limited".into();
+    saved.providers[2].models[0].status = ModelStatus::Limited;
     view.update(cx, |view, cx| {
         view.section = Section::Models;
         view.models.accept(saved, cx);

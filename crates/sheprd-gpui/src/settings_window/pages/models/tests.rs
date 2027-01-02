@@ -12,7 +12,7 @@ use super::{
 };
 use crate::settings_window::tests::skill_fixture;
 use gpui::{TestAppContext, VisualTestContext, px, size};
-use sheprd_client::providers::{Model, Preset, Provider};
+use sheprd_client::providers::{Model, ModelStatus, Preset, Provider};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,7 +37,7 @@ pub(super) fn fixture() -> Snapshot {
             id: "same-model".into(),
             choice: format!("opaque-{name}"),
             enabled: true,
-            status: "untested".into(),
+            status: ModelStatus::Untested,
             ..Default::default()
         }],
         ..Default::default()

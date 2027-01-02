@@ -124,14 +124,13 @@ impl SettingsWindow {
             }
             Operation::Auxiliary {
                 revision,
-                role,
                 choice,
                 consent,
+                ..
             } => saved.is_some_and(|s| {
                 *consent
                     && *revision == s.revision
                     && s.auxiliary.is_some()
-                    && auxiliary::label(role).is_some()
                     && choice
                         .as_ref()
                         .is_none_or(|choice| auxiliary::destination(s, choice).is_some())
@@ -189,7 +188,7 @@ impl SettingsWindow {
             } => {
                 let (provider, model) = auxiliary::destination(saved, choice)?;
                 Some(vec![
-                    ui::row(theme, "models-aux-destination", auxiliary::label(role)?).description(
+                    ui::row(theme, "models-aux-destination", auxiliary::label(*role)).description(
                         format!("{} · {} · {}", provider.alias, model.id, provider.endpoint),
                     ),
                 ])

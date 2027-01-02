@@ -32,6 +32,7 @@ fn status_bar_items_parse_and_report_unknown_keys() -> anyhow::Result<()> {
         config.status_bar,
         StatusBar {
             show: true,
+            agents: true,
             usage: Detail::Compact,
             system_load: Detail::Compact,
             gpu_detail: Detail::Detailed,
@@ -71,6 +72,7 @@ fn status_bar_edits_round_trip_through_the_overrides_file() -> anyhow::Result<()
         "# mine\n[status_bar]\ntheme = 'label' # theme\nfuture = 1\n",
     )?;
     let edits = [
+        Edit::Agents(false),
         Edit::Usage(Detail::Compact),
         Edit::SystemLoad(Detail::Compact),
         Edit::Hosts(false),
@@ -94,6 +96,7 @@ fn status_bar_edits_round_trip_through_the_overrides_file() -> anyhow::Result<()
         config.status_bar,
         StatusBar {
             show: true,
+            agents: false,
             usage: Detail::Compact,
             system_load: Detail::Compact,
             gpu_detail: Detail::Detailed,
