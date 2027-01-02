@@ -251,7 +251,6 @@ pub(super) fn fields(doc: &DocumentMut, fallback: super::Delivery) -> Vec<Field>
         "power.still_motion" => "Stop animations", names("auto", &["auto","always","never"]);
     );
     group!("Labs", "Features",
-        "features.acp_chats" => "Native agent chats", toggle(true);
         "features.agent_roles" => "Agent roles", toggle(false);
     );
     fields

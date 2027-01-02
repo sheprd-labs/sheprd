@@ -9,4 +9,4 @@ settings-chat-section-long-text = Длинный текст
 
 ## What the page says while ACP chats is off.
 
-settings-chat-off = Включите ACP-чаты в настройках «Общие», чтобы использовать эти параметры.
+settings-chat-off = Чаты отключены в файле конфигурации. Чтобы использовать эти параметры, удалите acp_chats = false в разделе [features].

@@ -406,9 +406,8 @@ pub(super) const CORE: &[Entry] = &[
         "settings-general-xwayland",
         "settings-general-xwayland-description",
     ),
-    // One per `[features]` flag; a test checks none is missing.
+    // One per `[features]` flag with a switch; a test checks none is missing.
     // keep-sorted start
-    feature(Feature::AcpChats),
     feature(Feature::AgentRoles),
     #[cfg(feature = "diagram")]
     feature(Feature::ChatDiagrams),

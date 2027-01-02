@@ -39,8 +39,8 @@ text box. Click the folder for your recent projects.
 
 ## Enable and configure
 
-**ACP chats** are on by default; Settings > General turns them off. Configure
-them in the [GUI configuration](../crates/sheprd-gpui/README.md#configuration):
+**ACP chats** are on, unless the config file says `acp_chats = false` under
+`[features]`. Configure them in the [GUI configuration](../crates/sheprd-gpui/README.md#configuration):
 
 ```toml
 [chat]

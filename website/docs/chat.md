@@ -27,7 +27,7 @@ Antigravity receives your prompts directly without Sheprd's prompt templates, me
 
 ## Turning chats on and configuring them
 
-ACP chats are on by default. Turn off **ACP chats** in Settings > General, or set `acp_chats = false` under `[features]`, to go without them. While it is off, chat panes show their terminal and `sheprd chat new` exits with code 8.
+ACP chats are on. To go without them, set `acp_chats = false` under `[features]` in the config file; Settings has no switch for it. While it is off, chat panes show their terminal and `sheprd chat new` exits with code 8.
 
 The `[chat]` table holds the rest:
 

@@ -1099,7 +1099,8 @@ usage_suggestions = true
 # Optional behaviors, also under Settings > Labs.
 # [features]
 # Show sheprd-acp chats as native chat views and offer new chats with the
-# agents installed on the host. Off, chat panes keep their terminal.
+# agents installed on the host. Off, chat panes keep their terminal. Only here,
+# not in Settings.
 # acp_chats = true
 #
 # Offer roles in chats, such as reviewer or security auditor: a button in the

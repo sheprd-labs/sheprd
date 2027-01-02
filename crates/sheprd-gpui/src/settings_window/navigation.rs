@@ -217,7 +217,9 @@ impl SettingsWindow {
             Pane::Labs => {
                 let count = crate::config::Feature::ALL
                     .iter()
-                    .filter(|f| !f.is_cloud() && self.config.features.enabled(**f))
+                    .filter(|f| {
+                        f.in_settings() && !f.is_cloud() && self.config.features.enabled(**f)
+                    })
                     .count();
                 (count > 0).then(|| count.to_string())
             }

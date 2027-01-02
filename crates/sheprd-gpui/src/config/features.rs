@@ -64,6 +64,12 @@ macro_rules! features {
                 }
             }
 
+            /// Whether Settings has a switch for this flag. The others are on
+            /// for everyone, and only the config file turns them off.
+            pub const fn in_settings(self) -> bool {
+                !matches!(self, Self::AcpChats)
+            }
+
             /// Whether this flag belongs to Cloud devices rather than Labs.
             pub const fn is_cloud(self) -> bool {
                 matches!(
@@ -87,6 +93,7 @@ macro_rules! features {
 // from parallel branches land on different lines.
 features! {
     // keep-sorted start
+    // Not in Settings (`Feature::in_settings`): chats are part of the app.
     acp_chats: AcpChats = true, "features-acp-chats",
         "features-acp-chats-description";
     // Roles in chats (`crate::roles`). Off, none is offered; a chat already

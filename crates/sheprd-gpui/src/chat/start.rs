@@ -102,7 +102,7 @@ pub enum Error {
     BriefHost(sheprd_client::ConnectTarget),
     #[error("this computer's sheprd-acp predates briefs; update Sheprd to start a chat with one")]
     BriefUnsupported,
-    #[error("ACP chats are off in Settings")]
+    #[error("Chats are turned off in the config file (features.acp_chats)")]
     Disabled,
     #[error("Update sheprd-acp on this computer to edit a sent prompt")]
     EditUnsupported,

@@ -35,6 +35,16 @@ fn catalog_search_matches_title_description_and_page() {
 #[test]
 fn every_feature_flag_has_a_catalog_entry_in_its_owning_section() {
     for &feature in crate::config::Feature::ALL {
+        if !feature.in_settings() {
+            assert!(
+                catalog::CATALOG
+                    .iter()
+                    .all(|entry| entry.id != feature.setting_id()),
+                "{} has no switch to find",
+                feature.key()
+            );
+            continue;
+        }
         let expected = if feature.is_cloud() {
             #[cfg(feature = "cloud")]
             {
