@@ -95,6 +95,10 @@ jobs:
     timeout-minutes: 80
     permissions:
       contents: read
+    env:
+      # No phone runs the Intel simulator's code, so pull requests leave it
+      # out; main still builds it.
+      INTEL_SIMULATOR: ${{ github.event_name == 'pull_request' && '0' || '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,9 +157,11 @@ jobs:
           python3 tools/test_testflight.py
           python3 tools/test_privacy.py
           python3 tools/test_app_store.py
+          archs=()
+          [ "$INTEL_SIMULATOR" != 0 ] || archs=(ARCHS=arm64)
           xcodebuild -project SheprdRemote.xcodeproj -scheme SheprdRemote \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO -quiet build
+            CODE_SIGNING_ALLOWED=NO ${archs[@]+"${archs[@]}"} -quiet build
       - name: The store app carries no live editing (MoonLive)
         run: sh ios/tools/luau_store_audit.sh
 
