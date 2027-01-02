@@ -2,11 +2,15 @@
 //! effective value, or change the local overrides file. A change is checked
 //! the way loading checks the file before it is written, so a value the app
 //! would refuse never reaches the disk.
+mod check;
+
 use super::Error;
 use super::{Config, DEFAULT_CONFIG, daemon_config_path, daemon_settings, files::write_config};
 use crate::Result;
 use std::path::Path;
 use toml_edit::{Item, TableLike};
+
+pub(crate) use check::{Problem, Quotes, Trouble};
 
 /// Where a setting's effective value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

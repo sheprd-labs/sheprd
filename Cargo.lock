@@ -13469,6 +13469,7 @@ dependencies = [
  "sheprd-vm",
  "skrifa 0.50.0",
  "socket2",
+ "strsim",
  "syntect",
  "sysinfo 0.39.6",
  "tempfile",

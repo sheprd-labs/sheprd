@@ -100,6 +100,7 @@ gpui-kit          = { optional = true, workspace = true }
 moonframe-diagram = { features = ["view"], optional = true, workspace = true }
 sha2.workspace                 = true
 skrifa.workspace               = true
+strsim.workspace               = true
 sysinfo.workspace              = true
 syntect.workspace              = true
 tempfile.workspace             = true

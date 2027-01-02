@@ -20,6 +20,13 @@ impl Config {
         Self::catalog_at(&Self::path()?)
     }
 
+    /// What each setting does, by dotted key, whatever the files set.
+    pub(crate) fn described() -> &'static BTreeMap<String, String> {
+        static DESCRIBED: std::sync::LazyLock<BTreeMap<String, String>> =
+            std::sync::LazyLock::new(|| descriptions(&Value::Table(Default::default())));
+        &DESCRIBED
+    }
+
     pub(super) fn catalog_at(path: &Path) -> Result<Vec<Setting>> {
         let files = Effective::read(path)?;
         let mut docs = descriptions(&files.merged);

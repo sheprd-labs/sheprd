@@ -109,7 +109,7 @@ pub(crate) use devices::{DeviceSettings, KeybindingSource};
 pub use edge_light::EdgeLight;
 #[cfg(test)]
 use edit::Layer;
-pub(crate) use edit::parse_value;
+pub(crate) use edit::{Problem, Quotes, Trouble, parse_value};
 pub(crate) use error::{Error, ThemeParseError};
 pub use features::{Feature, Features};
 use files::write_config;
