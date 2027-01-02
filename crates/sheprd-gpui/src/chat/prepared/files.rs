@@ -7,6 +7,11 @@ use crate::chat::{
 };
 use crate::terminal::{RowTarget, file_target};
 
+/// What a card of `destination` draws its preview as.
+pub(crate) fn preview_id(destination: &str) -> crate::chat::visual::VisualId {
+    crate::chat::visual::VisualId::of(("file-thumbnail", destination))
+}
+
 pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut prose = Vec::new();
@@ -19,7 +24,7 @@ pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
                 parts.push(Part::Rich(std::mem::take(&mut prose).into()));
             }
             parts.push(Part::File {
-                id: crate::chat::visual::VisualId::of(("file-thumbnail", &destination)),
+                id: preview_id(&destination),
                 destination,
                 blocks: vec![block].into(),
             });
@@ -32,6 +37,34 @@ pub(super) fn split(blocks: Vec<Block>, remaining: &mut usize) -> Vec<Part> {
         parts.push(Part::Rich(prose.into()));
     }
     parts
+}
+
+/// A card's label without its link.
+pub(crate) fn unlinked(blocks: &[Block]) -> Vec<Block> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let Block::Paragraph {
+                kind,
+                indent,
+                content,
+            } = block
+            else {
+                return None;
+            };
+            let mut content = content.clone();
+            for part in &mut content {
+                if let Inline::Text(_, style) = part {
+                    style.link = None;
+                }
+            }
+            Some(Block::Paragraph {
+                kind: *kind,
+                indent: *indent,
+                content,
+            })
+        })
+        .collect()
 }
 
 fn destination(block: &Block) -> Option<&str> {

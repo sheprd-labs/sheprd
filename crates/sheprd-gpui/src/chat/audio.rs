@@ -55,12 +55,21 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    /// Only for a file on this computer.
     pub(super) fn visible(chats: &Chats, id: &str) -> Option<Self> {
+        Self::of(chats, id).filter(|owner| owner.target.is_local())
+    }
+
+    pub(super) fn of(chats: &Chats, id: &str) -> Option<Self> {
         let pane = chats.pane(id)?;
-        (chats.shown(id) && pane.target.is_local()).then(|| Self {
+        chats.shown(id).then(|| Self {
             target: pane.target.clone(),
             cursor: pane.session.since(),
         })
+    }
+
+    pub(super) fn pane_id(&self) -> &str {
+        &self.target.pane_id
     }
 
     pub(super) fn current(&self, chats: &Chats) -> bool {
@@ -148,6 +157,7 @@ impl SheprdWindow {
             return;
         };
         self.chats.audio = None;
+        self.chats.videos.stop();
         let controls = Arc::new(Controls::default());
         let worker = controls.clone();
         let (send, finished) = mpsc::sync_channel(1);

@@ -2572,8 +2572,9 @@ replacement history is not replayed.
 Embedded raster attachments use the transcript's image data and retain their
 captions. The observer never fetches image paths or URLs from message text.
 On desktop, clicking a local file card’s name, thumbnail, or **Open** button
-opens the file. Pictures stay in the chat viewer. Video cards keep their
-thumbnails and open in the system player. MP3 and 16-bit PCM WAV cards have
+opens the file. Pictures stay in the chat viewer. Videos show a frame of
+themselves with their length and size, as [the Library
+page](library.md#videos-in-chats) explains, and play in the chat on macOS. MP3 and 16-bit PCM WAV cards have
 Play and Pause controls. Starting another track or leaving the chat stops
 playback. **Open externally** sends the file to the system’s default app.
 For pictures sent directly in the transcript, Sheprd writes a private copy.

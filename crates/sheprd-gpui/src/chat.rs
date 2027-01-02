@@ -96,6 +96,7 @@ pub(crate) mod turns;
 mod updates;
 mod upload;
 mod user_text_file;
+pub(crate) mod video;
 pub(crate) mod view;
 pub(crate) mod visual;
 pub(crate) mod widgets;

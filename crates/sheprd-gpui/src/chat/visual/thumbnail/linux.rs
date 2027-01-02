@@ -1,7 +1,9 @@
 //! Off-thread PDF and video thumbnail generation on Linux via bounded host
 //! tools (`pdftoppm`/`gs` for PDFs, capped `ffmpeg` for videos).
 
-use super::{Error, Kind, MAX_BYTES, MAX_SIDE, TIMEOUT, kind, read, read_bounded_bytes, wait};
+use super::{
+    Error, Kind, MAX_BYTES, MAX_SIDE, TIMEOUT, VIDEO_SIDE, kind, read, read_bounded_bytes, wait,
+};
 use crate::chat::visual;
 use std::{
     ffi::OsString,
@@ -14,7 +16,7 @@ use std::{
 pub(super) mod container;
 use container::VideoInspection;
 
-const FFMPEG_SCALE: &str = "scale='min(256,iw)':'min(256,ih)':force_original_aspect_ratio=decrease";
+const FFMPEG_SCALE: &str = "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease";
 /// Single-allocation cap for `ffmpeg` (`128 MiB`, matching `visual::MAX_DECODE_BYTES`).
 const FFMPEG_MAX_ALLOC: &str = "134217728";
 /// Decoded pixel cap for `ffmpeg` (`8192 × 8192`, matching `visual::MAX_IMAGE_SIDE²`).
@@ -251,7 +253,12 @@ pub(super) fn run_command(spec: &CommandSpec, deadline: Instant) -> Attempt {
     let output = if spec.resize_output {
         read_resized(&spec.output)
     } else {
-        read(&spec.output)
+        let side = if spec.program == "ffmpeg" {
+            VIDEO_SIDE
+        } else {
+            MAX_SIDE
+        };
+        read(&spec.output, side)
     };
     match output {
         Ok(bytes) => Attempt::Produced(bytes),

@@ -17,6 +17,7 @@ mod purge;
 mod rail;
 pub(crate) mod sample;
 pub(crate) mod service;
+pub(crate) mod video;
 mod view;
 mod viewer;
 
