@@ -70,10 +70,11 @@ them. Check the workspace for effects of an interrupted tool first.
 The daemon keeps SQLite in WAL mode with asynchronous commits
 (`synchronous=NORMAL`). It requests a passive checkpoint when it creates
 a Lumen chat and when the chat enters an approval wait. Ordinary turns
-and streamed text do not trigger these checkpoints. After an unexpected
-reboot, the daemon also checks the turn journal for interrupted work in
-chats still listed as idle. Recovered prompts stay held for review. A
-power cut can still lose recent changes.
+and streamed text do not trigger these checkpoints. After a reboot the
+daemon checks the turn journal for chats marked as crashed, including
+workers that stopped before the daemon. After unexpected shutdowns it
+also checks chats listed as idle. Recovered prompts stay held for review.
+A power cut can still lose recent changes.
 
 To test on Linux, run `python3 scripts/test-moltis-reboot.py
 target/debug/sheprd-acp`. The test changes boot identity in a private

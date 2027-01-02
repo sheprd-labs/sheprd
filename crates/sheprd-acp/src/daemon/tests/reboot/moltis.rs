@@ -283,7 +283,7 @@ fn thread_record_bridges_a_missing_daemon_session_without_crossing_folders() {
 }
 
 #[test]
-fn unexpected_reboot_reconciles_an_idle_index_with_the_native_turn_journal() {
+fn reboot_reconciles_idle_and_crashed_chats_with_the_native_turn_journal() {
     use sheprd_daemon::protocol::CommandId;
 
     let idle = || {
@@ -292,14 +292,20 @@ fn unexpected_reboot_reconciles_an_idle_index_with_the_native_turn_journal() {
         chat
     };
     let active = idle();
+    let mut crashed = idle();
+    crashed.run_state = RunState::Crashed;
     let quiet = idle();
+    let mut quiet_crash = idle();
+    quiet_crash.run_state = RunState::Crashed;
     let invalid = idle();
     let blocked = saved(RunState::Blocked);
     let mut disabled = idle();
     disabled.auto_continue = false;
     let (tmp, paths, launcher) = seeded(&[
         active.clone(),
+        crashed.clone(),
         quiet,
+        quiet_crash,
         invalid.clone(),
         blocked.clone(),
         disabled.clone(),
@@ -307,7 +313,7 @@ fn unexpected_reboot_reconciles_an_idle_index_with_the_native_turn_journal() {
     let dir = tmp.path().join("threads");
     std::fs::create_dir(&dir).unwrap();
     let journal = |chat: &ChatRecord| dir.join(format!("{}.turns", chat.thread_id));
-    for chat in [&active, &blocked, &disabled] {
+    for chat in [&active, &crashed, &blocked, &disabled] {
         let data = serde_json::json!({
             "thread": chat.thread_id,
             "version": 1,
@@ -331,12 +337,48 @@ fn unexpected_reboot_reconciles_an_idle_index_with_the_native_turn_journal() {
             ..fast_revival_config()
         },
     );
-    assert_eq!(launcher.spawn_count(), 1);
-    assert_eq!(
-        launcher.spawns.lock().unwrap()[0].resume_session_id,
-        active.session_id
-    );
-    let state = launcher.worker_state(&active.endpoint_id).unwrap();
-    assert!(state.received_commands.lock().unwrap().is_empty());
+    assert_eq!(launcher.spawn_count(), 2);
+    for chat in [active, crashed] {
+        let state = launcher.worker_state(&chat.endpoint_id).unwrap();
+        assert!(state.received_commands.lock().unwrap().is_empty());
+        assert!(launcher.spawns.lock().unwrap().iter().any(|spec| {
+            spec.thread_id == chat.thread_id && spec.resume_session_id == chat.session_id
+        }));
+    }
+    daemon.shutdown(ShutdownKind::Graceful);
+}
+
+#[test]
+fn observer_start_failure_leaves_the_original_record_retryable() {
+    let mut chat = saved(RunState::Idle);
+    chat.auto_continue = false;
+    let (_temp, paths, launcher) = seeded(std::slice::from_ref(&chat));
+    let daemon = recover(&paths, &launcher, "boot-new");
+    let shared = &daemon.shared;
+    let id = chat.thread_id;
+    let record = || shared.lock_state().store.get_chat(&id).unwrap().unwrap();
+    let before = record();
+    let fail_start = || {
+        let _guard = shared.claim_chat_launch(id);
+        let result = shared.wake_chat_with_observer(before.clone(), |_| {
+            Err(Error::Io(std::io::Error::other("observer unavailable")))
+        });
+        assert!(result.is_err());
+        assert!(!shared.lock_state().chats.contains_key(&id));
+        assert_eq!(record(), before);
+    };
+    fail_start();
+    assert_eq!(launcher.stop_call_count(), 1);
+
+    // A retry may instead find an existing worker. Losing its observer
+    // must only detach this connection, leaving the worker available.
+    let spec = launcher.spawns.lock().unwrap()[0].clone();
+    let existing = launcher.spawn(&spec).unwrap();
+    fail_start();
+    assert_eq!(launcher.stop_call_count(), 1);
+    assert!(shared.op_wake_chat(id).is_ok());
+    assert_eq!(launcher.spawn_count(), 2);
+    assert_eq!(record().worker_pid, existing.pid);
+    assert!(shared.lock_state().chats.contains_key(&id));
     daemon.shutdown(ShutdownKind::Graceful);
 }

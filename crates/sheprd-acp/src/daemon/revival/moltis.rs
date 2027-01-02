@@ -8,14 +8,16 @@ use sheprd_daemon::protocol::{ChatRecord, RunState, ShutdownKind};
 use super::{INTERRUPTED_APPROVAL_NOTICE, RevivalConfig, SharedDaemon, now_unix_ms};
 
 // An unexpected reboot can roll SQLite back to Idle while the thread's
-// atomic journal already contains the interrupted turn. Read only a hint
-// outside the daemon lock. The worker validates and restores held rows.
-fn pending_after_power_loss(daemon: &SharedDaemon, record: &ChatRecord) -> bool {
-    if daemon.previous_shutdown_kind != ShutdownKind::Unexpected
-        || record.last_boot_id.as_ref() == Some(&daemon.boot_id)
-        || record.run_state != RunState::Idle
-    {
+// atomic journal already contains the interrupted turn. If the worker
+// stopped first, the daemon may have persisted Crashed even on clean exit.
+fn pending_after_reboot(daemon: &SharedDaemon, record: &ChatRecord) -> bool {
+    if record.last_boot_id.as_ref() == Some(&daemon.boot_id) {
         return false;
+    }
+    match record.run_state {
+        RunState::Crashed => {}
+        RunState::Idle if daemon.previous_shutdown_kind == ShutdownKind::Unexpected => {}
+        _ => return false,
     }
     daemon
         .threads_dir
@@ -54,7 +56,7 @@ pub(super) fn restore_locked(
         && record.auto_continue
         && config.auto_continue_on_reboot
         && !daemon.is_shutting_down()
-        && (interrupted || pending_after_power_loss(daemon, &record))
+        && (interrupted || pending_after_reboot(daemon, &record))
         && crate::daemon::chat::identity::recover(&mut record, daemon.threads_dir.as_deref())
             .is_ok()
         && record.session_id.is_some();
