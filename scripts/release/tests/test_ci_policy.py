@@ -403,6 +403,8 @@ class CiPolicy(unittest.TestCase):
                         save += " && matrix.features == 'default'"
                         self.assertNotIn("key: checks-${{ matrix.features }}", job)
                         self.assertNotIn("key: ${{ matrix.runner }}-${{ matrix.features }}", job)
+                    if name == "windows":
+                        save += " && matrix.shard == 1"
                     self.assertIn("save-if: ${{ " + save + " }}", job)
         # Keep runners a fixed hosted set; never accept a PR-controlled label.
         # Members' macOS jobs may move to our own Macs through
@@ -441,15 +443,21 @@ class CiPolicy(unittest.TestCase):
         self.assertIn("    runs-on: ${{ matrix.runner }}\n", windows)
         self.assertIn("        task: [check, lint]\n", windows)
         self.assertIn("matrix.task == 'lint' && '-lint' || ''", windows)
-        for step in ("Install cargo-nextest", "Check the Moonframe layout"):
-            self.assertIn(f"- name: {step}\n        if: matrix.task == 'check'\n", windows)
+        self.assertIn("- name: Install cargo-nextest\n        if: matrix.task == 'check'\n", windows)
+        self.assertIn("- name: Check the Moonframe layout\n"
+                      "        if: matrix.task == 'check' && matrix.shard == 1\n", windows)
+        # Every share of the tests runs, and lint runs once per feature set.
+        self.assertIn("        shard: [1, 2, 3]\n        exclude:\n"
+                      "          - task: lint\n            shard: 2\n"
+                      "          - task: lint\n            shard: 3\n", windows)
+        self.assertIn("matrix.task == 'check' && format(', {0}/3', matrix.shard)", windows)
         legs = {"cargo clippy --locked {} --all-targets --all-features -- -D warnings": "all",
                 "cargo clippy --locked {} --all-targets --no-default-features -- -D warnings": "default"}
         runner = (ROOT / ".cargo/ci-tests.sh").read_text()
         for command in ('args=(--locked "${scope[@]}")',
                         'if [[ ${FEATURES:?} == all ]]; then\n    args+=(--all-features)\nfi',
                         'nextest=(cargo nextest run --profile ci)\n'
-                        'if [[ $SCOPE != --workspace ]]; then nextest+=(--no-tests=pass); fi\n'
+                        'if [[ $SCOPE != --workspace ]]; then nextest+=(--no-tests=pass); fi\n',
                         'env "$runner_var=./$runner" "${nextest[@]}" "${args[@]}"',
                         'cargo test --doc "${args[@]}"'):
             self.assertIn(command, runner)
@@ -460,14 +468,15 @@ class CiPolicy(unittest.TestCase):
         self.assertIn("      SCOPE: ${{ needs.commits.outputs.cargo_scope }}\n", JOBS["checks"])
         for name in ("checks", "windows"):
             self.assertIn("        features: [default, all]\n", JOBS[name])
-            self.assertIn("${{ matrix.features }})\n", re.search(r"^    name: .+\n", JOBS[name], re.M)[0])
+            self.assertIn("${{ matrix.features }}", re.search(r"^    name: .+\n", JOBS[name], re.M)[0])
             self.assertIn("-default\n          save-if:", JOBS[name])
             test_step = ("        if: env.SCOPE != ''\n" if name == "checks" else
                          "        if: matrix.task == 'check'\n")
             test_step += ("        shell: bash\n        env:\n"
                           "          FEATURES: ${{ matrix.features }}\n")
             if name == "windows":
-                test_step += "          SCOPE: --workspace\n"
+                test_step += ("          SCOPE: --workspace\n"
+                              "          PARTITION: ${{ matrix.shard }}/3\n")
             self.assertEqual(JOBS[name].count(test_step + "        run: bash .cargo/ci-tests.sh\n"), 1)
             for command, leg in legs.items():
                 if name == "windows":
@@ -476,6 +485,37 @@ class CiPolicy(unittest.TestCase):
                 else:
                     line = scoped.format(leg=leg, command=command.format('"${scope[@]}"'))
                 self.assertIn(line, JOBS[name])
+
+    def test_shards_cover_every_test_and_run_doctests_once(self):
+        def commands(partition):
+            with tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                (root / ".cargo").mkdir()
+                (root / "bin").mkdir()
+                for tool, body in (("rustc", "echo x86_64-unknown-linux-gnu"),
+                                   ("cargo", 'echo "$*" >> "$LOG"')):
+                    path = root / "bin" / tool
+                    path.write_text(f"#!/bin/sh\n{body}\n")
+                    path.chmod(0o755)
+                env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LOG": str(root / "log"),
+                       "SCOPE": "--workspace", "FEATURES": "all"}
+                if partition:
+                    env["PARTITION"] = partition
+                subprocess.run(["bash", ROOT / ".cargo/ci-tests.sh"], cwd=root, env=env,
+                               check=True, stdout=subprocess.DEVNULL)
+                return (root / "log").read_text().splitlines()
+
+        nextest = "nextest run --profile ci{} --locked --workspace --all-features"
+        doctests = "test --doc --locked --workspace --all-features"
+        self.assertEqual(commands(None), [nextest.format(""), doctests])
+        self.assertEqual(commands("1/3"), [nextest.format(" --partition slice:1/3"), doctests])
+        for shard in ("2/3", "3/3"):
+            self.assertEqual(commands(shard), [nextest.format(f" --partition slice:{shard}")])
+
+    def test_main_only_jobs_leave_the_cache_budget_to_pull_requests(self):
+        self.assertNotIn("Swatinem/rust-cache@", JOBS["build"])
+        self.assertRegex(JOBS["windows-native"],
+                         r"Swatinem/rust-cache@.+\n        if: matrix\.task == 'GUI'\n")
 
     def test_windows_signer_test_targets_the_updater_and_requires_a_match(self):
         native = JOBS["windows-native"]
