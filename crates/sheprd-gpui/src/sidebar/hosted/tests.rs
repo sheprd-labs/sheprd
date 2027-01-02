@@ -215,6 +215,11 @@ fn each_row_names_its_device(cx: &mut TestAppContext) {
     assert_eq!(device["workspaces"][0]["endpoint"], crate::endpoint::LOCAL);
     assert_eq!(state.main["agents"][0]["endpoint"], crate::endpoint::LOCAL);
     assert!(state.main["build"]["worktree"].is_boolean());
+    // What the layout's build strip shows by, so it must agree with the flag.
+    assert_eq!(
+        state.main["build"]["height"].as_f64() > Some(0.),
+        state.main["build"]["worktree"] == true
+    );
 }
 
 #[gpui::test]

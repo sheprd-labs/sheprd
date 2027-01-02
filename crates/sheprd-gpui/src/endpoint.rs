@@ -632,7 +632,7 @@ impl SheprdWindow {
         self.reset_selected(cx);
     }
 
-    pub(super) fn reset_selected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset_selected(&mut self, cx: &mut Context<Self>) {
         self.cancel_recent_navigation();
         if let Some(transfer) = &self.file_transfer {
             transfer.cancel();
@@ -660,7 +660,7 @@ impl SheprdWindow {
         self.selection = None;
         self.terminal_mouse = None;
         self.pressed_terminal_link = None;
-        self.flash = None;
+        self.flash.take_if(|(flash, _)| !flash.of_launch);
         self.local_error = None;
         self.last_queued_options = None;
         self.sent_focus = None;

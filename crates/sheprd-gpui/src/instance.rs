@@ -39,7 +39,7 @@ pub(crate) fn is_secondary() -> bool {
 
 /// Whether `args` ask for another app beside a running one rather than
 /// bringing that one forward, which only Linux and Windows launches do.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(feature = "moonframe", windows, target_os = "linux", test))]
 pub(crate) fn wants_new(args: &[std::ffi::OsString]) -> bool {
     args.iter().any(|arg| arg == NEW_INSTANCE)
 }
@@ -72,33 +72,43 @@ fn without_flag(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> 
 pub(crate) fn relaunch_for_moonframe(
     args: &[std::ffi::OsString],
 ) -> Option<std::process::ExitCode> {
-    let rest = without_flag(args)?;
+    Some(relaunch(&without_flag(args)?, true))
+}
+
+/// Runs this app again with `args` in place of this process, or beside it
+/// where a process cannot be replaced, and returns its exit status. `new`
+/// says the launch asked for a secondary app.
+#[cfg(feature = "moonframe")]
+pub(crate) fn relaunch(args: &[std::ffi::OsString], new: bool) -> std::process::ExitCode {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
-            tracing::error!(%error, "Cannot find the app to start a second one");
-            return Some(std::process::ExitCode::FAILURE);
+            tracing::error!(%error, "Cannot find the app to start it again");
+            return std::process::ExitCode::FAILURE;
         }
     };
     let mut command = sheprd_client::new_command(exe);
-    command.args(rest).env(NEW_INSTANCE_ENV, "1");
+    command.args(args);
+    if new {
+        command.env(NEW_INSTANCE_ENV, "1");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         let error = command.exec();
-        tracing::error!(%error, "Cannot start a second app");
-        Some(std::process::ExitCode::FAILURE)
+        tracing::error!(%error, "Cannot start the app again");
+        std::process::ExitCode::FAILURE
     }
     #[cfg(not(unix))]
     match command.status() {
-        Ok(status) => Some(std::process::ExitCode::from(
+        Ok(status) => std::process::ExitCode::from(
             status
                 .code()
                 .map_or(1, |code| u8::try_from(code).unwrap_or(1)),
-        )),
+        ),
         Err(error) => {
-            tracing::error!(%error, "Cannot start a second app");
-            Some(std::process::ExitCode::FAILURE)
+            tracing::error!(%error, "Cannot start the app again");
+            std::process::ExitCode::FAILURE
         }
     }
 }
@@ -116,7 +126,7 @@ impl crate::SheprdWindow {
     pub(crate) fn note_secondary(&mut self, cx: &mut gpui::Context<Self>) {
         if is_secondary() {
             let notice = crate::i18n::fl!("window-secondary-notice");
-            self.show_flash(crate::window::Flash::hint(notice).sticky(), cx);
+            self.show_flash(crate::window::Flash::hint(notice).of_launch(), cx);
         }
     }
 }

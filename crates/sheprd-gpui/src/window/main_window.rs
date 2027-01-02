@@ -88,6 +88,14 @@ impl MainWindow {
         }
     }
 
+    /// The window that shows it.
+    pub(crate) fn handle(&self) -> AnyWindowHandle {
+        match self {
+            Self::Root(handle) => (*handle).into(),
+            Self::Hosted { handle, .. } => *handle,
+        }
+    }
+
     /// The main view, as `WindowHandle::entity` gives it.
     pub(crate) fn entity<C: AppContext>(&self, cx: &C) -> Result<Entity<SheprdWindow>> {
         match self {

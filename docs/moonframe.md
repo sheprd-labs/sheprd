@@ -1,35 +1,23 @@
 # Sheprd on Moonframe
 
-On macOS and Linux Sheprd opens in a window laid out by
-[Moonframe](https://moonframe.dev). On Windows it opens the classic window,
-until Moonframe keeps its files in the user's profile there (see
-[Windows](#windows)).
+Sheprd's main window is laid out by [Moonframe](https://moonframe.dev), on
+macOS, Linux and Windows. There is no other window to choose: every launch opens
+it, with `--session` or `--socket` and in the demo too. A link that starts
+Sheprd opens it as well.
 
-## Choosing a window
+An older `moonframe_window` under `[features]` and `sheprd --classic` are still
+accepted and do nothing. A configuration that set `moonframe_window = true`
+keeps the layout switcher that came with it.
 
-A plain launch follows **Settings > Labs > Moonframe window**
-(`moonframe_window` under `[features]` in your configuration), read as Sheprd
-starts. To keep the classic window, turn it off or set
-`moonframe_window = false`.
+## Coming from an older Sheprd
 
-For a single launch, use `sheprd --classic` for the classic window or
-`SHEPRD_MOONFRAME=1 sheprd` for Moonframe. On macOS, holding ⌥ Option during a
-normal launch opens the other window once. Launches with `--socket` or
-`--session`, and the demo, always open the classic window. On Linux and Windows, a link that
-starts Sheprd opens the window you keep.
-
-## Coming from the classic window
-
-Both windows read the same settings file (`~/.config/sheprd`, migrated
-automatically from `~/.config/herdr`), talk to the same daemon, and share
-Sheprd's own state: saved tabs and drafts, the sidebar's width, the device order,
-groups and what is folded. Three things are the Moonframe window's own:
-
-| What | On the first launch |
-| --- | --- |
-| Where the window is, in `~/.local/state/sheprd/window.json` | It opens where the classic window was. After that each window keeps its own place |
-| The rule between the workspaces and the agents | It starts where the classic window had it, until you drag it here. A double click shares the height evenly |
-| Windows opened with New Window | They come back beside the main one, as classic windows. The classic window's place stays first in its own file |
+The window reads the same settings file (`~/.config/sheprd`, migrated
+automatically from `~/.config/herdr`), talks to the same daemon, and uses the
+same saved tabs and drafts, sidebar width, device order, groups and folds. On
+its first launch it opens where the old window was
+(`~/.local/state/sheprd/window.json` from then on), with the rule between the
+workspaces and the agents where it was until you drag it. A double click on the
+rule shares the height evenly.
 
 Moonframe also keeps your copies of the layout's files in `~/.config/sheprd`,
 the layout written out to run in `~/.cache/sheprd`, and each mod's state in
@@ -41,23 +29,18 @@ the layout written out to run in `~/.cache/sheprd`, and each mod's state in
   names the problem in its corner.
 - A mod that fails shows its problem in its own place, and the rest works.
 - A `main.luau` or component of yours that keeps the whole window from being
-  drawn opens the classic window instead, which says so. Sheprd checks this
-  before the window opens, only when you have such a copy, with
-  `sheprd --check`; that takes about half a second.
+  drawn is left out, with your other copies: Sheprd opens its own layout and
+  says so. It checks this before the window opens, only when you have such a
+  copy, with `sheprd --check`; that takes about half a second.
 
-`sheprd --classic` opens a window that reads none of these files, whatever
-state they are in.
+`sheprd --no-user` opens the window without any of your copies, whatever state
+they are in. That launch does not keep the window's place.
 
 ## Windows
 
-Moonframe finds its folders through `HOME` or the XDG variables, which Windows
-does not set for the apps it starts. Without them it uses a new temporary folder
-each time, so your copies are not read, and the window's place and mods' state
-are lost when Sheprd quits. Setting the variables from Sheprd is no way around
-it: every terminal and tool it starts would inherit them and look for its own
-files elsewhere. Moonframe has to take the folders from the app. Until then
-`moonframe_window` is off by default on Windows, and turning it on works with
-those limits.
+Moonframe finds its folders through `HOME` or the XDG variables, and on Windows,
+which sets neither for the apps it starts, through `USERPROFILE`: your copies are
+in `%USERPROFILE%\.config\sheprd`.
 
 ## Builds
 
@@ -66,14 +49,12 @@ those limits.
 | Default (`just run`, releases) | Compiled in, written to `~/.cache/sheprd/app/<hash>` to run | Your copies in `~/.config/sheprd` |
 | `moonframe-studio` (`just run-moonframe`) | Read from `crates/sheprd-gpui/moonframe/app`, reloaded on save | The checkout's files |
 
-Both windows show the same stock controls. **Settings > Labs > Moonframe tools**
+**Settings > Labs > Moonframe tools**
 adds the layout editor button, worktree details toggle, and chat turn timeline
-to the Moonframe window (`moonframe_tools = true` under `[features]`).
+to the window (`moonframe_tools = true` under `[features]`).
 **Settings > Labs > Moonframe layouts** shows the top-right layout switcher and
 allows custom split-tree layouts and merged cross-host spaces
-(`moonframe_layouts` under `[features]`). It is off by default, so the window
-looks as the classic one does, and on in a configuration that sets
-`moonframe_window = true` without it.
+(`moonframe_layouts` under `[features]`). It is off by default.
 Hosts stay separate until `[sidebar] merge_hosts` or **Host grouping**, in
 the menu under the left pane's **Workspaces** title, joins them. The Developer menu and Inspect Element are available in Moonframe
 with either setting.
@@ -360,28 +341,46 @@ window's root view.
 The window reopens where it was and as large, as Moonframe keeps it
 (`window = { remember = false }` in `app/main.luau` turns that off).
 
-New Window opens a Classic window. Moonframe currently hosts one main window.
+## More than one window
+
+New Window, a tab torn off, `sheprd window new` and the windows brought back
+at launch each open another Moonframe window (`luau_window/windows.rs`). It has
+its own main view, connection and copy of the layout, and starts from the
+layout the front window shows. Layouts and mods need nothing for this:
+`app.sheprd` and the state beside it are what their own window shows, and a
+message to `provider:sheprd` acts in the window it came from.
+
+Moonframe numbers its windows. `Windows` keeps each one's main view by that
+number, `Feed` publishes to it alone (`Handle::publish_json_to`), and `Lines`
+hands a mod's action to the window its message names (`Origin::window`). A
+provider that keeps something per window does the same, as `sheprd_details`
+does with the folder being browsed; `sheprd_layouts` and `material` are the
+same for all.
+
+Only the first window keeps its mods' state for the next launch. The places of
+the others are in Sheprd's own `window-state.json`, and as many come back.
+
+A build without the `moonframe` feature draws its windows by `SheprdWindow`
+itself.
 
 ## Measuring
 
 Compare release builds: a debug window shows a yellow `dev build` strip, and
-runs several times slower. GPUI times every frame in either window, so the same
-line reads both:
+runs several times slower. GPUI times every frame:
 
 ```sh
-SHEPRD_MOONFRAME=1 GPUI_MEASUREMENTS=1 RUST_LOG=moonframe::perf=debug target/release/sheprd
-GPUI_MEASUREMENTS=1 target/release/sheprd --classic
+GPUI_MEASUREMENTS=1 RUST_LOG=moonframe::perf=debug target/release/sheprd
 ```
 
 `frame duration` is one frame's draw and present. `moonframe::perf` adds what
 each publish and message ran. Machine load moves these a lot, so alternate the
-two windows and compare medians.
+two builds you compare and take medians.
 
 `just bench-moonframe /path/to/herdr` does that for you: it builds the app,
-runs each window in turn on a private daemon with 14 linked worktrees, through idle,
+runs it on a private daemon with 14 linked worktrees, through idle,
 terminal output, agents changing state, and focusing each workspace, and
 prints the medians of three rounds. It opens windows, so it needs a desktop.
-`scripts/bench_frames.py` takes other commands (`NAME=BINARY ARGS...`), round
+`scripts/bench_frames.py` compares several builds (`NAME=BINARY ARGS...`), round
 counts, and `--json`.
 
 For terminal stalls, use `scripts/bench_terminal.py` in a Sheprd internal
@@ -399,12 +398,12 @@ python3 scripts/bench_terminal.py --app /path/to/sheprd --herdr /path/to/herdr \
 The helper can be compiled on the host. It requires macOS, Accessibility,
 and screen point `(700, 450)` inside the terminal. Each fresh private daemon
 has 14 linked worktrees; no personal sessions are used. The harness focuses
-and sizes the app to 1000×650, checks it is active, and alternates classic
-and Moonframe over three rounds. It measures idle, steady output, heavy
+and sizes the app to 1000×650, checks it is active, and runs three
+rounds. It measures idle, steady output, heavy
 output, and native scrolling through 3,000 lines, with two seconds of warmup
 and 12 seconds measured per phase. `--scroll-only` or `--steady-only` narrows
 the workload; `--output-only` measures steady and heavy output together.
-`--modes moonframe` isolates one mode when comparing binaries.
+To compare binaries, run it once for each with its own `--results`.
 
 Keep the VM tab visible and the guest unobscured by permission dialogs;
 a hidden virtual display can stop delivering frame callbacks even when the

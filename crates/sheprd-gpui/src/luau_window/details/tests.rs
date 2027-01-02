@@ -198,7 +198,7 @@ fn reveal_paths_stay_inside_the_focused_folder() -> anyhow::Result<()> {
 
 #[test]
 fn another_focused_folder_is_read_at_once_and_an_unchanged_one_every_refresh() {
-    let mut details = Details::default();
+    let mut details = Browsed::default();
     let start = Instant::now();
     let alpha = Some("/alpha".to_owned());
     assert!(details.due(alpha.clone(), start));

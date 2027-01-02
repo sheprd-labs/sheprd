@@ -26,7 +26,10 @@ fn the_stock_mods_mount_classic_controls_and_only_opt_in_to_the_editor() {
             Data::map([
                 ("sidebar_title_height", 32_f64.into()),
                 ("moonframe_tools", tools.into()),
-                ("build", Data::map([("worktree", true.into())])),
+                (
+                    "build",
+                    Data::map([("height", 22_f64.into()), ("worktree", true.into())]),
+                ),
             ]),
         );
         workspace.flush();

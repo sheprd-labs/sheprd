@@ -9,7 +9,7 @@ default:
 # the helpers the app finds beside itself (`sheprd-acp`, `sheprd-automate`) too.
 run-moonframe *args:
     cargo build --locked --release -p sheprd-acp -p sheprd-automate --target-dir target/moonframe
-    SHEPRD_MOONFRAME=1 cargo run --locked --release -p sheprd-gpui --features moonframe-studio --target-dir target/moonframe -- {{args}}
+    cargo run --locked --release -p sheprd-gpui --features moonframe-studio --target-dir target/moonframe -- {{args}}
 
 # In your own settings, the unfinished layouts too; undo with
 # `sheprd config unset window_layouts`. The names are read from the shell, so a
@@ -29,7 +29,7 @@ run-moondata *args:
     #!/usr/bin/env bash
     set -euo pipefail
     MOONFRAME_ROOT=$(python3 -I -B crates/sheprd-gpui/moonframe/moonframe_root.py)
-    export MOONFRAME_ROOT SHEPRD_MOONFRAME=1
+    export MOONFRAME_ROOT
     cargo build --locked -p sheprd-acp -p sheprd-automate
     exec cargo run --locked -p sheprd-gpui --features moondata -- {{args}}
 
@@ -142,13 +142,13 @@ test-perf budget="30":
     cargo build --locked --release -p sheprd-gpui --features integration-test
     HERDR_PERF_P95_MS="{{budget}}" target/release/sheprd --performance-test
 
-# Frame times and CPU of the release build's classic and Moonframe windows on
-# one workload, each on a private daemon started from `herdr`, as the median of
+# Frame times and CPU of the release build's window on one workload, on a
+# private daemon started from `herdr`, as the median of
 # `rounds`; opens windows, so it needs a desktop. `scripts/bench_frames.py
 # --help` for more.
 bench-moonframe herdr rounds="3":
     cargo build --locked --release -p sheprd-gpui
-    scripts/bench_frames.py --herdr "{{herdr}}" --rounds "{{rounds}}" "classic=target/release/sheprd --classic" "moonframe=/usr/bin/env SHEPRD_MOONFRAME=1 target/release/sheprd"
+    scripts/bench_frames.py --herdr "{{herdr}}" --rounds "{{rounds}}" "sheprd=target/release/sheprd"
 
 # Compare UI variants written as GPUI code in `file` (the built-in demo when
 # empty) in a native window. "Send to agent" types the notes into the calling

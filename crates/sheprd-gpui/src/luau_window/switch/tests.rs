@@ -95,3 +95,11 @@ fn a_check_that_never_ends_holds_the_launch_no_longer_than_its_wait() {
     assert_eq!(stuck, None);
     assert!(asked.elapsed() < Duration::from_secs(20));
 }
+
+#[test]
+fn only_a_launch_without_the_copies_names_them() {
+    assert_eq!(left_out(&[]), None);
+    assert_eq!(left_out(&["--new-instance".into()]), None);
+    // Already without them: never checked or started again.
+    assert!(relaunch_without_copies(&[NO_USER.into()]).is_none());
+}

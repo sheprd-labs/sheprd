@@ -1,5 +1,4 @@
-use crate::luau_window::{Action, Bridge, Data, Feed, Menu, action};
-use async_channel::bounded;
+use crate::luau_window::{Action, Data, Feed, Menu, action};
 
 fn data(value: &serde_json::Value) -> Data {
     match value {
@@ -101,26 +100,10 @@ fn a_message_asking_for_nothing_known_is_no_action() {
 }
 
 #[test]
-fn a_full_queue_drops_an_action_without_blocking() {
-    let (actions, received) = bounded(1);
-    let bridge = Bridge {
-        actions,
-        feed: Feed::default(),
-    };
-    let message = || Data::map([("command", "x".into())]);
-    for _ in 0..3 {
-        if let Some(action) = action(&message()) {
-            let _ = bridge.actions.try_send(action);
-        }
-    }
-    assert_eq!(received.len(), 1);
-}
-
-#[test]
 fn state_a_provider_not_started_yet_is_offered_again() {
     let feed = Feed::default();
     let mut last = None;
-    assert!(!feed.offer(&mut last, serde_json::json!({ "a": 1 })));
+    assert!(!feed.offer(0, &mut last, serde_json::json!({ "a": 1 })));
     assert_eq!(last, None);
 }
 
@@ -129,7 +112,7 @@ fn state_already_published_is_not_published_again() {
     let feed = Feed::default();
     let state = serde_json::json!({ "a": 1 });
     let mut last = Some(state.clone());
-    assert!(feed.offer(&mut last, state.clone()));
+    assert!(feed.offer(0, &mut last, state.clone()));
     assert_eq!(last, Some(state));
 }
 
@@ -190,43 +173,56 @@ fn a_dropped_row_and_a_dragged_edge_become_their_actions() {
 }
 
 #[test]
-fn a_plain_launch_opens_the_luau_window_and_commands_stay_the_apps() {
-    let args = |list: &[&str]| -> Vec<std::ffi::OsString> { list.iter().map(Into::into).collect() };
-    let kept = || true;
-    assert!(super::wanted(&args(&[]), kept));
-    assert!(super::wanted(&args(&["--check"]), kept));
-    assert!(!super::wanted(&args(&["--classic"]), kept));
-    assert!(super::wanted(&args(&["--new-instance"]), kept));
-    assert!(!super::wanted(&args(&["--new-instance"]), || false));
-    assert!(!super::wanted(
-        &args(&["--classic", "--new-instance"]),
-        kept
+fn every_launch_of_the_app_opens_the_luau_window_on_its_target() {
+    use sheprd_client::ConnectTarget;
+    let opens = |list: &[&str]| {
+        super::opens(
+            &list
+                .iter()
+                .map(Into::into)
+                .collect::<Vec<std::ffi::OsString>>(),
+        )
+    };
+    for local in [
+        &[][..],
+        &["--check"],
+        &["--new-instance"],
+        &["--no-user"],
+        // Does nothing any more, and must not keep the app from opening.
+        &["--classic"],
+        &["--classic", "--new-instance"],
+    ] {
+        assert!(
+            matches!(opens(local), Some(ConnectTarget::Local)),
+            "{local:?}"
+        );
+    }
+    assert!(matches!(
+        opens(&["--session", "work"]),
+        Some(ConnectTarget::Session { name, development: false }) if name == "work"
     ));
-    assert!(!super::wanted(&args(&["browser", "open", "x.html"]), kept));
-    assert!(!super::wanted(&args(&["--socket", "/tmp/c.sock"]), kept));
-    assert!(!super::wanted(&args(&["--session", "work"]), kept));
+    assert!(matches!(
+        opens(&["--socket", "/tmp/c.sock", "--no-user"]),
+        Some(ConnectTarget::Socket(path)) if path == std::path::Path::new("/tmp/c.sock")
+    ));
+    // Commands, links, help and usage errors are the app's to answer.
+    for other in [
+        &["browser", "open", "x.html"][..],
+        &["--help"],
+        &["--build-info"],
+        &["--session"],
+        &["--nope"],
+    ] {
+        assert!(opens(other).is_none(), "{other:?}");
+    }
 }
 
+#[cfg(unix)]
 #[test]
-fn the_setting_chooses_only_for_a_plain_launch() {
-    let args = |list: &[&str]| -> Vec<std::ffi::OsString> { list.iter().map(Into::into).collect() };
-    assert!(!super::wanted(&args(&[]), || false));
-    // `--check` loads the layout without a window, whichever one the user keeps.
-    assert!(super::wanted(&args(&["--check"]), || false));
-}
-
-#[test]
-fn option_at_launch_opens_the_other_window() {
-    assert!(super::choose(true, false, false));
-    assert!(!super::choose(true, false, true));
-    assert!(!super::choose(false, false, false));
-    assert!(super::choose(false, false, true));
-}
-
-#[test]
-fn the_demo_opens_the_classic_window_whichever_one_the_user_keeps() {
-    assert!(!super::choose(true, true, false));
-    assert!(!super::choose(false, true, false));
+fn an_argument_that_is_not_text_stays_the_apps() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let path = std::ffi::OsString::from_vec(b"/tmp/\xff.sock".to_vec());
+    assert!(super::opens(&["--socket".into(), path]).is_none());
 }
 
 #[test]

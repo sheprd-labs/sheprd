@@ -16,7 +16,7 @@ that only uses shared places and data runs in both.
   Go Back, per-plugin settings, `mod new/link/test/index`, and a skill that
   teaches agents to write one. See Moonframe's `docs/plugins.md`.
 - Sheprd's own [mods](mods.md) (`@sheprd/ui`, `gpui-mods/`) are a second,
-  smaller Luau API with fixed places. They also draw in the classic window.
+  smaller Luau API with fixed places.
 - **Settings > Plugins** is taken by the values Herdr's plugins report.
 
 ## Decisions
@@ -25,7 +25,7 @@ that only uses shared places and data runs in both.
 | --- | --- |
 | Format | Moonframe packages, unchanged. No Sheprd manifest. |
 | Existing mods | Legacy: they keep loading as they do, with no new places or elements. The skill teaches plugins once phase 3 ships. |
-| Window | The Moonframe window only. The classic window is being demoted, and says in Settings that it has no plugins. |
+| Window | The Moonframe window, the only one there is. |
 | Access to Sheprd | Asked for by permission, as for chats in Simple. Off unless the user agreed. |
 | Shell | `main.luau` stays Sheprd's, so a broken plugin cannot take away the way to turn it off. |
 | Shared code | Install, consent, list, updates, and permission questions stay in Moonframe. Only UI-free rules a second app needs move to Moonkit. |
@@ -70,7 +70,7 @@ too. Taking the place of a Sheprd mod must be asked about at install as well.
 1. **Moonframe update.** Pin a revision with plugins; no change for users.
    `0607acf` compiles with no source change, and `sheprd --check` loads a linked
    package's `worktrees` mod in place of Sheprd's. `flake.nix`'s `moonframeHash`
-   moves with it, and both windows need native QA. Moonkit follows the branch
+   moves with it, and the window needs native QA. Moonkit follows the branch
    Moonframe does, and Moonframe's use of `sheprd-chat-protocol` is patched to
    this checkout, so the app holds one copy of each.
 2. **Host permissions.** Moonframe: host-declared permissions. Sheprd: enforce
@@ -93,6 +93,6 @@ too. Taking the place of a Sheprd mod must be asked about at install as well.
 - A plugin that fails shows its error in its own place. Moonframe already uses
   Sheprd's part when a replacement does not load; one that loads but fails to
   draw needs the same, plus a button there to turn it off.
-- `sheprd --classic` opens a window that loads no plugins.
+- `sheprd --no-user` opens a window without the user's folder, so without plugins.
 - Plugins from an address, unlike reviewed ones, always ask first.
 - Agents cannot install from elsewhere or answer a permission question.

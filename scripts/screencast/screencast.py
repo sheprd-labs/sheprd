@@ -2,7 +2,7 @@
 """Record a narrated, captioned screencast of one Sheprd feature in a virtual Mac.
 
   screencast.py FEATURE.json [--machine NAME] [--out DIR] [--langs en,fr,...]
-                [--window classic,moonframe]
+                [--window moonframe]
                 [--tts openai,elevenlabs,say] [--captions] [--skip-record]
 
 1. Speaks every segment in every language with each voice provider (`tts.py`:
@@ -61,8 +61,7 @@ APP = "~/Apps/Sheprd.app"  # where the machine keeps the build being recorded
 # rest is desktop). A video is recorded once per window asked for, so people
 # can pick the one they use. Rune is to come.
 WINDOWS = {
-    "classic": (["--args", "--classic"], 1.0),
-    "moonframe": (["--env", "SHEPRD_MOONFRAME=1"], 1.0),
+    "moonframe": ([], 1.0),
 }
 
 

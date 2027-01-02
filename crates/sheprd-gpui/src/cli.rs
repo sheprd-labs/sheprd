@@ -247,9 +247,9 @@ impl LaunchOptions {
                     }
                 }
                 Some("--dev") => development = true,
-                // Opens the classic window this once rather than the Luau
-                // one, which only a launch without arguments opens; it
-                // changes nothing else, so builds without that window take it too.
+                // Chose the window before there was only one. Still taken, and
+                // does nothing: an app started with it keeps its arguments
+                // when an update starts it again.
                 Some("--classic") => {}
                 // Read by `instance::wants_new` before the launch gets here.
                 Some(crate::instance::NEW_INSTANCE) => {}

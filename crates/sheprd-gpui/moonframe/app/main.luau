@@ -280,14 +280,20 @@ local function active_mods_for(layout_id: string, extra: { string }?, overview_o
 	return fx
 end
 
+-- Notes the layouts created so far as seen: `msg` was drawn knowing them.
+local function seen_created(state, msg)
+	if msg.created_seq then
+		state.acked_created_seq = msg.created_seq
+		state.creating = false
+	end
+end
+
 local function sync_layout_id(state, msg): string
 	if type(msg.layout_id) == "string" and msg.layout_id ~= "" then
 		state.window_layout = msg.layout_id
 		state.layout_chosen = true
 	end
-	if msg.created_seq then
-		state.acked_created_seq = msg.created_seq
-	end
+	seen_created(state, msg)
 	return state.window_layout or "settled_stream"
 end
 
@@ -342,7 +348,8 @@ end
 
 local function effective_layout_id(state, app): string
 	local custom_data = app and app.sheprd_layouts
-	if custom_data and (custom_data.created_seq or 0) > (state.acked_created_seq or 0) and custom_data.last_created then
+	-- Every window hears of a created layout; only the one that made it shows it.
+	if state.creating and custom_data and (custom_data.created_seq or 0) > (state.acked_created_seq or 0) and custom_data.last_created then
 		for _, item in ipairs(all_layouts(app)) do
 			if item.id == custom_data.last_created then return item.id end
 		end
@@ -511,6 +518,7 @@ return mod {
 			agents = previous and previous.agents,
 			agents_even = previous and previous.agents_even or false,
 			agents_share = previous and previous.agents_share or 0.5,
+			creating = false,
 			devices = 0,
 			draft_activity_bar = true,
 			draft_bottom = "none",
@@ -756,13 +764,14 @@ return mod {
 			state.draft_tree = nil
 			state.layout_create = false
 			state.layout_menu = false
+			state.creating = true
 			local fx = { { to = LAYOUTS_PROVIDER, msg = { create = create_payload } } }
 			for _, e in ipairs(active_mods_for(`custom:{slug}`, needed)) do table.insert(fx, e) end
 			return state, fx
 		elseif msg.delete_custom_layout then
 			local slug = msg.delete_custom_layout
 			local id = msg.id or `custom:{slug}`
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
+			seen_created(state, msg)
 			state.enabled_layouts[id] = nil
 			if state.trees then state.trees[id] = nil end
 			local fx = { { to = LAYOUTS_PROVIDER, msg = { delete = slug } } }
@@ -772,7 +781,7 @@ return mod {
 			end
 			return state, fx
 		elseif msg.set_window_layout then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
+			seen_created(state, msg)
 			state.layout_menu = false
 			state.layout_customize = false
 			state.layout_create = false
@@ -786,7 +795,7 @@ return mod {
 			return activate_layout(state, list[(idx % #list) + 1].id)
 		elseif msg.toggle_enabled_layout then
 			local id = msg.toggle_enabled_layout
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
+			seen_created(state, msg)
 			local currently_on = if state.enabled_layouts[id] ~= nil then state.enabled_layouts[id] == true else string.sub(id, 1, 7) == "custom:"
 			local app = known(state)
 			local count = 0
@@ -799,10 +808,10 @@ return mod {
 				return activate_layout(state, enabled_list(state, app)[1].id)
 			end
 		elseif msg.preset_layouts == "all" then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
+			seen_created(state, msg)
 			state.enabled_layouts = default_enabled()
 		elseif msg.preset_layouts == "top3" then
-			if msg.created_seq then state.acked_created_seq = msg.created_seq end
+			seen_created(state, msg)
 			state.enabled_layouts = { classic = true, three_pane = true, settled_stream = true }
 			if not state.enabled_layouts[state.window_layout] then
 				return activate_layout(state, "settled_stream")

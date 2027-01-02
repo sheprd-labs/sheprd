@@ -461,10 +461,12 @@ fn is_dark(color: u32) -> bool {
 }
 
 /// The build's worktree, when it was built from one, as the window's foot
-/// names it: its branch and pull request.
+/// names it: its branch and pull request. `height` is what the strips there
+/// take, the demo's included, and zero without any.
 fn build_state() -> Value {
     json!({
         "branch": env!("HERDR_BUILD_BRANCH"),
+        "height": crate::window::host_regions::foot_height(),
         "pr": Some(env!("HERDR_BUILD_PR")).filter(|pr| !pr.is_empty()),
         "worktree": env!("HERDR_BUILD_WORKTREE") == "1",
     })

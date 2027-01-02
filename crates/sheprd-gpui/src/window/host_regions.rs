@@ -112,6 +112,17 @@ pub struct Sizes {
     pub titlebar: f32,
 }
 
+/// The height of the strips `SheprdWindow::render_worktree_banner` draws at
+/// the window's foot: the demo's, and a development build's.
+pub(crate) fn foot_height() -> f32 {
+    let worktree = if env!("HERDR_BUILD_WORKTREE") == "1" {
+        crate::worktree_banner::HEIGHT
+    } else {
+        0.
+    };
+    worktree + crate::demo::ui::height()
+}
+
 impl SheprdWindow {
     pub(crate) fn region_sizes(&self, window: &Window) -> Sizes {
         let width = f32::from(window.viewport_size().width);
@@ -122,13 +133,7 @@ impl SheprdWindow {
                 0.
             },
             agents_share: 1. - self.sidebar_split.unwrap_or(0.5).clamp(0.1, 0.9),
-            build: if self.zen_layout() {
-                0.
-            } else if env!("HERDR_BUILD_WORKTREE") == "1" {
-                crate::worktree_banner::HEIGHT + crate::demo::ui::height()
-            } else {
-                crate::demo::ui::height()
-            },
+            build: if self.zen_layout() { 0. } else { foot_height() },
             devices: if self.device_footer_shown() {
                 crate::sidebar::DEVICE_FOOTER_HEIGHT
             } else {

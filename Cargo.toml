@@ -176,8 +176,8 @@ mlua                 = { features = ["error-send", "luau"], version = "0.12.2" }
 # GPUI `view` on the desktop, its SVG export on phones through
 # `sheprd-fleet-ffi`); both are pinned to the same Moonframe revision (includes `split-tree` & Cmd-drag
 # pane rearrangement from PR #362).
-moonframe            = { default-features = false, git = "https://github.com/moonframehq/moonframe", rev = "0607acfd394a8d6a8408741654961e01d8e26dfa" }
-moonframe-diagram    = { default-features = false, git = "https://github.com/moonframehq/moonframe", rev = "0607acfd394a8d6a8408741654961e01d8e26dfa" }
+moonframe            = { default-features = false, git = "https://github.com/moonframehq/moonframe", rev = "5670ef1d33cbe0c2858ada55bf0aa1da92ed4a3d" }
+moonframe-diagram    = { default-features = false, git = "https://github.com/moonframehq/moonframe", rev = "5670ef1d33cbe0c2858ada55bf0aa1da92ed4a3d" }
 # On the branch Moonframe follows, so that both share one copy. Cargo.lock pins
 # the commit, and flake.nix names it: its build fails if only the lock moves.
 moonkit-agents       = { branch = "main", git = "https://github.com/moonframehq/moonkit" }
@@ -366,5 +366,5 @@ embed-resource = { path = "crates/embed-resource" }
 
 # Moonframe's chats use this repository's own protocol crate from Git: build it
 # from this checkout, so the app holds one copy.
-[patch."https://github.com/penso/herdr-gpui"]
+[patch."https://github.com/sheprd-labs/sheprd"]
 sheprd-chat-protocol = { path = "crates/sheprd-chat-protocol" }

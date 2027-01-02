@@ -1,17 +1,19 @@
-//! Coming from the classic window: what the first launch in this one brings
-//! along, and the way back when the person's own copy of the layout cannot
-//! be drawn.
+//! What a launch settles before its window opens: the place the window had
+//! before Moonframe, and going on without the person's own copies of the
+//! layout when they cannot be drawn.
 
 use crate::embed::Startup;
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    process::{Child, Stdio},
+    process::{Child, ExitCode, Stdio},
     time::{Duration, Instant},
 };
 
 /// Moonframe's option that loads the layout, says what is wrong, and exits.
 pub(super) const CHECK: &str = "--check";
+/// Moonframe's option that leaves out the person's own copies.
+pub(super) const NO_USER: &str = "--no-user";
 /// How long a check may hold up a launch. One that takes longer settles
 /// nothing, and the window opens as it would have without it.
 const CHECK_WAIT: Duration = Duration::from_secs(5);
@@ -27,69 +29,61 @@ fn window_file(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     Some(state.join(super::NAME).join("window.json"))
 }
 
-/// Opens the first Luau window where the classic one was. The tabs, the
+/// Opens the first Luau window where the one before Moonframe was. The tabs, the
 /// sidebar's width and what is folded in it are already the same files.
 pub(super) fn carry_window(startup: &Startup) {
     let Some(file) = window_file(|name| std::env::var_os(name)) else {
         return;
     };
     match startup.carry_window(&file) {
-        Ok(true) => tracing::info!("The window opens where the classic one was"),
+        Ok(true) => tracing::info!("The window opens where it was before Moonframe"),
         Ok(false) => {}
         Err(error) => tracing::warn!(%error, "Cannot carry the window's place over"),
     }
 }
 
-/// The person's own copies of the layout leave nothing to draw.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct BrokenLayout {
-    /// The folder that holds the copies.
-    pub(crate) folder: PathBuf,
-    /// The first line of what Moonframe says is wrong.
-    pub(crate) problem: String,
-}
-
-impl std::fmt::Display for BrokenLayout {
-    /// For a launch from a terminal; the window says it too.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // i18n: data
-        write!(
-            f,
-            "The window's layout in {} cannot be drawn: {}\nOpening the classic window, as `sheprd --classic` does. `sheprd --check` says what is wrong.",
-            self.folder.display(),
-            self.problem
-        )
-    }
-}
-
-impl crate::SheprdWindow {
-    /// Says, in the classic window opened instead, why it is not the other.
-    pub(crate) fn note_broken_layout(
-        &mut self,
-        broken: &BrokenLayout,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        tracing::warn!(problem = %broken.problem, "The window's layout cannot be drawn");
-        let notice = crate::i18n::fl!(
-            "window-broken-layout-notice",
-            folder = broken.folder.display().to_string()
-        );
-        self.show_flash(crate::window::Flash::hint(notice).sticky(), cx);
-    }
-}
-
-/// Whether the person's own copies keep the window from being drawn at all.
-/// Moonframe shows the shipped file while a copy does not load, and a broken
-/// mod costs only its own place, but a shell that loads and then fails to
-/// draw leaves an empty window, and the app behind it never starts.
+/// Starts the app again without the person's own copies of the layout when
+/// they leave nothing to draw, and returns its exit status, or `None` to go
+/// on. Moonframe shows the shipped file while a copy does not load, and a
+/// broken mod costs only its own place, but a shell that loads and then fails
+/// to draw leaves an empty window, and the app behind it never starts.
 ///
 /// Only the shell and what it is built from can do that, so without a copy of
 /// those this looks at two paths and starts nothing.
-pub(crate) fn broken_layout() -> Option<BrokenLayout> {
+pub(crate) fn relaunch_without_copies(args: &[OsString]) -> Option<ExitCode> {
+    // A launch from Finder or a desktop launcher may lack the login shell's
+    // `XDG_CONFIG_HOME`, and would look for the copies in another folder.
+    crate::login_env::adopt_config_home();
+    if args.iter().any(|arg| arg == NO_USER) {
+        return None;
+    }
     let folder = user_folder(|name| std::env::var_os(name))?;
     if !shell_changed(&folder) {
         return None;
     }
+    let problem = check()?;
+    // i18n: data
+    eprintln!(
+        "The window's layout in {} cannot be drawn: {problem}\nOpening Sheprd's own. `sheprd --check` says what is wrong.",
+        folder.display(),
+    );
+    let mut args = args.to_vec();
+    args.push(NO_USER.into());
+    Some(crate::instance::relaunch(&args, false))
+}
+
+/// The folder whose copies a launch with `args` leaves out, if it has any the
+/// window would be built from, for the window to say so.
+pub(super) fn left_out(args: &[OsString]) -> Option<PathBuf> {
+    args.iter()
+        .any(|arg| arg == NO_USER)
+        .then(|| user_folder(|name| std::env::var_os(name)))
+        .flatten()
+        .filter(|folder| shell_changed(folder))
+}
+
+/// What a `--check` of the layout says keeps the window from being drawn.
+fn check() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let mut command = sheprd_client::new_command(exe);
     command.arg(CHECK);
@@ -106,7 +100,7 @@ pub(crate) fn broken_layout() -> Option<BrokenLayout> {
             return None;
         }
     };
-    shell_problem(&errors).map(|problem| BrokenLayout { folder, problem })
+    shell_problem(&errors)
 }
 
 /// The folder Moonframe reads the person's copies from, by its own rule.

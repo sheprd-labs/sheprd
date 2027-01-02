@@ -8,11 +8,10 @@ set -a; source .envrc; set +a   # ELEVENLABS_API_KEY (git-ignored)
 python3 scripts/screencast/screencast.py scripts/screencast/features/themes.json
 ```
 
-Each feature is recorded once per window (`--window classic,moonframe`, both
-by default), so viewers can pick the look they use: the script quits Sheprd
-in the machine and reopens it with that window's arguments (`WINDOWS` in
-`screencast.py`) before recording, and keeps `preflight.png` of how it came
-up. Add a window there (Rune is planned) with its arguments and the share of
+Each feature is recorded once per window in `WINDOWS` in `screencast.py`,
+today only `moonframe`: the script quits Sheprd in the machine and reopens it
+with that window's arguments before recording, and keeps `preflight.png` of
+how it came up. Add a window there (Rune is planned) with its arguments and the share of
 the screen its maximized window fills.
 
 - `features/NAME.json`: the steps Sheprd is driven through (`sheprd machine

@@ -742,7 +742,7 @@ impl Config {
     fn parse_layers<'a>(texts: impl IntoIterator<Item = &'a str>, base: &Daemon) -> Result<Self> {
         let mut value = Self::merged(texts)?;
         features::rename_legacy_keys(&mut value);
-        features::offer_layouts_with_moonframe(&mut value);
+        features::retire_window_choice(&mut value);
         let mut unknown_keys = Vec::new();
         let mut settings: Settings = serde_ignored::deserialize(value, |path| {
             unknown_keys.push(path.to_string());

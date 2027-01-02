@@ -138,11 +138,42 @@ fn layouts_host(sidebar_visible: bool, section: bool) -> Data {
     ])
 }
 
+/// Has the shell make a layout called `name`, as its form does.
+fn create_layout(workspace: &mut Workspace, name: &str) {
+    for msg in [
+        Data::map([("set_draft_name", true.into()), ("value", name.into())]),
+        Data::map([("submit_new_layout", true.into())]),
+    ] {
+        workspace.send("shell", "shell", msg);
+    }
+    workspace.flush();
+}
+
+#[test]
+fn a_layout_another_window_made_is_listed_but_not_shown() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("moonframe/app");
+    let mut workspace = Workspace::open(Roots::new([root]), true);
+    workspace.set_host("sheprd", layouts_host(true, false));
+    workspace.set_host(
+        "sheprd_layouts",
+        custom_layout_host_data(1.0, Some("custom:deep-review")),
+    );
+    workspace.flush();
+    let mut found = Vec::new();
+    let view = workspace.shell().view();
+    mounts(
+        view.unwrap_or_else(|| panic!("missing shell view")),
+        &mut found,
+    );
+    assert!(!found.contains(&"pipeline"), "{found:?}");
+}
+
 #[test]
 fn user_created_layout_appears_in_switcher_and_auto_activates_with_body_intact() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("moonframe/app");
     let mut workspace = Workspace::open(Roots::new([root]), true);
     workspace.set_host("sheprd", layouts_host(true, false));
+    create_layout(&mut workspace, "Deep Review");
     workspace.set_host(
         "sheprd_layouts",
         custom_layout_host_data(1.0, Some("custom:deep-review")),
@@ -234,6 +265,7 @@ fn custom_split_tree_layout_mounts_exact_leaves_with_body_intact() {
         ("show_status_bar", true.into()),
     ]);
     workspace.set_host("sheprd", layouts_host(true, false));
+    create_layout(&mut workspace, "Ops Split");
     workspace.set_host(
         "sheprd_layouts",
         Data::map([
@@ -434,6 +466,7 @@ fn reset_targets_suffixed_duplicate_custom_layout_id() {
         ),
     ]);
     workspace.set_host("sheprd", layouts_host(true, false));
+    create_layout(&mut workspace, "Ops Deck");
     workspace.set_host(
         "sheprd_layouts",
         Data::map([

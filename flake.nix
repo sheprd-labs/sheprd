@@ -77,11 +77,11 @@
             lib.importTOML ./Cargo.lock
           ).package;
           moonframeRev = lib.last (lib.splitString "#" moonframePackage.source);
-          moonframeHashRev = "0607acfd394a8d6a8408741654961e01d8e26dfa";
+          moonframeHashRev = "5670ef1d33cbe0c2858ada55bf0aa1da92ed4a3d";
           moonframeHash =
             assert lib.assertMsg (moonframeRev == moonframeHashRev)
               "flake.nix moonframeHash is for ${moonframeHashRev}, but Cargo.lock pins ${moonframeRev}";
-            "sha256-WYo9RdFlySZbgTgz7xSS8XZOq1pWZw8nVyeEwz52hvM=";
+            "sha256-op4NgqCvGuU1rKY67UvUxjnFzVGB0EKy50j0kfK1r5Q=";
           # Cargo.toml names Moonkit's branch, as Moonframe does, so that both
           # share one copy. Name the commit here, so that `cargo update` alone
           # cannot move it: change both with the revision.

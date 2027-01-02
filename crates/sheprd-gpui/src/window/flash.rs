@@ -55,6 +55,9 @@ pub(crate) struct Flash {
     pub(crate) icon: Option<&'static str>,
     /// Stays up until closed or replaced, rather than retiring on a timer.
     pub(crate) sticky: bool,
+    /// Says something of this launch rather than of what a connection shows,
+    /// so it outlasts a connection starting over.
+    pub(crate) of_launch: bool,
     /// What a flash's button does about it.
     pub(crate) action: Option<FlashAction>,
 }
@@ -114,6 +117,7 @@ impl Flash {
             detail: None,
             icon: None,
             sticky: false,
+            of_launch: false,
             action: None,
         }
     }
@@ -125,6 +129,7 @@ impl Flash {
             detail: None,
             icon: None,
             sticky: false,
+            of_launch: false,
             action: None,
         }
     }
@@ -136,6 +141,7 @@ impl Flash {
             detail: None,
             icon: None,
             sticky: false,
+            of_launch: false,
             action: None,
         }
     }
@@ -152,6 +158,14 @@ impl Flash {
     pub(crate) fn with_icon(mut self, path: &'static str) -> Self {
         self.icon = Some(path);
         self
+    }
+
+    /// A sticky flash that a connection starting over leaves up.
+    pub(crate) fn of_launch(self) -> Self {
+        Self {
+            of_launch: true,
+            ..self.sticky()
+        }
     }
 
     /// Keeps the flash up until the user closes it or a newer one replaces
