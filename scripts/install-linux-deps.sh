@@ -17,7 +17,7 @@ if command -v zypper >/dev/null 2>&1; then
     # Cargo builds the git dependencies and the C and C++ sources several
     # crates vendor (SQLite, Luau), so a compiler, make, git and pkg-config
     # come before the library headers.
-    gcc gcc-c++ make pkgconf-pkg-config git
+    gcc gcc-c++ make cmake pkgconf-pkg-config git
     libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel
     freetype2-devel fontconfig-devel dejavu-fonts
     alsa-devel
@@ -48,6 +48,9 @@ fi
 
 packages=(
   build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
+  # llama-cpp-sys uses bindgen before running CMake. The runtime library
+  # alone lacks Clang's built-in headers such as stdbool.h.
+  clang libclang-dev cmake
   libfreetype-dev libfontconfig1-dev fonts-dejavu-core libasound2-dev
   libgtk-3-dev libwebkit2gtk-4.1-dev lld
   python3 jq zstd
