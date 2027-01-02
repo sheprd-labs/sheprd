@@ -173,6 +173,7 @@ impl Known<'_> {
         let said = self.preview.filter(|_| !chat);
         AgentRow {
             pane: self.agent.id().to_owned(),
+            caller: None,
             title: self.title.unwrap_or(self.agent.name()).to_owned(),
             preview: said.and_then(|preview| preview.text.clone()),
             mark: Mark::None,
@@ -230,6 +231,7 @@ pub(super) fn state(
         .filter(|_| row.terminal || clock.is_none())
         .and_then(|ms| label(ms, now_ms));
     json!({
+        "caller": row.caller,
         "clock": clock.filter(|_| !row.terminal),
         "code": preview.as_ref().map(|preview| &preview.code),
         "computer": computer,
@@ -237,6 +239,7 @@ pub(super) fn state(
         "failure": row.failure,
         "labels": row.labels,
         "finished": finished,
+        "pane": row.pane,
         "place": row.place,
         "pr": row.pull_request.map(|pr| json!({
             "color": hex(tone_color(pr.tone, theme)),

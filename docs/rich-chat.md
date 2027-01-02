@@ -2393,8 +2393,8 @@ version has no thread, so it cannot follow a creator resumed before the worker
 next starts.
 Sheprd never infers a parent from the brief text or the focused tab.
 
-On iOS and Android, Home lists a chat another chat's agent started with a
-brief as a line under that chat. A column of connected status icons leaves
+Home on iOS and Android, and the desktop's Agent View, list a chat another
+chat's agent started with a brief as a line under that chat. A column of connected status icons leaves
 the rest of each line for the title. **Reported** means it finished and its
 caller has the answer. These lines have no unread mark and do not add to the
 unread badge or the section count. They add to the app badge only when they

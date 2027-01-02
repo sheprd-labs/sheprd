@@ -34,6 +34,8 @@ type Props = {
 	-- Listed under its worktree's heading, which names it.
 	grouped: boolean?,
 	hide_host: boolean?,
+	-- How many agents it runs still work while it is at rest.
+	waits_on: number?,
 	title_lines: number?,
 	preview_lines: number?,
 	-- "single", "first", "middle" or "last" in its section's card.
@@ -51,13 +53,15 @@ local RADIUS = 12
 
 -- Where an agent stands: its mark, words, color, and whether the words
 -- tell the time.
-local function status_line(row: Row, theme: any): (string, string, string?)
+local function status_line(row: Row, theme: any, waits_on: number?): (string, string, string?)
 	local colors = theme.status or {}
 	local blocked = colors.blocked or theme.danger
 	local working = colors.working or theme.warning
 	local done = colors.done or theme.success
 	local clock = row.clock
-	if row.state == "working" then
+	if waits_on and waits_on > 0 then
+		return "background", if waits_on == 1 then "Waiting on 1 agent" else `Waiting on {waits_on} agents`, working
+	elseif row.state == "working" then
 		return "working", if clock then `Working · {clock}` else "Working", working
 	elseif row.state == "asking" then
 		return "dot", "Question · needs an answer", blocked
@@ -148,6 +152,7 @@ return component {
 		["selected"] = "whether it is the agent shown",
 		["grouped"] = "whether a heading above already names its worktree",
 		["hide_host"] = "whether hosts are hidden",
+		["waits_on"] = "how many agents it runs still work while it is at rest",
 		["title_lines"] = "how many lines the title takes (2)",
 		["preview_lines"] = "how many lines the preview takes (3)",
 		["pos"] = "its place in the section's card: \"single\", \"first\", \"middle\" or \"last\"",
@@ -182,7 +187,7 @@ return component {
 		local first = pos == "single" or pos == "first"
 		local last = pos == "single" or pos == "last"
 		local top, bottom = if first then RADIUS else 0, if last then RADIUS else 0
-		local mark, words, color = status_line(row, theme)
+		local mark, words, color = status_line(row, theme, props.waits_on)
 		local has_preview = type(row.preview) == "string" and row.preview ~= ""
 		local place = if props.grouped then nil else row.place
 		local host = if props.hide_host or row.computer == "" then nil else row.computer
