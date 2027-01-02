@@ -9,7 +9,11 @@ impl TurnStore for Broken {
         Ok(None)
     }
 
-    fn replace(&self, _: &Snapshot) -> Result<(), Error> {
+    fn prepare(&self, _: &Snapshot) -> Result<store::Prepared, Error> {
+        Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
+    }
+
+    fn replace_using(&self, _: &Snapshot, _: Option<store::Prepared>) -> Result<(), Error> {
         Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into())
     }
 }
