@@ -3,7 +3,7 @@
 Open Settings → Agents & chat → Skills or run **sheprd ui settings skills**.
 The source is this computer’s ~/.agents/skills folder. The other computers
 are enabled SSH targets in this window. Duplicate sessions share one target.
-Use a macOS or Linux desktop. Both ends need a POSIX shell and Python 3.7 or newer.
+Use a macOS or Linux desktop. Each SSH host needs Sheprd’s remote control (`sheprd-remote-control`).
 Opening the page reads inventories. Press Refresh after editing files or changing hosts.
 
 - **Skills** shows where an individual skill is available.

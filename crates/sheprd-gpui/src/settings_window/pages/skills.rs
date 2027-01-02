@@ -64,12 +64,6 @@ struct Computer {
     scan: Option<Result<Inventory, sync::Error>>,
 }
 
-impl Inventory {
-    fn is_mac(&self) -> bool {
-        self.system == "Darwin" // i18n: data
-    }
-}
-
 impl Computer {
     fn inventory(&self) -> Option<&Inventory> {
         self.scan.as_ref()?.as_ref().ok()
@@ -438,7 +432,7 @@ impl SettingsWindow {
             if !enabled {
                 return Err(sync::Error::Unavailable);
             }
-            sync::scan(target.as_deref(), &cancelled)
+            sync::scan(target.as_deref(), cancelled)
         });
         cx.spawn(async move |this, cx| {
             let result = scan.await;
@@ -479,7 +473,7 @@ impl SettingsWindow {
                 let result = if let Some(cancelled) = job {
                     let (change, prepared, cancelled) = executor
                         .spawn(async move {
-                            let result = sync::prepare(&change, &cancelled);
+                            let result = sync::prepare(&change);
                             (change, result, cancelled)
                         })
                         .await;
@@ -493,9 +487,7 @@ impl SettingsWindow {
                             };
                             if enabled {
                                 executor
-                                    .spawn(
-                                        async move { sync::install(&change, &files, &cancelled) },
-                                    )
+                                    .spawn(async move { sync::install(&change, files, cancelled) })
                                     .await
                             } else {
                                 Err(sync::Error::Unavailable)

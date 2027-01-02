@@ -7,6 +7,7 @@
 pub(crate) mod checkpoints;
 mod commit_key;
 mod metrics;
+mod skills;
 
 use serde::Serialize;
 #[cfg(test)]
@@ -15,8 +16,20 @@ use sheprd_client::link::{
     Operation, Refusal, RefusalKind, Reply, ops::Capabilities, ops::Known, valid_name,
 };
 
-/// The largest request read: operations take names and paths, not files.
+/// The largest request read for most operations: names and paths, not files.
 pub const MAX_REQUEST: u64 = 256 * 1024;
+/// The largest request read for `skills.install`: one bounded 4 MiB skill folder,
+/// base64-encoded inside JSON.
+pub const MAX_SKILL_REQUEST: u64 = 8 * 1024 * 1024;
+
+/// Maximum accepted stdin request size for operation `name`.
+pub fn max_request(name: &str) -> u64 {
+    if name == sheprd_client::link::ops::SkillsInstall::NAME {
+        MAX_SKILL_REQUEST
+    } else {
+        MAX_REQUEST
+    }
+}
 
 /// Every operation this host knows, as `capabilities` lists them.
 const NAMES: &[&str] = &[
@@ -27,6 +40,8 @@ const NAMES: &[&str] = &[
     sheprd_client::link::ops::CommitKeyOffer::NAME,
     sheprd_client::link::ops::CommitKeyStatus::NAME,
     sheprd_client::link::ops::MetricsHistory::NAME,
+    sheprd_client::link::ops::SkillsInstall::NAME,
+    sheprd_client::link::ops::SkillsScan::NAME,
 ];
 
 /// Runs the operation `name` with the JSON `request` and answers the reply
@@ -34,7 +49,7 @@ const NAMES: &[&str] = &[
 pub fn call(name: &str, request: &[u8]) -> Vec<u8> {
     use sheprd_client::link::ops::{
         CheckpointList, CheckpointRestore, CheckpointTake, CommitKeyOffer, CommitKeyStatus,
-        MetricsHistory,
+        MetricsHistory, SkillsInstall, SkillsScan,
     };
     match name {
         Capabilities::NAME => run(request, |_: Capabilities| {
@@ -54,6 +69,8 @@ pub fn call(name: &str, request: &[u8]) -> Vec<u8> {
         CommitKeyStatus::NAME => run(request, |_: CommitKeyStatus| commit_key::standing()),
         CommitKeyOffer::NAME => run(request, |op: CommitKeyOffer| commit_key::take(&op)),
         MetricsHistory::NAME => run(request, |op: MetricsHistory| metrics::history(op.range)),
+        SkillsScan::NAME => run(request, |op: SkillsScan| skills::scan(op.local)),
+        SkillsInstall::NAME => run(request, |op: SkillsInstall| skills::install(&op)),
         _ => {
             // Never echo a name that is not one: it reached us from a client.
             let shown = if valid_name(name) { name } else { "that" };

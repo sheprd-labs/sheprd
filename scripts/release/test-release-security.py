@@ -136,8 +136,7 @@ class ReleaseTargets(unittest.TestCase):
         for command in ("python3 -m unittest discover -s scripts/release/tests -v",
                         "python3 scripts/release/test-release-security.py",
                         "python3 -m unittest discover -s scripts -p 'test_*manifest.py' -v",
-                        "python3 scripts/tests/test_remote_work.py",
-                        "python3 scripts/tests/test_skills.py"):
+                        "python3 scripts/tests/test_remote_work.py"):
             self.assertEqual(jobs["source-checks"].count(command), 1, command)
             steps = [step for step in jobs["checks"].split("      - ") if command in step]
             self.assertEqual(len(steps), 1, command)

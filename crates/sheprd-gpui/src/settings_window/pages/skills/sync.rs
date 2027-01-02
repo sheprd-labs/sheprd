@@ -1,33 +1,36 @@
-//! Local and remote inventories share the same hashing and path rules.
-//! Only the selected local folder's bytes ever travel to the destination.
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sheprd_client::{ScriptHost, ScriptLimits, SshLane, run_script, shell_quote};
-use std::{collections::BTreeMap, sync::atomic::AtomicBool, time::Duration};
+//! Local and remote inventories share the same Rust hashing and path rules.
+//! Local scans run in-process; remote hosts run `sheprd-remote-control call`
+//! over [`ShellLink`]. Only the selected local folder's bytes travel.
+
+use sheprd_client::{
+    RemoteHost, SshLane,
+    link::{
+        self, LinkExt as _, ShellLink,
+        ops::{SkillsInstall, SkillsScan},
+    },
+};
+use sheprd_remote_control::skills;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+#[cfg(test)]
+pub(super) use sheprd_client::link::ops::SkillEntry as Skill;
+pub(super) use sheprd_client::link::ops::{SkillFile, SkillInventory as Inventory};
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
-    #[error(transparent)]
-    Script(#[from] sheprd_client::Error),
-    #[error(transparent)]
-    Answer(#[from] serde_json::Error),
+    // keep-sorted start
     #[error("Invalid skill inventory")]
     Invalid,
+    #[error(transparent)]
+    Link(#[from] link::Error),
+    #[error(transparent)]
+    Local(#[from] skills::Error),
     #[error("SSH target is no longer available")]
     Unavailable,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Skill {
-    pub digest: Option<String>,
-    pub paths: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct Inventory {
-    pub system: String,
-    pub arch: String,
-    pub missing: Vec<String>,
-    pub skills: BTreeMap<String, Skill>,
+    // keep-sorted end
 }
 
 #[derive(Clone)]
@@ -39,75 +42,22 @@ pub(super) struct Change {
     pub selected: bool,
 }
 
-pub(super) type Files = BTreeMap<String, (bool, String)>;
+pub(super) type Files = BTreeMap<String, SkillFile>;
 
-#[derive(Serialize)]
-#[serde(tag = "action", rename_all = "lowercase")]
-enum Request<'a> {
-    Scan {
-        local: bool,
-    },
-    Read {
-        name: &'a str,
-        digest: &'a str,
-    },
-    Install {
-        name: &'a str,
-        digest: &'a str,
-        before: Option<&'a str>,
-        files: &'a Files,
-    },
+fn remote_link(target: &str, cancelled: Arc<AtomicBool>) -> ShellLink {
+    ShellLink::remote(RemoteHost::Ssh(target.to_owned()))
+        .with_lane(SshLane::Bulk)
+        .with_cancel(cancelled)
 }
 
-fn call<T: DeserializeOwned>(
-    target: Option<&str>,
-    request: Request<'_>,
-    cancelled: &AtomicBool,
-) -> Result<T, Error> {
-    let host = target.map_or(ScriptHost::Local, |target| {
-        ScriptHost::Ssh(target, SshLane::Bulk)
-    });
-    let script = format!(
-        "export PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nexec python3 -I -c {}",
-        shell_quote(include_str!("worker.py"))
-    );
-    let mut output = Vec::new();
-    run_script(
-        host,
-        &script,
-        serde_json::to_vec(&request)?.as_slice(),
-        &mut output,
-        ScriptLimits {
-            output: if target.is_some() {
-                256 * 1024
-            } else {
-                10 * 1024 * 1024
-            },
-            idle: Duration::from_secs(20),
-        },
-        cancelled,
-    )?;
-    Ok(serde_json::from_slice(&output)?)
-}
-
-pub(super) fn scan(target: Option<&str>, cancelled: &AtomicBool) -> Result<Inventory, Error> {
-    let mut result: Inventory = call(
-        target,
-        Request::Scan {
-            local: target.is_none(),
-        },
-        cancelled,
-    )?;
-    if result.skills.len() > 512
+pub(super) fn scan(target: Option<&str>, cancelled: Arc<AtomicBool>) -> Result<Inventory, Error> {
+    let mut result = match target {
+        None => skills::scan_home(true)?,
+        Some(target) => remote_link(target, cancelled).call(&SkillsScan { local: false })?,
+    };
+    if result.skills.len() > skills::MAX_SKILLS
         || result.skills.iter().any(|(key, skill)| {
-            key.len() > 96
-                || !key
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                || !key
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            !skills::valid_slug(key)
                 || skill
                     .digest
                     .as_ref()
@@ -126,27 +76,20 @@ pub(super) fn scan(target: Option<&str>, cancelled: &AtomicBool) -> Result<Inven
     Ok(result)
 }
 
-pub(super) fn prepare(change: &Change, cancelled: &AtomicBool) -> Result<Files, Error> {
-    call(
-        None,
-        Request::Read {
-            name: &change.name,
-            digest: &change.digest,
-        },
-        cancelled,
-    )
+pub(super) fn prepare(change: &Change) -> Result<Files, Error> {
+    Ok(skills::read_home(&change.name, &change.digest)?)
 }
 
-pub(super) fn install(change: &Change, files: &Files, cancelled: &AtomicBool) -> Result<(), Error> {
-    let installed: bool = call(
-        Some(&change.target),
-        Request::Install {
-            name: &change.name,
-            digest: &change.digest,
-            before: change.before.as_deref(),
-            files,
-        },
-        cancelled,
-    )?;
-    installed.then_some(()).ok_or(Error::Invalid)
+pub(super) fn install(
+    change: &Change,
+    files: Files,
+    cancelled: Arc<AtomicBool>,
+) -> Result<(), Error> {
+    remote_link(&change.target, cancelled).call(&SkillsInstall {
+        name: change.name.clone(),
+        digest: change.digest.clone(),
+        before: change.before.clone(),
+        files,
+    })?;
+    Ok(())
 }
