@@ -293,6 +293,16 @@ impl Updater {
         updater
     }
 
+    /// Gives up the app's updater, with any work under way, for another window
+    /// to go on with: this one is an additional window's from then on. `None`
+    /// when it was one already.
+    pub fn hand_over(&mut self) -> Option<Self> {
+        match self.state {
+            State::Disabled(Disabled::Secondary) => None,
+            _ => Some(std::mem::replace(self, Self::secondary())),
+        }
+    }
+
     pub fn start(channel: UpdateChannel) -> Self {
         Self::start_for(Product::Sheprd, channel)
     }

@@ -7,6 +7,7 @@ use {
     crate::{
         app::Placement,
         embed::{Action, Host, Stamp, Startup},
+        updater::Updater,
         window::SheprdWindow,
         window_state::WindowState,
     },
@@ -102,6 +103,8 @@ struct State {
     /// The daemon a window shows unless it is opened for another, from the
     /// command line.
     target: ConnectTarget,
+    /// The app's updater while no window is open to run it.
+    updater: Option<Updater>,
 }
 
 /// The windows, as Moonframe's views and what opens another one reach them.
@@ -124,6 +127,7 @@ impl Windows {
             open: BTreeMap::new(),
             startup,
             target,
+            updater: None,
         })))
     }
 
@@ -149,7 +153,7 @@ impl Windows {
             crate::embed::keep_menus(moonframe::refresh_menus, cx);
             cx.bind_keys(window_keys());
             let windows = self.clone();
-            cx.on_window_closed(move |_, id| windows.closed(id))
+            cx.on_window_closed(move |cx, id| windows.closed(id, cx))
                 .detach();
             cx.set_global(self.clone());
         }
@@ -166,10 +170,14 @@ impl Windows {
     /// Publishes `host`'s state to the mods of the window numbered `number`,
     /// and does what they ask, until the window closes.
     fn serve(&self, number: u64, host: Host, window: &mut Window, cx: &mut App) {
-        let (feeds, lines) = {
-            let state = self.0.borrow();
-            (state.feeds.clone(), state.lines.clone())
+        let (feeds, lines, updater) = {
+            let mut state = self.0.borrow_mut();
+            let updater = state.updater.take();
+            (state.feeds.clone(), state.lines.clone(), updater)
         };
+        if let Some(updater) = updater {
+            host.adopt_updater(updater, cx);
+        }
         // Served from here rather than from a region, as any of them may be
         // the first to mount (a full-canvas layout zooms `region "body"` away).
         let (actions, woken, wake) = lines.open(number);
@@ -188,9 +196,10 @@ impl Windows {
     }
 
     /// Lets go of what the window `id` had: its main view goes with it, and
-    /// its connection to the daemon, whose terminals keep running.
-    fn closed(&self, id: WindowId) {
-        let gone = {
+    /// its connection to the daemon, whose terminals keep running. The app's
+    /// updater, which the first window started, goes on in one still open.
+    fn closed(&self, id: WindowId, cx: &mut App) {
+        let (gone, heir) = {
             let mut state = self.0.borrow_mut();
             let Some(number) =
                 (state.open.iter()).find_map(|(number, open)| (open.id == id).then_some(*number))
@@ -201,9 +210,17 @@ impl Windows {
             if let Ok(mut scopes) = state.feeds.details_scopes.lock() {
                 scopes.remove(&number);
             }
-            state.open.remove(&number)
+            let gone = state.open.remove(&number);
+            let heir = state.open.values().next().map(|open| open.host.clone());
+            (gone, heir)
         };
-        drop(gone);
+        let Some(updater) = gone.and_then(|gone| gone.host.release_updater(cx)) else {
+            return;
+        };
+        match heir {
+            Some(heir) => heir.adopt_updater(updater, cx),
+            None => self.0.borrow_mut().updater = Some(updater),
+        }
     }
 
     /// Notes that the shell of `number` mounted `region "host"`.

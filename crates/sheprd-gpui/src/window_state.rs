@@ -149,6 +149,10 @@ pub(crate) struct WindowState {
     /// Where Moonframe keeps its first window's place; see [`Self::carry_over`].
     #[cfg(feature = "moonframe")]
     hosted: OnceCell<PathBuf>,
+    /// Where the last window left was when it closed, once the host's main one
+    /// had; see [`Self::survivor`].
+    #[cfg(feature = "moonframe")]
+    last: Option<Geometry>,
     restored: VecDeque<Geometry>,
     live: Vec<(WindowId, Geometry)>,
     writer: Option<Writer>,
@@ -181,6 +185,8 @@ impl WindowState {
             held: None,
             #[cfg(feature = "moonframe")]
             hosted: OnceCell::new(),
+            #[cfg(feature = "moonframe")]
+            last: None,
             restored: restored.into(),
             live: Vec::new(),
             writer,
@@ -307,6 +313,12 @@ impl WindowState {
         if self.quitting {
             return;
         }
+        #[cfg(feature = "moonframe")]
+        if let (None, [(key, place)]) = (self.held, self.live.as_slice())
+            && *key == id
+        {
+            self.last = Some(*place);
+        }
         self.live.retain(|(key, _)| *key != id);
         // Closing the final window quits the app: retain its last saved layout.
         // A host's main window is not among `live`; `held` says it is open.
@@ -333,15 +345,15 @@ impl WindowState {
     }
 
     /// Where the next launch's first window goes when this one's closed before
-    /// the app quit: where the oldest window still open is. Moonframe keeps
-    /// only the place of the one that closed.
+    /// the app quit: where the oldest window still open is, or the last one was
+    /// when it closed. Moonframe keeps only the place of the first one.
     #[cfg(feature = "moonframe")]
     fn survivor(&self) -> Option<(PathBuf, Geometry)> {
         if self.quitting || self.held.is_some() {
             return None;
         }
-        let (_, place) = self.live.first()?;
-        Some((self.hosted.get()?.clone(), *place))
+        let place = (self.live.first().map(|(_, place)| *place)).or(self.last)?;
+        Some((self.hosted.get()?.clone(), place))
     }
 
     /// Makes a host's `window` the main one: the place a main window
@@ -433,15 +445,7 @@ mod tests {
     fn closing_one_window_removes_it_but_quitting_preserves_the_remaining_set() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("windows.json");
-        let mut state = WindowState {
-            held: None,
-            #[cfg(feature = "moonframe")]
-            hosted: OnceCell::new(),
-            restored: VecDeque::new(),
-            live: Vec::new(),
-            writer: Some(Writer::start("window-state", path.clone()).unwrap()),
-            quitting: false,
-        };
+        let mut state = stored(&path, Vec::new());
         let ids = [WindowId::from(1), WindowId::from(2), WindowId::from(3)];
         state.update(ids[0], geometry(0.));
         state.update(ids[1], geometry(-1200.));
@@ -460,15 +464,7 @@ mod tests {
     fn closing_the_final_window_keeps_its_geometry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("windows.json");
-        let mut state = WindowState {
-            held: None,
-            #[cfg(feature = "moonframe")]
-            hosted: OnceCell::new(),
-            restored: VecDeque::new(),
-            live: Vec::new(),
-            writer: Some(Writer::start("window-state", path.clone()).unwrap()),
-            quitting: false,
-        };
+        let mut state = stored(&path, Vec::new());
         let id = WindowId::from(1);
         state.update(id, geometry(50.));
         state.closed(id);
@@ -556,6 +552,8 @@ mod tests {
             held: None,
             #[cfg(feature = "moonframe")]
             hosted: OnceCell::new(),
+            #[cfg(feature = "moonframe")]
+            last: None,
             restored: restored.into(),
             live: Vec::new(),
             writer: Some(Writer::start("window-state", path.to_path_buf()).unwrap()),
@@ -670,7 +668,31 @@ mod tests {
         assert_eq!(state.survivor(), None);
         state.main_closed();
         state.update(WindowId::from(1), geometry(500.));
-        assert_eq!(state.survivor(), Some((hosted, geometry(500.))));
+        let next = |x| Some((hosted.clone(), geometry(x)));
+        assert_eq!(state.survivor(), next(500.));
+        // Closed in turn, whether or not that quits the app.
+        state.update(WindowId::from(2), geometry(700.));
+        state.closed(WindowId::from(1));
+        assert_eq!(state.survivor(), next(700.));
+        state.closed(WindowId::from(2));
+        assert_eq!(state.survivor(), next(700.));
+        // Another one opened since is where the person is now.
+        state.update(WindowId::from(3), geometry(90.));
+        assert_eq!(state.survivor(), next(90.));
+    }
+
+    #[cfg(feature = "moonframe")]
+    #[test]
+    fn a_main_window_closed_last_keeps_the_place_moonframe_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosted = dir.path().join("window.json");
+        let mut state = stored(&dir.path().join("windows.json"), vec![geometry(0.)]);
+        state.carry_over(&hosted).unwrap();
+        state.hold_main(geometry(0.));
+        state.update(WindowId::from(1), geometry(300.));
+        state.closed(WindowId::from(1));
+        state.main_closed();
+        assert_eq!(state.survivor(), None);
     }
 
     #[test]

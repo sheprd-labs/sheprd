@@ -1,7 +1,11 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;
-use crate::{luau_window::Feed, sidebar::layout_tests::fixture_window};
+use crate::{
+    luau_window::Feed,
+    sidebar::layout_tests::fixture_window,
+    updater::{Disabled, State},
+};
 use gpui::{AnyWindowHandle, Entity, TestAppContext};
 use moonframe::{Data, Handle, Native as _};
 use std::path::Path;
@@ -34,7 +38,8 @@ fn started(lines: &Lines) -> (Feeds, Heard) {
     (feeds, heard)
 }
 
-/// Another of the app's windows, numbered `number`, on a fixture.
+/// Another of the app's windows, numbered `number`, on a fixture. Only the
+/// first has the updater, as in the app.
 fn open(
     windows: &Windows,
     number: u64,
@@ -43,6 +48,9 @@ fn open(
     let handle = cx.add_window(|window, cx| {
         let mut view = fixture_window(window, cx);
         view.hosted = true;
+        if number > 0 {
+            view.updater = Updater::secondary();
+        }
         view
     });
     let view = handle.root(cx).unwrap();
@@ -105,7 +113,10 @@ fn each_window_has_its_own_state_and_actions(cx: &mut TestAppContext) {
 
     // Closing one leaves the other working, and nothing of the closed one.
     let forget = windows.clone();
-    cx.update(|cx| cx.on_window_closed(move |_, id| forget.closed(id)).detach());
+    cx.update(|cx| {
+        cx.on_window_closed(move |cx, id| forget.closed(id, cx))
+            .detach()
+    });
     let gone = one.downgrade();
     drop(one);
     first
@@ -119,6 +130,46 @@ fn each_window_has_its_own_state_and_actions(cx: &mut TestAppContext) {
     lines.act(Some(1), Action::HeaderTrailing(48.));
     cx.run_until_parked();
     assert_eq!(two.read_with(cx, |view, _| view.switcher_room), 48.);
+}
+
+#[gpui::test]
+fn the_updater_outlives_the_window_that_started_it(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let lines = Lines::default();
+    let (feeds, _) = started(&lines);
+    let windows = Windows::new(feeds, lines, None, ConnectTarget::Local);
+    let forget = windows.clone();
+    cx.update(|cx| {
+        cx.on_window_closed(move |cx, id| forget.closed(id, cx))
+            .detach();
+    });
+    let runs = |view: &Entity<SheprdWindow>, cx: &mut TestAppContext| {
+        view.read_with(cx, |view, _| {
+            *view.updater.state() != State::Disabled(Disabled::Secondary)
+        })
+    };
+    let close = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let (first, _) = open(&windows, 0, cx);
+    let (second, two) = open(&windows, 1, cx);
+    let (third, _) = open(&windows, 2, cx);
+    cx.run_until_parked();
+
+    // A window without it closes: nothing changes hands.
+    close(third, cx);
+    assert!(!runs(&two, cx));
+    close(first, cx);
+    assert!(runs(&two, cx));
+
+    // With none left, as under Settings alone, it waits for the next one.
+    close(second, cx);
+    let (_, four) = open(&windows, 3, cx);
+    cx.run_until_parked();
+    assert!(runs(&four, cx));
 }
 
 #[test]

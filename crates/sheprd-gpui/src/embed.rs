@@ -268,6 +268,21 @@ impl Host {
         Self { window }
     }
 
+    /// Takes the app's updater from a window that closed, if it had it.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn release_updater(&self, cx: &mut App) -> Option<crate::updater::Updater> {
+        self.window.update(cx, |view, _| view.updater.hand_over())
+    }
+
+    /// Has this window run the app's updater, which another one had.
+    #[cfg(feature = "moonframe")]
+    pub(crate) fn adopt_updater(&self, updater: crate::updater::Updater, cx: &mut App) {
+        self.window.update(cx, |view, cx| {
+            view.updater = updater;
+            cx.notify();
+        });
+    }
+
     /// Runs `f` on the main view, in the `window` that shows it.
     #[cfg(feature = "moonframe")]
     pub(crate) fn with_view<R>(
