@@ -51,11 +51,16 @@ impl Layout {
 }
 
 #[cfg(test)]
+pub(super) type BeforePublish<'a> = &'a dyn Fn(&Path, &Path) -> PublishAction;
+#[cfg(test)]
+pub(super) type VerifyBackup<'a> = &'a dyn Fn(&Path) -> Result<String, Error>;
+
+#[cfg(test)]
 #[derive(Default)]
 pub(super) struct Hooks<'a> {
     pub backups_override: Option<&'a Path>,
-    pub before_publish: Option<&'a dyn Fn(&Path, &Path) -> PublishAction>,
-    pub verify_backup: Option<&'a dyn Fn(&Path) -> Result<String, Error>>,
+    pub before_publish: Option<BeforePublish<'a>>,
+    pub verify_backup: Option<VerifyBackup<'a>>,
 }
 
 #[cfg(test)]
