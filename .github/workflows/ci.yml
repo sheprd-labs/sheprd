@@ -280,6 +280,8 @@ jobs:
           python3 scripts/terminal-themes.py --check
       - name: Test mockup feedback receiver
         run: python3 .claude/skills/gpui-mockup/scripts/test_wait.py
+      - name: Test offline ACP harness evaluations
+        run: python3 -B -m unittest discover -s scripts/harness_eval -t scripts -v
       - name: Test terminal benchmark measurements
         env:
           PYTHONDONTWRITEBYTECODE: '1'
