@@ -612,7 +612,9 @@ impl<R: FnMut(Update)> Session<R> {
         }
         if !text.trim().is_empty() {
             let text = match &guest {
-                Some(guest) => self.context.guest_words(guest, text),
+                // Nothing in a guest's words can pass for Sheprd's note,
+                // which names the guest ahead of them.
+                Some(_) => crate::context::defuse(text),
                 None => match question {
                     Some(question) => format!("About our virtual pod: {question}"),
                     None => text.to_owned(),

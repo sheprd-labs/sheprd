@@ -2289,9 +2289,9 @@ agent must not show secrets or ask for them in the chat, nor print them in
 tool output when guests see tool calls. It goes with the next prompt, once,
 and again when that changes; when sharing ends the agent hears that too. The
 remote control daemon says so with `Command::SetShared` on its own connection,
-which takes its shares with it. Antigravity gets this block as well.
-Antigravity receives direct prompts without these annotations or Sheprd's
-prompt templates and memory notes.
+which takes its shares with it.
+Every agent gets these notes, Antigravity included. An agent the chat switches
+to is told everything afresh, as it heard none of what the one before was told.
 A message the person said aloud carries `spoken` in its origin, which the
 remote control daemon keeps from the phone's claimed origin (the one part
 only the phone knows). Its note ends with `spoken.md`, which asks for an

@@ -48,12 +48,3 @@ fn a_restored_chat_knows_what_the_agent_heard_of_sharing() {
     told.heard(&off);
     assert_eq!(context(told).before(None), None);
 }
-
-#[test]
-fn an_agent_that_gets_no_other_notes_still_hears_of_sharing() {
-    let mut context = Context::direct();
-    context.shared(Some(true));
-    let note = context.before(Some(DESKTOP)).unwrap();
-    assert!(note.contains("This chat is shared live"));
-    assert_eq!(context.before(Some(DESKTOP)), None);
-}

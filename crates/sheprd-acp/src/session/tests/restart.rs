@@ -1,7 +1,7 @@
 //! An agent that exits mid-conversation starts again with the next prompt,
 //! continuing its own session.
 use super::harnesses::{choosing, launch, rejection, requests};
-use super::threads::{respond_as, start};
+use super::threads::{respond_as, sent_prompt, start};
 use super::*;
 
 fn exit(harness: &mut Harness, code: i32) {
@@ -117,6 +117,40 @@ fn a_sharing_note_that_failed_to_send_goes_to_the_agent_started_again() {
         next.contains("keep going") && next.contains("shared live"),
         "{next}"
     );
+}
+
+#[test]
+fn antigravity_retries_its_notes_after_a_failed_first_send() {
+    let mut harness = harness_with(Config {
+        agent: "Antigravity".to_owned(),
+        harness: Some(Agent::Antigravity),
+        choices: Some(vec![Agent::Antigravity]),
+        sheprd: Some(PathBuf::from("/bin/sheprd")),
+        ..config()
+    });
+    harness.session.start();
+    let init = harness.last_request("initialize")["id"].as_i64().unwrap();
+    harness.respond(init, json!({"protocolVersion": 1, "agentCapabilities": {}}));
+    let new = harness.last_request("session/new")["id"].as_i64().unwrap();
+    harness.respond(new, json!({"sessionId": "s1"}));
+
+    // Drop the receiver before the first prompt can reach the agent.
+    harness.agent = bounded(1).1;
+    send(&mut harness, "lost");
+    assert!(matches!(harness.transcript().status, Status::Failed { .. }));
+
+    harness.command(1, Command::Restart);
+    let (agy, open) = start(&mut harness, 1, json!({}));
+    let id = open["id"].as_i64().unwrap();
+    respond_as(&mut harness, 1, id, json!({"sessionId": "s2"}));
+    let (turn, retry) = sent_prompt(&mut harness, &agy, "retry");
+    assert!(
+        retry[0].contains("<chat>\nYou are Antigravity"),
+        "{retry:?}"
+    );
+    assert!(retry[0].contains("<memory>"), "{retry:?}");
+    respond_as(&mut harness, 1, turn, json!({"stopReason": "end_turn"}));
+    assert_eq!(sent_prompt(&mut harness, &agy, "again").1, ["again"]);
 }
 
 #[test]

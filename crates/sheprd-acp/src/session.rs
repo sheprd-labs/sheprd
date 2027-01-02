@@ -487,19 +487,14 @@ impl<R: FnMut(Update)> Session<R> {
             cwd: config.cwd.display().to_string(),
         };
         // Memory opens here, on the session's thread, which also runs the
-        // prompts that recall from it. A fixed Antigravity chat never sends
-        // Sheprd notes, so it skips opening memory; a `--choose` chat keeps
-        // context ready in case it switches to another agent, while bypassing
-        // notes whenever Antigravity is active.
-        let direct = config.harness == Some(Agent::Antigravity);
-        let may_annotate = !direct || config.choices.is_some();
-        let (recall, starts) = if may_annotate && config.sheprd.is_some() {
+        // prompts that recall from it.
+        let (recall, starts) = if config.sheprd.is_some() {
             let new = config.load.is_none() && crate::context::unprompted(&transcript.entries);
             crate::context::open_memory(&config.cwd, new)
         } else {
             (None, None)
         };
-        let mut context = Context::new(std::mem::take(&mut config.prompts), facts, told)
+        let context = Context::new(std::mem::take(&mut config.prompts), facts, told)
             .with_memory(config.sheprd.as_deref(), recall)
             .with_starts(starts)
             .with_space(&config.cwd)
@@ -511,7 +506,6 @@ impl<R: FnMut(Update)> Session<R> {
                     .as_deref()
                     .filter(|_| config.harness.is_some()),
             );
-        context.set_direct(direct);
         transcript.named_model = picks::take_named(&mut config);
         picks::show_named(&mut transcript);
         let worktree_rail = worktree_rail::Watcher::disabled(&config.cwd);
