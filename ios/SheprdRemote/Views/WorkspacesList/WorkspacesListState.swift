@@ -376,7 +376,7 @@ struct WorkspacesListState {
                 isRemoteHost: isCloudOrRemote,
                 status: machine.status,
                 presentedStatus: machine.presentedStatus,
-                waiting: machine.home?.waiting ?? 0,
+                waiting: machine.home?.requestCount(on: machine.computer, pending: model.fleet.pending) ?? 0,
                 cpu: machine.home?.load?.cpu,
                 memory: machine.home?.load?.memory,
                 held: held,

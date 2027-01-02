@@ -87,7 +87,7 @@ fn an_unread_row_keeps_its_text_clear_of_the_dot(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-fn attention_pills_scope_requests_and_replies_without_unfolding(cx: &mut gpui::TestAppContext) {
+fn attention_pills_only_show_requests_even_on_folded_hosts(cx: &mut gpui::TestAppContext) {
     use crate::sidebar::search::{Kind, Target};
     let (view, cx) = cx.add_window_view(|window, cx| {
         crate::bind_keys(cx);
@@ -99,6 +99,7 @@ fn attention_pills_scope_requests_and_replies_without_unfolding(cx: &mut gpui::T
         view.live.status = ConnectionStatus::Connected;
         view.endpoints[0].live = view.live.clone();
         let mut remote = fixture_remote();
+        listing.agents[0].agent_status = AgentStatus::Blocked;
         listing.agents.truncate(1);
         remote.live.snapshot = Some(Arc::new(listing));
         remote.live.status = ConnectionStatus::Connected;
@@ -121,11 +122,12 @@ fn attention_pills_scope_requests_and_replies_without_unfolding(cx: &mut gpui::T
     };
     click(cx, "sidebar-attention-ssh:test");
     view.read_with(cx, |view, cx| {
+        assert_eq!(view.sidebar_attention(cx).counts, [1, 1]);
         assert!(view.endpoints[1].collapsed);
         assert_eq!(view.selected_endpoint, 0);
         let hits = view.sidebar_search_hits(cx);
         assert!(
-            matches!(hits.as_slice(), [hit] if hit.kind == Kind::Unread &&
+            matches!(hits.as_slice(), [hit] if hit.kind == Kind::Request &&
             matches!(&hit.target, Target::Session { endpoint, .. } if endpoint == "ssh:test"))
         );
     });
@@ -135,7 +137,7 @@ fn attention_pills_scope_requests_and_replies_without_unfolding(cx: &mut gpui::T
         let hits = view.sidebar_search_hits(cx);
         assert_eq!(
             hits.iter().map(|hit| hit.kind).collect::<Vec<_>>(),
-            [Kind::Request, Kind::Unread, Kind::Unread]
+            [Kind::Request, Kind::Request]
         );
     });
     cx.simulate_keystrokes("escape");
@@ -199,9 +201,9 @@ fn attention_names_panes_as_the_daemon_does(cx: &mut gpui::TestAppContext) {
         };
         // The primary's request, never the named session's reply.
         assert_eq!(count(serde_json::json!({ "boot": boot })), 1);
-        // The named session's reply, never the primary's request.
+        // Neither the named session's unread reply nor another session's request counts.
         let sessions = serde_json::json!({ "boot": "other", "sessions": { &boot: "work" } });
-        assert_eq!(count(sessions), 1);
+        assert_eq!(count(sessions), 0);
         let snapshot = view.live.snapshot.clone().unwrap();
         let listed = |agent: usize| Listed::Herdr1 {
             agent: &snapshot.agents[agent],

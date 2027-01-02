@@ -2,9 +2,9 @@
 
 In **Workspaces**, tap a red **Needs you** badge to see that computer’s
 agents, even when the computer is collapsed. The top-left filter shows
-**Needs you** across the computers in view. Requests appear first, followed
-by unread replies. An agent with both appears once under **Waiting for you**.
-A worker listed under another chat appears here only when it needs an answer.
+**Needs you** across the computers in view. The red counts and the list
+show only agents waiting for your input, including workers listed under
+another chat. Unread replies still contribute to the app badge.
 Each waiting agent in a split terminal has its own row. Older computers
 only report the tab’s primary agent to phones, so some panes may be missing.
 Tap a row to open the chat or terminal pane. Tap **×** to return to your
@@ -13,12 +13,9 @@ place in Workspaces with your computer and tag choices intact.
 On desktop, click **Needs You** above the workspace list for all visible
 computers, or the red count on a single computer for just that computer.
 Click a result to open its chat or terminal. Click **×** to clear the filter.
-The counts include connected agents this window can open. Paired devices
-share read marks. Older daemons send only unread marks, so a desktop
-connected to one can still show snoozed replies and relies on the agent’s
-reported status for requests.
-They also do not say which session a mark belongs to, so on a computer with
-several named Herdr 1 sessions the count is exact only once its daemon is updated.
+The counts include connected agents this window can open. With older
+daemons, the desktop relies on agent status for requests in chats it
+hasn’t opened.
 
 Choose **Home → Filter agents → Online Computers Only** to hide chats and
 terminal agents on disconnected computers, including chats in inbox folders.

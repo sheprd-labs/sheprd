@@ -73,23 +73,17 @@ impl Sets {
         }
     }
 
-    /// Skip building per-pane keys in the common case of an empty inbox.
-    pub(crate) fn has_attention(&self, device: &str) -> bool {
+    /// Skip building per-pane keys in the common case of no outstanding requests.
+    pub(crate) fn has_requests(&self, device: &str) -> bool {
         self.devices
             .get(device)
-            .is_some_and(|marks| !marks.requests.is_empty() || !marks.panes.is_empty())
+            .is_some_and(|marks| !marks.requests.is_empty())
     }
 
     pub(crate) fn requests_input(&self, device: &str, pane: &str) -> bool {
         self.devices
             .get(device)
             .is_some_and(|marks| marks.requests.contains(pane))
-    }
-
-    pub(crate) fn active_reply(&self, device: &str, pane: &str) -> bool {
-        self.devices
-            .get(device)
-            .is_some_and(|marks| marks.panes.contains(pane) && !marks.deferred.contains(pane))
     }
 
     /// Whether the device `device` has any unread agent.

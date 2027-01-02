@@ -845,7 +845,7 @@ private fun ComputerDetails(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Connection", style = MaterialTheme.typography.titleSmall)
-                            MachineStatusBadge(machine.presentedStatus, machine.home?.waiting ?: 0)
+                            MachineStatusBadge(machine.presentedStatus, machine.requestCount)
                         }
                         Text("CA Fingerprint: ${pc.fingerprint.short}", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                         machine.activeOrigin?.let { Text("Active route: $it", style = MaterialTheme.typography.bodySmall) }

@@ -84,13 +84,12 @@ impl SheprdWindow {
                             Kind::Note => fl!("sidebar-search-notes"),
                             Kind::Session => fl!("sidebar-search-sessions"),
                             Kind::Request => fl!("inbox-waiting"),
-                            Kind::Unread => fl!("agent-read-replies"),
                             Kind::Trace => fl!("sidebar-search-traces"),
                         })),
                 );
             }
             let lead = match (hit.kind, hit.status) {
-                (Kind::Worktree | Kind::Session | Kind::Request | Kind::Unread, Some(status)) => {
+                (Kind::Worktree | Kind::Session | Kind::Request, Some(status)) => {
                     status_indicator(status, font, indicators).into_any_element()
                 }
                 (kind, _) => svg()
@@ -99,9 +98,7 @@ impl SheprdWindow {
                         Kind::Note => "icons/note.svg",
                         Kind::PullRequest => "icons/pull-request.svg",
                         Kind::Worktree | Kind::Branch => "icons/git-branch.svg",
-                        Kind::Session | Kind::Trace | Kind::Request | Kind::Unread => {
-                            "icons/sessions.svg"
-                        }
+                        Kind::Session | Kind::Trace | Kind::Request => "icons/sessions.svg",
                     })
                     .size(px(indicators.width(font).max(scaled(font, 12.))))
                     .flex_none()

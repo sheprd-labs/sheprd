@@ -30,14 +30,14 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertTrue(button.isHidden)
     }
 
-    func testRequestsPrecedeRepliesAndScopesRespectVisibleComputers() throws {
+    func testOnlyRequestsCountAcrossVisibleComputers() throws {
         let json = """
         {"id":"w","label":"app","cwd":"/tmp/app","chats":[
           {"pane":"ask","tab":"a","title":"Approve","status":"blocked","unread":true},
           {"pane":"reply","tab":"b","title":"Done","status":"done","unread":true},
           {"pane":"read","tab":"c","title":"Seen","status":"done","label_target":"parent"},
           {"pane":"worker","tab":"d","title":"Report","status":"done","managed":true,"creator":"parent","unread":true},
-          {"pane":"waiting","tab":"e","title":"Ask","status":"blocked","managed":true,"creator":"parent","unread":true}
+          {"pane":"waiting","tab":"e","title":"Ask","status":"blocked","managed":true,"creator":"parent","unread":false}
         ],"terminals":[
           {"tab":"t","label":"Tests","zoomed":false,"panes":[{"pane":"p","focused":true}],
            "agent":{"name":"claude","status":"done","pane":"p","unread":true}}
@@ -49,11 +49,17 @@ final class WorkspaceAttentionTests: XCTestCase {
         let shown: Set<String> = [DemoData.studio.device, DemoData.laptop.device]
         let single = WorkspaceAttention(scope: .computer(DemoData.studio.device), shown: shown, chats: chats, agents: [terminal])
         XCTAssertEqual(single.requests, [.chat(chats[0]), .chat(chats[4])])
-        XCTAssertEqual(single.replies, [.chat(chats[1])])
+        let laptop = WorkspaceAttention(scope: .computer(DemoData.laptop.device), shown: shown, chats: chats, agents: [terminal])
+        XCTAssertTrue(laptop.requests.isEmpty)
         let all = WorkspaceAttention(scope: .shown, shown: shown, chats: chats, agents: [terminal])
-        XCTAssertEqual(all.replies, [.chat(chats[1]), .agent(terminal)])
+        XCTAssertEqual(all.requests, single.requests)
+        let home = Home(computer: "test", fingerprint: "test", connected: true, waiting: 4, workspaces: [workspace])
+        XCTAssertEqual(home.requestCount(on: DemoData.studio, pending: PendingCommands()), all.requests.count)
+        var repliesOnly = home
+        repliesOnly.workspaces[0].chats = [chats[1].chat]
+        XCTAssertEqual(repliesOnly.requestCount(on: DemoData.studio, pending: PendingCommands()), 0)
         let hidden = WorkspaceAttention(scope: .shown, shown: [], chats: chats, agents: [terminal])
-        XCTAssertTrue(hidden.requests.isEmpty && hidden.replies.isEmpty)
+        XCTAssertTrue(hidden.requests.isEmpty)
     }
 
     func testSplitTerminalRowsKeepTheirOwnIdentityAndRoute() throws {
@@ -74,11 +80,13 @@ final class WorkspaceAttentionTests: XCTestCase {
             return WorkspaceAttention(scope: .shown, shown: [computer.device], chats: [], agents: [item])
         }
         let result = attention()
-        guard case let .agent(ask)? = result.requests.first, case let .agent(done)? = result.replies.first else {
-            return XCTFail("Both waiting split panes should be listed")
+        XCTAssertEqual(result.requests.count, 1)
+        guard case let .agent(ask)? = result.requests.first else {
+            return XCTFail("The blocked pane should be listed")
         }
         XCTAssertEqual(ask.route, .term(PaneKey(device: computer.device, pane: "b"), title: "Shell"))
-        XCTAssertEqual(done.route, .chat(PaneKey(device: computer.device, pane: "c"), title: "Tests"))
+        let home = Home(computer: "test", fingerprint: "test", connected: true, waiting: 2, workspaces: [workspace])
+        XCTAssertEqual(home.requestCount(on: computer, pending: PendingCommands()), result.requests.count)
         // Resolve the destination again from the original tab, as the chat screen does.
         let key = PaneKey(device: computer.device, pane: "c")
         var pending = PendingFavorites<PaneKey>()
@@ -86,7 +94,7 @@ final class WorkspaceAttentionTests: XCTestCase {
         let original = TerminalItem(computer: computer, workspace: workspace, terminal: tab)
         let selected = try XCTUnwrap(original.selecting(key, pending: pending))
         XCTAssertEqual(HomeRow.agent(selected).favoriteTarget, FavoriteTarget(key: key, favorite: true))
-        XCTAssertEqual(selected.route, done.route)
+        XCTAssertEqual(selected.route, .chat(key, title: "Tests"))
         XCTAssertNotEqual(original.agent?.favorite, true)
         var older = tab
         older.panes[2].agent = nil

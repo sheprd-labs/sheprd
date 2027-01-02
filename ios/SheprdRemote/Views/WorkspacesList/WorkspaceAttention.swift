@@ -1,8 +1,42 @@
 import SheprdRemoteCore
 import SwiftUI
 
-/// The two reasons a pane can count toward a computer's waiting badge.
-/// A question takes precedence even when its chat also has an unread reply.
+extension Home {
+    /// The app badge (waiting) also includes unread replies. Only count requests the list can open.
+    @MainActor
+    func requestCount(on computer: Computer, pending: PendingCommands) -> Int {
+        var count = 0
+        for workspace in workspaces {
+            for chat in workspace.chats {
+                var item = ChatItem(computer: computer, workspace: workspace, chat: chat)
+                if let question = chat.summary?.question {
+                    item.answered = pending.answered(item.key, permission: question.id)
+                }
+                if item.needsYou { count += 1 }
+            }
+            for terminal in workspace.terminals {
+                TerminalItem(computer: computer, workspace: workspace, terminal: terminal)
+                    .forEachRequest { _ in count += 1 }
+            }
+        }
+        return count
+    }
+}
+
+private extension TerminalItem {
+    func forEachRequest(_ visit: (TerminalItem) -> Void) {
+        if needsYou && terminal.agentPane != nil { visit(self) }
+        for pane in terminal.panes {
+            guard let splitAgent = pane.agent, splitAgent.pane == pane.pane, splitAgent.pane != agent?.pane,
+                  splitAgent.status == .blocked else { continue }
+            var split = terminal
+            split.agent = splitAgent
+            split.panes = [pane]
+            visit(TerminalItem(computer: computer, workspace: workspace, terminal: split))
+        }
+    }
+}
+
 struct WorkspaceAttention {
     enum Scope: Equatable {
         case shown
@@ -10,38 +44,16 @@ struct WorkspaceAttention {
     }
 
     private(set) var requests: [HomeRow] = []
-    private(set) var replies: [HomeRow] = []
 
     init(scope: Scope, shown: Set<String>, chats: [ChatItem], agents: [TerminalItem]) {
         func includes(_ device: String) -> Bool {
             shown.contains(device) && (scope == .shown || scope == .computer(device))
         }
-        let nested = Set(chats.nested().flatMap { $0.workers.map(\.key) })
-        for item in chats where includes(item.computer.device) {
-            if item.needsYou {
-                requests.append(.chat(item))
-            } else if item.unread && item.inboxFolder == .active && !nested.contains(item.key) {
-                replies.append(.chat(item))
-            }
-        }
-        func append(_ item: TerminalItem) {
-            guard item.route != nil else { return }
-            if item.needsYou {
-                requests.append(.agent(item))
-            } else if item.unread {
-                replies.append(.agent(item))
-            }
+        for item in chats where includes(item.computer.device) && item.needsYou {
+            requests.append(.chat(item))
         }
         for item in agents where includes(item.computer.device) {
-            if item.agent != nil { append(item) }
-            for pane in item.terminal.panes {
-                guard let agent = pane.agent, agent.pane == pane.pane, agent.pane != item.agent?.pane,
-                      agent.status == .blocked || agent.unread == true else { continue }
-                var split = item.terminal
-                split.agent = agent
-                split.panes = [pane]
-                append(TerminalItem(computer: item.computer, workspace: item.workspace, terminal: split))
-            }
+            item.forEachRequest { requests.append(.agent($0)) }
         }
     }
 }
@@ -71,21 +83,20 @@ struct WorkspaceAttentionList: View {
                 Label(model.displayName(computer), systemImage: "desktopcomputer")
                     .font(.headline)
             }
-            section("Waiting for you", rows: attention.requests)
-            section("Unread replies", rows: attention.replies)
+            requests(attention.requests)
         }
         .overlay {
-            if attention.requests.isEmpty && attention.replies.isEmpty {
+            if attention.requests.isEmpty {
                 ContentUnavailableView("Nothing needs you", systemImage: "checkmark.circle",
-                                       description: Text("Requests and unread replies appear here."))
+                                       description: Text("Agents waiting for your input appear here."))
             }
         }
     }
 
     @ViewBuilder
-    private func section(_ title: LocalizedStringKey, rows: [HomeRow]) -> some View {
+    private func requests(_ rows: [HomeRow]) -> some View {
         if !rows.isEmpty {
-            Section(title) {
+            Section("Waiting for you") {
                 ForEach(rows, id: \.attentionID) { row in
                     switch row {
                     case let .chat(item):

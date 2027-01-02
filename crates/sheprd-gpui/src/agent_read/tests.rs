@@ -161,14 +161,15 @@ fn a_failed_exchange_waits_for_the_interval_but_a_new_change_goes_at_once() {
 }
 
 #[test]
-fn attention_distinguishes_deferred_replies_and_requests() {
+fn requests_are_independent_of_unread_marks() {
     let marks =
         sync::parse(br#"{"panes":["p1","p2"],"requests":["p2","p3"],"deferred":["p1"]}"#).unwrap();
     let mut sets = Sets::default();
     sets.replace("local", marks);
     assert!(sets.contains("local", "p1"));
-    assert!(!sets.active_reply("local", "p1"));
-    assert!(sets.active_reply("local", "p2"));
+    assert!(sets.has_requests("local"));
+    assert!(!sets.requests_input("local", "p1"));
+    assert!(!Sets::unread(&[("remote", &["p3"])]).has_requests("remote"));
     assert!(sets.requests_input("local", "p2"));
     assert!(sets.requests_input("local", "p3"));
     assert!(!sets.requests_input("remote", "p3"));

@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WorkspaceAttentionTests {
-    @Test fun requestsTakePriorityAndRepliesRespectComputerAndInboxFilters() {
+    @Test fun onlyRequestsCountEvenWithUnreadRepliesAndNestedWorkers() {
         val workspace = Home.Workspace(id = "w", label = "app", cwd = "/app")
         val deferred = ChatInbox("s", 1, true, false, false, false, false, false)
         val asking = ChatItem(DemoData.studio, workspace, Home.ChatRow(
@@ -23,9 +23,12 @@ class WorkspaceAttentionTests {
         val chats = listOf(asking, settled, reply, read, worker, waiting)
         val single = WorkspaceAttention(setOf(DemoData.studio.device), chats, listOf(terminal))
         assertEquals(listOf(HomeRow.Chat(asking), HomeRow.Chat(waiting)), single.requests)
-        assertEquals(listOf(HomeRow.Chat(reply)), single.replies)
         val all = WorkspaceAttention(setOf(DemoData.studio.device, DemoData.laptop.device), chats, listOf(terminal))
-        assertEquals(single.replies + HomeRow.AgentTerminal(terminal), all.replies)
+        assertEquals(single.requests, all.requests)
+        val home = Home(computer = "test", fingerprint = "test", connected = true, waiting = 4,
+            workspaces = listOf(workspace.copy(chats = chats.map { it.chat }, terminals = listOf(terminal.terminal))))
+        assertEquals(all.requests.size, home.requestCount(DemoData.studio))
+        assertEquals(0, home.copy(workspaces = listOf(workspace.copy(chats = listOf(reply.chat)))).requestCount(DemoData.studio))
     }
 
     @Test fun splitPanesOpenTheirOwnAgentsEvenWithABusyPrimary() {
@@ -63,8 +66,7 @@ class WorkspaceAttentionTests {
 
         val first = attention(busy)
         assertEquals(listOf("b"), first.requests.map { it.paneKey?.pane })
-        assertEquals("c", first.replies.single().paneKey?.pane)
-        assertEquals(true, (first.replies.single() as HomeRow.AgentTerminal).item.opensAsChat)
+        assertEquals(first.requests.size, home.requestCount(device))
         assertEquals(listOf("a", "b"), attention(blocked.copy(pane = "a")).requests.map { it.paneKey?.pane })
     }
 }

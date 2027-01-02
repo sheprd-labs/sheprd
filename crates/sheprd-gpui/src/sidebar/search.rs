@@ -118,7 +118,6 @@ pub(super) enum Kind {
     Note,
     Session,
     Request,
-    Unread,
     Trace,
 }
 
